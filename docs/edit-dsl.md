@@ -789,6 +789,77 @@ lock and vertex checks above still run first. A changed move reports the
 part, the moved vertex ids in command order, and every incident face in
 mesh order, each once.
 
+### `taper-part`
+
+Reshape one part along an axis in stored mesh space, in exactly one of
+two forms. Each vertex keeps its axial coordinate; its normalized
+axial position over the part bounds extremes selects transverse scale
+factors applied about the transverse bounds centres. Topology, face
+ids, UV correspondence and paint are preserved — only transverse
+positions change — and the change commits as one undo step reporting
+the part, moved vertices in mesh order and incident faces in mesh
+order. The command is previewable (`previewBatch`).
+
+**Legacy form (G02).** `startFactor` + `endFactor` (both required,
+finite and > 0) linearly interpolate one scale factor from the minimum
+axial extreme to the maximum.
+
+**Profile form (M01).** `profile` is 2–64 knots
+`{ t, scale: [a, b], in?, out? }` at strictly increasing normalized
+positions including both endpoints `0` and `1`. Each scale (and each
+Bézier handle) is a finite, strictly positive transverse pair whose
+components follow the S02 cyclic order for `axis`: `z` scales
+`[x, y]`, `x` scales `[y, z]`, `y` scales `[z, x]`. `interpolation`
+selects the D02 curve between knots — `linear` (default), `smooth`,
+`catmull-rom`, `bezier` (requires `out` on each left knot and `in` on
+each right knot). A two-knot linear profile reproduces the legacy
+taper exactly. An optional shared falloff `region`
+`{ axis, min, max, falloff? }` (part-local units, profile form only)
+gates the effect by the vertex coordinate along `region.axis`:
+weight `0` outside `[min, max]`, `1` beyond the fade, smoothstep
+through each fade of length `falloff` (default `0`, which selects the
+inclusive interval; `0 ≤ falloff ≤` half the region span, and
+`min < max` is required). Omitting `region` means full weight.
+
+Bulge recipe — identity ends with a larger middle knot widens the
+midsection while the ends stay put:
+
+```json
+{
+  "type": "taper-part",
+  "partId": "hull",
+  "axis": "z",
+  "profile": [
+    { "t": 0, "scale": [1, 1] },
+    { "t": 0.5, "scale": [2, 1.5] },
+    { "t": 1, "scale": [1, 1] }
+  ]
+}
+```
+
+With a region, the bulge itself can be localized: the same profile
+with `"region": { "axis": "z", "min": -45, "max": 45, "falloff": 45 }`
+only fully affects the middle of that span, fades smoothly to no
+effect at its boundaries, and leaves everything outside exactly
+pinned.
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `axis` | Required: `"x"`, `"y"` or `"z"`, the part-local axial direction (other values are `invalid-axis`). |
+| `startFactor` / `endFactor` | Legacy form only: both required together, finite and > 0 (`invalid-taper-factor` otherwise; zero rejects). Combining either with `profile` is `invalid-taper-form` on that field. |
+| `profile` | Profile form only (see above): malformed knots reject with `invalid-taper-profile` at the indexed sub-path (count, endpoints, ordering, a nonpositive/nonfinite scale or handle component, a missing Bézier handle, an unknown knot field). |
+| `interpolation` | Profile form only: `"linear"` (default), `"smooth"`, `"catmull-rom"` or `"bezier"` (`invalid-taper-interpolation` otherwise). Without `profile` it is `invalid-taper-form`. |
+| `region` | Profile form only: `{ axis, min, max, falloff? }` as above (`invalid-taper-region` at the indexed sub-path for a bad axis, nonfinite bound, `min ≥ max`, or a falloff outside `[0, half-span]`). Without `profile` it is `invalid-taper-form`. |
+
+Identity scales, a region that pins every vertex, and a degenerate
+zero-extent axis are exact no-ops (revision and history unchanged)
+after the checks above. A result whose interpolated scale goes
+nonpositive, whose positions overflow to non-finite values, or that
+would collapse or invert any previously non-degenerate face rejects
+with `collapsed-geometry` (on `startFactor` in the legacy form, on
+`profile` in the profile form) and leaves the document unchanged.
+
 ### `pull-face`
 
 Pull one face along its outward normal, through the same

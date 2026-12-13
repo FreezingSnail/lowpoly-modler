@@ -5908,9 +5908,7 @@
         "required": [
           "type",
           "partId",
-          "axis",
-          "startFactor",
-          "endFactor"
+          "axis"
         ],
         "properties": {
           "type": {
@@ -5925,20 +5923,120 @@
               "y",
               "z"
             ],
-            "description": "Axial direction along which the taper interpolates (part-local x, y or z). Axial coordinates are retained verbatim."
+            "description": "Axial direction along which the taper interpolates (part-local x, y or z). Axial coordinates are retained verbatim. Profile scale pairs follow the S02 cyclic transverse order for this axis (z: [x, y], x: [y, z], y: [z, x])."
           },
           "startFactor": {
             "type": "number",
             "minimum": 0,
-            "description": "Positive transverse scale at the minimum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor)."
+            "description": "Legacy form: positive transverse scale at the minimum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor). Required together with endFactor, and must not be combined with profile (invalid-taper-form)."
           },
           "endFactor": {
             "type": "number",
             "minimum": 0,
-            "description": "Positive transverse scale at the maximum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor)."
+            "description": "Legacy form: positive transverse scale at the maximum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor). Required together with startFactor, and must not be combined with profile (invalid-taper-form)."
+          },
+          "profile": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "t",
+                "scale"
+              ],
+              "properties": {
+                "t": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "scale": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "in": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "out": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                }
+              }
+            },
+            "description": "Profile form (M01): 2-64 knots {t, scale: [a, b], in?, out?} at strictly increasing normalized axial positions including both endpoints 0 and 1. scale (and each bezier handle) is a finite strictly positive transverse scale pair in S02 (u, v) order for axis. Must not be combined with startFactor/endFactor (invalid-taper-form). A profile peaking inside the interval bulges the part."
+          },
+          "interpolation": {
+            "enum": [
+              "linear",
+              "smooth",
+              "catmull-rom",
+              "bezier"
+            ],
+            "description": "Profile form only: D02 interpolation between profile knots (linear default, smooth, catmull-rom, bezier; bezier requires out/in handles on each gap). Without profile it rejects invalid-taper-form; other values reject invalid-taper-interpolation."
+          },
+          "region": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "axis",
+              "min",
+              "max"
+            ],
+            "properties": {
+              "axis": {
+                "type": "string",
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "falloff": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "description": "Profile form only: shared falloff region {axis, min, max, falloff?} in part-local units gating the taper by region weight (0 outside, smoothstep through each fade, 1 beyond). min < max and 0 <= falloff <= half the region span (falloff defaults to 0, selecting the inclusive interval); omission means full weight. Without profile it rejects invalid-taper-form; malformed regions reject invalid-taper-region."
           }
         },
-        "description": "Taper one part along an axis (G02): each vertex keeps its axial coordinate; its normalized axial position t in [0,1] linearly interpolates the transverse scale factor between startFactor (at the minimum extreme) and endFactor (at the maximum), applied about the transverse bounds centre. Topology, face ids, UV correspondence and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); factors must be finite and positive (invalid-taper-factor). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry leaving the document unchanged. Equal start/end factors of 1 are a no-op, as is a degenerate (zero-extent) axis. One undo step."
+        "anyOf": [
+          {
+            "required": [
+              "startFactor",
+              "endFactor"
+            ]
+          },
+          {
+            "required": [
+              "profile"
+            ]
+          }
+        ],
+        "description": "Taper one part along an axis, in either of two forms. Legacy form (G02): startFactor + endFactor linearly interpolate one transverse scale factor between the minimum and maximum axial extremes. Profile form (M01): profile knots {t, scale: [a, b]} with a D02 interpolation (default linear) scale the two transverse axes independently — in S02 (u, v) order for the axis (z: [x, y], x: [y, z], y: [z, x]) — about the transverse bounds centres, optionally gated by a shared falloff region; a profile peaking inside the interval bulges the part. The forms must not be combined (invalid-taper-form), and interpolation/region require the profile form. Each vertex keeps its axial coordinate; an omitted region means full weight. Topology, face ids, UV correspondence and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); legacy factors and profile scales must be finite and positive. A result that would collapse or invert any previously non-degenerate face, evaluate to a nonpositive scale, or overflow to non-finite positions, rejects with collapsed-geometry leaving the document unchanged. Identity scales are a no-op, as is a degenerate (zero-extent) axis. One undo step."
       },
       "bendPart": {
         "type": "object",

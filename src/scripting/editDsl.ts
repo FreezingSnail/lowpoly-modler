@@ -212,6 +212,12 @@ import {
   type OutlineStationInput,
 } from '../editor/procedural/loftEnds'
 import type { SweepPathInterpolationMode } from '../editor/procedural/splineSweep'
+import {
+  validateTaperProfile,
+  validateTaperRegion,
+  type TaperProfileKnot,
+  type TaperRegion,
+} from '../editor/procedural/profileTaper'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -391,6 +397,7 @@ import {
   MOVE_VERTICES_DECLARATION,
   RANDOMIZE_VERTICES_DECLARATION,
   TAPER_PART_DECLARATION,
+  TAPER_PART_INTERPOLATION_VALUES,
   BEND_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
@@ -1716,11 +1723,39 @@ export interface RandomizeVerticesCommand {
 }
 
 /**
- * Taper one part along an axis (G02): transverse scale factors
- * interpolate linearly between `startFactor` (minimum axial extreme)
- * and `endFactor` (maximum) over normalized axial position, applied
- * about the transverse bounds centres. Axial coordinates, topology,
- * face ids and UVs are retained; only transverse positions change.
+ * One profile-form taper knot (M01): normalized axial position and a
+ * strictly positive transverse scale pair in S02 (u, v) order for the
+ * command axis, with optional Bézier control pairs.
+ */
+export interface TaperProfileKnotCommand {
+  t: number
+  scale: [number, number]
+  in?: [number, number]
+  out?: [number, number]
+}
+
+/** Shared falloff region gating the profile-form taper (M01). */
+export interface TaperRegionCommand {
+  axis: EditAxis
+  min: number
+  max: number
+  falloff?: number
+}
+
+/** D02 interpolation modes accepted by the taper profile form (M01). */
+export type TaperPartInterpolationMode =
+  (typeof TAPER_PART_INTERPOLATION_VALUES)[number]
+
+/**
+ * Taper one part along an axis, in exactly one of two forms. Legacy
+ * form (G02): `startFactor`/`endFactor` interpolate one transverse
+ * scale linearly over normalized axial position. Profile form (M01):
+ * `profile` knots carry independent transverse scale pairs (S02
+ * (u, v) order for `axis`) under a D02 `interpolation` (default
+ * linear), optionally gated by a shared falloff `region`; a profile
+ * peaking inside the interval bulges the part. Scales apply about the
+ * transverse bounds centres. Axial coordinates, topology, face ids
+ * and UVs are retained; only transverse positions change.
  */
 export interface TaperPartCommand {
   type: 'taper-part'
@@ -1728,10 +1763,16 @@ export interface TaperPartCommand {
   partId: string
   /** Axial direction (part-local). */
   axis: EditAxis
-  /** Positive transverse scale at the minimum axial extreme. */
-  startFactor: number
-  /** Positive transverse scale at the maximum axial extreme. */
-  endFactor: number
+  /** Legacy form: positive transverse scale at the minimum axial extreme. */
+  startFactor?: number
+  /** Legacy form: positive transverse scale at the maximum axial extreme. */
+  endFactor?: number
+  /** Profile form (M01): 2-64 scale knots including t=0 and t=1. */
+  profile?: TaperProfileKnotCommand[]
+  /** Profile form only: D02 interpolation; defaults to linear. */
+  interpolation?: TaperPartInterpolationMode
+  /** Profile form only: shared falloff region; omission is full weight. */
+  region?: TaperRegionCommand
 }
 
 /**
@@ -5775,6 +5816,10 @@ export type EditDslIssueCode =
   | 'invalid-direction'
   | 'invalid-amplitude'
   | 'invalid-taper-factor'
+  | 'invalid-taper-form'
+  | 'invalid-taper-profile'
+  | 'invalid-taper-interpolation'
+  | 'invalid-taper-region'
   | 'invalid-bend-angle'
   | 'parent-shear'
   | 'invalid-separation'
@@ -11188,6 +11233,250 @@ function validateBendPart(
   }
 }
 
+/** Structural check of one taper scale pair at an indexed path. */
+function validateTaperScalePair(
+  value: unknown,
+  pairPath: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): boolean {
+  if (!Array.isArray(value) || value.length !== 2) {
+    issues.push(
+      issue(
+        'invalid-taper-profile',
+        pairPath,
+        commandIndex,
+        'profile',
+        'expected a transverse scale pair [a, b]',
+      ),
+    )
+    return false
+  }
+  let valid = true
+  value.forEach((component, componentIndex) => {
+    if (!isFiniteNumber(component)) {
+      issues.push(
+        issue(
+          'invalid-taper-profile',
+          `${pairPath}[${componentIndex}]`,
+          commandIndex,
+          'profile',
+          'taper scale components must be finite numbers',
+        ),
+      )
+      valid = false
+    }
+  })
+  return valid
+}
+
+/**
+ * Structural validation of the profile-form knot list, followed by the
+ * shared pure semantic check (count, endpoints, ordering, positivity,
+ * bezier handles) when the structure is usable.
+ */
+function validateTaperProfileField(
+  raw: unknown,
+  path: string,
+  commandIndex: number,
+  interpolation: TaperPartInterpolationMode,
+  issues: EditDslIssue[],
+): void {
+  const profilePath = `${path}.profile`
+  if (!Array.isArray(raw)) {
+    issues.push(
+      issue(
+        'invalid-taper-profile',
+        profilePath,
+        commandIndex,
+        'profile',
+        'expected profile to be an array of {t, scale} knots',
+      ),
+    )
+    return
+  }
+  let structural = true
+  const knots: TaperProfileKnot[] = []
+  raw.forEach((knot, knotIndex) => {
+    const knotPath = `${profilePath}[${knotIndex}]`
+    if (!isRecord(knot)) {
+      issues.push(
+        issue(
+          'invalid-taper-profile',
+          knotPath,
+          commandIndex,
+          'profile',
+          'expected a {t, scale} profile knot object',
+        ),
+      )
+      structural = false
+      return
+    }
+    for (const key of Object.keys(knot)) {
+      if (!['t', 'scale', 'in', 'out'].includes(key)) {
+        issues.push(
+          issue(
+            'invalid-taper-profile',
+            `${knotPath}.${key}`,
+            commandIndex,
+            'profile',
+            `unknown field "${key}"`,
+          ),
+        )
+        structural = false
+      }
+    }
+    if (!isFiniteNumber(knot.t)) {
+      issues.push(
+        issue(
+          'invalid-taper-profile',
+          `${knotPath}.t`,
+          commandIndex,
+          'profile',
+          'profile knot t must be a finite number in [0, 1]',
+        ),
+      )
+      structural = false
+    }
+    let pairOk = true
+    if (!('scale' in knot)) {
+      issues.push(
+        issue(
+          'invalid-taper-profile',
+          `${knotPath}.scale`,
+          commandIndex,
+          'profile',
+          'missing profile knot scale pair',
+        ),
+      )
+      structural = false
+      pairOk = false
+    } else if (!validateTaperScalePair(knot.scale, `${knotPath}.scale`, commandIndex, issues)) {
+      structural = false
+      pairOk = false
+    }
+    for (const handle of ['in', 'out'] as const) {
+      if (handle in knot && !validateTaperScalePair(knot[handle], `${knotPath}.${handle}`, commandIndex, issues)) {
+        structural = false
+        pairOk = false
+      }
+    }
+    if (pairOk && isFiniteNumber(knot.t)) {
+      knots.push({
+        t: knot.t,
+        scale: knot.scale as [number, number],
+        ...(knot.in === undefined ? {} : { in: knot.in as [number, number] }),
+        ...(knot.out === undefined ? {} : { out: knot.out as [number, number] }),
+      })
+    }
+  })
+  if (!structural) return
+  const found = validateTaperProfile(knots, interpolation)
+  if (found) {
+    issues.push(
+      issue('invalid-taper-profile', `${path}.${found.path}`, commandIndex, 'profile', found.message),
+    )
+  }
+}
+
+/** Structural validation of the shared falloff region, then the pure check. */
+function validateTaperRegionField(
+  raw: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  const regionPath = `${path}.region`
+  if (!isRecord(raw)) {
+    issues.push(
+      issue(
+        'invalid-taper-region',
+        regionPath,
+        commandIndex,
+        'region',
+        'expected region to be an {axis, min, max, falloff} object',
+      ),
+    )
+    return
+  }
+  let structural = true
+  for (const key of Object.keys(raw)) {
+    if (!['axis', 'min', 'max', 'falloff'].includes(key)) {
+      issues.push(
+        issue(
+          'invalid-taper-region',
+          `${regionPath}.${key}`,
+          commandIndex,
+          'region',
+          `unknown field "${key}"`,
+        ),
+      )
+      structural = false
+    }
+  }
+  if (typeof raw.axis !== 'string' || !EDIT_AXES.includes(raw.axis as EditAxis)) {
+    issues.push(
+      issue(
+        'invalid-taper-region',
+        `${regionPath}.axis`,
+        commandIndex,
+        'region',
+        'expected region axis to be "x", "y" or "z"',
+      ),
+    )
+    structural = false
+  }
+  if (!isFiniteNumber(raw.min)) {
+    issues.push(
+      issue(
+        'invalid-taper-region',
+        `${regionPath}.min`,
+        commandIndex,
+        'region',
+        'region min must be a finite number',
+      ),
+    )
+    structural = false
+  }
+  if (!isFiniteNumber(raw.max)) {
+    issues.push(
+      issue(
+        'invalid-taper-region',
+        `${regionPath}.max`,
+        commandIndex,
+        'region',
+        'region max must be a finite number',
+      ),
+    )
+    structural = false
+  }
+  if ('falloff' in raw && !isFiniteNumber(raw.falloff)) {
+    issues.push(
+      issue(
+        'invalid-taper-region',
+        `${regionPath}.falloff`,
+        commandIndex,
+        'region',
+        'region falloff must be a finite number',
+      ),
+    )
+    structural = false
+  }
+  if (!structural) return
+  const region: TaperRegion = {
+    axis: raw.axis as EditAxis,
+    min: raw.min as number,
+    max: raw.max as number,
+    ...(raw.falloff === undefined ? {} : { falloff: raw.falloff as number }),
+  }
+  const found = validateTaperRegion(region)
+  if (found) {
+    issues.push(
+      issue('invalid-taper-region', `${path}.${found.path}`, commandIndex, 'region', found.message),
+    )
+  }
+}
+
 function validateTaperPart(
   command: Record<string, unknown>,
   path: string,
@@ -11216,6 +11505,48 @@ function validateTaperPart(
     )
   }
 
+  if ('profile' in command) {
+    // Profile form (M01): legacy factors must not be mixed in.
+    for (const field of ['startFactor', 'endFactor'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'invalid-taper-form',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `${field} belongs to the legacy taper form and must not be combined with profile`,
+          ),
+        )
+      }
+    }
+    let interpolation: TaperPartInterpolationMode = 'linear'
+    if ('interpolation' in command) {
+      if (
+        typeof command.interpolation !== 'string' ||
+        !(TAPER_PART_INTERPOLATION_VALUES as readonly string[]).includes(command.interpolation)
+      ) {
+        issues.push(
+          issue(
+            'invalid-taper-interpolation',
+            `${path}.interpolation`,
+            commandIndex,
+            'interpolation',
+            `expected interpolation to be one of ${TAPER_PART_INTERPOLATION_VALUES.join(', ')}`,
+          ),
+        )
+      } else {
+        interpolation = command.interpolation as TaperPartInterpolationMode
+      }
+    }
+    validateTaperProfileField(command.profile, path, commandIndex, interpolation, issues)
+    if ('region' in command) {
+      validateTaperRegionField(command.region, path, commandIndex, issues)
+    }
+    return
+  }
+
+  // Legacy form (G02), unchanged.
   for (const field of ['startFactor', 'endFactor'] as const) {
     if (!(field in command)) {
       issues.push(
@@ -11233,6 +11564,19 @@ function validateTaperPart(
           commandIndex,
           field,
           `expected ${field} to be a finite positive number`,
+        ),
+      )
+    }
+  }
+  for (const field of ['interpolation', 'region'] as const) {
+    if (field in command) {
+      issues.push(
+        issue(
+          'invalid-taper-form',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `${field} belongs to the profile taper form and requires profile`,
         ),
       )
     }

@@ -276,6 +276,13 @@ import {
   type OutlineLoftInterpolationMode,
   type OutlineStationInput,
 } from '../editor/procedural/loftEnds'
+import {
+  ProfileTaperError,
+  findCollapsedFaceId,
+  planProfileTaper,
+  validateTaperProfile,
+  validateTaperRegion,
+} from '../editor/procedural/profileTaper'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -16038,6 +16045,140 @@ function applyRandomizeVertices(
 }
 
 /**
+ * `taper-part` profile form (M01): transverse scale pairs from a D02
+ * profile (default linear), optionally gated by the shared falloff
+ * region, planned through the pure copy-on-write pass in
+ * `profileTaper.ts`. Same lock, bounds, collapsed-face and affected-id
+ * discipline as the legacy branch: a nonpositive interpolated scale,
+ * a collapsible/inverted face or a non-finite result rejects with
+ * collapsed-geometry on `profile` before anything is published.
+ * Identity scales, a fully pinned region and a zero-extent axis are
+ * exact no-ops returning the identical document.
+ */
+function applyProfileTaperPart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'taper-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const interpolation = command.interpolation ?? 'linear'
+  const profileFound = validateTaperProfile(command.profile ?? [], interpolation)
+  if (profileFound) {
+    fail(
+      issue(
+        profileFound.path === 'interpolation'
+          ? 'invalid-taper-interpolation'
+          : 'invalid-taper-profile',
+        `${commandPath}.${profileFound.path}`,
+        index,
+        profileFound.path === 'interpolation' ? 'interpolation' : 'profile',
+        profileFound.message,
+      ),
+    )
+  }
+  if (command.region !== undefined) {
+    const regionFound = validateTaperRegion(command.region)
+    if (regionFound) {
+      fail(
+        issue(
+          'invalid-taper-region',
+          `${commandPath}.${regionFound.path}`,
+          index,
+          'region',
+          regionFound.message,
+        ),
+      )
+    }
+  }
+
+  let plan
+  try {
+    plan = planProfileTaper(
+      part.mesh.vertices.map((vertex) => vertex.position),
+      {
+        axis: command.axis,
+        knots: command.profile ?? [],
+        interpolation,
+        ...(command.region === undefined ? {} : { region: command.region }),
+      },
+    )
+  } catch (error) {
+    if (error instanceof ProfileTaperError) {
+      fail(
+        issue(
+          'collapsed-geometry',
+          `${commandPath}.profile`,
+          index,
+          'profile',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+  if (plan.movedIndices.length === 0) {
+    return working
+  }
+
+  const moved = new Set(plan.movedIndices)
+  const vertices = part.mesh.vertices.map((vertex, vertexIndex) =>
+    moved.has(vertexIndex) ? { ...vertex, position: plan.positions[vertexIndex] } : vertex,
+  )
+  const beforeById = new Map(
+    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const afterById = new Map(
+    vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const collapsedFaceId = findCollapsedFaceId(part.mesh.faces, beforeById, afterById)
+  if (collapsedFaceId !== null) {
+    fail(
+      issue(
+        'collapsed-geometry',
+        `${commandPath}.profile`,
+        index,
+        'profile',
+        `taper would collapse or invert face "${collapsedFaceId}"`,
+      ),
+    )
+  }
+
+  const movedIds = new Set(
+    plan.movedIndices.map((vertexIndex) => part.mesh.vertices[vertexIndex].id),
+  )
+  const incidentFaceIds = part.mesh.faces
+    .filter((face) => face.vertexIds.some((vertexId) => movedIds.has(vertexId)))
+    .map((face) => face.id)
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? { ...candidate, mesh: { ...candidate.mesh, vertices } }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexIndex of plan.movedIndices) {
+    recordAffected(affected, 'vertex', part.mesh.vertices[vertexIndex].id)
+  }
+  for (const faceId of incidentFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * `taper-part` (G02): transverse linear taper along one axis in stored
  * mesh space. Each vertex keeps its axial coordinate; normalized axial
  * position t over the part bounds linearly interpolates the transverse
@@ -16054,6 +16195,11 @@ function applyTaperPart(
   viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
+  // Profile form (M01) plans through the shared pure pass; the legacy
+  // branch below is unchanged.
+  if (command.profile !== undefined) {
+    return applyProfileTaperPart(working, command, index, viewState, affected)
+  }
   const commandPath = `commands[${index}]`
   const part = resolveModelingPart(working, command.partId, commandPath, index)
   requireUnlocked(
@@ -16063,8 +16209,25 @@ function applyTaperPart(
     'partId',
   )
 
-  for (const field of ['startFactor', 'endFactor'] as const) {
-    if (!Number.isFinite(command[field]) || command[field] <= 0) {
+  const startFactor = command.startFactor
+  const endFactor = command.endFactor
+  if (startFactor === undefined || endFactor === undefined) {
+    fail(
+      issue(
+        'invalid-taper-factor',
+        `${commandPath}.startFactor`,
+        index,
+        'startFactor',
+        'expected the legacy taper form to provide startFactor and endFactor, or the profile form',
+      ),
+    )
+  }
+
+  for (const [field, value] of [
+    ['startFactor', startFactor],
+    ['endFactor', endFactor],
+  ] as const) {
+    if (!Number.isFinite(value) || value <= 0) {
       fail(
         issue(
           'invalid-taper-factor',
@@ -16077,7 +16240,7 @@ function applyTaperPart(
     }
   }
 
-  if (command.startFactor === 1 && command.endFactor === 1) {
+  if (startFactor === 1 && endFactor === 1) {
     return working
   }
 
@@ -16105,7 +16268,7 @@ function applyTaperPart(
   const movedVertexIds: string[] = []
   const vertices = part.mesh.vertices.map((vertex) => {
     const t = (vertex.position[axis] - axial.min) / extent
-    const factor = command.startFactor + (command.endFactor - command.startFactor) * t
+    const factor = startFactor + (endFactor - startFactor) * t
     const position = { ...vertex.position }
     transverse.forEach((axisName, transverseIndex) => {
       position[axisName] =
@@ -20677,7 +20840,12 @@ type PreviewOutcome =
  * copy. S02/S03 audit: the parametric and outline `loft-profile` variants likewise only
  * counts worst-case geometry (worst-case cell splits), pre-samples it
  * purely for dimension/cell validation, and builds one fresh part on the
- * working copy; the legacy explicit loft path is unchanged. The preview digest
+ * working copy; the legacy explicit loft path is unchanged. M01 audit:
+ * `taper-part` (both forms) plans through the same copy-on-write
+ * position pass — the legacy branch maps fresh vertex objects, the
+ * profile branch plans via the pure `planProfileTaper` helper — with
+ * lock, collapse and finite checks, so a preview can never leak
+ * positions into the session. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,
@@ -20697,6 +20865,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'extrude-profile',
   'sweep-profile',
   'loft-profile',
+  'taper-part',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -20763,7 +20932,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, paint and key commands only)`,
       )
     }
   }

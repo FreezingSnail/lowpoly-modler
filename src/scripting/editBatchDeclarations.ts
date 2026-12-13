@@ -592,6 +592,8 @@ export type EditFieldSchemaKind =
   | 'meshFaceList'
   | 'cornerRadiusList'
   | 'cornerHeightList'
+  | 'taperProfileList'
+  | 'taperRegion'
   | 'surfaceControlGrid'
   | 'referenceIdList'
   | 'enum'
@@ -3606,10 +3608,25 @@ export const RANDOMIZE_VERTICES_DECLARATION: EditCommandDeclaration = {
     'Jitter one part\'s vertices with a repeatable seed (G01): vertices are visited in stored mesh order (stable), each unpinned vertex draws three mulberry32 samples (x, y then z) and moves by (2u-1) times the per-axis amplitude in part-local units, so displacements are bounded by the amplitudes and equal seed+input always reproduce identical positions. Pinned vertices remain exactly fixed and consume no draws. Topology, face loops, UVs, shading and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); pinned ids must exist on the part (unknown-vertex). A result that would collapse or invert any previously non-degenerate face rejects with collapsed-geometry and leaves the document unchanged. All-zero amplitudes are a no-op. One undo step.',
 }
 
-/** `taper-part`: transverse linear taper along one axis (G02). */
+/** D02 interpolation modes accepted by the `taper-part` profile (M01). */
+export const TAPER_PART_INTERPOLATION_VALUES = [
+  'linear',
+  'smooth',
+  'catmull-rom',
+  'bezier',
+] as const
+
+/** Authored taper profile knots per command (design B via D02; mirrors
+ * `MIN/MAX_TAPER_PROFILE_KNOTS` in `src/editor/procedural/profileTaper.ts`,
+ * kept dependency-free here so the generator can evaluate this module). */
+export const MIN_TAPER_PROFILE_KNOTS = 2
+export const MAX_TAPER_PROFILE_KNOTS = 64
+
+/** `taper-part`: transverse taper along one axis (G02 legacy form; M01 profile form). */
 export const TAPER_PART_DECLARATION: EditCommandDeclaration = {
   type: 'taper-part',
   schemaName: 'taperPart',
+  atLeastOneOf: [['startFactor', 'endFactor'], ['profile']],
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'taper-part' },
     { name: 'partId', required: true, kind: 'referenceId' },
@@ -3619,27 +3636,49 @@ export const TAPER_PART_DECLARATION: EditCommandDeclaration = {
       kind: 'enum',
       values: EDIT_AXIS_VALUES,
       description:
-        'Axial direction along which the taper interpolates (part-local x, y or z). Axial coordinates are retained verbatim.',
+        'Axial direction along which the taper interpolates (part-local x, y or z). Axial coordinates are retained verbatim. Profile scale pairs follow the S02 cyclic transverse order for this axis (z: [x, y], x: [y, z], y: [z, x]).',
     },
     {
       name: 'startFactor',
-      required: true,
+      required: false,
       kind: 'number',
       minimum: 0,
       description:
-        'Positive transverse scale at the minimum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor).',
+        'Legacy form: positive transverse scale at the minimum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor). Required together with endFactor, and must not be combined with profile (invalid-taper-form).',
     },
     {
       name: 'endFactor',
-      required: true,
+      required: false,
       kind: 'number',
       minimum: 0,
       description:
-        'Positive transverse scale at the maximum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor).',
+        'Legacy form: positive transverse scale at the maximum axial extreme (finite and > 0; zero/negative/non-finite reject invalid-taper-factor). Required together with startFactor, and must not be combined with profile (invalid-taper-form).',
+    },
+    {
+      name: 'profile',
+      required: false,
+      kind: 'taperProfileList',
+      description:
+        'Profile form (M01): 2-64 knots {t, scale: [a, b], in?, out?} at strictly increasing normalized axial positions including both endpoints 0 and 1. scale (and each bezier handle) is a finite strictly positive transverse scale pair in S02 (u, v) order for axis. Must not be combined with startFactor/endFactor (invalid-taper-form). A profile peaking inside the interval bulges the part.',
+    },
+    {
+      name: 'interpolation',
+      required: false,
+      kind: 'enum',
+      values: TAPER_PART_INTERPOLATION_VALUES,
+      description:
+        'Profile form only: D02 interpolation between profile knots (linear default, smooth, catmull-rom, bezier; bezier requires out/in handles on each gap). Without profile it rejects invalid-taper-form; other values reject invalid-taper-interpolation.',
+    },
+    {
+      name: 'region',
+      required: false,
+      kind: 'taperRegion',
+      description:
+        'Profile form only: shared falloff region {axis, min, max, falloff?} in part-local units gating the taper by region weight (0 outside, smoothstep through each fade, 1 beyond). min < max and 0 <= falloff <= half the region span (falloff defaults to 0, selecting the inclusive interval); omission means full weight. Without profile it rejects invalid-taper-form; malformed regions reject invalid-taper-region.',
     },
   ],
   description:
-    'Taper one part along an axis (G02): each vertex keeps its axial coordinate; its normalized axial position t in [0,1] linearly interpolates the transverse scale factor between startFactor (at the minimum extreme) and endFactor (at the maximum), applied about the transverse bounds centre. Topology, face ids, UV correspondence and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); factors must be finite and positive (invalid-taper-factor). A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry leaving the document unchanged. Equal start/end factors of 1 are a no-op, as is a degenerate (zero-extent) axis. One undo step.',
+    'Taper one part along an axis, in either of two forms. Legacy form (G02): startFactor + endFactor linearly interpolate one transverse scale factor between the minimum and maximum axial extremes. Profile form (M01): profile knots {t, scale: [a, b]} with a D02 interpolation (default linear) scale the two transverse axes independently — in S02 (u, v) order for the axis (z: [x, y], x: [y, z], y: [z, x]) — about the transverse bounds centres, optionally gated by a shared falloff region; a profile peaking inside the interval bulges the part. The forms must not be combined (invalid-taper-form), and interpolation/region require the profile form. Each vertex keeps its axial coordinate; an omitted region means full weight. Topology, face ids, UV correspondence and paint are preserved; only positions change. partId must name an existing unlocked part (unknown-part / part-locked); legacy factors and profile scales must be finite and positive. A result that would collapse or invert any previously non-degenerate face, evaluate to a nonpositive scale, or overflow to non-finite positions, rejects with collapsed-geometry leaving the document unchanged. Identity scales are a no-op, as is a degenerate (zero-extent) axis. One undo step.',
 }
 
 /** `bend-part`: circular-arc bend along a longitudinal axis (G03). */
@@ -4861,7 +4900,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'taper-part',
-    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). startFactor/endFactor must be finite and > 0 (invalid-taper-factor; zero rejects). Each vertex keeps its axial coordinate; t is its normalized axial position over the part bounds extremes (factors interpolate linearly start->end) and the two transverse axes scale about their bounds centres. Topology, face ids, UVs and paint are preserved; only positions change. A degenerate zero-extent axis or start=end=1 is a no-op after target validation. A tapered face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on startFactor before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). Exactly one form: legacy startFactor+endFactor (finite and > 0, invalid-taper-factor; zero rejects) or profile (2-64 knots {t, scale:[a,b], in?, out?} with strictly increasing t including endpoints 0 and 1, finite strictly positive scale/handle pairs, invalid-taper-profile; D02 interpolation, linear default, invalid-taper-interpolation for other modes, bezier requires out/in handles per gap). Mixing forms, or interpolation/region without profile, rejects invalid-taper-form on the offending field. Scale pairs follow the S02 cyclic transverse order for axis (z:[x,y], x:[y,z], y:[z,x]); a profile peaking inside the interval bulges the part. Optional region {axis,min,max,falloff?} (profile form only) gates by smoothstep weights: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-taper-region), zero falloff selects the inclusive interval, omission is full weight. Each vertex keeps its axial coordinate; t is its normalized axial position over the part bounds extremes (legacy factors interpolate linearly start->end; profile scales interpolate per D02) and the two transverse axes scale about their bounds centres, blended toward identity by the region weight. Topology, face ids, UVs and paint are preserved; only positions change. A degenerate zero-extent axis or start=end=1 is a no-op after target validation. A tapered face whose normal collapses or inverts relative to its source normal (previously non-degenerate), a nonpositive interpolated scale, or a non-finite result, rejects collapsed-geometry (on startFactor in the legacy form, on profile in the profile form) before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
   },
   {
     command: 'distribute-details',
@@ -5558,6 +5597,51 @@ function scalarRangeSchema(): Record<string, unknown> {
   }
 }
 
+/** Positive transverse scale pair schema used by `taper-part` profile knots. */
+function taperScalePairSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: 2,
+    maxItems: 2,
+    items: { type: 'number', exclusiveMinimum: 0 },
+  }
+}
+
+/** `{t, scale, in?, out?}` knot list schema used by the `taper-part` profile. */
+function taperProfileListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: MIN_TAPER_PROFILE_KNOTS,
+    maxItems: MAX_TAPER_PROFILE_KNOTS,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['t', 'scale'],
+      properties: {
+        t: { type: 'number', minimum: 0, maximum: 1 },
+        scale: taperScalePairSchema(),
+        in: taperScalePairSchema(),
+        out: taperScalePairSchema(),
+      },
+    },
+  }
+}
+
+/** Shared falloff region schema used by the `taper-part` profile form. */
+function taperRegionSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['axis', 'min', 'max'],
+    properties: {
+      axis: { type: 'string', enum: [...EDIT_AXIS_VALUES] },
+      min: { type: 'number' },
+      max: { type: 'number' },
+      falloff: { type: 'number', minimum: 0 },
+    },
+  }
+}
+
 /** The published JSON Schema fragment for one declared field. */
 function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
   const refDef = REF_KIND_TO_DEF[field.kind]
@@ -5602,6 +5686,12 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'scalarRange':
         schema = scalarRangeSchema()
+        break
+      case 'taperProfileList':
+        schema = taperProfileListSchema()
+        break
+      case 'taperRegion':
+        schema = taperRegionSchema()
         break
       case 'faceSelector':
         schema = faceSelectorSchema()
