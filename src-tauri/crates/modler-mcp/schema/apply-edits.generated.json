@@ -96,7 +96,8 @@
     "panelize-quad",
     "wrap-around",
     "add-mesh",
-    "create-shape"
+    "create-shape",
+    "create-surface"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -428,6 +429,9 @@
             },
             {
               "$ref": "#/$defs/createShape"
+            },
+            {
+              "$ref": "#/$defs/createSurface"
             }
           ]
         }
@@ -6268,6 +6272,105 @@
           }
         },
         "description": "Creates one editable parametric solid as a single part through the strict `shape` discriminator. Variants: \"superellipsoid\" — latitude phi in rings intervals from -90 to 90 degrees, longitude theta in segments intervals about +Y, with x = (width/2)*sp(cos phi, latitudeExponent)*sp(sin theta, longitudeExponent), z = (depth/2)*sp(cos phi, latitudeExponent)*sp(cos theta, longitudeExponent) and y = (height/2)*sp(sin phi, latitudeExponent), where sp is the signed power sign(v)*|v|^e over snapped trig values; theta 0 is +Z; both exponents at 1 (the defaults) yield a plain ellipsoid and below 1 squares the silhouette off; topology is one shared vertex at each pole (+Y/-Y), rings-1 intermediate rings, triangle pole fans and quad bands with a modular wrapped seam (no duplicated seam vertices); counts vertices 2+(rings-1)*segments, faces rings*segments, corners segments*(4*rings-2). \"rounded-box\" — a width x height XY outline with four independent cornerRadii (CCW from the bottom-left corner; radius 0 is one sharp corner; each rounded corner is cornerSteps arc intervals between its tangent points, shared tangent endpoints emitted once, overlapping adjacent radii reject) extruded along Z by depth, centred on the origin; topology is two contour rings with side quads and one ngon cap per end (loop at most 28 points, under the 32-corner cap), faces wind outward; counts vertices 2*loopPoints, faces loopPoints+2, corners 6*loopPoints; all-zero radii give a plain box. \"corner-wedge\" — a width x depth footprint centred on the origin rising cornerHeights (CCW in XZ from (-width/2,-depth/2)) above a base plane at local y=0 instead of height; sides are planar trapezoid quads, the bottom is one quad, and the top is one quad when all heights are equal or two triangles split along the first-to-third diagonal (corners 0-2) when they differ; counts vertices 8, faces 6 (equal) or 7 (unequal), corners 24 or 26. All variants wind faces outward. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, names \"Superellipsoid\" / \"Rounded Box\" / \"Corner Wedge\" per variant). Generation is preflighted with arithmetic counts before anything is allocated: this command's faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights) and leaves the document unchanged. The whole shape is one undo step."
+      },
+      "createSurface": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "position",
+          "points",
+          "uSegments",
+          "vSegments"
+        ],
+        "properties": {
+          "type": {
+            "const": "create-surface"
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked on the working copy before any mesh id is created; the whole batch rolls back). Later commands in the same batch may address the new part by it. Omitted: the legacy generated id is used unchanged."
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "baseColor": {
+            "$ref": "#/$defs/color"
+          },
+          "parentGroupId": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/referenceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional parent group id; null or omitted means the scene root."
+          },
+          "points": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 32,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 32,
+              "items": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "minimum": -1000000,
+                  "maximum": 1000000
+                }
+              }
+            },
+            "description": "Rectangular control net points[u][v] of finite [x, y, z] triples in part-local space: 2-32 rows (u controls) and 2-32 columns (v controls), every row the same length. Ragged nets, malformed triples and non-finite coordinates are invalid-surface-points."
+          },
+          "uSegments": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256,
+            "description": "Sample intervals along U, a safe integer from 1 to 256; otherwise invalid-segments. Open U has uSegments+1 samples; wrapped U has uSegments samples (the repeated endpoint is omitted)."
+          },
+          "vSegments": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256,
+            "description": "Sample intervals along V, a safe integer from 1 to 256; otherwise invalid-segments. Open V has vSegments+1 samples; wrapped V has vSegments samples (the repeated endpoint is omitted)."
+          },
+          "wrapU": {
+            "type": "boolean",
+            "description": "When true, U samples join by index modulo the U sample count (one seam, no duplicated seam ring). A wrapped axis needs at least 3 controls and 3 samples; otherwise invalid-surface-wrap. Defaults to false (open, both endpoints retained). A non-boolean is invalid-surface-wrap."
+          },
+          "wrapV": {
+            "type": "boolean",
+            "description": "When true, V samples join by index modulo the V sample count (one seam, no duplicated seam ring). A wrapped axis needs at least 3 controls and 3 samples; otherwise invalid-surface-wrap. Defaults to false (open, both endpoints retained). A non-boolean is invalid-surface-wrap."
+          },
+          "interpolation": {
+            "enum": [
+              "linear",
+              "catmull-rom"
+            ],
+            "description": "Sampling mode: \"linear\" (piecewise bilinear between controls) or \"catmull-rom\" (tensor-product cubic Hermite with centered-secant tangents; periodic tangents on wrapped axes). Defaults to \"linear\". Any other value is invalid-surface-interpolation."
+          },
+          "smoothShading": {
+            "type": "boolean",
+            "description": "When true, every face is tagged smooth. Defaults to flat. A non-boolean is invalid-smooth-shading."
+          }
+        },
+        "description": "Creates one editable parametric surface part by sampling a rectangular control net points[u][v] (2-32 finite triples per axis) rows then columns with the D02 profile helpers: \"linear\" is piecewise bilinear, \"catmull-rom\" is tensor-product cubic Hermite. Open axes include both endpoints (segments+1 samples, both boundary rows/columns retained); wrapped axes (wrapU/wrapV, each needing at least 3 controls and 3 samples) omit the repeated endpoint and join by index modulo the sample counts, so a wrapped sleeve has exactly one seam and no duplicated seam ring. Cells wind in increasing U then V order; planar cells stay native quads and nonplanar cells split deterministically along the first-to-third diagonal into two triangles. Counts are charged worst-case before any interpolation: samples (wrapU ? uSegments : uSegments+1) * (wrapV ? vSegments : vSegments+1), cells uSegments*vSegments, faces 2*cells, corners 6*cells. Collapsed cells (zero-length edge or near-zero area) reject as collapsed-surface-cell and reversed bow-tie cells as reversed-surface-cell on points. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-surface-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, name \"Surface\"). Generation is preflighted with worst-case arithmetic counts before anything is allocated: this command's worst-case faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on uSegments and leaves the document unchanged. The whole surface is one undo step."
       }
     }
   }

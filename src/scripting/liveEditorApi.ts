@@ -245,6 +245,13 @@ import {
   normalizeCornerWedgeSpec,
   normalizeRoundedBoxSpec,
 } from '../editor/procedural/cornerShapes'
+import {
+  ControlSurfaceError,
+  buildControlSurfaceIndexedMesh,
+  countControlSurfaceGeometry,
+  createControlSurfacePart,
+  normalizeControlSurfaceSpec,
+} from '../editor/procedural/controlSurface'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -1018,6 +1025,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'scatter-parts',
   'create-arc',
   'create-shape',
+  'create-surface',
   'lathe-profile',
   'sweep-profile',
   'extrude-profile',
@@ -5243,6 +5251,154 @@ function applyCreateShape(
     const field =
       first.path === commandPath
         ? 'shape'
+        : first.path.startsWith(`${commandPath}.`)
+          ? first.path.slice(commandPath.length + 1)
+          : first.path
+    fail(issue(code, first.path, index, field, first.message))
+  }
+  const part = built.part
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+/**
+ * `create-surface` (S01): the strict control-net creation path. The DSL
+ * validator has already checked the grid shape, segment counts, wrap
+ * minima and interpolation mode, so normalization here deep-copies the
+ * points and resolves defaults. Worst-case counts (2 faces / 6 corners
+ * per cell) are arithmetic-only and preflighted against the shared
+ * expansion budgets BEFORE any vertex array is allocated; the sampled
+ * geometry is then validated through the builder (which rejects
+ * collapsed/reversed cells with surface codes on `points`) and the part
+ * itself built through the generatedMesh gate, exactly like add-mesh.
+ */
+function applyCreateSurface(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-surface' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'surface', baseRevision, index, commandPath,
+  )
+  const placement = {
+    position: cloneVec3(command.position),
+    rotation: command.rotation
+      ? normalizeQuaternion(command.rotation)
+      : undefined,
+    scale: command.scale ? cloneVec3(command.scale) : undefined,
+    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+    smoothShading: command.smoothShading,
+  }
+  const spec = normalizeControlSurfaceSpec({
+    points: command.points,
+    uSegments: command.uSegments,
+    vSegments: command.vSegments,
+    wrapU: command.wrapU,
+    wrapV: command.wrapV,
+    interpolation: command.interpolation,
+  })
+  const counts = countControlSurfaceGeometry(spec)
+  // Preflight the shared expansion budgets before creating anything:
+  // worst-case faces against the per-command cap, and parts/faces/work
+  // summed with earlier batch commands against the batch caps.
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `create-surface would generate up to ${counts.faces} faces (worst-case cell splits), exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.uSegments`,
+        index,
+        'uSegments',
+        exceeded,
+      ),
+    )
+  }
+  // Sample once for the surface-specific geometry codes (collapsed /
+  // reversed cells, nonfinite samples) before the generatedMesh gate;
+  // counts above already bound this work.
+  try {
+    buildControlSurfaceIndexedMesh(spec, { smoothShading: command.smoothShading })
+  } catch (error) {
+    if (error instanceof ControlSurfaceError) {
+      const code: EditDslIssueCode =
+        error.code === 'collapsed-surface-cell'
+          ? 'collapsed-surface-cell'
+          : error.code === 'reversed-surface-cell'
+            ? 'reversed-surface-cell'
+            : error.code === 'expansion-budget-exceeded'
+              ? 'expansion-budget-exceeded'
+              : 'invalid-mesh'
+      const field = error.code === 'expansion-budget-exceeded' ? 'uSegments' : 'points'
+      fail(issue(code, `${commandPath}.${field}`, index, field, error.message))
+    }
+    throw error
+  }
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  // Element ids (`${id}-vN` / `${id}-fN`) must be globally safe: seed the
+  // builder with every id namespace in the working document so any
+  // candidate collision suffix-shifts the whole prefix deterministically.
+  const occupiedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+    ...working.textures.map((texture) => texture.id),
+    ...(working.materials ?? []).map((material) => material.id),
+    ...working.clips.map((clip) => clip.id),
+  ])
+  for (const part of working.parts) {
+    for (const vertex of part.mesh.vertices) occupiedIds.add(vertex.id)
+    for (const face of part.mesh.faces) occupiedIds.add(face.id)
+  }
+  const built = createControlSurfacePart({
+    id,
+    name: command.name ?? 'Surface',
+    parentGroupId,
+    ...placement,
+    points: spec.points,
+    uSegments: spec.uSegments,
+    vSegments: spec.vSegments,
+    wrapU: spec.wrapU,
+    wrapV: spec.wrapV,
+    interpolation: spec.interpolation,
+    occupiedIds,
+    path: commandPath,
+  })
+  if (!built.ok) {
+    const first = built.issues[0]
+    const code = first.reason === 'invalid-topology'
+      ? 'invalid-topology'
+      : first.reason === 'expansion-budget-exceeded'
+        ? 'expansion-budget-exceeded'
+        : 'invalid-mesh'
+    const field =
+      first.path === commandPath
+        ? 'points'
         : first.path.startsWith(`${commandPath}.`)
           ? first.path.slice(commandPath.length + 1)
           : first.path
@@ -18733,6 +18889,7 @@ function linkedInstanceGuard(
     case 'connect-points':
     case 'create-arc':
     case 'create-shape':
+    case 'create-surface':
     case 'lathe-profile':
     case 'sweep-profile':
     case 'loft-profile':
@@ -19662,6 +19819,8 @@ function applyPlannedCommand(
       return applyCreateArc(working, command, index, baseRevision, affected)
     case 'create-shape':
       return applyCreateShape(working, command, index, baseRevision, affected)
+    case 'create-surface':
+      return applyCreateSurface(working, command, index, baseRevision, affected)
     case 'lathe-profile':
       return applyCreateLathe(working, command, index, baseRevision, affected)
     case 'sweep-profile':
@@ -19808,7 +19967,9 @@ function accountGeneratedExpansion(
         ? 'count'
         : command.type === 'create-arc'
           ? 'arcSegments'
-          : command.type === 'create-shape'
+          : command.type === 'create-surface'
+            ? 'uSegments'
+            : command.type === 'create-shape'
             ? command.shape === 'rounded-box'
               ? 'cornerSteps'
               : command.shape === 'corner-wedge'
@@ -20104,10 +20265,12 @@ type PreviewOutcome =
   | { readonly ok: false; readonly failure: SceneRenderFailure }
 
 /**
- * Previewable command types (V06 transforms, extended by V07, G05, D01):
+ * Previewable command types (V06 transforms, extended by V07, G05, D01,
+ * S01):
  * pure synchronous add, paint and key operations only, plus `add-mesh`
- * (G05) and the profile creators `create-arc`, `lathe-profile`,
- * `extrude-profile`, `sweep-profile` and `loft-profile` (D01). The
+ * (G05), the profile creators `create-arc`, `lathe-profile`,
+ * `extrude-profile`, `sweep-profile` and `loft-profile` (D01),
+ * `create-shape` (audited at D03) and `create-surface` (S01). The
  * canonical planner is copy-on-write for these families
  * (paint slices texture pixels, clip/key writes clone clips, adds append
  * fresh parts, and `add-mesh` appends one freshly built part — its
@@ -20119,7 +20282,10 @@ type PreviewOutcome =
  * calls — resolving its parent and caller-chosen partId on the working
  * document, so planning on the committed
  * document can never leak pixels, keys or ids into the session — a later
- * failing command discards the whole working copy. The preview digest
+ * failing command discards the whole working copy. S01 audit:
+ * `create-surface` likewise only counts worst-case geometry, pre-samples
+ * it purely for cell validation, and builds one fresh part on the working
+ * copy. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,
@@ -20134,6 +20300,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'add-mesh',
   'create-arc',
   'create-shape',
+  'create-surface',
   'lathe-profile',
   'extrude-profile',
   'sweep-profile',
@@ -20204,7 +20371,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, lathe-profile, extrude-profile, sweep-profile, loft-profile, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, paint and key commands only)`,
       )
     }
   }

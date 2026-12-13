@@ -248,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 108 defs', () => {
+  it('is the full published apply schema, envelope and all 109 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 96 command defs, in declaration order after the shared set.
+    // 12 shared defs + 97 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -388,6 +388,7 @@ describe('generated MCP apply_edits schema', () => {
       'wrap-around',
       'add-mesh',
       'create-shape',
+      'create-surface',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1631,6 +1632,27 @@ describe('generated MCP apply_edits schema', () => {
           rings: 6,
           smoothShading: true,
         },
+        {
+          type: 'create-surface',
+          position: { x: 0, y: 0, z: 0 },
+          points: [
+            [
+              [0, 0, 0],
+              [1, 0, 0],
+              [2, 0, 0],
+            ],
+            [
+              [0, 1, 1],
+              [1, 1, 1],
+              [2, 1, 1],
+            ],
+          ],
+          uSegments: 2,
+          vSegments: 4,
+          wrapV: false,
+          interpolation: 'catmull-rom',
+          smoothShading: true,
+        },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
@@ -1640,7 +1662,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 96
+    // The generated catalog describes the same batch: the demo covers all 97
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

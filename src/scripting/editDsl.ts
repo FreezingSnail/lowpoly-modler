@@ -113,6 +113,14 @@
  *   four corner heights above its base with a deterministically split
  *   warped top) with add-part placement and count-first budget
  *   preflight; exponent 1 is a plain ellipsoid.
+ * - `create-surface` samples one rectangular control net (`points[u][v]`)
+ *   rows then columns with the D02 helpers (linear bilinear or
+ *   tensor-product Catmull-Rom) into one editable surface part: open axes
+ *   retain both endpoints, wrapped axes (`wrapU`/`wrapV`) omit the
+ *   repeated endpoint and join by index so a sleeve has one seam;
+ *   planar cells stay quads, nonplanar cells split along the
+ *   first-to-third diagonal, with worst-case counts preflighted before
+ *   interpolation.
  * - `lathe-profile` revolves one `(radius, height)` profile polyline
  *   about local +Y into a single editable lathed part (stepped tubular
  *   silhouettes and hollow cups), with axis-pole fans, optional closure
@@ -235,6 +243,12 @@ import {
   CREATE_ARC_DECLARATION,
   CREATE_SHAPE_DECLARATION,
   CREATE_SHAPE_VALUES,
+  CREATE_SURFACE_DECLARATION,
+  MAX_SURFACE_CONTROL_AXIS,
+  MAX_SURFACE_SEGMENTS,
+  MIN_SURFACE_CONTROL_AXIS,
+  MIN_SURFACE_SEGMENTS,
+  SURFACE_INTERPOLATION_VALUES,
   MAX_SUPERELLIPSOID_EXPONENT,
   MAX_SUPERELLIPSOID_RINGS,
   MAX_SUPERELLIPSOID_SEGMENTS,
@@ -416,6 +430,11 @@ export {
   MAX_ARC_SPAN_DEGREES,
   MAX_ARC_TUBE_SEGMENTS,
   CREATE_SHAPE_VALUES,
+  MAX_SURFACE_CONTROL_AXIS,
+  MAX_SURFACE_SEGMENTS,
+  MIN_SURFACE_CONTROL_AXIS,
+  MIN_SURFACE_SEGMENTS,
+  SURFACE_INTERPOLATION_VALUES,
   CORNER_COUNT,
   MAX_CORNER_STEPS,
   MAX_ROUNDED_LOOP_POINTS,
@@ -2625,6 +2644,66 @@ export interface CreateShapeCommand {
 }
 
 /**
+ * Create one editable parametric surface by sampling a rectangular
+ * control net (S01), rows then columns, with the D02 profile helpers.
+ *
+ * Placement follows `add-part` exactly; the part id is deterministic
+ * (`part-surface-r{baseRevision}-{index}`) unless a caller-supplied
+ * `partId` is given, and element ids derive from it through the
+ * generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
+ *
+ * `points[u][v]` holds 2-32 finite triples per axis, every row the same
+ * length. `uSegments`/`vSegments` are 1-256 sample intervals per axis:
+ * an open axis has segments+1 samples (both endpoints retained), a
+ * wrapped axis (`wrapU`/`wrapV`, needing at least 3 controls and 3
+ * samples) has segments samples and joins by index modulo the sample
+ * counts — one seam, no duplicated seam ring. `interpolation` is
+ * `linear` (piecewise bilinear, the default) or `catmull-rom`
+ * (tensor-product cubic Hermite). Cells wind in increasing U then V;
+ * planar cells stay native quads, nonplanar cells split along the
+ * first-to-third diagonal. Worst-case counts (samples, cells, 2 faces
+ * and 6 corners per cell) are preflighted before interpolation;
+ * collapsed cells reject as `collapsed-surface-cell` and reversed
+ * bow-tie cells as `reversed-surface-cell` on `points`.
+ */
+export interface CreateSurfaceCommand {
+  type: 'create-surface'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the generated
+   * id (`part-surface-r{baseRevision}-{index}`).
+   */
+  partId?: string
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Surface". */
+  name?: string
+  /** Optional solid RGBA base colour for every face. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Rectangular control net indexed `points[u][v]` of finite triples. */
+  points: [number, number, number][][]
+  /** Sample intervals along U: integer 1..256 (>= 3 when wrapU). */
+  uSegments: number
+  /** Sample intervals along V: integer 1..256 (>= 3 when wrapV). */
+  vSegments: number
+  /** Join U by index modulo the sample count; defaults to open. */
+  wrapU?: boolean
+  /** Join V by index modulo the sample count; defaults to open. */
+  wrapV?: boolean
+  /** `linear` or `catmull-rom`; defaults to `linear`. */
+  interpolation?: 'linear' | 'catmull-rom'
+  /** Tags every face smooth when true; defaults to flat. */
+  smoothShading?: boolean
+}
+
+/**
  * Create one editable lathed part: a `(radius, height)` profile polyline
  * revolved about local +Y through the part origin, as a single part.
  *
@@ -3337,6 +3416,7 @@ export type EditCommand =
   | ScatterPartsCommand
   | CreateArcCommand
   | CreateShapeCommand
+  | CreateSurfaceCommand
   | LatheProfileCommand
   | SweepProfileCommand
   | ExtrudeProfileCommand
@@ -5496,6 +5576,11 @@ export type EditDslIssueCode =
   | 'invalid-arc-tube-radius'
   | 'invalid-arc-span'
   | 'invalid-arc-caps'
+  | 'invalid-surface-points'
+  | 'invalid-surface-wrap'
+  | 'invalid-surface-interpolation'
+  | 'collapsed-surface-cell'
+  | 'reversed-surface-cell'
   | 'invalid-exponent'
   | 'invalid-corner-radius'
   | 'invalid-corner-height'
@@ -5841,6 +5926,9 @@ const LATHE_PROFILE_FIELDS = LATHE_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_SHAPE_FIELDS = CREATE_SHAPE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_SURFACE_FIELDS = CREATE_SURFACE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const WRAP_AROUND_FIELDS = WRAP_AROUND_DECLARATION.fields.map(
@@ -12879,6 +12967,264 @@ function validateCreateArc(
   }
 }
 
+function validateCreateSurface(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_SURFACE_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  // Rectangular control net: row/column counts first, then ragged rows,
+  // then per-triple finiteness (mirrors the builder's normalize order).
+  let rowCount: number | null = null
+  let columnCount: number | null = null
+  if (!('points' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.points`, commandIndex, 'points', 'missing points'),
+    )
+  } else if (!Array.isArray(command.points)) {
+    issues.push(
+      issue(
+        'invalid-surface-points',
+        `${path}.points`,
+        commandIndex,
+        'points',
+        `expected points to be an array of ${MIN_SURFACE_CONTROL_AXIS}-${MAX_SURFACE_CONTROL_AXIS} rows`,
+      ),
+    )
+  } else {
+    const rows = command.points
+    rowCount = rows.length
+    if (rows.length < MIN_SURFACE_CONTROL_AXIS || rows.length > MAX_SURFACE_CONTROL_AXIS) {
+      issues.push(
+        issue(
+          'invalid-surface-points',
+          `${path}.points`,
+          commandIndex,
+          'points',
+          `expected points to hold ${MIN_SURFACE_CONTROL_AXIS}-${MAX_SURFACE_CONTROL_AXIS} rows; got ${rows.length}`,
+        ),
+      )
+    }
+    for (let u = 0; u < rows.length; u += 1) {
+      const row: unknown = rows[u]
+      if (
+        !Array.isArray(row) ||
+        row.length < MIN_SURFACE_CONTROL_AXIS ||
+        row.length > MAX_SURFACE_CONTROL_AXIS
+      ) {
+        issues.push(
+          issue(
+            'invalid-surface-points',
+            `${path}.points[${u}]`,
+            commandIndex,
+            `points[${u}]`,
+            `expected points[${u}] to hold ${MIN_SURFACE_CONTROL_AXIS}-${MAX_SURFACE_CONTROL_AXIS} columns; got ${Array.isArray(row) ? row.length : typeof row}`,
+          ),
+        )
+        continue
+      }
+      if (columnCount === null) {
+        columnCount = row.length
+      } else if (row.length !== columnCount) {
+        issues.push(
+          issue(
+            'invalid-surface-points',
+            `${path}.points[${u}]`,
+            commandIndex,
+            `points[${u}]`,
+            `ragged control net: expected ${columnCount} columns like the first row; got ${row.length}`,
+          ),
+        )
+        continue
+      }
+      for (let v = 0; v < row.length; v += 1) {
+        const point: unknown = row[v]
+        if (!Array.isArray(point) || point.length !== 3) {
+          issues.push(
+            issue(
+              'invalid-surface-points',
+              `${path}.points[${u}][${v}]`,
+              commandIndex,
+              `points[${u}][${v}]`,
+              `expected points[${u}][${v}] to be an [x, y, z] triple`,
+            ),
+          )
+          continue
+        }
+        for (let k = 0; k < 3; k += 1) {
+          if (!isFiniteNumber(point[k])) {
+            issues.push(
+              issue(
+                'invalid-surface-points',
+                `${path}.points[${u}][${v}][${k}]`,
+                commandIndex,
+                `points[${u}][${v}][${k}]`,
+                `expected points[${u}][${v}][${k}] to be a finite number`,
+              ),
+            )
+            break
+          }
+        }
+      }
+    }
+    if (columnCount === null && rows.length > 0 && Array.isArray(rows[0])) {
+      columnCount = (rows[0] as unknown[]).length
+    }
+  }
+
+  const segmentValue = (field: 'uSegments' | 'vSegments'): number | null => {
+    if (!(field in command)) {
+      issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+      return null
+    }
+    const value = command[field]
+    if (
+      typeof value !== 'number' ||
+      !Number.isSafeInteger(value) ||
+      value < MIN_SURFACE_SEGMENTS ||
+      value > MAX_SURFACE_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a safe integer in the ${MIN_SURFACE_SEGMENTS}-${MAX_SURFACE_SEGMENTS} range`,
+        ),
+      )
+      return null
+    }
+    return value as number
+  }
+  const uSegments = segmentValue('uSegments')
+  const vSegments = segmentValue('vSegments')
+
+  const wrapValue = (field: 'wrapU' | 'wrapV'): boolean => {
+    if (!(field in command)) return false
+    if (typeof command[field] !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-surface-wrap',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a boolean`,
+        ),
+      )
+      return false
+    }
+    return command[field] as boolean
+  }
+  const wrapU = wrapValue('wrapU')
+  const wrapV = wrapValue('wrapV')
+  if (wrapU && rowCount !== null && rowCount < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapU`,
+        commandIndex,
+        'wrapU',
+        'a wrapped U axis needs at least 3 controls',
+      ),
+    )
+  }
+  if (wrapU && uSegments !== null && uSegments < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapU`,
+        commandIndex,
+        'wrapU',
+        'a wrapped U axis needs at least 3 samples',
+      ),
+    )
+  }
+  if (wrapV && columnCount !== null && columnCount < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapV`,
+        commandIndex,
+        'wrapV',
+        'a wrapped V axis needs at least 3 controls',
+      ),
+    )
+  }
+  if (wrapV && vSegments !== null && vSegments < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapV`,
+        commandIndex,
+        'wrapV',
+        'a wrapped V axis needs at least 3 samples',
+      ),
+    )
+  }
+
+  if ('interpolation' in command) {
+    const value = command.interpolation
+    if (
+      typeof value !== 'string' ||
+      !(SURFACE_INTERPOLATION_VALUES as readonly string[]).includes(value)
+    ) {
+      issues.push(
+        issue(
+          'invalid-surface-interpolation',
+          `${path}.interpolation`,
+          commandIndex,
+          'interpolation',
+          `expected interpolation to be one of ${SURFACE_INTERPOLATION_VALUES.join(', ')}`,
+        ),
+      )
+    }
+  }
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-smooth-shading',
+        `${path}.smoothShading`,
+        commandIndex,
+        'smoothShading',
+        'expected a boolean smoothShading value',
+      ),
+    )
+  }
+}
+
 function validateCreateShape(
   command: Record<string, unknown>,
   path: string,
@@ -15950,6 +16296,9 @@ function validateCommand(
       return
     case 'create-shape':
       validateCreateShape(value, path, index, issues)
+      return
+    case 'create-surface':
+      validateCreateSurface(value, path, index, issues)
       return
     case 'lathe-profile':
       validateLatheProfile(value, path, index, issues)

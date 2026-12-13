@@ -260,6 +260,23 @@ export const MAX_ROUNDED_LOOP_POINTS = 32
 /** Corner count shared by the D05 rounded-box radii and wedge heights. */
 export const CORNER_COUNT = 4
 
+/**
+ * `create-surface` budgets (S01). Mirrors `MIN_SURFACE_CONTROL_AXIS` /
+ * `MAX_SURFACE_CONTROL_AXIS` / `MIN_SURFACE_SEGMENTS` /
+ * `MAX_SURFACE_SEGMENTS` / `SURFACE_INTERPOLATION_VALUES` in
+ * `src/editor/procedural/controlSurface.ts` (kept dependency-free here so
+ * the generator can evaluate this module); `controlSurface.test.ts` pins
+ * the two sets equal. `MAX_SURFACE_COORDINATE` mirrors the generated-mesh
+ * local coordinate cap the builder enforces.
+ */
+export const MIN_SURFACE_CONTROL_AXIS = 2
+export const MAX_SURFACE_CONTROL_AXIS = 32
+export const MIN_SURFACE_SEGMENTS = 1
+export const MAX_SURFACE_SEGMENTS = 256
+export const MAX_SURFACE_COORDINATE = 1_000_000
+/** Interpolation modes accepted by `create-surface` (design S01). */
+export const SURFACE_INTERPOLATION_VALUES = ['linear', 'catmull-rom'] as const
+
 /** Shape variants accepted by `create-shape` (the strict discriminator). */
 export const CREATE_SHAPE_VALUES = ['superellipsoid', 'rounded-box', 'corner-wedge'] as const
 
@@ -507,6 +524,7 @@ export type EditFieldSchemaKind =
   | 'meshFaceList'
   | 'cornerRadiusList'
   | 'cornerHeightList'
+  | 'surfaceControlGrid'
   | 'referenceIdList'
   | 'enum'
   | 'const'
@@ -2821,6 +2839,82 @@ export const CREATE_SHAPE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable parametric solid as a single part through the strict `shape` discriminator. Variants: "superellipsoid" — latitude phi in rings intervals from -90 to 90 degrees, longitude theta in segments intervals about +Y, with x = (width/2)*sp(cos phi, latitudeExponent)*sp(sin theta, longitudeExponent), z = (depth/2)*sp(cos phi, latitudeExponent)*sp(cos theta, longitudeExponent) and y = (height/2)*sp(sin phi, latitudeExponent), where sp is the signed power sign(v)*|v|^e over snapped trig values; theta 0 is +Z; both exponents at 1 (the defaults) yield a plain ellipsoid and below 1 squares the silhouette off; topology is one shared vertex at each pole (+Y/-Y), rings-1 intermediate rings, triangle pole fans and quad bands with a modular wrapped seam (no duplicated seam vertices); counts vertices 2+(rings-1)*segments, faces rings*segments, corners segments*(4*rings-2). "rounded-box" — a width x height XY outline with four independent cornerRadii (CCW from the bottom-left corner; radius 0 is one sharp corner; each rounded corner is cornerSteps arc intervals between its tangent points, shared tangent endpoints emitted once, overlapping adjacent radii reject) extruded along Z by depth, centred on the origin; topology is two contour rings with side quads and one ngon cap per end (loop at most 28 points, under the 32-corner cap), faces wind outward; counts vertices 2*loopPoints, faces loopPoints+2, corners 6*loopPoints; all-zero radii give a plain box. "corner-wedge" — a width x depth footprint centred on the origin rising cornerHeights (CCW in XZ from (-width/2,-depth/2)) above a base plane at local y=0 instead of height; sides are planar trapezoid quads, the bottom is one quad, and the top is one quad when all heights are equal or two triangles split along the first-to-third diagonal (corners 0-2) when they differ; counts vertices 8, faces 6 (equal) or 7 (unequal), corners 24 or 26. All variants wind faces outward. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, names "Superellipsoid" / "Rounded Box" / "Corner Wedge" per variant). Generation is preflighted with arithmetic counts before anything is allocated: this command\'s faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights) and leaves the document unchanged. The whole shape is one undo step.',
 }
 
+/**
+ * `create-surface`: strict control-net surface creation (S01). Placement
+ * follows the common creation fields; the grid is sampled rows then
+ * columns with the D02 profile helpers.
+ */
+export const CREATE_SURFACE_DECLARATION: EditCommandDeclaration = {
+  type: 'create-surface',
+  schemaName: 'createSurface',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-surface' },
+    { name: 'position', required: true, kind: 'vec3' },
+    OPTIONAL_CREATION_PART_ID,
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    OPTIONAL_PARENT_GROUP_ID,
+    {
+      name: 'points',
+      required: true,
+      kind: 'surfaceControlGrid',
+      description:
+        'Rectangular control net points[u][v] of finite [x, y, z] triples in part-local space: 2-32 rows (u controls) and 2-32 columns (v controls), every row the same length. Ragged nets, malformed triples and non-finite coordinates are invalid-surface-points.',
+    },
+    {
+      name: 'uSegments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SURFACE_SEGMENTS,
+      maximum: MAX_SURFACE_SEGMENTS,
+      description:
+        'Sample intervals along U, a safe integer from 1 to 256; otherwise invalid-segments. Open U has uSegments+1 samples; wrapped U has uSegments samples (the repeated endpoint is omitted).',
+    },
+    {
+      name: 'vSegments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SURFACE_SEGMENTS,
+      maximum: MAX_SURFACE_SEGMENTS,
+      description:
+        'Sample intervals along V, a safe integer from 1 to 256; otherwise invalid-segments. Open V has vSegments+1 samples; wrapped V has vSegments samples (the repeated endpoint is omitted).',
+    },
+    {
+      name: 'wrapU',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, U samples join by index modulo the U sample count (one seam, no duplicated seam ring). A wrapped axis needs at least 3 controls and 3 samples; otherwise invalid-surface-wrap. Defaults to false (open, both endpoints retained). A non-boolean is invalid-surface-wrap.',
+    },
+    {
+      name: 'wrapV',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, V samples join by index modulo the V sample count (one seam, no duplicated seam ring). A wrapped axis needs at least 3 controls and 3 samples; otherwise invalid-surface-wrap. Defaults to false (open, both endpoints retained). A non-boolean is invalid-surface-wrap.',
+    },
+    {
+      name: 'interpolation',
+      required: false,
+      kind: 'enum',
+      values: SURFACE_INTERPOLATION_VALUES,
+      description:
+        'Sampling mode: "linear" (piecewise bilinear between controls) or "catmull-rom" (tensor-product cubic Hermite with centered-secant tangents; periodic tangents on wrapped axes). Defaults to "linear". Any other value is invalid-surface-interpolation.',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true, every face is tagged smooth. Defaults to flat. A non-boolean is invalid-smooth-shading.',
+    },
+  ],
+  description:
+    'Creates one editable parametric surface part by sampling a rectangular control net points[u][v] (2-32 finite triples per axis) rows then columns with the D02 profile helpers: "linear" is piecewise bilinear, "catmull-rom" is tensor-product cubic Hermite. Open axes include both endpoints (segments+1 samples, both boundary rows/columns retained); wrapped axes (wrapU/wrapV, each needing at least 3 controls and 3 samples) omit the repeated endpoint and join by index modulo the sample counts, so a wrapped sleeve has exactly one seam and no duplicated seam ring. Cells wind in increasing U then V order; planar cells stay native quads and nonplanar cells split deterministically along the first-to-third diagonal into two triangles. Counts are charged worst-case before any interpolation: samples (wrapU ? uSegments : uSegments+1) * (wrapV ? vSegments : vSegments+1), cells uSegments*vSegments, faces 2*cells, corners 6*cells. Collapsed cells (zero-length edge or near-zero area) reject as collapsed-surface-cell and reversed bow-tie cells as reversed-surface-cell on points. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-surface-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, name "Surface"). Generation is preflighted with worst-case arithmetic counts before anything is allocated: this command\'s worst-case faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on uSegments and leaves the document unchanged. The whole surface is one undo step.',
+}
+
 /** `sweep-profile`: one editable section swept along a bounded 3D polyline path. */
 export const SWEEP_PROFILE_DECLARATION: EditCommandDeclaration = {
   type: 'sweep-profile',
@@ -4229,6 +4323,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   WRAP_AROUND_DECLARATION,
   ADD_MESH_DECLARATION,
   CREATE_SHAPE_DECLARATION,
+  CREATE_SURFACE_DECLARATION,
 ]
 
 /**
@@ -4468,6 +4563,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'create-shape',
     rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). shape is the strict discriminator: missing is missing-field, a non-string or any value other than "superellipsoid", "rounded-box" or "corner-wedge" is invalid-shape, and fields are validated against the selected variant only (a field belonging to another variant, including height on "corner-wedge", is unknown-field at runtime). For "superellipsoid": width/height/depth are required finite numbers > 0 (invalid-dimensions); latitudeExponent/longitudeExponent are optional finite numbers in [0.25, 4] defaulting to 1 (invalid-exponent); segments is a required safe integer in 3..32 and rings a required safe integer in 2..64 (invalid-segments); smoothShading, when present, must be a boolean defaulting to flat (invalid-smooth-shading). Geometry: signed-power superellipsoid about +Y with half-dimensions, one shared vertex at each pole, rings-1 intermediate rings, triangle pole fans, quad bands and a modular wrapped seam (no duplicated seam vertices); both exponents at 1 yield a plain ellipsoid and faces wind outward. For "rounded-box": width/height/depth are required finite numbers > 0 (invalid-dimensions); cornerRadii is required, exactly four finite numbers >= 0 CCW from the bottom-left corner (BL, BR, TR, TL) — wrong length, non-finite or negative entries reject with invalid-corner-radius on cornerRadii (per-entry on cornerRadii[i]), as do adjacent radii overlapping their shared edge (sum beyond width for BL-BR/TR-TL or height for BR-TR/TL-BL; a sum exactly equal to the edge merges the shared tangent point once); cornerSteps is a required safe integer in 1..6 (invalid-segments); smoothShading tags side faces only, caps flat. Geometry: width x height XY outline with cornerSteps arc intervals per rounded corner (radius 0 emits one sharp corner, no duplicated tangent endpoints), extruded along Z by depth and centred on the origin, two contour rings with side quads and one ngon cap per end (loop at most 28 < 32), faces outward; all-zero radii give a plain box. For "corner-wedge": width/depth are required finite numbers > 0 (invalid-dimensions) and height is forbidden; cornerHeights is required, exactly four finite numbers > 0 above the base plane y=0 CCW in XZ from (-width/2, -depth/2) — malformed entries reject with invalid-corner-height on cornerHeights (per-entry on cornerHeights[i]); smoothShading tags every face. Geometry: planar trapezoid side quads and a bottom quad; the top is one quad when all heights are equal, otherwise two triangles split deterministically along the first-to-third diagonal (corners 0-2); faces wind outward. The part id is the optional caller-supplied partId when present (stable id, unique across parts and groups in the working document, duplicate-id on partId, and later commands in the batch may target the new part by it), otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive deterministically from it through the generated-mesh builder. Before allocating anything the command preflights arithmetic counts (superellipsoid vertices 2+(rings-1)*segments and faces rings*segments; rounded-box from the contour loop count; wedge 8 vertices, 6-7 faces) against the shared expansion budgets: its faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights) and publishes nothing.',
+  },
+  {
+    command: 'create-surface',
+    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document). points is a required rectangular control net points[u][v] of finite [x, y, z] triples: 2..32 rows and 2..32 columns, every row the same length — ragged nets, wrong axis counts, malformed triples and non-finite coordinates reject with invalid-surface-points (per entry on points[u][v][k]). uSegments and vSegments are required safe integers in 1..256 (invalid-segments); wrapU/wrapV, when present, must be booleans defaulting to false (invalid-surface-wrap), and a wrapped axis needs at least 3 controls and 3 samples on that axis (invalid-surface-wrap on wrapU/wrapV); interpolation, when present, must be "linear" or "catmull-rom" defaulting to "linear" (invalid-surface-interpolation); smoothShading a boolean defaulting to flat (invalid-smooth-shading). Geometry: rows then columns sampled with the D02 profile helpers (linear = piecewise bilinear, catmull-rom = tensor-product cubic Hermite with centered-secant tangents, periodic on wrapped axes); open axes keep both endpoints, wrapped axes omit the repeated endpoint and join by index modulo the sample counts (one seam, no duplicated seam ring); cells wind in increasing U then V, planar cells stay quads and nonplanar cells split along the first-to-third diagonal. Collapsed cells (zero-length edge or near-zero area) reject with collapsed-surface-cell on points and reversed bow-tie cells with reversed-surface-cell on points. The part id is the optional caller-supplied partId when present (stable id, unique across parts and groups in the working document, duplicate-id on partId, later commands may target it), otherwise generated exactly as add-part (`part-surface-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive deterministically from it through the generated-mesh builder. Before allocating anything the command preflights worst-case arithmetic counts (samples (wrapU ? uSegments : uSegments+1) * (wrapV ? vSegments : vSegments+1); cells uSegments*vSegments; faces 2*cells; corners 6*cells) against the shared expansion budgets: its worst-case faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on uSegments and publishes nothing.',
   },
   {
     command: 'sweep-profile',
@@ -5135,6 +5234,25 @@ function meshVertexListSchema(): Record<string, unknown> {
   }
 }
 
+function surfaceControlGridSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: MIN_SURFACE_CONTROL_AXIS,
+    maxItems: MAX_SURFACE_CONTROL_AXIS,
+    items: {
+      type: 'array',
+      minItems: MIN_SURFACE_CONTROL_AXIS,
+      maxItems: MAX_SURFACE_CONTROL_AXIS,
+      items: {
+        type: 'array',
+        minItems: 3,
+        maxItems: 3,
+        items: { type: 'number', minimum: -MAX_SURFACE_COORDINATE, maximum: MAX_SURFACE_COORDINATE },
+      },
+    },
+  }
+}
+
 function meshFaceListSchema(): Record<string, unknown> {
   return {
     type: 'array',
@@ -5477,6 +5595,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           maxItems: CORNER_COUNT,
           items: { type: 'number', exclusiveMinimum: 0 },
         }
+        break
+      case 'surfaceControlGrid':
+        schema = surfaceControlGridSchema()
         break
       case 'assetOrigin':
         schema = {

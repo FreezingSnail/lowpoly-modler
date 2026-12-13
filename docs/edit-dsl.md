@@ -1639,6 +1639,72 @@ creators. Its faces are ordinary editable faces: allocate paint with
 `make-face-paintable` and paint with `fill-face` / `draw-face-shape`
 in later commands, exactly like primitive faces.
 
+### `create-surface`
+
+Create one editable parametric surface part by sampling a rectangular
+control net (S01) rows then columns with the D02 profile helpers.
+Placement follows `add-part` exactly: `position` is required and
+`rotation` (identity), `scale` (unit), `name` (`Surface`), `baseColor`
+and `parentGroupId` are optional, and the part id is deterministic
+(`part-surface-r{baseRevision}-{index}`, collision-suffixed
+deterministically) unless an optional caller-chosen `partId` is supplied
+(D01, see `add-mesh`). Element ids derive from the part id through the
+generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
+
+```json
+{
+  "type": "create-surface",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "points": [
+    [[1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 0, -1]],
+    [[1, 2, 0], [0, 2, 1], [-1, 2, 0], [0, 2, -1]]
+  ],
+  "uSegments": 1,
+  "vSegments": 8,
+  "wrapV": true,
+  "interpolation": "linear",
+  "smoothShading": true
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
+| `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name defaults to `Surface`; a non-null parent must name an existing group). |
+| `partId` | Optional caller-supplied stable id (D01, see `add-mesh`); later commands in the batch may target the new part by it. |
+| `points` | Required rectangular control net `points[u][v]` of finite `[x, y, z]` triples in part-local space: 2–32 rows (u controls) and 2–32 columns (v controls), every row the same length. Ragged nets, wrong axis counts, malformed triples and non-finite coordinates are `invalid-surface-points` on `points` (per entry on `points[u][v]` / `points[u][v][k]`). |
+| `uSegments` / `vSegments` | Required sample intervals along U / V: safe integers from 1 to 256, otherwise `invalid-segments` on the field. |
+| `wrapU` / `wrapV` | Optional booleans (default open): when true, that axis joins by index modulo the sample count — the repeated endpoint is omitted and the seam is welded (one seam, no duplicated seam ring). A wrapped axis needs at least 3 controls and 3 samples, otherwise `invalid-surface-wrap` on the field; a non-boolean is also `invalid-surface-wrap`. |
+| `interpolation` | Optional: `"linear"` (piecewise bilinear, the default) or `"catmull-rom"` (tensor-product cubic Hermite with centered-secant tangents, periodic on wrapped axes). Any other value — including `"smooth"` and `"bezier"` — is `invalid-surface-interpolation`. |
+| `smoothShading` | Optional: when true, every face is tagged smooth. Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
+
+**Geometry.** Each row (fixed u control, varying v) is sampled at
+`vSegments` intervals, then each resulting column at `uSegments`
+intervals, using the D02 profile evaluators. Open axes include both
+endpoints (segments + 1 samples, so an open sheet retains both boundary
+rows and columns); wrapped axes omit the repeated endpoint (segments
+samples) and join cell indices modulo the sample counts. Cells wind in
+increasing U then V order. A planar cell stays one native quad; a
+nonplanar cell splits deterministically along the first-to-third
+diagonal (corners 0–2) into two triangles. Collapsed cells
+(zero-length edge or near-zero area) reject with
+`collapsed-surface-cell` on `points`, and reversed bow-tie cells with
+`reversed-surface-cell` on `points`; nothing is published on rejection.
+
+**Counts (preflighted before interpolation, worst-case splits).**
+Samples `(wrapU ? uSegments : uSegments + 1) * (wrapV ? vSegments : vSegments + 1)`
+(for 4×8 intervals: 45 open, 40 wrapped-V, 32 doubly wrapped); cells
+`uSegments * vSegments`; faces `2 * cells`; corners `6 * cells`. The
+counts are charged against the shared expansion budgets before anything
+is allocated: this command's worst-case faces against the per-command
+cap (4,096), and generated parts (512), faces (8,192) and work (32,768),
+summed with every earlier command in the batch. Over-budget input
+rejects with `expansion-budget-exceeded` on `uSegments` and publishes
+nothing. The surface is built through the generated-mesh validation
+gate, commits as one undo step, and is previewable via `previewBatch`
+on the same terms as the profile creators. Its faces are ordinary
+editable faces.
+
 ### `lathe-profile`
 
 Create one editable lathed part — a `(radius, height)` profile polyline
@@ -1976,7 +2042,7 @@ revision, history, selection, dirty state and change journal untouched
 on success and failure. Pass the returned `previewDigest` to
 `apply_edits` with the identical batch to commit exactly what was
 previewed (one undo step); a changed batch rejects `digest-mismatch`.
-The profile creators (`create-arc`, `create-shape`, `lathe-profile`,
+The profile creators (`create-arc`, `create-shape`, `create-surface`, `lathe-profile`,
 `extrude-profile`, `sweep-profile`, `loft-profile`) are previewable on
 the same terms
 (D01): each only counts its geometry against the expansion budgets and
