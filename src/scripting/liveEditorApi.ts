@@ -21409,7 +21409,14 @@ type PreviewOutcome =
  * stable id within the same batch) needs no new preview registration —
  * all three command types above are already audited copy-on-write paths,
  * so the whole compact batch previews through the canonical planner and
- * its digest commits exactly the forms that were drawn. The preview digest
+ * its digest commits exactly the forms that were drawn. D09 audit: the
+ * published `gallery-*` modeling examples (one `create-shape` per variant
+ * plus the `create-arc` torus) likewise need no new preview registration —
+ * `create-shape` and `create-arc` are already audited copy-on-write paths
+ * above (arithmetic count preflight before allocation, builders run only
+ * on the working copy), so each gallery batch — and the concatenated
+ * eleven-command gallery — previews through the canonical planner and its
+ * digest commits exactly the forms that were drawn. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,

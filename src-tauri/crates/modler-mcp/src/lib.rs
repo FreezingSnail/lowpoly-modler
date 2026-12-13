@@ -6793,6 +6793,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn modeling_reference_command_exposes_create_shape_variants_and_budgets() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let result = reference_command(
+            &server,
+            json!({ "topic": "command", "name": "create-shape" }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result).clone();
+        assert!(compact_json(&value).len() <= 16 * 1024, "create-shape detail bounded");
+        let text = compact_json(&value);
+        // Nested variants are discoverable from the command reference alone.
+        for variant in [
+            "superellipsoid",
+            "capsule",
+            "dome",
+            "ogive",
+            "frustum",
+            "rounded-box",
+            "corner-wedge",
+            "airfoil",
+            "helix",
+            "annular-sector",
+        ] {
+            assert!(text.contains(variant), "reference exposes {variant}");
+        }
+        // Numeric conventions and budget guidance ride along.
+        for guidance in [
+            "degrees",
+            "expansion-budget-exceeded",
+            "MAX_EXPANSION_FACES_PER_COMMAND",
+            "MAX_EXPANSION_WORK_PER_BATCH",
+        ] {
+            assert!(text.contains(guidance), "reference carries {guidance}");
+        }
+        // The torus pointer stays in the command reference.
+        let arc = reference_command(
+            &server,
+            json!({ "topic": "command", "name": "create-arc" }),
+        )
+        .await;
+        assert_eq!(arc.is_error, Some(false));
+        let arc_text = compact_json(&structured(&arc));
+        assert!(arc_text.contains("spanDegrees"), "create-arc reference published");
+    }
+
+    #[tokio::test]
     async fn modeling_reference_command_rejects_bad_arguments_without_echoing() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let long_secret = format!("/Users/example-user/secret-token-xyz-{}", "x".repeat(140));
@@ -7249,7 +7296,7 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert_eq!(examples.len(), 15, "registry covers the required families");
+        assert_eq!(examples.len(), 26, "registry covers the required families");
         let names: Vec<&str> = examples
             .iter()
             .map(|example| example["name"].as_str().unwrap())
@@ -7262,6 +7309,21 @@ mod tests {
         assert!(names.contains(&"indexed-shell-panel"));
         assert!(names.contains(&"subdivide-bend-rail"));
         assert!(names.contains(&"native-hull-conduit"));
+        for gallery in [
+            "gallery-superellipsoid",
+            "gallery-capsule",
+            "gallery-dome",
+            "gallery-ogive",
+            "gallery-frustum",
+            "gallery-rounded-box",
+            "gallery-corner-wedge",
+            "gallery-airfoil",
+            "gallery-helix",
+            "gallery-annular-sector",
+            "gallery-torus",
+        ] {
+            assert!(names.contains(&gallery), "registry lists {gallery}");
+        }
         let covered: std::collections::BTreeSet<String> = examples
             .iter()
             .flat_map(|example| {
@@ -7288,6 +7350,8 @@ mod tests {
             "subdivide-part",
             "bend-part",
             "twist-part",
+            "create-shape",
+            "create-arc",
         ] {
             assert!(covered.contains(required), "registry covers {required}");
         }
@@ -7459,6 +7523,69 @@ mod tests {
                 .unwrap()
                 .contains("previewBatch"),
             "recipe documents the preview path"
+        );
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_fetches_shape_gallery() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let shapes = [
+            "superellipsoid",
+            "capsule",
+            "dome",
+            "ogive",
+            "frustum",
+            "rounded-box",
+            "corner-wedge",
+            "airfoil",
+            "helix",
+            "annular-sector",
+        ];
+        let mut seen: Vec<String> = Vec::new();
+        for shape in shapes {
+            let name = format!("gallery-{shape}");
+            let fetched = reference_command(
+                &server,
+                json!({ "topic": "examples", "name": name }),
+            )
+            .await;
+            assert_eq!(fetched.is_error, Some(false), "{name}");
+            let example = structured(&fetched).clone();
+            assert_eq!(example["name"], name);
+            assert!(compact_json(&example).len() <= 16 * 1024, "{name}");
+            assert_eq!(example["batch"]["dslVersion"], json!(1));
+            let commands = example["batch"]["commands"].as_array().unwrap();
+            assert_eq!(commands.len(), 1, "{name}");
+            let command = &commands[0];
+            assert_eq!(command["type"], json!("create-shape"), "{name}");
+            assert_eq!(command["shape"], json!(shape), "{name}");
+            assert_eq!(command["partId"], json!(name), "{name}");
+            assert!(command["position"].is_object(), "{name}");
+            seen.push(shape.to_owned());
+        }
+        assert_eq!(seen.len(), 10, "every create-shape variant is fetchable");
+        // The existing torus stays create-arc: no torus command, no helix field.
+        let fetched = reference_command(
+            &server,
+            json!({ "topic": "examples", "name": "gallery-torus" }),
+        )
+        .await;
+        assert_eq!(fetched.is_error, Some(false));
+        let example = structured(&fetched).clone();
+        assert!(compact_json(&example).len() <= 16 * 1024, "{example}");
+        let commands = example["batch"]["commands"].as_array().unwrap();
+        assert_eq!(commands.len(), 1);
+        let torus = &commands[0];
+        assert_eq!(torus["type"], json!("create-arc"));
+        assert_eq!(torus["partId"], json!("gallery-torus"));
+        assert_eq!(torus["spanDegrees"], json!(360));
+        assert!(torus.get("shape").is_none(), "{torus}");
+        assert!(
+            example["description"]
+                .as_str()
+                .unwrap()
+                .contains("previewBatch"),
+            "gallery documents the preview path"
         );
     }
 

@@ -2124,7 +2124,7 @@ describe('MCP scene tool schema', () => {
     const registry = modelingExamples as unknown as {
       examples: Array<{ name: string; commands: unknown[] }>
     }
-    expect(registry.examples.length).toBe(15)
+    expect(registry.examples.length).toBe(26)
     for (const recipe of ['emissive-engine', 'unlit-bolts', 'translucent-glass']) {
       expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
     }
@@ -2140,6 +2140,21 @@ describe('MCP scene tool schema', () => {
     expect(registry.examples.map((example) => example.name)).toContain(
       'native-hull-conduit',
     )
+    for (const galleryName of [
+      'gallery-superellipsoid',
+      'gallery-capsule',
+      'gallery-dome',
+      'gallery-ogive',
+      'gallery-frustum',
+      'gallery-rounded-box',
+      'gallery-corner-wedge',
+      'gallery-airfoil',
+      'gallery-helix',
+      'gallery-annular-sector',
+      'gallery-torus',
+    ]) {
+      expect(registry.examples.map((example) => example.name)).toContain(galleryName)
+    }
     const names = registry.examples.map((example) => example.name)
     expect(new Set(names).size).toBe(names.length)
     const covered = new Set<string>()
@@ -2167,6 +2182,8 @@ describe('MCP scene tool schema', () => {
       'draw-face-shape',
       'animate-rotation',
       'add-mesh',
+      'create-shape',
+      'create-arc',
     ]) {
       expect(covered.has(required), required).toBe(true)
     }

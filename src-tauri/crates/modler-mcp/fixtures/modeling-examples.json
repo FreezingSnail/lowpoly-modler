@@ -430,6 +430,200 @@
         },
         { "type": "twist-part", "partId": "conduit", "axis": "z", "angleDegrees": 8 }
       ]
+    },
+    {
+      "name": "gallery-superellipsoid",
+      "title": "Gallery: signed-power superellipsoid (ellipsoid by default)",
+      "description": "Create one superellipsoid at stable id gallery-superellipsoid with width 4, height 2, depth 6, segments 8 and rings 4; omitted exponents default to 1 (a plain ellipsoid). Preview with previewBatch, apply with previewDigest, inspect with part-topology.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "superellipsoid",
+          "partId": "gallery-superellipsoid",
+          "position": { "x": -30, "y": 0, "z": 0 },
+          "width": 4,
+          "height": 2,
+          "depth": 6,
+          "segments": 8,
+          "rings": 4
+        }
+      ]
+    },
+    {
+      "name": "gallery-capsule",
+      "title": "Gallery: capsule from independent end radii",
+      "description": "Create one capsule at stable id gallery-capsule: hemispherical ends of bottomRadius 1 and topRadius 2 joined by a straight body (height 8 exceeds their sum), 6 segments, 4 steps per end. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "capsule",
+          "partId": "gallery-capsule",
+          "position": { "x": -24, "y": 0, "z": 0 },
+          "bottomRadius": 1,
+          "topRadius": 2,
+          "height": 8,
+          "segments": 6,
+          "steps": 4
+        }
+      ]
+    },
+    {
+      "name": "gallery-dome",
+      "title": "Gallery: half-ellipse dome",
+      "description": "Create one dome at stable id gallery-dome: a half ellipse of radius 3 and height 2 revolved about +Y, one top pole and a flat base cap, 6 segments, 4 steps. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "dome",
+          "partId": "gallery-dome",
+          "position": { "x": -18, "y": 0, "z": 0 },
+          "radius": 3,
+          "height": 2,
+          "segments": 6,
+          "steps": 4
+        }
+      ]
+    },
+    {
+      "name": "gallery-ogive",
+      "title": "Gallery: ogive profile r(t)=radius*(1-t^2)",
+      "description": "Create one ogive at stable id gallery-ogive: radius 2 to a single top pole over height 5, flat base cap, 6 segments, 4 steps. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "ogive",
+          "partId": "gallery-ogive",
+          "position": { "x": -12, "y": 0, "z": 0 },
+          "radius": 2,
+          "height": 5,
+          "segments": 6,
+          "steps": 4
+        }
+      ]
+    },
+    {
+      "name": "gallery-frustum",
+      "title": "Gallery: straight-sided frustum",
+      "description": "Create one frustum at stable id gallery-frustum: bottomRadius 1 to topRadius 2.5 over height 3 with flat caps at both ends, 5 segments, no steps field. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "frustum",
+          "partId": "gallery-frustum",
+          "position": { "x": -6, "y": 0, "z": 0 },
+          "bottomRadius": 1,
+          "topRadius": 2.5,
+          "height": 3,
+          "segments": 5
+        }
+      ]
+    },
+    {
+      "name": "gallery-rounded-box",
+      "title": "Gallery: rounded box with one square corner",
+      "description": "Create one rounded box at stable id gallery-rounded-box: 6 by 4 outline, depth 2, cornerRadii [0,1,1.5,0.5] counter-clockwise from bottom-left (radius 0 is the sharp corner), 3 arc steps per rounded corner. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "rounded-box",
+          "partId": "gallery-rounded-box",
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "width": 6,
+          "height": 4,
+          "depth": 2,
+          "cornerRadii": [0, 1, 1.5, 0.5],
+          "cornerSteps": 3
+        }
+      ]
+    },
+    {
+      "name": "gallery-corner-wedge",
+      "title": "Gallery: corner-height wedge with warped top",
+      "description": "Create one corner wedge at stable id gallery-corner-wedge: 6 by 4 footprint rising to cornerHeights [1,2,4,3] above y=0 (unequal heights split the top into two triangles). Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "corner-wedge",
+          "partId": "gallery-corner-wedge",
+          "position": { "x": 6, "y": 0, "z": 0 },
+          "width": 6,
+          "depth": 4,
+          "cornerHeights": [1, 2, 4, 3]
+        }
+      ]
+    },
+    {
+      "name": "gallery-airfoil",
+      "title": "Gallery: tapered cambered airfoil",
+      "description": "Create one airfoil at stable id gallery-airfoil: chord 4, thickness 0.5, camber 0.1, span 6 along +Z, tip scaled by 0.5 about the chord midpoint, 8 chord intervals per surface. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "airfoil",
+          "partId": "gallery-airfoil",
+          "position": { "x": 12, "y": 0, "z": 0 },
+          "chord": 4,
+          "thickness": 0.5,
+          "camber": 0.1,
+          "span": 6,
+          "tipScale": 0.5,
+          "segments": 8
+        }
+      ]
+    },
+    {
+      "name": "gallery-helix",
+      "title": "Gallery: helical tube conduit",
+      "description": "Create one helix at stable id gallery-helix: centreline radius 3, signed pitch 2, 2 turns, tube radius 0.5, 16 centreline steps, 6 section points, one cap per end. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "helix",
+          "partId": "gallery-helix",
+          "position": { "x": 18, "y": 0, "z": 0 },
+          "radius": 3,
+          "pitch": 2,
+          "turns": 2,
+          "tubeRadius": 0.5,
+          "steps": 16,
+          "segments": 6
+        }
+      ]
+    },
+    {
+      "name": "gallery-annular-sector",
+      "title": "Gallery: quarter annular sector",
+      "description": "Create one annular sector at stable id gallery-annular-sector: bore radius 1 to outer radius 3, height 2 centred, 90 degree span closed at both radial ends, 4 segments. A 360 span welds into a full ring. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-shape",
+          "shape": "annular-sector",
+          "partId": "gallery-annular-sector",
+          "position": { "x": 24, "y": 0, "z": 0 },
+          "innerRadius": 1,
+          "outerRadius": 3,
+          "height": 2,
+          "spanDegrees": 90,
+          "segments": 4
+        }
+      ]
+    },
+    {
+      "name": "gallery-torus",
+      "title": "Gallery: complete torus through create-arc",
+      "description": "Create one torus at stable id gallery-torus through the existing create-arc command (no torus command exists): radius 3, tube radius 0.5, full 360 degree span with the seam welded and no caps. Preview with previewBatch, apply with previewDigest.",
+      "commands": [
+        {
+          "type": "create-arc",
+          "partId": "gallery-torus",
+          "position": { "x": 30, "y": 0, "z": 0 },
+          "radius": 3,
+          "tubeRadius": 0.5,
+          "spanDegrees": 360,
+          "arcSegments": 12,
+          "tubeSegments": 6
+        }
+      ]
     }
   ]
 }

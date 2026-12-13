@@ -1580,7 +1580,7 @@ actually is at that frame.
 Supply `previewBatch` — a normal edit envelope pinned to `baseRevision` —
 to render a discarded working copy instead of the committed scene. Only
 pure synchronous transform-part/transform-group, additive
-(add-part/create-group/add-mesh), the audited pure deformation commands
+(add-part/create-group/add-mesh/create-arc/create-shape), the audited pure deformation commands
 (taper-part, bend-part, twist-part, subdivide-part), paint and clip-key
 commands are previewable; everything else (including `weld-parts`)
 rejects by `commands[i].type` index. A stale envelope `baseRevision` rejects
@@ -1650,6 +1650,30 @@ verbatim), undo once to remove both parts, and export GLB. The
 equal-sampling comparison control (the original 25×16 legacy-loft ring
 data, 400 vertices from a 19,813-byte expanded batch) is reported as
 input cost only, separately from this fixture's visual fidelity.
+
+The native primitive gallery (D09) publishes through the same offline
+registry — no new tool. List `{ "topic": "examples" }` to discover eleven
+`gallery-*` entries (one per `create-shape` variant —
+`superellipsoid`, `capsule`, `dome`, `ogive`, `frustum`, `rounded-box`,
+`corner-wedge`, `airfoil`, `helix`, `annular-sector` — plus
+`gallery-torus`, a complete torus through the existing `create-arc`), or
+fetch one batch by name, e.g.
+`{ "topic": "examples", "name": "gallery-helix" }`. Each named page and
+the list page stay under the 16 KiB reference bound. The
+`get_modeling_reference` `command` page for `create-shape` exposes the
+nested `shape` enum, the per-field numeric ranges and conventions
+(all dimensions finite and positive unless signed, all angles in
+degrees) and the expansion-budget guidance; strict per-variant field
+rejection then happens in the planner (the schema is the flat field
+union — see `docs/edit-dsl.md`). Replace the fetched `baseRevision` with
+the inspected revision, preview with `render_scene` `previewBatch`
+(`create-shape` and `create-arc` are audited copy-on-write paths), and
+apply the identical batch with the returned `previewDigest`. Concatenating
+the eleven fetched commands in registry order forms one gallery batch:
+eleven named parts (`gallery-superellipsoid` … `gallery-torus`) commit
+in one revision, later commands may target any of them by stable
+`partId` in the same batch, elements are discoverable with paged
+`part-topology` queries, and one undo removes the whole gallery.
 
 #### Framing a close-up: targets, padding, zoom and named views
 

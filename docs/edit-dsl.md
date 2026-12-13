@@ -2111,6 +2111,55 @@ creators. Its faces are ordinary editable faces: allocate paint with
 `make-face-paintable` and paint with `fill-face` / `draw-face-shape`
 in later commands, exactly like primitive faces.
 
+**Primitive gallery (D09).** Every variant above — and the existing
+torus — is published as a named offline modeling example, fetchable with
+`get_modeling_reference { "topic": "examples", ... }` (list the registry
+with no `name`, or fetch one batch by name; there is no gallery tool and
+no new command): `gallery-superellipsoid`, `gallery-capsule`,
+`gallery-dome`, `gallery-ogive`, `gallery-frustum`, `gallery-rounded-box`,
+`gallery-corner-wedge`, `gallery-airfoil`, `gallery-helix`,
+`gallery-annular-sector`, and `gallery-torus` (a complete torus through
+`create-arc` with `spanDegrees: 360` — seam welded, no caps; there is no
+torus command and no `shape` field on it). Each fixture is a single
+command at a stable caller `partId` (`gallery-<variant>`), spaced along
++X so the eleven commands also batch together verbatim as one gallery.
+Replace the returned `baseRevision` (0 in the fixture) with the inspected
+revision, preview with `render_scene` `previewBatch` (`create-shape` and
+`create-arc` are audited previewable paths planned through the same
+copy-on-write planner as apply), apply the identical batch with the
+returned `previewDigest`, inspect the named parts with `part-topology`,
+and undo once to remove the whole construction. A changed batch under an
+old digest rejects with `digest-mismatch` and commits nothing.
+
+Chaining and defaults the gallery demonstrates: a later command in the
+same batch targets a just-created part by its stable `partId` (for
+example an appended `transform-part` on `gallery-dome` resolves against
+the working document; an unknown id rejects the whole batch with
+`unknown-part` and publishes nothing). Omitting the optional creation
+fields follows `add-part` exactly — `rotation` identity, `scale` unit,
+`name` per variant (`Superellipsoid`, `Capsule`, `Dome`, `Ogive`,
+`Frustum`, `Rounded Box`, `Corner Wedge`, `Airfoil`, `Helix`,
+`Annular Sector`; `Arc` for the torus), `smoothShading` flat, and for
+`superellipsoid` omitted exponents defaulting to 1 (a plain ellipsoid);
+omitting `partId` generates `part-shape-r{baseRevision}-{index}`
+(`part-arc-…` for `create-arc`).
+
+Rejection boundaries: the published schema is the established flat field
+union for `create-shape`, so only `type`/`position`/`shape` are
+schema-required and a `shape` value outside the published enum is
+rejected by schema validation; per-variant presence, ranges and
+cross-variant fields are then rejected at runtime with the structured
+codes in the table above (`unknown-field`, `missing-field`,
+`invalid-dimensions`, `invalid-segments`, `invalid-shape`,
+`invalid-exponent`, `invalid-corner-radius`, `invalid-corner-height`),
+and over-budget input rejects with `expansion-budget-exceeded` on the
+variant resolution field (per-command faces 4,096; batch parts 512,
+faces 8,192, work 32,768). Every rejection is atomic: document,
+revision and undo history are untouched and no affected ids are
+reported. Legacy paths are unchanged: stock primitives still go through
+`add-part`, tori through `create-arc`, and the older modeling examples
+remain in the registry alongside the gallery.
+
 ### `create-surface`
 
 Create one editable parametric surface part by sampling a rectangular
