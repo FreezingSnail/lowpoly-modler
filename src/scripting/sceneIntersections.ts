@@ -14,6 +14,7 @@
 import * as THREE from 'three'
 
 import type {
+  GroupRecord,
   PartRecord,
   ProjectDocument,
   Vec3,
@@ -29,6 +30,7 @@ import {
   type SceneInspectionPenetration,
 } from './editDsl'
 import { createPartWorldMatrix } from '../viewport/meshGeometry'
+import { buildGroupLookup } from '../scene/sceneMath'
 
 /** Absolute narrow-phase tolerance in world units. */
 const TRIANGLE_EPS = 1e-7
@@ -73,8 +75,12 @@ function expandBounds(bounds: Aabb, point: Vec3): void {
   bounds.max.z = Math.max(bounds.max.z, point.z)
 }
 
-function worldPart(part: PartRecord, document: ProjectDocument): WorldPart {
-  const matrix = createPartWorldMatrix(part, document)
+function worldPart(
+  part: PartRecord,
+  document: ProjectDocument,
+  groupsById: ReadonlyMap<string, GroupRecord>,
+): WorldPart {
+  const matrix = createPartWorldMatrix(part, document, undefined, groupsById)
   const bounds = emptyBounds()
 
   for (const vertex of part.mesh.vertices) {
@@ -535,7 +541,8 @@ export function inspectIntersections(
   }
 
   const scopeAll = query.nodeIds === undefined
-  const worlds = parts.map((part) => worldPart(part, document))
+  const groupsById = buildGroupLookup(document)
+  const worlds = parts.map((part) => worldPart(part, document, groupsById))
   const rows: PairRow[] = []
 
   for (let firstIndex = 0; firstIndex < worlds.length; firstIndex += 1) {

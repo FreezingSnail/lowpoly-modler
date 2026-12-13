@@ -5,13 +5,20 @@ import type {
   SceneInspectionIntersection,
 } from '../scripting/editDsl'
 import { inspectIntersections } from '../scripting/sceneIntersections'
-import { createProject, type ProjectDocument } from './document'
+import {
+  createGroup,
+  createIdentityTransform,
+  createPart,
+  createProject,
+  type ProjectDocument,
+} from './document'
+import { sceneMathStats } from '../scene/sceneMath'
 import {
   buildIntersectionFeedback,
   formatSeparation,
 } from './intersectionFeedback'
 import type { Vec3 } from './document'
-import { createPrimitivePart } from './primitives'
+import { createBoxMesh, createPrimitivePart } from './primitives'
 
 const PARTS = [
   { id: 'frame', name: 'Frame' },
@@ -195,5 +202,108 @@ describe('intersection feedback mapping', () => {
     )
     // The check is read-only: the committed document keeps both transforms.
     expect(document.parts[1].position).toEqual({ x: 0.32, y: 0.1, z: 0.62 })
+  })
+
+  it('shares one group lookup per intersections query, including scoped and later pages (F06)', () => {
+    const groups = [
+      createGroup({
+        id: 'f06-root',
+        name: 'Root',
+        transform: {
+          position: { x: 1, y: 0, z: 0 },
+          rotation: { x: 0, y: 0.2588190451, z: 0, w: 0.9659258263 },
+          scale: { x: 2, y: 1, z: 1 },
+          pivot: { x: 0, y: 0, z: 0 },
+        },
+      }),
+      createGroup({
+        id: 'f06-leaf',
+        name: 'Leaf',
+        parentGroupId: 'f06-root',
+        transform: {
+          position: { x: 0, y: 1, z: 0 },
+          rotation: { x: 0, y: 0, z: 0.3826834324, w: 0.9238795325 },
+          scale: { x: 1, y: 1, z: 3 },
+          pivot: { x: 0, y: 0, z: 0 },
+        },
+      }),
+    ]
+    const box = (
+      id: string,
+      parentGroupId: string | null,
+      position: { x: number; y: number; z: number },
+      scale = 1,
+    ) =>
+      createPart({
+        id,
+        name: id,
+        parentGroupId,
+        transform: {
+          ...createIdentityTransform(),
+          position,
+          scale: { x: scale, y: scale, z: scale },
+        },
+        mesh: createBoxMesh({ idPrefix: id }),
+      })
+    const document: ProjectDocument = createProject({
+      id: 'f06-intersections',
+      groups,
+      parts: [
+        box('grouped-a', 'f06-leaf', { x: 0, y: 0, z: 0 }, 1.5),
+        box('grouped-b', 'f06-leaf', { x: 0.4, y: 0, z: 0 }, 1),
+        box('root-a', null, { x: 20, y: 0, z: 0 }),
+        box('root-b', null, { x: 20.4, y: 0, z: 0 }),
+      ],
+    })
+
+    sceneMathStats.parentLookupBuilds = 0
+    const all = inspectIntersections(document, 0, { kind: 'intersections' })
+    expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+    expect(all.items.map((item) => item.pairId)).toEqual([
+      'grouped-a::grouped-b',
+      'root-a::root-b',
+    ])
+    const rootPair = all.items.find((item) => item.pairId === 'root-a::root-b')
+    expect(rootPair?.status).toBe('intersecting')
+    expect(rootPair?.penetration?.axis).toBe('x')
+    expect(rootPair?.penetration?.depth).toBeCloseTo(0.6, 9)
+
+    sceneMathStats.parentLookupBuilds = 0
+    const scoped = inspectIntersections(document, 0, {
+      kind: 'intersections',
+      nodeIds: ['grouped-b'],
+    })
+    expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+    expect(scoped.items.map((item) => item.pairId)).toEqual(['grouped-a::grouped-b'])
+
+    // Later pages rebuild worlds from a fresh single lookup, never the document.
+    const many: ProjectDocument = createProject({
+      id: 'f06-intersections-pages',
+      groups,
+      parts: Array.from({ length: 13 }, (_, index) =>
+        box(`page-${index}`, 'f06-leaf', { x: 0, y: 0, z: 0 }),
+      ),
+    })
+    const expectedPairs: string[] = []
+    for (let first = 0; first < 13; first += 1) {
+      for (let second = first + 1; second < 13; second += 1) {
+        expectedPairs.push(`page-${first}::page-${second}`)
+      }
+    }
+    const collected: string[] = []
+    let cursor: { revision: number; offset: number } | null = null
+    let guard = 0
+    do {
+      sceneMathStats.parentLookupBuilds = 0
+      const page = inspectIntersections(many, 0, {
+        kind: 'intersections',
+        ...(cursor ? { cursor } : {}),
+      })
+      expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+      collected.push(...page.items.map((item) => item.pairId))
+      cursor = page.nextCursor
+      guard += 1
+    } while (cursor !== null && guard < 10)
+    expect(collected).toEqual(expectedPairs)
   })
 })

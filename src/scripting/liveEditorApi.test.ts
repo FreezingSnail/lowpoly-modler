@@ -24,7 +24,11 @@ import {
   nodeLockedBlock,
   type EditPolicyBlock,
 } from '../editor/editPolicy'
-import { createNodeWorldMatrix } from '../viewport/meshGeometry'
+import {
+  createNodeWorldMatrix,
+  createPartWorldMatrix,
+} from '../viewport/meshGeometry'
+import { sceneMathStats } from '../scene/sceneMath'
 import {
   PAINT_PAGE_HEIGHT,
   PAINT_PAGE_WIDTH,
@@ -52,6 +56,7 @@ import {
   MAX_INSPECTION_PAGE_ROWS,
   type ClipsInspectionResult,
   type FacePaintInspectionResult,
+  type GeometryInspectionResult,
   type InspectionErrorCode,
   type IntersectionsInspectionResult,
   type KeysInspectionResult,
@@ -14343,5 +14348,264 @@ describe('set-presentation glow (M10)', () => {
     expect(result.ok).toBe(false)
     expect(JSON.stringify(result)).toContain('glow')
     expect(session.document).toBe(start)
+  })
+})
+
+describe('geometry and intersections share one group lookup (F06)', () => {
+  const ROT_Y_30 = { x: 0, y: 0.2588190451, z: 0, w: 0.9659258263 }
+  const ROT_Z_45 = { x: 0, y: 0, z: 0.3826834324, w: 0.9238795325 }
+
+  function f06Part(
+    id: string,
+    parentGroupId: string | null,
+    position: { x: number; y: number; z: number },
+    scale: number,
+  ): PartRecord {
+    return createPart({
+      id,
+      name: id,
+      parentGroupId,
+      transform: {
+        ...createIdentityTransform(),
+        position,
+        scale: { x: scale, y: scale, z: scale },
+      },
+      mesh: createBoxMesh({ idPrefix: id }),
+    })
+  }
+
+  function f06Document(): ProjectDocument {
+    const groups = [
+      createGroup({
+        id: 'f06-root',
+        name: 'Root',
+        transform: {
+          position: { x: 1, y: 0, z: 0 },
+          rotation: ROT_Y_30,
+          scale: { x: 2, y: 1, z: 1 },
+          pivot: { x: 0, y: 0, z: 0 },
+        },
+      }),
+      createGroup({
+        id: 'f06-leaf',
+        name: 'Leaf',
+        parentGroupId: 'f06-root',
+        transform: {
+          position: { x: 0, y: 1, z: 0 },
+          rotation: ROT_Z_45,
+          scale: { x: 1, y: 1, z: 3 },
+          pivot: { x: 0, y: 0, z: 0 },
+        },
+      }),
+    ]
+    const parts = [
+      f06Part('container', 'f06-leaf', { x: 0, y: 0, z: 0 }, 4),
+      f06Part('inner', 'f06-leaf', { x: 0, y: 0, z: 0 }, 0.5),
+      f06Part('outer', 'f06-leaf', { x: 1.5, y: 0, z: 0 }, 1),
+      f06Part('root-a', null, { x: 20, y: 0, z: 0 }, 1),
+      f06Part('root-b', null, { x: 20.4, y: 0, z: 0 }, 1),
+      createPart({
+        id: 'empty',
+        name: 'empty',
+        parentGroupId: 'f06-leaf',
+      }),
+    ]
+    return createProject({ id: 'project-f06', name: 'F06', groups, parts })
+  }
+
+  /** World AABB of one part via the direct per-part matrix path (oracle). */
+  function oracleAabb(
+    document: ProjectDocument,
+    partId: string,
+  ): { min: number[]; max: number[] } {
+    const part = findPart(document, partId)
+    const matrix = createPartWorldMatrix(part, document)
+    const min = [Infinity, Infinity, Infinity]
+    const max = [-Infinity, -Infinity, -Infinity]
+    for (const vertex of part.mesh.vertices) {
+      const point = new THREE.Vector3(
+        vertex.position.x,
+        vertex.position.y,
+        vertex.position.z,
+      ).applyMatrix4(matrix)
+      const coords = [point.x, point.y, point.z]
+      for (let axis = 0; axis < 3; axis += 1) {
+        min[axis] = Math.min(min[axis], coords[axis])
+        max[axis] = Math.max(max[axis], coords[axis])
+      }
+    }
+    return { min, max }
+  }
+
+  function expectCloseVec(actual: readonly number[], expected: readonly number[]): void {
+    expect(actual).toHaveLength(expected.length)
+    for (let index = 0; index < expected.length; index += 1) {
+      expect(actual[index]).toBeCloseTo(expected[index], 9)
+    }
+  }
+
+  it('geometry builds at most one parent lookup per query, incl. scoped and later pages', () => {
+    const document = f06Document()
+    const api = createLiveEditorApi({ session: new EditorSession(document) })
+
+    sceneMathStats.parentLookupBuilds = 0
+    const first = detail<GeometryInspectionResult>(api.inspectDetails({ kind: 'geometry' }))
+    expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+    expect(first.kind).toBe('geometry')
+    expect(first.revision).toBe(0)
+    expect(first.totals.partCount).toBe(document.parts.length)
+    expect(first.totals.groupCount).toBe(2)
+
+    // Enclosed candidate bounds must match the direct-matrix oracle:
+    // sharing the lookup must not change rest-pose world bounds.
+    const enclosed = first.candidates.find(
+      (candidate) => candidate.kind === 'enclosed-part' && candidate.partId === 'inner',
+    )
+    expect(enclosed).toBeDefined()
+    if (enclosed?.kind === 'enclosed-part') {
+      expect(enclosed.containerPartId).toBe('container')
+      const innerBounds = oracleAabb(document, 'inner')
+      const containerBounds = oracleAabb(document, 'container')
+      expectCloseVec(enclosed.evidence.partAabb.min, innerBounds.min)
+      expectCloseVec(enclosed.evidence.partAabb.max, innerBounds.max)
+      expectCloseVec(enclosed.evidence.containerAabb.min, containerBounds.min)
+      expectCloseVec(enclosed.evidence.containerAabb.max, containerBounds.max)
+    }
+
+    // Scoped queries (group subtree and single root part) stay within budget.
+    sceneMathStats.parentLookupBuilds = 0
+    const scoped = detail<GeometryInspectionResult>(
+      api.inspectDetails({ kind: 'geometry', groupId: 'f06-root', includeDescendants: true }),
+    )
+    expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+    expect(scoped.totals.partCount).toBe(4)
+    expect(scoped.scope).toEqual({ groupId: 'f06-root', partId: null, includeDescendants: true })
+
+    sceneMathStats.parentLookupBuilds = 0
+    const single = detail<GeometryInspectionResult>(
+      api.inspectDetails({ kind: 'geometry', partId: 'root-a' }),
+    )
+    expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+    expect(single.totals.partCount).toBe(1)
+    expect(single.parts.map((row) => row.partId)).toEqual(['root-a'])
+
+    // Every later page is a fresh query and must stay within budget too.
+    const pagePartIds: string[] = []
+    let cursor: GeometryInspectionResult['nextCursor'] = first.nextCursor
+    let guard = 0
+    while (cursor !== null && guard < 50) {
+      sceneMathStats.parentLookupBuilds = 0
+      const page: GeometryInspectionResult = detail<GeometryInspectionResult>(
+        api.inspectDetails({ kind: 'geometry', cursor }),
+      )
+      expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+      expect(page.revision).toBe(0)
+      pagePartIds.push(...page.parts.map((row) => row.partId))
+      cursor = page.nextCursor
+      guard += 1
+    }
+    expect(guard).toBeLessThan(50)
+    // Equal triangle counts rank in document order; the empty part ranks last.
+    const ranked = [...first.parts.map((row) => row.partId), ...pagePartIds]
+    expect(ranked).toEqual([
+      'container',
+      'inner',
+      'outer',
+      'root-a',
+      'root-b',
+      'empty',
+    ])
+  })
+
+  it('intersections builds at most one parent lookup per query, incl. scoped and later pages', () => {
+    const document = f06Document()
+    const api = createLiveEditorApi({ session: new EditorSession(document) })
+
+    sceneMathStats.parentLookupBuilds = 0
+    const all = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({ kind: 'intersections' }),
+    )
+    expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+    expect(all.revision).toBe(0)
+    const pairIds = all.items.map((item) => item.pairId)
+    expect(pairIds).toContain('container::inner')
+    expect(pairIds).toContain('root-a::root-b')
+    // Document first/second index order is preserved.
+    expect(pairIds.indexOf('container::inner')).toBeLessThan(
+      pairIds.indexOf('root-a::root-b'),
+    )
+
+    const rootPair = all.items.find((item) => item.pairId === 'root-a::root-b')
+    expect(rootPair?.status).toBe('intersecting')
+    expect(rootPair?.triangleIntersections).toBeGreaterThan(0)
+    expect(rootPair?.penetration?.axis).toBe('x')
+    expect(rootPair?.penetration?.depth).toBeCloseTo(0.6, 9)
+
+    // Grouped pair penetration must match the direct-matrix AABB oracle.
+    // The inner box sits wholly inside the container, so the narrow phase
+    // reports aabb-only with no point while penetration still comes from
+    // the shared-lookup world AABBs.
+    const groupedPair = all.items.find((item) => item.pairId === 'container::inner')
+    expect(groupedPair?.status).toBe('aabb-only')
+    expect(groupedPair?.triangleIntersections).toBe(0)
+    expect(groupedPair?.point).toBeNull()
+    const a = oracleAabb(document, 'container')
+    const b = oracleAabb(document, 'inner')
+    const depths = [0, 1, 2].map((axis) =>
+      Math.max(0, Math.min(a.max[axis], b.max[axis]) - Math.max(a.min[axis], b.min[axis])),
+    )
+    const expectedAxis = depths[0] <= depths[1] && depths[0] <= depths[2]
+      ? 'x'
+      : depths[1] <= depths[2]
+        ? 'y'
+        : 'z'
+    expect(groupedPair?.penetration?.axis).toBe(expectedAxis)
+    expect(groupedPair?.penetration?.depth).toBeCloseTo(
+      depths[expectedAxis === 'x' ? 0 : expectedAxis === 'y' ? 1 : 2],
+      9,
+    )
+
+    // A one-part scope still builds only the one shared lookup.
+    sceneMathStats.parentLookupBuilds = 0
+    const scoped = detail<IntersectionsInspectionResult>(
+      api.inspectDetails({ kind: 'intersections', nodeIds: ['inner'] }),
+    )
+    expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+    expect(scoped.items.every((item) => item.partIds.includes('inner'))).toBe(true)
+    expect(scoped.items.map((item) => item.pairId)).toContain('container::inner')
+
+    // Later pages: 13 identical grouped boxes overlap pairwise (78 pairs).
+    const many = createProject({
+      id: 'project-f06-pages',
+      name: 'F06 pages',
+      groups: document.groups,
+      parts: Array.from({ length: 13 }, (_, index) =>
+        f06Part(`page-${index}`, 'f06-leaf', { x: 0, y: 0, z: 0 }, 1),
+      ),
+    })
+    const pageApi = createLiveEditorApi({ session: new EditorSession(many) })
+    const expectedPairs: string[] = []
+    for (let firstIndex = 0; firstIndex < 13; firstIndex += 1) {
+      for (let secondIndex = firstIndex + 1; secondIndex < 13; secondIndex += 1) {
+        expectedPairs.push(`page-${firstIndex}::page-${secondIndex}`)
+      }
+    }
+    const collected: string[] = []
+    let pageCursor: { revision: number; offset: number } | null = null
+    let pageGuard = 0
+    do {
+      sceneMathStats.parentLookupBuilds = 0
+      const page: IntersectionsInspectionResult = detail<IntersectionsInspectionResult>(
+        pageApi.inspectDetails({
+          kind: 'intersections',
+          ...(pageCursor ? { cursor: pageCursor } : {}),
+        }),
+      )
+      expect(sceneMathStats.parentLookupBuilds).toBeLessThanOrEqual(1)
+      collected.push(...page.items.map((item) => item.pairId))
+      pageCursor = page.nextCursor
+      pageGuard += 1
+    } while (pageCursor !== null && pageGuard < 10)
+    expect(collected).toEqual(expectedPairs)
   })
 })

@@ -2383,11 +2383,12 @@ function geometryWorldPart(
   entryIndex: number,
   part: PartRecord,
   document: ProjectDocument,
+  groupsById: ReadonlyMap<string, GroupRecord>,
 ): GeometryWorldPart | null {
   if (part.mesh.vertices.length === 0) {
     return null
   }
-  const matrix = createPartWorldMatrix(part, document)
+  const matrix = createPartWorldMatrix(part, document, undefined, groupsById)
   const min: Vec3 = { x: Infinity, y: Infinity, z: Infinity }
   const max: Vec3 = { x: -Infinity, y: -Infinity, z: -Infinity }
   const points: Vec3[] = []
@@ -3383,7 +3384,7 @@ function inspectGeometry(
 
   const worlds: GeometryWorldPart[] = []
   entries.forEach((entry, entryIndex) => {
-    const world = geometryWorldPart(entryIndex, entry.part, document)
+    const world = geometryWorldPart(entryIndex, entry.part, document, groupsById)
     if (world !== null) {
       worlds.push(world)
     }
