@@ -6,7 +6,54 @@
  * of the editor document so the UI only has to render the resulting id sets.
  */
 
-import type { GroupRecord, PartRecord, ProjectDocument } from '../editor/document'
+import type {
+  GroupRecord,
+  InstanceLinkRecord,
+  PartRecord,
+  ProjectDocument,
+} from '../editor/document'
+
+/** Linked-instance role for one group row (I11). */
+export interface InstanceGroupLink {
+  role: 'copy' | 'source'
+  link: InstanceLinkRecord
+}
+
+/**
+ * Map group id → its link role (I11): copy roots resolve as `copy`,
+ * source definition groups as `source`. A group that is somehow both
+ * (nested-link documents) resolves as `copy` (the actionable role).
+ */
+export function instanceLinksByGroup(
+  document: ProjectDocument,
+): ReadonlyMap<string, InstanceGroupLink> {
+  const byGroup = new Map<string, InstanceGroupLink>()
+  for (const link of document.instanceLinks ?? []) {
+    byGroup.set(link.sourceGroupId, { role: 'source', link })
+  }
+  for (const link of document.instanceLinks ?? []) {
+    byGroup.set(link.copyRootId, { role: 'copy', link })
+  }
+  return byGroup
+}
+
+/**
+ * Deterministic collision-free placement id for a new linked copy
+ * (I11 create action): `lnk-<n>` for the first n whose generated copy
+ * ids (`lnk-<n>-<sourceId>`) collide with no existing node id.
+ */
+export function uniqueLinkedPlacementId(document: ProjectDocument): string {
+  const nodeIds = new Set<string>([
+    ...document.groups.map((group) => group.id),
+    ...document.parts.map((part) => part.id),
+  ])
+  for (let n = 1; ; n += 1) {
+    const candidate = `lnk-${n}`
+    const prefix = `${candidate}-`
+    const collides = [...nodeIds].some((id) => id.startsWith(prefix))
+    if (!collides) return candidate
+  }
+}
 
 export interface PartsTreeFilter {
   /** Trimmed, lower-cased search term; empty when filtering is off. */

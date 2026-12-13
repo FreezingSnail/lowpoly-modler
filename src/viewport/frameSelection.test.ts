@@ -128,3 +128,19 @@ describe('frame selection of seven parts at 1280 x 800', () => {
     )
   })
 })
+
+describe('hasVisibleGeometry (Frame Scene availability)', () => {
+  it('enables only when a non-hidden part has geometry', async () => {
+    const { createIdentityTransform, createProject } = await import('../editor/document')
+    const { createPrimitivePart } = await import('../editor/primitives')
+    const { hasVisibleGeometry } = await import('./frameSelection')
+    const box = createPrimitivePart({
+      id: 'part-box', name: 'Box', kind: 'box',
+      transform: createIdentityTransform(),
+    })
+    const document = createProject({ parts: [box] })
+    expect(hasVisibleGeometry(document, new Set())).toBe(true)
+    expect(hasVisibleGeometry(document, new Set(['part-box']))).toBe(false)
+    expect(hasVisibleGeometry(createProject({ parts: [] }), new Set())).toBe(false)
+  })
+})

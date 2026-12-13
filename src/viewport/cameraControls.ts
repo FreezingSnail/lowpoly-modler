@@ -214,7 +214,7 @@ export class ViewportCamera {
    * Apply a plain position/target pair as a perspective pose. Yaw, pitch and
    * distance are recovered from the offset (pitch clamped just inside the
    * poles, distance to the rig limits). View-only: no document state changes.
-   * Non-finite poses leave the rig untouched.
+   * Non-finite or zero-length poses leave the rig untouched.
    */
   setCameraState(state: {
     position: { x: number; y: number; z: number }
@@ -232,10 +232,14 @@ export class ViewportCamera {
       state.position.z - state.target.z,
     )
     const length = offset.length()
+    if (!(length > Number.EPSILON) || !Number.isFinite(length)) {
+      // Zero-length poses reject before changing the rig (Step 3).
+      return
+    }
     this.active = 'perspective'
     this.activeView = 'perspective'
     this.target.set(state.target.x, state.target.y, state.target.z)
-    if (length > Number.EPSILON && Number.isFinite(length)) {
+    {
       this.fitDistance = Math.max(this.fitDistance ?? 0, length)
       this.refreshAllowances()
       this.distance = clamp(length, MIN_DISTANCE, this.maxDistanceAllowance)

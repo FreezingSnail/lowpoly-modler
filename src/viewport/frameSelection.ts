@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import type { ProjectDocument } from '../editor/document'
 
 export interface FrameSelectionPartIdsInput {
   /** Selected group row, if any. */
@@ -31,6 +32,22 @@ export function frameSelectionPartIds(
     return [input.primaryPartId]
   }
   return []
+}
+
+/**
+ * Whether Frame Scene has anything to fit (4yi.2): at least one
+ * non-hidden part with geometry. Mirrors the DocumentScene visible
+ * bounds emptiness so the toolbar disabled state agrees with the
+ * cached union.
+ */
+export function hasVisibleGeometry(
+  document: Pick<ProjectDocument, 'parts'>,
+  hiddenPartIds: ReadonlySet<string>,
+): boolean {
+  return document.parts.some(
+    (part) =>
+      !hiddenPartIds.has(part.id) && part.mesh.vertices.length > 0,
+  )
 }
 
 /**

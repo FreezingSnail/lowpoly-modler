@@ -21,7 +21,7 @@ import {
   type CameraFramingBounds,
 } from './sceneRender'
 import { createLiveEditorApi, type LiveEditorSelection } from './liveEditorApi'
-import type { ViewportCameraState } from '../viewport/cameraControls'
+import { ViewportCamera, type ViewportCameraState } from '../viewport/cameraControls'
 
 const WIDE_FLAT: CameraFramingBounds = {
   min: { x: -5, y: 0, z: -1 },
@@ -381,5 +381,108 @@ describe('frameNodes / restoreView (fake host)', () => {
     expect(top.ok).toBe(true)
     expect(getState().position.y).toBeGreaterThan(getState().target.y + 1)
     expect(Math.abs(getState().position.x - getState().target.x)).toBeLessThan(1e-6)
+  })
+})
+
+describe('frameNodes / restoreView (real rig host, large scene)', () => {
+  function wideDocument(): ProjectDocument {
+    const ground = createPart({
+      id: 'part-wide',
+      name: 'Wide',
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 10000, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-wide' }),
+    })
+    const near = createPart({
+      id: 'part-near',
+      name: 'Near',
+      transform: {
+        position: { x: 4000, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-near' }),
+    })
+    return createProject({ id: 'project-4yi3', name: '4yi.3 wide', parts: [ground, near] })
+  }
+
+  function realRigSetup() {
+    const session = new EditorSession(wideDocument())
+    const rig = new ViewportCamera()
+    rig.setViewportSize(1280, 800)
+    // Original large pose (distance ~32k, beyond the legacy 200 cap).
+    rig.setCameraState({
+      position: { x: 20000, y: 15000, z: 20000 },
+      target: { x: 0, y: 0, z: 0 },
+    })
+    const api = createLiveEditorApi({
+      session,
+      getCameraState: () => rig.getCameraState(),
+      setCameraState: (s) => rig.setCameraState(s),
+    })
+    return { session, api, rig }
+  }
+
+  it('frameNodes applies the reported large pose exactly; wheel works after; restore returns', () => {
+    const { session, api, rig } = realRigSetup()
+    const original = rig.getCameraState()
+    const before = session.document
+
+    const framed = api.frameNodes({ targetPartIds: ['part-wide'] })
+    expect(framed.ok).toBe(true)
+    if (!framed.ok) return
+    expect(framed.framing.distance).toBeGreaterThan(200)
+    const applied = rig.getCameraState()
+    const dist = (s: ViewportCameraState) => Math.hypot(
+      s.position.x - s.target.x,
+      s.position.y - s.target.y,
+      s.position.z - s.target.z,
+    )
+    expect(dist(applied)).toBeGreaterThan(200)
+    expect(dist(applied)).toBeCloseTo(framed.framing.distance, 3)
+    for (const axis of ['x', 'y', 'z'] as const) {
+      expect(applied.position[axis]).toBeCloseTo(framed.position[axis], 3)
+      expect(applied.target[axis]).toBeCloseTo(framed.target[axis], 3)
+    }
+    expect(session.revision).toBe(0)
+    expect(session.document).toBe(before)
+    expect(session.canUndo).toBe(false)
+
+    // Normal wheel input still works afterward (outward grows scale).
+    const beforeZoom = dist(applied)
+    rig.zoom(120)
+    expect(dist(rig.getCameraState())).toBeGreaterThan(beforeZoom)
+
+    const restored = api.restoreView()
+    expect(restored).toMatchObject({ ok: true })
+    const after = rig.getCameraState()
+    expect(dist(after)).toBeCloseTo(dist(original), 6)
+    for (const axis of ['x', 'y', 'z'] as const) {
+      expect(after.position[axis]).toBeCloseTo(original.position[axis], 6)
+      expect(after.target[axis]).toBeCloseTo(original.target[axis], 6)
+    }
+    expect(session.revision).toBe(0)
+    expect(session.document).toBe(before)
+  })
+
+  it('invalid poses (non-finite, zero-length) leave the rig untouched', () => {
+    const { rig } = realRigSetup()
+    const beforeState = rig.getCameraState()
+    rig.setCameraState({
+      position: { x: Number.NaN, y: 0, z: 0 },
+      target: { x: 0, y: 0, z: 0 },
+    })
+    rig.setCameraState({
+      position: { x: 5, y: 5, z: 5 },
+      target: { x: 5, y: 5, z: 5 },
+    })
+    const after = rig.getCameraState()
+    expect(after.position).toEqual(beforeState.position)
+    expect(after.target).toEqual(beforeState.target)
   })
 })

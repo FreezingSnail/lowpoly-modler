@@ -3060,28 +3060,20 @@ function inspectNodeMetadata(
  * fields normalized (black emissive / identity tint → null); cutoff
  * resolves MASK ?? 0.5. Usage counts cover all referencing faces.
  */
-function inspectInstances(
+/** All linked-instance status rows sorted by copy root (I03/I11 shared core). */
+export function inspectInstanceLinks(
   document: ProjectDocument,
-  revision: number,
-  query: Extract<SceneInspectionQuery, { kind: 'instances' }>,
-): InstancesInspectionResult {
-  requireCursorRevision(query.cursor, revision)
+): InstanceInspectionRow[] {
   const sorted = [...(document.instanceLinks ?? [])].sort((a, b) =>
     a.copyRootId < b.copyRootId ? -1 : a.copyRootId > b.copyRootId ? 1 : 0,
   )
-  const offset = pageOffset(query.cursor, sorted.length)
   const groupIds = new Set(document.groups.map((group) => group.id))
   const partIds = new Set(document.parts.map((part) => part.id))
   const faceIds = new Set<string>()
   for (const part of document.parts) {
     for (const face of part.mesh.faces) faceIds.add(face.id)
   }
-
-  const items: InstancesInspectionResult['items'] = []
-  let pageBytes = 0
-  for (let i = offset; i < sorted.length; i += 1) {
-    if (items.length >= MAX_INSPECTION_PAGE_ROWS) break
-    const link = sorted[i]
+  return sorted.map((link) => {
     const sourceMissing = !groupIds.has(link.sourceGroupId)
     const copyMissing = !groupIds.has(link.copyRootId)
     const mappedMissing =
@@ -3094,7 +3086,7 @@ function inspectInstances(
       const current = instanceSourceSignature(document, link.sourceGroupId)
       status = current === link.signature ? 'current' : 'stale'
     }
-    const row: InstancesInspectionResult['items'][number] = {
+    return {
       copyRootId: link.copyRootId,
       sourceGroupId: link.sourceGroupId,
       status,
@@ -3102,6 +3094,22 @@ function inspectInstances(
       nodeCount: Object.keys(link.nodeIds).length,
       faceCount: Object.keys(link.faceIds).length,
     }
+  })
+}
+
+function inspectInstances(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'instances' }>,
+): InstancesInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const rows = inspectInstanceLinks(document)
+  const offset = pageOffset(query.cursor, rows.length)
+  const items: InstancesInspectionResult['items'] = []
+  let pageBytes = 0
+  for (let i = offset; i < rows.length; i += 1) {
+    if (items.length >= MAX_INSPECTION_PAGE_ROWS) break
+    const row = rows[i]
     const rowBytes = utf8ByteLength(JSON.stringify(row))
     if (items.length > 0 && pageBytes + rowBytes > MAX_SUMMARY_GROUPS_PAGE_BYTES) {
       break
@@ -3114,7 +3122,7 @@ function inspectInstances(
     kind: 'instances',
     revision,
     items,
-    nextCursor: nextOffset < sorted.length
+    nextCursor: nextOffset < rows.length
       ? { revision, offset: nextOffset }
       : null,
   }

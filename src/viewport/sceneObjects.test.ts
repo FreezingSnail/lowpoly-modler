@@ -932,3 +932,40 @@ describe('DocumentScene visible bounds cache (4yi.1)', () => {
     scene.dispose()
   })
 })
+
+describe('Frame Scene composition over cached bounds (4yi.2)', () => {
+  it('fits visible posed geometry incl. locked parts, skips hidden, preserves view mode', async () => {
+    const { ViewportCamera } = await import('./cameraControls')
+    const nearPart = boxPart('part-near')
+    const farPart = boxPart('part-far')
+    farPart.position = { x: 4000, y: 0, z: 0 }
+    const hiddenPart = boxPart('part-hidden')
+    hiddenPart.position = { x: -9000, y: 0, z: 0 }
+    const document = createProject({ parts: [nearPart, farPart, hiddenPart] })
+
+    const scene = new DocumentScene()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(320, 800)
+    scene.setHiddenPartIds(new Set(['part-hidden']))
+    scene.sync(document)
+    rig.setSceneBounds(scene.visibleBounds())
+
+    // Perspective mode preserved; target lands on the visible union center.
+    rig.frame(scene.visibleBounds())
+    expect(rig.view).toBe('perspective')
+    expect(rig.target.x).toBeGreaterThan(1000)
+    expect(rig.target.x).toBeLessThan(3000)
+
+    // Named view preserved across a scene fit at portrait aspect.
+    rig.setNamedView('front')
+    rig.frame(scene.visibleBounds())
+    expect(rig.view).toBe('front')
+    expect(rig.isOrthographic).toBe(true)
+
+    // All hidden: no bounds to fit.
+    scene.setHiddenPartIds(new Set(['part-near', 'part-far', 'part-hidden']))
+    scene.sync(document)
+    expect(scene.visibleBounds()).toBeNull()
+    scene.dispose()
+  })
+})

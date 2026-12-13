@@ -160,6 +160,7 @@ import {
 } from './ui/animationWorkspace'
 import {
   createLiveEditorApi,
+  inspectInstanceLinks,
   installLiveEditorApi,
   type LiveEditorSelection,
 } from './scripting/liveEditorApi'
@@ -280,6 +281,7 @@ import Viewport, {
   type ViewportHandle,
 } from './viewport/Viewport'
 import { animateToolLabel, type AnimateTool } from './viewport/animateTool'
+import { hasVisibleGeometry } from './viewport/frameSelection'
 import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AgentAccessPanel from './ui/AgentAccessPanel'
@@ -317,6 +319,8 @@ import {
   expandAncestorsForNodeIds,
   filterPartsTree,
   indexPartsTree,
+  instanceLinksByGroup,
+  uniqueLinkedPlacementId,
 } from './ui/partsTree'
 import { isDesktopRuntime } from './desktop/runtime'
 import {
@@ -1202,6 +1206,7 @@ export default function App() {
       ? null
       : editableBlockReason(primaryPartId, partViewState)
   const currentTextureSize = projectTextureSize(document)
+  const sceneHasVisibleGeometry = hasVisibleGeometry(document, hiddenPartIds)
   const asepriteTexture =
     asepriteTextureId === null
       ? null
@@ -5433,6 +5438,57 @@ export default function App() {
   }
 
   const partsTreeIndex = useMemo(() => indexPartsTree(document), [document])
+  const instanceRowsByCopyRoot = useMemo(
+    () =>
+      new Map(
+        inspectInstanceLinks(document).map((row) => [row.copyRootId, row] as const),
+      ),
+    [document],
+  )
+  const instanceRolesByGroup = useMemo(
+    () => instanceLinksByGroup(document),
+    [document],
+  )
+
+  const handleDetachInstance = (copyRootId: string): void => {
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'make-unique', copyRootId }],
+    })
+    setStatus(
+      result.ok
+        ? `Detached instance ${copyRootId} · edits now apply locally`
+        : (result.issues[0]?.message ?? 'Detach failed'),
+    )
+  }
+
+  const handleCreateLinkedCopy = (sourceGroupId: string): void => {
+    const source = document.groups.find((group) => group.id === sourceGroupId)
+    if (source === undefined) return
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{
+        type: 'instance-group',
+        groupId: sourceGroupId,
+        linked: true,
+        placements: [{
+          id: uniqueLinkedPlacementId(document),
+          position: {
+            x: source.position.x + 2,
+            y: source.position.y,
+            z: source.position.z,
+          },
+        }],
+      }],
+    })
+    setStatus(
+      result.ok
+        ? `Linked copy of ${source.name} created`
+        : (result.issues[0]?.message ?? 'Linked copy failed'),
+    )
+  }
   const partsFilter = useMemo(
     () => filterPartsTree(document, partsSearch),
     [document, partsSearch],
@@ -5663,12 +5719,50 @@ export default function App() {
                   Empty
                 </span>
               )}
+              {instanceRowsByCopyRoot.has(group.id) && (
+                <span
+                  className="group-link-badge"
+                  data-instance-link={group.id}
+                  data-instance-status={instanceRowsByCopyRoot.get(group.id)!.status}
+                  title={
+                    instanceRowsByCopyRoot.get(group.id)!.status === 'current'
+                      ? `Linked to ${instanceRowsByCopyRoot.get(group.id)!.sourceGroupId} (current)`
+                      : instanceRowsByCopyRoot.get(group.id)!.status === 'stale'
+                        ? `Linked to ${instanceRowsByCopyRoot.get(group.id)!.sourceGroupId} — source changed, refresh to update`
+                        : `Linked to ${instanceRowsByCopyRoot.get(group.id)!.sourceGroupId} — source missing; detach to edit freely`
+                  }
+                >
+                  Linked · {instanceRowsByCopyRoot.get(group.id)!.status}
+                </span>
+              )}
               {groupSelected && (
                 <span className="group-row-action" data-group-action="move">
                   Move
                 </span>
               )}
             </button>
+            {groupSelected &&
+              instanceRolesByGroup.get(group.id)?.role === 'copy' && (
+                <button
+                  type="button"
+                  className="group-row-action-button"
+                  data-instance-detach={group.id}
+                  onClick={() => handleDetachInstance(group.id)}
+                >
+                  Detach
+                </button>
+              )}
+            {groupSelected &&
+              instanceRolesByGroup.get(group.id)?.role !== 'copy' && (
+                <button
+                  type="button"
+                  className="group-row-action-button"
+                  data-instance-create={group.id}
+                  onClick={() => handleCreateLinkedCopy(group.id)}
+                >
+                  Link copy
+                </button>
+              )}
           </div>
           {expanded && hasChildren && (
             <ul
@@ -6308,6 +6402,14 @@ export default function App() {
               disabled={primaryPartId === null && selectedGroupId === null}
             >
               Frame Selection
+            </button>
+            <button
+              type="button"
+              data-frame-scene=""
+              disabled={!sceneHasVisibleGeometry}
+              onClick={() => viewportRef.current?.frameScene()}
+            >
+              Frame Scene
             </button>
           </div>
 

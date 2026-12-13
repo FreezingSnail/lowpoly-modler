@@ -9,8 +9,12 @@ import {
   expandAncestorsForNodeIds,
   filterPartsTree,
   indexPartsTree,
+  instanceLinksByGroup,
   normalizePartsSearch,
+  uniqueLinkedPlacementId,
 } from './partsTree'
+import { createLiveEditorApi, inspectInstanceLinks } from '../scripting/liveEditorApi'
+import { EditorSession } from '../editor/session'
 
 /** Hundreds of parts in four levels of nested groups. */
 function largeFixture(): ProjectDocument {
@@ -185,5 +189,76 @@ describe('Parts tree navigation', () => {
     const index = indexPartsTree(document)
     expect(index.descendantPartCounts.get('a')).toBe(1)
     expect(index.descendantPartCounts.get('b')).toBe(1)
+  })
+})
+
+describe('linked instance tree exposure (I11)', () => {
+  function wingDocument(): ProjectDocument {
+    const wing = createGroup({ id: 'wing', name: 'Wing' })
+    const fin = createPart({ id: 'part-fin', name: 'Fin', parentGroupId: 'wing' })
+    return createProject({ name: 'I11', groups: [wing], parts: [fin] })
+  }
+
+  function stampLinked(document: ProjectDocument) {
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'instance-group',
+        groupId: 'wing',
+        linked: true,
+        placements: [
+          { id: 'wing-a', position: { x: 10, y: 0, z: 0 } },
+          { id: 'wing-b', position: { x: 20, y: 0, z: 0 } },
+        ],
+      }],
+    }).ok).toBe(true)
+    return { session, api }
+  }
+
+  it('roles: copy roots and source group resolve to their links; unlinked groups do not', () => {
+    const { session } = stampLinked(wingDocument())
+    const byGroup = instanceLinksByGroup(session.document)
+    expect(byGroup.get('wing-a-wing')).toMatchObject({ role: 'copy' })
+    expect(byGroup.get('wing-a-wing')?.link.copyRootId).toBe('wing-a-wing')
+    expect(byGroup.get('wing-b-wing')).toMatchObject({ role: 'copy' })
+    expect(byGroup.get('wing')).toMatchObject({ role: 'source' })
+    expect(byGroup.get('part-fin')).toBeUndefined()
+  })
+
+  it('placement ids are deterministic and collision-free', () => {
+    const { session } = stampLinked(wingDocument())
+    expect(uniqueLinkedPlacementId(session.document)).toBe('lnk-1')
+    const taken = createProject({
+      name: 'Taken',
+      groups: [createGroup({ id: 'lnk-1-wing', name: 'Taken' })],
+    })
+    expect(uniqueLinkedPlacementId(taken)).toBe('lnk-2')
+  })
+
+  it('status rows survive reopen; detach from tree command drops the role', () => {
+    const { session, api } = stampLinked(wingDocument())
+    expect(inspectInstanceLinks(session.document).map((row) => [row.copyRootId, row.status]))
+      .toEqual([
+        ['wing-a-wing', 'current'],
+        ['wing-b-wing', 'current'],
+      ])
+
+    // The tree Detach action dispatches make-unique through the API.
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'make-unique', copyRootId: 'wing-a-wing' }],
+    }).ok).toBe(true)
+    expect(instanceLinksByGroup(session.document).get('wing-a-wing')).toBeUndefined()
+    expect(inspectInstanceLinks(session.document).map((row) => row.copyRootId))
+      .toEqual(['wing-b-wing'])
+
+    // Undo restores the link and its tree role.
+    expect(session.undo()).toBe(true)
+    expect(instanceLinksByGroup(session.document).get('wing-a-wing'))
+      .toMatchObject({ role: 'copy' })
   })
 })

@@ -120,6 +120,12 @@ export interface ViewportHandle {
   frameSelection: () => void
   /** Fit specific document parts, such as a freshly imported group. */
   framePartIds: (partIds: readonly string[]) => void
+  /**
+   * Fit all currently visible posed geometry (4yi.2), including locked
+   * parts and excluding hidden ones; preserves selection, projection
+   * and orientation. No-op when nothing is visible.
+   */
+  frameScene: () => void
   /** Capture the fixed camera heading and tilt used by turntable export. */
   getCaptureCamera: () => {
     headingDegrees: number
@@ -2967,6 +2973,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
 
+        runtime.cameraRig.frame(box)
+        runtime.requestRender()
+      },
+      frameScene(): void {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return
+        }
+        const box = runtime.documentScene.visibleBounds()
+        if (box === null) {
+          return
+        }
         runtime.cameraRig.frame(box)
         runtime.requestRender()
       },
