@@ -15,6 +15,7 @@ import type {
   Mesh,
   PartRecord,
   ProjectDocument,
+  Quaternion,
   TextureRecord,
   Vec3,
 } from '../editor/document'
@@ -54,6 +55,7 @@ import {
   createNodeWorldMatrix,
   createPartWorldMatrix,
   polygonNormal,
+  type NodePoseOverride,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { socketOf, type AssetSocket } from '../editor/document'
@@ -313,27 +315,115 @@ function computePartRenderKey(
   return chunks.join(';')
 }
 
+/** Exact numeric equality of two matrix element arrays (F09). */
+function matrixElementsEqual(
+  left: readonly number[],
+  right: readonly number[],
+): boolean {
+  if (left.length !== right.length) {
+    return false
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false
+    }
+  }
+  return true
+}
+
+/** Retarget picking/name metadata at the current part record. */
+function refreshPartMetadata(partObject: PartObject, part: PartRecord): void {
+  partObject.part = part
+  partObject.object.name = part.name
+}
+
 /**
  * Matrix-only refresh shared by ordinary sync and pose playback: retarget
  * the existing render object at the current part record (name/picking
  * metadata stays current) and copy the world matrix, without touching
  * geometry, materials or textures. Returns whether the matrix changed.
+ *
+ * Change detection compares the 16 matrix elements numerically against
+ * the object's current matrix (F09): an unchanged pose builds no
+ * `elements.join(',')` string. The public `transformKey` string is
+ * rebuilt only when the matrix actually changed, so consumers reading
+ * it still observe exactly `elements.join(',')`.
  */
 function refreshPartObject(
   partObject: PartObject,
   part: PartRecord,
   worldMatrix: THREE.Matrix4,
-  transformKey: string,
 ): boolean {
-  partObject.part = part
-  partObject.object.name = part.name
-  if (transformKey === partObject.transformKey) {
+  refreshPartMetadata(partObject, part)
+  if (matrixElementsEqual(partObject.object.matrix.elements, worldMatrix.elements)) {
     return false
   }
   partObject.object.matrix.copy(worldMatrix)
   partObject.object.matrixWorldNeedsUpdate = true
-  partObject.transformKey = transformKey
+  partObject.transformKey = worldMatrix.elements.join(',')
   return true
+}
+
+/**
+ * Numeric copy of one sampled pose override (F09 snapshot): value
+ * comparison keeps the skip-compose check sound even when a caller
+ * reuses or mutates override objects between frames.
+ */
+interface PoseOverrideSnapshot {
+  readonly position: Vec3
+  readonly rotation: Quaternion
+  readonly scale: Vec3 | null
+}
+
+function snapshotPoseOverrides(
+  poseOverrides: PoseOverrideMap | undefined,
+): ReadonlyMap<string, PoseOverrideSnapshot> {
+  const snapshot = new Map<string, PoseOverrideSnapshot>()
+  if (poseOverrides !== undefined) {
+    for (const [nodeId, override] of poseOverrides) {
+      snapshot.set(nodeId, {
+        position: { ...override.position },
+        rotation: { ...override.rotation },
+        scale: override.scale === undefined ? null : { ...override.scale },
+      })
+    }
+  }
+  return snapshot
+}
+
+function poseOverrideMatches(
+  current: NodePoseOverride | undefined,
+  snapshot: PoseOverrideSnapshot | undefined,
+): boolean {
+  if (current === undefined || snapshot === undefined) {
+    return current === snapshot
+  }
+  const { position, rotation, scale } = current
+  const expected = snapshot.position
+  if (
+    position.x !== expected.x ||
+    position.y !== expected.y ||
+    position.z !== expected.z
+  ) {
+    return false
+  }
+  const expectedRotation = snapshot.rotation
+  if (
+    rotation.x !== expectedRotation.x ||
+    rotation.y !== expectedRotation.y ||
+    rotation.z !== expectedRotation.z ||
+    rotation.w !== expectedRotation.w
+  ) {
+    return false
+  }
+  if (scale === undefined || snapshot.scale === null) {
+    return scale === undefined && snapshot.scale === null
+  }
+  return (
+    scale.x === snapshot.scale.x &&
+    scale.y === snapshot.scale.y &&
+    scale.z === snapshot.scale.z
+  )
 }
 
 export interface CreatePartObjectOptions {
@@ -841,6 +931,15 @@ const OUTLINE_CREASE_DEGREES = 30
  */
 export const outlineStats = { topologyBuilds: 0 }
 
+/**
+ * Diagnostic counter for world-bounds recomputation (test/diagnostic
+ * only, mirroring `outlineStats` above): incremented once per part box
+ * actually transformed (`clone().applyMatrix4(...)`) while refreshing
+ * the bounds cache. Pose playback touches only parts whose matrix or
+ * geometry changed (F09), so an unchanged pose leaves this at zero.
+ */
+export const boundsStats = { boxTransforms: 0 }
+
 /** One boundary/crease edge in mesh-local positions. */
 interface LocalOutlineSegment {
   readonly a: Vec3
@@ -987,7 +1086,7 @@ export class DocumentScene {
   /**
    * Inputs the current overlay was built from: enabled flag plus, per
    * visible part in document order, its mesh identity and posed world
-   * transform key. Comparing by mesh identity (not just part id +
+   * matrix elements. Comparing by mesh identity (not just part id +
    * transform) makes a same-transform mesh edit — and same-id mesh
    * replacements — refresh the overlay, while an unchanged sync is a
    * no-op and a pose-only change reuses cached local topology.
@@ -997,9 +1096,28 @@ export class DocumentScene {
     readonly entries: ReadonlyArray<{
       readonly partId: string
       readonly mesh: Mesh
-      readonly transformKey: string
+      /**
+       * World-matrix elements the overlay was built from (F09): retained
+       * from the fresh matrix composed for this sync/pose, compared
+       * numerically — no per-frame `elements.join(',')` strings.
+       */
+      readonly elements: readonly number[]
     }>
   } = { enabled: false, entries: [] }
+  /**
+   * Inputs the stored part matrices were last composed from (F09):
+   * the group records (by identity, per the file-wide immutable-snapshot
+   * assumption) and a numeric copy of the sampled pose overrides. A
+   * pose frame whose part record and whole ancestor chain match this
+   * snapshot recomposes to the identical matrix, so `applyPose` skips
+   * the compose entirely and only refreshes metadata. Any mismatch —
+   * new record, edited group, added/removed/changed override on the
+   * chain — falls back to the full compose + numeric comparison.
+   */
+  private poseSnapshot: {
+    readonly groupsById: ReadonlyMap<string, GroupRecord>
+    readonly overrides: ReadonlyMap<string, PoseOverrideSnapshot>
+  } | null = null
   private outlinesEnabled: boolean
   private guideSignature = ''
   private readonly parts = new Map<string, PartObject>()
@@ -1016,12 +1134,18 @@ export class DocumentScene {
    */
   private syncedPreviewOverrides: ReadonlyMap<string, THREE.Texture> = new Map()
   /**
-   * Visible world bounds cache (4yi.1): per-part world boxes keyed by
-   * render+transform keys (geometry scans happen only when a key
-   * changes), plus the published union. Camera gestures consume the
-   * cached union with zero per-part scans.
+   * Visible world bounds cache (4yi.1): per-part world boxes plus the
+   * published union. Camera gestures consume the cached union with
+   * zero per-part scans. Entries are refreshed only for tracked changed
+   * part ids (F09) — rebuilt geometry or a changed world matrix — and
+   * deleted separately at removal sites, so no render-key/transform
+   * fingerprint string is ever composed for bounds. The retained
+   * geometry identity records which derived geometry the box came from.
    */
-  private readonly partWorldBounds = new Map<string, { key: string; box: THREE.Box3 }>()
+  private readonly partWorldBounds = new Map<
+    string,
+    { geometry: THREE.BufferGeometry; box: THREE.Box3 }
+  >()
   private visibleBoundsCache: THREE.Box3 | null = null
   private visibleBoundsDirty = true
   private _boundsVersion = 0
@@ -1065,38 +1189,105 @@ export class DocumentScene {
   }
 
   /**
-   * Refresh per-part world bounds from cached derived geometry boxes.
-   * Recomputes a part only when its render+transform key changed.
-   * Returns whether any entry changed.
+   * Refresh per-part world bounds for the tracked changed part ids
+   * only (F09): callers pass exactly the parts rebuilt in this sync or
+   * whose world matrix changed in this pose. Unchanged parts keep
+   * their cached box with zero transforms and zero string keys;
+   * removals delete their entry at the removal site. Returns whether
+   * any entry changed.
    */
-  private refreshPartBoundsCache(): boolean {
+  private refreshPartBoundsCache(
+    changedPartIds: ReadonlySet<string>,
+  ): boolean {
     let changed = false
-    for (const [partId, partObject] of this.parts) {
-      const key = `${partObject.renderKey}|${partObject.transformKey}`
-      const cached = this.partWorldBounds.get(partId)
-      if (cached?.key === key) continue
-      const local = partObject.derived.geometry.boundingBox
+    for (const partId of changedPartIds) {
+      const partObject = this.parts.get(partId)
+      if (partObject === undefined) {
+        if (this.partWorldBounds.delete(partId)) {
+          changed = true
+        }
+        continue
+      }
+      const geometry = partObject.derived.geometry
+      const local = geometry.boundingBox
       if (local === null || local.isEmpty()) {
-        if (cached !== undefined) {
-          this.partWorldBounds.delete(partId)
+        if (this.partWorldBounds.delete(partId)) {
           changed = true
         }
         continue
       }
       const box = local.clone().applyMatrix4(partObject.object.matrixWorld)
-      this.partWorldBounds.set(partId, { key, box })
+      boundsStats.boxTransforms += 1
+      this.partWorldBounds.set(partId, { geometry, box })
       changed = true
-    }
-    for (const partId of [...this.partWorldBounds.keys()]) {
-      if (!this.parts.has(partId)) {
-        this.partWorldBounds.delete(partId)
-        changed = true
-      }
     }
     if (changed) {
       this.visibleBoundsDirty = true
     }
     return changed
+  }
+
+  /**
+   * Whether recomposing this part's world matrix from the current
+   * document + pose overrides would reproduce its stored matrix (F09
+   * skip-compose, see `poseSnapshot`): the part record is the identical
+   * object, every ancestor group record is the identical object, and
+   * the sampled override on the part and each ancestor matches the
+   * snapshot numerically. The ancestor walk mirrors
+   * `createParentWorldMatrix` (missing group ends the chain, cycles
+   * terminate) with no extra group-lookup build (4yi.4).
+   */
+  private poseChainUnchanged(
+    partObject: PartObject,
+    part: PartRecord,
+    groupsById: ReadonlyMap<string, GroupRecord>,
+    poseOverrides: PoseOverrideMap | undefined,
+  ): boolean {
+    const snapshot = this.poseSnapshot
+    if (snapshot === null || partObject.part !== part) {
+      return false
+    }
+    if (
+      !poseOverrideMatches(
+        poseOverrides?.get(part.id),
+        snapshot.overrides.get(part.id),
+      )
+    ) {
+      return false
+    }
+    let parentId = part.parentGroupId
+    let hops = groupsById.size + 1
+    while (parentId !== null && hops > 0) {
+      hops -= 1
+      const group = groupsById.get(parentId)
+      if (snapshot.groupsById.get(parentId) !== group) {
+        return false
+      }
+      if (group === undefined) {
+        break
+      }
+      if (
+        !poseOverrideMatches(
+          poseOverrides?.get(group.id),
+          snapshot.overrides.get(group.id),
+        )
+      ) {
+        return false
+      }
+      parentId = group.parentGroupId
+    }
+    return true
+  }
+
+  /** Record the inputs the stored matrices were just composed from (F09). */
+  private rememberPoseInputs(
+    groupsById: ReadonlyMap<string, GroupRecord>,
+    poseOverrides: PoseOverrideMap | undefined,
+  ): void {
+    this.poseSnapshot = {
+      groupsById,
+      overrides: snapshotPoseOverrides(poseOverrides),
+    }
   }
 
   constructor(
@@ -1170,6 +1361,14 @@ export class DocumentScene {
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
     groupsById?: ReadonlyMap<string, GroupRecord>,
+    /**
+     * World-matrix elements composed by the calling sync/pose pass,
+     * keyed by part id (F09): reused so the overlay comparison never
+     * recomposes a matrix the caller just built. Parts absent from the
+     * map (not synced into this scene) fall back to composing here with
+     * the caller's shared lookup, exactly as before.
+     */
+    precomputedElements?: ReadonlyMap<string, readonly number[]>,
   ): boolean {
     const entries = this.outlinesEnabled
       ? document.parts
@@ -1177,8 +1376,10 @@ export class DocumentScene {
           .map((part) => ({
             partId: part.id,
             mesh: part.mesh,
-            transformKey: createPartWorldMatrix(part, document, poseOverrides, groupsById)
-              .elements.join(','),
+            elements:
+              precomputedElements?.get(part.id) ??
+              createPartWorldMatrix(part, document, poseOverrides, groupsById)
+                .elements,
           }))
       : []
     const previous = this.outlineInputs
@@ -1190,7 +1391,7 @@ export class DocumentScene {
         return (
           prior.partId === entry.partId &&
           prior.mesh === entry.mesh &&
-          prior.transformKey === entry.transformKey
+          matrixElementsEqual(prior.elements, entry.elements)
         )
       })
     ) {
@@ -1274,6 +1475,15 @@ export class DocumentScene {
     const textureFor = (textureId: string): THREE.Texture | null =>
       this.previewOverrides.get(textureId) ?? this.textures.get(textureId)
     const nextPartIds = new Set<string>()
+    // Parts whose world box must be recomputed after this sync (F09):
+    // rebuilt geometry or a changed world matrix. Removals below delete
+    // their bounds entry directly.
+    const boundsChangedPartIds = new Set<string>()
+    // Composed world matrices for the outline overlay comparison (F09);
+    // allocated only when outlines are enabled.
+    const outlineElements = this.outlinesEnabled
+      ? new Map<string, readonly number[]>()
+      : undefined
     let sceneChanged = false
 
     for (const part of document.parts) {
@@ -1289,7 +1499,7 @@ export class DocumentScene {
         poseOverrides,
         groupsById,
       )
-      const transformKey = worldMatrix.elements.join(',')
+      outlineElements?.set(part.id, worldMatrix.elements)
       const existing = this.parts.get(part.id)
 
       if (
@@ -1304,8 +1514,9 @@ export class DocumentScene {
         // Transform/rename/pivot/reparent only (or a texture change
         // this part does not consume): reuse geometry, materials and
         // textures, refresh current metadata + world matrix in place.
-        if (refreshPartObject(existing, part, worldMatrix, transformKey)) {
+        if (refreshPartObject(existing, part, worldMatrix)) {
           sceneChanged = true
+          boundsChangedPartIds.add(part.id)
         }
         continue
       }
@@ -1325,6 +1536,7 @@ export class DocumentScene {
 
       this.parts.set(part.id, next)
       this.root.add(next.object)
+      boundsChangedPartIds.add(part.id)
       sceneChanged = true
     }
 
@@ -1333,6 +1545,11 @@ export class DocumentScene {
         this.root.remove(partObject.object)
         partObject.dispose()
         this.parts.delete(partId)
+        // F09: removals (deleted or newly hidden) drop the bounds
+        // entry here instead of a full-cache sweep.
+        if (this.partWorldBounds.delete(partId)) {
+          this.visibleBoundsDirty = true
+        }
         sceneChanged = true
       }
     }
@@ -1341,14 +1558,17 @@ export class DocumentScene {
     if (this.refreshSocketGuides(document, poseOverrides, groupsById)) {
       sceneChanged = true
     }
-    if (this.refreshOutlines(document, poseOverrides, groupsById)) {
+    if (
+      this.refreshOutlines(document, poseOverrides, groupsById, outlineElements)
+    ) {
       sceneChanged = true
     }
 
     if (sceneChanged) {
       this.root.updateMatrixWorld(true)
     }
-    this.refreshPartBoundsCache()
+    this.refreshPartBoundsCache(boundsChangedPartIds)
+    this.rememberPoseInputs(groupsById, poseOverrides)
     // Acknowledge binding changes only after every part has settled:
     // a throw mid-sync leaves both pending sets intact for the retry.
     this.textures.clearChangedTextureIds()
@@ -1430,6 +1650,14 @@ export class DocumentScene {
    * Refresh only the world matrices of existing part objects from sampled pose
    * overrides. Geometry, materials and textures keep their identity, so a
    * scrub or playback frame never rebuilds the model.
+   *
+   * Unchanged bookkeeping is skipped per part (F09): a part whose record
+   * and ancestor chain match the last composed inputs keeps its stored
+   * matrix with no compose at all; otherwise the composed matrix is
+   * compared numerically and only a real change copies the matrix,
+   * rebuilds the public transform key, and queues that part's world
+   * box for recomputation. Unchanged parts perform zero box transforms
+   * and compose no render-key/transform-key strings.
    */
   applyPose(
     document: ProjectDocument,
@@ -1437,10 +1665,24 @@ export class DocumentScene {
   ): void {
     let changed = false
     const groupsById = buildGroupLookup(document)
+    const boundsChangedPartIds = new Set<string>()
+    const outlineElements = this.outlinesEnabled
+      ? new Map<string, readonly number[]>()
+      : undefined
 
     for (const part of document.parts) {
       const partObject = this.parts.get(part.id)
       if (partObject === undefined) {
+        continue
+      }
+
+      if (
+        this.poseChainUnchanged(partObject, part, groupsById, poseOverrides)
+      ) {
+        refreshPartMetadata(partObject, part)
+        // Copy: the object's own element array mutates in place on the
+        // next matrix change, so the overlay must not retain it.
+        outlineElements?.set(part.id, partObject.object.matrix.elements.slice())
         continue
       }
 
@@ -1450,18 +1692,19 @@ export class DocumentScene {
         poseOverrides,
         groupsById,
       )
-      const transformKey = worldMatrix.elements.join(',')
-      if (
-        refreshPartObject(partObject, part, worldMatrix, transformKey)
-      ) {
+      outlineElements?.set(part.id, worldMatrix.elements)
+      if (refreshPartObject(partObject, part, worldMatrix)) {
         changed = true
+        boundsChangedPartIds.add(part.id)
       }
     }
 
     if (this.refreshSocketGuides(document, poseOverrides, groupsById)) {
       changed = true
     }
-    if (this.refreshOutlines(document, poseOverrides, groupsById)) {
+    if (
+      this.refreshOutlines(document, poseOverrides, groupsById, outlineElements)
+    ) {
       changed = true
     }
     if (changed) {
@@ -1469,7 +1712,8 @@ export class DocumentScene {
       this.guidesRoot.updateMatrixWorld(true)
       this.outlineRoot.updateMatrixWorld(true)
     }
-    this.refreshPartBoundsCache()
+    this.refreshPartBoundsCache(boundsChangedPartIds)
+    this.rememberPoseInputs(groupsById, poseOverrides)
   }
 
   dispose(): void {
@@ -1487,6 +1731,7 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     this.outlineInputs = { enabled: false, entries: [] }
+    this.poseSnapshot = null
     this.partWorldBounds.clear()
     this.visibleBoundsCache = null
     this.visibleBoundsDirty = true
