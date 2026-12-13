@@ -539,10 +539,11 @@ describe('generated MCP apply_edits schema', () => {
     )
     expect(stationsSchema).toMatchObject({ type: 'array', minItems: 2, maxItems: 32 })
     const stationItems = object(stationsSchema.items, 'stations.items')
-    // S02: each station is exactly one of the legacy {z, points} variant
-    // or the parametric {at, width, ...} variant (runtime rejects mixes).
+    // S02/S03: each station is exactly one of the legacy {z, points},
+    // parametric {at, width, ...} or outline {at, shape, ...} variant
+    // (runtime rejects mixes).
     const stationVariants = stationItems.anyOf as Array<Record<string, unknown>>
-    expect(stationVariants).toHaveLength(2)
+    expect(stationVariants).toHaveLength(3)
     const legacyStation = object(stationVariants[0], 'stations.items[0]')
     expect(legacyStation.required).toEqual(['z', 'points'])
     expect(object(object(legacyStation.properties).points)).toMatchObject({
@@ -555,9 +556,42 @@ describe('generated MCP apply_edits schema', () => {
     expect(object(object(parametricStation.properties).shape)).toMatchObject({
       enum: ['ellipse', 'superellipse'],
     })
-    expect(object(object(loftSchema.properties).profileMode)).toMatchObject({
-      enum: ['parametric'],
+    // S03: outline variant + explicit cap fields.
+    const outlineStation = object(stationVariants[2], 'stations.items[2]')
+    expect(outlineStation.required).toEqual(['at', 'shape'])
+    expect(object(object(outlineStation.properties).shape)).toMatchObject({
+      enum: ['custom', 'rounded-rectangle'],
     })
+    expect(object(object(outlineStation.properties).points)).toMatchObject({
+      type: 'array',
+      minItems: 3,
+      maxItems: 32,
+    })
+    expect(object(object(outlineStation.properties).cornerRadii)).toMatchObject({
+      type: 'array',
+      minItems: 4,
+      maxItems: 4,
+    })
+    expect(object(object(loftSchema.properties).profileMode)).toMatchObject({
+      enum: ['parametric', 'outline'],
+    })
+    for (const capField of ['capStart', 'capEnd'] as const) {
+      const capSchema = object(object(loftSchema.properties)[capField], capField)
+      const capVariants = capSchema.anyOf as Array<Record<string, unknown>>
+      expect(capVariants).toHaveLength(3)
+      expect(object(capVariants[0])).toMatchObject({ enum: ['flat', 'open'] })
+      const roundCap = object(capVariants[1], `${capField}.round`)
+      expect(roundCap.required).toEqual(['type', 'depth', 'steps'])
+      expect(object(object(roundCap.properties).type)).toMatchObject({ const: 'round' })
+      expect(object(object(roundCap.properties).steps)).toMatchObject({
+        type: 'integer',
+        minimum: 2,
+        maximum: 8,
+      })
+      const pointCap = object(capVariants[2], `${capField}.point`)
+      expect(pointCap.required).toEqual(['type', 'depth'])
+      expect(object(object(pointCap.properties).type)).toMatchObject({ const: 'point' })
+    }
     expect(object(object(loftSchema.properties).segments)).toMatchObject({
       type: 'integer',
       minimum: 3,

@@ -4429,9 +4429,10 @@
               },
               "profileMode": {
                 "enum": [
-                  "parametric"
+                  "parametric",
+                  "outline"
                 ],
-                "description": "Station variant discriminator. Absent keeps the legacy explicit {z, points} stations exactly. \"parametric\" selects the S02 parametric stations ({at, width, ...}) interpolated along the loft; the parametric-only fields (axis, segments, interpolation, subdivisions) require it. Any other value, or parametric fields without it, is invalid-loft-profile-mode."
+                "description": "Station variant discriminator. Absent keeps the legacy explicit {z, points} stations exactly. \"parametric\" selects the S02 parametric stations ({at, width, ...}) interpolated along the loft; \"outline\" selects the S03 outline stations ({at, shape, ...}: custom CCW outlines or rounded rectangles) with explicit capStart/capEnd ends. The mode fields (axis, segments, interpolation, subdivisions) require \"parametric\" or \"outline\"; capStart/capEnd require \"outline\". Any other value, or mode fields without a mode, is invalid-loft-profile-mode."
               },
               "axis": {
                 "enum": [
@@ -4439,13 +4440,13 @@
                   "y",
                   "z"
                 ],
-                "description": "Parametric loft direction: section coordinates (u, v, at) map to (u, v, at) for z (the default), (at, u, v) for x and (v, at, u) for y. Parametric mode only; any other value is invalid-loft-axis."
+                "description": "Parametric/outline loft direction: section coordinates (u, v, at) map to (u, v, at) for z (the default), (at, u, v) for x and (v, at, u) for y. Parametric or outline mode only; any other value is invalid-loft-axis."
               },
               "segments": {
                 "type": "integer",
                 "minimum": 3,
                 "maximum": 32,
-                "description": "Parametric mode only (required there): ring points per sampled ring, a safe integer from 3 to 32; otherwise invalid-segments."
+                "description": "Parametric/outline mode only (required there): ring points per sampled ring, a safe integer from 3 to 32; otherwise invalid-segments. In outline mode with rounded-rectangle stations the count must additionally be divisible by 4 (equal samples per corner); all-custom outline lofts accept any count in range."
               },
               "interpolation": {
                 "enum": [
@@ -4454,7 +4455,7 @@
                   "catmull-rom",
                   "bezier"
                 ],
-                "description": "Parametric mode only: D02 interpolation of corresponding section points across stations — \"linear\" (the default), \"smooth\" (3u^2-2u^3 per interval), \"catmull-rom\" (cubic Hermite with centered secants) or \"bezier\" (cubic Bernstein from each station out section and the next station in section; both handles are required on every gap). Any other value is invalid-loft-interpolation."
+                "description": "Parametric/outline mode only: D02 interpolation of corresponding section points across stations — \"linear\" (the default), \"smooth\" (3u^2-2u^3 per interval), \"catmull-rom\" (cubic Hermite with centered secants) or \"bezier\" (cubic Bernstein from each station out section and the next station in section; both handles are required on every gap). Outline mode accepts only linear/smooth/catmull-rom (no bézier outline handles in v1). Any other value is invalid-loft-interpolation."
               },
               "subdivisions": {
                 "anyOf": [
@@ -4471,7 +4472,7 @@
                     }
                   }
                 ],
-                "description": "Parametric mode only: sampled intervals per station gap — one positive integer applied to every gap, or one positive integer per gap (unequal counts allowed; the list length must equal stations-1). Defaults to 1. Total intervals across the loft must be 1-256. Non-integers, nonpositive counts, wrong-length lists and totals over 256 are invalid-loft-subdivisions. Sampled rings (intervals+1) are generated lawfully without raising the legacy 32-station explicit limit."
+                "description": "Parametric/outline mode only: sampled intervals per station gap — one positive integer applied to every gap, or one positive integer per gap (unequal counts allowed; the list length must equal stations-1). Defaults to 1. Total intervals across the loft must be 1-256. Non-integers, nonpositive counts, wrong-length lists and totals over 256 are invalid-loft-subdivisions. Sampled rings (intervals+1) are generated lawfully without raising the legacy 32-station explicit limit."
               },
               "stations": {
                 "type": "array",
@@ -4636,21 +4637,188 @@
                           }
                         }
                       }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "at",
+                        "shape"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "shape": {
+                          "type": "string",
+                          "enum": [
+                            "custom",
+                            "rounded-rectangle"
+                          ]
+                        },
+                        "points": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 32,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        },
+                        "width": {
+                          "type": "number"
+                        },
+                        "height": {
+                          "type": "number"
+                        },
+                        "cornerRadii": {
+                          "type": "array",
+                          "minItems": 4,
+                          "maxItems": 4,
+                          "items": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "offsetX": {
+                          "type": "number"
+                        },
+                        "offsetY": {
+                          "type": "number"
+                        },
+                        "rotationDegrees": {
+                          "type": "number"
+                        }
+                      }
                     }
                   ]
                 },
-                "description": "Two to 32 stations, in exactly one of the two variants selected by profileMode. Legacy (default): {z, points} in part-local builder space, z strictly increasing; each points list is a simple counter-clockwise polygon of 3 to 32 {x, y} points, and every station carries the same point count (no resampling). Duplicate consecutive points (including last == first), zero-area sections, clockwise sections and self-intersecting polygons reject at runtime. Parametric (profileMode \"parametric\"): {at, width, ...} sections with at strictly increasing, full width and either height or upperHeight+lowerHeight (finite, greater than 0), optional shape (\"ellipse\" exponent 1, or \"superellipse\"), exponent in [0.25, 4] (default 1), offsetX/offsetY and rotationDegrees (degrees, in the section plane after loop sampling), plus bezier-only in/out control sections carrying the same cross-section fields excluding at and nested handles. Mixed legacy/parametric records, nonpositive authored dimensions and bad exponents reject at runtime; interpolated dimensions are checked again after sampling."
+                "description": "Two to 32 stations, in exactly one of the variants selected by profileMode. Legacy (default): {z, points} in part-local builder space, z strictly increasing; each points list is a simple counter-clockwise polygon of 3 to 32 {x, y} points, and every station carries the same point count (no resampling). Duplicate consecutive points (including last == first), zero-area sections, clockwise sections and self-intersecting polygons reject at runtime. Parametric (profileMode \"parametric\"): {at, width, ...} sections with at strictly increasing, full width and either height or upperHeight+lowerHeight (finite, greater than 0), optional shape (\"ellipse\" exponent 1, or \"superellipse\"), exponent in [0.25, 4] (default 1), offsetX/offsetY and rotationDegrees (degrees, in the section plane after loop sampling), plus bezier-only in/out control sections carrying the same cross-section fields excluding at and nested handles. Outline (profileMode \"outline\", S03): {at, shape, ...} records with at strictly increasing; shape \"custom\" carries points (a simple CCW polygon of 3-32 {x, y} points, perimeter-resampled to segments starting at authored point 0), shape \"rounded-rectangle\" carries width/height (> 0), exactly four cornerRadii >= 0 CCW from the bottom-left corner (BL, BR, TR, TL; adjacent radii overlapping an edge reject; radius 0 is one sharp corner) plus optional offsetX/offsetY/rotationDegrees; cross-shape fields reject. Mixed legacy/parametric/outline records, clockwise or non-simple custom outlines, nonpositive authored dimensions, bad radii and bad exponents reject at runtime; interpolated dimensions are checked again after sampling."
               },
               "caps": {
                 "type": "boolean",
-                "description": "When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex; parametric caps are flat even when smoothShading is on). False leaves open ends. A non-boolean is invalid-loft-caps."
+                "description": "When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex; parametric caps are flat even when smoothShading is on). False leaves open ends. A non-boolean is invalid-loft-caps. Outline mode rejects caps entirely (use capStart/capEnd); legacy/parametric modes reject capStart/capEnd — supplying both forms is an invalid-loft-cap override."
+              },
+              "capStart": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "flat",
+                      "open"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "depth",
+                      "steps"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "round"
+                      },
+                      "depth": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "steps": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 8
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "depth"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "point"
+                      },
+                      "depth": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    }
+                  }
+                ],
+                "description": "Outline mode only (S03): start end treatment — \"flat\" (the default: a centre-vertex fan in the end plane, reversed against the axis), \"open\" (no cap), {type: \"point\", depth} (one pole vertex at the start ring centroid, depth outward along the end axis), or {type: \"round\", depth, steps} (quarter-ellipse rings scaled about the centroid, steps an integer 2-8, terminating in one shared pole; no duplicate pole vertices). Depths are finite and greater than 0, normalized outward on every axis (start pole at at0 - depth). Malformed values are invalid-loft-cap on capStart (or capStart.depth/capStart.steps/capStart.type)."
+              },
+              "capEnd": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "flat",
+                      "open"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "depth",
+                      "steps"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "round"
+                      },
+                      "depth": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "steps": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 8
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "depth"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "point"
+                      },
+                      "depth": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    }
+                  }
+                ],
+                "description": "Outline mode only (S03): end treatment, mirroring capStart — \"flat\" (the default: centre-vertex fan in ring order), \"open\", {type: \"point\", depth} (pole at atLast + depth), or {type: \"round\", depth, steps} (integer steps 2-8, one shared pole). Malformed values are invalid-loft-cap on capEnd (or its sub-fields)."
               },
               "smoothShading": {
                 "type": "boolean",
                 "description": "When true, band faces are tagged smooth and cap ngons stay flat. Defaults to flat. A non-boolean is invalid-smooth-shading."
               }
             },
-            "description": "Creates one editable lofted part: corresponding profile rings connected in order as a single part. Legacy mode (profileMode absent, the original form): rings at strictly increasing local z, stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`), ring vertex j at station i is (points[j].x, points[j].y, z_i), band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]] facing outward for counter-clockwise stations, nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal), capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z), face count (stations-1) x points band quads plus 2 cap ngons, vertex count stations x points. LIMITED CHECKING (legacy): only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Parametric mode (profileMode \"parametric\", S02): 2-32 authored {at, width, ...} ellipse/superellipse sections (signed-power loops with distinct upper/lower heights, offsets and degree rotations in the section plane) on axis x/y/z (default z) with 3-32 segments, interpolated by corresponding points (linear/smooth/catmull-rom/bezier with numeric in/out control sections) at an explicit per-gap subdivision density (total intervals 1-256), so five authored sections yield 49 rings at 12 subdivisions per gap without raising the legacy explicit-station limit; dimensions are checked after interpolation, caps are flat by default and smoothShading tags sides only; the part is built through the generated-mesh gate (`${partId}-vN`/`-fN` element ids, S01 cell joiner: planar quads kept, nonplanar cells split along corners 0-2). Mixed legacy/parametric station records reject. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command, worst-case cell splits for parametric lofts; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step."
+            "description": "Creates one editable lofted part: corresponding profile rings connected in order as a single part. Legacy mode (profileMode absent, the original form): rings at strictly increasing local z, stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`), ring vertex j at station i is (points[j].x, points[j].y, z_i), band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]] facing outward for counter-clockwise stations, nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal), capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z), face count (stations-1) x points band quads plus 2 cap ngons, vertex count stations x points. LIMITED CHECKING (legacy): only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Parametric mode (profileMode \"parametric\", S02): 2-32 authored {at, width, ...} ellipse/superellipse sections (signed-power loops with distinct upper/lower heights, offsets and degree rotations in the section plane) on axis x/y/z (default z) with 3-32 segments, interpolated by corresponding points (linear/smooth/catmull-rom/bezier with numeric in/out control sections) at an explicit per-gap subdivision density (total intervals 1-256), so five authored sections yield 49 rings at 12 subdivisions per gap without raising the legacy explicit-station limit; dimensions are checked after interpolation, caps are flat by default and smoothShading tags sides only; the part is built through the generated-mesh gate (`${partId}-vN`/`-fN` element ids, S01 cell joiner: planar quads kept, nonplanar cells split along corners 0-2). Mixed legacy/parametric station records reject. Outline mode (profileMode \"outline\", S03): 2-32 authored {at, shape} stations — custom simple CCW polygons perimeter-resampled to the shared segments count starting at authored point 0 (the stable seam; clockwise or non-simple outlines reject, never auto-reversed), or rounded rectangles with four D05 corner radii sampled equally per corner (segments divisible by 4; radius 0 keeps one sharp corner) — blended by corresponding points (linear/smooth/catmull-rom; no bézier handles) at the same axis/subdivision rules as parametric, through the generated-mesh gate. Ends are explicit: capStart/capEnd are \"flat\" (default centre-vertex fan), \"open\", {type: \"point\", depth} (one pole vertex), or {type: \"round\", depth, steps 2-8} (quarter-ellipse rings about the end centroid ending in one shared pole — never duplicate pole vertices); depths are positive outward magnitudes normalized along the end axis on every axis, and all cap rings/faces are recounted in the worst-case preflight. The legacy caps boolean is rejected in outline mode and capStart/capEnd are rejected in legacy/parametric modes (invalid-loft-cap). Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command, worst-case cell splits for parametric lofts; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step."
           },
           "createPaintSheet": {
             "type": "object",

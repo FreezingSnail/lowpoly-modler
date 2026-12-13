@@ -204,6 +204,13 @@ import {
   type ParametricLoftInterpolationMode,
   type ParametricStationInput,
 } from '../editor/procedural/parametricLoft'
+import {
+  validateLoftCapInput,
+  validateOutlineStationList,
+  type LoftCapInput,
+  type OutlineLoftInterpolationMode,
+  type OutlineStationInput,
+} from '../editor/procedural/loftEnds'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -240,6 +247,13 @@ import {
   PARAMETRIC_LOFT_INTERPOLATION_VALUES,
   PARAMETRIC_LOFT_PROFILE_MODE_VALUES,
   PARAMETRIC_SECTION_SHAPE_VALUES,
+  OUTLINE_LOFT_INTERPOLATION_VALUES,
+  OUTLINE_LOFT_PROFILE_MODE_VALUES,
+  MIN_OUTLINE_LOFT_SEGMENTS,
+  MAX_OUTLINE_LOFT_SEGMENTS,
+  LOFT_CAP_TYPE_VALUES,
+  MIN_ROUND_CAP_STEPS,
+  MAX_ROUND_CAP_STEPS,
   ANIMATE_MOTION_CONFLICT_VALUES,
   ANIMATE_ORBIT_DECLARATION,
   ANIMATE_OSCILLATE_DECLARATION,
@@ -468,6 +482,13 @@ export {
   PARAMETRIC_LOFT_INTERPOLATION_VALUES,
   PARAMETRIC_LOFT_PROFILE_MODE_VALUES,
   PARAMETRIC_SECTION_SHAPE_VALUES,
+  OUTLINE_LOFT_INTERPOLATION_VALUES,
+  OUTLINE_LOFT_PROFILE_MODE_VALUES,
+  MIN_OUTLINE_LOFT_SEGMENTS,
+  MAX_OUTLINE_LOFT_SEGMENTS,
+  LOFT_CAP_TYPE_VALUES,
+  MIN_ROUND_CAP_STEPS,
+  MAX_ROUND_CAP_STEPS,
   MAX_SHEET_DIMENSION,
   MAX_SHEET_PIXELS,
   MAX_PROJECT_FACES,
@@ -2942,6 +2963,18 @@ export interface SweepProfileCommand {
  * limit. Dimensions are checked again after interpolation. The part is
  * built through the generated-mesh gate (`${partId}-vN`/`-fN` ids, S01
  * cell joiner); caps are flat, `smoothShading` tags sides only.
+ *
+ * Outline variant (S03, `profileMode: 'outline'`): 2-32 authored
+ * custom CCW outlines (perimeter-resampled to `segments` starting at
+ * authored point 0, the stable seam) and/or rounded rectangles (four
+ * D05 corner radii, equal samples per corner, `segments` divisible by
+ * 4), blended by corresponding points along `axis` with the same
+ * subdivisions schedule. Ends are explicit via `capStart`/`capEnd`
+ * (`flat` default ngon, `open`, `{type:'point', depth}` single pole,
+ * `{type:'round', depth, steps}` quarter-ellipse rings to one shared
+ * pole; depths positive outward along the end axis). The legacy
+ * `caps` boolean rejects in outline mode, and `capStart`/`capEnd`
+ * reject in legacy/parametric modes.
  */
 export interface LoftProfileCommand {
   type: 'loft-profile'
@@ -2966,31 +2999,49 @@ export interface LoftProfileCommand {
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
   /**
-   * Station variant discriminator (S02). Absent keeps the legacy
+   * Station variant discriminator (S02/S03). Absent keeps the legacy
    * explicit stations exactly; `'parametric'` selects the parametric
-   * stations interpolated along the loft (see the fields below).
+   * stations interpolated along the loft; `'outline'` selects the
+   * outline stations (custom CCW loops / rounded rectangles) with
+   * explicit capStart/capEnd ends (see the fields below).
    */
-  profileMode?: 'parametric'
-  /** Parametric loft axis; defaults to `z`. Parametric mode only. */
+  profileMode?: 'parametric' | 'outline'
+  /** Parametric/outline loft axis; defaults to `z`. Parametric or outline mode only. */
   axis?: ParametricLoftAxis
-  /** Ring points per sampled ring, integer 3..32. Parametric mode only (required there). */
+  /** Ring points per sampled ring, integer 3..32. Parametric/outline mode only (required there). */
   segments?: number
-  /** D02 interpolation of corresponding section points; defaults to `linear`. Parametric only. */
-  interpolation?: ParametricLoftInterpolationMode
+  /** D02 interpolation of corresponding section points; defaults to `linear`. Parametric or outline mode only (outline: no bézier). */
+  interpolation?: ParametricLoftInterpolationMode | OutlineLoftInterpolationMode
   /**
    * Sampled intervals per station gap: one positive integer, or one per
-   * gap (total 1..256); defaults to 1. Parametric mode only.
+   * gap (total 1..256); defaults to 1. Parametric or outline mode only.
    */
   subdivisions?: number | number[]
   /**
    * 2..32 stations in exactly one variant: legacy `{z, points}` with
-   * strictly increasing z (default), or parametric
+   * strictly increasing z (default), parametric
    * {@link ParametricStationInput} records when `profileMode` is
-   * `'parametric'`. Mixed records reject.
+   * `'parametric'`, or outline {@link OutlineStationInput} records
+   * (custom loops perimeter-resampled from point 0, rounded rectangles
+   * with four D05 radii sampled equally per corner) when it is
+   * `'outline'`. Mixed records reject.
    */
-  stations: LoftStation[] | ParametricStationInput[]
-  /** Ngon-cap both end stations; defaults to true. */
+  stations: LoftStation[] | ParametricStationInput[] | OutlineStationInput[]
+  /**
+   * Ngon-cap both end stations; defaults to true. Legacy and
+   * parametric modes only — outline mode rejects `caps` (use
+   * capStart/capEnd; simultaneous forms are an invalid-loft-cap).
+   */
   caps?: boolean
+  /**
+   * Start end treatment (outline mode only): `"flat"` (default ngon),
+   * `"open"`, `{type: "point", depth}` (one pole), or
+   * `{type: "round", depth, steps}` (quarter-ellipse rings to one
+   * shared pole). Depths are positive outward along the end axis.
+   */
+  capStart?: LoftCapInput
+  /** End treatment (outline mode only); mirrors `capStart`. */
+  capEnd?: LoftCapInput
   /** Smooth band faces (cap ngons flat); defaults to flat. */
   smoothShading?: boolean
 }
@@ -5584,6 +5635,8 @@ export type EditDslIssueCode =
   | 'invalid-loft-interpolation'
   | 'invalid-loft-subdivisions'
   | 'invalid-parametric-station'
+  | 'invalid-outline-station'
+  | 'invalid-loft-cap'
   | 'invalid-loft-dimension'
   | 'collapsed-loft-cell'
   | 'reversed-loft-cell'
@@ -14811,6 +14864,66 @@ function validateSetSheetLayout(
   }
 }
 
+/** Shared parametric/outline subdivisions validation (S02/S03). */
+function validateLoftSubdivisionsField(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('subdivisions' in command)) return
+  const value = command.subdivisions
+  const gapCount =
+    Array.isArray(command.stations) &&
+    command.stations.length >= MIN_LOFT_STATIONS &&
+    command.stations.length <= MAX_LOFT_STATIONS
+      ? command.stations.length - 1
+      : null
+  const badSubdivisions = (field: string, message: string) =>
+    issues.push(
+      issue('invalid-loft-subdivisions', `${path}.${field}`, commandIndex, field, message),
+    )
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      badSubdivisions('subdivisions', 'expected subdivisions to be a positive integer per gap')
+    } else if (gapCount !== null && value * gapCount > MAX_PARAMETRIC_LOFT_INTERVALS) {
+      badSubdivisions(
+        'subdivisions',
+        `total intervals must be 1-${MAX_PARAMETRIC_LOFT_INTERVALS}`,
+      )
+    }
+  } else if (Array.isArray(value)) {
+    let total = 0
+    let shapeBad = false
+    for (let i = 0; i < value.length; i += 1) {
+      if (!Number.isSafeInteger(value[i]) || (value[i] as number) < 1) {
+        badSubdivisions(`subdivisions[${i}]`, 'expected each subdivision count to be a positive integer')
+        shapeBad = true
+        break
+      }
+      total += value[i] as number
+    }
+    if (!shapeBad) {
+      if (gapCount !== null && value.length !== gapCount) {
+        badSubdivisions(
+          'subdivisions',
+          `expected one subdivision count per station gap (${gapCount}); got ${value.length}`,
+        )
+      } else if (total > MAX_PARAMETRIC_LOFT_INTERVALS) {
+        badSubdivisions(
+          'subdivisions',
+          `total intervals must be 1-${MAX_PARAMETRIC_LOFT_INTERVALS}`,
+        )
+      }
+    }
+  } else {
+    badSubdivisions(
+      'subdivisions',
+      'expected subdivisions to be a positive integer or a list of per-gap positive integers',
+    )
+  }
+}
+
 function validateLoftProfile(
   command: Record<string, unknown>,
   path: string,
@@ -14849,14 +14962,18 @@ function validateLoftProfile(
     )
   }
 
-  // Parametric variant discriminator (S02): profileMode "parametric"
-  // selects parametric stations; the parametric-only fields require it,
-  // and legacy stations reject it. Absent profileMode is exactly the
+  // Variant discriminator (S02/S03): profileMode "parametric" selects
+  // parametric stations, "outline" selects outline stations with
+  // explicit capStart/capEnd ends; the mode fields require one of them,
+  // and legacy stations reject them. Absent profileMode is exactly the
   // legacy form.
   let parametric = false
+  let outline = false
   if ('profileMode' in command) {
     if (command.profileMode === 'parametric') {
       parametric = true
+    } else if (command.profileMode === 'outline') {
+      outline = true
     } else {
       issues.push(
         issue(
@@ -14864,12 +14981,12 @@ function validateLoftProfile(
           `${path}.profileMode`,
           commandIndex,
           'profileMode',
-          'expected profileMode to be "parametric" (omit it for legacy explicit stations)',
+          'expected profileMode to be "parametric" or "outline" (omit it for legacy explicit stations)',
         ),
       )
     }
   }
-  if (!parametric) {
+  if (!parametric && !outline) {
     for (const field of ['axis', 'segments', 'interpolation', 'subdivisions'] as const) {
       if (field in command) {
         issues.push(
@@ -14878,7 +14995,7 @@ function validateLoftProfile(
             `${path}.profileMode`,
             commandIndex,
             'profileMode',
-            `${field} is a parametric loft field and requires profileMode "parametric"`,
+            `${field} is a parametric/outline loft field and requires profileMode "parametric" or "outline"`,
           ),
         )
       }
@@ -14938,58 +15055,63 @@ function validateLoftProfile(
         )
       }
     }
-    if ('subdivisions' in command) {
-      const value = command.subdivisions
-      const gapCount =
-        Array.isArray(command.stations) &&
-        command.stations.length >= MIN_LOFT_STATIONS &&
-        command.stations.length <= MAX_LOFT_STATIONS
-          ? command.stations.length - 1
-          : null
-      const badSubdivisions = (field: string, message: string) =>
+    validateLoftSubdivisionsField(command, path, commandIndex, issues)
+  }
+  if (outline) {
+    if ('axis' in command) {
+      const value = command.axis
+      if (
+        typeof value !== 'string' ||
+        !(EDIT_AXIS_VALUES as readonly string[]).includes(value)
+      ) {
         issues.push(
-          issue('invalid-loft-subdivisions', `${path}.${field}`, commandIndex, field, message),
-        )
-      if (typeof value === 'number') {
-        if (!Number.isSafeInteger(value) || value < 1) {
-          badSubdivisions('subdivisions', 'expected subdivisions to be a positive integer per gap')
-        } else if (gapCount !== null && value * gapCount > MAX_PARAMETRIC_LOFT_INTERVALS) {
-          badSubdivisions(
-            'subdivisions',
-            `total intervals must be 1-${MAX_PARAMETRIC_LOFT_INTERVALS}`,
-          )
-        }
-      } else if (Array.isArray(value)) {
-        let total = 0
-        let shapeBad = false
-        for (let i = 0; i < value.length; i += 1) {
-          if (!Number.isSafeInteger(value[i]) || (value[i] as number) < 1) {
-            badSubdivisions(`subdivisions[${i}]`, 'expected each subdivision count to be a positive integer')
-            shapeBad = true
-            break
-          }
-          total += value[i] as number
-        }
-        if (!shapeBad) {
-          if (gapCount !== null && value.length !== gapCount) {
-            badSubdivisions(
-              'subdivisions',
-              `expected one subdivision count per station gap (${gapCount}); got ${value.length}`,
-            )
-          } else if (total > MAX_PARAMETRIC_LOFT_INTERVALS) {
-            badSubdivisions(
-              'subdivisions',
-              `total intervals must be 1-${MAX_PARAMETRIC_LOFT_INTERVALS}`,
-            )
-          }
-        }
-      } else {
-        badSubdivisions(
-          'subdivisions',
-          'expected subdivisions to be a positive integer or a list of per-gap positive integers',
+          issue(
+            'invalid-loft-axis',
+            `${path}.axis`,
+            commandIndex,
+            'axis',
+            `expected axis to be one of ${EDIT_AXIS_VALUES.join(', ')}`,
+          ),
         )
       }
     }
+    if (!('segments' in command)) {
+      issues.push(
+        issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'),
+      )
+    } else if (
+      !Number.isSafeInteger(command.segments) ||
+      (command.segments as number) < MIN_OUTLINE_LOFT_SEGMENTS ||
+      (command.segments as number) > MAX_OUTLINE_LOFT_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be a safe integer in the ${MIN_OUTLINE_LOFT_SEGMENTS}-${MAX_OUTLINE_LOFT_SEGMENTS} range`,
+        ),
+      )
+    }
+    if ('interpolation' in command) {
+      const value = command.interpolation
+      if (
+        typeof value !== 'string' ||
+        !(OUTLINE_LOFT_INTERPOLATION_VALUES as readonly string[]).includes(value)
+      ) {
+        issues.push(
+          issue(
+            'invalid-loft-interpolation',
+            `${path}.interpolation`,
+            commandIndex,
+            'interpolation',
+            `expected interpolation to be one of ${OUTLINE_LOFT_INTERPOLATION_VALUES.join(', ')} (outline mode has no bézier handle outlines)`,
+          ),
+        )
+      }
+    }
+    validateLoftSubdivisionsField(command, path, commandIndex, issues)
   }
 
   if (parametric) {
@@ -15002,6 +15124,25 @@ function validateLoftProfile(
         command.stations,
         command.interpolation === 'bezier' ? 'bezier' : undefined,
       )
+      if (stationsIssue !== null) {
+        issues.push(
+          issue(
+            stationsIssue.code,
+            `${path}.${stationsIssue.field}`,
+            commandIndex,
+            stationsIssue.field,
+            stationsIssue.message,
+          ),
+        )
+      }
+    }
+  } else if (outline) {
+    if (!('stations' in command)) {
+      issues.push(
+        issue('missing-field', `${path}.stations`, commandIndex, 'stations', 'missing stations'),
+      )
+    } else {
+      const stationsIssue = validateOutlineStationList(command.stations, command.segments)
       if (stationsIssue !== null) {
         issues.push(
           issue(
@@ -15060,6 +15201,46 @@ function validateLoftProfile(
     }
   }
 
+  // Explicit caps (S03): outline mode owns capStart/capEnd and rejects
+  // the legacy boolean; legacy/parametric modes reject capStart/capEnd.
+  // Supplying both forms is an invalid-loft-cap override.
+  if (outline && 'caps' in command) {
+    issues.push(
+      issue(
+        'invalid-loft-cap',
+        `${path}.caps`,
+        commandIndex,
+        'caps',
+        'caps is not supported in outline mode; use capStart/capEnd (supplying both cap forms rejects)',
+      ),
+    )
+  }
+  if (!outline) {
+    for (const field of ['capStart', 'capEnd'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'invalid-loft-cap',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `${field} requires profileMode "outline"`,
+          ),
+        )
+      }
+    }
+  } else {
+    for (const field of ['capStart', 'capEnd'] as const) {
+      if (field in command) {
+        const capIssue = validateLoftCapInput(command[field], field)
+        if (capIssue !== null) {
+          issues.push(
+            issue(capIssue.code, `${path}.${capIssue.field}`, commandIndex, capIssue.field, capIssue.message),
+          )
+        }
+      }
+    }
+  }
   if ('caps' in command && typeof command.caps !== 'boolean') {
     issues.push(
       issue(

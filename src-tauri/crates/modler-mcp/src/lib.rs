@@ -4370,10 +4370,24 @@ mod tests {
             loft_profile["properties"]["stations"]["items"]["anyOf"][1]["required"],
             json!(["at", "width"])
         );
+        // S03: outline station variant + explicit cap fields.
+        assert_eq!(
+            loft_profile["properties"]["stations"]["items"]["anyOf"][2]["required"],
+            json!(["at", "shape"])
+        );
         assert_eq!(
             loft_profile["properties"]["profileMode"]["enum"],
-            json!(["parametric"])
+            json!(["parametric", "outline"])
         );
+        assert!(loft_profile["properties"]["capStart"]["anyOf"][0]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("flat")));
+        assert!(loft_profile["properties"]["capEnd"]["anyOf"][1]["properties"]["steps"]
+            ["maximum"]
+            .as_u64()
+            .unwrap()
+            == 8);
         assert!(loft_profile["description"]
             .as_str()
             .unwrap()

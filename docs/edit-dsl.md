@@ -1996,7 +1996,7 @@ part space as `(u, v, at)` on `axis: "z"` (the default), `(at, u, v)` on
 
 | Field | Contract |
 | --- | --- |
-| `profileMode` | Optional: only `"parametric"` is accepted. Any other value is `invalid-loft-profile-mode` on `profileMode`. |
+| `profileMode` | Optional: `"parametric"` (S02) or `"outline"` (S03, below). Any other value is `invalid-loft-profile-mode` on `profileMode`. |
 | `axis` | Optional (parametric only): `"x"`, `"y"` or `"z"` (default `"z"`), the loft direction. Other values are `invalid-loft-axis`. |
 | `segments` | Required in parametric mode: ring points per sampled ring, a safe integer 3–32 (`invalid-segments` otherwise, `missing-field` when absent). |
 | `interpolation` | Optional (parametric only): `"linear"` (default), `"smooth"`, `"catmull-rom"` or `"bezier"` — D02 interpolation of corresponding section points across stations. Other values are `invalid-loft-interpolation`. |
@@ -2026,11 +2026,68 @@ before any sampling, so a grid over the generated-mesh caps (8,192
 vertices / 4,096 faces / 16,384 corners) rejects
 `expansion-budget-exceeded` on `stations` and publishes nothing.
 
+**Outline variant (S03).** With `"profileMode": "outline"` the same
+command blends authored custom outlines and rounded rectangles
+through a fixed seam with a matching segment count, and ends are
+explicit (`capStart` / `capEnd` instead of the legacy `caps` boolean,
+which outline mode rejects; legacy/parametric modes reject
+`capStart`/`capEnd`). Section coordinates map to part space exactly
+as in the parametric variant (`axis` default `"z"`).
+
+```json
+{
+  "type": "loft-profile",
+  "partId": "body",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "profileMode": "outline",
+  "axis": "z",
+  "segments": 16,
+  "interpolation": "linear",
+  "subdivisions": 2,
+  "smoothShading": true,
+  "capStart": { "type": "point", "depth": 3 },
+  "capEnd": { "type": "round", "depth": 4, "steps": 3 },
+  "stations": [
+    { "at": -10, "shape": "custom", "points": [ { "x": -3, "y": -2 }, { "x": 3.5, "y": -1.5 }, { "x": 2, "y": 1 }, { "x": 0.5, "y": 3 }, { "x": -2.5, "y": 1.5 } ] },
+    { "at": 0, "shape": "rounded-rectangle", "width": 7, "height": 5, "cornerRadii": [1.5, 1.5, 1, 1] },
+    { "at": 10, "shape": "rounded-rectangle", "width": 6, "height": 4.4, "cornerRadii": [2, 0.5, 0.5, 2] }
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `stations[i]` (outline) | Required list of 2–32 exact `{ at, shape, … }` records, `at` finite and strictly increasing. `shape: "custom"` carries `points`: a simple counter-clockwise polygon of 3–32 finite `{ x, y }` points (clockwise or non-simple outlines reject — never auto-reversed; the sweep-section polygon rules apply). `shape: "rounded-rectangle"` carries `width` / `height` (finite, > 0) and exactly four `cornerRadii` ≥ 0 CCW from the bottom-left corner (BL, BR, TR, TL; radius 0 is one sharp corner; adjacent radii summing beyond their shared edge reject `invalid-corner-radius`), plus optional `offsetX` / `offsetY` / `rotationDegrees` (degrees, after sampling). Cross-shape fields reject (`invalid-outline-station`). |
+| `segments` (outline) | Required when `profileMode` is `"outline"`: matching ring points per sampled ring, 3–32. Custom outlines are perimeter-resampled to this count by arc length starting at authored point 0 (preserved verbatim as the seam); rounded rectangles distribute it equally per corner, so with any rounded station `segments` must be divisible by 4 (`invalid-segments` otherwise). |
+| `interpolation` (outline) | Optional: `"linear"` (default), `"smooth"` or `"catmull-rom"` applied to corresponding ring points. `"bezier"` rejects in outline mode (no bézier handle outlines in v1). |
+| `capStart` / `capEnd` | Optional (outline only), each defaulting to `"flat"`: `"flat"` is a centre-vertex fan in the end plane (start reversed, end in ring order); `"open"` adds no cap; `{ "type": "point", "depth": D }` adds one pole vertex at the end ring's centroid, `depth` **outward** along the end axis (start pole at `at0 − D`, end pole at `atLast + D`, on every axis); `{ "type": "round", "depth": D, "steps": S }` adds `S − 1` rings scaled about the centroid along a quarter ellipse (ring `k` at axial offset `D·sin(kπ/2S)`, radial scale `cos(kπ/2S)`) terminating in **one shared pole** — never duplicate pole vertices. `depth` is finite and > 0; `steps` is an integer 2–8. Malformed values (bare `"round"`/`"point"` strings, nonpositive depth, wrong/extra fields) reject `invalid-loft-cap` on the cap field or its sub-field. The legacy boolean `caps` rejects in outline mode, and `capStart`/`capEnd` reject in legacy/parametric modes. |
+| `smoothShading` (outline) | When true, side bands and round-cap bands are tagged smooth; flat fans, point fans and round pole fans stay flat. |
+
+**Sampling, winding and counts.** Every station resolves to exactly
+`segments` counter-clockwise points with a stable seam (custom point
+0; the bottom-left corner's tangent-in, or the sharp corner itself,
+for rounded rectangles), then corresponding points interpolate along
+`axis` at the same per-gap `subdivisions` schedule as the parametric
+variant (total intervals 1–256), snapped exactly onto authored knots.
+Dimensions are checked after interpolation (`invalid-loft-dimension`
+on `stations`). Side cells and round-cap bands use the S01 joiner
+(planar quads kept, nonplanar cells split along corners 0–2); signed
+volume is positive for closed caps. Counts charge **all** cap rings
+and worst-case splits before sampling: `(intervals + 1) × segments`
+side vertices plus, per end, flat 1 vertex / `segments` faces, point
+1 pole / `segments` faces, round `(steps − 1) × segments + 1`
+vertices / `(2·steps − 1) × segments` faces, open nothing. Over-cap
+grids (8,192 vertices / 4,096 faces / 16,384 corners) reject
+`expansion-budget-exceeded` on `stations`. Outline parts use
+generated-mesh element ids (`${partId}-vN` / `${partId}-fN`) like the
+parametric variant.
+
 **Budgets.** Preflighted like `sweep-profile` against the shared
 expansion budgets; over-budget rejects with
 `expansion-budget-exceeded` on `stations` and publishes nothing. (Hard
 caps bound one legacy loft to 994 faces, so only the batch caps bind;
-parametric lofts additionally charge their worst-case split faces.)
+parametric lofts additionally charge their worst-case split faces;
+outline lofts additionally charge every cap ring, pole and cap face.)
 The loft commits as one undo step; its faces are ordinary editable faces.
 
 ### `add-mesh`
