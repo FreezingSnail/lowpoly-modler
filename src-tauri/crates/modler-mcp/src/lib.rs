@@ -7249,7 +7249,7 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert_eq!(examples.len(), 13, "registry covers the required families");
+        assert_eq!(examples.len(), 14, "registry covers the required families");
         let names: Vec<&str> = examples
             .iter()
             .map(|example| example["name"].as_str().unwrap())
@@ -7260,6 +7260,7 @@ mod tests {
         assert!(names.contains(&"unlit-bolts"));
         assert!(names.contains(&"translucent-glass"));
         assert!(names.contains(&"indexed-shell-panel"));
+        assert!(names.contains(&"subdivide-bend-rail"));
         let covered: std::collections::BTreeSet<String> = examples
             .iter()
             .flat_map(|example| {
@@ -7282,6 +7283,9 @@ mod tests {
             "draw-face-shape",
             "animate-rotation",
             "add-mesh",
+            "add-part",
+            "subdivide-part",
+            "bend-part",
         ] {
             assert!(covered.contains(required), "registry covers {required}");
         }
@@ -7364,6 +7368,42 @@ mod tests {
         assert_eq!(faces.len(), 2);
         assert_eq!(faces[0]["indices"], json!([0, 1, 2]));
         assert_eq!(faces[1]["indices"], json!([0, 2, 3]));
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_fetches_subdivide_bend_rail() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let fetched = reference_command(
+            &server,
+            json!({ "topic": "examples", "name": "subdivide-bend-rail" }),
+        )
+        .await;
+        assert_eq!(fetched.is_error, Some(false));
+        let example = structured(&fetched).clone();
+        assert_eq!(example["name"], "subdivide-bend-rail");
+        assert!(compact_json(&example).len() <= 16 * 1024, "{example}");
+        let commands = example["batch"]["commands"].as_array().unwrap();
+        let types: Vec<&str> = commands
+            .iter()
+            .map(|command| command["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["add-part", "subdivide-part", "bend-part"]);
+        for command in commands {
+            assert_eq!(command["partId"], json!("example-rail"), "{command}");
+        }
+        assert_eq!(commands[0]["primitive"], json!("box"));
+        assert_eq!(commands[1]["axis"], json!("x"));
+        assert_eq!(commands[1]["segments"], json!(8));
+        assert_eq!(commands[2]["axis"], json!("x"));
+        assert_eq!(commands[2]["transverseAxis"], json!("y"));
+        assert_eq!(commands[2]["angleDegrees"], json!(60));
+        assert!(
+            example["description"]
+                .as_str()
+                .unwrap()
+                .contains("previewBatch"),
+            "recipe documents the preview path"
+        );
     }
 
     #[tokio::test]

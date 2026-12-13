@@ -1580,9 +1580,10 @@ actually is at that frame.
 Supply `previewBatch` — a normal edit envelope pinned to `baseRevision` —
 to render a discarded working copy instead of the committed scene. Only
 pure synchronous transform-part/transform-group, additive
-(add-part/create-group/add-mesh), paint and clip-key commands are
-previewable; everything else (including `weld-parts`) rejects by
-`commands[i].type` index. A stale envelope `baseRevision` rejects
+(add-part/create-group/add-mesh), the audited pure deformation commands
+(taper-part, bend-part, twist-part, subdivide-part), paint and clip-key
+commands are previewable; everything else (including `weld-parts`)
+rejects by `commands[i].type` index. A stale envelope `baseRevision` rejects
 `stale-revision`, and a preview cannot run while the editor is busy with
 an active transaction. On success the result carries `previewDigest`;
 pass it unchanged to `apply_edits` with the identical batch to commit
@@ -1610,6 +1611,22 @@ once naming both faces. Reuse each page's `nextCursor` verbatim as
 `cursor` with the same `partId` and `element` until `nextCursor` is
 `null` (cursors are pinned to the revision they were minted at). The
 commit is a single undo step.
+
+`bend-part` (S06) previews through the same copy-on-write planner as
+apply — its current radius / strictly-positive inner-radius and
+zero-span checks, lock gate and collapse guards all run on the working
+copy, so a preview can never leak bent positions into the session.
+Fetch the validated segmented curved-rail recipe with
+`{ "topic": "examples", "name": "subdivide-bend-rail" }`: one batch
+creates a stable-id box scaled into a long rail (`add-part`
+`example-rail`), slices it at 8 shared axial planes
+(`subdivide-part`), then bends the segmented part 60 degrees
+(`bend-part`) so the intermediate rings follow the same circular arc
+that apply commits. Preview it with `render_scene` `previewBatch`,
+apply the identical batch with the returned `previewDigest`, and undo
+once to remove the whole construction. Bending without the
+intermediate sections only moves the two end rings; the subdivided
+rail carries nine analytic rings.
 
 #### Framing a close-up: targets, padding, zoom and named views
 

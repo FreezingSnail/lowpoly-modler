@@ -911,6 +911,77 @@ previously non-degenerate face, or overflow to non-finite positions,
 rejects with `collapsed-geometry` on `angleDegrees` and leaves the
 document unchanged — paint is never deleted to make a fold fit.
 
+### `bend-part`
+
+Bend one part along a circular arc in stored mesh space (G03; preview
+registration S06). The longitudinal `axis` becomes arc length about the
+bounds midpoint with radius `axial extent / |angle|`, the
+`transverseAxis` becomes radial offset from the arc centerline
+(measured from the transverse bounds centre), and the third axis is
+unchanged. Positive angles arch both longitudinal ends toward negative
+transverse. Topology, face ids, UV corner order, paint and materials
+are preserved — only positions change — and the change commits as one
+undo step reporting the part, moved vertices in mesh order and
+incident faces in mesh order. The command is previewable
+(`previewBatch`) through the same copy-on-write planner as apply:
+lock, radius, finite and collapse checks run on the working copy, so
+the arc previewed is exactly the arc applied and nothing bent leaks
+into the session.
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `axis` | Required: `"x"`, `"y"` or `"z"`, the part-local longitudinal direction (other values are `invalid-axis`). |
+| `transverseAxis` | Required: `"x"`, `"y"` or `"z"`, the radial direction; must differ from `axis` (`invalid-axis` on `transverseAxis`). |
+| `angleDegrees` | Required: signed bend in degrees, finite with `\|angle\| ≤ 180` (`invalid-bend-angle` otherwise). Zero is an explicit no-op returning the identical document. |
+
+Zero angle and a degenerate zero-extent longitudinal axis are exact
+no-ops (revision and history unchanged) after the checks above. The
+inner radius — radius minus the maximum transverse deviation from the
+bounds centre — must stay strictly positive, and a result that would
+collapse or invert any previously non-degenerate face, or overflow to
+non-finite positions, rejects with `collapsed-geometry` on
+`angleDegrees` and leaves the document unchanged. Note the current
+signed arc map is orientation-reversing for negative angles on
+area-bearing faces, so the existing Newell guard rejects those bends
+as `collapsed-geometry`; positive bends are the supported curvature
+direction under the current centre convention.
+
+Segmented curved-rail recipe (S06) — subdivide first so the walls have
+intermediate rings to follow the arc, then bend the segmented part;
+preview the whole batch, apply it with the returned digest, and one
+undo removes the whole construction. The same named batch is published
+as the `subdivide-bend-rail` modeling example
+(`get_modeling_reference` with `{ "topic": "examples", "name":
+"subdivide-bend-rail" }`):
+
+```json
+{
+  "commands": [
+    {
+      "type": "add-part",
+      "partId": "example-rail",
+      "primitive": "box",
+      "name": "Example rail",
+      "position": { "x": 0, "y": 0, "z": 0 },
+      "scale": { "x": 4, "y": 0.5, "z": 0.5 }
+    },
+    { "type": "subdivide-part", "partId": "example-rail", "axis": "x", "segments": 8 },
+    {
+      "type": "bend-part",
+      "partId": "example-rail",
+      "axis": "x",
+      "transverseAxis": "y",
+      "angleDegrees": 60
+    }
+  ]
+}
+```
+
+Bending a box without the intermediate sections only moves its two end
+rings, so the walls stay straight chords; the subdivided box carries
+nine rings whose centres lie on the analytic arc.
+
 ### `subdivide-part`
 
 Slice a straight extrusion at shared axial planes (M02). The part must
@@ -932,7 +1003,8 @@ vertices are retained unchanged. The change commits as one undo step
 reporting the part, inserted vertices in creation order and rebuilt
 strip faces in output order. The command is previewable
 (`previewBatch`), and composes with `bend-part`: subdivide first, then
-bend the segmented part.
+bend the segmented part (see the named `subdivide-bend-rail` recipe
+under `bend-part` above).
 
 ```json
 {

@@ -21180,7 +21180,14 @@ type PreviewOutcome =
  * `subdivide-part` likewise plans through the pure `planSubdivision`
  * pass — eligibility, full replacement recount and ledger preflight
  * run on the working copy, inserted vertices/strips are built only
- * there — so a preview can never leak topology into the session. The preview digest
+ * there — so a preview can never leak topology into the session. S06 audit:
+ * `bend-part` likewise plans through the existing copy-on-write
+ * `applyBendPart` pass — lock check, current radius / strictly-positive
+ * inner-radius and zero-span checks, finite and Newell collapse checks
+ * all run on the working copy, only moved vertex objects are rebuilt
+ * there, and topology, UVs, paint and materials are untouched — so a
+ * preview can never leak bent positions into the session, and the
+ * segmented arc previewed is exactly the arc apply commits. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,
@@ -21201,6 +21208,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'sweep-profile',
   'loft-profile',
   'taper-part',
+  'bend-part',
   'twist-part',
   'subdivide-part',
   'fill-face',
@@ -21269,7 +21277,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, twist-part, subdivide-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, subdivide-part, paint and key commands only)`,
       )
     }
   }

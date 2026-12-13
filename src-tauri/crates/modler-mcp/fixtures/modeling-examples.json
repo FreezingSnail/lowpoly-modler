@@ -355,6 +355,34 @@
           ]
         }
       ]
+    },
+    {
+      "name": "subdivide-bend-rail",
+      "title": "Subdivide a box, then bend it into a segmented curved rail",
+      "description": "Create one stable-id box scaled into a long rail, slice it at 8 shared axial planes with subdivide-part, then bend the segmented part 60 degrees with bend-part so the intermediate rings follow the same circular arc previewed and applied. Preview the whole batch with render_scene previewBatch (add-part, subdivide-part and bend-part are previewable), apply it with the returned previewDigest, and undo once to remove the whole construction.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-rail",
+          "primitive": "box",
+          "name": "Example rail",
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "scale": { "x": 4, "y": 0.5, "z": 0.5 }
+        },
+        {
+          "type": "subdivide-part",
+          "partId": "example-rail",
+          "axis": "x",
+          "segments": 8
+        },
+        {
+          "type": "bend-part",
+          "partId": "example-rail",
+          "axis": "x",
+          "transverseAxis": "y",
+          "angleDegrees": 60
+        }
+      ]
     }
   ]
 }
