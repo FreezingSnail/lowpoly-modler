@@ -447,8 +447,12 @@ describe('MCP scene tool schema', () => {
     expect(object(properties.previewBatch).description).not.toContain(
       'Pure synchronous transform,',
     )
+    expect(object(properties.previewBatch).description).toContain(
+      'add-part/create-group/add-mesh',
+    )
+    expect(object(properties.previewBatch).description).toContain('weld-parts')
     expect(render.description).toContain(
-      'transform-part/transform-group, add, paint and key',
+      'transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key',
     )
     expect(render.description).not.toContain('pure synchronous transform, add')
     expect(object(properties.isolateNodeIds)).toMatchObject({
@@ -2116,12 +2120,15 @@ describe('MCP scene tool schema', () => {
     const registry = modelingExamples as unknown as {
       examples: Array<{ name: string; commands: unknown[] }>
     }
-    expect(registry.examples.length).toBe(12)
+    expect(registry.examples.length).toBe(13)
     for (const recipe of ['emissive-engine', 'unlit-bolts', 'translucent-glass']) {
       expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
     }
     expect(registry.examples.map((example) => example.name)).toContain(
       'paint-cylinder-side',
+    )
+    expect(registry.examples.map((example) => example.name)).toContain(
+      'indexed-shell-panel',
     )
     const names = registry.examples.map((example) => example.name)
     expect(new Set(names).size).toBe(names.length)
@@ -2149,6 +2156,7 @@ describe('MCP scene tool schema', () => {
       'make-face-paintable',
       'draw-face-shape',
       'animate-rotation',
+      'add-mesh',
     ]) {
       expect(covered.has(required), required).toBe(true)
     }

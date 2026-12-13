@@ -1756,6 +1756,66 @@ expansion budgets; over-budget rejects with
 caps bound one loft to 994 faces, so only the batch caps bind.) The
 loft commits as one undo step; its faces are ordinary editable faces.
 
+### `add-mesh`
+
+Create one editable part from an externally authored indexed mesh —
+part-local `vertices` (finite triples, `|component| <= 1000000`) plus
+`faces`, each one ordered loop of 3–32 distinct zero-based indices stored
+as a single native face with its corners preserved in order. Placement
+follows `add-part` exactly (`position` required; `rotation`, `scale`,
+`name` (default `Mesh`), `baseColor`, `parentGroupId` optional). The
+generated part id is `part-mesh-r{baseRevision}-{index}`; vertex ids are
+`${partId}-v{inputIndex}` and face ids `${partId}-f{inputIndex}`, with the
+whole prefix suffix-shifted deterministically when any candidate id is
+already occupied document-wide. Discover the stored ids through a
+`part-topology` query; they are never guessed. There is no caller-chosen
+`partId` yet.
+
+```json
+{
+  "type": "add-mesh",
+  "name": "Example shell panel",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "vertices": [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]],
+  "faces": [
+    { "indices": [0, 1, 2], "baseColor": [112, 128, 144, 255] },
+    { "indices": [0, 2, 3], "baseColor": [200, 90, 60, 255] }
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `vertices` | Required list of at most 8192 finite triples. Every vertex must be referenced by at least one face. |
+| `faces[i].indices` | Required loop of 3–32 distinct indices forming one simple planar polygon (concave loops and collinear boundary corners included when triangulable). |
+| `faces[i].baseColor` | Optional solid RGBA overriding the mesh `baseColor` for that face. |
+| `faces[i].smoothShading` | Optional: stored only when `true`. |
+| `faces[i].materialId` | Optional existing named material, resolved on the working document in batch order (same-batch creations count, forward references reject `unknown-material`). |
+| `faces[i].mapping` | Optional `{ textureId, slot, uvs }` into an existing texture slot: unknown texture rejects `missing-texture`, a slot outside that texture rejects `invalid-mesh`, and `uvs` holds exactly one finite upper-left `{ u, v }` per corner (values outside 0–1 tile). No texture or material is ever created implicitly. |
+
+**Topology.** No automatic welding and no global orientation reversal:
+winding is preserved as authored. Zero-length or degenerate loops,
+nonplanar loops, folded/backtracking corners, self-intersecting
+(crossing or touching non-adjacent) edges, duplicate loops (even rotated
+or reversed), triangulation that does not yield `n-2` non-degenerate
+triangles, edges with over two incident faces, same-direction shared
+edges and disconnected vertex fans reject with `invalid-topology`.
+Boundary edges and disconnected components with disjoint indices are
+allowed; watertightness and global self-intersection are **not**
+promised. At most 4096 faces and 16384 corners per mesh, count-first
+preflight (`expansion-budget-exceeded` before anything is built); the
+shared batch expansion budgets also apply.
+
+**Preview.** `add-mesh` is previewable through `render_scene`
+`previewBatch` (G05): it plans on the same copy-on-write working copy as
+apply, draws in that render only, and leaves the committed document,
+revision, history, selection, dirty state and change journal untouched
+on success and failure. Pass the returned `previewDigest` to
+`apply_edits` with the identical batch to commit exactly what was
+previewed (one undo step); a changed batch rejects `digest-mismatch`.
+Other generation commands and worker operations such as `weld-parts`
+remain excluded from preview and reject by `commands[i].type` index.
+
 ### `set-metadata`
 
 Replace a part's or group's entire extras record (bounded source-contract

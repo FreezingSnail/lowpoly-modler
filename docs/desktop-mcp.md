@@ -1575,6 +1575,42 @@ past a clip's end holds its final pose instead of failing. Bounds for framing
 are resolved at the sampled frame, so an animated target is framed where it
 actually is at that frame.
 
+#### Previewing an uncommitted batch: `previewBatch`
+
+Supply `previewBatch` — a normal edit envelope pinned to `baseRevision` —
+to render a discarded working copy instead of the committed scene. Only
+pure synchronous transform-part/transform-group, additive
+(add-part/create-group/add-mesh), paint and clip-key commands are
+previewable; everything else (including `weld-parts`) rejects by
+`commands[i].type` index. A stale envelope `baseRevision` rejects
+`stale-revision`, and a preview cannot run while the editor is busy with
+an active transaction. On success the result carries `previewDigest`;
+pass it unchanged to `apply_edits` with the identical batch to commit
+exactly what was drawn. The committed document, revision, history,
+selection, dirty state and change journal are untouched on success and
+failure, and candidate geometry from a failing batch never leaks.
+
+`add-mesh` (G05) previews through the same copy-on-write planner as
+apply: material/texture references resolve on the working document and
+nothing is allocated. Fetch the validated offline example with
+`{ "topic": "examples", "name": "indexed-shell-panel" }` (baseRevision 0
+in the returned batch — replace it with the inspected revision; the
+generated part id derives from that revision, e.g. `part-mesh-r0-0`
+when previewed/applied at revision 0, and `apply_edits` reports the
+affected id), preview it, apply it with the returned digest, then read
+back its editable loops:
+
+```json
+{ "query": { "kind": "part-topology", "partId": "part-mesh-r0-0", "element": "faces" } }
+```
+
+`faces` rows carry each stored face's ordered `vertexIds` loop; `edges`
+rows list incident `faceIds`, so the shell's one shared edge appears
+once naming both faces. Reuse each page's `nextCursor` verbatim as
+`cursor` with the same `partId` and `element` until `nextCursor` is
+`null` (cursors are pinned to the revision they were minted at). The
+commit is a single undo step.
+
 #### Framing a close-up: targets, padding, zoom and named views
 
 Optional framing fields (all additive; omitting every one keeps the legacy

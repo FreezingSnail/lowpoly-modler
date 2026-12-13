@@ -1585,6 +1585,15 @@ fn reference_query_example(kind: &str) -> Value {
         }),
         "part-topology" => json!({
             "query": { "kind": "part-topology", "partId": "part-sign", "element": "vertices" },
+            "paging": {
+                "note": "Reuse each returned nextCursor verbatim as cursor with the same partId and element until nextCursor is null; cursors are pinned to the revision they were minted at. faces rows carry the ordered vertexIds loop per face; edges rows name the incident faceIds, so one shared edge appears once listing both faces.",
+                "nextQuery": {
+                    "kind": "part-topology",
+                    "partId": "part-sign",
+                    "element": "faces",
+                    "cursor": { "revision": 3, "offset": 64 },
+                },
+            },
         }),
         "changes" => json!({
             "query": { "kind": "changes", "sinceRevision": 2 },
@@ -3196,16 +3205,17 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(preview_batch_description.contains("add-part/create-group"));
+        assert!(preview_batch_description.contains("add-part/create-group/add-mesh"));
         assert!(preview_batch_description.contains("previewDigest"));
+        assert!(preview_batch_description.contains("weld-parts"));
         assert!(preview_batch_description
             .contains("transform-part/transform-group, additive"));
         assert!(!preview_batch_description
             .contains("transform-part/transform-group only"));
         assert!(!preview_batch_description.contains("Pure synchronous transform,"));
-        assert!(render["description"]
-            .as_str()
-            .unwrap()
-            .contains("transform-part/transform-group, add, paint and key"));
+        assert!(render["description"].as_str().unwrap().contains(
+            "transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key"
+        ));
         assert!(!render["description"]
             .as_str()
             .unwrap()
@@ -7154,6 +7164,14 @@ mod tests {
             topology["fields"]["element"]["enum"],
             json!(["vertices", "edges", "faces"])
         );
+        assert_eq!(
+            topology["example"]["paging"]["nextQuery"]["element"],
+            json!("faces")
+        );
+        assert!(topology["example"]["paging"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("nextCursor verbatim"));
         let budget = recipes
             .iter()
             .find(|recipe| recipe["kind"] == "export-budget")
@@ -7203,7 +7221,7 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert_eq!(examples.len(), 12, "registry covers the required families");
+        assert_eq!(examples.len(), 13, "registry covers the required families");
         let names: Vec<&str> = examples
             .iter()
             .map(|example| example["name"].as_str().unwrap())
@@ -7213,6 +7231,7 @@ mod tests {
         assert!(names.contains(&"emissive-engine"));
         assert!(names.contains(&"unlit-bolts"));
         assert!(names.contains(&"translucent-glass"));
+        assert!(names.contains(&"indexed-shell-panel"));
         let covered: std::collections::BTreeSet<String> = examples
             .iter()
             .flat_map(|example| {
@@ -7234,6 +7253,7 @@ mod tests {
             "make-face-paintable",
             "draw-face-shape",
             "animate-rotation",
+            "add-mesh",
         ] {
             assert!(covered.contains(required), "registry covers {required}");
         }
@@ -7294,6 +7314,28 @@ mod tests {
         assert_eq!(applied.is_error, Some(false));
         let recorded = transport.batch.lock().unwrap().clone().unwrap();
         assert_eq!(recorded, batch, "transport executes the fetched batch verbatim");
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_examples_fetches_indexed_shell_panel() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let fetched = reference_command(
+            &server,
+            json!({ "topic": "examples", "name": "indexed-shell-panel" }),
+        )
+        .await;
+        assert_eq!(fetched.is_error, Some(false));
+        let example = structured(&fetched).clone();
+        assert_eq!(example["name"], "indexed-shell-panel");
+        let commands = example["batch"]["commands"].as_array().unwrap();
+        assert_eq!(commands.len(), 1);
+        let command = &commands[0];
+        assert_eq!(command["type"], "add-mesh");
+        assert_eq!(command["vertices"].as_array().unwrap().len(), 4);
+        let faces = command["faces"].as_array().unwrap();
+        assert_eq!(faces.len(), 2);
+        assert_eq!(faces[0]["indices"], json!([0, 1, 2]));
+        assert_eq!(faces[1]["indices"], json!([0, 2, 3]));
     }
 
     #[tokio::test]

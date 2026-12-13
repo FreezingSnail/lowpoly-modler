@@ -19857,20 +19857,27 @@ type PreviewOutcome =
   | { readonly ok: false; readonly failure: SceneRenderFailure }
 
 /**
- * Previewable command types (V06 transforms, extended by V07): pure
- * synchronous add, paint and key operations only. The canonical planner
- * is copy-on-write for these families (paint slices texture pixels,
- * clip/key writes clone clips, adds append fresh parts), so planning on
- * the committed document can never leak pixels, keys or ids into the
- * session — a later failing command discards the whole working copy.
- * Everything else (deletes, geometry generation, materials, settings,
- * external/worker operations such as weld-parts) rejects by index.
+ * Previewable command types (V06 transforms, extended by V07, G05):
+ * pure synchronous add, paint and key operations only, plus `add-mesh`
+ * (G05). The canonical planner is copy-on-write for these families
+ * (paint slices texture pixels, clip/key writes clone clips, adds append
+ * fresh parts, and `add-mesh` appends one freshly built part — its
+ * material/texture references resolve on the working document and no
+ * texture or material is allocated), so planning on the committed
+ * document can never leak pixels, keys or ids into the session — a later
+ * failing command discards the whole working copy. The preview digest
+ * semantics are unchanged: SHA-256 over generation, base revision and
+ * the ordered commands, verified on apply only when supplied.
+ * Everything else (deletes, other geometry generation, materials,
+ * settings, external/worker operations such as weld-parts) rejects by
+ * index.
  */
 const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'transform-part',
   'transform-group',
   'add-part',
   'create-group',
+  'add-mesh',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -19894,7 +19901,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Evaluate a render preview batch (V06, extended by V07) on a discarded
+ * Evaluate a render preview batch (V06, extended by V07 and G05) on a discarded
  * working copy: a normal edit envelope pinned to the render revision,
  * restricted to `PREVIEW_COMMAND_TYPES`, planned through the canonical
  * `planBatch` path without touching the session. Unsupported commands
@@ -19937,7 +19944,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, paint and key commands only)`,
       )
     }
   }

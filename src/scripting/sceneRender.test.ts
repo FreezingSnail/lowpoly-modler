@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decode } from 'fast-png'
 import * as THREE from 'three'
+import modelingExamples from '../../src-tauri/crates/modler-mcp/fixtures/modeling-examples.json'
+import { EditorSession } from '../editor/session'
+import { createLiveEditorApi } from './liveEditorApi'
 import {
   createPart,
   createProject,
@@ -37,6 +41,7 @@ class FrameRenderer {
     ditherEnabled: number
   } | null> = []
   readonly objectNames = new Set<string>()
+  readonly partIds = new Set<string>()
   angleDegrees = 0
   signature = 0
   disposed = false
@@ -64,6 +69,9 @@ class FrameRenderer {
     let grainFrame: (typeof this.grainFrames)[number] = null
     scene.traverse((object) => {
       this.objectNames.add(object.name)
+      if (object instanceof THREE.Mesh && object.userData.partId !== undefined) {
+        this.partIds.add(object.userData.partId as string)
+      }
       if (grainFrame !== null || !(object instanceof THREE.Mesh)) return
       const materials = Array.isArray(object.material)
         ? object.material
@@ -824,6 +832,266 @@ describe('saved shading frame parity (D04)', () => {
     // ...while the shaded render itself carried a valid grain frame.
     expect(shadedCapture.renderers[0].grainFrames[0]!.valid).toBe(1)
     expect(shadedCapture.renderers[0].grainFrames[0]!.logicalHeight).toBe(64)
+  })
+})
+
+describe('previewBatch add-mesh (G05)', () => {
+  const SHELL_BATCH = {
+    dslVersion: 1,
+    baseRevision: 0,
+    commands: [{
+      type: 'add-mesh',
+      name: 'Example shell panel',
+      position: { x: 0, y: 0, z: 0 },
+      vertices: [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]],
+      faces: [
+        { indices: [0, 1, 2], baseColor: [112, 128, 144, 255] },
+        { indices: [0, 2, 3], baseColor: [200, 90, 60, 255] },
+      ],
+    }],
+  }
+
+  function setup(document: ProjectDocument = createProject()) {
+    stubCanvas()
+    const session = new EditorSession(document)
+    const selection = { partIds: [] as string[], groupIds: [] as string[], faceIds: [] as string[] }
+    const renderer = new FrameRenderer()
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => selection,
+      renderOptions: {
+        rendererFactory: () => renderer as unknown as THREE.WebGLRenderer,
+      },
+    })
+    return { session, selection, renderer, api }
+  }
+
+  const changesOf = (api: ReturnType<typeof createLiveEditorApi>) =>
+    api.inspectDetails({ kind: 'changes', sinceRevision: 0 }) as unknown as {
+      totals?: unknown
+      createdPartIds?: unknown
+      nextCursor?: unknown
+    }
+
+  it('draws a raw indexed panel in preview without touching session, journal or selection', async () => {
+    const doc = createProject()
+    const { session, selection, renderer, api } = setup(doc)
+    const journalBefore = JSON.stringify(changesOf(api))
+
+    // Committed scene is empty; only the preview candidate has geometry.
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64, previewBatch: SHELL_BATCH,
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(preview.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    // Current preview digest for this batch (generation 0, revision 0).
+    expect(preview.previewDigest).toBe(
+      '685972511afd32c1c841eaf9e7600ca754939b2433a73344ebdd953a7c83c838',
+    )
+    expect(renderer.partIds.has('part-mesh-r0-0')).toBe(true)
+    const pngHash = createHash('sha256')
+      .update(Buffer.from(preview.png, 'base64')).digest('hex')
+    console.log(`demo G05 preview: digest=${preview.previewDigest} pngSha256=${pngHash}`)
+
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+    expect(session.generation).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(selection).toEqual({ partIds: [], groupIds: [], faceIds: [] })
+    expect(JSON.stringify(changesOf(api))).toBe(journalBefore)
+    expect(doc.parts).toHaveLength(0)
+  })
+
+  it('commits with the matching digest, rejects mismatch, and undoes once', async () => {
+    const doc = createProject()
+    const { session, api } = setup(doc)
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64, previewBatch: SHELL_BATCH,
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    const digest = preview.previewDigest!
+
+    const tampered = {
+      ...SHELL_BATCH,
+      commands: [{
+        ...SHELL_BATCH.commands[0],
+        faces: [
+          { indices: [0, 1, 2], baseColor: [1, 2, 3, 255] },
+          { indices: [0, 2, 3], baseColor: [200, 90, 60, 255] },
+        ],
+      }],
+    }
+    const mismatch = api.execute({ ...tampered, previewDigest: digest })
+    expect(mismatch.ok ? [] : mismatch.issues).toContainEqual(
+      expect.objectContaining({ code: 'digest-mismatch', path: 'previewDigest' }),
+    )
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+
+    const committed = api.execute({ ...SHELL_BATCH, previewDigest: digest })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    if (committed.ok) expect(committed.affected.partIds).toContain('part-mesh-r0-0')
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(doc)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects stale and busy previews before planning, leaving state untouched', async () => {
+    const doc = createProject()
+    const { session, renderer, api } = setup(doc)
+
+    const stale = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: { ...SHELL_BATCH, baseRevision: 99 },
+    })
+    expect(stale).toMatchObject({ ok: false, code: 'stale-revision' })
+
+    session.begin()
+    const busy = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64, previewBatch: SHELL_BATCH,
+    })
+    expect(busy).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!busy.ok) expect(busy.message).toContain('busy')
+    session.cancel()
+
+    expect(renderer.partIds.size).toBe(0)
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects mixed batches by index and keeps weld-parts excluded, discarding candidates', async () => {
+    const doc = createProject()
+    const { session, renderer, api } = setup(doc)
+    const journalBefore = JSON.stringify(changesOf(api))
+
+    const mixed = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: {
+        dslVersion: 1, baseRevision: 0,
+        commands: [
+          SHELL_BATCH.commands[0],
+          { type: 'delete-part', partId: 'part-mesh-r0-0' },
+        ],
+      },
+    })
+    expect(mixed).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!mixed.ok) expect(mixed.message).toContain('commands[1].type')
+
+    const weld = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: {
+        dslVersion: 1, baseRevision: 0,
+        commands: [
+          SHELL_BATCH.commands[0],
+          {
+            type: 'weld-parts',
+            partIds: ['part-mesh-r0-0', 'part-other'],
+            destinationId: 'part-mesh-r0-0',
+          },
+        ],
+      },
+    })
+    expect(weld).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!weld.ok) {
+      expect(weld.message).toContain('commands[1].type')
+      expect(weld.message).toContain('weld-parts')
+    }
+
+    // Planner failure after a valid add-mesh: candidate discarded wholesale.
+    const failing = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64,
+      previewBatch: {
+        dslVersion: 1, baseRevision: 0,
+        commands: [
+          SHELL_BATCH.commands[0],
+          {
+            type: 'transform-part', partId: 'part-missing',
+            position: { x: 1, y: 0, z: 0 },
+          },
+        ],
+      },
+    })
+    expect(failing.ok).toBe(false)
+    if (!failing.ok) expect(failing.message).toContain('commands[1].partId')
+
+    expect(renderer.partIds.size).toBe(0)
+    expect(session.document).toBe(doc)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(JSON.stringify(changesOf(api))).toBe(journalBefore)
+  })
+
+  it('demo: offline example previews, applies, pages part-topology face loops, undoes once', async () => {
+    const registry = modelingExamples as unknown as {
+      examples: Array<{ name: string; commands: unknown[] }>
+    }
+    const example = registry.examples.find((entry) => entry.name === 'indexed-shell-panel')
+    expect(example).toBeDefined()
+    const batch = {
+      dslVersion: 1, baseRevision: 0, commands: example!.commands,
+    }
+    const doc = createProject()
+    const { session, renderer, api } = setup(doc)
+
+    const preview = await api.renderScene({
+      baseRevision: 0, width: 64, height: 64, previewBatch: batch,
+    })
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(renderer.partIds.has('part-mesh-r0-0')).toBe(true)
+    expect(session.document).toBe(doc)
+
+    const committed = api.execute({ ...batch, previewDigest: preview.previewDigest })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+
+    const page = (
+      element: 'vertices' | 'edges' | 'faces',
+      cursor?: { revision: number; offset: number },
+    ) => api.inspectDetails({
+      kind: 'part-topology', partId: 'part-mesh-r0-0', element, ...(cursor ? { cursor } : {}),
+    }) as unknown as {
+      items: Array<Record<string, unknown>>
+      nextCursor: { revision: number; offset: number } | null
+    }
+    const collect = (element: 'vertices' | 'edges' | 'faces') => {
+      const items: Array<Record<string, unknown>> = []
+      let cursor: { revision: number; offset: number } | undefined
+      for (;;) {
+        const result = page(element, cursor)
+        items.push(...result.items)
+        if (result.nextCursor === null) return items
+        cursor = result.nextCursor
+      }
+    }
+    const faces = collect('faces')
+    expect(faces.map((face) => face.vertexIds)).toEqual([
+      ['part-mesh-r0-0-v0', 'part-mesh-r0-0-v1', 'part-mesh-r0-0-v2'],
+      ['part-mesh-r0-0-v0', 'part-mesh-r0-0-v2', 'part-mesh-r0-0-v3'],
+    ])
+    expect(faces.map((face) => face.faceId)).toEqual([
+      'part-mesh-r0-0-f0', 'part-mesh-r0-0-f1',
+    ])
+    const edges = collect('edges')
+    const shared = edges.filter((edge) =>
+      JSON.stringify(edge.vertexIds) === JSON.stringify(['part-mesh-r0-0-v0', 'part-mesh-r0-0-v2'])
+      || JSON.stringify(edge.vertexIds) === JSON.stringify(['part-mesh-r0-0-v2', 'part-mesh-r0-0-v0']))
+    expect(shared).toHaveLength(1)
+    expect(shared[0].faceIds).toEqual(expect.arrayContaining([
+      'part-mesh-r0-0-f0', 'part-mesh-r0-0-f1',
+    ]))
+    expect(collect('vertices')).toHaveLength(4)
+    console.log(
+      `demo G05 topology: faces=${JSON.stringify(faces.map((f) => f.vertexIds))}`
+      + ` sharedEdge=${JSON.stringify(shared[0].vertexIds)}`,
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(doc)
+    expect(session.canUndo).toBe(false)
   })
 })
 

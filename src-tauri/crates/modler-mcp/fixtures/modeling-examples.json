@@ -333,6 +333,28 @@
           "materialId": "example-glass"
         }
       ]
+    },
+    {
+      "name": "indexed-shell-panel",
+      "title": "Create an indexed shell panel with one shared edge",
+      "description": "Create one editable open shell from four indexed vertices and two triangles sharing the 0-2 edge (opposite directions, consistent winding), each face with its own solid colour. Preview it with render_scene previewBatch (add-mesh is previewable), apply the same batch with the returned previewDigest, then discover the generated part's face loops and shared edge with part-topology queries, reusing each nextCursor verbatim until it is null.",
+      "commands": [
+        {
+          "type": "add-mesh",
+          "name": "Example shell panel",
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "vertices": [
+            [0, 0, 0],
+            [2, 0, 0],
+            [2, 1, 0],
+            [0, 1, 0]
+          ],
+          "faces": [
+            { "indices": [0, 1, 2], "baseColor": [112, 128, 144, 255] },
+            { "indices": [0, 2, 3], "baseColor": [200, 90, 60, 255] }
+          ]
+        }
+      ]
     }
   ]
 }
