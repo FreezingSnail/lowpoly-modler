@@ -1,0 +1,72 @@
+{
+  "bead": "lowpoly-modler-xmg.9.4",
+  "title": "B04 final independent Meridian benchmark — fresh recreation run",
+  "briefSource": "scripts/benchmark/meridian-run-spec.json (B01 run spec, original prompt verbatim)",
+  "method": {
+    "creationAgent": "fresh-context subagent (ses_d9301f311ffezEPNVTXrHzC5OM), no repo source/context beyond the brief file",
+    "toolsUsedForCreation": ["lowpoly_modler_inspect_scene", "lowpoly_modler_apply_edits", "lowpoly_modler_render_scene", "lowpoly_modler_export_scene"],
+    "disposableProjectVerifiedBlankFirst": true,
+    "initialRevision": 0,
+    "finalRevision": 11,
+    "note": "get_modeling_reference was not exposed to the fresh session (Code Mode search found no lowpoly_modler tools; MCP resource list empty); the agent discovered commands from the published apply_edits tool schema descriptions instead. No repo files, shell, Blender, or custom viewer were used during creation."
+  },
+  "toolCallLogSummary": {
+    "discoveryInspectCalls": 6,
+    "applyBatches": 9,
+    "applyRejections": 1,
+    "rejectionDetail": "fighters batch rejected invalid-batch (unknown-group parentGroupId typo at commands[43]); fixed and resent successfully",
+    "renderRejections": 1,
+    "renderRejectionDetail": "expected empty-scene rejection for a probe render after probe parts were deleted, before building",
+    "exports": 1
+  },
+  "scene": {
+    "parts": 169,
+    "groups": 20,
+    "groupsNote": "19 scene groups + 1 empty probe group left from discovery (no delete-group command exists)",
+    "station": "group station yawed -18deg; station-rotor subgroup (8-sided hull cylinder D6 x L24 = 4:1, 7 rib rings, 6 window strips, octagonal endcaps, spokes, docking plate, 8 dock lights); station-static subgroup (axles/collars, 2 orange hubs, antenna mast + red tip, hinge ring, 3 reflector panels 18x5.2 open ~22deg)",
+    "frigates": 3,
+    "frigateConstruction": "14 parts each (hull, wedge nose, bridge+window, 2 side pods, 2 engines + orange glows, turret+barrel, fin, antenna); overall ~13.3 x 3.2 ~= 4.2:1",
+    "fighters": 8,
+    "fighterConstruction": "6 parts each (fuselage, wedge nose, wing, canopy, tail fin, engine glow), two 4-ship formations",
+    "asteroids": 16,
+    "explosion": "group explosion at (12.5,-2.5,5): orange core + yellow inner sphere, 8 pyramid shards, 3 debris boxes; plus 5 laser beams (3 red frigate, 2 green fighter)",
+    "paintedFaces": 28,
+    "paintMechanism": "atlas textures (project-atlas) over flat baseColors; face materialId remained null (no named-material creation command in public schema)"
+  },
+  "animation": {
+    "clipId": "station-rotation",
+    "clipName": "StationRotation",
+    "endFrame": 2880,
+    "fps": 24,
+    "durationSeconds": 120,
+    "loop": true,
+    "trackCount": 4,
+    "tracks": "station-rotor keys every 360 frames (full 360deg turn); panel-hinge-1/2/3 oscillate 22-34deg (keys 0/1440/2880); no keys on frigates, fighters, or asteroids (station-only motion)",
+    "orchestratorVerified": "clips query at revision 11 returned {clipId station-rotation, endFrame 2880, loopClosed true, trackCount 4}"
+  },
+  "renders": {
+    "creationAgent": ["yaw 0 rev 11 OK", "yaw 45 rev 11 OK"],
+    "orchestratorIndependent": "render_scene yaw 45 rev 11 (512x512) returned PNG showing station cylinder + reflector panels, frigates, fighters, asteroids/explosion debris"
+  },
+  "export": {
+    "filename": "Untitled-project.glb",
+    "byteLength": 516496,
+    "mediaType": "model/gltf-binary"
+  },
+  "briefChecks": {
+    "threeFrigates": "PASS (frigate-1/2/3)",
+    "eightFighters": "PASS (fighter-1..8)",
+    "aboutSixteenRocks": "PASS (exactly 16, Asteroid01-16)",
+    "explosion": "PASS (core + inner sphere + 8 shards + debris)",
+    "hullProportionsAbout4to1": "PASS (station hull 24x6 = 4:1; frigate overall ~4.2:1)",
+    "stationOnlyMotion": "PASS (2880-frame clip keys only station-rotor + reflector hinges)",
+    "baselineComparison": "parts 169 vs brief-era baseline 435 parts / 29 groups / 4992 faces / 2880 clip frames (B01 historical): recreated scene is a smaller-scale interpretation; clip length matches baseline exactly"
+  },
+  "limitations": [
+    "Brief file read truncated at 2000 chars in the fresh session (tool line limit); agent built to visible brief targets + task checklist",
+    "get_modeling_reference not exposed in fresh session (see method note)",
+    "create-material exists in the published schema but the fresh agent did not discover/use it (get_modeling_reference was unavailable in its session); paint was achieved via atlas textures + baseColors with face materialId left null",
+    "Empty probe group remains (no delete-group command)",
+    "Reviewer signoff (B01 scoring sheet criteria) remains human: all verdicts null by design; battleContentVerified is asserted only via the measured checks above"
+  ]
+}
