@@ -1025,6 +1025,79 @@ non-finite positions, rejects with `collapsed-geometry` on
 `strength` and leaves the document unchanged — paint is never
 deleted to make a fold fit.
 
+### `displace-part`
+
+Add seeded relief along a part's surface normals (M05). Each
+vertex moves along the averaged unit normal of its incident
+faces — computed from the original geometry, before anything
+moves — by one signed scalar:
+`amplitude × (2u − 1) × region weight`. `u` is the next draw of
+the mulberry32 stream seeded by `seed` (the same integer-only
+stream and `draw / 4294967295` mapping as `randomize-vertices`;
+never `Math.random`). Vertices draw exactly once each in stored
+mesh order, whatever their region weight, so a vertex's noise
+depends only on its stored index: the same seed and input repeat
+exactly after undo, a different seed differs, and offsets are
+bounded by `|amplitude|`. A negative amplitude flips every
+offset. Because the direction is the local surface normal — not
+a Cartesian jitter — curved stations bulge along their own
+normals. This is not `randomize-vertices`, and `smoothShading`
+flags are neither read nor written: topology, face ids, UV
+corner order, paint, materials, part transform, pivot and parent
+are preserved (face shading stays independent) and only
+part-local positions change. The change commits as one undo step
+reporting the part, moved vertices in mesh order and incident
+faces in mesh order. The command is previewable (`previewBatch`).
+
+An optional shared falloff `region` `{ axis, min, max, falloff? }`
+(part-local units, the M01 shape) gates the displacement by the
+vertex coordinate along `region.axis`, computed once from the
+initial positions: weight `0` outside `[min, max]` (pinned),
+`1` beyond the fade, smoothstep through each fade of length
+`falloff` (default `0`, which selects the inclusive interval;
+`0 ≤ falloff ≤` half the region span, and `min < max` is
+required). Omitting `region` means full weight. Region-pinned
+vertices still consume their stream draw (see above), so pinning
+a predecessor never changes a later vertex's noise.
+
+Curved recipe — subtle repeatable relief on a half-cylinder
+station ring (seed 42, amplitude 0.05: the top station moves
+along +z only, by ≈ +0.035; every vertex moves at most 0.05
+along its own averaged normal). One undo restores the exact
+original positions and reapplying the same seed reproduces the
+relief bit-for-bit:
+
+```json
+{
+  "type": "displace-part",
+  "partId": "curve",
+  "seed": 42,
+  "amplitude": 0.05
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `seed` | Required: unsigned 32-bit mulberry32 seed, a safe integer in 0..4294967295 (`invalid-displace-seed` otherwise). |
+| `amplitude` | Required: signed displacement bound in part-local units, finite (`invalid-displace-amplitude` otherwise). Negative flips the relief; zero is an exact no-op. |
+| `region` | Optional: `{ axis, min, max, falloff? }` as above (`invalid-displace-region` at the indexed sub-path for a bad axis, nonfinite bound, `min ≥ max`, or a falloff outside `[0, half-span]`). |
+
+Error rules: a vertex that would move (nonzero amplitude,
+region weight > 0) but has no unambiguous averaged normal —
+isolated, incident only to degenerate faces, or incident unit
+normals cancelling to a sum of magnitude ≤ 1e-12 — rejects the
+whole batch with `ambiguous-normal` on `partId`; region-pinned
+vertices never need a normal, and zero amplitude needs none.
+A face referencing an unknown or duplicate vertex, or repeating
+a corner, rejects with `invalid-topology` on `partId`. Zero
+amplitude and an empty part are exact no-ops (revision and
+history unchanged) after the checks above. A result that would
+collapse or invert any previously non-degenerate face, or
+overflow to non-finite positions, rejects with
+`collapsed-geometry` on `amplitude` and leaves the document
+unchanged — paint is never deleted to make a fold fit.
+
 ### `bend-part`
 
 Bend one part along a circular arc in stored mesh space (G03; preview

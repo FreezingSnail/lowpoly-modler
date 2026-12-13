@@ -4045,6 +4045,41 @@ export const SMOOTH_PART_DECLARATION: EditCommandDeclaration = {
     'Relax one part mesh toward neighbour averages (M04): iterations (1..16) simultaneous passes, each reading only the previous buffer, moving every movable vertex strength * region weight of the way to the average of its indexed mesh neighbours. Boundary vertices (incident to an edge used by one face) and region-pinned vertices never move but still anchor neighbours; isolated vertices stay. Topology, face ids, UVs, paint, smooth-shading flags, materials, part transform, pivot and parent are preserved; only part-local positions change and face shading stays independent. partId must name an existing unlocked part (unknown-part / part-locked); strength must be in [0, 1] (invalid-smooth-strength), iterations a safe integer in 1..16 (invalid-smooth-iterations) and the region valid (invalid-smooth-region). Arithmetic work iterations x (vertices + neighbour entries) is preflighted against the cumulative 32768 modifier-work cap shared across the batch (expansion-budget-exceeded on iterations) before anything runs. A face referencing an unknown vertex rejects invalid-topology on partId. A result that would collapse or invert any previously non-degenerate face, or overflow to non-finite positions, rejects with collapsed-geometry on strength leaving the document unchanged. Zero strength and a fully pinned/isolated mesh are exact no-ops. One undo step.',
 }
 
+/** `displace-part`: seeded relief along averaged incident unit normals (M05). */
+export const DISPLACE_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'displace-part',
+  schemaName: 'displacePart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'displace-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'seed',
+      required: true,
+      kind: 'integer',
+      minimum: 0,
+      maximum: MAX_SCATTER_SEED,
+      description:
+        'Unsigned 32-bit mulberry32 seed (invalid-displace-seed), the randomize-vertices convention: vertices draw one sample each in stored mesh order, whatever their region weight. Equal seed and input reproduce identical positions after undo; Math.random is never used.',
+    },
+    {
+      name: 'amplitude',
+      required: true,
+      kind: 'number',
+      description:
+        'Signed displacement bound in part-local units (invalid-displace-amplitude when nonfinite): each vertex moves amplitude x (2u-1) x region weight along its averaged unit normal, so |offset| <= |amplitude| and a negative amplitude flips the relief. Zero is an exact no-op.',
+    },
+    {
+      name: 'region',
+      required: false,
+      kind: 'taperRegion',
+      description:
+        'Optional shared falloff region {axis, min, max, falloff?} in part-local units gating the displacement by region weight (0 outside, smoothstep through each fade, 1 beyond); min < max and 0 <= falloff <= half the region span. Malformed regions reject invalid-displace-region.',
+    },
+  ],
+  description:
+    'Displace one part along its surface normals with reproducible seeded relief (M05): each vertex moves along the averaged unit normal of its incident faces, computed from the original geometry, by amplitude * (2u-1) * region weight — one mulberry32 draw per vertex in stored order (region-pinned vertices still draw), u = draw/4294967295, so offsets are bounded by |amplitude|, follow curved surfaces instead of a fixed axis, and equal seed+input repeat exactly after undo, while different seeds differ. Negative amplitude flips every offset. This is not randomize-vertices: the direction is the surface normal, never a Cartesian jitter, and smoothShading flags are neither read nor written. Topology, face ids, UVs, paint, materials, part transform, pivot and parent are preserved; only part-local positions change. partId must name an existing unlocked part (unknown-part / part-locked); seed must be 0..4294967295 (invalid-displace-seed), amplitude finite (invalid-displace-amplitude) and region valid (invalid-displace-region). A vertex that would move but has no unambiguous averaged normal (isolated, degenerate-only or cancelling incident faces) rejects ambiguous-normal on partId; a face referencing an unknown vertex rejects invalid-topology on partId. A result that would collapse/invert a previously non-degenerate face or overflow to non-finite positions rejects collapsed-geometry on amplitude leaving the document unchanged. Zero amplitude and an empty part are exact no-ops. One undo step; previewable.',
+}
+
 /** `pull-face`: extrude one face along its outward normal, preserving cap paint. */
 export const PULL_FACE_DECLARATION: EditCommandDeclaration = {
   type: 'pull-face',
@@ -4824,6 +4859,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   TWIST_PART_DECLARATION,
   SHEAR_PART_DECLARATION,
   SMOOTH_PART_DECLARATION,
+  DISPLACE_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
@@ -5256,6 +5292,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'smooth-part',
     rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). iterations must be a safe integer in 1..16 (invalid-smooth-iterations) simultaneous passes, each reading only the previous pass buffer so results are storage-order independent; strength must be finite in [0,1] (invalid-smooth-strength), zero an exact no-op after validation. Each movable vertex moves strength * region weight toward the average of its indexed mesh neighbours; boundary vertices (edges used by exactly one face), region-weight-0 vertices and isolated vertices never move but pinned neighbours still anchor averages. Optional region {axis,min,max,falloff?} gates by smoothstep weights computed once from initial positions: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-smooth-region), zero falloff selects the inclusive interval, omission is full weight. Arithmetic work iterations x (vertices + neighbour entries) preflights against the cumulative 32768 modifier-work cap summed over every smooth-part in the batch (expansion-budget-exceeded on iterations) before any pass runs; strength 0 charges no work. A face referencing an unknown or duplicate vertex id, or a self-edge, rejects invalid-topology on partId. Topology, face ids, UV corner order, paint, smooth-shading flags, materials, part transform, pivot and parent are preserved — face shading stays independent of the relaxation; only part-local positions change. A relaxed face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result (including an overflowing neighbour sum), rejects collapsed-geometry on strength before anything is published. A fully pinned or isolated mesh is a no-op after target validation. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'displace-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). seed must be a safe integer in 0..4294967295 (invalid-displace-seed) feeding the mulberry32 stream (integer ops only; never Math.random): vertices are visited in stored mesh order and every vertex draws exactly one sample, mapped to signed noise (2u-1) with u = draw/4294967295, whatever its region weight, so a vertex noise depends only on its stored index and equal seed+input repeats exactly after undo while different seeds differ. amplitude must be finite and signed (invalid-displace-amplitude): each vertex moves amplitude x signed noise x region weight along the averaged unit normal of its incident faces computed from the original geometry (unit per-face Newell normals, averaged then normalized; degenerate faces contribute nothing), so |offset| <= |amplitude|, negative amplitude flips the relief, and curved stations move along their local normal — this is not randomize-vertices Cartesian jitter and smoothShading flags are neither read nor written. Optional region {axis,min,max,falloff?} gates by smoothstep weights computed from initial positions: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-displace-region), zero falloff selects the inclusive interval, omission is full weight. A vertex that would move (nonzero amplitude, weight > 0) but has no incident usable normal or cancelling incident unit normals (sum magnitude <= 1e-12) rejects ambiguous-normal on partId before anything is published; region-pinned vertices never need a normal. A face referencing an unknown or duplicate vertex id, or repeating a corner, rejects invalid-topology on partId. Topology, face ids, UV corner order, paint, smooth-shading flags, materials, part transform, pivot and parent are preserved — face shading stays independent; only part-local positions change. A displaced face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result (including overflow), rejects collapsed-geometry on amplitude before anything is published. Zero amplitude and an empty part are exact no-ops after validation (zero amplitude never needs normals). Affected reports the part, moved vertices in mesh order and incident faces in mesh order. One undo step; previewable through the copy-on-write planner.',
   },
   {
     command: 'subdivide-part',

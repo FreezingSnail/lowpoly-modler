@@ -229,6 +229,10 @@ import {
   validateSmoothIterations,
   validateSmoothStrength,
 } from '../editor/procedural/smoothPart'
+import {
+  validateDisplaceAmplitude,
+  validateDisplaceSeed,
+} from '../editor/procedural/displacePart'
 import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
@@ -427,6 +431,7 @@ import {
   TWIST_PART_DECLARATION,
   SHEAR_PART_DECLARATION,
   SMOOTH_PART_DECLARATION,
+  DISPLACE_PART_DECLARATION,
   SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
@@ -1964,6 +1969,31 @@ export interface SmoothPartCommand {
   iterations: number
   /** Relaxation strength in [0, 1]; 0 is a no-op. */
   strength: number
+  /** Optional shared falloff region; omission is full weight. */
+  region?: TaperRegionCommand
+}
+
+/**
+ * Displace one part along its averaged incident unit normals with
+ * deterministic seeded relief (M05): each vertex moves by
+ * `amplitude * (2u - 1) * region weight` along its unit-normal
+ * average from the original geometry, one mulberry32 draw per
+ * vertex in stored order (the `randomize-vertices` seed
+ * conventions, u = draw/4294967295). Offsets are bounded by
+ * `|amplitude|` and follow curved surfaces; negative amplitude
+ * flips the relief. A vertex that would move without an
+ * unambiguous normal rejects `ambiguous-normal` at plan time.
+ * Topology, face ids, UV correspondence, paint, smooth-shading
+ * flags, materials, part transform, pivot and parent are retained.
+ */
+export interface DisplacePartCommand {
+  type: 'displace-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Unsigned 32-bit mulberry32 seed, 0..4294967295. */
+  seed: number
+  /** Signed displacement bound in part-local units; 0 is a no-op. */
+  amplitude: number
   /** Optional shared falloff region; omission is full weight. */
   region?: TaperRegionCommand
 }
@@ -3901,6 +3931,7 @@ export type EditCommand =
   | TwistPartCommand
   | ShearPartCommand
   | SmoothPartCommand
+  | DisplacePartCommand
   | SubdividePartCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
@@ -6121,6 +6152,10 @@ export type EditDslIssueCode =
   | 'invalid-smooth-strength'
   | 'invalid-smooth-iterations'
   | 'invalid-smooth-region'
+  | 'invalid-displace-seed'
+  | 'invalid-displace-amplitude'
+  | 'invalid-displace-region'
+  | 'ambiguous-normal'
   | 'parent-shear'
   | 'invalid-separation'
   | 'distribute-placement-failed'
@@ -6288,6 +6323,9 @@ const SHEAR_PART_FIELDS = SHEAR_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SMOOTH_PART_FIELDS = SMOOTH_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DISPLACE_PART_FIELDS = DISPLACE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SUBDIVIDE_PART_FIELDS = SUBDIVIDE_PART_DECLARATION.fields.map(
@@ -12039,6 +12077,88 @@ function validateSmoothPart(
 
   if ('region' in command) {
     validateSmoothRegionField(command.region, path, commandIndex, issues)
+  }
+}
+
+/** Shared falloff region validation for `displace-part`, remapped to its code. */
+function validateDisplaceRegionField(
+  raw: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  const local: EditDslIssue[] = []
+  validateTaperRegionField(raw, path, commandIndex, local)
+  for (const found of local) {
+    issues.push(
+      found.code === 'invalid-taper-region'
+        ? { ...found, code: 'invalid-displace-region' }
+        : found,
+    )
+  }
+}
+
+function validateDisplacePart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DISPLACE_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('seed' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.seed`,
+        commandIndex,
+        'seed',
+        'missing seed',
+      ),
+    )
+  } else {
+    const found = validateDisplaceSeed(command.seed as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-displace-seed',
+          `${path}.seed`,
+          commandIndex,
+          'seed',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if (!('amplitude' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.amplitude`,
+        commandIndex,
+        'amplitude',
+        'missing amplitude',
+      ),
+    )
+  } else {
+    const found = validateDisplaceAmplitude(command.amplitude as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-displace-amplitude',
+          `${path}.amplitude`,
+          commandIndex,
+          'amplitude',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if ('region' in command) {
+    validateDisplaceRegionField(command.region, path, commandIndex, issues)
   }
 }
 
@@ -18059,6 +18179,9 @@ function validateCommand(
       return
     case 'smooth-part':
       validateSmoothPart(value, path, index, issues)
+      return
+    case 'displace-part':
+      validateDisplacePart(value, path, index, issues)
       return
     case 'subdivide-part':
       validateSubdividePart(value, path, index, issues)
