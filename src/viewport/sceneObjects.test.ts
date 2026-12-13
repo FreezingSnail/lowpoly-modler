@@ -6,12 +6,14 @@ import {
   createIdentityTransform,
   createPart,
   createProject,
+  type GroupRecord,
   type MappedFace,
   type MaterialRecord,
   type Mesh,
   type MeshVertex,
   type PartRecord,
   type TextureRecord,
+  type Transform,
 } from '../editor/document'
 import {
   createBoxMesh,
@@ -24,10 +26,12 @@ import { EditorSession } from '../editor/session'
 import { appendImportedModel, importModelFiles } from '../import/modelImport'
 import type { GltfImportFile } from '../import/gltfImport'
 import {
+  createNodeLocalMatrix,
   createPartWorldMatrix,
   derivePartGeometry,
   materialIndexStats,
   pickPart,
+  type PoseOverrideMap,
 } from './meshGeometry'
 import { setNodeLocalTransform } from './partTransform'
 import {
@@ -42,7 +46,12 @@ import {
   textureCacheStats,
   type PartObject,
 } from './sceneObjects'
-import { resolveLightingRig } from './ditheredLighting'
+import {
+  bayer4x4Threshold,
+  resolveLightingRig,
+  restGrainCellFromLocal,
+  restTransformNormalMatrix,
+} from './ditheredLighting'
 
 function boxPart(id = 'part-box'): PartRecord {
   return createPart({
@@ -2290,6 +2299,498 @@ describe('DocumentScene lighting previews (P03)', () => {
       scene.previewLightingRig(resolveLightingRig(committed))
       expect(material.uniforms.uDirectionalIntensity.value).toBe(2.5)
       expect(material.uniforms.uAmbientIntensity.value).toBe(0)
+    } finally {
+      scene.dispose()
+    }
+  })
+})
+
+describe('rest grain transforms (D02)', () => {
+  type Vec = { x: number; y: number; z: number }
+
+  function quatYRecord(degrees: number): Transform['rotation'] {
+    const quat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      (degrees * Math.PI) / 180,
+    )
+    return { x: quat.x, y: quat.y, z: quat.z, w: quat.w }
+  }
+
+  function nodeTransform(
+    position: Vec,
+    scale: Vec = { x: 1, y: 1, z: 1 },
+    pivot: Vec = { x: 0, y: 0, z: 0 },
+  ): Transform {
+    return {
+      position: { ...position },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { ...scale },
+      pivot: { ...pivot },
+    }
+  }
+
+  /**
+   * Part records flatten their transform (position/rotation/scale/pivot are
+   * top-level fields, see `createGroup`), so placement overrides those
+   * fields directly rather than attaching a nested `transform`.
+   */
+  function placed(
+    part: PartRecord,
+    transform: Transform,
+    parentGroupId?: string | null,
+  ): PartRecord {
+    return {
+      ...part,
+      position: { ...transform.position },
+      rotation: { ...transform.rotation },
+      scale: { ...transform.scale },
+      pivot: { ...transform.pivot },
+      ...(parentGroupId === undefined ? {} : { parentGroupId }),
+    }
+  }
+
+  function mappedBoxPart(
+    id: string,
+    span: { u0: number; v0: number; u1: number; v1: number },
+  ): PartRecord {
+    const base = boxPart(id)
+    const front = base.mesh.faces.find((face) => face.id === `${id}-face-front`)!
+    const mapped: MappedFace = {
+      id: front.id,
+      vertexIds: [...front.vertexIds],
+      baseColor: front.baseColor,
+      textureId: 'texture-test',
+      slot: 0,
+      uvs: [
+        { u: span.u0, v: span.v0 },
+        { u: span.u1, v: span.v0 },
+        { u: span.u1, v: span.v1 },
+        { u: span.u0, v: span.v1 },
+      ],
+    }
+    return {
+      ...base,
+      mesh: {
+        vertices: base.mesh.vertices,
+        faces: base.mesh.faces.map((face) =>
+          face.id === front.id ? mapped : face,
+        ),
+      },
+    }
+  }
+
+  function grainDocument(
+    parts: PartRecord[],
+    groups: GroupRecord[] = [],
+    grain: { cellPx: number; strength: number; bands: number } | null = {
+      cellPx: 2,
+      strength: 1,
+      bands: 3,
+    },
+  ) {
+    return createProject({
+      id: 'grain-rest',
+      name: 'Grain rest',
+      parts,
+      groups,
+      textures: [textureRecord()],
+      presentation: grain === null ? {} : { grain },
+    })
+  }
+
+  function litMaterial(partObject: PartObject): THREE.ShaderMaterial {
+    const material = partObject.materials.find(
+      (entry): entry is THREE.ShaderMaterial =>
+        entry instanceof THREE.ShaderMaterial,
+    )
+    expect(material).toBeDefined()
+    return material!
+  }
+
+  const PANEL_SCALE: Vec = { x: 2, y: 2, z: 0.24 }
+  const FRONT_NORMAL: Vec = { x: 0, y: 0, z: 1 }
+
+  it('binds the unposed world matrix (shared lookup) as the rest transform, isolated per part', () => {
+    const group = createGroup({
+      id: 'grp-rotated',
+      name: 'Rotated parent',
+      transform: {
+        ...nodeTransform({ x: 2, y: 1, z: 0 }, { x: 2, y: 1, z: 2 }),
+        rotation: quatYRecord(30),
+      },
+    })
+    const child: PartRecord = placed(
+      boxPart('part-child'),
+      nodeTransform(
+        { x: 0.5, y: 0, z: 0 },
+        { x: 1, y: 2, z: 1 },
+        { x: 0.25, y: 0, z: 0 },
+      ),
+      'grp-rotated',
+    )
+    const document = grainDocument([child], [group])
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      const partObject = scene.getPartObject(child.id)!
+      const expected = createPartWorldMatrix(child, document)
+      expect(partObject.restMatrix.elements).toEqual(expected.elements)
+
+      const uniforms = litMaterial(partObject).uniforms
+      expect(uniforms.uRestMatrix.value.elements).toEqual(expected.elements)
+      expect(uniforms.uRestNormalMatrix.value.elements).toEqual(
+        restTransformNormalMatrix(expected).elements,
+      )
+      // The part's own uniform objects, not a shared scene-wide matrix.
+      expect(uniforms.uRestMatrix.value).toBe(
+        partObject.restTransform.uRestMatrix.value,
+      )
+      expect(uniforms.uGrainProfileActive.value).toBe(1)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('aligns phase across a coplanar join regardless of pivot or UV origin', () => {
+    const solid: PartRecord = placed(
+      boxPart('part-solid'),
+      nodeTransform({ x: -1, y: 0, z: 0 }, PANEL_SCALE),
+    )
+    // Same rest placement as position(1,0,0)/pivot(0) but authored through
+    // position(2,0,0) with pivot x=0.5, and painted into a coarse UV span.
+    const mapped: PartRecord = placed(
+      mappedBoxPart('part-mapped', { u0: 0, v0: 0, u1: 0.125, v1: 0.125 }),
+      nodeTransform({ x: 2, y: 0, z: 0 }, PANEL_SCALE, {
+        x: 0.5,
+        y: 0,
+        z: 0,
+      }),
+    )
+    const scene = new DocumentScene()
+    try {
+      scene.sync(grainDocument([solid, mapped]))
+      const solidObject = scene.getPartObject(solid.id)!
+      const mappedObject = scene.getPartObject(mapped.id)!
+
+      // Different pivots -> different rest matrices...
+      expect(solidObject.restMatrix.elements).not.toEqual(
+        mappedObject.restMatrix.elements,
+      )
+      // ...and isolated per-part uniform objects.
+      expect(solidObject.restTransform).not.toBe(mappedObject.restTransform)
+      expect(litMaterial(solidObject).uniforms.uRestMatrix.value).not.toBe(
+        litMaterial(mappedObject).uniforms.uRestMatrix.value,
+      )
+
+      // The shared join edge (rest x=0, front z=0.12) is the same rest
+      // point from both parts, at every sampled height.
+      for (const localY of [-0.5, -0.25, 0, 0.25, 0.5]) {
+        const solidCell = restGrainCellFromLocal(
+          solidObject.restMatrix,
+          { x: 0.5, y: localY, z: 0.5 },
+          FRONT_NORMAL,
+        )
+        const mappedCell = restGrainCellFromLocal(
+          mappedObject.restMatrix,
+          { x: -0.5, y: localY, z: 0.5 },
+          FRONT_NORMAL,
+        )
+        expect(mappedCell).toEqual(solidCell)
+        expect(solidCell).toEqual({ x: 0, y: Math.floor(localY * 2 * 64) })
+        expect(bayer4x4Threshold(mappedCell.x, mappedCell.y)).toBe(
+          bayer4x4Threshold(solidCell.x, solidCell.y),
+        )
+      }
+
+      // Phase is continuous across the join: one local step (1/64) inside
+      // either panel moves exactly two world cells (scale 2) from the edge.
+      const edge = restGrainCellFromLocal(
+        solidObject.restMatrix,
+        { x: 0.5, y: 0, z: 0.5 },
+        FRONT_NORMAL,
+      )
+      const solidNear = restGrainCellFromLocal(
+        solidObject.restMatrix,
+        { x: 0.5 - 1 / 64, y: 0, z: 0.5 },
+        FRONT_NORMAL,
+      )
+      const mappedNear = restGrainCellFromLocal(
+        mappedObject.restMatrix,
+        { x: -0.5 + 1 / 64, y: 0, z: 0.5 },
+        FRONT_NORMAL,
+      )
+      expect(edge.x - solidNear.x).toBe(2)
+      expect(mappedNear.x - edge.x).toBe(2)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('repainting/repacking UVs rebuilds the part but not its rest lattice', () => {
+    const solid: PartRecord = placed(
+      boxPart('part-solid'),
+      nodeTransform({ x: -1, y: 0, z: 0 }, PANEL_SCALE),
+    )
+    const coarse: PartRecord = placed(
+      mappedBoxPart('part-mapped', { u0: 0, v0: 0, u1: 0.125, v1: 0.125 }),
+      nodeTransform({ x: 1, y: 0, z: 0 }, PANEL_SCALE),
+    )
+    const repacked: PartRecord = placed(
+      mappedBoxPart('part-mapped', {
+        u0: 0.4,
+        v0: 0.3,
+        u1: 0.97,
+        v1: 0.9,
+      }),
+      nodeTransform({ x: 1, y: 0, z: 0 }, PANEL_SCALE),
+    )
+    const sampleCells = (partObject: PartObject) =>
+      [-0.5, -0.25, 0, 0.25, 0.5].map((localY) =>
+        restGrainCellFromLocal(
+          partObject.restMatrix,
+          { x: 0.125, y: localY, z: 0.5 },
+          FRONT_NORMAL,
+        ),
+      )
+
+    const scene = new DocumentScene()
+    try {
+      scene.sync(grainDocument([solid, coarse]))
+      const solidBefore = scene.getPartObject(solid.id)!
+      const mappedBefore = scene.getPartObject(coarse.id)!
+      const restBefore = mappedBefore.restMatrix.elements.slice()
+      const cellsBefore = sampleCells(mappedBefore)
+
+      scene.sync(grainDocument([solid, repacked]))
+      const mappedAfter = scene.getPartObject(repacked.id)!
+
+      // UV edit forces a mesh/material rebuild of the mapped part only...
+      expect(mappedAfter).not.toBe(mappedBefore)
+      expect(scene.getPartObject(solid.id)).toBe(solidBefore)
+      // ...while its rest matrix and lattice cells are bit-identical.
+      expect(mappedAfter.restMatrix.elements).toEqual(restBefore)
+      expect(sampleCells(mappedAfter)).toEqual(cellsBefore)
+      expect(litMaterial(mappedAfter).uniforms.uRestMatrix.value.elements).toEqual(
+        restBefore,
+      )
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('retains rest through pose, parent (turntable) pivots and lighting previews; refreshes on committed moves', () => {
+    const group = createGroup({
+      id: 'grp-turn',
+      name: 'Turntable parent',
+      transform: {
+        ...nodeTransform({ x: 3, y: 0, z: 0 }),
+        rotation: quatYRecord(10),
+      },
+    })
+    const child: PartRecord = placed(
+      boxPart('part-child'),
+      nodeTransform({ x: 0.5, y: 0, z: 0 }),
+      'grp-turn',
+    )
+    const mover: PartRecord = placed(
+      boxPart('part-mover'),
+      nodeTransform({ x: -2, y: 0, z: 0 }),
+    )
+    const document = grainDocument([child, mover], [group])
+    const overrides: PoseOverrideMap = new Map([
+      [
+        mover.id,
+        {
+          position: { x: -1, y: 0.5, z: 0 },
+          rotation: quatYRecord(35),
+        },
+      ],
+      [
+        group.id,
+        {
+          position: { x: 3, y: 0, z: 0 },
+          rotation: quatYRecord(80),
+        },
+      ],
+    ])
+
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      const moverObject = scene.getPartObject(mover.id)!
+      const childObject = scene.getPartObject(child.id)!
+      const moverRest = moverObject.restMatrix.elements.slice()
+      const childRest = childObject.restMatrix.elements.slice()
+      const moverRestUniform = moverObject.restTransform.uRestMatrix
+      const moverMaterial = litMaterial(moverObject)
+      const posedKey = createPartWorldMatrix(
+        mover,
+        document,
+        overrides,
+      ).elements.join(',')
+
+      // Pose playback: posed matrices move, rest anchors stay put.
+      scene.applyPose(document, overrides)
+      expect(moverObject.transformKey).toBe(posedKey)
+      expect(moverObject.restMatrix.elements).toEqual(moverRest)
+      expect(childObject.restMatrix.elements).toEqual(childRest)
+      expect(moverObject.restTransform.uRestMatrix).toBe(moverRestUniform)
+      expect(moverObject.restTransform.uRestMatrix.value.elements).toEqual(
+        moverRest,
+      )
+
+      // A pose-carrying sync is also rest-retaining.
+      scene.sync(document, overrides)
+      expect(moverObject.restMatrix.elements).toEqual(moverRest)
+      expect(childObject.restMatrix.elements).toEqual(childRest)
+
+      // Lighting previews (P03) change profile uniforms only.
+      scene.previewLightingRig(
+        resolveLightingRig({
+          grain: { cellPx: 2, strength: 0.5, bands: 4 },
+        }),
+      )
+      expect(moverObject.restMatrix.elements).toEqual(moverRest)
+      expect(moverObject.restTransform.uRestMatrix.value.elements).toEqual(
+        moverRest,
+      )
+      expect(moverMaterial.uniforms.uGrainProfileActive.value).toBe(1)
+      expect(moverMaterial.uniforms.uGrainBands.value).toBe(4)
+      expect(moverMaterial.uniforms.uGrainStrength.value).toBe(0.5)
+
+      // Committed reposition: same reused part object/materials, rest
+      // refreshed in place to the new committed placement.
+      const movedMover: PartRecord = placed(
+        mover,
+        nodeTransform({ x: 1, y: 0, z: 0 }),
+      )
+      const movedDocument = grainDocument([child, movedMover], [group])
+      scene.sync(movedDocument)
+      expect(scene.getPartObject(mover.id)).toBe(moverObject)
+      expect(litMaterial(moverObject)).toBe(moverMaterial)
+      const expectedRest = createPartWorldMatrix(movedMover, movedDocument)
+      expect(moverObject.restMatrix.elements).toEqual(expectedRest.elements)
+      expect(moverObject.restMatrix.elements).not.toEqual(moverRest)
+      expect(moverObject.restTransform.uRestMatrix).toBe(moverRestUniform)
+      expect(moverMaterial.uniforms.uRestMatrix.value.elements).toEqual(
+        expectedRest.elements,
+      )
+      // The unmoved child keeps its rest anchor.
+      expect(childObject.restMatrix.elements).toEqual(childRest)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('legacy (no grain) and disabled results remain available', () => {
+    const part: PartRecord = placed(
+      boxPart('part-box'),
+      nodeTransform({ x: 0, y: 0, z: 0 }),
+    )
+    const scene = new DocumentScene()
+    try {
+      scene.sync(grainDocument([part]))
+      const partObject = scene.getPartObject(part.id)!
+      const material = litMaterial(partObject)
+      const rest = partObject.restMatrix.elements.slice()
+      expect(material.uniforms.uGrainProfileActive.value).toBe(1)
+      expect(material.uniforms.uDitherEnabled.value).toBe(1)
+
+      // Same transforms, absent profile: legacy path, rest unchanged.
+      scene.sync(grainDocument([part], [], null))
+      expect(material.uniforms.uGrainProfileActive.value).toBe(0)
+      expect(partObject.restMatrix.elements).toEqual(rest)
+
+      // Off toggle wins over an authored profile; re-enabling restores it.
+      scene.sync(grainDocument([part]))
+      scene.setDitheredLightingEnabled(false)
+      expect(material.uniforms.uGrainProfileActive.value).toBe(1)
+      expect(material.uniforms.uDitherEnabled.value).toBe(0)
+      scene.setDitheredLightingEnabled(true)
+      expect(material.uniforms.uDitherEnabled.value).toBe(1)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('standalone createPartObject derives rest without poses (document, explicit, or local)', () => {
+    const part: PartRecord = placed(
+      boxPart('part-box'),
+      nodeTransform({ x: 1, y: 2, z: 3 }, { x: 2, y: 1, z: 1 }),
+    )
+    const document = grainDocument([part])
+    const overrides: PoseOverrideMap = new Map([
+      [
+        part.id,
+        {
+          position: { x: 9, y: 9, z: 9 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+
+    const posed = createPartObject(part, { document, poseOverrides: overrides })
+    try {
+      expect(posed.object.matrix.elements).toEqual(
+        createPartWorldMatrix(part, document, overrides).elements,
+      )
+      expect(posed.restMatrix.elements).toEqual(
+        createPartWorldMatrix(part, document).elements,
+      )
+    } finally {
+      posed.dispose()
+    }
+
+    const custom = new THREE.Matrix4().makeTranslation(7, 8, 9)
+    const explicit = createPartObject(part, { document, restMatrix: custom })
+    try {
+      custom.setPosition(0, 0, 0)
+      expect(explicit.restMatrix.elements[12]).toBe(7)
+      expect(
+        litMaterial(explicit).uniforms.uRestMatrix.value.elements[12],
+      ).toBe(7)
+    } finally {
+      explicit.dispose()
+    }
+
+    const local = createPartObject(part)
+    try {
+      expect(local.restMatrix.elements).toEqual(
+        createNodeLocalMatrix(part).elements,
+      )
+    } finally {
+      local.dispose()
+    }
+  })
+
+  it('negative-scale parent mirrors rest positions but keeps plane selection', () => {
+    const group = createGroup({
+      id: 'grp-mirror',
+      name: 'Mirrored parent',
+      transform: nodeTransform({ x: 0, y: 0, z: 0 }, { x: -2, y: 1, z: 1 }),
+    })
+    const child: PartRecord = placed(
+      boxPart('part-child'),
+      nodeTransform({ x: 1, y: 0, z: 0 }),
+      'grp-mirror',
+    )
+    const scene = new DocumentScene()
+    try {
+      scene.sync(grainDocument([child], [group]))
+      const partObject = scene.getPartObject(child.id)!
+      const point = { x: 0.5, y: 0.25, z: 0.5 }
+      // Rest point (-3, 0.25, 0.5): front face reads the XY plane...
+      expect(
+        restGrainCellFromLocal(partObject.restMatrix, point, FRONT_NORMAL),
+      ).toEqual({ x: -192, y: 16 })
+      // ...and the right face stays X-dominant (ZY) despite the mirror.
+      expect(
+        restGrainCellFromLocal(partObject.restMatrix, point, {
+          x: 1,
+          y: 0,
+          z: 0,
+        }),
+      ).toEqual({ x: 32, y: 16 })
     } finally {
       scene.dispose()
     }

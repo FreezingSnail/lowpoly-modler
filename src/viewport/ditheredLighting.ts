@@ -23,6 +23,16 @@
  * the shader returns that authored colour directly. Rendered colours stay in
  * linear space until three's colorspace chunk converts them for output, which
  * keeps solid document sRGB records accurate in both modes.
+ *
+ * Opted-in grain profiles (P02 record, D02) take a separate path: the vertex
+ * position and geometric normal are transformed into the committed project
+ * rest frame by a per-part rest matrix (no sampled poses), projected onto the
+ * dominant rest-normal plane, and thresholded on a fixed 1/64 world-unit
+ * lattice shared by solid and painted faces — repainting or repacking UVs
+ * cannot move the lattice. Saved bands/strength quantise the diffuse term
+ * (`floor(b*x + mix(0.5, T, strength))`), and point diffuse accumulates
+ * independently of the sun's quantised factor. Absent grain keeps the legacy
+ * path above verbatim; `cellPx` pitch adaptation is D03.
  */
 
 import * as THREE from 'three'
@@ -32,7 +42,11 @@ import {
   VERTEX_SNAP_SHADER_MARKER,
   type VertexSnapState,
 } from './vertexSnap'
-import { MAX_POINT_LIGHTS, type ProjectPresentation } from '../editor/document'
+import {
+  MAX_POINT_LIGHTS,
+  type GrainRecord,
+  type ProjectPresentation,
+} from '../editor/document'
 
 /** Marker kept in the fragment source so browser checks can identify the program. */
 export const DITHERED_LIGHTING_SHADER_MARKER =
@@ -203,6 +217,221 @@ export function shadeFactorForBand(
 }
 
 /**
+ * Fixed rest-frame grain lattice spacing (D02): one lattice cell per 1/64
+ * world unit in committed rest space, independent of view, UV density and
+ * part size. The saved `cellPx` pitch blending is D03; D02 wires only the
+ * saved bands and strength onto this lattice.
+ */
+export const GRAIN_REST_SPACING = 1 / 64
+export const GRAIN_REST_CELLS_PER_UNIT = 64
+
+function grainBandCount(bands: number): number {
+  const value = Number.isFinite(bands) ? Math.floor(bands) : DITHER_BAND_COUNT
+  return Math.min(16, Math.max(2, value))
+}
+
+function grainStrengthValue(strength: number): number {
+  return Number.isFinite(strength) ? Math.min(1, Math.max(0, strength)) : 1
+}
+
+/**
+ * Authored grain profile for a presentation (P02), cloned so rig consumers
+ * never alias the document record. Absent profile resolves to `null`
+ * (legacy shading path, even when dithered lighting is enabled).
+ */
+export function resolveGrainProfile(
+  presentation: ProjectPresentation | undefined,
+): GrainRecord | null {
+  const grain = presentation?.grain
+  if (grain === undefined) {
+    return null
+  }
+  return { cellPx: grain.cellPx, strength: grain.strength, bands: grain.bands }
+}
+
+/**
+ * Profile shade band (design D): with `b = bands - 1`, the clamped diffuse
+ * term `x` and Bayer threshold `T` quantise to
+ * `floor(b*x + mix(0.5, T, strength))`, clamped to `[0, b]`. Strength 0
+ * replaces the threshold with the 0.5 midpoint, giving deterministic hard
+ * levels; strength 1 is the plain ordered threshold. Endpoints hold for
+ * every threshold: `x = 0` is band 0 and `x = 1` is the top band.
+ */
+export function quantizeGrainBand(
+  lambert: number,
+  threshold: number,
+  bands: number,
+  strength: number,
+): number {
+  const count = grainBandCount(bands)
+  const b = count - 1
+  const clamped = Math.min(1, Math.max(0, lambert))
+  const mixed =
+    0.5 + (Math.min(1, Math.max(0, threshold)) - 0.5) * grainStrengthValue(strength)
+  return Math.min(b, Math.max(0, Math.floor(b * clamped + mixed)))
+}
+
+/** Profile shade factor: ambient floor at band 0, exactly 1 at the top band. */
+export function grainShadeFactor(
+  lambert: number,
+  threshold: number,
+  grain: Pick<GrainRecord, 'bands' | 'strength'>,
+  ambientFloor = DITHER_AMBIENT_FLOOR,
+): number {
+  const bands = grainBandCount(grain.bands)
+  const band = quantizeGrainBand(lambert, threshold, grain.bands, grain.strength)
+  return ambientFloor + (1 - ambientFloor) * (band / (bands - 1))
+}
+
+/**
+ * Inverse-transpose normal matrix of a rest model matrix (design D), so
+ * geometric normals land in project rest space under rotation, negative
+ * scale and nonuniform scale alike. Singular or non-finite matrices fall
+ * back to the identity (the existing safe plane fallback: plane selection
+ * then reads the local geometric normal).
+ */
+export function restTransformNormalMatrix(
+  matrix: THREE.Matrix4,
+): THREE.Matrix3 {
+  const elements = matrix.elements
+  const determinant =
+    elements[0] * (elements[5] * elements[10] - elements[6] * elements[9]) -
+    elements[4] * (elements[1] * elements[10] - elements[2] * elements[9]) +
+    elements[8] * (elements[1] * elements[6] - elements[2] * elements[5])
+  if (!Number.isFinite(determinant) || determinant === 0) {
+    return new THREE.Matrix3()
+  }
+  const inverse = new THREE.Matrix4().copy(matrix).invert()
+  if (!inverse.elements.every(Number.isFinite)) {
+    return new THREE.Matrix3()
+  }
+  const normal = new THREE.Matrix3().setFromMatrix4(inverse).transpose()
+  if (!normal.elements.every(Number.isFinite)) {
+    return new THREE.Matrix3()
+  }
+  return normal
+}
+
+/** Vertex position in committed project rest space under a rest matrix. */
+export function transformToRestPosition(
+  restMatrix: THREE.Matrix4,
+  position: SolidDitherPosition,
+): SolidDitherPosition {
+  const transformed = new THREE.Vector3(
+    position.x,
+    position.y,
+    position.z,
+  ).applyMatrix4(restMatrix)
+  return { x: transformed.x, y: transformed.y, z: transformed.z }
+}
+
+/** Geometric normal in rest space under an inverse-transpose normal matrix. */
+export function transformToRestNormal(
+  restNormalMatrix: THREE.Matrix3,
+  normal: SolidDitherPosition,
+): SolidDitherPosition {
+  const transformed = new THREE.Vector3(normal.x, normal.y, normal.z).applyMatrix3(
+    restNormalMatrix,
+  )
+  return { x: transformed.x, y: transformed.y, z: transformed.z }
+}
+
+/**
+ * Rest-frame grain cell: the rest position projected on the plane obtained
+ * by dropping the dominant absolute rest-normal axis (ties break X, then Y,
+ * then Z; projected pairs are X→ZY, Y→XZ, Z→XY per design D), floored onto
+ * the fixed 1/64 lattice from the single project origin. Zero or non-finite
+ * normals take the XY-plane fallback. Both solid and painted faces use this
+ * cell, so the lattice depends only on rest geometry — never on UVs.
+ */
+export function restGrainCell(
+  restPosition: SolidDitherPosition,
+  restNormal: SolidDitherPosition,
+  cellsPerUnit = GRAIN_REST_CELLS_PER_UNIT,
+): DitherCell {
+  const scale =
+    Number.isFinite(cellsPerUnit) && cellsPerUnit > 0
+      ? cellsPerUnit
+      : GRAIN_REST_CELLS_PER_UNIT
+  const absX = Math.abs(restNormal.x)
+  const absY = Math.abs(restNormal.y)
+  const absZ = Math.abs(restNormal.z)
+  const valid =
+    Number.isFinite(absX) &&
+    Number.isFinite(absY) &&
+    Number.isFinite(absZ) &&
+    absX + absY + absZ > 0
+  if (valid && absX >= absY && absX >= absZ) {
+    return {
+      x: Math.floor(restPosition.z * scale),
+      y: Math.floor(restPosition.y * scale),
+    }
+  }
+  if (valid && absY >= absZ) {
+    return {
+      x: Math.floor(restPosition.x * scale),
+      y: Math.floor(restPosition.z * scale),
+    }
+  }
+  return {
+    x: Math.floor(restPosition.x * scale),
+    y: Math.floor(restPosition.y * scale),
+  }
+}
+
+/**
+ * Rest grain cell of a geometry-local point/normal pair under one part's
+ * rest matrix (CPU mirror of the shader's profile branch). The normal
+ * matrix is derived from the rest matrix unless supplied.
+ */
+export function restGrainCellFromLocal(
+  restMatrix: THREE.Matrix4,
+  localPosition: SolidDitherPosition,
+  localNormal: SolidDitherPosition,
+  restNormalMatrix?: THREE.Matrix3,
+): DitherCell {
+  return restGrainCell(
+    transformToRestPosition(restMatrix, localPosition),
+    transformToRestNormal(
+      restNormalMatrix ?? restTransformNormalMatrix(restMatrix),
+      localNormal,
+    ),
+  )
+}
+
+/**
+ * Per-part rest transform uniforms (D02). One instance per part, shared by
+ * that part's lit materials only, so refreshing a committed rest matrix
+ * updates exactly that part's materials in place.
+ */
+export interface RestTransformUniforms {
+  readonly uRestMatrix: { value: THREE.Matrix4 }
+  readonly uRestNormalMatrix: { value: THREE.Matrix3 }
+}
+
+export function createRestTransformUniforms(
+  restMatrix?: THREE.Matrix4 | null,
+): RestTransformUniforms {
+  const uniforms: RestTransformUniforms = {
+    uRestMatrix: { value: new THREE.Matrix4() },
+    uRestNormalMatrix: { value: new THREE.Matrix3() },
+  }
+  if (restMatrix !== undefined && restMatrix !== null) {
+    setRestTransformUniforms(uniforms, restMatrix)
+  }
+  return uniforms
+}
+
+/** Copy a rest matrix (and its inverse-transpose normals) into the uniforms. */
+export function setRestTransformUniforms(
+  uniforms: RestTransformUniforms,
+  restMatrix: THREE.Matrix4,
+): void {
+  uniforms.uRestMatrix.value.copy(restMatrix)
+  uniforms.uRestNormalMatrix.value.copy(restTransformNormalMatrix(restMatrix))
+}
+
+/**
  * Resolved lighting rig (M08): presentation ambient/directional records
  * resolved over legacy defaults, shared by viewport and physical
  * renders. Colours are linear working-space triples; absent records
@@ -224,6 +453,12 @@ export interface ResolvedLightingRig {
     intensity: number
     range: number
   }>
+  /**
+   * Authored grain profile (P02), or `null` for the legacy path. D02 wires
+   * `bands`/`strength` onto the fixed 1/64 rest lattice; `cellPx` pitch
+   * blending is D03.
+   */
+  grain: GrainRecord | null
 }
 
 function srgbBytesToLinear(
@@ -276,6 +511,7 @@ export function resolveLightingRig(
         intensity: light.intensity,
         range: light.range,
       })),
+    grain: resolveGrainProfile(presentation),
   }
 }
 
@@ -346,6 +582,11 @@ export interface DitheredLightingState {
   readonly uPointColors: { value: THREE.Color[] }
   readonly uPointPositions: { value: THREE.Vector3[] }
   readonly uPointParams: { value: THREE.Vector2[] }
+  /** D02 shared grain profile uniforms; active = 1 only with an authored profile. */
+  readonly uGrainProfileActive: { value: number }
+  readonly uGrainBands: { value: number }
+  readonly uGrainStrength: { value: number }
+  readonly uGrainCellPx: { value: number }
   setEnabled(enabled: boolean): void
   setRig(rig: ResolvedLightingRig): void
   /** Live point-light ids in slot order (M09 reconciliation). */
@@ -386,6 +627,10 @@ export function createDitheredLightingState(
     uPointColors: { value: uPointColors },
     uPointPositions: { value: uPointPositions },
     uPointParams: { value: uPointParams },
+    uGrainProfileActive: { value: 0 },
+    uGrainBands: { value: DITHER_BAND_COUNT },
+    uGrainStrength: { value: 1 },
+    uGrainCellPx: { value: 2 },
     setEnabled(next: boolean): void {
       this.uDitherEnabled.value = next ? 1 : 0
     },
@@ -399,6 +644,17 @@ export function createDitheredLightingState(
         this.uLightDirection.value.copy(direction.normalize())
       }
       this.uAmbientFloor.value = rig.ambientFloor
+      // D02: shared grain profile uniforms ride the rig (committed syncs
+      // and P03 previews alike); absent grain deactivates the profile path
+      // and restores the legacy branch exactly.
+      const grain = rig.grain ?? null
+      this.uGrainProfileActive.value = grain === null ? 0 : 1
+      this.uGrainBands.value =
+        grain === null ? DITHER_BAND_COUNT : grainBandCount(grain.bands)
+      this.uGrainStrength.value =
+        grain === null ? 1 : grainStrengthValue(grain.strength)
+      this.uGrainCellPx.value =
+        grain !== null && Number.isFinite(grain.cellPx) ? grain.cellPx : 2
       // M09 reconcile by id.
       const incoming = rig.pointLights.slice(0, MAX_POINT_LIGHTS)
       const incomingIds = new Set(incoming.map((light) => light.id))
@@ -436,6 +692,9 @@ const VERTEX_SHADER = /* glsl */ `
 uniform float uVertexSnapEnabled;
 uniform float uVertexSnapAspect;
 uniform float uVertexSnapGridLines;
+// D02 per-part committed rest transform (isolated per part; no poses).
+uniform mat4 uRestMatrix;
+uniform mat3 uRestNormalMatrix;
 
 attribute vec3 geometricNormal;
 
@@ -446,6 +705,8 @@ varying vec3 vDitherPosition;
 varying vec3 vWorldPosition;
 varying vec3 vObjectNormal;
 varying vec3 vObjectGeometricNormal;
+varying vec3 vRestPosition;
+varying vec3 vRestGeometricNormal;
 
 void main() {
   vUv = uv;
@@ -459,6 +720,12 @@ void main() {
   vWorldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
   vObjectNormal = normal;
   vObjectGeometricNormal = geometricNormal;
+  // D02 rest frame: same geometric-normal fallback as the legacy solid
+  // path (geometricNormal, else the lighting normal), transformed by the
+  // rest inverse-transpose so plane selection reads rest-space orientation.
+  vec3 restNormalSource = dot(geometricNormal, geometricNormal) < 1e-6 ? normal : geometricNormal;
+  vRestPosition = (uRestMatrix * vec4(position, 1.0)).xyz;
+  vRestGeometricNormal = uRestNormalMatrix * restNormalSource;
 
   vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
   vViewPosition = viewPosition.xyz;
@@ -480,6 +747,12 @@ uniform float uOpacity;
 uniform float uDitherEnabled;
 uniform vec2 uTextureSize;
 uniform float uSolidCellScale;
+// D02 shared grain profile (bands/strength wired; cellPx reserved for D03 pitch).
+uniform float uGrainProfileActive;
+uniform float uGrainBands;
+uniform float uGrainStrength;
+uniform float uGrainCellPx;
+uniform float uGrainCellScale;
 uniform vec3 uLightDirection;
 uniform float uAmbientFloor;
 uniform vec3 uAmbientColor;
@@ -505,6 +778,8 @@ varying vec3 vDitherPosition;
 varying vec3 vWorldPosition;
 varying vec3 vObjectNormal;
 varying vec3 vObjectGeometricNormal;
+varying vec3 vRestPosition;
+varying vec3 vRestGeometricNormal;
 
 /**
  * 4x4 ordered thresholds, matching BAYER_4X4 in ditheredLighting.ts.
@@ -564,6 +839,37 @@ void main() {
   float band = clamp(floor(lambert * (bands - 1.0) + threshold), 0.0, bands - 1.0);
   float litFactor = mix(uAmbientFloor, 1.0, band / (bands - 1.0));
 
+  // D02 grain profile: replace the legacy threshold/bands with the shared
+  // rest-frame lattice for BOTH solid and painted faces. The projected rest
+  // position drops the dominant absolute rest-normal axis (X then Y then Z
+  // on ties), so the lattice depends only on committed rest geometry from
+  // the single project origin — UV edits, poses, camera and light edits
+  // cannot move it. Legacy (inactive) keeps the computation above verbatim.
+  if (uGrainProfileActive > 0.5) {
+    vec3 restGeometricNormal = vRestGeometricNormal;
+    if (dot(restGeometricNormal, restGeometricNormal) < 1e-6) {
+      restGeometricNormal = vec3(0.0, 0.0, 1.0);
+    }
+    vec3 restNormal = abs(normalize(restGeometricNormal));
+    vec2 projectedRest;
+    if (restNormal.x >= restNormal.y && restNormal.x >= restNormal.z) {
+      projectedRest = vRestPosition.zy;
+    } else if (restNormal.y >= restNormal.z) {
+      projectedRest = vRestPosition.xz;
+    } else {
+      projectedRest = vRestPosition.xy;
+    }
+    float grainBands = max(uGrainBands, 2.0);
+    vec2 grainCell = floor(projectedRest * uGrainCellScale);
+    float grainThreshold = bayer4(grainCell);
+    float grainBand = clamp(
+      floor(lambert * (grainBands - 1.0) + mix(0.5, grainThreshold, uGrainStrength)),
+      0.0,
+      grainBands - 1.0
+    );
+    litFactor = mix(uAmbientFloor, 1.0, grainBand / (grainBands - 1.0));
+  }
+
   vec4 texel = vec4(1.0);
   #ifdef USE_MAP
     texel = texture2D(uMap, vUv);
@@ -618,7 +924,14 @@ void main() {
       pointLightVec += uPointColors[i] * intensity * attenuation * ndl;
     }
   }
-  litVec += pointLightVec * mix(1.0, factor, step(0.5, uDitherEnabled));
+  // D02: on opted-in profiles point diffuse accumulates independently of
+  // the sun's quantised factor (no per-point Bayer); legacy keeps coupling.
+  // D02: on opted-in profiles point diffuse accumulates independently of
+  // the sun's quantised factor (no per-point Bayer); legacy keeps coupling.
+  float pointCoupling = uGrainProfileActive > 0.5
+    ? 1.0
+    : mix(1.0, factor, step(0.5, uDitherEnabled));
+  litVec += pointLightVec * pointCoupling;
   gl_FragColor = vec4(diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + uEmissive, effAlpha);
 
   #include <tonemapping_fragment>
@@ -650,6 +963,12 @@ export interface DitheredLightingMaterialOptions {
   lighting: DitheredLightingState
   /** Shared preview state; defaults to a private disabled state. */
   vertexSnap?: VertexSnapState
+  /**
+   * Per-part D02 rest transform uniforms. Callers building one material per
+   * part must pass that part's own instance (isolated per part); omitted
+   * binds a private identity rest transform.
+   */
+  restTransform?: RestTransformUniforms
 }
 
 function readTexturePixelSize(texture: THREE.Texture | null): THREE.Vector2 {
@@ -667,6 +986,7 @@ export function createDitheredLightingMaterial(
   options: DitheredLightingMaterialOptions,
 ): THREE.ShaderMaterial {
   const vertexSnap = options.vertexSnap ?? createVertexSnapState(false)
+  const restTransform = options.restTransform ?? createRestTransformUniforms()
   const uniforms: Record<string, THREE.IUniform> = {
     uColor: { value: options.color },
     uEmissive: { value: options.emissive ?? new THREE.Color(0, 0, 0) },
@@ -697,6 +1017,13 @@ export function createDitheredLightingMaterial(
           : 1,
     },
     uDitherEnabled: options.lighting.uDitherEnabled,
+    uGrainProfileActive: options.lighting.uGrainProfileActive,
+    uGrainBands: options.lighting.uGrainBands,
+    uGrainStrength: options.lighting.uGrainStrength,
+    uGrainCellPx: options.lighting.uGrainCellPx,
+    uGrainCellScale: { value: GRAIN_REST_CELLS_PER_UNIT },
+    uRestMatrix: restTransform.uRestMatrix,
+    uRestNormalMatrix: restTransform.uRestNormalMatrix,
     uTextureSize: { value: readTexturePixelSize(options.texture) },
     uSolidCellScale: { value: SOLID_DITHER_CELLS_PER_UNIT },
     uVertexSnapEnabled: vertexSnap.uVertexSnapEnabled,

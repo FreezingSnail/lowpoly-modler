@@ -25,6 +25,14 @@
  * characterisation only; they are not a requirement for the future grain
  * mode (D02/D03 will compare against this frozen baseline).
  *
+ * D02 additive captures (same fixture, explicit grain profile
+ * `{cellPx:2, strength:1, bands:3}`): `grain` rest on the original
+ * document, `grain-repainted` after repacking the mapped-coarse UV span,
+ * and `grain` under a combined mover + rotating-parent pose. The profile
+ * lattice is rest-frame geometry, so solid/mapped/fine panels share phase
+ * and the repainted capture is pixel-identical inside the panel quad.
+ * Legacy/off captures above are unchanged (frozen D01 baseline).
+ *
  * Missing WebGL reports status `skip` (never `pass`).
  */
 import * as THREE from 'three'
@@ -32,6 +40,7 @@ import {
   createGroup,
   createPart,
   createProject,
+  type GrainRecord,
   type ProjectDocument,
   type Rgba,
   type TextureRecord,
@@ -233,7 +242,10 @@ const PARENT_QUAT = quatY(28)
 const PARENT_SCALE: [number, number, number] = [1.25, 1.25, 1.25]
 const ROTATED_LOCAL_POSITION: [number, number, number] = [0.6, 0, 0]
 
-function buildDocument(): ProjectDocument {
+function buildDocument(options?: {
+  grain?: GrainRecord
+  coarseUvSpan?: { u0: number; v0: number; u1: number; v1: number }
+}): ProjectDocument {
   const parent = createGroup({
     id: 'parent-rotated',
     name: 'Rotated parent',
@@ -250,7 +262,7 @@ function buildDocument(): ProjectDocument {
         name: 'Mapped coarse (painted half)',
         position: [-2.35, 0, 0],
         scale: PANEL_SCALE,
-        uvSpan: { u0: 0, v0: 0, u1: 0.125, v1: 0.125 },
+        uvSpan: options?.coarseUvSpan ?? { u0: 0, v0: 0, u1: 0.125, v1: 0.125 },
       }),
       boxPart({
         id: 'mapped-fine',
@@ -273,6 +285,7 @@ function buildDocument(): ProjectDocument {
     presentation: {
       background: [24, 24, 28],
       ditheredLighting: true,
+      ...(options?.grain === undefined ? {} : { grain: options.grain }),
       // Oblique midtone key: normalised z ~= 0.64, so the +Z front faces
       // sit between the first two legacy bands and mix both.
       directional: {
@@ -284,7 +297,7 @@ function buildDocument(): ProjectDocument {
   })
 }
 
-function regionDefs(pose: 'rest' | 'motion'): RegionDef[] {
+function regionDefs(pose: 'rest' | 'motion' | 'motion-parent'): RegionDef[] {
   const solidCell = 1 / SOLID_CELLS_PER_WORLD_UNIT
   const defs: RegionDef[] = []
   const panel = (
@@ -329,7 +342,10 @@ function regionDefs(pose: 'rest' | 'motion'): RegionDef[] {
     insetFraction: 0.3,
   })
 
-  const parentMatrix = matrixOf(PARENT_POSITION, PARENT_QUAT, PARENT_SCALE)
+  // 'motion-parent' additionally rotates the parent group by 35 degrees
+  // (28 rest + 35 pose = 63), matching the combined pose override below.
+  const parentQuat = pose === 'motion-parent' ? quatY(63) : PARENT_QUAT
+  const parentMatrix = matrixOf(PARENT_POSITION, parentQuat, PARENT_SCALE)
   const localMatrix = matrixOf(ROTATED_LOCAL_POSITION, new THREE.Quaternion(), PANEL_SCALE)
   const rotatedMatrix = parentMatrix.clone().multiply(localMatrix)
   defs.push({
@@ -343,8 +359,8 @@ function regionDefs(pose: 'rest' | 'motion'): RegionDef[] {
     insetFraction: 0.3,
   })
 
-  const moverPosition = pose === 'motion' ? MOVER_MOVED_POSITION : MOVER_REST_POSITION
-  const moverQuat = pose === 'motion' ? quatY(35) : new THREE.Quaternion()
+  const moverPosition = pose !== 'rest' ? MOVER_MOVED_POSITION : MOVER_REST_POSITION
+  const moverQuat = pose !== 'rest' ? quatY(35) : new THREE.Quaternion()
   const moverMatrix = matrixOf(moverPosition, moverQuat, MOVER_SCALE)
   defs.push({
     id: 'mover',
@@ -398,12 +414,11 @@ interface RegionMeasurement {
   centrePx: { x: number; y: number }
 }
 
-/** CPU region sampler over top-down RGBA pixels (edges already excluded). */
-function sampleRegion(
-  pixels: Uint8ClampedArray,
+/** Shrunk projected quad of a region (corners in BL, BR, TR, TL order). */
+function shrunkQuad(
   region: RegionDef,
   camera: THREE.Camera,
-): RegionMeasurement {
+): Array<{ x: number; y: number }> {
   const projected = region.corners.map((corner) => projectPx(corner, camera))
   // Shrink the projected quad in its own parametric space (corners are in
   // BL, BR, TR, TL order), then sample only pixels inside the shrunk quad.
@@ -420,19 +435,74 @@ function sampleRegion(
     const top = lerpPt(projected[3], projected[2], u)
     return lerpPt(bottom, top, v)
   }
-  const quad = [bilin(f, f), bilin(1 - f, f), bilin(1 - f, 1 - f), bilin(f, 1 - f)]
-  const insideQuad = (x: number, y: number): boolean => {
-    let positive = false
-    let negative = false
-    for (let i = 0; i < 4; i += 1) {
-      const a = quad[i]
-      const b = quad[(i + 1) % 4]
-      const cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
-      if (cross > 0) positive = true
-      if (cross < 0) negative = true
-    }
-    return !(positive && negative)
+  return [bilin(f, f), bilin(1 - f, f), bilin(1 - f, 1 - f), bilin(f, 1 - f)]
+}
+
+function insideQuadPoints(
+  quad: Array<{ x: number; y: number }>,
+  x: number,
+  y: number,
+): boolean {
+  let positive = false
+  let negative = false
+  for (let i = 0; i < 4; i += 1) {
+    const a = quad[i]
+    const b = quad[(i + 1) % 4]
+    const cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+    if (cross > 0) positive = true
+    if (cross < 0) negative = true
   }
+  return !(positive && negative)
+}
+
+/** Pixel indices (row-major) inside a region's shrunk quad (D02 mask compares). */
+function regionPixelIndices(
+  region: RegionDef,
+  camera: THREE.Camera,
+): number[] {
+  const quad = shrunkQuad(region, camera)
+  const minX = Math.max(0, Math.round(Math.min(...quad.map((p) => p.x))))
+  const maxX = Math.min(WIDTH - 1, Math.round(Math.max(...quad.map((p) => p.x))))
+  const minY = Math.max(0, Math.round(Math.min(...quad.map((p) => p.y))))
+  const maxY = Math.min(HEIGHT - 1, Math.round(Math.max(...quad.map((p) => p.y))))
+  const indices: number[] = []
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      if (insideQuadPoints(quad, x, y)) indices.push(y * WIDTH + x)
+    }
+  }
+  return indices
+}
+
+function countMaskDifferences(
+  a: Uint8ClampedArray,
+  b: Uint8ClampedArray,
+  indices: readonly number[],
+): number {
+  let differences = 0
+  for (const index of indices) {
+    const base = index * 4
+    if (
+      a[base] !== b[base] ||
+      a[base + 1] !== b[base + 1] ||
+      a[base + 2] !== b[base + 2] ||
+      a[base + 3] !== b[base + 3]
+    ) {
+      differences += 1
+    }
+  }
+  return differences
+}
+
+/** CPU region sampler over top-down RGBA pixels (edges already excluded). */
+function sampleRegion(
+  pixels: Uint8ClampedArray,
+  region: RegionDef,
+  camera: THREE.Camera,
+): RegionMeasurement {
+  const quad = shrunkQuad(region, camera)
+  const insideQuad = (x: number, y: number): boolean =>
+    insideQuadPoints(quad, x, y)
   const minX = Math.min(...quad.map((p) => p.x))
   const maxX = Math.max(...quad.map((p) => p.x))
   const minY = Math.min(...quad.map((p) => p.y))
@@ -538,8 +608,8 @@ function sampleRegion(
 interface CaptureRecord {
   id: string
   view: string
-  mode: 'legacy' | 'off'
-  pose: 'rest' | 'motion'
+  mode: 'legacy' | 'off' | 'grain' | 'grain-repainted'
+  pose: 'rest' | 'motion' | 'motion-parent'
   width: number
   height: number
   pixelRatio: number
@@ -562,6 +632,8 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
     antialias: false,
     preserveDrawingBuffer: true,
   })
+  // Surface shader compile/link errors instead of silently blank panels.
+  renderer.debug.checkShaderErrors = true
   renderer.setPixelRatio(PIXEL_RATIO)
   renderer.setSize(WIDTH, HEIGHT, false)
   renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -593,22 +665,68 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
     ],
   ])
 
+  // D02 profile documents: same fixture geometry/lights, explicit grain
+  // profile; the repainted variant only repacks the mapped-coarse UV span
+  // (uniform grey texture, so paint colour is unchanged).
+  const grainProfile: GrainRecord = { cellPx: 2, strength: 1, bands: 3 }
+  const profileDocument = buildDocument({ grain: grainProfile })
+  const repaintedDocument = buildDocument({
+    grain: grainProfile,
+    coarseUvSpan: { u0: 0.37, v0: 0.21, u1: 0.94, v1: 0.86 },
+  })
+  const parentMotionOverrides: PoseOverrideMap = new Map([
+    ...motionOverrides,
+    [
+      'parent-rotated',
+      {
+        position: {
+          x: PARENT_POSITION[0],
+          y: PARENT_POSITION[1],
+          z: PARENT_POSITION[2],
+        },
+        rotation: (() => {
+          const q = quatY(63)
+          return { x: q.x, y: q.y, z: q.z, w: q.w }
+        })(),
+      },
+    ],
+  ])
+  // Retained grain-capture pixels for in-page mask comparisons (kept out
+  // of the serialized capture records).
+  const grainPixels = new Map<string, Uint8ClampedArray>()
+
   const captures: CaptureRecord[] = []
-  const capture = (view: ViewDef, mode: 'legacy' | 'off', pose: 'rest' | 'motion') => {
+  const capture = (
+    view: ViewDef,
+    mode: CaptureRecord['mode'],
+    pose: CaptureRecord['pose'],
+    captureDocument: ProjectDocument = fixtureDocument,
+  ) => {
     const camera = new THREE.PerspectiveCamera(view.fovDegrees, WIDTH / HEIGHT, 0.1, 100)
     camera.position.set(...view.position)
     camera.lookAt(...view.target)
     camera.updateMatrixWorld(true)
-    documentScene.setDitheredLightingEnabled(mode === 'legacy')
-    documentScene.sync(fixtureDocument, pose === 'motion' ? motionOverrides : undefined)
+    documentScene.setDitheredLightingEnabled(mode !== 'off')
+    documentScene.sync(
+      captureDocument,
+      pose === 'rest'
+        ? undefined
+        : pose === 'motion'
+          ? motionOverrides
+          : parentMotionOverrides,
+    )
     renderer.render(threeScene, camera)
     sampleContext.drawImage(renderer.domElement, 0, 0)
     const image = sampleContext.getImageData(0, 0, WIDTH, HEIGHT)
     const regions = regionDefs(pose).map((region) =>
       sampleRegion(image.data, region, camera),
     )
+    const captureId = `${view.id}-${pose}-${mode}`
+    if (mode.startsWith('grain')) {
+      grainPixels.set(captureId, new Uint8ClampedArray(image.data))
+    }
     captures.push({
-      id: `${view.id}-${pose}-${mode}`,
+      id: captureId,
       view: view.id,
       mode,
       pose,
@@ -627,6 +745,13 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
   const whole = VIEWS[0]
   capture(whole, 'legacy', 'motion')
   capture(whole, 'off', 'motion')
+
+  // D02 grain-profile captures (additive; legacy/off above unchanged).
+  for (const view of VIEWS) {
+    capture(view, 'grain', 'rest', profileDocument)
+  }
+  capture(whole, 'grain-repainted', 'rest', repaintedDocument)
+  capture(whole, 'grain', 'motion-parent', profileDocument)
 
   const find = (id: string, view: string, mode: string, pose = 'rest') =>
     captures
@@ -653,7 +778,7 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
     const legFine = find('mapped-fine', view.id, 'legacy')!
     check(
       legSolid.distinctLuminanceValues >= 2 && legSolid.luminanceStdDevBytes > 5,
-      `${view.id}: legacy solid panel shows mixed bands (midtone oblique light)`,
+      `${view.id}: legacy solid panel shows mixed bands (midtone oblique light; mean=${legSolid.meanLuminanceBytes} std=${legSolid.luminanceStdDevBytes} distinct=${legSolid.distinctLuminanceValues} count=${legSolid.pixelCount})`,
     )
     check(
       legCoarse.transitionSpacingPxX !== null &&
@@ -682,6 +807,109 @@ function run(): { captures: CaptureRecord[]; environment: Record<string, string>
   check(
     find('mover', 'whole', 'legacy', 'motion')!.luminanceStdDevBytes > 3,
     'moving part shows legacy bands after pose change',
+  )
+
+  // D02 acceptance: same explicit profile, one rest lattice for solid and
+  // painted faces; repaint/repack and pose do not move the mask.
+  const makeCamera = (view: ViewDef) => {
+    const camera = new THREE.PerspectiveCamera(view.fovDegrees, WIDTH / HEIGHT, 0.1, 100)
+    camera.position.set(...view.position)
+    camera.lookAt(...view.target)
+    camera.updateMatrixWorld(true)
+    return camera
+  }
+  const sameStats = (a: RegionMeasurement, b: RegionMeasurement) =>
+    Math.abs(a.meanLuminanceBytes - b.meanLuminanceBytes) <= 0.01 &&
+    Math.abs(a.luminanceStdDevBytes - b.luminanceStdDevBytes) <= 0.01 &&
+    ((a.transitionSpacingPxX === null && b.transitionSpacingPxX === null) ||
+      (a.transitionSpacingPxX !== null &&
+        b.transitionSpacingPxX !== null &&
+        Math.abs(a.transitionSpacingPxX - b.transitionSpacingPxX) <= 0.01))
+
+  for (const view of VIEWS) {
+    const gSolid = find('solid', view.id, 'grain')!
+    const gCoarse = find('mapped-coarse', view.id, 'grain')!
+    const gFine = find('mapped-fine', view.id, 'grain')!
+    const spacings = [
+      gSolid.transitionSpacingPxX,
+      gCoarse.transitionSpacingPxX,
+      gFine.transitionSpacingPxX,
+    ]
+    check(
+      spacings.every((value) => value !== null && value > 0) &&
+        Math.max(...(spacings as number[])) <=
+          Math.min(...(spacings as number[])) * 1.6,
+      `${view.id}: D02 grain spacing aligned across solid/coarse/fine (${spacings.join('/')} px)`,
+    )
+    check(
+      Math.abs(gSolid.meanLuminanceBytes - gCoarse.meanLuminanceBytes) <= 6 &&
+        Math.abs(gSolid.meanLuminanceBytes - gFine.meanLuminanceBytes) <= 6,
+      `${view.id}: D02 grain means aligned across coplanar panels (solid=${gSolid.meanLuminanceBytes} coarse=${gCoarse.meanLuminanceBytes} fine=${gFine.meanLuminanceBytes})`,
+    )
+    check(
+      gSolid.distinctLuminanceValues >= 2 &&
+        gCoarse.distinctLuminanceValues >= 2 &&
+        gFine.distinctLuminanceValues >= 2 &&
+        gSolid.luminanceStdDevBytes > 3 &&
+        gCoarse.luminanceStdDevBytes > 3,
+      `${view.id}: D02 grain panels show mixed bands on solid and painted faces`,
+    )
+    for (const regionId of ['solid', 'mapped-coarse', 'mapped-fine']) {
+      check(
+        find(regionId, view.id, 'grain')!.pixelCount > 20,
+        `${view.id}: grain region ${regionId} on-screen and sampled`,
+      )
+    }
+  }
+
+  // Repaint/repack: identical statistics and a pixel-identical lighting
+  // mask inside the mapped-coarse quad (seams/background excluded).
+  for (const regionId of ['solid', 'mapped-coarse', 'mapped-fine']) {
+    check(
+      sameStats(
+        find(regionId, 'whole', 'grain')!,
+        find(regionId, 'whole', 'grain-repainted')!,
+      ),
+      `whole: D02 repaint/repack leaves ${regionId} statistics unchanged`,
+    )
+  }
+  const wholeCamera = makeCamera(whole)
+  const coarseRegion = regionDefs('rest').find((r) => r.id === 'mapped-coarse')!
+  const coarseIndices = regionPixelIndices(coarseRegion, wholeCamera)
+  const grainRestPixels = grainPixels.get('whole-rest-grain')!
+  const grainRepaintedPixels = grainPixels.get('whole-rest-grain-repainted')!
+  check(
+    coarseIndices.length > 50 &&
+      countMaskDifferences(grainRestPixels, grainRepaintedPixels, coarseIndices) === 0,
+    `whole: D02 repaint/repack lighting mask pixel-identical inside mapped-coarse quad (${coarseIndices.length} px)`,
+  )
+
+  // Rotating the parent (and moving the mover) in animation: moved parts
+  // keep their bands; untouched panels keep the identical mask.
+  const grainMotionMover = find('mover', 'whole', 'grain', 'motion-parent')!
+  const grainMotionRotated = find('panel-rotated', 'whole', 'grain', 'motion-parent')!
+  check(
+    grainMotionMover.pixelCount > 20 && grainMotionMover.luminanceStdDevBytes > 3,
+    `whole: D02 mover keeps grain bands under pose override (mean=${grainMotionMover.meanLuminanceBytes} std=${grainMotionMover.luminanceStdDevBytes} distinct=${grainMotionMover.distinctLuminanceValues} count=${grainMotionMover.pixelCount})`,
+  )
+  check(
+    grainMotionRotated.pixelCount > 20 && grainMotionRotated.luminanceStdDevBytes > 3,
+    `whole: D02 rotated-parent panel keeps grain bands under parent pose (mean=${grainMotionRotated.meanLuminanceBytes} std=${grainMotionRotated.luminanceStdDevBytes} distinct=${grainMotionRotated.distinctLuminanceValues} count=${grainMotionRotated.pixelCount})`,
+  )
+  check(
+    sameStats(
+      find('solid', 'whole', 'grain')!,
+      find('solid', 'whole', 'grain', 'motion-parent')!,
+    ),
+    'whole: D02 static solid panel statistics unchanged under motion pose',
+  )
+  const solidRegion = regionDefs('rest').find((r) => r.id === 'solid')!
+  const solidIndices = regionPixelIndices(solidRegion, wholeCamera)
+  const grainMotionPixels = grainPixels.get('whole-motion-parent-grain')!
+  check(
+    solidIndices.length > 50 &&
+      countMaskDifferences(grainRestPixels, grainMotionPixels, solidIndices) === 0,
+    `whole: D02 static solid lighting mask pixel-identical under motion pose (${solidIndices.length} px)`,
   )
 
   documentScene.dispose()

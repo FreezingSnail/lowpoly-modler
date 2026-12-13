@@ -22,6 +22,11 @@
  * solid and mapped halves of the uniformly coloured coplanar pair are
  * asserted as characterisation of current behaviour; they are not a
  * requirement for the future grain mode.
+ *
+ * D02 adds grain-profile captures on the same fixture (aligned rest
+ * lattice; repaint/repack mask-identical; parent-pose motion capture).
+ * Set LIGHTING_COMPARISON_EVIDENCE to redirect outputs away from the
+ * frozen D01 evidence directory.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -31,7 +36,13 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-krs.1.1')
+// Default stays the frozen D01 evidence dir; D02 runs point
+// LIGHTING_COMPARISON_EVIDENCE at its own dir so the baseline is preserved.
+const EVIDENCE = path.resolve(
+  ROOT,
+  process.env.LIGHTING_COMPARISON_EVIDENCE ?? 'evidence/lowpoly-modler-krs.1.1',
+)
+const EVIDENCE_REL = path.relative(ROOT, EVIDENCE)
 const HARNESS = '/test/desktop/dom/lighting-comparison.html'
 const CHROME =
   process.env.CHROME_PATH ??
@@ -208,6 +219,49 @@ function verifyCharacterisation(captures) {
       failures.push(`${view}: legacy solid panel lacks mixed bands`)
     }
   }
+  // D02 grain-profile captures (additive): one rest lattice across the
+  // coplanar panels, unchanged by the repaint/repack capture.
+  for (const view of ['whole', 'close']) {
+    const gSolid = regionOf(captures, view, 'grain', 'rest', 'solid')
+    const gCoarse = regionOf(captures, view, 'grain', 'rest', 'mapped-coarse')
+    const gFine = regionOf(captures, view, 'grain', 'rest', 'mapped-fine')
+    if (!gSolid || !gCoarse || !gFine) {
+      failures.push(`${view}: missing D02 grain regions`)
+      continue
+    }
+    const spacings = [
+      gSolid.transitionSpacingPxX,
+      gCoarse.transitionSpacingPxX,
+      gFine.transitionSpacingPxX,
+    ]
+    if (
+      spacings.some((value) => value === null || value <= 0) ||
+      Math.max(...spacings) > Math.min(...spacings) * 1.6
+    ) {
+      failures.push(
+        `${view}: D02 grain spacing NOT aligned solid/coarse/fine (${spacings.join('/')} px)`,
+      )
+    }
+    if (
+      Math.abs(gSolid.meanLuminanceBytes - gCoarse.meanLuminanceBytes) > 6 ||
+      Math.abs(gSolid.meanLuminanceBytes - gFine.meanLuminanceBytes) > 6
+    ) {
+      failures.push(
+        `${view}: D02 grain means differ across coplanar panels ` +
+          `(solid=${gSolid.meanLuminanceBytes} coarse=${gCoarse.meanLuminanceBytes} fine=${gFine.meanLuminanceBytes})`,
+      )
+    }
+  }
+  const gRepaintedCoarse = regionOf(captures, 'whole', 'grain-repainted', 'rest', 'mapped-coarse')
+  const gCoarseWhole = regionOf(captures, 'whole', 'grain', 'rest', 'mapped-coarse')
+  if (!gRepaintedCoarse || !gCoarseWhole) {
+    failures.push('whole: missing D02 grain-repainted region')
+  } else if (
+    Math.abs(gRepaintedCoarse.meanLuminanceBytes - gCoarseWhole.meanLuminanceBytes) > 0.01 ||
+    Math.abs(gRepaintedCoarse.luminanceStdDevBytes - gCoarseWhole.luminanceStdDevBytes) > 0.01
+  ) {
+    failures.push('whole: D02 repaint/repack changed mapped-coarse statistics')
+  }
   return failures
 }
 
@@ -325,7 +379,7 @@ async function main() {
         }, null, 2)}\n`,
       )
       console.log('SKIP lighting-comparison: WebGL unavailable in this environment (not a pass).')
-      console.log(`Evidence: evidence/lowpoly-modler-krs.1.1/measurements.json`)
+      console.log(`Evidence: ${EVIDENCE_REL}/measurements.json`)
       return
     }
 
@@ -368,7 +422,7 @@ async function main() {
         view: capture.view,
         mode: capture.mode,
         pose: capture.pose,
-        file: `evidence/lowpoly-modler-krs.1.1/${filename}`,
+        file: `${EVIDENCE_REL}/${filename}`,
         sha256: sha256(png),
         byteLength: png.length,
         width: capture.width,
@@ -401,7 +455,9 @@ async function main() {
       baselineNote:
         'Frozen legacy baseline at gitHead/sourceFingerprint. L01 and later ' +
         'leaves compare against these measurements; legacy differences are ' +
-        'characterisation, not a new-mode requirement.',
+        'characterisation, not a new-mode requirement. D02 grain-profile ' +
+        'captures (mode grain / grain-repainted) are additive on the same ' +
+        'fixture; legacy/off captures are unchanged.',
       sourceFingerprint: sourceFingerprint(),
       cameras,
       checks: parsed.checks ?? [],
@@ -417,8 +473,8 @@ async function main() {
     for (const summary of captureSummaries) {
       console.log(`  ${summary.file} sha256=${summary.sha256.slice(0, 16)} bytes=${summary.byteLength}`)
     }
-    console.log('Measurements: evidence/lowpoly-modler-krs.1.1/measurements.json')
-    console.log('Camera: evidence/lowpoly-modler-krs.1.1/camera.json')
+    console.log(`Measurements: ${EVIDENCE_REL}/measurements.json`)
+    console.log(`Camera: ${EVIDENCE_REL}/camera.json`)
     for (const view of ['whole', 'close']) {
       const solid = regionOf(captures, view, 'legacy', 'rest', 'solid')
       const coarse = regionOf(captures, view, 'legacy', 'rest', 'mapped-coarse')
@@ -428,6 +484,14 @@ async function main() {
           `mapped-coarse=${coarse?.transitionSpacingPxX} mapped-fine=${fine?.transitionSpacingPxX}; ` +
           `analytic cell px: solid=${solid?.analyticCellSpacingPx.x} ` +
           `coarse=${coarse?.analyticCellSpacingPx.x} fine=${fine?.analyticCellSpacingPx.x}`,
+      )
+      const gSolid = regionOf(captures, view, 'grain', 'rest', 'solid')
+      const gCoarse = regionOf(captures, view, 'grain', 'rest', 'mapped-coarse')
+      const gFine = regionOf(captures, view, 'grain', 'rest', 'mapped-fine')
+      console.log(
+        `${view} D02 grain transition spacing px: solid=${gSolid?.transitionSpacingPxX} ` +
+          `mapped-coarse=${gCoarse?.transitionSpacingPxX} mapped-fine=${gFine?.transitionSpacingPxX}; ` +
+          `means=${gSolid?.meanLuminanceBytes}/${gCoarse?.meanLuminanceBytes}/${gFine?.meanLuminanceBytes}`,
       )
     }
   } finally {

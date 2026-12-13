@@ -18,6 +18,18 @@ import {
   pointLightDiffuseTerm,
   solidDitherCell,
   textureDitherCell,
+  GRAIN_REST_CELLS_PER_UNIT,
+  GRAIN_REST_SPACING,
+  createRestTransformUniforms,
+  grainShadeFactor,
+  quantizeGrainBand,
+  resolveGrainProfile,
+  restGrainCell,
+  restGrainCellFromLocal,
+  restTransformNormalMatrix,
+  setRestTransformUniforms,
+  transformToRestNormal,
+  transformToRestPosition,
 } from './ditheredLighting'
 import { createPart, createProject } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
@@ -610,6 +622,345 @@ describe('point-light orbit math (L01)', () => {
       .filter((p) => p.x > 0)
     expect(live).toHaveLength(1)
     expect(live[0]!.x).toBe(1)
+  })
+})
+
+describe('grain profile rig (D02)', () => {
+  const profile = { cellPx: 3, strength: 0.25, bands: 4 }
+
+  it('absent grain resolves null (legacy); authored grain clones into the rig', () => {
+    expect(resolveLightingRig(undefined).grain).toBeNull()
+    expect(resolveLightingRig({}).grain).toBeNull()
+    expect(resolveGrainProfile(undefined)).toBeNull()
+
+    const authored = { ...profile }
+    const rig = resolveLightingRig({ grain: authored })
+    expect(rig.grain).toEqual(profile)
+    authored.bands = 9
+    authored.strength = 0.99
+    // Cloned at resolve: later edits to the source record cannot leak in.
+    expect(rig.grain).toEqual(profile)
+    expect(rig.grain).not.toBe(authored)
+  })
+
+  it('shared profile uniforms follow the rig and restore legacy when cleared', () => {
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uGrainProfileActive.value).toBe(0)
+
+    lighting.setRig(resolveLightingRig({ grain: profile }))
+    expect(lighting.uGrainProfileActive.value).toBe(1)
+    expect(lighting.uGrainBands.value).toBe(4)
+    expect(lighting.uGrainStrength.value).toBe(0.25)
+    expect(lighting.uGrainCellPx.value).toBe(3)
+
+    const material = createDitheredLightingMaterial({
+      name: 'm',
+      color: new THREE.Color(0.5, 0.5, 0.5),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+    })
+    // One shared state: every material points at the same uniform objects.
+    expect(material.uniforms.uGrainProfileActive.value).toBe(
+      lighting.uGrainProfileActive.value,
+    )
+    expect(material.uniforms.uGrainBands.value).toBe(lighting.uGrainBands.value)
+    expect(material.uniforms.uGrainStrength.value).toBe(
+      lighting.uGrainStrength.value,
+    )
+    expect(material.uniforms.uGrainCellScale.value).toBe(
+      GRAIN_REST_CELLS_PER_UNIT,
+    )
+
+    lighting.setRig(resolveLightingRig(undefined))
+    expect(lighting.uGrainProfileActive.value).toBe(0)
+    expect(material.uniforms.uGrainProfileActive.value).toBe(0)
+    expect(material.uniforms.uGrainBands.value).toBe(DITHER_BAND_COUNT)
+  })
+
+  it('shader carries the rest branch, keeps legacy cells, decouples points', () => {
+    const rest = createRestTransformUniforms(
+      new THREE.Matrix4().makeTranslation(3, 0, 0),
+    )
+    const lighting = createDitheredLightingState(true)
+    const material = createDitheredLightingMaterial({
+      name: 'solid',
+      color: new THREE.Color(1, 1, 1),
+      opacity: 1,
+      transparent: false,
+      texture: null,
+      lighting,
+      restTransform: rest,
+    })
+    expect(material.uniforms.uRestMatrix.value).toBe(rest.uRestMatrix.value)
+    expect(material.uniforms.uRestNormalMatrix.value).toBe(
+      rest.uRestNormalMatrix.value,
+    )
+    expect(material.uniforms.uRestMatrix.value.elements[12]).toBe(3)
+
+    // Rest-frame vertex transform (geometric-normal fallback source).
+    expect(material.vertexShader).toContain('uniform mat4 uRestMatrix')
+    expect(material.vertexShader).toContain('uRestMatrix * vec4(position, 1.0)')
+    expect(material.vertexShader).toContain('uRestNormalMatrix * restNormalSource')
+    expect(material.vertexShader).toContain('vRestPosition =')
+
+    // Plane projection drops dominant axis: X->ZY, Y->XZ, Z->XY.
+    const fragment = material.fragmentShader
+    expect(fragment).toContain('vRestPosition.zy')
+    expect(fragment).toContain('vRestPosition.xz')
+    expect(fragment).toContain('vRestPosition.xy')
+    expect(fragment).toContain('floor(projectedRest * uGrainCellScale)')
+    expect(fragment).toContain('mix(0.5, grainThreshold, uGrainStrength)')
+
+    // Legacy paths remain verbatim for the inactive profile.
+    expect(fragment).toContain('vDitherPosition.xz')
+    expect(fragment).toContain('floor(clampedUv * uTextureSize)')
+    expect(fragment).toContain('uBandCount')
+
+    // Profile point diffuse is independent of the sun's quantised factor.
+    expect(fragment).toContain('float pointCoupling = uGrainProfileActive > 0.5')
+    expect(fragment).toContain('litVec += pointLightVec * pointCoupling')
+
+    // Omitted rest transform binds a private identity per material.
+    const a = createDitheredLightingMaterial({
+      name: 'a', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    const b = createDitheredLightingMaterial({
+      name: 'b', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    expect(a.uniforms.uRestMatrix.value).not.toBe(b.uniforms.uRestMatrix.value)
+    expect(a.uniforms.uRestMatrix.value.elements).toEqual(
+      new THREE.Matrix4().elements,
+    )
+  })
+})
+
+describe('grain profile quantization (D02)', () => {
+  it('holds both endpoints for every threshold and strength', () => {
+    for (const strength of [0, 0.25, 1]) {
+      for (const threshold of [0, 0.03125, 0.5, 0.96875]) {
+        expect(quantizeGrainBand(0, threshold, 4, strength)).toBe(0)
+        expect(quantizeGrainBand(1, threshold, 4, strength)).toBe(3)
+      }
+    }
+    expect(grainShadeFactor(0, 0.9, { bands: 4, strength: 1 })).toBe(
+      DITHER_AMBIENT_FLOOR,
+    )
+    expect(grainShadeFactor(1, 0.1, { bands: 4, strength: 1 })).toBe(1)
+  })
+
+  it('strength 1 is the plain ordered threshold', () => {
+    // b=3, x=0.5 -> floor(1.5 + T)
+    expect(quantizeGrainBand(0.5, 0, 4, 1)).toBe(1)
+    expect(quantizeGrainBand(0.5, 0.99, 4, 1)).toBe(2)
+    // Two bands: x=0.05 -> floor(0.95) = 0 even at the top threshold.
+    expect(quantizeGrainBand(0.05, 0.9, 2, 1)).toBe(0)
+    expect(quantizeGrainBand(0.9, 0.9, 2, 1)).toBe(1)
+  })
+
+  it('strength 0 gives deterministic hard levels independent of threshold', () => {
+    // mix(0.5, T, 0) = 0.5, so x=0.5 rounds to band 2 for any T.
+    expect(quantizeGrainBand(0.5, 0, 4, 0)).toBe(2)
+    expect(quantizeGrainBand(0.5, 0.99, 4, 0)).toBe(2)
+    expect(quantizeGrainBand(0.4, 0, 4, 0)).toBe(1)
+    expect(quantizeGrainBand(0.4, 0.99, 4, 0)).toBe(1)
+    expect(grainShadeFactor(0.5, 0.99, { bands: 4, strength: 0 })).toBeCloseTo(
+      DITHER_AMBIENT_FLOOR + (1 - DITHER_AMBIENT_FLOOR) * (2 / 3),
+      12,
+    )
+  })
+
+  it('partial strength blends the 0.5 midpoint with the threshold', () => {
+    // strength 0.5, T=0.9 -> mixed 0.7; T=0.1 -> mixed 0.3.
+    // x=0.45, b=3 -> 1.35 + mixed crosses the band-2 edge only for T=0.9.
+    expect(quantizeGrainBand(0.45, 0.9, 4, 0.5)).toBe(2)
+    expect(quantizeGrainBand(0.45, 0.1, 4, 0.5)).toBe(1)
+  })
+})
+
+describe('rest-frame grain cells (D02)', () => {
+  const position = { x: 1.5, y: 2.5, z: 3.5 }
+
+  it('uses the fixed 1/64 lattice from the single project origin', () => {
+    expect(GRAIN_REST_SPACING).toBe(1 / 64)
+    expect(GRAIN_REST_SPACING * GRAIN_REST_CELLS_PER_UNIT).toBe(1)
+    const front = { x: 0, y: 0, z: 1 }
+    expect(restGrainCell({ x: 0, y: 0, z: 0 }, front)).toEqual({ x: 0, y: 0 })
+    expect(
+      restGrainCell({ x: GRAIN_REST_SPACING, y: 0, z: 0 }, front),
+    ).toEqual({ x: 1, y: 0 })
+    // Half a cell still floors into cell 0; just below the origin is cell -1.
+    expect(restGrainCell({ x: 1 / 128, y: 0, z: 0 }, front)).toEqual({
+      x: 0,
+      y: 0,
+    })
+    expect(restGrainCell({ x: -1 / 128, y: 0, z: 0 }, front)).toEqual({
+      x: -1,
+      y: 0,
+    })
+    expect(
+      restGrainCell({ x: 63 * GRAIN_REST_SPACING, y: 0, z: 0 }, front),
+    ).toEqual({ x: 63, y: 0 })
+  })
+
+  it('drops the dominant axis, breaking ties X then Y then Z', () => {
+    // X dominant (tie X=Y) -> ZY pair.
+    expect(restGrainCell(position, { x: 1, y: 1, z: 0 })).toEqual({
+      x: 224,
+      y: 160,
+    })
+    // Y dominant (tie Y=Z) -> XZ pair.
+    expect(restGrainCell(position, { x: 0, y: 1, z: 1 })).toEqual({
+      x: 96,
+      y: 224,
+    })
+    // Z dominant -> XY pair.
+    expect(restGrainCell(position, { x: 0, y: 0, z: -2 })).toEqual({
+      x: 96,
+      y: 160,
+    })
+    // X dominant outright -> ZY pair.
+    expect(restGrainCell(position, { x: -3, y: 1, z: 1 })).toEqual({
+      x: 224,
+      y: 160,
+    })
+  })
+
+  it('falls back to the XY plane for zero or non-finite normals', () => {
+    expect(restGrainCell(position, { x: 0, y: 0, z: 0 })).toEqual({
+      x: 96,
+      y: 160,
+    })
+    expect(restGrainCell(position, { x: Number.NaN, y: 0, z: 0 })).toEqual({
+      x: 96,
+      y: 160,
+    })
+  })
+
+  it('is UV-independent: identical rest points share one cell and threshold', () => {
+    // The failing case at cell level: a repainted/repacked panel keeps the
+    // same rest coordinates, so the cell (and therefore the Bayer
+    // threshold) cannot change — there is no UV input at all.
+    const normal = { x: 0, y: 0, z: 1 }
+    const cell = restGrainCell({ x: 2.25, y: -0.5, z: 0.12 }, normal)
+    expect(cell).toEqual({ x: 144, y: -32 })
+    expect(bayer4x4Threshold(cell.x, cell.y)).toBe(
+      bayer4x4Threshold(144, -32),
+    )
+  })
+
+  it('handles negative scale: positions mirror, dominant axis survives', () => {
+    const rest = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Quaternion(),
+      new THREE.Vector3(-2, 1, 1),
+    )
+    const local = { x: 1, y: 0.5, z: 0.25 }
+    expect(transformToRestPosition(rest, local)).toEqual({
+      x: -2,
+      y: 0.5,
+      z: 0.25,
+    })
+    // Front normal stays Z-dominant -> XY cell of the mirrored position.
+    expect(restGrainCellFromLocal(rest, local, { x: 0, y: 0, z: 1 })).toEqual({
+      x: -128,
+      y: 32,
+    })
+    // Right normal flips sign under the inverse transpose but stays
+    // X-dominant -> ZY cell.
+    expect(restGrainCellFromLocal(rest, local, { x: 1, y: 0, z: 0 })).toEqual({
+      x: 16,
+      y: 32,
+    })
+  })
+
+  it('handles nonuniform scale: inverse-transpose can change the dominant axis', () => {
+    const rest = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Quaternion(),
+      new THREE.Vector3(10, 1, 1),
+    )
+    const diagonal = 1 / Math.SQRT2
+    const restNormal = transformToRestNormal(
+      restTransformNormalMatrix(rest),
+      { x: diagonal, y: diagonal, z: 0 },
+    )
+    // Local tie (X would win) becomes Y-dominant in rest space.
+    expect(Math.abs(restNormal.y)).toBeGreaterThan(Math.abs(restNormal.x))
+    expect(
+      restGrainCellFromLocal(rest, { x: 1, y: 2, z: 3 }, {
+        x: diagonal,
+        y: diagonal,
+        z: 0,
+      }),
+    ).toEqual({ x: 640, y: 192 })
+  })
+
+  it('composes parent transforms: rotated parent re-planes the face', () => {
+    const parent = new THREE.Matrix4().compose(
+      new THREE.Vector3(5, 0, 0),
+      new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        Math.PI / 2,
+      ),
+      new THREE.Vector3(2, 2, 2),
+    )
+    const local = new THREE.Matrix4().makeTranslation(1, 0, 0)
+    const rest = parent.clone().multiply(local)
+    const point = { x: 0, y: 0, z: 0.5 }
+    const restPoint = transformToRestPosition(rest, point)
+    expect(restPoint.x).toBeCloseTo(6, 12)
+    expect(restPoint.y).toBeCloseTo(0, 12)
+    expect(restPoint.z).toBeCloseTo(-2, 12)
+    const restNormal = transformToRestNormal(
+      restTransformNormalMatrix(rest),
+      { x: 0, y: 0, z: 1 },
+    )
+    // Inverse-transpose carries the parent's 1/2 scale; direction is +X.
+    expect(restNormal.x).toBeCloseTo(0.5, 12)
+    expect(restNormal.y).toBeCloseTo(0, 12)
+    expect(restNormal.z).toBeCloseTo(0, 12)
+    // Front (+Z local) faces rest +X, so the cell reads the ZY plane.
+    expect(
+      restGrainCellFromLocal(rest, point, { x: 0, y: 0, z: 1 }),
+    ).toEqual({ x: -128, y: 0 })
+  })
+
+  it('singular rest matrices fall back to identity normals', () => {
+    const singular = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Quaternion(),
+      new THREE.Vector3(0, 1, 1),
+    )
+    expect(restTransformNormalMatrix(singular).elements).toEqual(
+      new THREE.Matrix3().elements,
+    )
+    // Position collapses on X; plane reads the local (identity-rest) normal.
+    expect(
+      restGrainCellFromLocal(singular, { x: 1, y: 2, z: 3 }, {
+        x: 0,
+        y: 1,
+        z: 0,
+      }),
+    ).toEqual({ x: 0, y: 192 })
+  })
+
+  it('rest uniforms copy the matrix and update in place', () => {
+    const source = new THREE.Matrix4().makeTranslation(3, 0, 0)
+    const uniforms = createRestTransformUniforms(source)
+    source.setPosition(9, 0, 0)
+    expect(uniforms.uRestMatrix.value.elements[12]).toBe(3)
+
+    const valueBefore = uniforms.uRestMatrix.value
+    setRestTransformUniforms(uniforms, source)
+    expect(uniforms.uRestMatrix.value).toBe(valueBefore)
+    expect(uniforms.uRestMatrix.value.elements[12]).toBe(9)
+    expect(uniforms.uRestNormalMatrix.value.elements).toEqual(
+      new THREE.Matrix3().elements,
+    )
   })
 })
 

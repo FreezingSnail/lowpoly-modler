@@ -34,9 +34,12 @@ import {
 import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
+  createRestTransformUniforms,
   resolveLightingRig,
+  setRestTransformUniforms,
   type DitheredLightingState,
   type ResolvedLightingRig,
+  type RestTransformUniforms,
 } from './ditheredLighting'
 import {
   createVertexSnapState,
@@ -87,6 +90,20 @@ export interface PartObject {
    * page only.
    */
   textureBindings?: ReadonlyMap<string, THREE.Texture | null>
+  /**
+   * Committed rest world matrix (D02): the part's world matrix composed
+   * from the document WITHOUT pose overrides (shared group lookup), so
+   * sampled poses, turntable pivots and other outer capture transforms
+   * never enter it. Refreshed in place on committed syncs only.
+   */
+  restMatrix: THREE.Matrix4
+  /**
+   * Per-part rest uniforms shared by this part's lit materials (isolated
+   * per part): their `uRestMatrix`/`uRestNormalMatrix` values track
+   * `restMatrix` and are updated in place when a committed change
+   * re-anchors the part.
+   */
+  restTransform: RestTransformUniforms
   dispose(): void
 }
 
@@ -366,6 +383,26 @@ function refreshPartObject(
 }
 
 /**
+ * Refresh one part's D02 rest transform from a matrix composed WITHOUT
+ * pose overrides (committed document state). Called only on real syncs:
+ * pose-only updates (`applyPose`, pose-carrying syncs), turntable pivots
+ * and lighting previews never reach here with a posed matrix, and an
+ * identical rest matrix leaves the shared per-part uniforms untouched.
+ * Returns whether the rest matrix changed.
+ */
+function refreshRestTransform(
+  partObject: PartObject,
+  restMatrix: THREE.Matrix4,
+): boolean {
+  if (matrixElementsEqual(partObject.restMatrix.elements, restMatrix.elements)) {
+    return false
+  }
+  partObject.restMatrix.copy(restMatrix)
+  setRestTransformUniforms(partObject.restTransform, restMatrix)
+  return true
+}
+
+/**
  * Numeric copy of one sampled pose override (F09 snapshot): value
  * comparison keeps the skip-compose check sound even when a caller
  * reuses or mutates override objects between frames.
@@ -434,6 +471,14 @@ export interface CreatePartObjectOptions {
   worldMatrix?: THREE.Matrix4
   /** Sampled animation poses composed into this part's world matrix. */
   poseOverrides?: PoseOverrideMap
+  /**
+   * Committed rest world matrix (D02), normally precomputed by
+   * `DocumentScene.sync` with the shared group lookup and NO pose
+   * overrides. Omitted: derived from `document` without poses when a
+   * document is given, else the part's authored node-local matrix.
+   * `poseOverrides` never contribute to the rest matrix.
+   */
+  restMatrix?: THREE.Matrix4
   /** Look up a texture by document id. Missing textures fall back to colour. */
   textureFor?: (textureId: string) => THREE.Texture | null
   /** Shared viewport lighting toggle. */
@@ -631,6 +676,7 @@ function createMaterial(
   textureFor: (textureId: string) => THREE.Texture | null,
   lighting: DitheredLightingState,
   vertexSnap: VertexSnapState,
+  restTransform: RestTransformUniforms,
 ): THREE.Material {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
@@ -711,6 +757,7 @@ function createMaterial(
     texture,
     lighting,
     vertexSnap,
+    restTransform,
   })
 }
 
@@ -735,12 +782,28 @@ export function createPartObject(
   }
   const lighting = options.lighting ?? createDitheredLightingState()
   const vertexSnap = options.vertexSnap ?? createVertexSnapState(false)
+  // D02 rest matrix: committed world placement with pose overrides
+  // excluded (outer pivot/capture transforms never enter). DocumentScene
+  // passes a matrix composed with its shared group lookup; standalone
+  // builds derive it without a lookup here.
+  const restMatrix =
+    options.restMatrix ??
+    (options.document !== undefined
+      ? createPartWorldMatrix(part, options.document)
+      : createNodeLocalMatrix(part))
+  const restTransform = createRestTransformUniforms(restMatrix)
   const materials: THREE.Material[] = []
   const materialIndexByKey = new Map<string, number>()
 
   for (const info of derived.materials) {
     materialIndexByKey.set(info.key, materials.length)
-    const material = createMaterial(info, recordingTextureFor, lighting, vertexSnap)
+    const material = createMaterial(
+      info,
+      recordingTextureFor,
+      lighting,
+      vertexSnap,
+      restTransform,
+    )
     if (info.twoSided) {
       material.side = THREE.DoubleSide
     }
@@ -783,6 +846,8 @@ export function createPartObject(
     transformKey: worldMatrix.elements.join(','),
     renderKey: partRenderKey(part, options.document?.materials),
     textureBindings,
+    restMatrix: restMatrix.clone(),
+    restTransform,
     dispose(): void {
       if (disposed) {
         return
@@ -1368,6 +1433,9 @@ export class DocumentScene {
    * caller owns coalescing (at most one call per frame) and commits the
    * matching patch separately, after which `sync` renders the committed
    * rig. Restoring a cancelled gesture is a call with the committed rig.
+   * D02 grain profile uniforms (active/bands/strength) ride the rig, so
+   * previews can toggle the profile live; per-part rest transforms are
+   * never touched here.
    */
   previewLightingRig(rig: ResolvedLightingRig): void {
     lightingPreviewStats.uniformApplications += 1
@@ -1521,6 +1589,15 @@ export class DocumentScene {
         poseOverrides,
         groupsById,
       )
+      // D02 committed rest matrix: same shared lookup, pose overrides
+      // deliberately excluded, so pose-only syncs recompose the identical
+      // rest matrix and retain the part's lattice anchor.
+      const restMatrix = createPartWorldMatrix(
+        part,
+        document,
+        undefined,
+        groupsById,
+      )
       outlineElements?.set(part.id, worldMatrix.elements)
       const existing = this.parts.get(part.id)
 
@@ -1536,6 +1613,10 @@ export class DocumentScene {
         // Transform/rename/pivot/reparent only (or a texture change
         // this part does not consume): reuse geometry, materials and
         // textures, refresh current metadata + world matrix in place.
+        // A committed transform change also re-anchors the D02 rest
+        // uniforms in place (pose-only syncs recompose the same rest
+        // matrix, so nothing moves there).
+        refreshRestTransform(existing, restMatrix)
         if (refreshPartObject(existing, part, worldMatrix)) {
           sceneChanged = true
           boundsChangedPartIds.add(part.id)
@@ -1546,6 +1627,7 @@ export class DocumentScene {
       const next = createPartObject(part, {
         document,
         worldMatrix,
+        restMatrix,
         textureFor,
         lighting: this.lighting,
         vertexSnap: this.vertexSnap,
@@ -1680,6 +1762,11 @@ export class DocumentScene {
    * rebuilds the public transform key, and queues that part's world
    * box for recomputation. Unchanged parts perform zero box transforms
    * and compose no render-key/transform-key strings.
+   *
+   * D02: pose playback is rest-retaining by construction — only the
+   * posed object matrices move; per-part rest matrices/uniforms are
+   * never refreshed here, so the grain lattice stays anchored to the
+   * committed rest frame through animation and turntable pivots.
    */
   applyPose(
     document: ProjectDocument,
