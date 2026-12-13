@@ -35,12 +35,14 @@ import {
   TextureCache,
   collectOutlineSegments,
   createPartObject,
+  lightingPreviewStats,
   outlineStats,
   partRenderKey,
   partRenderKeyStats,
   textureCacheStats,
   type PartObject,
 } from './sceneObjects'
+import { resolveLightingRig } from './ditheredLighting'
 
 function boxPart(id = 'part-box'): PartRecord {
   return createPart({
@@ -2243,3 +2245,63 @@ describe('texture replacement and preview invalidation (F03)', () => {
     }
   })
 })
+
+describe('DocumentScene lighting previews (P03)', () => {
+  it('previewLightingRig updates uniforms only: no rebuild, no re-fingerprint', () => {
+    const scene = new DocumentScene()
+    const part = boxPart()
+    const committed = baseCommittedPresentation()
+    try {
+      scene.sync(createProject({ parts: [part], presentation: committed }))
+      const partObject = scene.getPartObject(part.id)!
+      const material = partObject.materials[0] as THREE.ShaderMaterial
+      const geometry = partObject.object.geometry
+      expect(material.uniforms.uDirectionalIntensity.value).toBe(2.5)
+
+      const boundsBefore = scene.visibleBounds()
+      const boundsVersionBefore = scene.boundsVersion
+      const fingerprintsBefore = partRenderKeyStats.fullFingerprints
+      const applicationsBefore = lightingPreviewStats.uniformApplications
+
+      scene.previewLightingRig(
+        resolveLightingRig({
+          directional: {
+            color: [255, 255, 255],
+            intensity: 0.25,
+            direction: { x: 0, y: 1, z: 0 },
+          },
+          ambient: { color: [255, 255, 255], intensity: 0.5 },
+        }),
+      )
+
+      expect(material.uniforms.uDirectionalIntensity.value).toBe(0.25)
+      expect(material.uniforms.uAmbientIntensity.value).toBe(0.5)
+      expect(lightingPreviewStats.uniformApplications).toBe(
+        applicationsBefore + 1,
+      )
+      // Same objects, same geometry, no render-key work, same bounds.
+      expect(scene.getPartObject(part.id)).toBe(partObject)
+      expect(partObject.object.geometry).toBe(geometry)
+      expect(partRenderKeyStats.fullFingerprints).toBe(fingerprintsBefore)
+      expect(scene.boundsVersion).toBe(boundsVersionBefore)
+      expect(scene.visibleBounds()).toEqual(boundsBefore)
+
+      // Restoring the committed rig is the same uniform-only call.
+      scene.previewLightingRig(resolveLightingRig(committed))
+      expect(material.uniforms.uDirectionalIntensity.value).toBe(2.5)
+      expect(material.uniforms.uAmbientIntensity.value).toBe(0)
+    } finally {
+      scene.dispose()
+    }
+  })
+})
+
+function baseCommittedPresentation() {
+  return {
+    directional: {
+      color: [255, 255, 255] as [number, number, number],
+      intensity: 2.5,
+      direction: { x: 6, y: 10, z: 8 },
+    },
+  }
+}

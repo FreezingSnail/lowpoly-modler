@@ -19,7 +19,12 @@ import {
 } from 'react'
 import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
-import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
+import type {
+  PartRecord,
+  ProjectDocument,
+  ProjectPresentation,
+  Vec3,
+} from '../editor/document'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
 import {
   canTransformNode,
@@ -65,6 +70,7 @@ import {
 } from './partTransform'
 import type { NodeLocalTransform } from '../scene/sceneMath'
 import { DocumentScene } from './sceneObjects'
+import { resolveLightingRig } from './ditheredLighting'
 import {
   editorRendererCreationOptions,
   resolveEditorAntialias,
@@ -136,6 +142,13 @@ export interface ViewportHandle {
   getCameraState: () => ViewportCameraState | null
   /** Apply a pose (frameNodes view action); lens fields optional (R05). */
   setCameraState: (state: ViewportCameraPoseInput) => void
+  /**
+   * Uniform-only lighting preview (P03): resolve the supplied (possibly
+   * uncommitted) presentation into the shared rig uniforms and redraw.
+   * Never syncs the document or rebuilds geometry; the structural sync
+   * effect remains the only document path (F05 split intact).
+   */
+  previewLighting: (presentation: ProjectPresentation | undefined) => void
 }
 
 export interface ViewportProps {
@@ -443,6 +456,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   // only advance when the structural/pose effects run, never per frame.
   const documentSyncCountRef = useRef(0)
   const poseSyncCountRef = useRef(0)
+  // Uniform-only lighting previews (P03), mirrored like the sync counters
+  // above so the desktop DOM harness can prove previews stay off the
+  // document-sync path.
+  const lightingPreviewCountRef = useRef(0)
   // Last (document, pose, antialias) triple the structural effect pushed
   // through DocumentScene.sync. The pose effect below uses it to skip a
   // duplicate applyPose when a document edit and a pose change (or an
@@ -3131,6 +3148,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         runtime.cameraRig.setCameraState(state)
         onCameraViewChangeRef.current?.(runtime.cameraRig.view)
+        runtime.requestRender()
+      },
+      previewLighting(
+        presentation: ProjectPresentation | undefined,
+      ): void {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return
+        }
+        runtime.documentScene.previewLightingRig(
+          resolveLightingRig(presentation),
+        )
+        lightingPreviewCountRef.current += 1
+        if (hostRef.current !== null) {
+          hostRef.current.dataset.lightingPreviewCount = String(
+            lightingPreviewCountRef.current,
+          )
+        }
         runtime.requestRender()
       },
     }),

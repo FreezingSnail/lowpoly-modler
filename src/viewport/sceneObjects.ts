@@ -36,6 +36,7 @@ import {
   createDitheredLightingState,
   resolveLightingRig,
   type DitheredLightingState,
+  type ResolvedLightingRig,
 } from './ditheredLighting'
 import {
   createVertexSnapState,
@@ -940,6 +941,14 @@ export const outlineStats = { topologyBuilds: 0 }
  */
 export const boundsStats = { boxTransforms: 0 }
 
+/**
+ * Diagnostic counter for uniform-only lighting previews (P03,
+ * test/diagnostic only, mirroring `boundsStats`): incremented once per
+ * `DocumentScene.previewLightingRig` call. A preview application never
+ * rebuilds geometry, materials or textures and never re-enters `sync`.
+ */
+export const lightingPreviewStats = { uniformApplications: 0 }
+
 /** One boundary/crease edge in mesh-local positions. */
 interface LocalOutlineSegment {
   readonly a: Vec3
@@ -1350,6 +1359,19 @@ export class DocumentScene {
   /** Toggle shading without rebuilding geometry, textures or materials. */
   setDitheredLightingEnabled(enabled: boolean): void {
     this.lighting.setEnabled(enabled)
+  }
+
+  /**
+   * Uniform-only lighting preview (P03): push a resolved rig into the
+   * shared shader uniforms in place. No part objects, geometry, textures
+   * or bounds are touched and the document is never consulted — the
+   * caller owns coalescing (at most one call per frame) and commits the
+   * matching patch separately, after which `sync` renders the committed
+   * rig. Restoring a cancelled gesture is a call with the committed rig.
+   */
+  previewLightingRig(rig: ResolvedLightingRig): void {
+    lightingPreviewStats.uniformApplications += 1
+    this.lighting.setRig(rig)
   }
 
   /** Toggle the R11 edge-outline overlay; rebuilt on the next sync. */

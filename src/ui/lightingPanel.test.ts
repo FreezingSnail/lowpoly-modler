@@ -153,6 +153,25 @@ describe('lighting panel (P01)', () => {
     expect(tag(reopened, 'data-point-intensity="point-3"')).toContain('value="4"')
   })
 
+  it('brightness sliders sit beside the intensity numbers (P03 drag)', () => {
+    const markup = renderPanel()
+    for (const hook of [
+      'data-lighting-intensity-slider="directional"',
+      'data-lighting-intensity-slider="ambient"',
+      'data-lighting-intensity-slider="point-point-1"',
+      'type="range"',
+    ]) {
+      expect(markup, hook).toContain(hook)
+    }
+    expect(markup).toContain('aria-label="Directional light brightness"')
+    expect(markup).toContain('aria-label="Ambient light brightness"')
+    expect(markup).toContain('aria-label="Point light point-1 brightness"')
+    // Number fields keep their legacy hooks alongside the sliders.
+    expect(markup).toContain('data-directional-intensity=""')
+    expect(markup).toContain('data-ambient-intensity=""')
+    expect(markup).toContain('data-point-intensity="point-1"')
+  })
+
   it('no Helpers toggle until L03 supplies visibility state', () => {
     expect(renderPanel()).not.toContain('data-lighting-helpers-toggle')
     const withHelpers = renderPanel({ helpersVisible: false })

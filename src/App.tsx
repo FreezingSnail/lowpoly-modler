@@ -334,6 +334,10 @@ import {
 } from './ui/namedCameraPicker'
 import { resolveLightingControlValues } from './ui/lightingControls'
 import LightingPanel from './ui/LightingPanel'
+import {
+  LightGestureController,
+  type LightGestureCommitResult,
+} from './ui/lightGesture'
 import { isDesktopRuntime } from './desktop/runtime'
 import {
   isOperationCurrent,
@@ -1667,6 +1671,55 @@ export default function App() {
       session.apply((current) => patchProjectPresentation(current, patch))
     })
   }
+
+  // P03 continuous-light gestures: one controller snapshots the committed
+  // presentation + session revision/generation per gesture. Samples stage
+  // outside the document and preview through uniform-only viewport calls
+  // (requestAnimationFrame coalescing inside the controller); release
+  // commits exactly one session.apply patch (one undo step). Committed
+  // reads go through `session.committedDocument` so an in-flight foreign
+  // transaction never leaks its baseline into a preview restore.
+  const [lightGesture] = useState(
+    () =>
+      new LightGestureController({
+        getState: () => ({
+          revision: session.revision,
+          generation: session.generation,
+          isEditing: session.isEditing,
+        }),
+        getCommittedPresentation: () =>
+          session.committedDocument.presentation,
+        onPreview: (presentation) =>
+          viewportRef.current?.previewLighting(presentation),
+        onCommit: (patch): LightGestureCommitResult => {
+          try {
+            const applied = session.apply((current) =>
+              patchProjectPresentation(current, patch),
+            )
+            return applied ? 'applied' : 'no-op'
+          } catch (error) {
+            setStatus(
+              error instanceof Error ? error.message : 'Action failed',
+            )
+            return 'rejected'
+          }
+        },
+      }),
+  )
+
+  // Any committed document change that did not come from the gesture's
+  // own release (undo/redo, discrete edits, project replacement) makes
+  // its snapshot stale: abort and restore the now-committed rig preview.
+  useEffect(() => {
+    lightGesture.invalidateIfStale()
+  }, [document, lightGesture])
+
+  useEffect(
+    () => () => {
+      lightGesture.dispose()
+    },
+    [lightGesture],
+  )
 
   const handleAdd = (kind: PrimitiveKind, label: string): void => {
     applyAction(() => {
@@ -6588,6 +6641,7 @@ export default function App() {
               ditheredLighting={ditheredLighting}
               disabled={session.isEditing}
               onPatch={patchPresentation}
+              lightGesture={lightGesture}
             />
             <div
               className="toolbar-group camera-group"

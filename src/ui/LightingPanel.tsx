@@ -1,21 +1,30 @@
 /**
- * Accessible lighting panel (P01).
+ * Accessible lighting panel (P01), continuous-edit gestures (P03).
  *
  * One disclosure consolidating the former toolbar Light group, glow and
  * the dithered-lighting toggle. Sections: Shading, Sun, Ambient, Points.
  * Open state is local to this component (transient, never persisted);
- * values are controlled by App via `patchPresentation`, so add/remove,
- * reset, glow and undo retain existing values across close/reopen.
+ * committed values are controlled by App via `patchPresentation`.
  * Escape closes the panel and returns focus to the disclosure toggle.
  * All existing data hooks, aria labels, limits and disabled states are
  * preserved verbatim from the toolbar group.
+ *
+ * Continuous controls (colours, intensities, direction components,
+ * point range, brightness sliders) stage patches through the shared
+ * `LightGestureController` when the caller supplies one: samples preview
+ * via uniforms only (≤1 per frame, no document writes), numeric drafts
+ * commit on Enter/blur, sliders commit on release, and Escape/window
+ * blur/pointercancel/lost capture/unmount cancel back to the committed
+ * rig. Without a controller the panel keeps the legacy
+ * patch-per-change behaviour. Discrete actions (toggles, add/remove,
+ * resets) patch immediately and cancel any active gesture first.
  *
  * The session-only Helpers toggle is rendered only when the caller
  * supplies `helpersVisible` — that seam lands with L03; no helper
  * state is invented here.
  */
 
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { ProjectPresentationPatch } from '../editor/document'
 import {
   addPointLightPatch,
@@ -32,6 +41,11 @@ import {
   type LightingControlValues,
   type LightingPanelDisclosureState,
 } from './lightingControls'
+import {
+  parseLightGestureNumber,
+  type LightGestureController,
+  type LightGestureToken,
+} from './lightGesture'
 
 export interface LightingPanelProps {
   values: LightingControlValues
@@ -40,6 +54,12 @@ export interface LightingPanelProps {
   /** Session editing lock; disables every control when true. */
   disabled: boolean
   onPatch: (patch: ProjectPresentationPatch) => void
+  /**
+   * Shared P03 gesture controller (owned by App). When supplied,
+   * continuous controls preview/commit/cancel through it instead of
+   * patching the document per input sample.
+   */
+  lightGesture?: LightGestureController
   /** Initial disclosure state (default closed). */
   initiallyOpen?: boolean
   /** Session-only helpers visibility (L03). Omit until L03 lands. */
@@ -52,6 +72,7 @@ export default function LightingPanel({
   ditheredLighting,
   disabled,
   onPatch,
+  lightGesture,
   initiallyOpen = false,
   helpersVisible,
   onHelpersVisibleChange,
@@ -60,6 +81,11 @@ export default function LightingPanel({
     open: initiallyOpen,
     returnFocus: false,
   })
+  // Local draft text per continuous field, keyed by gesture owner. A
+  // draft exists only while its gesture is active (or the text is
+  // invalid); committed props always win once the draft clears.
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({})
+  const gestureTokenRef = useRef<LightGestureToken | null>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const { open } = disclosure
 
@@ -72,11 +98,186 @@ export default function LightingPanel({
     }
   }
 
+  const draftFor = (key: string): string | undefined => drafts[key]
+
+  const setDraft = (key: string, text: string): void => {
+    setDrafts((current) =>
+      current[key] === text ? current : { ...current, [key]: text },
+    )
+  }
+
+  const clearDraft = (key: string): void => {
+    setDrafts((current) => {
+      if (!(key in current)) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }
+
+  /**
+   * Cancel the active gesture (if it owns `key`) and drop its draft.
+   * Safe to call redundantly: lost-capture after a committed release,
+   * unmount after blur, and similar follow-on events are no-ops.
+   */
+  const cancelGesture = (key?: string): void => {
+    const token = gestureTokenRef.current
+    if (token === null) return
+    if (key !== undefined && token.owner !== key) return
+    gestureTokenRef.current = null
+    clearDraft(token.owner)
+    lightGesture?.cancel(token)
+  }
+
+  /**
+   * One continuous sample. With a controller: stage the patch (preview
+   * only, newest sample per frame wins) and hold the draft text locally.
+   * A supplanted owner (competing gesture / session editing) suppresses
+   * the sample entirely. Without a controller: legacy immediate patch.
+   */
+  const continuousSample = (
+    key: string,
+    patch: ProjectPresentationPatch | null,
+    draftText: string,
+  ): void => {
+    if (!lightGesture) {
+      if (patch !== null) onPatch(patch)
+      return
+    }
+    if (patch === null) {
+      // Invalid text is held locally only; blur/Enter decides its fate.
+      setDraft(key, draftText)
+      return
+    }
+    const current = gestureTokenRef.current
+    const token =
+      current !== null && current.owner === key
+        ? current
+        : lightGesture.begin(key)
+    if (token === null) return
+    gestureTokenRef.current = token
+    setDraft(key, draftText)
+    if (!lightGesture.stage(token, patch)) {
+      gestureTokenRef.current = null
+      clearDraft(key)
+    }
+  }
+
+  /**
+   * Commit the gesture owning `key` when its final text parses and
+   * satisfies `isValid`; otherwise cancel it. Drafts clear either way so
+   * the committed props take over the display.
+   */
+  const finishGesture = (
+    key: string,
+    text: string,
+    isValid: (value: number) => boolean,
+  ): void => {
+    const token = gestureTokenRef.current
+    const parsed = parseLightGestureNumber(text)
+    clearDraft(key)
+    if (!lightGesture || token === null || token.owner !== key) return
+    gestureTokenRef.current = null
+    if (parsed === null || !isValid(parsed)) {
+      lightGesture.cancel(token)
+      return
+    }
+    lightGesture.commit(token)
+  }
+
+  /** Discrete patches win over any in-flight gesture: cancel, then patch. */
+  const patchDiscrete = (patch: ProjectPresentationPatch): void => {
+    cancelGesture()
+    onPatch(patch)
+  }
+
+  // Window blur / pointercancel / unmount abort the gesture and restore
+  // the committed rig preview; the effect cleanup doubles as unmount.
+  useEffect(() => {
+    if (!lightGesture) return
+    const onWindowBlur = (): void => cancelGesture()
+    const onPointerCancel = (): void => cancelGesture()
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('pointercancel', onPointerCancel)
+    return () => {
+      window.removeEventListener('blur', onWindowBlur)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      cancelGesture()
+    }
+    // tokenRef/setDrafts are stable; lightGesture identity gates wiring.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lightGesture])
+
+  // A session editing transaction starting elsewhere rejects the gesture.
+  useEffect(() => {
+    if (disabled) cancelGesture()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [disabled])
+
   const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isLightingPanelEscapeKey(event.key)) {
       event.preventDefault()
+      // Escape first aborts any in-flight preview (restoring the
+      // committed rig), then closes the panel as before (P01).
+      cancelGesture()
       applyDisclosure('escape')
     }
+  }
+
+  const numericKeyDown =
+    (key: string, isValid: (value: number) => boolean) =>
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        finishGesture(key, event.currentTarget.value, isValid)
+      }
+    }
+
+  const nonNegative = (value: number): boolean => value >= 0
+  const positive = (value: number): boolean => value > 0
+  const anyFinite = (): boolean => true
+
+  /** Brightness slider bound to the same draft/gesture as its number field. */
+  const renderIntensitySlider = (
+    key: string,
+    ariaLabel: string,
+    sliderHook: string,
+    committed: number,
+    patchFor: (intensity: number) => ProjectPresentationPatch,
+  ) => {
+    const draftValue = draftFor(key)
+    const parsedDraft =
+      draftValue === undefined ? null : parseLightGestureNumber(draftValue)
+    const shown = parsedDraft ?? committed
+    return (
+      <input
+        type="range"
+        aria-label={ariaLabel}
+        data-lighting-intensity-slider={sliderHook}
+        min={0}
+        max={Math.max(3, Math.ceil(shown))}
+        step={0.1}
+        disabled={disabled}
+        value={shown}
+        onChange={(event) => {
+          const intensity = parseLightGestureNumber(event.target.value)
+          continuousSample(
+            key,
+            intensity !== null && intensity >= 0 ? patchFor(intensity) : null,
+            event.target.value,
+          )
+        }}
+        onPointerUp={(event) =>
+          finishGesture(key, event.currentTarget.value, nonNegative)
+        }
+        onPointerCancel={() => cancelGesture(key)}
+        onLostPointerCapture={() => cancelGesture(key)}
+        onBlur={(event) =>
+          finishGesture(key, event.currentTarget.value, nonNegative)
+        }
+        onKeyDown={numericKeyDown(key, nonNegative)}
+      />
+    )
   }
 
   return (
@@ -110,7 +311,7 @@ export default function LightingPanel({
               data-dithered-lighting-toggle=""
               disabled={disabled}
               onClick={() =>
-                onPatch({ ditheredLighting: !ditheredLighting })
+                patchDiscrete({ ditheredLighting: !ditheredLighting })
               }
             >
               Dithered lighting
@@ -120,7 +321,7 @@ export default function LightingPanel({
               aria-pressed={values.glow}
               data-glow-toggle=""
               disabled={disabled}
-              onClick={() => onPatch(toggleGlowPatch(values.glow))}
+              onClick={() => patchDiscrete(toggleGlowPatch(values.glow))}
             >
               Glow
             </button>
@@ -144,16 +345,26 @@ export default function LightingPanel({
               aria-label="Directional light color"
               data-directional-color=""
               disabled={disabled}
-              value={rgbToHex(values.directional.color)}
+              value={draftFor('dir-color') ?? rgbToHex(values.directional.color)}
               onChange={(event) => {
                 const rgb = hexToRgb(event.target.value)
-                if (rgb !== null) {
-                  onPatch(
-                    directionalLightPatch({
-                      ...values.directional,
-                      color: rgb,
-                    }),
-                  )
+                continuousSample(
+                  'dir-color',
+                  rgb === null
+                    ? null
+                    : directionalLightPatch({
+                        ...values.directional,
+                        color: rgb,
+                      }),
+                  event.target.value,
+                )
+              }}
+              onBlur={() => {
+                const token = gestureTokenRef.current
+                if (token?.owner === 'dir-color') {
+                  gestureTokenRef.current = null
+                  clearDraft('dir-color')
+                  lightGesture?.commit(token)
                 }
               }}
             />
@@ -164,50 +375,76 @@ export default function LightingPanel({
               min={0}
               step={0.1}
               disabled={disabled}
-              value={values.directional.intensity}
+              value={draftFor('dir-intensity') ?? values.directional.intensity}
               onChange={(event) => {
-                const intensity = Number(event.target.value)
-                if (Number.isFinite(intensity) && intensity >= 0) {
-                  onPatch(
-                    directionalLightPatch({
-                      ...values.directional,
-                      intensity,
-                    }),
-                  )
-                }
-              }}
-            />
-            {(['x', 'y', 'z'] as const).map((axis) => (
-              <input
-                key={axis}
-                type="number"
-                aria-label={`Directional light direction ${axis}`}
-                data-directional-direction={axis}
-                step={0.5}
-                disabled={disabled}
-                value={values.directional.direction[axis]}
-                onChange={(event) => {
-                  const value = Number(event.target.value)
-                  if (Number.isFinite(value)) {
-                    onPatch(
-                      directionalLightPatch({
+                const intensity = parseLightGestureNumber(event.target.value)
+                continuousSample(
+                  'dir-intensity',
+                  intensity !== null && intensity >= 0
+                    ? directionalLightPatch({
                         ...values.directional,
-                        direction: {
-                          ...values.directional.direction,
-                          [axis]: value,
-                        },
-                      }),
+                        intensity,
+                      })
+                    : null,
+                  event.target.value,
+                )
+              }}
+              onBlur={(event) =>
+                finishGesture('dir-intensity', event.currentTarget.value, nonNegative)
+              }
+              onKeyDown={numericKeyDown('dir-intensity', nonNegative)}
+            />
+            {renderIntensitySlider(
+              'dir-intensity',
+              'Directional light brightness',
+              'directional',
+              values.directional.intensity,
+              (intensity) =>
+                directionalLightPatch({
+                  ...values.directional,
+                  intensity,
+                }),
+            )}
+            {(['x', 'y', 'z'] as const).map((axis) => {
+              const key = `dir-${axis}`
+              return (
+                <input
+                  key={axis}
+                  type="number"
+                  aria-label={`Directional light direction ${axis}`}
+                  data-directional-direction={axis}
+                  step={0.5}
+                  disabled={disabled}
+                  value={draftFor(key) ?? values.directional.direction[axis]}
+                  onChange={(event) => {
+                    const value = parseLightGestureNumber(event.target.value)
+                    continuousSample(
+                      key,
+                      value === null
+                        ? null
+                        : directionalLightPatch({
+                            ...values.directional,
+                            direction: {
+                              ...values.directional.direction,
+                              [axis]: value,
+                            },
+                          }),
+                      event.target.value,
                     )
+                  }}
+                  onBlur={(event) =>
+                    finishGesture(key, event.currentTarget.value, anyFinite)
                   }
-                }}
-              />
-            ))}
+                  onKeyDown={numericKeyDown(key, anyFinite)}
+                />
+              )
+            })}
             {values.directional.customized && (
               <button
                 type="button"
                 data-directional-reset=""
                 disabled={disabled}
-                onClick={() => onPatch({ directional: null })}
+                onClick={() => patchDiscrete({ directional: null })}
               >
                 Reset dir
               </button>
@@ -221,16 +458,26 @@ export default function LightingPanel({
               aria-label="Ambient light color"
               data-ambient-color=""
               disabled={disabled}
-              value={rgbToHex(values.ambient.color)}
+              value={draftFor('amb-color') ?? rgbToHex(values.ambient.color)}
               onChange={(event) => {
                 const rgb = hexToRgb(event.target.value)
-                if (rgb !== null) {
-                  onPatch(
-                    ambientLightPatch({
-                      ...values.ambient,
-                      color: rgb,
-                    }),
-                  )
+                continuousSample(
+                  'amb-color',
+                  rgb === null
+                    ? null
+                    : ambientLightPatch({
+                        ...values.ambient,
+                        color: rgb,
+                      }),
+                  event.target.value,
+                )
+              }}
+              onBlur={() => {
+                const token = gestureTokenRef.current
+                if (token?.owner === 'amb-color') {
+                  gestureTokenRef.current = null
+                  clearDraft('amb-color')
+                  lightGesture?.commit(token)
                 }
               }}
             />
@@ -241,25 +488,42 @@ export default function LightingPanel({
               min={0}
               step={0.1}
               disabled={disabled}
-              value={values.ambient.intensity}
+              value={draftFor('amb-intensity') ?? values.ambient.intensity}
               onChange={(event) => {
-                const intensity = Number(event.target.value)
-                if (Number.isFinite(intensity) && intensity >= 0) {
-                  onPatch(
-                    ambientLightPatch({
-                      ...values.ambient,
-                      intensity,
-                    }),
-                  )
-                }
+                const intensity = parseLightGestureNumber(event.target.value)
+                continuousSample(
+                  'amb-intensity',
+                  intensity !== null && intensity >= 0
+                    ? ambientLightPatch({
+                        ...values.ambient,
+                        intensity,
+                      })
+                    : null,
+                  event.target.value,
+                )
               }}
+              onBlur={(event) =>
+                finishGesture('amb-intensity', event.currentTarget.value, nonNegative)
+              }
+              onKeyDown={numericKeyDown('amb-intensity', nonNegative)}
             />
+            {renderIntensitySlider(
+              'amb-intensity',
+              'Ambient light brightness',
+              'ambient',
+              values.ambient.intensity,
+              (intensity) =>
+                ambientLightPatch({
+                  ...values.ambient,
+                  intensity,
+                }),
+            )}
             {values.ambient.customized && (
               <button
                 type="button"
                 data-ambient-reset=""
                 disabled={disabled}
-                onClick={() => onPatch({ ambient: null })}
+                onClick={() => patchDiscrete({ ambient: null })}
               >
                 Reset amb
               </button>
@@ -268,85 +532,122 @@ export default function LightingPanel({
 
           <fieldset className="lighting-panel-section">
             <legend>Points</legend>
-            {values.pointLights.map((light) => (
-              <span key={light.id} className="lighting-point-row">
-                <input
-                  type="color"
-                  aria-label={`Point light ${light.id} color`}
-                  data-point-color={light.id}
-                  disabled={disabled}
-                  value={rgbToHex(light.color)}
-                  onChange={(event) => {
-                    const rgb = hexToRgb(event.target.value)
-                    if (rgb !== null) {
-                      onPatch(
-                        updatePointLightPatch(
-                          values.pointLights,
-                          light.id,
-                          { color: rgb },
-                        ),
+            {values.pointLights.map((light) => {
+              const colorKey = `point-${light.id}-color`
+              const intensityKey = `point-${light.id}-intensity`
+              const rangeKey = `point-${light.id}-range`
+              return (
+                <span key={light.id} className="lighting-point-row">
+                  <input
+                    type="color"
+                    aria-label={`Point light ${light.id} color`}
+                    data-point-color={light.id}
+                    disabled={disabled}
+                    value={draftFor(colorKey) ?? rgbToHex(light.color)}
+                    onChange={(event) => {
+                      const rgb = hexToRgb(event.target.value)
+                      continuousSample(
+                        colorKey,
+                        rgb === null
+                          ? null
+                          : updatePointLightPatch(
+                              values.pointLights,
+                              light.id,
+                              { color: rgb },
+                            ),
+                        event.target.value,
+                      )
+                    }}
+                    onBlur={() => {
+                      const token = gestureTokenRef.current
+                      if (token?.owner === colorKey) {
+                        gestureTokenRef.current = null
+                        clearDraft(colorKey)
+                        lightGesture?.commit(token)
+                      }
+                    }}
+                  />
+                  <input
+                    type="number"
+                    aria-label={`Point light ${light.id} intensity`}
+                    data-point-intensity={light.id}
+                    min={0}
+                    step={0.1}
+                    disabled={disabled}
+                    value={draftFor(intensityKey) ?? light.intensity}
+                    onChange={(event) => {
+                      const intensity = parseLightGestureNumber(event.target.value)
+                      continuousSample(
+                        intensityKey,
+                        intensity !== null && intensity >= 0
+                          ? updatePointLightPatch(values.pointLights, light.id, {
+                              intensity,
+                            })
+                          : null,
+                        event.target.value,
+                      )
+                    }}
+                    onBlur={(event) =>
+                      finishGesture(intensityKey, event.currentTarget.value, nonNegative)
+                    }
+                    onKeyDown={numericKeyDown(intensityKey, nonNegative)}
+                  />
+                  {renderIntensitySlider(
+                    intensityKey,
+                    `Point light ${light.id} brightness`,
+                    `point-${light.id}`,
+                    light.intensity,
+                    (intensity) =>
+                      updatePointLightPatch(values.pointLights, light.id, {
+                        intensity,
+                      }),
+                  )}
+                  <input
+                    type="number"
+                    aria-label={`Point light ${light.id} range`}
+                    data-point-range={light.id}
+                    min={0}
+                    step={0.5}
+                    disabled={disabled}
+                    value={draftFor(rangeKey) ?? light.range}
+                    onChange={(event) => {
+                      const range = parseLightGestureNumber(event.target.value)
+                      continuousSample(
+                        rangeKey,
+                        range !== null && range > 0
+                          ? updatePointLightPatch(values.pointLights, light.id, {
+                              range,
+                            })
+                          : null,
+                        event.target.value,
+                      )
+                    }}
+                    onBlur={(event) =>
+                      finishGesture(rangeKey, event.currentTarget.value, positive)
+                    }
+                    onKeyDown={numericKeyDown(rangeKey, positive)}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Remove point light ${light.id}`}
+                    data-point-remove={light.id}
+                    disabled={disabled}
+                    onClick={() =>
+                      patchDiscrete(
+                        removePointLightPatch(values.pointLights, light.id),
                       )
                     }
-                  }}
-                />
-                <input
-                  type="number"
-                  aria-label={`Point light ${light.id} intensity`}
-                  data-point-intensity={light.id}
-                  min={0}
-                  step={0.1}
-                  disabled={disabled}
-                  value={light.intensity}
-                  onChange={(event) => {
-                    const intensity = Number(event.target.value)
-                    if (Number.isFinite(intensity) && intensity >= 0) {
-                      onPatch(
-                        updatePointLightPatch(
-                          values.pointLights,
-                          light.id,
-                          { intensity },
-                        ),
-                      )
-                    }
-                  }}
-                />
-                <input
-                  type="number"
-                  aria-label={`Point light ${light.id} range`}
-                  data-point-range={light.id}
-                  min={0}
-                  step={0.5}
-                  disabled={disabled}
-                  value={light.range}
-                  onChange={(event) => {
-                    const range = Number(event.target.value)
-                    if (Number.isFinite(range) && range > 0) {
-                      onPatch(
-                        updatePointLightPatch(values.pointLights, light.id, {
-                          range,
-                        }),
-                      )
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  aria-label={`Remove point light ${light.id}`}
-                  data-point-remove={light.id}
-                  disabled={disabled}
-                  onClick={() =>
-                    onPatch(removePointLightPatch(values.pointLights, light.id))
-                  }
-                >
-                  ×
-                </button>
-              </span>
-            ))}
+                  >
+                    ×
+                  </button>
+                </span>
+              )
+            })}
             <button
               type="button"
               data-point-add=""
               disabled={disabled || !canAddPointLight(values)}
-              onClick={() => onPatch(addPointLightPatch(values))}
+              onClick={() => patchDiscrete(addPointLightPatch(values))}
             >
               + Point
             </button>
