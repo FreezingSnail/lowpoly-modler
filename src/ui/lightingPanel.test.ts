@@ -233,8 +233,11 @@ describe('lighting panel (P01)', () => {
     expect(markup).toContain('data-point-add=""')
   })
 
-  it('no Helpers toggle until L03 supplies visibility state', () => {
-    expect(renderPanel()).not.toContain('data-lighting-helpers-toggle')
+  it('session-only Helpers toggle defaults visible (L03 wiring)', () => {
+    // Uncontrolled: panel-local session state starts visible.
+    expect(tag(renderPanel(), 'data-lighting-helpers-toggle')).toContain(
+      'aria-pressed="true"',
+    )
     const withHelpers = renderPanel({ helpersVisible: false })
     expect(tag(withHelpers, 'data-lighting-helpers-toggle')).toContain(
       'aria-pressed="false"',

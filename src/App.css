@@ -681,6 +681,82 @@
   z-index: 5;
 }
 
+/* L03 sun helper: DOM-only overlay above the canvas (never scene
+   geometry, so it stays out of bounds, screenshots and exports). The
+   wrapper ignores pointer events; only the sun control takes them. */
+.viewport-sun-overlay {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.sun-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sun-control-overlay {
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.sun-dial {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  border: 2px solid #000;
+  border-radius: 50%;
+  background: var(--navy-deep);
+  box-shadow:
+    inset 0 0 0 1px #000,
+    3px 3px 0 rgba(0, 0, 0, 0.45);
+}
+
+.sun-handle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 1px solid #000;
+  border-radius: 50%;
+  background: var(--amber);
+  color: var(--navy-deep);
+  font-size: 15px;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  pointer-events: auto;
+  box-shadow:
+    inset 0 0 0 1px #000,
+    2px 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.sun-handle:active {
+  cursor: grabbing;
+}
+
+.sun-handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.sun-handle:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.sun-direction-readout {
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 .viewport-help-toggle {
   display: grid;
   place-items: center;

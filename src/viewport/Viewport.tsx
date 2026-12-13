@@ -16,6 +16,7 @@ import {
   useEffect,
   useImperativeHandle,
   useRef,
+  type ReactNode,
 } from 'react'
 import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
@@ -334,6 +335,13 @@ export interface ViewportProps {
   antialias?: boolean
   /** Saved presentation (R13): R11 edge-outline overlay. Omitted = false. */
   outlines?: boolean
+  /**
+   * DOM-only helper overlay mounted above the canvas (L03 sun handle).
+   * Rendered as a plain React sibling — never added to the Three scene —
+   * so it cannot enter scene bounds, canvas screenshots or exports, and
+   * its pointer events never reach the canvas gestures. Omitted = none.
+   */
+  sunOverlay?: ReactNode
 }
 
 interface DragState {
@@ -3256,6 +3264,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
     >
+      {props.sunOverlay ? (
+        <div className="viewport-sun-overlay" data-sun-overlay="">
+          {props.sunOverlay}
+        </div>
+      ) : null}
       <details className="viewport-help" data-viewport-help>
         <summary
           className="viewport-help-toggle"

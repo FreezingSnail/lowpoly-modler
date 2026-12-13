@@ -334,6 +334,7 @@ import {
 } from './ui/namedCameraPicker'
 import { resolveLightingControlValues } from './ui/lightingControls'
 import LightingPanel from './ui/LightingPanel'
+import SunControl from './ui/SunControl'
 import {
   LightGestureController,
   type LightGestureCommitResult,
@@ -610,6 +611,9 @@ export default function App() {
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [snapSettings, setSnapSettings] = useState(defaultSnapSettings)
   const [vertexSnapEnabled, setVertexSnapEnabled] = useState(false)
+  // Session-only lighting-helper visibility (L03): drives the panel
+  // Helpers toggle and the viewport sun overlay; never persisted.
+  const [helpersVisible, setHelpersVisible] = useState(true)
   // Saved presentation (R12/R13): display controls read/write the
   // committed presentation record; absence means legacy defaults.
   const presentation = document.presentation
@@ -6642,6 +6646,8 @@ export default function App() {
               disabled={session.isEditing}
               onPatch={patchPresentation}
               lightGesture={lightGesture}
+              helpersVisible={helpersVisible}
+              onHelpersVisibleChange={setHelpersVisible}
               getPointLightPlacementContext={() =>
                 viewportRef.current?.getPointLightPlacementContext() ?? null
               }
@@ -7033,6 +7039,20 @@ export default function App() {
             background={presentationBackground}
             antialias={presentationAntialias}
             outlines={presentationOutlines}
+            sunOverlay={
+              <SunControl
+                variant="overlay"
+                direction={lightingValues.directional.direction}
+                color={lightingValues.directional.color}
+                intensity={lightingValues.directional.intensity}
+                customized={lightingValues.directional.customized}
+                disabled={session.isEditing}
+                helpersVisible={helpersVisible}
+                lightGesture={lightGesture}
+                onPatch={patchPresentation}
+                onReset={() => patchPresentation({ directional: null })}
+              />
+            }
           />
           {editorMode === 'paint' && (
             <TextureCanvas

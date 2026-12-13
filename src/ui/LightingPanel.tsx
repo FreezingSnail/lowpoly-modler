@@ -19,9 +19,16 @@
  * patch-per-change behaviour. Discrete actions (toggles, add/remove,
  * resets) patch immediately and cancel any active gesture first.
  *
- * The session-only Helpers toggle is rendered only when the caller
- * supplies `helpersVisible` — that seam lands with L03; no helper
- * state is invented here.
+ * The session-only Helpers toggle (L03) reflects `helpersVisible`
+ * when the caller controls it; without the prop the panel keeps its
+ * own session-local state (never persisted) so the toggle still
+ * works before the caller lifts the state (the viewport sun overlay
+ * visibility is driven by the same lifted state).
+ *
+ * The Sun section also mounts the spherical `SunControl` editor
+ * (azimuth/elevation inputs, L03) beside the legacy XYZ fields; both
+ * write the same authored direction, and sun samples stage through
+ * the same P03 gesture controller under the `sun-direction` owner.
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
@@ -50,6 +57,7 @@ import {
   type LightGestureController,
   type LightGestureToken,
 } from './lightGesture'
+import SunControl from './SunControl'
 
 export interface LightingPanelProps {
   values: LightingControlValues
@@ -76,7 +84,12 @@ export interface LightingPanelProps {
     | undefined
   /** Initial disclosure state (default closed). */
   initiallyOpen?: boolean
-  /** Session-only helpers visibility (L03). Omit until L03 lands. */
+  /**
+   * Session-only helpers visibility (L03). When omitted the panel
+   * keeps local session state (default visible, never persisted);
+   * when supplied it is controlled and changes flow back through
+   * `onHelpersVisibleChange`.
+   */
   helpersVisible?: boolean
   onHelpersVisibleChange?: (visible: boolean) => void
 }
@@ -100,6 +113,10 @@ export default function LightingPanel({
   // draft exists only while its gesture is active (or the text is
   // invalid); committed props always win once the draft clears.
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({})
+  // Session-only helpers visibility when the caller does not control
+  // it (L03): local to this panel instance, never written out.
+  const [sessionHelpersVisible, setSessionHelpersVisible] = useState(true)
+  const effectiveHelpersVisible = helpersVisible ?? sessionHelpersVisible
   const gestureTokenRef = useRef<LightGestureToken | null>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const { open } = disclosure
@@ -356,17 +373,21 @@ export default function LightingPanel({
             >
               Glow
             </button>
-            {helpersVisible !== undefined && (
-              <button
-                type="button"
-                aria-pressed={helpersVisible}
-                data-lighting-helpers-toggle=""
-                disabled={disabled}
-                onClick={() => onHelpersVisibleChange?.(!helpersVisible)}
-              >
-                Helpers
-              </button>
-            )}
+            <button
+              type="button"
+              aria-pressed={effectiveHelpersVisible}
+              data-lighting-helpers-toggle=""
+              disabled={disabled}
+              onClick={() => {
+                if (helpersVisible !== undefined) {
+                  onHelpersVisibleChange?.(!helpersVisible)
+                } else {
+                  setSessionHelpersVisible((current) => !current)
+                }
+              }}
+            >
+              Helpers
+            </button>
           </fieldset>
 
           <fieldset className="lighting-panel-section">
@@ -470,6 +491,16 @@ export default function LightingPanel({
                 />
               )
             })}
+            <SunControl
+              variant="panel"
+              direction={values.directional.direction}
+              color={values.directional.color}
+              intensity={values.directional.intensity}
+              customized={values.directional.customized}
+              disabled={disabled}
+              lightGesture={lightGesture}
+              onPatch={onPatch}
+            />
             {values.directional.customized && (
               <button
                 type="button"
