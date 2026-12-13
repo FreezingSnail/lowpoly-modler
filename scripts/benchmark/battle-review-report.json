@@ -1,0 +1,385 @@
+{
+  "schemaVersion": 1,
+  "kind": "battle-review-report",
+  "measured": {
+    "cameraImages": [
+      {
+        "label": "viewA",
+        "width": 128,
+        "height": 128,
+        "byteLength": 567,
+        "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+      },
+      {
+        "label": "viewB",
+        "width": 128,
+        "height": 128,
+        "byteLength": 567,
+        "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+      },
+      {
+        "label": "contact-sheet",
+        "width": 128,
+        "height": 128,
+        "byteLength": 621,
+        "sha256": "bfd5a88c2ccc16fce164ff10c1d88eceb714646fcd9994d49ff30647b280c7ba"
+      },
+      {
+        "label": "frame-compare",
+        "width": 128,
+        "height": 128,
+        "byteLength": 591,
+        "sha256": "9e71112ad12011d2d1f302ed70325ded32f7a82fe1ed1d8d1bcdbb8da8c33257"
+      }
+    ],
+    "silhouettes": {
+      "sampleWidth": 256,
+      "sampleHeight": 256,
+      "counts": {
+        "example-tip": 1829,
+        "example-drum": 545,
+        "example-marker": 2260
+      },
+      "silhouettes": {
+        "example-tip": 1829,
+        "example-drum": 1472,
+        "example-marker": 2260
+      },
+      "visibility": {
+        "example-tip": {
+          "visiblePixels": 1829,
+          "silhouettePixels": 1829,
+          "visibilityRatio": 1,
+          "approximate": false
+        },
+        "example-drum": {
+          "visiblePixels": 545,
+          "silhouettePixels": 1472,
+          "visibilityRatio": 0.3702445652173913,
+          "approximate": false
+        },
+        "example-marker": {
+          "visiblePixels": 2260,
+          "silhouettePixels": 2260,
+          "visibilityRatio": 1,
+          "approximate": false
+        }
+      },
+      "caveats": []
+    },
+    "screenLayout": [
+      {
+        "nodeId": "example-arm",
+        "nodeKind": "group",
+        "rect": {
+          "x": 0.41516249143759065,
+          "y": 0.3494853275986184,
+          "width": 0.16205888312363387,
+          "height": 0.17617565607569935
+        },
+        "clipped": false
+      },
+      {
+        "nodeId": "example-forearm",
+        "nodeKind": "group",
+        "rect": {
+          "x": 0.41516249143759065,
+          "y": 0.3494853275986184,
+          "width": 0.16205888312363387,
+          "height": 0.17617565607569935
+        },
+        "clipped": false
+      },
+      {
+        "nodeId": "example-tip",
+        "nodeKind": "part",
+        "rect": {
+          "x": 0.41516249143759065,
+          "y": 0.3494853275986184,
+          "width": 0.16205888312363387,
+          "height": 0.17617565607569935
+        },
+        "clipped": false
+      },
+      {
+        "nodeId": "example-drum",
+        "nodeKind": "part",
+        "rect": {
+          "x": 0.43156867731172444,
+          "y": 0.4168551939885187,
+          "width": 0.13799511239453743,
+          "height": 0.17247811892881
+        },
+        "clipped": false
+      },
+      {
+        "nodeId": "example-marker",
+        "nodeKind": "part",
+        "rect": {
+          "x": 0.8062717352589357,
+          "y": 0.622471259868015,
+          "width": 0.19372826474106425,
+          "height": 0.2594968876752866
+        },
+        "clipped": true
+      }
+    ],
+    "counts": {
+      "parts": 3,
+      "groups": 2,
+      "faces": 21,
+      "clips": 1,
+      "textures": 1
+    },
+    "endpointEquality": {
+      "markerStatic": true,
+      "forearmAnimated": true
+    },
+    "signedClipTargets": [
+      {
+        "nodeId": "example-forearm",
+        "frame": 0,
+        "worldPivot": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "basis": {
+          "x": {
+            "x": 1,
+            "y": 0,
+            "z": 0
+          },
+          "y": {
+            "x": 0,
+            "y": 1,
+            "z": 0
+          },
+          "z": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          }
+        }
+      },
+      {
+        "nodeId": "example-forearm",
+        "frame": 12,
+        "worldPivot": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "basis": {
+          "x": {
+            "x": 2.220446049250313e-16,
+            "y": 0,
+            "z": -1
+          },
+          "y": {
+            "x": 0,
+            "y": 1,
+            "z": 0
+          },
+          "z": {
+            "x": 1,
+            "y": 0,
+            "z": 2.220446049250313e-16
+          }
+        }
+      },
+      {
+        "nodeId": "example-marker",
+        "frame": 0,
+        "worldPivot": {
+          "x": 2.5,
+          "y": 0.5,
+          "z": 3
+        },
+        "basis": {
+          "x": {
+            "x": 1,
+            "y": 0,
+            "z": 0
+          },
+          "y": {
+            "x": 0,
+            "y": 1,
+            "z": 0
+          },
+          "z": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          }
+        }
+      },
+      {
+        "nodeId": "example-marker",
+        "frame": 12,
+        "worldPivot": {
+          "x": 2.5,
+          "y": 0.5,
+          "z": 3
+        },
+        "basis": {
+          "x": {
+            "x": 1,
+            "y": 0,
+            "z": 0
+          },
+          "y": {
+            "x": 0,
+            "y": 1,
+            "z": 0
+          },
+          "z": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          }
+        }
+      }
+    ],
+    "nativeProof": {
+      "byteLength": 2116,
+      "sha256": "c7a962db570f6236637f7b7068f7f524e442e1e82d47d4979af64d6fe3185c51"
+    },
+    "glbProof": {
+      "byteLength": 9760,
+      "sha256": "92b49439d4e34fea5d32b07fca9463f9ea8444200180defe51d230f9e9a39c4d",
+      "nodes": [
+        "Example arm",
+        "Example arm body",
+        "Example forearm",
+        "Example forearm body",
+        "Example tip",
+        "Example tip body",
+        "Example drum",
+        "Example drum body",
+        "Example marker",
+        "Example marker body"
+      ],
+      "animations": [
+        "Example spin"
+      ],
+      "materials": [
+        "solid:200,200,200,255",
+        "texture:project-atlas"
+      ]
+    }
+  },
+  "flags": [
+    {
+      "kind": "obscured",
+      "target": "example-drum",
+      "detail": "visibility ratio 0.3702445652173913"
+    },
+    {
+      "kind": "clipped",
+      "target": "example-marker",
+      "detail": "partially outside frustum"
+    },
+    {
+      "kind": "animated-group",
+      "target": "example-forearm",
+      "detail": "clip example-spin moves the forearm group between frames 0 and 12"
+    }
+  ],
+  "reviewerScores": {
+    "criteria": [
+      {
+        "id": "station-dominance",
+        "label": "Station dominance",
+        "verdict": null
+      },
+      {
+        "id": "open-reflectors",
+        "label": "Open reflectors",
+        "verdict": null
+      },
+      {
+        "id": "legible-factions",
+        "label": "Legible factions",
+        "verdict": null
+      },
+      {
+        "id": "legible-singles",
+        "label": "Legible singles",
+        "verdict": null
+      },
+      {
+        "id": "paint-quality",
+        "label": "Paint quality",
+        "verdict": null
+      },
+      {
+        "id": "background",
+        "label": "Background",
+        "verdict": null
+      },
+      {
+        "id": "effects",
+        "label": "Effects",
+        "verdict": null
+      }
+    ],
+    "requiredReviews": [
+      "front",
+      "three-quarter",
+      "end",
+      "isolated-craft",
+      "registered-quarter-cycle"
+    ],
+    "checks": [
+      {
+        "id": "three-frigates",
+        "label": "Three frigates",
+        "expected": "exactly 3",
+        "verdict": null
+      },
+      {
+        "id": "eight-fighters",
+        "label": "Eight fighters",
+        "expected": "exactly 8",
+        "verdict": null
+      },
+      {
+        "id": "rock-count",
+        "label": "Asteroid rocks",
+        "expected": "about 16",
+        "verdict": null
+      },
+      {
+        "id": "explosion-count",
+        "label": "Explosions",
+        "expected": "exactly 1",
+        "verdict": null
+      },
+      {
+        "id": "hull-ratio",
+        "label": "Station hull length:diameter",
+        "expected": "roughly 4:1",
+        "verdict": null
+      },
+      {
+        "id": "station-only-motion",
+        "label": "Station-only motion",
+        "expected": "only the station rotates; the battle is frozen",
+        "verdict": null
+      },
+      {
+        "id": "closure",
+        "label": "Closed solid geometry",
+        "expected": "no open hulls",
+        "verdict": null
+      },
+      {
+        "id": "reopenable-paint",
+        "label": "Reopenable paint",
+        "expected": "painted faces still reopen after reload",
+        "verdict": null
+      }
+    ]
+  }
+}

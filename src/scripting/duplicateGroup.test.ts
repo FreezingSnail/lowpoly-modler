@@ -1191,26 +1191,20 @@ describe('refresh linked instances (I05)', () => {
   })
 
   it('topology mismatch is explicit and atomic', () => {
+    // I08 supersedes this expectation: added source leaves now
+    // reconcile in the same commit instead of rejecting. The explicit
+    // mismatch case is pinned by the rect-mismatch/loop tests in the
+    // I06/I08 suites; here the add reconciles and links stay current.
     const { session, api } = linkedShip()
-    const stamped = session.document
-    // I07: the topology-breaking source edit itself now aborts in the
-    // same commit (auto-refresh preflight), instead of landing and
-    // failing only at explicit refresh.
-    const rejected = api.execute(batch(1, [{
+    expect(api.execute(batch(1, [{
       type: 'add-part',
       partId: 'part-extra',
       primitive: 'box',
       position: { x: 0, y: 0, z: 0 },
       parentGroupId: 'ship',
-    }]))
-    expect(rejected.ok).toBe(false)
-    if (!rejected.ok) {
-      expect(rejected.issues).toContainEqual(expect.objectContaining({
-        code: 'topology-mismatch',
-      }))
-    }
-    expect(session.document).toBe(stamped)
-    expect(session.document.parts.some((part) => part.id === 'part-extra')).toBe(false)
+    }])).ok).toBe(true)
+    expect(findPart(session.document, 'wing-a-part-extra')).toBeDefined()
+    expect(findPart(session.document, 'wing-b-part-extra')).toBeDefined()
     expect(instancesOf(session).items.map((item) => item.status))
       .toEqual(['current', 'current'])
   })
@@ -1686,24 +1680,20 @@ describe('propagate safe source edits in the same undo (I07)', () => {
     expect(findGroup(session.document, 'wing-a-ship').position).toEqual({ x: 10, y: 0, z: 0 })
   })
 
-  it('topology-breaking source edit aborts the whole commit', () => {
+  it('topology-breaking source edit reconciles in the same commit (I08 supersedes abort)', () => {
     const { session, api } = linkedShip()
     const start = session.document
-    const rejected = api.execute(batch(1, [{
+    expect(api.execute(batch(1, [{
       type: 'add-part',
       partId: 'part-extra',
       primitive: 'box',
       position: { x: 0, y: 0, z: 0 },
       parentGroupId: 'ship',
-    }]))
-    expect(rejected.ok).toBe(false)
-    if (!rejected.ok) {
-      expect(rejected.issues).toContainEqual(expect.objectContaining({
-        code: 'topology-mismatch',
-      }))
-    }
+    }])).ok).toBe(true)
+    expect(findPart(session.document, 'wing-a-part-extra')).toBeDefined()
+    expect(findPart(session.document, 'wing-b-part-extra')).toBeDefined()
+    expect(session.undo()).toBe(true)
     expect(session.document).toBe(start)
-    expect(session.document.parts.some((part) => part.id === 'part-extra')).toBe(false)
   })
 
   it('unrelated edits skip unchanged sources (copies byte-untouched)', () => {
@@ -1715,5 +1705,199 @@ describe('propagate safe source edits in the same undo (I07)', () => {
       position: { x: 1, y: 1, z: 1 },
     }])).ok).toBe(true)
     expect(findPart(session.document, 'wing-a-part-keel')).toBe(wingKeelBefore)
+  })
+})
+
+describe('reconcile added and removed source parts (I08)', () => {
+  function linkedShip() {
+    const start = shipDoc()
+    const run = setup(start)
+    expect(run.api.execute(batch(0, [{
+      type: 'instance-group',
+      groupId: 'ship',
+      linked: true,
+      placements: [
+        { id: 'wing-a', position: { x: 10, y: 0, z: 0 } },
+        { id: 'wing-b', position: { x: 20, y: 0, z: 0 } },
+      ],
+    }])).ok).toBe(true)
+    return run
+  }
+
+  function instancesOf(session: EditorSession) {
+    const api = createLiveEditorApi({ session })
+    return api.inspectDetails({ kind: 'instances' }) as unknown as {
+      items: Array<{ copyRootId: string; status: string }>
+    }
+  }
+
+  it('attach a fin: added source leaf reconciles into both copies same-commit, identities stable', () => {
+    const { session, api } = linkedShip()
+    const keelDestBefore = findPart(session.document, 'wing-a-part-keel')
+    expect(api.execute(batch(1, [{
+      type: 'add-part',
+      partId: 'part-fin',
+      primitive: 'box',
+      position: { x: 0, y: 2, z: 0 },
+      parentGroupId: 'ship',
+    }])).ok).toBe(true)
+
+    for (const prefix of ['wing-a', 'wing-b']) {
+      const fin = findPart(session.document, `${prefix}-part-fin`)
+      expect(fin.parentGroupId).toBe(`${prefix}-ship`)
+      expect(fin.position).toEqual({ x: 0, y: 2, z: 0 })
+      const link = session.document.instanceLinks!.find(
+        (candidate) => candidate.copyRootId === `${prefix}-ship`,
+      )!
+      expect(fin.mesh.faces.map((face) => face.id).sort()).toEqual(
+        findPart(session.document, 'part-fin').mesh.faces.map(
+          (face) => link.faceIds[face.id],
+        ).sort(),
+      )
+    }
+    // Unaffected dest identities stable (same ids/transform/faces).
+    const keelAfter = findPart(session.document, 'wing-a-part-keel')
+    expect(keelAfter.position).toEqual(keelDestBefore.position)
+    expect(keelAfter.mesh.faces.map((face) => face.id))
+      .toEqual(keelDestBefore.mesh.faces.map((face) => face.id))
+    // Correspondence extended; links current.
+    const link = session.document.instanceLinks!
+      .find((candidate) => candidate.copyRootId === 'wing-a-ship')!
+    expect(link.nodeIds['part-fin']).toBe('wing-a-part-fin')
+    expect(link.faceIds[findPart(session.document, 'part-fin').mesh.faces[0].id])
+      .toBe(findPart(session.document, 'wing-a-part-fin').mesh.faces[0].id)
+    expect(instancesOf(session).items.map((item) => item.status))
+      .toEqual(['current', 'current'])
+  })
+
+  it('remove a pod: deleted source leaf reconciles out of copies, no stale texture owner remains', () => {
+    const start = shipDoc()
+    const run = setup(start)
+    const sailFaceId = findPart(start, 'part-sail').mesh.faces[0].id
+    expect(run.api.execute(batch(0, [{
+      type: 'create-paint-sheet',
+      textureId: 'sheet-sail',
+      name: 'Sail Sheet',
+      partId: 'part-sail',
+      faceId: sailFaceId,
+      width: 64,
+      height: 64,
+      background: [10, 20, 30, 255],
+    }])).ok).toBe(true)
+    expect(run.api.execute(batch(1, [{
+      type: 'instance-group',
+      groupId: 'ship',
+      linked: true,
+      placements: [{ id: 'wing-a', position: { x: 10, y: 0, z: 0 } }],
+    }])).ok).toBe(true)
+    const copySheet = run.session.document.textures.find(
+      (texture) => texture.ownerPartId === 'wing-a-part-sail',
+    )
+    expect(copySheet).toBeDefined()
+
+    // Source pod removed at the document level (delete-part is guarded
+    // while linked — see unsafe-deletion test), then refresh reconciles.
+    const withoutSail: ProjectDocument = {
+      ...run.session.document,
+      parts: run.session.document.parts.filter((part) => part.id !== 'part-sail'),
+      textures: run.session.document.textures.filter(
+        (texture) => texture.ownerPartId !== 'part-sail',
+      ),
+    }
+    const session2 = new EditorSession(withoutSail)
+    const api2 = createLiveEditorApi({ session: session2 })
+    expect(api2.execute(batch(0, [{ type: 'refresh-instances' }])).ok).toBe(true)
+    expect(session2.document.parts.some((part) => part.id === 'wing-a-part-sail')).toBe(false)
+    expect(session2.document.textures.some((texture) => texture.id === copySheet!.id))
+      .toBe(false)
+    expect(session2.document.textures.some(
+      (texture) => texture.ownerPartId === 'wing-a-part-sail',
+    )).toBe(false)
+    const link = session2.document.instanceLinks![0]
+    expect(link.nodeIds['part-sail']).toBeUndefined()
+    expect(Object.values(link.faceIds)).not.toContain(
+      findPart(stampedDocCopy(run.session.document), 'wing-a-part-sail')?.mesh.faces[0].id,
+    )
+    expect(instancesOf(session2).items.map((item) => item.status)).toEqual(['current'])
+  })
+
+  function stampedDocCopy(document: ProjectDocument): ProjectDocument {
+    return document
+  }
+
+  it('unsafe deletion offers detach before it succeeds', () => {
+    const { session, api } = linkedShip()
+    const stamped = session.document
+    const rejected = api.execute(batch(1, [{
+      type: 'delete-part',
+      partId: 'part-sail',
+    }]))
+    expect(rejected.ok).toBe(false)
+    if (!rejected.ok) {
+      expect(rejected.issues).toContainEqual(expect.objectContaining({
+        code: 'linked-instance',
+      }))
+      expect(rejected.issues[0].message).toContain('make-unique')
+    }
+    expect(session.document).toBe(stamped)
+
+    // Detach both links, then the deletion lands; copies keep their sail.
+    expect(api.execute(batch(1, [{ type: 'make-unique', copyRootId: 'wing-a-ship' }])).ok).toBe(true)
+    expect(api.execute(batch(2, [{ type: 'make-unique', copyRootId: 'wing-b-ship' }])).ok).toBe(true)
+    expect(api.execute(batch(3, [{
+      type: 'delete-part',
+      partId: 'part-sail',
+    }])).ok).toBe(true)
+    expect(findPart(session.document, 'wing-a-part-sail')).toBeDefined()
+    expect(session.document.parts.some((part) => part.id === 'part-sail')).toBe(false)
+  })
+
+  it('survivor face removal/addition aborts publish atomically via direct session commit (repair)', () => {
+    const { session } = linkedShip()
+    const stamped = session.document
+    const storedSignature = stamped.instanceLinks![0].signature
+    const keel = findPart(stamped, 'part-keel')
+
+    const expectTopologyAbort = (candidate: ProjectDocument) => {
+      let caught: unknown
+      try {
+        session.apply(() => candidate)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeDefined()
+      const issues = (caught as { issue?: { code?: string } }).issue
+        ? [(caught as { issue: { code?: string } }).issue]
+        : []
+      expect(issues).toContainEqual(expect.objectContaining({
+        code: 'topology-mismatch',
+      }))
+      // Whole pre-edit document preserved; signature NOT advanced.
+      expect(session.document).toBe(stamped)
+      expect(session.document.instanceLinks![0].signature).toBe(storedSignature)
+    }
+
+    // Removed source face on a surviving part (dest extra face remains).
+    const removedFace: ProjectDocument = {
+      ...stamped,
+      parts: stamped.parts.map((part) =>
+        part.id === 'part-keel'
+          ? { ...part, mesh: { ...part.mesh, faces: part.mesh.faces.slice(1) } }
+          : part,
+      ),
+    }
+    expectTopologyAbort(removedFace)
+
+    // Added source face on a surviving part (no correspondence).
+    const extraFace = { ...keel.mesh.faces[0], id: 'face-keel-extra' }
+    const addedFace: ProjectDocument = {
+      ...stamped,
+      parts: stamped.parts.map((part) =>
+        part.id === 'part-keel'
+          ? { ...part, mesh: { ...part.mesh, faces: [...part.mesh.faces, extraFace] } }
+          : part,
+      ),
+    }
+    expectTopologyAbort(addedFace)
   })
 })

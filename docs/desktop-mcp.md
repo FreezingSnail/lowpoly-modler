@@ -2326,6 +2326,32 @@ a personal project. Committed physical-camera surfaces are used for
 the two views (yaw 0 / yaw 45); no uncommitted fixed-camera API is
 required.
 
+### B03 battle review report
+
+Running the recipe additionally collects measured review evidence
+over the same disposable session — camera images (two physical
+views, a V03 contact sheet and V04 frame-compare cells, hashed),
+V02 silhouette/visibility counts per part, V01 screen-layout
+rectangles, endpoint equality and signed clip targets from spatial
+samples, and native-snapshot / GLB proof (byte counts, SHA-256,
+GLB node/animation/material names) — and writes
+`scripts/benchmark/battle-review-report.json`:
+
+```sh
+node scripts/benchmark/battle-report.mjs
+```
+
+Formation discrepancies are flagged in a dedicated `flags` list:
+`missing` (zero visible pixels for a target), `obscured`
+(visibility ratio below 1), `clipped` (screen-layout rect null or
+partially outside the frustum) and `animated-group` (a clip target
+that moves between sampled frames). Measured evidence and human
+signoff stay separate: `reviewerScores` carries the scoring-sheet
+criteria (station dominance, open reflectors, legible factions and
+singles, paint quality, background, effects), required reviews and
+formation checks with every verdict starting unrecorded (`null`)
+for a human reviewer to fill in afterwards.
+
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.

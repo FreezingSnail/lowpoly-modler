@@ -18243,14 +18243,18 @@ function applyRefreshInstances(
   interface RefreshPlan {
     link: InstanceLinkRecord
     signature: string
-    groupUpdates: Array<{ destId: string; source: GroupRecord }>
-    partUpdates: Array<{ destId: string; source: PartRecord }>
+    groupUpdates: Array<{ destId: string; source: GroupRecord; destParentId: string | null }>
+    partUpdates: Array<{ destId: string; source: PartRecord; destParentId: string | null }>
     paintJobs: Array<{
       destTextureId: string
       destRect: { x: number; y: number; width: number; height: number }
       sourceTexture: ProjectDocument['textures'][number]
       sourceRect: { x: number; y: number; width: number; height: number }
     }>
+    addedGroups: Array<{ destId: string; source: GroupRecord }>
+    addedParts: Array<{ destId: string; source: PartRecord }>
+    removedDestPartIds: string[]
+    removedDestGroupIds: string[]
   }
   const plans: RefreshPlan[] = []
   for (const link of selected) {
@@ -18264,28 +18268,62 @@ function applyRefreshInstances(
       ...subtree.parts.map((part) => part.id),
     ])
     const linkNodeIds = Object.keys(link.nodeIds)
-    if (
-      sourceNodeIds.size !== linkNodeIds.length ||
-      linkNodeIds.some((nodeId) => !sourceNodeIds.has(nodeId))
-    ) {
-      mismatch(link, 'source node set differs from the stored correspondence')
+    // I08 reconcile partition: survivors keep stable destination ids;
+    // added leaves get deterministic `${prefix}-${sourceId}` dest ids
+    // (prefix derived from the copy root id); removed leaves' dest
+    // nodes are deleted at apply time.
+    const suffix = `-${link.sourceGroupId}`
+    const prefix = link.copyRootId.endsWith(suffix)
+      ? link.copyRootId.slice(0, -suffix.length)
+      : null
+    const removedSourceIds = linkNodeIds.filter((nodeId) => !sourceNodeIds.has(nodeId))
+    const addedDestIdBySourceId = new Map<string, string>()
+    for (const nodeId of sourceNodeIds) {
+      if (nodeId in link.nodeIds) continue
+      if (prefix === null || prefix.length === 0) {
+        mismatch(link, 'cannot derive destination id prefix for added leaves')
+      }
+      const destId = `${prefix}-${nodeId}`
+      if (destId.length > MAX_STABLE_ID_LENGTH) {
+        mismatch(link, `generated id "${destId}" exceeds the stable-id length`)
+      }
+      const collides = working.groups.some((group) => group.id === destId) ||
+        working.parts.some((part) => part.id === destId)
+      if (collides && !removedSourceIds.includes(nodeId)) {
+        mismatch(link, `generated id "${destId}" for added leaf "${nodeId}" already exists`)
+      }
+      addedDestIdBySourceId.set(nodeId, destId)
+    }
+    const mappedParentOf = (sourceParentId: string | null): string | null => {
+      if (sourceParentId === null) return null
+      return link.nodeIds[sourceParentId] ?? addedDestIdBySourceId.get(sourceParentId) ?? null
     }
     const groupUpdates: RefreshPlan['groupUpdates'] = []
     const partUpdates: RefreshPlan['partUpdates'] = []
     const paintJobs: RefreshPlan['paintJobs'] = []
+    const addedGroups: RefreshPlan['addedGroups'] = []
+    const addedParts: RefreshPlan['addedParts'] = []
     for (const source of subtree.groups) {
       const destId = link.nodeIds[source.id]
+      if (destId === undefined) {
+        addedGroups.push({ destId: addedDestIdBySourceId.get(source.id)!, source })
+        continue
+      }
       const dest = working.groups.find((group) => group.id === destId)
       if (dest === undefined) {
         mismatch(link, `copy group "${destId}" is missing`)
       }
       if (source.id !== link.sourceGroupId) {
-        groupUpdates.push({ destId, source })
+        groupUpdates.push({ destId, source, destParentId: mappedParentOf(source.parentGroupId) })
       }
     }
     const sourceFaceIds = new Set<string>()
     for (const source of subtree.parts) {
       const destId = link.nodeIds[source.id]
+      if (destId === undefined) {
+        addedParts.push({ destId: addedDestIdBySourceId.get(source.id)!, source })
+        continue
+      }
       const dest = working.parts.find((part) => part.id === destId)
       if (dest === undefined) {
         mismatch(link, `copy part "${destId}" is missing`)
@@ -18368,19 +18406,41 @@ function applyRefreshInstances(
           })
         }
       }
-      partUpdates.push({ destId, source })
+      // Per-survivor face-set equality, both directions (repair): the
+      // dest part's face set must be exactly the mapped counterparts of
+      // the source part's faces — a removed source face (dest extra) or
+      // an added source face (no correspondence) rejects instead of
+      // silently retaining divergent geometry and advancing signature.
+      const expectedDestFaceIds = new Set(
+        source.mesh.faces.map((face) => link.faceIds[face.id]),
+      )
+      if (
+        dest!.mesh.faces.length !== expectedDestFaceIds.size ||
+        dest!.mesh.faces.some((face) => !expectedDestFaceIds.has(face.id))
+      ) {
+        mismatch(link, `part "${source.id}" face set differs from the stored correspondence`)
+      }
+      partUpdates.push({ destId, source, destParentId: mappedParentOf(source.parentGroupId) })
     }
-    if (
-      sourceFaceIds.size !== Object.keys(link.faceIds).length ||
-      [...sourceFaceIds].some((faceId) => !(faceId in link.faceIds))
-    ) {
+    // Surviving faces must all still have correspondences (added parts'
+    // faces are fresh mappings created at apply time, not preflighted here).
+    if ([...sourceFaceIds].some((faceId) => !(faceId in link.faceIds))) {
       mismatch(link, 'source face set differs from the stored correspondence')
     }
+    const removedDestPartIds = removedSourceIds
+      .map((sourceId) => link.nodeIds[sourceId])
+      .filter((destId) => working.parts.some((part) => part.id === destId))
+    const removedDestGroupIds = removedSourceIds
+      .map((sourceId) => link.nodeIds[sourceId])
+      .filter((destId) => working.groups.some((group) => group.id === destId))
     const signature = instanceSourceSignature(working, link.sourceGroupId)
     if (signature === null) {
       mismatch(link, `source group "${link.sourceGroupId}" is missing`)
     }
-    plans.push({ link, signature: signature!, groupUpdates, partUpdates, paintJobs })
+    plans.push({
+      link, signature: signature!, groupUpdates, partUpdates, paintJobs,
+      addedGroups, addedParts, removedDestPartIds, removedDestGroupIds,
+    })
   }
 
   let current = working
@@ -18391,6 +18451,7 @@ function applyRefreshInstances(
       const dest = groupById.get(update.destId)!
       const next = {
         ...dest,
+        parentGroupId: update.destParentId,
         position: { ...update.source.position },
         rotation: { ...update.source.rotation },
         scale: { ...update.source.scale },
@@ -18433,6 +18494,7 @@ function applyRefreshInstances(
       })
       const next = {
         ...dest,
+        parentGroupId: update.destParentId,
         position: { ...update.source.position },
         rotation: { ...update.source.rotation },
         scale: { ...update.source.scale },
@@ -18448,9 +18510,141 @@ function applyRefreshInstances(
         recordAffected(affected, 'face', face.id)
       }
     }
+    // I08 reconcile: create added leaves (groups first — subtree order
+    // is parent-first), then remove deleted leaves' destinations.
+    const addedNodeIds: Record<string, string> = {}
+    const addedFaceIds: Record<string, string> = {}
+    for (const added of plan.addedGroups) {
+      const mappedParent = added.source.parentGroupId === null
+        ? null
+        : (plan.link.nodeIds[added.source.parentGroupId] ??
+          plan.addedGroups.find((g) => g.source.id === added.source.parentGroupId)?.destId ??
+          null)
+      current = {
+        ...current,
+        groups: [
+          ...current.groups,
+          {
+            ...added.source,
+            id: added.destId,
+            name: `${added.source.name} copy`,
+            parentGroupId: mappedParent,
+            position: { ...added.source.position },
+            rotation: { ...added.source.rotation },
+            scale: { ...added.source.scale },
+            pivot: { ...added.source.pivot },
+            ...(added.source.extras === undefined
+              ? {}
+              : { extras: cloneJsonRecord(added.source.extras) }),
+          },
+        ],
+      }
+      addedNodeIds[added.source.id] = added.destId
+      recordAffected(affected, 'group', added.destId)
+    }
+    for (const added of plan.addedParts) {
+      let result: ReturnType<typeof duplicatePart>
+      try {
+        result = duplicatePart(current, added.source.id, {
+          id: added.destId,
+          name: `${added.source.name} copy`,
+        })
+      } catch (error) {
+        if (error instanceof PaintAllocationError) {
+          fail(
+            issue(
+              'paint-allocation-failed',
+              `${commandPath}.copyRootId`,
+              index,
+              'copyRootId',
+              `could not allocate a paint region for reconciled copy "${added.destId}"`,
+            ),
+          )
+        }
+        const message = error instanceof Error ? error.message : ''
+        if (message.includes('already exists') || message.includes('duplicate')) {
+          mismatch(plan.link, `generated id "${added.destId}" already exists`)
+        }
+        throw error
+      }
+      const mappedParent = added.source.parentGroupId === null
+        ? null
+        : (plan.link.nodeIds[added.source.parentGroupId] ??
+          addedNodeIds[added.source.parentGroupId] ??
+          null)
+      current = {
+        ...result.document,
+        parts: result.document.parts.map((part) =>
+          part.id === added.destId ? { ...part, parentGroupId: mappedParent } : part,
+        ),
+      }
+      addedNodeIds[added.source.id] = added.destId
+      for (const [srcFaceId, destFaceId] of result.faceIdBySourceId) {
+        addedFaceIds[srcFaceId] = destFaceId
+      }
+      recordAffected(affected, 'part', added.destId)
+      const copy = result.document.parts.find((part) => part.id === added.destId)!
+      for (const face of copy.mesh.faces) {
+        recordAffected(affected, 'face', face.id)
+      }
+    }
+    const removedPartIdSet = new Set(plan.removedDestPartIds)
+    const removedFaceIds = new Set<string>()
+    for (const part of current.parts) {
+      if (!removedPartIdSet.has(part.id)) continue
+      for (const face of part.mesh.faces) removedFaceIds.add(face.id)
+    }
+    if (removedPartIdSet.size > 0) {
+      current = {
+        ...current,
+        parts: current.parts.filter((part) => !removedPartIdSet.has(part.id)),
+      }
+      for (const removedId of removedPartIdSet) {
+        recordAffected(affected, 'part', removedId)
+      }
+    }
+    if (plan.removedDestGroupIds.length > 0) {
+      const removedGroupIdSet = new Set(plan.removedDestGroupIds)
+      current = {
+        ...current,
+        groups: current.groups.filter((group) => !removedGroupIdSet.has(group.id)),
+      }
+      for (const removedId of removedGroupIdSet) {
+        recordAffected(affected, 'group', removedId)
+      }
+    }
+    // Rebuild correspondence: survivors keep stable dest ids, removed
+    // entries drop, added entries join with fresh dest mappings.
+    const survivingNodeIds: Record<string, string> = {}
+    for (const [sourceId, destId] of Object.entries(plan.link.nodeIds)) {
+      survivingNodeIds[sourceId] = destId
+    }
+    for (const removedSourceId of Object.keys(survivingNodeIds)) {
+      const stillPresent =
+        current.groups.some((group) => group.id === survivingNodeIds[removedSourceId]) ||
+        current.parts.some((part) => part.id === survivingNodeIds[removedSourceId])
+      const sourceStillPresent =
+        working.groups.some((group) => group.id === removedSourceId) ||
+        working.parts.some((part) => part.id === removedSourceId)
+      if (!sourceStillPresent || !stillPresent) {
+        delete survivingNodeIds[removedSourceId]
+      }
+    }
+    const survivingFaceIds: Record<string, string> = {}
+    for (const [sourceFaceId, destFaceId] of Object.entries(plan.link.faceIds)) {
+      if (!removedFaceIds.has(destFaceId)) {
+        survivingFaceIds[sourceFaceId] = destFaceId
+      }
+    }
     refreshedLinks.set(plan.link.copyRootId, {
-      ...plan.link,
+      sourceGroupId: plan.link.sourceGroupId,
+      copyRootId: plan.link.copyRootId,
       signature: plan.signature,
+      nodeIds: { ...survivingNodeIds, ...addedNodeIds },
+      faceIds: { ...survivingFaceIds, ...addedFaceIds },
+      ...(plan.link.materialOverrides === undefined
+        ? {}
+        : { materialOverrides: { ...plan.link.materialOverrides } }),
     })
   }
 
@@ -18487,6 +18681,29 @@ function applyRefreshInstances(
         const pixels = textureClones.get(texture.id)
         return pixels === undefined ? texture : { ...texture, pixels }
       }),
+    }
+  }
+
+  // I08 cleanup: textures owned solely by removed destination parts
+  // (and no longer referenced by any surviving face) are dropped so no
+  // stale texture owner remains.
+  {
+    const removedDestPartIds = new Set(plans.flatMap((plan) => plan.removedDestPartIds))
+    if (removedDestPartIds.size > 0) {
+      const referencedTextureIds = new Set<string>()
+      for (const part of current.parts) {
+        for (const face of part.mesh.faces) {
+          if (face.textureId !== null) referencedTextureIds.add(face.textureId)
+        }
+      }
+      current = {
+        ...current,
+        textures: current.textures.filter(
+          (texture) =>
+            !(removedDestPartIds.has(texture.ownerPartId) &&
+              !referencedTextureIds.has(texture.id)),
+        ),
+      }
     }
   }
 
