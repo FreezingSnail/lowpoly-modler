@@ -262,6 +262,11 @@ import {
   normalizeAirfoilSpec,
 } from '../editor/procedural/airfoil'
 import {
+  countHelixGeometry,
+  createHelixPart,
+  normalizeHelixSpec,
+} from '../editor/procedural/helix'
+import {
   ControlSurfaceError,
   buildControlSurfaceIndexedMesh,
   countControlSurfaceGeometry,
@@ -5139,7 +5144,7 @@ function applyCreateArc(
 }
 
 /**
- * `create-shape` (D03/D04/D05/D06): the strict `shape` discriminator's planner
+ * `create-shape` (D03/D04/D05/D06/D07): the strict `shape` discriminator's planner
  * path. The DSL validator has already checked the variant fields, so
  * normalization here only resolves defaults (superellipsoid exponents)
  * and re-checks the D05 quad/overlap rules for the builder contract; the
@@ -5147,7 +5152,10 @@ function applyCreateArc(
  * from `countLatheGeometry` (via `countAxialShapeGeometry`) and whose
  * surfaces come from `createLatheMesh` inside the axial builders; the D06
  * airfoil compiles to two bounded loft stations whose counts come from
- * the shared capped loft counter (via `countAirfoilGeometry`).
+ * the shared capped loft counter (via `countAirfoilGeometry`); the D07
+ * helix compiles to a bounded sampled sweep path plus circular section
+ * whose counts come from the shared sweep counter (via
+ * `countHelixGeometry`).
  * Counts are arithmetic-only and preflighted against the shared expansion
  * budgets BEFORE any vertex/face array is allocated; the part itself is
  * built through the generatedMesh gate (same validation and element-id
@@ -5347,6 +5355,34 @@ function applyCreateShape(
         camber: spec.camber,
         span: spec.span,
         tipScale: spec.tipScale,
+        segments: spec.segments,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else if (command.shape === 'helix') {
+    const spec = normalizeHelixSpec({
+      radius: command.radius as number,
+      pitch: command.pitch as number,
+      turns: command.turns as number,
+      tubeRadius: command.tubeRadius as number,
+      steps: command.steps as number,
+      segments: command.segments as number,
+    })
+    counts = countHelixGeometry(spec)
+    budgetField = 'steps'
+    build = (occupiedIds) =>
+      createHelixPart({
+        id,
+        name: command.name ?? 'Helix',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        radius: spec.radius,
+        pitch: spec.pitch,
+        turns: spec.turns,
+        tubeRadius: spec.tubeRadius,
+        steps: spec.steps,
         segments: spec.segments,
         occupiedIds,
         path: commandPath,

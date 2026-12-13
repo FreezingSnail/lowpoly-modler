@@ -112,7 +112,8 @@
  *   duplicated tangent endpoints; `corner-wedge`, a footprint rising to
  *   four corner heights above its base with a deterministically split
  *   warped top; `airfoil`, a cambered section lofted along +Z with a
- *   tip scaled about its chord midpoint) with add-part placement and
+ *   tip scaled about its chord midpoint; `helix`, a circular tube swept
+ *   along a signed-pitch centreline through the shared sweep core) with add-part placement and
  *   count-first budget preflight; exponent 1 is a plain ellipsoid.
  * - `create-surface` samples one rectangular control net (`points[u][v]`)
  *   rows then columns with the D02 helpers (linear bilinear or
@@ -303,6 +304,11 @@ import {
   MIN_AXIAL_STEPS,
   MAX_AIRFOIL_SEGMENTS,
   MIN_AIRFOIL_SEGMENTS,
+  MAX_HELIX_SEGMENTS,
+  MAX_HELIX_STEPS,
+  MIN_HELIX_SEGMENTS,
+  MIN_HELIX_STEPS,
+  MIN_HELIX_STEPS_PER_TURN,
   ASSIGN_MATERIAL_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_MATERIAL_DECLARATION,
@@ -498,6 +504,11 @@ export {
   MIN_AXIAL_STEPS,
   MAX_AIRFOIL_SEGMENTS,
   MIN_AIRFOIL_SEGMENTS,
+  MAX_HELIX_SEGMENTS,
+  MAX_HELIX_STEPS,
+  MIN_HELIX_SEGMENTS,
+  MIN_HELIX_STEPS,
+  MIN_HELIX_STEPS_PER_TURN,
   MAX_SUPERELLIPSOID_EXPONENT,
   MAX_SUPERELLIPSOID_RINGS,
   MAX_SUPERELLIPSOID_SEGMENTS,
@@ -2751,9 +2762,26 @@ export interface CreateArcCommand {
  * `(chord/2, 0)`. Counts: vertices `4*segments`, faces
  * `2*segments + 2`, corners `12*segments`.
  *
+ * Helix (D07) sweeps a circular section through the shared sweep core
+ * along `[radius*cos a, pitch*a/(2*pi), radius*sin a]`, `a` in
+ * `steps` intervals from 0 to `2*pi*turns` (`width`/`depth`/`height`
+ * forbidden): angular order always increases with `a` and the signed
+ * nonzero `pitch` alone sets the handedness (positive rises, negative
+ * descends). `steps` (3..63) samples `steps + 1` rings at independent
+ * heights with at least four intervals per turn; `segments` (3..32)
+ * is the CCW circular section point count. The path stays open — even
+ * at integer turns the endpoint rings are distinct (heights 0 and
+ * `pitch*turns`) and each end carries an ngon cap. Complete and
+ * partial tori remain `create-arc` commands (a 360-degree span welds
+ * the seam, no caps), not helix settings. Counts: vertices
+ * `(steps+1)*segments`, faces `2*steps*segments + 2` (warped band
+ * quads split along the first-to-third diagonal), corners
+ * `segments*(6*steps + 2)`.
+ *
  * `smoothShading` (default flat) tags every face smooth for the
  * superellipsoid and corner-wedge variants, and only the side/band faces
- * (caps flat) for the rounded box, the axial variants and the airfoil.
+ * (caps flat) for the rounded box, the axial variants, the airfoil and
+ * the helix.
  * Generation is
  * preflighted from arithmetic counts against the shared expansion
  * budgets before anything is allocated.
@@ -2776,7 +2804,7 @@ export interface CreateShapeCommand {
   /**
    * Optional display name; defaults per variant ("Superellipsoid",
    * "Rounded Box", "Corner Wedge", "Capsule", "Dome", "Ogive", "Frustum",
-   * "Airfoil").
+   * "Airfoil", "Helix").
    */
   name?: string
   /** Optional solid RGBA base colour for every face. */
@@ -2784,25 +2812,26 @@ export interface CreateShapeCommand {
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
   /** Strict shape discriminator. */
-  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge' | 'capsule' | 'dome' | 'ogive' | 'frustum' | 'airfoil'
+  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge' | 'capsule' | 'dome' | 'ogive' | 'frustum' | 'airfoil' | 'helix'
   /**
    * Full X extent: finite, > 0. Required for `superellipsoid`,
-   * `rounded-box` and `corner-wedge`; forbidden for the axial variants
-   * and `airfoil` (which uses `chord`).
+   * `rounded-box` and `corner-wedge`; forbidden for the axial variants,
+   * `airfoil` (which uses `chord`) and `helix` (which uses `radius`).
    */
   width?: number
   /**
    * Full Y extent: finite, > 0. Required for `superellipsoid`
    * (pole-to-pole), `rounded-box` (outline height) and every axial
    * variant (centred height; capsule additionally requires
-   * `height > bottomRadius + topRadius`); forbidden for `corner-wedge`
-   * and `airfoil` (which uses `thickness`/`camber`).
+   * `height > bottomRadius + topRadius`); forbidden for `corner-wedge`,
+   * `airfoil` (which uses `thickness`/`camber`) and `helix` (which rises
+   * by `pitch`).
    */
   height?: number
   /**
    * Full Z extent: finite, > 0. Required for `superellipsoid`,
-   * `rounded-box` and `corner-wedge`; forbidden for the axial variants
-   * and `airfoil` (which uses `span`).
+   * `rounded-box` and `corner-wedge`; forbidden for the axial variants,
+   * `airfoil` (which uses `span`) and `helix` (which winds about +Y).
    */
   depth?: number
   /** Vertical signed-power roundness in [0.25, 4]; defaults to 1. */
@@ -2812,14 +2841,16 @@ export interface CreateShapeCommand {
   /**
    * Longitude intervals around +Y: integer 3..32 (`superellipsoid` and
    * the axial variants); chord sampling intervals per surface: integer
-   * 4..15 (`airfoil`).
+   * 4..15 (`airfoil`); circular section points: integer 3..32
+   * (`helix`).
    */
   segments?: number
   /** Latitude intervals pole-to-pole: integer 2..64 (`superellipsoid` only). */
   rings?: number
   /**
    * Base radius: finite, > 0 (`dome` half-ellipse base, `ogive` base of
-   * `r(t) = radius*(1 - t^2)`).
+   * `r(t) = radius*(1 - t^2)`); helix centreline radius from the +Y
+   * axis (`helix` only).
    */
   radius?: number
   /**
@@ -2834,7 +2865,8 @@ export interface CreateShapeCommand {
   topRadius?: number
   /**
    * Arc intervals per curved profile: integer 2..24 (`capsule` per end,
-   * `dome`, `ogive`; forbidden for `frustum`).
+   * `dome`, `ogive`; forbidden for `frustum`); centreline sampling
+   * intervals: integer 3..63 with at least four per turn (`helix`).
    */
   steps?: number
   /**
@@ -2877,8 +2909,22 @@ export interface CreateShapeCommand {
    */
   tipScale?: number
   /**
-   * Smooth faces (every face; rounded-box/axial/airfoil sides and bands
-   * only, caps flat); defaults to flat.
+   * Helix signed height gain per turn: finite and nonzero, any sign
+   * (sign alone sets handedness) (`helix` only).
+   */
+  pitch?: number
+  /**
+   * Helix turns along the centreline: finite, > 0 (fractional turns
+   * allowed) (`helix` only).
+   */
+  turns?: number
+  /**
+   * Helix circular section radius: finite, > 0 (`helix` only).
+   */
+  tubeRadius?: number
+  /**
+   * Smooth faces (every face; rounded-box/axial/airfoil/helix sides and
+   * bands only, caps flat); defaults to flat.
    */
   smoothShading?: boolean
 }
@@ -14063,6 +14109,7 @@ function validateCreateShape(
     ogive: ['height', 'radius', 'segments', 'steps'],
     frustum: ['height', 'bottomRadius', 'topRadius', 'segments'],
     airfoil: ['chord', 'thickness', 'camber', 'span', 'tipScale', 'segments'],
+    helix: ['radius', 'pitch', 'turns', 'tubeRadius', 'steps', 'segments'],
   }
   if (shape !== null) {
     for (const [otherShape, fields] of Object.entries(variantFields)) {
@@ -14454,6 +14501,111 @@ function validateCreateShape(
           commandIndex,
           'segments',
           `expected segments to be a safe integer in the ${MIN_AIRFOIL_SEGMENTS}-${MAX_AIRFOIL_SEGMENTS} range`,
+        ),
+      )
+    }
+  }
+
+  if (shape === 'helix') {
+    // Helix dimensions live in radius/pitch/turns/tubeRadius/steps/
+    // segments: width/depth belong to other variants here (height is
+    // already cross-variant above).
+    for (const field of ['width', 'depth'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `field ${field} does not belong to shape "${shape}"`,
+          ),
+        )
+      }
+    }
+    const positiveField = (field: 'radius' | 'tubeRadius' | 'turns'): void => {
+      if (!(field in command)) {
+        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+        return
+      }
+      if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+        issues.push(
+          issue(
+            'invalid-dimensions',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected ${field} to be a finite number greater than 0`,
+          ),
+        )
+      }
+    }
+    positiveField('radius')
+    positiveField('tubeRadius')
+    positiveField('turns')
+    if (!('pitch' in command)) {
+      issues.push(issue('missing-field', `${path}.pitch`, commandIndex, 'pitch', 'missing pitch'))
+    } else if (!isFiniteNumber(command.pitch) || (command.pitch as number) === 0) {
+      issues.push(
+        issue(
+          'invalid-dimensions',
+          `${path}.pitch`,
+          commandIndex,
+          'pitch',
+          'expected pitch to be a finite nonzero number (signed; the sign sets handedness)',
+        ),
+      )
+    }
+    let stepsValid = false
+    if (!('steps' in command)) {
+      issues.push(issue('missing-field', `${path}.steps`, commandIndex, 'steps', 'missing steps'))
+    } else if (
+      typeof command.steps !== 'number' ||
+      !Number.isSafeInteger(command.steps) ||
+      (command.steps as number) < MIN_HELIX_STEPS ||
+      (command.steps as number) > MAX_HELIX_STEPS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.steps`,
+          commandIndex,
+          'steps',
+          `expected steps to be a safe integer in the ${MIN_HELIX_STEPS}-${MAX_HELIX_STEPS} range`,
+        ),
+      )
+    } else {
+      stepsValid = true
+    }
+    if (stepsValid && isFiniteNumber(command.turns) && (command.turns as number) > 0) {
+      const turns = command.turns as number
+      if ((command.steps as number) < MIN_HELIX_STEPS_PER_TURN * turns) {
+        issues.push(
+          issue(
+            'invalid-segments',
+            `${path}.steps`,
+            commandIndex,
+            'steps',
+            `expected at least ${MIN_HELIX_STEPS_PER_TURN} intervals per turn for ${turns} turns (steps >= ${MIN_HELIX_STEPS_PER_TURN * turns}); got ${String(command.steps)}`,
+          ),
+        )
+      }
+    }
+    if (!('segments' in command)) {
+      issues.push(issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'))
+    } else if (
+      typeof command.segments !== 'number' ||
+      !Number.isSafeInteger(command.segments) ||
+      (command.segments as number) < MIN_HELIX_SEGMENTS ||
+      (command.segments as number) > MAX_HELIX_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be a safe integer in the ${MIN_HELIX_SEGMENTS}-${MAX_HELIX_SEGMENTS} range`,
         ),
       )
     }

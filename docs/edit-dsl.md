@@ -1729,6 +1729,32 @@ faces `arcSegments * tubeSegments`, vertices
 `(arcSegments + 1) * tubeSegments`. Complete arcs:
 `arcSegments * tubeSegments` faces and vertices regardless of `caps`.
 
+**Tori are `create-arc`, not a separate command.** A complete torus is
+a full 360° arc: the seam welds by index with no duplicated seam ring
+and no caps, whatever `arcSegments`/`tubeSegments`/`caps` say. A
+partial torus is the same command with a smaller span and fan-capped
+open ends (the 270° example above). There is deliberately no torus
+command or `create-shape` variant for this: pitch belongs to the
+`helix` variant of `create-shape`, while a flat closed ring is just
+`spanDegrees: 360` here.
+
+```json
+{
+  "type": "create-arc",
+  "partId": "torus",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "radius": 3,
+  "tubeRadius": 0.5,
+  "spanDegrees": 360,
+  "arcSegments": 12,
+  "tubeSegments": 6
+}
+```
+
+The torus above has 72 vertices and 72 faces (`12 * 6`, seam welded);
+the capped 270° example with `arcSegments: 6, tubeSegments: 8` has
+`7 * 8 + 2 = 58` vertices and `6 * 8 + 2 * 8 = 64` faces.
+
 **Budgets.** Generation is preflighted before anything is created
 against the shared expansion budgets: this command's faces against
 the per-command cap (4,096), and generated parts (512), faces (8,192)
@@ -1743,18 +1769,19 @@ with `make-face-paintable` and paint with `fill-face` /
 ### `create-shape`
 
 Create one editable parametric solid through the strict `shape`
-discriminator (D03, D04, D05, D06) — the extensible creation path for new primitive
+discriminator (D03, D04, D05, D06, D07) — the extensible creation path for new primitive
 families, kept out of the Add menu and `add-part`. The v1 variants are
 `superellipsoid` (a signed-power surface about local +Y whose horizontal
 and vertical roundness vary independently, which a stock `sphere` cannot
 express), `rounded-box` (a variable-radius panel extruded along Z),
 `corner-wedge` (a footprint rising to four corner heights), the D04
 axial lathe solids `capsule`, `dome`, `ogive` and `frustum` (profiles
-revolved about +Y, centred on the origin), and `airfoil` (a cambered
-section lofted along +Z with a tapered tip). Placement
+revolved about +Y, centred on the origin), `airfoil` (a cambered
+section lofted along +Z with a tapered tip), and `helix` (a circular
+tube swept along a signed-pitch centreline). Placement
 follows `add-part` exactly: `position` is required and `rotation`
 (identity), `scale` (unit), `name` (`Superellipsoid`, `Rounded Box`,
-`Corner Wedge`, `Capsule`, `Dome`, `Ogive`, `Frustum` or `Airfoil` per variant), `baseColor` and `parentGroupId` are
+`Corner Wedge`, `Capsule`, `Dome`, `Ogive`, `Frustum`, `Airfoil` or `Helix` per variant), `baseColor` and `parentGroupId` are
 optional, and the part id is deterministic
 (`part-shape-r{baseRevision}-{index}`, collision-suffixed
 deterministically) unless an optional caller-chosen `partId` is
@@ -1782,15 +1809,15 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
 | `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name defaults per variant; a non-null parent must name an existing group). |
 | `partId` | Optional caller-supplied stable id (D01, see `add-mesh`); later commands in the batch may target the new part by it. |
-| `shape` | Required strict discriminator: `"superellipsoid"`, `"rounded-box"`, `"corner-wedge"`, `"capsule"`, `"dome"`, `"ogive"`, `"frustum"` or `"airfoil"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant (including `height` on `corner-wedge` and `width`/`depth` on the axial variants and on `airfoil`) is `unknown-field`. The published schema is a flat field union, so only fields every variant requires (`type`, `position`, `shape`) are schema-required; per-variant presence below is enforced at runtime. |
-| `width` / `depth` | Required full extents along X / Z for `superellipsoid`, `rounded-box` and `corner-wedge`: finite and > 0, otherwise `invalid-dimensions` on the field; forbidden (`unknown-field`) for the axial variants, whose cross-section is circular about +Y, and for `airfoil`, which uses `chord` / `span` instead. |
-| `height` | Superellipsoid pole-to-pole Y extent / rounded-box XY outline height / axial centred height (`y` in `[−height/2, height/2]`): required (finite and > 0, otherwise `invalid-dimensions`) for every variant except `corner-wedge` and `airfoil` (forbidden there). For `capsule` it must also exceed `bottomRadius + topRadius` (positive residual straight body), otherwise `invalid-dimensions` on `height`. |
+| `shape` | Required strict discriminator: `"superellipsoid"`, `"rounded-box"`, `"corner-wedge"`, `"capsule"`, `"dome"`, `"ogive"`, `"frustum"`, `"airfoil"` or `"helix"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant (including `height` on `corner-wedge` and `width`/`depth` on the axial variants, on `airfoil` and on `helix`) is `unknown-field`. The published schema is a flat field union, so only fields every variant requires (`type`, `position`, `shape`) are schema-required; per-variant presence below is enforced at runtime. |
+| `width` / `depth` | Required full extents along X / Z for `superellipsoid`, `rounded-box` and `corner-wedge`: finite and > 0, otherwise `invalid-dimensions` on the field; forbidden (`unknown-field`) for the axial variants, whose cross-section is circular about +Y, for `airfoil`, which uses `chord` / `span` instead, and for `helix`, which uses `radius` instead. |
+| `height` | Superellipsoid pole-to-pole Y extent / rounded-box XY outline height / axial centred height (`y` in `[−height/2, height/2]`): required (finite and > 0, otherwise `invalid-dimensions`) for every variant except `corner-wedge`, `airfoil` and `helix` (forbidden there). For `capsule` it must also exceed `bottomRadius + topRadius` (positive residual straight body), otherwise `invalid-dimensions` on `height`. |
 | `latitudeExponent` | Optional vertical signed-power roundness in [0.25, 4], otherwise `invalid-exponent`. Defaults to 1. Below 1 squares the vertical silhouette off; above 1 pinches it. (`superellipsoid` only.) |
 | `longitudeExponent` | Optional horizontal signed-power roundness in [0.25, 4], independent of `latitudeExponent`, otherwise `invalid-exponent`. Defaults to 1. (`superellipsoid` only.) |
-| `segments` | Required for `superellipsoid` and the axial variants: longitude intervals around +Y, a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. For `airfoil` it is instead the chord sampling interval count per surface, a safe integer from 4 to 15 at runtime (the published schema range is the shared 3–32 union), otherwise `invalid-segments`. |
-| `radius` | Required for `dome` / `ogive`: base (maximum) radius, finite and > 0, otherwise `invalid-dimensions` on `radius`. |
+| `segments` | Required for `superellipsoid` and the axial variants: longitude intervals around +Y, a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. For `airfoil` it is instead the chord sampling interval count per surface, a safe integer from 4 to 15 at runtime (the published schema range is the shared 3–32 union), otherwise `invalid-segments`. For `helix` it is the circular section point count, a safe integer from 3 to 32, otherwise `invalid-segments`. |
+| `radius` | Required for `dome` / `ogive`: base (maximum) radius, finite and > 0, otherwise `invalid-dimensions` on `radius`. For `helix` it is the centreline radius from the +Y axis, finite and > 0, otherwise `invalid-dimensions` on `radius`. |
 | `bottomRadius` / `topRadius` | Required for `capsule` / `frustum`: bottom / top end radii, finite and > 0, each checked independently, otherwise `invalid-dimensions` on the field. |
-| `steps` | Required for `capsule` / `dome` / `ogive`: arc intervals per curved profile (capsule: per hemispherical end), a safe integer from 2 to 24, otherwise `invalid-segments` on `steps`. Forbidden for `frustum` (straight sides). |
+| `steps` | Required for `capsule` / `dome` / `ogive`: arc intervals per curved profile (capsule: per hemispherical end), a safe integer from 2 to 24, otherwise `invalid-segments` on `steps`. Forbidden for `frustum` (straight sides). For `helix` it is the centreline sampling interval count, a safe integer from 3 to 63 with at least four intervals per turn, otherwise `invalid-segments` on `steps` (the published schema range is therefore the shared 2–63 union). |
 | `rings` | Required for `superellipsoid`: latitude intervals pole-to-pole, a safe integer from 2 to 64, otherwise `invalid-segments` on `rings`. |
 | `cornerRadii` | Required for `rounded-box`: exactly four finite numbers ≥ 0, counter-clockwise from the bottom-left corner (BL, BR, TR, TL) in the XY plane. Radius 0 emits one sharp corner. Wrong length / non-finite / negative entries are `invalid-corner-radius` on `cornerRadii` (per entry on `cornerRadii[i]`), as are adjacent radii overlapping their shared edge (sum beyond `width` for BL–BR and TR–TL, beyond `height` for BR–TR and TL–BL); a sum exactly equal to the edge length merges the shared tangent point once. |
 | `cornerSteps` | Required for `rounded-box`: arc intervals per rounded corner, a safe integer from 1 to 6, otherwise `invalid-segments` on `cornerSteps`. |
@@ -1800,7 +1827,10 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `camber` | Required for `airfoil`: signed camber, the centre-line height at mid-chord. Finite, any sign: `0` is a symmetric section, positive bows toward +Y, negative toward −Y. Non-finite is `invalid-dimensions` on `camber`. |
 | `span` | Required for `airfoil`: span along +Z, centred on the origin (root ring `z = −span/2`, tip ring `z = +span/2`), finite and > 0, otherwise `invalid-dimensions` on `span`. |
 | `tipScale` | Required for `airfoil`: tip section scale about the local chord midpoint `(chord/2, 0)`, applied in x and y so tip chord, thickness and camber scale together. Finite and > 0 — `0` rejects as `invalid-dimensions` on `tipScale`. |
-| `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box`, the axial variants and `airfoil` only the side/band faces (including lathe pole fans; caps stay flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
+| `pitch` | Required for `helix`: signed height gain per turn along +Y. Finite and nonzero — `0` rejects as `invalid-dimensions` on `pitch`. The sign alone sets the handedness (positive rises toward +Y, negative descends) and never reverses the angular order. |
+| `turns` | Required for `helix`: turns along the centreline, finite and > 0 (fractional turns allowed), otherwise `invalid-dimensions` on `turns`. |
+| `tubeRadius` | Required for `helix`: circular section radius, finite and > 0, otherwise `invalid-dimensions` on `tubeRadius`. |
+| `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box`, the axial variants, `airfoil` and `helix` only the side/band faces (including lathe pole fans; caps stay flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
 
 **Geometry (superellipsoid).** Latitude φ runs over `rings` intervals
 from −90° to 90°; longitude θ wraps over `segments` intervals about +Y
@@ -1968,13 +1998,61 @@ vertices `2L = 4·segments`; faces `L + 2 = 2·segments + 2` (quad bands
 plus two caps); corners `6L = 12·segments`. At `segments` 15 the loop
 has 30 points, inside the 32-corner native face cap.
 
+**Geometry (helix, D07).** The centreline
+`[radius·cos a, pitch·a/(2π), radius·sin a]` is sampled for `a` from
+`0` to `2π·turns` in `steps` equal angular intervals, giving
+`steps + 1` rings at independent heights — the nonzero pitch a flat
+`create-arc` cannot express. Angular order always increases with
+`a` (`turns` > 0); the signed nonzero `pitch` alone sets the
+handedness: positive pitch rises toward +Y (right-handed coil),
+negative pitch descends with the same x/z sequence, and faces wind
+outward (positive signed volume) for either sign. `steps` must be
+3–63 (the sampled path stays inside the shared 64-point sweep-path
+cap) with at least four intervals per turn, which also keeps every
+bend clear of the sweep reversal limit; the sampled path and the
+circular section are re-validated with the shared sweep rules
+(degenerate sections and reversals reject in the builder). The
+section is a counter-clockwise circle of `tubeRadius` with
+`segments` points (3–32, index 0 at `(tubeRadius, 0)`), swept
+through the shared parallel-transport sweep core, so frames are
+deterministic and twist-free. The tube is open: even at integer
+turns the first and last rings are distinct vertices at the same
+x/z and heights `0` / `pitch·turns` (repeated-endpoint behaviour —
+never welded), with one ngon cap per end. A flat 360° arc already
+works through `create-arc` and stays there: a complete torus is
+`create-arc` with `spanDegrees: 360` (seam welded, no caps) and a
+partial torus is a capped partial span — no torus command or
+helix setting is involved. Example (two-turn conduit):
+
+```json
+{
+  "type": "create-shape",
+  "shape": "helix",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "radius": 3,
+  "pitch": 2,
+  "turns": 2,
+  "tubeRadius": 0.5,
+  "steps": 16,
+  "segments": 6
+}
+```
+
+**Counts (helix, exact).** Vertices `(steps + 1) · segments`; faces
+`2 · steps · segments + 2`; corners `segments · (6·steps + 2)`.
+Each sweep band quad is warped on the curved centreline, so every
+band splits deterministically along its first-to-third diagonal
+(corners 0–2) into two triangles; the two cap ngons are planar and
+stay whole. The example above has 102 vertices and 194 faces. With
+`smoothShading` the sweep bands are smooth and the caps stay flat.
+
 **Budgets.** Counts are arithmetic-only and preflighted before any
 vertex or face array is allocated, against the shared expansion
 budgets: this command's faces against the per-command cap (4,096),
 and generated parts (512), faces (8,192) and work (32,768), summed
 with every earlier command in the batch. Over-budget input rejects
 with `expansion-budget-exceeded` on the variant resolution field
-(`segments` / `cornerSteps` / `cornerHeights`) and publishes nothing
+(`segments` / `cornerSteps` / `cornerHeights` / `steps`) and publishes nothing
 — document, revision and undo history untouched. The shape is built
 through the generated-mesh validation gate, commits as one undo step,
 and is previewable via `previewBatch` on the same terms as the profile
