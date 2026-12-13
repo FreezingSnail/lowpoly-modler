@@ -267,6 +267,11 @@ import {
   normalizeHelixSpec,
 } from '../editor/procedural/helix'
 import {
+  countAnnularSectorGeometry,
+  createAnnularSectorPart,
+  normalizeAnnularSectorSpec,
+} from '../editor/procedural/annularSector'
+import {
   ControlSurfaceError,
   buildControlSurfaceIndexedMesh,
   countControlSurfaceGeometry,
@@ -5144,7 +5149,7 @@ function applyCreateArc(
 }
 
 /**
- * `create-shape` (D03/D04/D05/D06/D07): the strict `shape` discriminator's planner
+ * `create-shape` (D03/D04/D05/D06/D07/D08): the strict `shape` discriminator's planner
  * path. The DSL validator has already checked the variant fields, so
  * normalization here only resolves defaults (superellipsoid exponents)
  * and re-checks the D05 quad/overlap rules for the builder contract; the
@@ -5155,7 +5160,9 @@ function applyCreateArc(
  * the shared capped loft counter (via `countAirfoilGeometry`); the D07
  * helix compiles to a bounded sampled sweep path plus circular section
  * whose counts come from the shared sweep counter (via
- * `countHelixGeometry`).
+ * `countHelixGeometry`); the D08 annular sector compiles to
+ * concentric stations whose counts come from
+ * `countAnnularSectorGeometry`.
  * Counts are arithmetic-only and preflighted against the shared expansion
  * budgets BEFORE any vertex/face array is allocated; the part itself is
  * built through the generatedMesh gate (same validation and element-id
@@ -5383,6 +5390,32 @@ function applyCreateShape(
         turns: spec.turns,
         tubeRadius: spec.tubeRadius,
         steps: spec.steps,
+        segments: spec.segments,
+        occupiedIds,
+        path: commandPath,
+      })
+  } else if (command.shape === 'annular-sector') {
+    const spec = normalizeAnnularSectorSpec({
+      innerRadius: command.innerRadius as number,
+      outerRadius: command.outerRadius as number,
+      height: command.height as number,
+      spanDegrees: command.spanDegrees as number,
+      segments: command.segments as number,
+    })
+    counts = countAnnularSectorGeometry(spec)
+    budgetField = 'segments'
+    build = (occupiedIds) =>
+      createAnnularSectorPart({
+        id,
+        name: command.name ?? 'Annular Sector',
+        parentGroupId: resolveParentGroupId(
+          working, command.parentGroupId, commandPath, index,
+        ),
+        ...placement,
+        innerRadius: spec.innerRadius,
+        outerRadius: spec.outerRadius,
+        height: spec.height,
+        spanDegrees: spec.spanDegrees,
         segments: spec.segments,
         occupiedIds,
         path: commandPath,

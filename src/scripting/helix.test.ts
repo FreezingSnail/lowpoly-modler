@@ -233,7 +233,8 @@ describe('create-shape D07 DSL validation', () => {
       expect(createShape.properties.tubeRadius).toBeDefined()
       // Flat-union steps range covers the axial 2..24 and helix 3..63.
       expect(createShape.properties.steps.maximum).toBe(MAX_HELIX_STEPS)
-      expect(createShape.properties.segments).toMatchObject({ minimum: 3, maximum: 32 })
+      // D08 widened the flat-union segments range to the annular 1..256.
+      expect(createShape.properties.segments).toMatchObject({ minimum: 1, maximum: 256 })
     }
   })
 })

@@ -113,7 +113,10 @@
  *   four corner heights above its base with a deterministically split
  *   warped top; `airfoil`, a cambered section lofted along +Z with a
  *   tip scaled about its chord midpoint; `helix`, a circular tube swept
- *   along a signed-pitch centreline through the shared sweep core) with add-part placement and
+ *   along a signed-pitch centreline through the shared sweep core;
+ *   `annular-sector`, a concentric ring sector about +Y whose partial
+ *   spans close both radial ends and whose 360-degree span welds by
+ *   index with no caps) with add-part placement and
  *   count-first budget preflight; exponent 1 is a plain ellipsoid.
  * - `create-surface` samples one rectangular control net (`points[u][v]`)
  *   rows then columns with the D02 helpers (linear bilinear or
@@ -309,6 +312,8 @@ import {
   MIN_HELIX_SEGMENTS,
   MIN_HELIX_STEPS,
   MIN_HELIX_STEPS_PER_TURN,
+  MAX_ANNULAR_SEGMENTS,
+  MIN_ANNULAR_SEGMENTS,
   ASSIGN_MATERIAL_DECLARATION,
   CREATE_CLIP_DECLARATION,
   CREATE_MATERIAL_DECLARATION,
@@ -509,6 +514,8 @@ export {
   MIN_HELIX_SEGMENTS,
   MIN_HELIX_STEPS,
   MIN_HELIX_STEPS_PER_TURN,
+  MAX_ANNULAR_SEGMENTS,
+  MIN_ANNULAR_SEGMENTS,
   MAX_SUPERELLIPSOID_EXPONENT,
   MAX_SUPERELLIPSOID_RINGS,
   MAX_SUPERELLIPSOID_SEGMENTS,
@@ -2778,10 +2785,23 @@ export interface CreateArcCommand {
  * quads split along the first-to-third diagonal), corners
  * `segments*(6*steps + 2)`.
  *
+ * Annular sector (D08) builds concentric stations about +Y (angle 0
+ * at +X toward +Z) with the height centred on the origin: four shared
+ * corners per station (bottom/top x inner/outer) serve the top,
+ * bottom, inner-wall and outer-wall quads of neighbouring intervals.
+ * Requires `0 < innerRadius < outerRadius` and `0 < spanDegrees <=
+ * 360` (`width`/`depth` forbidden). A partial span keeps
+ * `segments + 1` stations and closes both radial ends; a 360-degree
+ * span welds by index (`segments` stations, no duplicated seam ring,
+ * no coincident end caps). Faces wind outward — the inner wall faces
+ * the cavity. Counts: vertices `4 * stations`, faces
+ * `4 * segments + 2` (partial) or `4 * segments` (full), corners
+ * `16 * segments + 8` or `16 * segments`.
+ *
  * `smoothShading` (default flat) tags every face smooth for the
  * superellipsoid and corner-wedge variants, and only the side/band faces
- * (caps flat) for the rounded box, the axial variants, the airfoil and
- * the helix.
+ * (caps flat) for the rounded box, the axial variants, the airfoil,
+ * the helix and the annular sector (top/bottom/walls only there).
  * Generation is
  * preflighted from arithmetic counts against the shared expansion
  * budgets before anything is allocated.
@@ -2804,7 +2824,7 @@ export interface CreateShapeCommand {
   /**
    * Optional display name; defaults per variant ("Superellipsoid",
    * "Rounded Box", "Corner Wedge", "Capsule", "Dome", "Ogive", "Frustum",
-   * "Airfoil", "Helix").
+   * "Airfoil", "Helix", "Annular Sector").
    */
   name?: string
   /** Optional solid RGBA base colour for every face. */
@@ -2812,18 +2832,20 @@ export interface CreateShapeCommand {
   /** Optional parent group id; null or omitted means the scene root. */
   parentGroupId?: string | null
   /** Strict shape discriminator. */
-  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge' | 'capsule' | 'dome' | 'ogive' | 'frustum' | 'airfoil' | 'helix'
+  shape: 'superellipsoid' | 'rounded-box' | 'corner-wedge' | 'capsule' | 'dome' | 'ogive' | 'frustum' | 'airfoil' | 'helix' | 'annular-sector'
   /**
    * Full X extent: finite, > 0. Required for `superellipsoid`,
    * `rounded-box` and `corner-wedge`; forbidden for the axial variants,
-   * `airfoil` (which uses `chord`) and `helix` (which uses `radius`).
+   * `airfoil` (which uses `chord`), `helix` (which uses `radius`) and
+   * `annular-sector` (which uses radii).
    */
   width?: number
   /**
    * Full Y extent: finite, > 0. Required for `superellipsoid`
-   * (pole-to-pole), `rounded-box` (outline height) and every axial
+   * (pole-to-pole), `rounded-box` (outline height), every axial
    * variant (centred height; capsule additionally requires
-   * `height > bottomRadius + topRadius`); forbidden for `corner-wedge`,
+   * `height > bottomRadius + topRadius`) and `annular-sector`
+   * (centred plate height); forbidden for `corner-wedge`,
    * `airfoil` (which uses `thickness`/`camber`) and `helix` (which rises
    * by `pitch`).
    */
@@ -2831,7 +2853,8 @@ export interface CreateShapeCommand {
   /**
    * Full Z extent: finite, > 0. Required for `superellipsoid`,
    * `rounded-box` and `corner-wedge`; forbidden for the axial variants,
-   * `airfoil` (which uses `span`) and `helix` (which winds about +Y).
+   * `airfoil` (which uses `span`), `helix` (which winds about +Y) and
+   * `annular-sector` (which uses radii).
    */
   depth?: number
   /** Vertical signed-power roundness in [0.25, 4]; defaults to 1. */
@@ -2842,7 +2865,8 @@ export interface CreateShapeCommand {
    * Longitude intervals around +Y: integer 3..32 (`superellipsoid` and
    * the axial variants); chord sampling intervals per surface: integer
    * 4..15 (`airfoil`); circular section points: integer 3..32
-   * (`helix`).
+   * (`helix`); angular intervals: integer 1..256 with each interval
+   * strictly below 180 degrees (`annular-sector`).
    */
   segments?: number
   /** Latitude intervals pole-to-pole: integer 2..64 (`superellipsoid` only). */
@@ -2923,8 +2947,23 @@ export interface CreateShapeCommand {
    */
   tubeRadius?: number
   /**
-   * Smooth faces (every face; rounded-box/axial/airfoil/helix sides and
-   * bands only, caps flat); defaults to flat.
+   * Annular-sector bore (inner) radius: finite, > 0 and strictly less
+   * than `outerRadius` (`annular-sector` only).
+   */
+  innerRadius?: number
+  /**
+   * Annular-sector outer radius: finite, > 0 and strictly greater
+   * than `innerRadius` (`annular-sector` only).
+   */
+  outerRadius?: number
+  /**
+   * Annular-sector angular span in degrees: finite, `0 < span <= 360`;
+   * 360 welds the ring with no end caps (`annular-sector` only).
+   */
+  spanDegrees?: number
+  /**
+   * Smooth faces (every face; rounded-box/axial/airfoil/helix/
+   * annular-sector sides and bands only, caps flat); defaults to flat.
    */
   smoothShading?: boolean
 }
@@ -14110,6 +14149,7 @@ function validateCreateShape(
     frustum: ['height', 'bottomRadius', 'topRadius', 'segments'],
     airfoil: ['chord', 'thickness', 'camber', 'span', 'tipScale', 'segments'],
     helix: ['radius', 'pitch', 'turns', 'tubeRadius', 'steps', 'segments'],
+    'annular-sector': ['innerRadius', 'outerRadius', 'height', 'spanDegrees', 'segments'],
   }
   if (shape !== null) {
     for (const [otherShape, fields] of Object.entries(variantFields)) {
@@ -14608,6 +14648,120 @@ function validateCreateShape(
           `expected segments to be a safe integer in the ${MIN_HELIX_SEGMENTS}-${MAX_HELIX_SEGMENTS} range`,
         ),
       )
+    }
+  }
+
+  if (shape === 'annular-sector') {
+    // Annular-sector dimensions live in innerRadius/outerRadius/
+    // height/spanDegrees/segments: width/depth belong to other
+    // variants here (height is shared with several, so the
+    // cross-variant pass above already allows it).
+    for (const field of ['width', 'depth'] as const) {
+      if (field in command) {
+        issues.push(
+          issue(
+            'unknown-field',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `field ${field} does not belong to shape "${shape}"`,
+          ),
+        )
+      }
+    }
+    const positiveField = (field: 'innerRadius' | 'outerRadius' | 'height'): boolean => {
+      if (!(field in command)) {
+        issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+        return false
+      }
+      if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+        issues.push(
+          issue(
+            'invalid-dimensions',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected ${field} to be a finite number greater than 0`,
+          ),
+        )
+        return false
+      }
+      return true
+    }
+    const innerOk = positiveField('innerRadius')
+    const outerOk = positiveField('outerRadius')
+    positiveField('height')
+    if (innerOk && outerOk) {
+      const innerRadius = command.innerRadius as number
+      const outerRadius = command.outerRadius as number
+      if (!(outerRadius > innerRadius)) {
+        issues.push(
+          issue(
+            'invalid-dimensions',
+            `${path}.outerRadius`,
+            commandIndex,
+            'outerRadius',
+            `expected outerRadius greater than innerRadius (${innerRadius}); got ${outerRadius}`,
+          ),
+        )
+      }
+    }
+    let spanValid = false
+    if (!('spanDegrees' in command)) {
+      issues.push(issue('missing-field', `${path}.spanDegrees`, commandIndex, 'spanDegrees', 'missing spanDegrees'))
+    } else if (
+      !isFiniteNumber(command.spanDegrees) ||
+      (command.spanDegrees as number) <= 0 ||
+      (command.spanDegrees as number) > 360
+    ) {
+      issues.push(
+        issue(
+          'invalid-dimensions',
+          `${path}.spanDegrees`,
+          commandIndex,
+          'spanDegrees',
+          'expected spanDegrees to be a finite number in the (0, 360] range',
+        ),
+      )
+    } else {
+      spanValid = true
+    }
+    let segmentsValid = false
+    if (!('segments' in command)) {
+      issues.push(issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'))
+    } else if (
+      typeof command.segments !== 'number' ||
+      !Number.isSafeInteger(command.segments) ||
+      (command.segments as number) < MIN_ANNULAR_SEGMENTS ||
+      (command.segments as number) > MAX_ANNULAR_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be a safe integer in the ${MIN_ANNULAR_SEGMENTS}-${MAX_ANNULAR_SEGMENTS} range`,
+        ),
+      )
+    } else {
+      segmentsValid = true
+    }
+    if (spanValid && segmentsValid) {
+      const spanDegrees = command.spanDegrees as number
+      const segments = command.segments as number
+      const interval = spanDegrees / segments
+      if (!(interval < 180)) {
+        issues.push(
+          issue(
+            'invalid-segments',
+            `${path}.segments`,
+            commandIndex,
+            'segments',
+            `expected each angular interval strictly below 180 degrees (spanDegrees/segments = ${interval}); increase segments`,
+          ),
+        )
+      }
     }
   }
 

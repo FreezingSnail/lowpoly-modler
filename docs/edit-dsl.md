@@ -1769,7 +1769,7 @@ with `make-face-paintable` and paint with `fill-face` /
 ### `create-shape`
 
 Create one editable parametric solid through the strict `shape`
-discriminator (D03, D04, D05, D06, D07) — the extensible creation path for new primitive
+discriminator (D03, D04, D05, D06, D07, D08) — the extensible creation path for new primitive
 families, kept out of the Add menu and `add-part`. The v1 variants are
 `superellipsoid` (a signed-power surface about local +Y whose horizontal
 and vertical roundness vary independently, which a stock `sphere` cannot
@@ -1777,11 +1777,13 @@ express), `rounded-box` (a variable-radius panel extruded along Z),
 `corner-wedge` (a footprint rising to four corner heights), the D04
 axial lathe solids `capsule`, `dome`, `ogive` and `frustum` (profiles
 revolved about +Y, centred on the origin), `airfoil` (a cambered
-section lofted along +Z with a tapered tip), and `helix` (a circular
-tube swept along a signed-pitch centreline). Placement
+section lofted along +Z with a tapered tip), `helix` (a circular
+tube swept along a signed-pitch centreline), and `annular-sector` (a
+concentric ring sector about +Y whose partial spans close both radial
+ends and whose 360° span welds with no caps). Placement
 follows `add-part` exactly: `position` is required and `rotation`
 (identity), `scale` (unit), `name` (`Superellipsoid`, `Rounded Box`,
-`Corner Wedge`, `Capsule`, `Dome`, `Ogive`, `Frustum`, `Airfoil` or `Helix` per variant), `baseColor` and `parentGroupId` are
+`Corner Wedge`, `Capsule`, `Dome`, `Ogive`, `Frustum`, `Airfoil`, `Helix` or `Annular Sector` per variant), `baseColor` and `parentGroupId` are
 optional, and the part id is deterministic
 (`part-shape-r{baseRevision}-{index}`, collision-suffixed
 deterministically) unless an optional caller-chosen `partId` is
@@ -1809,12 +1811,12 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `position` | Required parent-local pivot, a strict finite `{ x, y, z }` vec3 (as `add-part`). |
 | `rotation` / `scale` / `name` / `baseColor` / `parentGroupId` | Optional, exactly as `add-part` (rotation defaults to identity, scale to unit, name defaults per variant; a non-null parent must name an existing group). |
 | `partId` | Optional caller-supplied stable id (D01, see `add-mesh`); later commands in the batch may target the new part by it. |
-| `shape` | Required strict discriminator: `"superellipsoid"`, `"rounded-box"`, `"corner-wedge"`, `"capsule"`, `"dome"`, `"ogive"`, `"frustum"`, `"airfoil"` or `"helix"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant (including `height` on `corner-wedge` and `width`/`depth` on the axial variants, on `airfoil` and on `helix`) is `unknown-field`. The published schema is a flat field union, so only fields every variant requires (`type`, `position`, `shape`) are schema-required; per-variant presence below is enforced at runtime. |
-| `width` / `depth` | Required full extents along X / Z for `superellipsoid`, `rounded-box` and `corner-wedge`: finite and > 0, otherwise `invalid-dimensions` on the field; forbidden (`unknown-field`) for the axial variants, whose cross-section is circular about +Y, for `airfoil`, which uses `chord` / `span` instead, and for `helix`, which uses `radius` instead. |
-| `height` | Superellipsoid pole-to-pole Y extent / rounded-box XY outline height / axial centred height (`y` in `[−height/2, height/2]`): required (finite and > 0, otherwise `invalid-dimensions`) for every variant except `corner-wedge`, `airfoil` and `helix` (forbidden there). For `capsule` it must also exceed `bottomRadius + topRadius` (positive residual straight body), otherwise `invalid-dimensions` on `height`. |
+| `shape` | Required strict discriminator: `"superellipsoid"`, `"rounded-box"`, `"corner-wedge"`, `"capsule"`, `"dome"`, `"ogive"`, `"frustum"`, `"airfoil"`, `"helix"` or `"annular-sector"`; any other value (or a non-string) is `invalid-shape` on `shape`. Fields are validated against the selected variant only — a field belonging to another variant (including `height` on `corner-wedge` and `width`/`depth` on the axial variants, on `airfoil`, on `helix` and on `annular-sector`) is `unknown-field`. The published schema is a flat field union, so only fields every variant requires (`type`, `position`, `shape`) are schema-required; per-variant presence below is enforced at runtime. |
+| `width` / `depth` | Required full extents along X / Z for `superellipsoid`, `rounded-box` and `corner-wedge`: finite and > 0, otherwise `invalid-dimensions` on the field; forbidden (`unknown-field`) for the axial variants, whose cross-section is circular about +Y, for `airfoil`, which uses `chord` / `span` instead, for `helix`, which uses `radius` instead, and for `annular-sector`, which uses radii. |
+| `height` | Superellipsoid pole-to-pole Y extent / rounded-box XY outline height / axial and annular-sector centred height (`y` in `[−height/2, height/2]`): required (finite and > 0, otherwise `invalid-dimensions`) for every variant except `corner-wedge`, `airfoil` and `helix` (forbidden there). For `capsule` it must also exceed `bottomRadius + topRadius` (positive residual straight body), otherwise `invalid-dimensions` on `height`. |
 | `latitudeExponent` | Optional vertical signed-power roundness in [0.25, 4], otherwise `invalid-exponent`. Defaults to 1. Below 1 squares the vertical silhouette off; above 1 pinches it. (`superellipsoid` only.) |
 | `longitudeExponent` | Optional horizontal signed-power roundness in [0.25, 4], independent of `latitudeExponent`, otherwise `invalid-exponent`. Defaults to 1. (`superellipsoid` only.) |
-| `segments` | Required for `superellipsoid` and the axial variants: longitude intervals around +Y, a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. For `airfoil` it is instead the chord sampling interval count per surface, a safe integer from 4 to 15 at runtime (the published schema range is the shared 3–32 union), otherwise `invalid-segments`. For `helix` it is the circular section point count, a safe integer from 3 to 32, otherwise `invalid-segments`. |
+| `segments` | Required for `superellipsoid` and the axial variants: longitude intervals around +Y, a safe integer from 3 to 32, otherwise `invalid-segments` on `segments`. For `airfoil` it is instead the chord sampling interval count per surface, a safe integer from 4 to 15 at runtime, otherwise `invalid-segments`. For `helix` it is the circular section point count, a safe integer from 3 to 32, otherwise `invalid-segments`. For `annular-sector` it is the angular interval count, a safe integer from 1 to 256 with each interval `spanDegrees/segments` strictly below 180° at runtime, otherwise `invalid-segments` (the published schema range is therefore the shared 1–256 union). |
 | `radius` | Required for `dome` / `ogive`: base (maximum) radius, finite and > 0, otherwise `invalid-dimensions` on `radius`. For `helix` it is the centreline radius from the +Y axis, finite and > 0, otherwise `invalid-dimensions` on `radius`. |
 | `bottomRadius` / `topRadius` | Required for `capsule` / `frustum`: bottom / top end radii, finite and > 0, each checked independently, otherwise `invalid-dimensions` on the field. |
 | `steps` | Required for `capsule` / `dome` / `ogive`: arc intervals per curved profile (capsule: per hemispherical end), a safe integer from 2 to 24, otherwise `invalid-segments` on `steps`. Forbidden for `frustum` (straight sides). For `helix` it is the centreline sampling interval count, a safe integer from 3 to 63 with at least four intervals per turn, otherwise `invalid-segments` on `steps` (the published schema range is therefore the shared 2–63 union). |
@@ -1830,7 +1832,10 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `pitch` | Required for `helix`: signed height gain per turn along +Y. Finite and nonzero — `0` rejects as `invalid-dimensions` on `pitch`. The sign alone sets the handedness (positive rises toward +Y, negative descends) and never reverses the angular order. |
 | `turns` | Required for `helix`: turns along the centreline, finite and > 0 (fractional turns allowed), otherwise `invalid-dimensions` on `turns`. |
 | `tubeRadius` | Required for `helix`: circular section radius, finite and > 0, otherwise `invalid-dimensions` on `tubeRadius`. |
-| `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box`, the axial variants, `airfoil` and `helix` only the side/band faces (including lathe pole fans; caps stay flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
+| `innerRadius` | Required for `annular-sector`: bore radius from the +Y axis, finite and > 0 and strictly less than `outerRadius`, otherwise `invalid-dimensions` on `innerRadius` (a non-smaller `innerRadius` rejects on `outerRadius`). |
+| `outerRadius` | Required for `annular-sector`: outer radius from the +Y axis, finite and > 0, otherwise `invalid-dimensions` on `outerRadius`; must exceed `innerRadius`. |
+| `spanDegrees` | Required for `annular-sector`: angular span in degrees, finite with `0 < spanDegrees ≤ 360`, otherwise `invalid-dimensions` on `spanDegrees`. Angle 0 is +X increasing toward +Z; `360` is a complete welded ring. |
+| `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box`, the axial variants, `airfoil`, `helix` and `annular-sector` only the side/band faces (including lathe pole fans; caps stay flat — for `annular-sector` the top/bottom/walls only, radial caps flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
 
 **Geometry (superellipsoid).** Latitude φ runs over `rings` intervals
 from −90° to 90°; longitude θ wraps over `segments` intervals about +Y
@@ -2045,6 +2050,52 @@ band splits deterministically along its first-to-third diagonal
 (corners 0–2) into two triangles; the two cap ngons are planar and
 stay whole. The example above has 102 vertices and 194 faces. With
 `smoothShading` the sweep bands are smooth and the caps stay flat.
+
+**Geometry (annular-sector, D08).** Concentric stations about +Y:
+angle 0 is +X increasing toward +Z, station `i` at
+`spanDegrees · i / segments` with corners at `(innerRadius·cos θ, ±height/2, innerRadius·sin θ)` and
+`(outerRadius·cos θ, ±height/2, outerRadius·sin θ)` — the height is
+centred on the origin. Four shared corners per station serve the
+top, bottom, inner-wall and outer-wall quads of both neighbouring
+intervals (no duplicated corner vertices). Requires
+`0 < innerRadius < outerRadius` (equal or inverted radii reject as
+`invalid-dimensions` on `outerRadius`) and `0 < spanDegrees ≤ 360`;
+`width`/`depth` are forbidden. `segments` is 1–256 with each
+interval strictly below 180° (`spanDegrees/segments ≥ 180` rejects as
+`invalid-segments` on `segments` — so a full ring needs at least 3).
+A partial span keeps `segments + 1` stations and closes both radial
+ends with one quad each; a `360°` span welds by index — `segments`
+stations, the last interval wraps to station 0, no duplicated seam
+ring and no coincident end caps. Faces wind outward: top `+Y`,
+bottom `−Y`, outer wall radially out, inner wall toward the axis
+(into the bore cavity), radial caps along their outward tangential
+directions. With `smoothShading` the top/bottom/wall quads are
+smooth and the radial caps stay flat. Example (quarter-annulus):
+
+```json
+{
+  "type": "create-shape",
+  "shape": "annular-sector",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "innerRadius": 1,
+  "outerRadius": 3,
+  "height": 2,
+  "spanDegrees": 90,
+  "segments": 8
+}
+```
+
+A full ring is the same command with `"spanDegrees": 360` (and at
+least 3 segments). A flat torus-like ring here is an annular plate,
+not a tube — a torus remains `create-arc` with `spanDegrees: 360`.
+
+**Counts (annular-sector, exact).** Stations `segments + 1`
+(partial) or `segments` (full): vertices `4 · stations`; faces
+`4 · segments + 2` (partial, both radial caps included) or
+`4 · segments` (full, no caps); corners `16 · segments + 8` or
+`16 · segments`. Every face is a planar quad. The example above has
+36 vertices and 34 faces; a 12-segment full ring has 48 vertices and
+48 faces.
 
 **Budgets.** Counts are arithmetic-only and preflighted before any
 vertex or face array is allocated, against the shared expansion
