@@ -1,17 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import { createProject, type PartRecord, type ProjectDocument } from '../editor/document'
 import { EditorSession } from '../editor/session'
+import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 import {
   MAX_GENERATED_MESH_COORDINATE,
   MAX_GENERATED_MESH_CORNERS,
+  MAX_GENERATED_MESH_FACE_CORNERS,
   MAX_GENERATED_MESH_FACES,
   MAX_GENERATED_MESH_VERTICES,
+  MIN_GENERATED_MESH_FACE_CORNERS,
 } from '../editor/generatedMesh'
 import {
   MAX_MESH_COORDINATE,
   MAX_MESH_CORNERS,
+  MAX_MESH_FACE_INDICES,
   MAX_MESH_FACES,
   MAX_MESH_VERTICES,
+  MIN_MESH_FACE_INDICES,
 } from './editBatchDeclarations'
 import { validateEditBatch } from './editDsl'
 import { createLiveEditorApi } from './liveEditorApi'
@@ -90,6 +95,10 @@ describe('add-mesh constants', () => {
     expect(MAX_MESH_VERTICES).toBe(8192)
     expect(MAX_MESH_FACES).toBe(4096)
     expect(MAX_MESH_CORNERS).toBe(16384)
+    expect(MIN_MESH_FACE_INDICES).toBe(MIN_GENERATED_MESH_FACE_CORNERS)
+    expect(MAX_MESH_FACE_INDICES).toBe(MAX_GENERATED_MESH_FACE_CORNERS)
+    expect(MIN_MESH_FACE_INDICES).toBe(3)
+    expect(MAX_MESH_FACE_INDICES).toBe(32)
   })
 })
 
@@ -129,12 +138,19 @@ describe('add-mesh DSL validation', () => {
     ])
   })
 
-  it('rejects faces without exactly three indices', () => {
-    for (const indices of [[0, 1], [0, 1, 2, 3], []]) {
+  it('rejects faces outside the 3-32 loop range and accepts a quad loop shape', () => {
+    for (const indices of [
+      [0, 1],
+      [],
+      Array.from({ length: 33 }, (_, i) => i),
+    ]) {
       expect(validateEditBatch(wrap(meshCommand({ faces: [{ indices }] })))).toEqual([
         expect.objectContaining({ code: 'invalid-mesh', path: 'commands[0].faces[0].indices' }),
       ])
     }
+    expect(
+      validateEditBatch(wrap(meshCommand({ faces: [{ indices: [0, 1, 2, 3] }] }))),
+    ).toEqual([])
   })
 
   it('rejects non-integer, negative and non-finite index/vertex data', () => {
@@ -608,5 +624,136 @@ describe('add-mesh planner', () => {
     expect(asyncReject).toEqual(syncReject)
     expect(badAsync.session.document.parts).toHaveLength(0)
     expect(badAsync.session.revision).toBe(0)
+  })
+
+  it('demo: concave pentagon via execute stays one native face, triangulates to n-2, stays editable', () => {
+    const { session, api } = setup()
+    const vertices = [
+      [0, 0, 0],
+      [3, 0, 0],
+      [3, 2, 0],
+      [1, 1, 0],
+      [0, 2, 0],
+    ]
+    const result = api.execute(
+      batchOf([
+        meshCommand({
+          name: 'ConcavePanel',
+          vertices,
+          faces: [{ indices: [0, 1, 2, 3, 4] }],
+        }),
+      ]),
+    )
+    expect(result.ok).toBe(true)
+    const part = findPart(session.document, 'part-mesh-r0-0')
+    expect(part.mesh.faces).toHaveLength(1)
+    expect(part.mesh.faces[0].id).toBe('part-mesh-r0-0-f0')
+    expect(part.mesh.faces[0].vertexIds).toEqual([
+      'part-mesh-r0-0-v0',
+      'part-mesh-r0-0-v1',
+      'part-mesh-r0-0-v2',
+      'part-mesh-r0-0-v3',
+      'part-mesh-r0-0-v4',
+    ])
+
+    // Render/export triangulation evidence: n-2 = 3 non-degenerate
+    // triangles whose double areas sum to the loop double area (9).
+    const points = vertices.map(([x, y, z]) => ({ x, y, z }))
+    const normal = faceNormal(points)
+    expect(normal).not.toBeNull()
+    const triangles = triangulateFace(points, normal!)
+    expect(triangles).toHaveLength(3)
+    let doubleAreaSum = 0
+    for (const [a, b, c] of triangles) {
+      const cross =
+        (points[b].x - points[a].x) * (points[c].y - points[a].y) -
+        (points[b].y - points[a].y) * (points[c].x - points[a].x)
+      expect(cross).toBeGreaterThan(0)
+      doubleAreaSum += cross
+    }
+    expect(doubleAreaSum).toBeCloseTo(9)
+    console.log(
+      `demo concave panel: faces=${part.mesh.faces.length} corners=${part.mesh.faces[0].vertexIds.length} triangles=${triangles.length} doubleAreaSum=${doubleAreaSum}`,
+    )
+
+    // The imported/generated loop stays editable: a later transform edits
+    // the part in place and leaves the single native face untouched.
+    const moved = api.execute(
+      batchOf(
+        [
+          {
+            type: 'transform-part',
+            partId: 'part-mesh-r0-0',
+            position: { x: 5, y: 0, z: 0 },
+          },
+        ],
+        1,
+      ),
+    )
+    expect(moved.ok).toBe(true)
+    const movedPart = findPart(session.document, 'part-mesh-r0-0')
+    expect(movedPart.position).toEqual({ x: 5, y: 0, z: 0 })
+    expect(movedPart.mesh.faces[0].vertexIds).toEqual(part.mesh.faces[0].vertexIds)
+
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document.parts).toHaveLength(0)
+  })
+
+  it('planner rejects a 33-corner loop untouched', () => {
+    const { session, api } = setup()
+    const vertices = Array.from({ length: 33 }, (_, i) => {
+      const angle = (i / 33) * 2 * Math.PI
+      return [2 * Math.cos(angle), 2 * Math.sin(angle), 0]
+    })
+    const result = api.execute(
+      batchOf([
+        meshCommand({
+          vertices,
+          faces: [{ indices: Array.from({ length: 33 }, (_, i) => i) }],
+        }),
+      ]),
+    )
+    expect(result).toMatchObject({
+      ok: false,
+      issues: [
+        expect.objectContaining({
+          code: 'invalid-mesh',
+          path: 'commands[0].faces[0].indices',
+        }),
+      ],
+    })
+    expect(session.document.parts).toHaveLength(0)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('planner rejects a self-intersecting bow-tie loop untouched', () => {
+    const { session, api } = setup()
+    const result = api.execute(
+      batchOf([
+        meshCommand({
+          vertices: [
+            [0, 0, 0],
+            [3, 3, 0],
+            [3, 0, 0],
+            [0, 1, 0],
+          ],
+          faces: [{ indices: [0, 1, 2, 3] }],
+        }),
+      ]),
+    )
+    expect(result).toMatchObject({
+      ok: false,
+      issues: [
+        expect.objectContaining({
+          code: 'invalid-topology',
+          path: 'commands[0].faces[0].indices',
+        }),
+      ],
+    })
+    expect(session.document.parts).toHaveLength(0)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
   })
 })

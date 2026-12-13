@@ -62,7 +62,7 @@
  * - `loft-profile` creates a tapered body through corresponding CCW
  *   profile rings at strictly increasing z (equal point counts, no
  *   resampling; cross-station self-intersection is not detected).
- * - `add-mesh` creates one editable part from indexed triangles
+ * - `add-mesh` creates one editable part from indexed triangles/loops
  *   (exactly three indices per face in this step; count-first budget
  *   preflight, then shared-builder topology validation).
  * - `create-paint-sheet` allocates a fresh arbitrary-UV sheet (imported
@@ -193,7 +193,8 @@ import {
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
   ADD_MESH_DECLARATION,
-  MESH_FACE_INDICES,
+  MAX_MESH_FACE_INDICES,
+  MIN_MESH_FACE_INDICES,
   CREATE_PAINT_SHEET_DECLARATION,
   ALLOCATE_FACE_REGION_DECLARATION,
   PROJECT_UV_DECLARATION,
@@ -2692,7 +2693,7 @@ export interface AddMeshFaceCommand {
 }
 
 /**
- * Create one editable part from an indexed triangle list.
+ * Create one editable part from an indexed triangle/loop list.
  *
  * Placement follows `add-part` exactly; the part id is deterministic
  * (`part-mesh-r{baseRevision}-{index}`), vertex ids are `${partId}-v{i}`
@@ -2700,7 +2701,8 @@ export interface AddMeshFaceCommand {
  * suffix-shifted deterministically when any candidate id is occupied
  * document-wide). `vertices` are part-local finite `[x, y, z]` triples
  * (|component| <= 1,000,000) addressed by zero-based indices; every face
- * carries exactly three distinct indices in this step. The planner
+ * carries one ordered loop of 3-32 distinct indices, stored as a single
+ * native face with corners preserved in order. The planner
  * counts vertices/faces/corners first (8192 / 4096 / 16384 per mesh),
  * then the shared generated-mesh builder validates geometry and
  * indexed-map topology (no unreferenced vertices, duplicate faces,
@@ -2724,7 +2726,7 @@ export interface AddMeshCommand {
   parentGroupId?: string | null
   /** Part-local vertex triples addressed (zero-based) by face indices. */
   vertices: [number, number, number][]
-  /** Triangles in winding order; exactly three indices each. */
+  /** Loops in winding order; 3-32 indices each, stored as one native face. */
   faces: AddMeshFaceCommand[]
 }
 
@@ -14049,14 +14051,18 @@ function validateAddMesh(
       }
       validateKnownFields(face, ADD_MESH_FACE_FIELDS, facePath, commandIndex, issues)
       const indices: unknown = face.indices
-      if (!Array.isArray(indices) || indices.length !== MESH_FACE_INDICES) {
+      if (
+        !Array.isArray(indices) ||
+        indices.length < MIN_MESH_FACE_INDICES ||
+        indices.length > MAX_MESH_FACE_INDICES
+      ) {
         issues.push(
           issue(
             'invalid-mesh',
             `${facePath}.indices`,
             commandIndex,
             `faces[${f}].indices`,
-            `expected faces[${f}].indices to have exactly ${MESH_FACE_INDICES} indices in this step`,
+            `expected faces[${f}].indices to hold between ${MIN_MESH_FACE_INDICES} and ${MAX_MESH_FACE_INDICES} indices`,
           ),
         )
       } else {

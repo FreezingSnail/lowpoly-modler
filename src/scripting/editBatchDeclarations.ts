@@ -361,19 +361,22 @@ export const MIN_LOFT_POINTS = 3
 export const MAX_LOFT_POINTS = 32
 
 /**
- * `add-mesh` budgets (G02, design section B). Mirrors
+ * `add-mesh` budgets (G02/G03, design section B). Mirrors
  * `MAX_GENERATED_MESH_VERTICES` / `MAX_GENERATED_MESH_FACES` /
- * `MAX_GENERATED_MESH_CORNERS` / `MAX_GENERATED_MESH_COORDINATE` in
+ * `MAX_GENERATED_MESH_CORNERS` / `MAX_GENERATED_MESH_COORDINATE` /
+ * `MIN_GENERATED_MESH_FACE_CORNERS` / `MAX_GENERATED_MESH_FACE_CORNERS` in
  * `src/editor/generatedMesh.ts` (kept dependency-free here so the generator
  * can evaluate this module); `addMesh.test.ts` pins the two sets equal.
- * G02 accepts exactly three indices per face; the corner cap therefore
- * bounds a mesh before the shared expansion budgets apply on top.
+ * Each face is one ordered simple planar loop of 3-32 corners stored as a
+ * single native face; the mesh corner cap bounds a mesh before the shared
+ * expansion budgets apply on top.
  */
 export const MAX_MESH_VERTICES = 8192
 export const MAX_MESH_FACES = 4096
 export const MAX_MESH_CORNERS = 16384
 export const MAX_MESH_COORDINATE = 1_000_000
-export const MESH_FACE_INDICES = 3
+export const MIN_MESH_FACE_INDICES = 3
+export const MAX_MESH_FACE_INDICES = 32
 
 /**
  * `create-paint-sheet` size caps (lowpoly-modler-1fa.1). One sheet is at
@@ -3429,7 +3432,7 @@ export const LOFT_PROFILE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable lofted part: corresponding profile rings at strictly increasing local z connected in order as a single part with stable deterministic ids derived from the generated part id (`part-loft-r{baseRevision}-{index}`: `-vertex-ring-{station}-{j}`, faces `-face-band-{segment}-{j}`, caps `-face-cap-start|end`). Ring vertex j at station i is (points[j].x, points[j].y, z_i). Band quads use the loop [ring_i[j], ring_i[next], ring_{i+1}[next], ring_{i+1}[j]], facing outward for counter-clockwise stations; nonplanar quads are stored as quad records and split along the (i,j)-(i+1,j+1) diagonal (the exporter fan diagonal). Capped ends are single coplanar ngon faces (start reversed, normal -Z; end in ring order, normal +Z). LIMITED CHECKING: only per-station polygons are validated — cross-station self-intersection from twisted correspondences is NOT detected and can produce self-intersecting bands. Face count: (stations-1) x points band quads plus 2 cap ngons; vertex count: stations x points. Position/rotation/scale follow add-part exactly; station coordinates are part-local. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands); over-budget input rejects with expansion-budget-exceeded on stations and leaves the document unchanged. The whole loft is one undo step.',
 }
 
-/** `add-mesh`: one editable part built from indexed triangles (G02). */
+/** `add-mesh`: one editable part built from indexed triangles/loops (G02/G03). */
 export const ADD_MESH_DECLARATION: EditCommandDeclaration = {
   type: 'add-mesh',
   schemaName: 'addMesh',
@@ -3446,18 +3449,18 @@ export const ADD_MESH_DECLARATION: EditCommandDeclaration = {
       required: true,
       kind: 'meshVertexList',
       description:
-        'Part-local [x, y, z] triples (finite, absolute component at most 1000000 in the planner): at most 8192 vertices in one mesh (expansion-budget-exceeded counts preflight before any geometry work). Zero-based face indices address this list; unreferenced vertices reject invalid-topology. Larger loops are a later step: every face here carries exactly three indices.',
+        'Part-local [x, y, z] triples (finite, absolute component at most 1000000 in the planner): at most 8192 vertices in one mesh (expansion-budget-exceeded counts preflight before any geometry work). Zero-based face indices address this list; unreferenced vertices reject invalid-topology. Every face carries one ordered loop of 3-32 indices, stored verbatim as a single native face.',
     },
     {
       name: 'faces',
       required: true,
       kind: 'meshFaceList',
       description:
-        'Triangles {indices, baseColor?, smoothShading?}: indices holds exactly three distinct zero-based vertex indices in winding order; baseColor (a solid RGBA tuple) overrides the mesh baseColor for that face, smoothShading when true tags the stored face smooth. At most 4096 faces and 16384 corners in one mesh; count-first preflight rejects over-budget input with expansion-budget-exceeded before building anything. Degenerate triangles, duplicate faces (even rotated or reversed), edges with over two incident faces, same-direction shared edges and disconnected vertex fans reject invalid-topology; boundary edges and disconnected components with disjoint indices are allowed.',
+        'Loops {indices, baseColor?, smoothShading?}: indices holds 3-32 distinct zero-based vertex indices in winding order forming one simple planar polygon, stored as a single native face with its corners preserved in order (concave loops and collinear boundary corners included when triangulable); baseColor (a solid RGBA tuple) overrides the mesh baseColor for that face, smoothShading when true tags the stored face smooth. At most 4096 faces and 16384 corners in one mesh; count-first preflight rejects over-budget input with expansion-budget-exceeded before building anything. Zero-length or degenerate loops, nonplanar loops, folded/backtracking corners, self-intersecting (crossing/touching non-adjacent) edges, duplicate loops (even rotated or reversed), triangulation that does not yield n-2 non-degenerate triangles covering every corner and boundary edge, edges with over two incident faces, same-direction shared edges and disconnected vertex fans reject invalid-topology; boundary edges and disconnected components with disjoint indices are allowed.',
     },
   ],
   description:
-    'Creates one editable part from an indexed triangle list as a single part with stable deterministic ids derived from the generated part id (`part-mesh-r{baseRevision}-{index}`: vertices `-v{inputIndex}`, faces `-f{inputIndex}`, both suffix-collision-shifted as a whole prefix when any candidate id is occupied document-wide). Position/rotation/scale/name/baseColor/parentGroupId follow add-part exactly (position required; defaults identity rotation, unit scale, zero pivot, name "Mesh", the default primitive colour); a face baseColor overrides the mesh baseColor, and smoothShading is stored only when true. Vertices are part-local finite triples (|component| <= 1000000) addressed by zero-based indices; faces carry exactly three distinct indices in this step. The planner counts vertices/faces/corners first (caps 8192 vertices, 4096 faces, 16384 corners per mesh), then validates structure, geometry and indexed-map topology through the shared generated-mesh builder (unreferenced vertices, repeated corners, degenerate or zero-length faces, duplicate faces even rotated/reversed, an edge with over two incident faces, a shared edge walked twice in the same direction, and bow-tie vertex fans reject; boundary edges and disconnected components with disjoint indices are allowed, with no welding or orientation reversal). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary and loft commands, charged exactly once); over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Affected ids report the new part (and its parent group when parented). The whole mesh is one undo step.',
+    'Creates one editable part from an indexed triangle/loop list as a single part with stable deterministic ids derived from the generated part id (`part-mesh-r{baseRevision}-{index}`: vertices `-v{inputIndex}`, faces `-f{inputIndex}`, both suffix-collision-shifted as a whole prefix when any candidate id is occupied document-wide). Position/rotation/scale/name/baseColor/parentGroupId follow add-part exactly (position required; defaults identity rotation, unit scale, zero pivot, name "Mesh", the default primitive colour); a face baseColor overrides the mesh baseColor, and smoothShading is stored only when true. Vertices are part-local finite triples (|component| <= 1000000) addressed by zero-based indices; each face is one ordered loop of 3-32 distinct indices stored as a single native face with corners preserved in order (a concave five-corner panel stays one selectable face; it triangulates to n-2 triangles for render/export). The planner counts vertices/faces/corners first (caps 8192 vertices, 4096 faces, 16384 corners per mesh), then validates structure, geometry and indexed-map topology through the shared generated-mesh builder (unreferenced vertices, repeated corners, zero-length/degenerate/nonplanar/self-intersecting/folded loops, duplicate loops even rotated or reversed, triangulation coverage failures, an edge with over two incident faces, a shared edge walked twice in the same direction, and bow-tie vertex fans reject; boundary edges and disconnected components with disjoint indices are allowed, with no welding or orientation reversal). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary and loft commands, charged exactly once); over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Affected ids report the new part (and its parent group when parented). The whole mesh is one undo step.',
 }
 
 /** `create-paint-sheet`: fresh arbitrary-UV texture + first mapped face. */
@@ -4356,7 +4359,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'add-mesh',
-    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document: unknown-group, or invalid-parent for a part id). vertices is a required list of [x, y, z] triples and faces a required list of exact {indices, baseColor?, smoothShading?} records (unknown/missing fields and malformed shapes reject invalid-mesh at shape validation): every vertex component must be finite (invalid-mesh on vertices[i][k]) and within the planner coordinate bound, every indices list must hold exactly three zero-based safe integers (invalid-mesh), and face baseColor/smoothShading follow the usual colour/boolean rules. Before any geometry work the planner counts raw vertices/faces/corners and preflights the per-mesh caps (8192 vertices, 4096 faces, 16384 corners) plus the shared expansion budgets summed with earlier batch commands; over-budget rejects with expansion-budget-exceeded (on vertices/faces) and publishes nothing. The shared generated-mesh builder then rejects structural problems with invalid-mesh and topology/geometry problems (unreferenced vertices, repeated corners, zero-length or degenerate faces, duplicate faces even rotated or reversed, an edge with over two incident faces, a shared edge walked twice in one direction, disconnected vertex fans) with invalid-topology, paths rooted at commands[i]. Boundary edges and disconnected components with disjoint indices are allowed; no welding or orientation reversal. The part id is generated exactly as add-part with the mesh prefix (`part-mesh-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive from it as `-vN`/`-fN` in input order, suffix-shifted as a whole prefix on any document-wide collision. Affected reports the new part (and its parent group when parented); expansion is charged exactly once through the shared ledger.',
+    rule: 'position is a required strict finite vec3 and rotation/scale/name/baseColor/parentGroupId follow add-part exactly (non-null parentGroupId must name an existing group in the working document: unknown-group, or invalid-parent for a part id). vertices is a required list of [x, y, z] triples and faces a required list of exact {indices, baseColor?, smoothShading?} records (unknown/missing fields and malformed shapes reject invalid-mesh at shape validation): every vertex component must be finite (invalid-mesh on vertices[i][k]) and within the planner coordinate bound, every indices list must hold 3-32 zero-based safe integers in winding order (invalid-mesh outside that range), and face baseColor/smoothShading follow the usual colour/boolean rules. Before any geometry work the planner counts raw vertices/faces/corners and preflights the per-mesh caps (8192 vertices, 4096 faces, 16384 corners) plus the shared expansion budgets summed with earlier batch commands; over-budget rejects with expansion-budget-exceeded (on vertices/faces) and publishes nothing. The shared generated-mesh builder then rejects structural problems with invalid-mesh and topology/geometry problems (unreferenced vertices, repeated corners, zero-length/degenerate/nonplanar/folded/self-intersecting loops, duplicate loops even rotated or reversed, triangulation coverage failures, an edge with over two incident faces, a shared edge walked twice in one direction, disconnected vertex fans) with invalid-topology, paths rooted at commands[i]. Each accepted loop is stored as one native face with corners preserved in order and must triangulate to n-2 non-degenerate triangles covering every corner and directed boundary edge. Boundary edges and disconnected components with disjoint indices are allowed; no welding or orientation reversal. The part id is generated exactly as add-part with the mesh prefix (`part-mesh-r{baseRevision}-{index}`, collision-suffixed deterministically); vertex/face ids derive from it as `-vN`/`-fN` in input order, suffix-shifted as a whole prefix on any document-wide collision. Affected reports the new part (and its parent group when parented); expansion is charged exactly once through the shared ledger.',
   },
   {
     command: 'create-paint-sheet',
@@ -4964,8 +4967,8 @@ function meshFaceListSchema(): Record<string, unknown> {
       properties: {
         indices: {
           type: 'array',
-          minItems: MESH_FACE_INDICES,
-          maxItems: MESH_FACE_INDICES,
+          minItems: MIN_MESH_FACE_INDICES,
+          maxItems: MAX_MESH_FACE_INDICES,
           items: { type: 'integer', minimum: 0 },
         },
         baseColor: refSchema('color'),

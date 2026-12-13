@@ -1,5 +1,6 @@
 /**
- * G01: build editable native parts from indexed triangles.
+ * G01/G03: build editable native parts from indexed triangles and simple
+ * planar polygon loops (3-32 corners per face, stored as one native face).
  *
  * Pure `MeshInput -> PartRecord` builder beside `primitives.ts`, using the
  * existing native shapes (transform, RGBA, solid faces, `createPart`). It is
@@ -17,10 +18,16 @@
  *    an over-budget input is rejected before validation or allocation.
  * 2. Structural checks: name/transform/colours, finite local triples bounded
  *    by {@link MAX_GENERATED_MESH_COORDINATE}, safe in-range indices,
- *    exactly three distinct corners per face (G01 triangles; loops are G03).
- * 3. Geometry: zero-length edges and degenerate (near-zero double-area)
- *    triangles, with the design tolerances (length `1e-7 * d`, double-area
- *    `1e-10 * d^2`, `d = max(1, face bounding-box diagonal)`).
+ *    3-32 distinct corners per face (ordered native loop corners preserved
+ *    verbatim; no automatic welding or orientation reversal).
+ * 3. Geometry per loop, with the design tolerances (length `1e-7 * d`,
+ *    double-area `1e-10 * d^2`, `d = max(1, face bounding-box diagonal)`):
+ *    zero-length edges, Newell-plane planarity, dominant-axis projection,
+ *    folded (backtracking) corners, inclusive non-adjacent segment
+ *    intersections, and triangulation coverage through the shared editor
+ *    triangulator (exactly `n-2` non-degenerate triangles, every loop
+ *    corner and directed boundary edge covered, area/winding sane).
+ *    Crossing or folded loops therefore fail before triangulation.
  * 4. Topology over indexed maps: no unreferenced vertices, no duplicate
  *    faces (even rotated or reversed), no edge with more than two incident
  *    faces, no shared edge walked twice in the same direction, and a single
@@ -48,12 +55,13 @@ import {
   type SolidFace,
   type Vec3,
 } from './document'
+import { faceProjection, triangulateFace } from './faceGeometry'
 import { DEFAULT_PRIMITIVE_BASE_COLOR } from './primitives'
 
 /** One local-space vertex position as an `[x, y, z]` triple. */
 export type Triple = [number, number, number]
 
-/** One triangular face: exactly three vertex indices in G01. */
+/** One face loop: 3-32 distinct vertex indices in winding order (G03). */
 export interface MeshFaceInput {
   indices: number[]
   baseColor?: Rgba
@@ -61,7 +69,7 @@ export interface MeshFaceInput {
   smoothShading?: boolean
 }
 
-/** Indexed-triangle input for one generated part (design `MeshInput`). */
+/** Indexed-mesh input for one generated part (design `MeshInput`). */
 export interface MeshInput {
   name?: string
   position: Vec3
@@ -80,10 +88,13 @@ export const MAX_GENERATED_MESH_FACES = 4096
 export const MAX_GENERATED_MESH_CORNERS = 16384
 /** Largest accepted absolute local vertex component. */
 export const MAX_GENERATED_MESH_COORDINATE = 1_000_000
+/** Fewest corners in one face loop (a triangle). */
+export const MIN_GENERATED_MESH_FACE_CORNERS = 3
+/** Most corners in one face loop (design section B: 3-32 per face). */
+export const MAX_GENERATED_MESH_FACE_CORNERS = 32
 
 const DEFAULT_MESH_NAME = 'Mesh'
 const MIN_GENERATED_MESH_VERTICES = 3
-const FACE_CORNER_COUNT = 3
 
 export type GeneratedMeshIssueReason =
   | 'invalid-mesh'
@@ -126,7 +137,7 @@ export interface BuildGeneratedPartOptions {
 }
 
 interface NormalizedFace {
-  indices: readonly [number, number, number]
+  indices: readonly number[]
   baseColor: Rgba
   smoothShading: boolean
 }
@@ -231,8 +242,8 @@ function readVec3Field(
 /**
  * Raw vertex/face/corner counts of a mesh input, or null when `vertices` or
  * `faces` is not an array. Corners are charged from the raw index lists
- * (a non-array `indices` counts as one G01 triangle), matching the builder's
- * count-first preflight so adapters can budget before building.
+ * (a non-array `indices` counts as one minimum 3-corner loop), matching the
+ * builder's count-first preflight so adapters can budget before building.
  */
 export function countGeneratedMeshInput(
   input: unknown,
@@ -245,7 +256,7 @@ export function countGeneratedMeshInput(
     if (isRecord(face) && Array.isArray(face.indices)) {
       corners += face.indices.length
     } else {
-      corners += FACE_CORNER_COUNT
+      corners += MIN_GENERATED_MESH_FACE_CORNERS
     }
     if (corners > MAX_GENERATED_MESH_CORNERS) {
       // Counts above the cap are only used for rejection; stop charging.
@@ -254,6 +265,296 @@ export function countGeneratedMeshInput(
     }
   }
   return { vertices: vertices.length, faces: faces.length, corners }
+}
+
+interface ProjectedPoint {
+  x: number
+  y: number
+}
+
+function cross2Point(a: ProjectedPoint, b: ProjectedPoint, c: ProjectedPoint): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+/** Inclusive on-segment test (q on segment pr), expanded by `coordinateEps`. */
+function onSegmentInclusive(
+  p: ProjectedPoint,
+  q: ProjectedPoint,
+  r: ProjectedPoint,
+  coordinateEps: number,
+): boolean {
+  return (
+    q.x >= Math.min(p.x, r.x) - coordinateEps &&
+    q.x <= Math.max(p.x, r.x) + coordinateEps &&
+    q.y >= Math.min(p.y, r.y) - coordinateEps &&
+    q.y <= Math.max(p.y, r.y) + coordinateEps
+  )
+}
+
+/** Inclusive segment intersection: strict crossings plus endpoint touches. */
+function segmentsIntersectInclusive(
+  a: ProjectedPoint,
+  b: ProjectedPoint,
+  c: ProjectedPoint,
+  d: ProjectedPoint,
+  crossEps: number,
+  coordinateEps: number,
+): boolean {
+  const orient = (p: ProjectedPoint, q: ProjectedPoint, r: ProjectedPoint): number => {
+    const value = cross2Point(p, q, r)
+    return value > crossEps ? 1 : value < -crossEps ? -1 : 0
+  }
+  const o1 = orient(a, b, c)
+  const o2 = orient(a, b, d)
+  const o3 = orient(c, d, a)
+  const o4 = orient(c, d, b)
+  if (o1 * o2 < 0 && o3 * o4 < 0) return true
+  if (o1 === 0 && onSegmentInclusive(a, c, b, coordinateEps)) return true
+  if (o2 === 0 && onSegmentInclusive(a, d, b, coordinateEps)) return true
+  if (o3 === 0 && onSegmentInclusive(c, a, d, coordinateEps)) return true
+  if (o4 === 0 && onSegmentInclusive(c, b, d, coordinateEps)) return true
+  return false
+}
+
+/** Canonical duplicate key: smallest rotation in either traversal direction. */
+function canonicalCycleKey(loop: readonly number[]): string {
+  const n = loop.length
+  let best: string | null = null
+  for (const direction of [1, -1] as const) {
+    for (let start = 0; start < n; start += 1) {
+      const rotated: number[] = []
+      for (let step = 0; step < n; step += 1) {
+        rotated.push(loop[(((start + direction * step) % n) + n) % n])
+      }
+      const key = rotated.join(',')
+      if (best === null || key < best) best = key
+    }
+  }
+  return best ?? ''
+}
+
+interface LoopValidationIssue {
+  reason: GeneratedMeshIssueReason
+  message: string
+}
+
+/**
+ * Validate one ordered face loop is a simple planar polygon (design G):
+ * zero-length edges, Newell area/plane, dominant projection, folded
+ * backtracking corners, inclusive non-adjacent segment intersections, then
+ * shared-triangulator coverage (n-2 non-degenerate triangles covering every
+ * corner, every directed boundary edge once, with sane area/winding).
+ * Returns the first problem, or null when the loop is acceptable.
+ */
+function validateSimplePolygonLoop(
+  points: readonly Vec3[],
+  indices: readonly number[],
+  faceIndex: number,
+): LoopValidationIssue | null {
+  const n = points.length
+  const fail = (message: string): LoopValidationIssue => ({
+    reason: 'invalid-topology',
+    message,
+  })
+
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let minZ = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  let maxZ = Number.NEGATIVE_INFINITY
+  for (const point of points) {
+    minX = Math.min(minX, point.x)
+    minY = Math.min(minY, point.y)
+    minZ = Math.min(minZ, point.z)
+    maxX = Math.max(maxX, point.x)
+    maxY = Math.max(maxY, point.y)
+    maxZ = Math.max(maxZ, point.z)
+  }
+  const diagonal = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ)
+  const d = Math.max(1, diagonal)
+  const lengthTolerance = 1e-7 * d
+  const doubleAreaTolerance = 1e-10 * d * d
+
+  for (let e = 0; e < n; e += 1) {
+    const p = points[e]
+    const q = points[(e + 1) % n]
+    const length = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z)
+    if (length < lengthTolerance) {
+      return fail(
+        `faces[${faceIndex}] has a zero-length edge between vertices ${indices[e]} and ${indices[(e + 1) % n]} (length ${length} below tolerance ${lengthTolerance})`,
+      )
+    }
+  }
+
+  // Newell normal (its length is the polygon double area when planar).
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  for (let i = 0; i < n; i += 1) {
+    const a = points[i]
+    const b = points[(i + 1) % n]
+    nx += (a.y - b.y) * (a.z + b.z)
+    ny += (a.z - b.z) * (a.x + b.x)
+    nz += (a.x - b.x) * (a.y + b.y)
+  }
+  const newellLength = Math.hypot(nx, ny, nz)
+  if (newellLength < doubleAreaTolerance) {
+    return fail(
+      `faces[${faceIndex}] is degenerate: double area ${newellLength} is below tolerance ${doubleAreaTolerance}`,
+    )
+  }
+  const normal: Vec3 = { x: nx / newellLength, y: ny / newellLength, z: nz / newellLength }
+
+  const origin = points[0]
+  for (let i = 1; i < n; i += 1) {
+    const deviation =
+      (points[i].x - origin.x) * normal.x +
+      (points[i].y - origin.y) * normal.y +
+      (points[i].z - origin.z) * normal.z
+    if (Math.abs(deviation) > lengthTolerance) {
+      return fail(
+        `faces[${faceIndex}] is nonplanar: corner ${indices[i]} deviates ${Math.abs(deviation)} from the Newell plane (tolerance ${lengthTolerance})`,
+      )
+    }
+  }
+
+  const projected = points.map(faceProjection(normal))
+  const crossEps = 1e-12 * d * d
+  const coordinateEps = 1e-9 * d
+
+  let projectedDoubleArea = 0
+  for (let i = 0; i < n; i += 1) {
+    const a = projected[i]
+    const b = projected[(i + 1) % n]
+    projectedDoubleArea += a.x * b.y - b.x * a.y
+  }
+  if (Math.abs(projectedDoubleArea) < doubleAreaTolerance) {
+    return fail(
+      `faces[${faceIndex}] is degenerate: projected double area ${Math.abs(projectedDoubleArea)} is below tolerance ${doubleAreaTolerance}`,
+    )
+  }
+  const winding = Math.sign(projectedDoubleArea)
+
+  // Adjacent collinear corners may continue forward (preserved chains) but
+  // must not fold back over the previous edge.
+  for (let i = 0; i < n; i += 1) {
+    const prev = projected[(i - 1 + n) % n]
+    const current = projected[i]
+    const next = projected[(i + 1) % n]
+    if (Math.abs(cross2Point(prev, current, next)) <= crossEps) {
+      const dot =
+        (current.x - prev.x) * (next.x - current.x) +
+        (current.y - prev.y) * (next.y - current.y)
+      if (dot < -crossEps) {
+        return fail(
+          `faces[${faceIndex}] is folded at vertex ${indices[i]}: the loop backtracks over its previous edge`,
+        )
+      }
+    }
+  }
+
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i + 1; j < n; j += 1) {
+      const adjacent = j === i + 1 || (i === 0 && j === n - 1)
+      if (adjacent) continue
+      const intersects = segmentsIntersectInclusive(
+        projected[i],
+        projected[(i + 1) % n],
+        projected[j],
+        projected[(j + 1) % n],
+        crossEps,
+        coordinateEps,
+      )
+      if (intersects) {
+        return fail(
+          `faces[${faceIndex}] is self-intersecting: edges ${i} (${indices[i]}->${indices[(i + 1) % n]}) and ${j} (${indices[j]}->${indices[(j + 1) % n]}) intersect`,
+        )
+      }
+    }
+  }
+
+  let triangles: Array<readonly [number, number, number]>
+  try {
+    triangles = triangulateFace(points, normal)
+  } catch {
+    return fail(`faces[${faceIndex}] could not be triangulated`)
+  }
+  if (triangles.length !== n - 2) {
+    return fail(
+      `faces[${faceIndex}] triangulation produced ${triangles.length} triangles, expected ${n - 2}; every loop corner must be preserved`,
+    )
+  }
+
+  const directedEdges = new Map<string, number>()
+  const cornerUsed = new Array<boolean>(n).fill(false)
+  let triangulatedDoubleArea = 0
+  for (let t = 0; t < triangles.length; t += 1) {
+    const [ia, ib, ic] = triangles[t]
+    if (
+      ia === ib || ib === ic || ia === ic ||
+      ia < 0 || ib < 0 || ic < 0 || ia >= n || ib >= n || ic >= n
+    ) {
+      return fail(`faces[${faceIndex}] triangulation produced a degenerate triangle ${t}`)
+    }
+    cornerUsed[ia] = true
+    cornerUsed[ib] = true
+    cornerUsed[ic] = true
+    const projectedCross = cross2Point(projected[ia], projected[ib], projected[ic])
+    if (winding * projectedCross <= 0) {
+      return fail(
+        `faces[${faceIndex}] triangle ${t} winds against the loop winding`,
+      )
+    }
+    triangulatedDoubleArea += winding * projectedCross
+    const a = points[ia]
+    const b = points[ib]
+    const c = points[ic]
+    const ux = b.x - a.x
+    const uy = b.y - a.y
+    const uz = b.z - a.z
+    const vx = c.x - a.x
+    const vy = c.y - a.y
+    const vz = c.z - a.z
+    const triangleDoubleArea = Math.hypot(
+      uy * vz - uz * vy,
+      uz * vx - ux * vz,
+      ux * vy - uy * vx,
+    )
+    if (triangleDoubleArea < doubleAreaTolerance) {
+      return fail(
+        `faces[${faceIndex}] triangle ${t} is degenerate: double area ${triangleDoubleArea} is below tolerance ${doubleAreaTolerance}`,
+      )
+    }
+    for (const [from, to] of [[ia, ib], [ib, ic], [ic, ia]] as const) {
+      const key = `${from}->${to}`
+      directedEdges.set(key, (directedEdges.get(key) ?? 0) + 1)
+    }
+  }
+
+  for (let i = 0; i < n; i += 1) {
+    const next = (i + 1) % n
+    if (directedEdges.get(`${i}->${next}`) !== 1) {
+      return fail(
+        `faces[${faceIndex}] triangulation does not cover boundary edge ${indices[i]}->${indices[next]} exactly once`,
+      )
+    }
+    if (!cornerUsed[i]) {
+      return fail(
+        `faces[${faceIndex}] triangulation drops loop corner ${indices[i]}`,
+      )
+    }
+  }
+
+  const targetArea = Math.abs(projectedDoubleArea)
+  const areaSlack = Math.max(4 * doubleAreaTolerance, 1e-7 * targetArea)
+  if (Math.abs(triangulatedDoubleArea - targetArea) > areaSlack) {
+    return fail(
+      `faces[${faceIndex}] triangulation covers double area ${triangulatedDoubleArea}, expected ${targetArea} for the loop`,
+    )
+  }
+
+  return null
 }
 
 function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
@@ -313,7 +614,7 @@ function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
       prefix,
       'vertices',
       'invalid-mesh',
-      `expected at least ${MIN_GENERATED_MESH_VERTICES} vertices to form a triangle; got ${rawVertices.length}`,
+      `expected at least ${MIN_GENERATED_MESH_VERTICES} vertices to form a face loop; got ${rawVertices.length}`,
     )
   }
   if (rawFaces.length < 1) {
@@ -425,18 +726,22 @@ function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
       return fail(prefix, `faces[${f}]`, 'invalid-mesh', `expected faces[${f}] to be an { indices } object`)
     }
     const rawIndices: unknown = rawFace.indices
-    if (!Array.isArray(rawIndices) || rawIndices.length !== FACE_CORNER_COUNT) {
+    if (
+      !Array.isArray(rawIndices) ||
+      rawIndices.length < MIN_GENERATED_MESH_FACE_CORNERS ||
+      rawIndices.length > MAX_GENERATED_MESH_FACE_CORNERS
+    ) {
       return fail(
         prefix,
         `faces[${f}].indices`,
         'invalid-mesh',
-        `expected faces[${f}].indices to have exactly ${FACE_CORNER_COUNT} indices in G01; got ${
+        `expected faces[${f}].indices to hold between ${MIN_GENERATED_MESH_FACE_CORNERS} and ${MAX_GENERATED_MESH_FACE_CORNERS} indices; got ${
           Array.isArray(rawIndices) ? rawIndices.length : 'a non-array'
         }`,
       )
     }
     const indices: number[] = []
-    for (let c = 0; c < FACE_CORNER_COUNT; c += 1) {
+    for (let c = 0; c < rawIndices.length; c += 1) {
       const entry: unknown = rawIndices[c]
       if (
         typeof entry !== 'number' ||
@@ -485,54 +790,18 @@ function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
       smoothShading = rawFace.smoothShading
     }
 
-    // Geometry: zero-length edges first, then degenerate double-area.
-    const [ia, ib, ic] = indices as [number, number, number]
-    const a = vertices[ia]
-    const b = vertices[ib]
-    const c = vertices[ic]
-    const diagonal = Math.hypot(
-      Math.max(a.x, b.x, c.x) - Math.min(a.x, b.x, c.x),
-      Math.max(a.y, b.y, c.y) - Math.min(a.y, b.y, c.y),
-      Math.max(a.z, b.z, c.z) - Math.min(a.z, b.z, c.z),
+    // Geometry: simple planar loop checks (before any triangulation use).
+    const loopIssue = validateSimplePolygonLoop(
+      indices.map((index) => vertices[index]),
+      indices,
+      f,
     )
-    const d = Math.max(1, diagonal)
-    const lengthTolerance = 1e-7 * d
-    const edgeLength = (p: Vec3, q: Vec3): number =>
-      Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z)
-    const corners3 = [a, b, c]
-    for (let e = 0; e < 3; e += 1) {
-      const length = edgeLength(corners3[e], corners3[(e + 1) % 3])
-      if (length < lengthTolerance) {
-        return fail(
-          prefix,
-          `faces[${f}].indices`,
-          'invalid-topology',
-          `faces[${f}] has a zero-length edge between vertices ${indices[e]} and ${indices[(e + 1) % 3]} (length ${length} below tolerance ${lengthTolerance})`,
-        )
-      }
-    }
-    const ux = b.x - a.x
-    const uy = b.y - a.y
-    const uz = b.z - a.z
-    const vx = c.x - a.x
-    const vy = c.y - a.y
-    const vz = c.z - a.z
-    const doubleArea = Math.hypot(
-      uy * vz - uz * vy,
-      uz * vx - ux * vz,
-      ux * vy - uy * vx,
-    )
-    if (doubleArea < 1e-10 * d * d) {
-      return fail(
-        prefix,
-        `faces[${f}].indices`,
-        'invalid-topology',
-        `faces[${f}] is degenerate: double area ${doubleArea} is below tolerance ${1e-10 * d * d}`,
-      )
+    if (loopIssue) {
+      return fail(prefix, `faces[${f}].indices`, loopIssue.reason, loopIssue.message)
     }
 
     faces.push({
-      indices: [ia, ib, ic] as const,
+      indices: [...indices],
       baseColor: [...faceColor] as Rgba,
       smoothShading,
     })
@@ -554,10 +823,10 @@ function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
     }
   }
 
-  // Duplicate faces, canonicalised so rotation/reversal compare equal.
+  // Duplicate loops, canonicalised so rotation/reversal compare equal.
   const faceByKey = new Map<string, number>()
   for (let f = 0; f < faces.length; f += 1) {
-    const key = [...faces[f].indices].sort((p, q) => p - q).join(',')
+    const key = canonicalCycleKey(faces[f].indices)
     const first = faceByKey.get(key)
     if (first !== undefined) {
       return fail(
@@ -582,9 +851,9 @@ function normalizeMeshInput(input: unknown, prefix: string): NormalizeResult {
     p < q ? `${p},${q}` : `${q},${p}`
   for (let f = 0; f < faces.length; f += 1) {
     const loop = faces[f].indices
-    for (let corner = 0; corner < FACE_CORNER_COUNT; corner += 1) {
+    for (let corner = 0; corner < loop.length; corner += 1) {
       const from = loop[corner]
-      const to = loop[(corner + 1) % FACE_CORNER_COUNT]
+      const to = loop[(corner + 1) % loop.length]
       const key = edgeKey(from, to)
       const occurrences = edgeMap.get(key) ?? []
       if (occurrences.length >= 2) {
