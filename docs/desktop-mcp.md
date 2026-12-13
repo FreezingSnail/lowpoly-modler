@@ -2086,6 +2086,143 @@ Common results:
 A failed or rejected batch leaves the revision, scene and undo history
 unchanged.
 
+### Reproducible mixed-scale lighting recipe
+
+Read the lighting state before editing it, move one light by id, and prove
+the result survives a reopen — without hardcoding a revision or light ids
+from a real project. The runnable replay is
+[`test/desktop/dom/lighting-recipe.mjs`](../test/desktop/dom/lighting-recipe.mjs)
+(page: `lighting-recipe.tsx`), following the `lighting-comparison.mjs`
+conventions. It rebuilds a disposable mixed-scale fixture locally (a large
+hull, thin trim, a fin and a mast plus two seeded point lights), drives the
+same handlers the MCP tools forward to, and writes evidence to
+`evidence/lowpoly-modler-krs.4.3/` (`before.png`, `after.png`,
+`reopened.png`, `editor-after.png`, `fixture.lowpoly`, `transcript.json`,
+`measurements.json`):
+
+```sh
+node test/desktop/dom/lighting-recipe.mjs
+```
+
+Missing WebGL reports `skip` (exit 0), never a pass. The replay does not
+open the packaged-app socket; that leg is recorded in the evidence as
+`skip-live-socket`.
+
+**Step 1 — discover, never guess.** `inspect_scene` with
+`{ "query": { "kind": "lighting" } }` returns `{ kind, revision, authored,
+effective }`. `authored` is present-only and verbatim (ids, positions,
+grain, `directionSpace`); `effective` is the resolved look (see the
+override rules below). Take `revision` for every pin and the point ids
+from `authored.pointLights` — never from memory, a previous session, or a
+fixture in this document.
+
+**Step 2 — compare at a fixed camera.** `render_scene` pinned to the
+inspected revision, with the same explicit `camera`
+(position/target/`projection: "perspective"`/`fovDegrees`), size,
+`antialias: false` and `background` for the before and after captures.
+Helpers and gizmos are editor-view-only overlay objects: they are never in
+the render, so the capture is guide-free. The replay additionally captures
+a standalone editor `DocumentScene` at the same camera and requires the
+object pixels to match the MCP PNG within 2 RGB bytes.
+
+**Step 3 — no blind writes.** A batch pinned to a stale revision rejects
+with `stale-revision`, and an invalid nested field (for example a grain
+`strength` outside 0–1) rejects the whole batch at
+`commands[0].grain.strength` with `invalid-presentation` — in both cases
+the document and revision are unchanged, even if another command in the
+batch was valid. On any rejection, re-inspect and rebuild the edit from
+the fresh reply; never resend the same pin.
+
+**Step 4 — one revision-pinned edit.** `pointLights` replaces the whole
+array, so clone the authored array from step 1, change only the target
+light's record (for example its `position`), and resend it with the
+sibling verbatim. The same batch can set the whole shading/sun look:
+
+```json
+{
+  "dslVersion": 1,
+  "baseRevision": 3,
+  "label": "Balanced grain, camera sun, move second point",
+  "commands": [
+    {
+      "type": "set-presentation",
+      "ditheredLighting": true,
+      "grain": { "cellPx": 2, "strength": 0.65, "bands": 4 },
+      "directional": {
+        "direction": { "x": 0, "y": 0.6, "z": 0.8 },
+        "color": [255, 244, 230],
+        "intensity": 0.9
+      },
+      "directionSpace": "camera",
+      "pointLights": [ "<authored sibling verbatim>", "<authored target, position moved>" ]
+    }
+  ]
+}
+```
+
+**Step 5 — verify across reopen.** Re-read `kind: "lighting"` (sibling
+byte-identical, target moved, look updated), render again at the same
+fixed camera, then `snapshot_project` at the new revision. Reopening the
+archive (for example via `open_project` in a disposable copy) must return
+the same authored lighting and the same fixed-camera framing; the replay
+asserts both and that the reopened PNG pixels equal the after PNG.
+
+**Shading looks** (the `grain` record plus the enabled flag;
+`cellPx` 1–6 logical px, `strength` 0–1, integer `bands` 2–16):
+
+| Shading | Enabled | cellPx | Strength | Bands |
+| --- | --- | --- | --- | --- |
+| Flat | false | preserve | preserve | preserve |
+| Retro | true | 3 | 1 | 3 |
+| Balanced | true | 2 | 0.65 | 4 |
+| Fine | true | 1.25 | 0.4 | 6 |
+| Cel | true | 2 | 0 | 4 |
+
+New projects start at Balanced; untouched legacy projects keep their
+legacy look (absent grain) and are not modified.
+
+**Light rigs** (azimuth/elevation in degrees, `+Y` up, `+Z` front;
+colours are sRGB bytes). A rig patch changes only the directional key,
+the ambient record and the direction space — never point lights, grain,
+glow, background or camera:
+
+| Rig | Azimuth / elevation | Key RGB × intensity | Ambient RGB × intensity |
+| --- | --- | --- | --- |
+| Studio | 35° / 45° | FFF4E6 × 0.90 | DAE8FF × 0.24 |
+| Deep space | −65° / 24° | E4EEFF × 1.15 | 779BCC × 0.08 |
+| Rim light | 150° / 20° | BFE8FF × 1.25 | D8DFFF × 0.14 |
+| Retro | 45° / 55° | FFE0B5 × 1.00 | 9386B2 × 0.16 |
+| Overcast | 0° / 75° | E8F0FF × 0.55 | E8F0FF × 0.45 |
+
+**Effective override rules** (what the lighting read reports, and what a
+render applies):
+
+- Enabled: an explicit `ditheredLighting` on the render request wins for
+  that capture only; otherwise the saved value; absent means enabled.
+  Explicit `true` respects the saved grain.
+- Absent `grain` means the legacy path even when enabled; effective
+  `grain` is then `null`. Clearing grain (`"grain": null`) never forces
+  the enabled flag either way.
+- Absent `directionSpace` means `world`; only `"camera"` is persisted.
+  `effective.direction` is the normalized direction expressed in that
+  space — inspection never converts between spaces. A patch asking for
+  `camera` without a directional record in the candidate (existing or
+  supplied in the same patch) rejects at `directionSpace`; clearing the
+  directional also clears the space; a new directional inherits the
+  current space; `"world"` canonicalizes to absent.
+- Defaults when nothing is authored: direction normalized `(6,10,8)`,
+  key white ×1, ambient white ×0 with an ambient floor of 0.24. An
+  authored ambient record sets the floor to 0. Absent `pointLights` reads
+  as `[]`; absent `glow` reads as `false`.
+- Patch semantics: omitting a key preserves it, `null` clears it, a
+  supplied `grain` replaces the whole record, and a supplied
+  `pointLights` replaces the whole array (up to eight lights). All
+  validation is against the candidate document, so a legal-looking patch
+  can still reject atomically if the combined result is invalid.
+- Grain, the directional rig and camera-relative space are native
+  presentation: GLB export reports them as limitations and does not bake
+  them into geometry, paint or materials.
+
 ## Disconnect and project changes
 
 Use **Disconnect** in the panel to revoke the active session. The MCP client
