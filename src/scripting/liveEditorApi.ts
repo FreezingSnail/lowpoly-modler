@@ -227,6 +227,11 @@ import {
   MAX_GENERATED_MESH_FACES,
   MAX_GENERATED_MESH_VERTICES,
 } from '../editor/generatedMesh'
+import {
+  generatedCreationPartId,
+  resolveCreationPartId,
+  usedNodeIds,
+} from '../editor/procedural/creationIds'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -1119,19 +1124,48 @@ function generatePartId(
   baseRevision: number,
   commandIndex: number,
 ): string {
-  const base = `part-${primitive}-r${baseRevision}-${commandIndex}`
-  const usedIds = new Set<string>([
-    ...document.groups.map((group) => group.id),
-    ...document.parts.map((part) => part.id),
-  ])
+  return generatedCreationPartId(
+    usedNodeIds(document),
+    primitive,
+    baseRevision,
+    commandIndex,
+  )
+}
 
-  let candidate = base
-  let suffix = 1
-  while (usedIds.has(candidate)) {
-    candidate = `${base}-${suffix}`
-    suffix += 1
+/**
+ * Resolve a creation command's part id on the working document (D01): a
+ * caller-supplied `partId` is checked against parts and groups created
+ * earlier in the batch before any mesh id is created (duplicate rejects
+ * here and the whole batch rolls back); an omitted `partId` keeps the
+ * legacy generated id exactly.
+ */
+function resolvePlannerCreationPartId(
+  working: ProjectDocument,
+  partId: string | undefined,
+  kind: string,
+  baseRevision: number,
+  index: number,
+  commandPath: string,
+): string {
+  const resolved = resolveCreationPartId({
+    partId,
+    usedNodeIds: usedNodeIds(working),
+    kind,
+    baseRevision,
+    commandIndex: index,
+  })
+  if (!resolved.ok) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        `id "${resolved.partId}" is already used by another node`,
+      ),
+    )
   }
-  return candidate
+  return resolved.id
 }
 
 function rgbaEqual(left: Rgba, right: Rgba): boolean {
@@ -4893,25 +4927,14 @@ function applyAddPart(
   // working document before any mesh id is created; a collision rejects
   // here and the whole batch rolls back. Omitted partId keeps the legacy
   // generated id exactly.
-  if (command.partId !== undefined) {
-    const usedIds = new Set<string>([
-      ...working.groups.map((group) => group.id),
-      ...working.parts.map((part) => part.id),
-    ])
-    if (usedIds.has(command.partId)) {
-      fail(
-        issue(
-          'duplicate-id',
-          `${commandPath}.partId`,
-          index,
-          'partId',
-          `id "${command.partId}" is already used by another node`,
-        ),
-      )
-    }
-  }
-  const id = command.partId
-    ?? generatePartId(working, command.primitive, baseRevision, index)
+  const id = resolvePlannerCreationPartId(
+    working,
+    command.partId,
+    command.primitive,
+    baseRevision,
+    index,
+    commandPath,
+  )
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,
@@ -4957,6 +4980,9 @@ function applyCreateArc(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'arc', baseRevision, index, commandPath,
+  )
   const counts = countArcGeometry({
     spanDegrees: command.spanDegrees,
     arcSegments: command.arcSegments,
@@ -4992,7 +5018,6 @@ function applyCreateArc(
       ),
     )
   }
-  const id = generatePartId(working, 'arc', baseRevision, index)
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,
@@ -5039,6 +5064,9 @@ function applyCreateLathe(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'lathe', baseRevision, index, commandPath,
+  )
   const counts = countLatheGeometry({
     profile: command.profile,
     segments: command.segments,
@@ -5073,7 +5101,6 @@ function applyCreateLathe(
       ),
     )
   }
-  const id = generatePartId(working, 'lathe', baseRevision, index)
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,
@@ -5117,6 +5144,9 @@ function applyCreateSweep(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'sweep', baseRevision, index, commandPath,
+  )
   const counts = countSweepGeometry({
     path: command.path,
     section: command.section,
@@ -5155,7 +5185,6 @@ function applyCreateSweep(
       ),
     )
   }
-  const id = generatePartId(working, 'sweep', baseRevision, index)
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,
@@ -5600,6 +5629,9 @@ function applyExtrudeProfile(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'extrude', baseRevision, index, commandPath,
+  )
   const counts = countSweepGeometry({
     path: [{ x: 0, y: 0, z: 0 }, command.offset],
     section: command.outline,
@@ -5630,7 +5662,6 @@ function applyExtrudeProfile(
       ),
     )
   }
-  const id = generatePartId(working, 'extrude', baseRevision, index)
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,
@@ -5673,6 +5704,9 @@ function applyCreateLoft(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'loft', baseRevision, index, commandPath,
+  )
   const counts = countLoftGeometry({
     stations: command.stations,
     caps: command.caps,
@@ -5709,7 +5743,6 @@ function applyCreateLoft(
       ),
     )
   }
-  const id = generatePartId(working, 'loft', baseRevision, index)
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,
@@ -5752,6 +5785,9 @@ function applyAddMesh(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const id = resolvePlannerCreationPartId(
+    working, command.partId, 'mesh', baseRevision, index, commandPath,
+  )
   // Count-first preflight (design section B): raw vertex/face/corner
   // counts are charged before any element validation or allocation, so
   // an over-budget mesh rejects before the builder runs.
@@ -5816,7 +5852,6 @@ function applyAddMesh(
       ),
     )
   }
-  const id = generatePartId(working, 'mesh', baseRevision, index)
   const parentGroupId = resolveParentGroupId(
     working,
     command.parentGroupId,
@@ -19857,13 +19892,20 @@ type PreviewOutcome =
   | { readonly ok: false; readonly failure: SceneRenderFailure }
 
 /**
- * Previewable command types (V06 transforms, extended by V07, G05):
+ * Previewable command types (V06 transforms, extended by V07, G05, D01):
  * pure synchronous add, paint and key operations only, plus `add-mesh`
- * (G05). The canonical planner is copy-on-write for these families
+ * (G05) and the profile creators `create-arc`, `lathe-profile`,
+ * `extrude-profile`, `sweep-profile` and `loft-profile` (D01). The
+ * canonical planner is copy-on-write for these families
  * (paint slices texture pixels, clip/key writes clone clips, adds append
  * fresh parts, and `add-mesh` appends one freshly built part — its
  * material/texture references resolve on the working document and no
- * texture or material is allocated), so planning on the committed
+ * texture or material is allocated). D01 audit: each profile creator
+ * only counts its geometry (expansion preflight before creation) and
+ * builds one fresh solid part through the pure synchronous primitive
+ * builders — no textures, materials, clips, session state or external
+ * calls — resolving its parent and caller-chosen partId on the working
+ * document, so planning on the committed
  * document can never leak pixels, keys or ids into the session — a later
  * failing command discards the whole working copy. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
@@ -19878,6 +19920,11 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'add-part',
   'create-group',
   'add-mesh',
+  'create-arc',
+  'lathe-profile',
+  'extrude-profile',
+  'sweep-profile',
+  'loft-profile',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -19944,7 +19991,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, lathe-profile, extrude-profile, sweep-profile, loft-profile, paint and key commands only)`,
       )
     }
   }

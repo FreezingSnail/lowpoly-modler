@@ -1432,7 +1432,8 @@ Placement follows `add-part` exactly: `position` is required and
 `rotation` (identity), `scale` (unit), `name` (`Arc`), `baseColor` and
 `parentGroupId` are optional, and the part id is the deterministic
 add-part id for kind `arc` (`part-arc-r{baseRevision}-{index}`,
-collision-suffixed deterministically). Vertex ids are
+collision-suffixed deterministically) unless an optional caller-chosen
+`partId` is supplied (D01, see `add-mesh`). Vertex ids are
 `${partId}-vertex-ring-{i}-{j}` plus cap centres
 `${partId}-vertex-cap-start` / `-vertex-cap-end`; face ids are
 `${partId}-face-side-{i}-{j}` plus cap fans
@@ -1506,7 +1507,8 @@ required and `rotation` (identity), `scale` (unit), `name` (`Lathe`),
 `baseColor` and `parentGroupId` are optional, and the part id is the
 deterministic add-part id for kind `lathe`
 (`part-lathe-r{baseRevision}-{index}`, collision-suffixed
-deterministically). Vertex ids are
+deterministically) unless an optional caller-chosen `partId` is supplied
+(D01, see `add-mesh`). Vertex ids are
 `${partId}-vertex-ring-{point}-{j}` for ring points, plus poles
 `${partId}-vertex-pole-start` / `-vertex-pole-end` and closure centres
 `${partId}-vertex-cap-start` / `-vertex-cap-end`; face ids are
@@ -1605,7 +1607,8 @@ exactly: `position` is required and `rotation` (identity), `scale`
 (unit), `name` (`Sweep`), `baseColor` and `parentGroupId` are optional,
 and the part id is the deterministic add-part id for kind `sweep`
 (`part-sweep-r{baseRevision}-{index}`, collision-suffixed
-deterministically). `path` and `section` coordinates are part-local
+deterministically) unless an optional caller-chosen `partId` is supplied
+(D01, see `add-mesh`). `path` and `section` coordinates are part-local
 (builder space); the part transform applies like other primitives.
 Vertex ids are `${partId}-vertex-ring-{point}-{j}`; face ids are
 `${partId}-face-band-{segment}-{j}` plus the cap ngons
@@ -1710,7 +1713,8 @@ Create one editable lofted part — a tapered body through corresponding
 profile rings at strictly increasing local `z` — as a single part.
 Placement follows `add-part` exactly (`position` required; `rotation`,
 `scale`, `name` (`Loft`), `baseColor`, `parentGroupId` optional; part id
-`part-loft-r{baseRevision}-{index}`). Vertex ids are
+`part-loft-r{baseRevision}-{index}` unless an optional caller-chosen
+`partId` is supplied (D01, see `add-mesh`)). Vertex ids are
 `${partId}-vertex-ring-{station}-{j}`; face ids are
 `${partId}-face-band-{segment}-{j}` plus
 `${partId}-face-cap-start` / `${partId}-face-cap-end`. Ring vertex `j`
@@ -1768,8 +1772,25 @@ generated part id is `part-mesh-r{baseRevision}-{index}`; vertex ids are
 `${partId}-v{inputIndex}` and face ids `${partId}-f{inputIndex}`, with the
 whole prefix suffix-shifted deterministically when any candidate id is
 already occupied document-wide. Discover the stored ids through a
-`part-topology` query; they are never guessed. There is no caller-chosen
-`partId` yet.
+`part-topology` query; they are never guessed.
+
+**Caller-chosen `partId` (D01).** `add-mesh`, `create-arc`,
+`lathe-profile`, `extrude-profile`, `sweep-profile` and `loft-profile`
+accept an optional `partId` with the `add-part` stable-id grammar
+(1–128 characters, starting alphanumeric, then letters, digits, `.`, `_`
+or `-`; malformed is `invalid-id` on `partId`). A supplied id must be unused
+across parts and groups in the working document — duplicates (including
+a group created earlier in the same batch, or a named part created
+earlier in the batch) reject with `duplicate-id` on `partId` before any
+element id is created, and the whole batch rolls back. Later commands in
+the same batch may address the new part by that id (for example a named
+`loft-profile` followed by `transform-part` on it); a forward reference
+rejects `unknown-part` at the referencing index. A non-null
+`parentGroupId` resolves on the working document too (unknown is
+`unknown-group`, a part id is `invalid-parent`). Omitting `partId` keeps
+the legacy generated id (`part-<kind>-r{baseRevision}-{index}`,
+collision-suffixed deterministically) byte-identically, and vertex/face
+ids always derive from the resolved part id.
 
 ```json
 {
@@ -1813,8 +1834,14 @@ revision, history, selection, dirty state and change journal untouched
 on success and failure. Pass the returned `previewDigest` to
 `apply_edits` with the identical batch to commit exactly what was
 previewed (one undo step); a changed batch rejects `digest-mismatch`.
-Other generation commands and worker operations such as `weld-parts`
-remain excluded from preview and reject by `commands[i].type` index.
+The profile creators (`create-arc`, `lathe-profile`, `extrude-profile`,
+`sweep-profile`, `loft-profile`) are previewable on the same terms
+(D01): each only counts its geometry against the expansion budgets and
+builds one fresh solid part on the working copy, so a named loft plus a
+same-batch `transform-part` previews, applies with its digest, and
+undoes as one step. Other generation commands and worker operations
+such as `weld-parts` remain excluded from preview and reject by
+`commands[i].type` index.
 
 ### `set-metadata`
 

@@ -2449,6 +2449,13 @@ export interface CreateArcCommand {
   type: 'create-arc'
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the legacy
+   * generated id (`part-arc-r{baseRevision}-{index}`).
+   */
+  partId?: string
   /** Local rotation quaternion; defaults to identity. */
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
@@ -2498,6 +2505,13 @@ export interface LatheProfileCommand {
   type: 'lathe-profile'
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the legacy
+   * generated id (`part-lathe-r{baseRevision}-{index}`).
+   */
+  partId?: string
   /** Local rotation quaternion; defaults to identity. */
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
@@ -2599,6 +2613,13 @@ export interface ExtrudeProfileCommand {
   type: 'extrude-profile'
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the legacy
+   * generated id (`part-extrude-r{baseRevision}-{index}`).
+   */
+  partId?: string
   /** Local rotation quaternion; defaults to identity. */
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
@@ -2621,6 +2642,13 @@ export interface SweepProfileCommand {
   type: 'sweep-profile'
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the legacy
+   * generated id (`part-sweep-r{baseRevision}-{index}`).
+   */
+  partId?: string
   /** Local rotation quaternion; defaults to identity. */
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
@@ -2664,6 +2692,14 @@ export interface LoftProfileCommand {
   type: 'loft-profile'
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the legacy
+   * generated id (`part-loft-r{baseRevision}-{index}`), so a named loft
+   * can be transformed by the next command in the same batch.
+   */
+  partId?: string
   /** Local rotation quaternion; defaults to identity. */
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
@@ -2739,6 +2775,13 @@ export interface AddMeshCommand {
   type: 'add-mesh'
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
+  /**
+   * Optional caller-supplied stable id (add-part grammar, D01): unique
+   * across parts and groups in the working document; later commands in
+   * the batch may target the new part by it. Omitted keeps the legacy
+   * generated id (`part-mesh-r{baseRevision}-{index}`).
+   */
+  partId?: string
   /** Local rotation quaternion; defaults to identity. */
   rotation?: Quaternion
   /** Positive local scale; defaults to unit scale. */
@@ -12512,6 +12555,27 @@ function validateScatterParts(
   }
 }
 
+/**
+ * Optional caller-supplied partId (D01) for the six mesh/profile creation
+ * commands: same stable-id grammar as add-part when present.
+ */
+function validateOptionalCreationPartId(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if ('partId' in command) {
+    validateStableId(
+      command.partId,
+      `${path}.partId`,
+      commandIndex,
+      'partId',
+      issues,
+    )
+  }
+}
+
 function validateCreateArc(
   command: Record<string, unknown>,
   path: string,
@@ -12527,6 +12591,7 @@ function validateCreateArc(
   } else {
     validatePosition(command.position, `${path}.position`, commandIndex, issues)
   }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
   if ('rotation' in command) {
     validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
   }
@@ -12680,6 +12745,7 @@ function validateLatheProfile(
   } else {
     validatePosition(command.position, `${path}.position`, commandIndex, issues)
   }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
   if ('rotation' in command) {
     validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
   }
@@ -12811,6 +12877,7 @@ function validateSweepProfile(
   } else {
     validatePosition(command.position, `${path}.position`, commandIndex, issues)
   }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
   if ('rotation' in command) {
     validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
   }
@@ -13147,6 +13214,7 @@ function validateExtrudeProfile(
   } else {
     validatePosition(command.position, `${path}.position`, commandIndex, issues)
   }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
   if ('rotation' in command) {
     validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
   }
@@ -13902,6 +13970,7 @@ function validateLoftProfile(
   } else {
     validatePosition(command.position, `${path}.position`, commandIndex, issues)
   }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
   if ('rotation' in command) {
     validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
   }
@@ -14003,6 +14072,7 @@ function validateAddMesh(
   } else {
     validatePosition(command.position, `${path}.position`, commandIndex, issues)
   }
+  validateOptionalCreationPartId(command, path, commandIndex, issues)
   if ('rotation' in command) {
     validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
   }

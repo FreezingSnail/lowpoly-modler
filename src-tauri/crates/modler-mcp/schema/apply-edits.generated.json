@@ -2381,6 +2381,10 @@
           "position": {
             "$ref": "#/$defs/vec3"
           },
+          "partId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked on the working copy before any mesh id is created; the whole batch rolls back). Later commands in the same batch may address the new part by it. Omitted: the legacy generated id is used unchanged."
+          },
           "rotation": {
             "$ref": "#/$defs/quaternion"
           },
@@ -2456,6 +2460,10 @@
           },
           "position": {
             "$ref": "#/$defs/vec3"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked on the working copy before any mesh id is created; the whole batch rolls back). Later commands in the same batch may address the new part by it. Omitted: the legacy generated id is used unchanged."
           },
           "rotation": {
             "$ref": "#/$defs/quaternion"
@@ -2535,6 +2543,10 @@
           },
           "position": {
             "$ref": "#/$defs/vec3"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked on the working copy before any mesh id is created; the whole batch rolls back). Later commands in the same batch may address the new part by it. Omitted: the legacy generated id is used unchanged."
           },
           "rotation": {
             "$ref": "#/$defs/quaternion"
@@ -3958,6 +3970,10 @@
           },
           "position": {
             "$ref": "#/$defs/vec3"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked on the working copy before any mesh id is created; the whole batch rolls back). Later commands in the same batch may address the new part by it. Omitted: the legacy generated id is used unchanged."
           },
           "rotation": {
             "$ref": "#/$defs/quaternion"
@@ -5833,6 +5849,10 @@
           "position": {
             "$ref": "#/$defs/vec3"
           },
+          "partId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked on the working copy before any mesh id is created; the whole batch rolls back). Later commands in the same batch may address the new part by it. Omitted: the legacy generated id is used unchanged."
+          },
           "rotation": {
             "$ref": "#/$defs/quaternion"
           },
@@ -6005,6 +6025,10 @@
           },
           "position": {
             "$ref": "#/$defs/vec3"
+          },
+          "partId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Optional caller-supplied stable id for the new part, unique across parts and groups in the working document (duplicate-id at runtime, checked on the working copy before any mesh id is created; the whole batch rolls back). Later commands in the same batch may address the new part by it. Omitted: the legacy generated id is used unchanged."
           },
           "rotation": {
             "$ref": "#/$defs/quaternion"
