@@ -289,6 +289,12 @@ import {
   validateTwistAngle,
   validateTwistRegion,
 } from '../editor/procedural/twistPart'
+import {
+  SubdividePartError,
+  countSubdivision,
+  planSubdivision,
+  validateSubdivideSegments,
+} from '../editor/procedural/subdividePart'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -16714,6 +16720,181 @@ function applyTwistPart(
 }
 
 /**
+ * `subdivide-part` (M02): slice a straight extrusion at shared axial
+ * planes through the pure `planSubdivision` pass. Eligibility, the
+ * full replacement recount (generated-mesh caps) and the batch
+ * expansion ledger are all preflighted before anything is built:
+ * unsupported meshes reject `unsupported-geometry` on partId, caps
+ * reject `expansion-budget-exceeded` on segments. Each distinct axial
+ * edge cut is created once and shared by neighbouring strips (one
+ * shared vertex per edge per cut); the first strip keeps the source
+ * face id, mapped UVs interpolate per face edge, and end caps plus
+ * original vertices are retained by reference. Only the target part's
+ * mesh arrays change — transform, pivot, parent, tracks and paint
+ * textures are preserved (new strips share the source slot).
+ */
+function applySubdividePart(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'subdivide-part' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = resolveModelingPart(working, command.partId, commandPath, index)
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+
+  const segmentsFound = validateSubdivideSegments(command.segments)
+  if (segmentsFound) {
+    fail(
+      issue(
+        'invalid-segments',
+        `${commandPath}.segments`,
+        index,
+        'segments',
+        segmentsFound.message,
+      ),
+    )
+  }
+
+  const spec = { axis: command.axis, segments: command.segments }
+  const meshLike = { vertices: part.mesh.vertices, faces: part.mesh.faces }
+  let counts
+  try {
+    counts = countSubdivision(meshLike, spec)
+  } catch (error) {
+    if (error instanceof SubdividePartError) {
+      if (error.code === 'expansion-budget-exceeded') {
+        fail(
+          issue(
+            'expansion-budget-exceeded',
+            `${commandPath}.segments`,
+            index,
+            'segments',
+            error.message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'unsupported-geometry',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+
+  // Batch ledger preflight (the generic post-command accounting remains
+  // the backstop): new strip faces and inserted vertices charge
+  // against the shared totals before construction.
+  const ledger = affected.expansion
+  const batchFaces = ledger.generatedFaces + counts.newFaces
+  const batchWork =
+    ledger.generatedParts + batchFaces + ledger.generatedVertices + counts.insertedVertices
+  if (batchFaces > MAX_GENERATED_FACES_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.segments`,
+        index,
+        'segments',
+        `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+      ),
+    )
+  }
+  if (batchWork > MAX_EXPANSION_WORK_PER_BATCH) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.segments`,
+        index,
+        'segments',
+        `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+      ),
+    )
+  }
+
+  const occupiedVertexIds = new Set<string>()
+  const occupiedFaceIds = new Set<string>()
+  for (const candidate of working.parts) {
+    for (const vertex of candidate.mesh.vertices) occupiedVertexIds.add(vertex.id)
+    for (const face of candidate.mesh.faces) occupiedFaceIds.add(face.id)
+  }
+
+  let plan
+  try {
+    plan = planSubdivision(meshLike, spec, {
+      vertexIds: occupiedVertexIds,
+      faceIds: occupiedFaceIds,
+    })
+  } catch (error) {
+    if (error instanceof SubdividePartError) {
+      if (error.code === 'expansion-budget-exceeded') {
+        fail(
+          issue(
+            'expansion-budget-exceeded',
+            `${commandPath}.segments`,
+            index,
+            'segments',
+            error.message,
+          ),
+        )
+      }
+      if (error.code === 'collapsed-subdivision') {
+        fail(
+          issue(
+            'collapsed-geometry',
+            `${commandPath}.segments`,
+            index,
+            'segments',
+            error.message,
+          ),
+        )
+      }
+      fail(
+        issue(
+          'unsupported-geometry',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+
+  const next: ProjectDocument = {
+    ...working,
+    parts: working.parts.map((candidate) =>
+      candidate.id === part.id
+        ? {
+            ...candidate,
+            mesh: { ...candidate.mesh, vertices: plan.vertices, faces: plan.faces },
+          }
+        : candidate,
+    ),
+  }
+  recordAffected(affected, 'part', part.id)
+  for (const vertexId of plan.insertedVertexIds) {
+    recordAffected(affected, 'vertex', vertexId)
+  }
+  for (const faceId of plan.changedFaceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return next
+}
+
+/**
  * `connect-points` (G06): one box/cylinder strut between two world
  * endpoints. The part is posed by midpoint, shortest-arc signed-axis
  * rotation from +Y to the normalized direction (deterministic roll),
@@ -19491,6 +19672,7 @@ function linkedInstanceGuard(
     case 'taper-part':
     case 'bend-part':
     case 'twist-part':
+    case 'subdivide-part':
     case 'duplicate-part':
     case 'set-edge-length':
     case 'set-face-shading':
@@ -20565,6 +20747,8 @@ function applyPlannedCommand(
       return applyBendPart(working, command, index, viewState, affected)
     case 'twist-part':
       return applyTwistPart(working, command, index, viewState, affected)
+    case 'subdivide-part':
+      return applySubdividePart(working, command, index, viewState, affected)
     case 'connect-points':
       return applyConnectPoints(working, command, index, baseRevision, viewState, affected)
     case 'distribute-details':
@@ -20679,6 +20863,8 @@ function accountGeneratedExpansion(
                   ? 'idPrefix'
               : command.type === 'loft-profile'
                 ? 'stations'
+                : command.type === 'subdivide-part'
+                  ? 'segments'
                 : command.type === 'add-mesh'
                   ? 'faces'
           : command.type === 'mirror-group' || command.type === 'duplicate-group'
@@ -20990,7 +21176,11 @@ type PreviewOutcome =
  * positions into the session. S05 audit: `twist-part` likewise plans
  * through the pure copy-on-write `planTwist` pass (shared M01 falloff
  * and bounds helpers) with lock, collapse and finite checks, so a
- * preview can never leak positions into the session. The preview digest
+ * preview can never leak positions into the session. M02 audit:
+ * `subdivide-part` likewise plans through the pure `planSubdivision`
+ * pass — eligibility, full replacement recount and ledger preflight
+ * run on the working copy, inserted vertices/strips are built only
+ * there — so a preview can never leak topology into the session. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (deletes, other geometry generation, materials,
@@ -21012,6 +21202,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'loft-profile',
   'taper-part',
   'twist-part',
+  'subdivide-part',
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
@@ -21078,7 +21269,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, twist-part, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, twist-part, subdivide-part, paint and key commands only)`,
       )
     }
   }

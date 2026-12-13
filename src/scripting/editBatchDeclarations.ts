@@ -3723,6 +3723,42 @@ export const BEND_PART_DECLARATION: EditCommandDeclaration = {
  * kept dependency-free here so the generator can evaluate this module). */
 export const MAX_TWIST_ANGLE_DEGREES = 360
 
+/** Axial interval bounds for `subdivide-part` (design M02; mirror
+ * `MIN/MAX_SUBDIVIDE_SEGMENTS` in
+ * `src/editor/procedural/subdividePart.ts`, kept dependency-free here
+ * so the generator can evaluate this module). */
+export const MIN_SUBDIVIDE_SEGMENTS = 2
+export const MAX_SUBDIVIDE_SEGMENTS = 64
+
+/** `subdivide-part`: slice a straight extrusion at shared axial planes (M02). */
+export const SUBDIVIDE_PART_DECLARATION: EditCommandDeclaration = {
+  type: 'subdivide-part',
+  schemaName: 'subdividePart',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'subdivide-part' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'axis',
+      required: true,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Axial direction of the straight extrusion (part-local x, y or z). Walls are sliced at uniform planes perpendicular to this axis between the part bounds extremes.',
+    },
+    {
+      name: 'segments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SUBDIVIDE_SEGMENTS,
+      maximum: MAX_SUBDIVIDE_SEGMENTS,
+      description:
+        'Number of axial intervals each wall is sliced into, a safe integer in 2..64 (invalid-segments). Each distinct axial edge gains segments-1 inserted vertices, shared by every neighbouring strip.',
+    },
+  ],
+  description:
+    'Subdivide a straight extrusion at shared axial planes (M02): the part must be a straight prism along axis — planar convex quad walls with two vertices on each opposing end plane and axial edges parallel to the axis, optional planar end caps on either end plane, and no vertex between the end planes (no existing intermediate rings). Each wall is rebuilt as `segments` ordered strips at uniform axial planes (segments 2..64); the cut on each distinct axial edge is created once and reused by every neighbouring strip, so adjacent walls share inserted vertices and never crack (a capped box at 8 segments gives 36 vertices and 34 faces). The first strip of each wall retains the source face id; later strips get deterministic collision-safe `${faceId}-sub-${n}` ids and inserted vertices `${loVertexId}-sub-${k}` ids. Mapped UVs interpolate per face edge between the axial partners in that face (a shared vertex keeps distinct UVs across a painted seam); texture slot, material binding and appearance carry to every strip. End caps and original vertices are retained unchanged. Full replacement counts are preflighted against the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger before anything is built; over-budget rejects with expansion-budget-exceeded on segments. Unsupported meshes (tapered, nonplanar or non-convex walls, intermediate rings, triangle walls, nonmanifold edges, unreferenced vertices) reject with unsupported-geometry on partId leaving the document unchanged. partId must name an existing unlocked part (unknown-part / part-locked). The command is previewable (previewBatch). One undo step; affected reports the part, inserted vertices in creation order and rebuilt strip faces in output order.',
+}
+
 /** `twist-part`: rotate transverse planes about an axis with bounded local falloff (S05). */
 export const TWIST_PART_DECLARATION: EditCommandDeclaration = {
   type: 'twist-part',
@@ -4536,6 +4572,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   TAPER_PART_DECLARATION,
   BEND_PART_DECLARATION,
   TWIST_PART_DECLARATION,
+  SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   EXTRUDE_PROFILE_DECLARATION,
@@ -4959,6 +4996,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'twist-part',
     rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). angleDegrees must be finite with |angle| <= 360 (invalid-twist-angle); zero is an explicit no-op returning the identical document after validation. Each vertex rotates in the plane transverse to axis about the transverse bounds centres by angleDegrees * normalized axial position over the current part bounds extremes * region weight (0 at the minimum axial extreme, full angle at the maximum), right-handed about the positive axis direction in the S02 cyclic transverse order (z:[x,y], x:[y,z], y:[z,x]: u\' = u cos - v sin, v\' = u sin + v cos). Optional region {axis,min,max,falloff?} gates by smoothstep weights: 0 outside [min,max], 1 beyond the fade, min<max and 0<=falloff<=half-span required (invalid-twist-region), zero falloff selects the inclusive interval, omission is full weight. Axial coordinates, topology, face ids, UV corner order, paint and materials are preserved; only positions change. A degenerate zero-extent axis or a fully pinned region is a no-op after target validation. A twisted face whose normal collapses or inverts relative to its source normal (previously non-degenerate), or a non-finite result, rejects collapsed-geometry on angleDegrees before anything is published. Affected reports the part, moved vertices in mesh order and incident faces in mesh order.',
+  },
+  {
+    command: 'subdivide-part',
+    rule: 'partId must name an existing unlocked part (unknown-part; a group id is the wrong kind; part-locked). axis is x|y|z (invalid-axis). segments must be a safe integer in 2..64 (invalid-segments). The part must be a straight extrusion along axis: planar convex quad walls with two vertices on each opposing end plane, axial edges parallel to the axis (matching transverse end coordinates), optional planar end caps on an end plane, no vertex between the end planes, every vertex referenced, and no edge with more than two incident faces or walked twice in one direction; anything else (tapered, warped, bow-tie, triangle walls, intermediate rings, cap-only or zero-extent meshes) rejects unsupported-geometry on partId before anything is built. Each wall becomes `segments` ordered strips at uniform axial planes; each distinct axial edge cut is created once and shared by all neighbouring strips (one shared vertex per edge per cut — a capped box at 8 segments gives 36 vertices and 34 faces, closed incidence preserved). The first strip retains the source face id; later strips get `${faceId}-sub-${n}` ids and inserted vertices `${loVertexId}-sub-${k}` ids, claimed collision-safely against document-wide id sets. Mapped UVs interpolate per face edge (seams keep distinct UVs); slot, material and appearance carry over; end caps and original vertices are retained by reference. Full replacement counts preflight the generated-mesh caps (8192 vertices, 4096 faces, 16384 corners) and the batch expansion ledger (new strip faces and inserted vertices) with expansion-budget-exceeded on segments before construction. A strip that would collapse or invert, or a non-finite cut/UV, rejects collapsed-geometry on segments. Affected reports the part, inserted vertices in creation order and rebuilt strip faces in output order. One undo step.',
   },
   {
     command: 'allocate-face-region',

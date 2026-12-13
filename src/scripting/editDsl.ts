@@ -219,6 +219,7 @@ import {
   type TaperRegion,
 } from '../editor/procedural/profileTaper'
 import { validateTwistAngle } from '../editor/procedural/twistPart'
+import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
 import { isValidSharedRigName } from '../editor/sharedRig'
 import type {
   SharedRigDiagnostic,
@@ -401,6 +402,7 @@ import {
   TAPER_PART_INTERPOLATION_VALUES,
   BEND_PART_DECLARATION,
   TWIST_PART_DECLARATION,
+  SUBDIVIDE_PART_DECLARATION,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   MAX_DISTRIBUTE_FACES,
@@ -1878,6 +1880,28 @@ export interface TwistPartCommand {
   angleDegrees: number
   /** Optional shared falloff region; omission is full weight. */
   region?: TaperRegionCommand
+}
+
+/**
+ * Subdivide one straight extrusion at shared axial planes (M02).
+ * The part must be a straight prism along `axis` — planar convex quad
+ * walls with two vertices on each opposing end plane and axial edges
+ * parallel to the axis, optional planar end caps, and no vertex
+ * between the end planes. Each wall is rebuilt as `segments` ordered
+ * strips at uniform axial planes; every distinct axial edge cut is
+ * created once and shared by all neighbouring strips (one shared
+ * vertex per edge per cut). The first strip keeps the source face id;
+ * mapped UVs interpolate per face edge; end caps and original vertices
+ * are retained unchanged.
+ */
+export interface SubdividePartCommand {
+  type: 'subdivide-part'
+  /** Exact stored id of an existing part. */
+  partId: string
+  /** Axial direction of the extrusion (part-local). */
+  axis: EditAxis
+  /** Axial intervals per wall, a safe integer in 2..64. */
+  segments: number
 }
 
 /**
@@ -3634,6 +3658,7 @@ export type EditCommand =
   | TaperPartCommand
   | BendPartCommand
   | TwistPartCommand
+  | SubdividePartCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
   | PullFaceCommand
@@ -6009,6 +6034,9 @@ const TAPER_PART_FIELDS = TAPER_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const TWIST_PART_FIELDS = TWIST_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SUBDIVIDE_PART_FIELDS = SUBDIVIDE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RANDOMIZE_VERTICES_FIELDS = RANDOMIZE_VERTICES_DECLARATION.fields.map(
@@ -11583,6 +11611,54 @@ function validateTwistPart(
   }
 }
 
+function validateSubdividePart(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SUBDIVIDE_PART_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected "x", "y" or "z"',
+      ),
+    )
+  }
+
+  if (!('segments' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.segments`, commandIndex, 'segments', 'missing segments'),
+    )
+  } else {
+    const found = validateSubdivideSegments(command.segments as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          found.message,
+        ),
+      )
+    }
+  }
+}
+
 function validateTaperPart(
   command: Record<string, unknown>,
   path: string,
@@ -17140,6 +17216,9 @@ function validateCommand(
       break
     case 'twist-part':
       validateTwistPart(value, path, index, issues)
+      return
+    case 'subdivide-part':
+      validateSubdividePart(value, path, index, issues)
       return
     case 'connect-points':
       validateConnectPoints(value, path, index, issues)

@@ -911,6 +911,55 @@ previously non-degenerate face, or overflow to non-finite positions,
 rejects with `collapsed-geometry` on `angleDegrees` and leaves the
 document unchanged — paint is never deleted to make a fold fit.
 
+### `subdivide-part`
+
+Slice a straight extrusion at shared axial planes (M02). The part must
+be a straight prism along `axis`: planar convex quad walls with two
+vertices on each opposing end plane and axial edges parallel to the
+axis, optional planar end caps lying on either end plane, and no
+vertex between the end planes (no existing intermediate rings). Each
+wall is rebuilt as `segments` ordered strips at uniform axial planes.
+The cut on each distinct axial edge is created once and reused by
+every neighbouring strip — one shared inserted vertex per edge per cut,
+so neighbouring walls never crack apart. The first strip of each wall
+retains the source face id; later strips get deterministic
+collision-safe `${faceId}-sub-${n}` ids, and inserted vertices get
+`${loVertexId}-sub-${k}` ids. Mapped UVs interpolate per face edge
+between the axial partners in that face, so a vertex shared across a
+painted seam keeps distinct UVs per face; texture slot, material
+binding and appearance carry to every strip. End caps and original
+vertices are retained unchanged. The change commits as one undo step
+reporting the part, inserted vertices in creation order and rebuilt
+strip faces in output order. The command is previewable
+(`previewBatch`), and composes with `bend-part`: subdivide first, then
+bend the segmented part.
+
+```json
+{
+  "type": "subdivide-part",
+  "partId": "rail",
+  "axis": "z",
+  "segments": 8
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id reports that it is a group, not a part. A locked part is `part-locked`. |
+| `axis` | Required: `"x"`, `"y"` or `"z"`, the part-local extrusion direction (other values are `invalid-axis`). |
+| `segments` | Required: axial intervals per wall, a safe integer in 2..64 (`invalid-segments` otherwise). |
+
+A capped box at 8 segments grows from 8 vertices / 6 faces to 36
+vertices / 34 faces with closed incidence intact. Full replacement
+counts preflight the generated-mesh caps (8192 vertices, 4096 faces,
+16384 corners) and the batch expansion ledger before anything is
+built; over-budget rejects with `expansion-budget-exceeded` on
+`segments`. Unsupported meshes — tapered extrusions, nonplanar or
+non-convex walls, triangle walls, intermediate rings, nonmanifold
+edges, unreferenced vertices, cap-only or zero-extent parts — reject
+with `unsupported-geometry` on `partId` and leave the document
+unchanged.
+
 ### `pull-face`
 
 Pull one face along its outward normal, through the same
