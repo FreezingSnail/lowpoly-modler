@@ -220,6 +220,13 @@ import {
   worldMatrixToLocalTransform,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
+import {
+  buildGeneratedPart,
+  countGeneratedMeshInput,
+  MAX_GENERATED_MESH_CORNERS,
+  MAX_GENERATED_MESH_FACES,
+  MAX_GENERATED_MESH_VERTICES,
+} from '../editor/generatedMesh'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -1005,6 +1012,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'animate-pulse',
   'simplify-parts',
   'loft-profile',
+  'add-mesh',
   'move-vertices',
   'randomize-vertices',
   'pull-face',
@@ -1101,7 +1109,7 @@ function primitiveDisplayName(primitive: PrimitiveKind): string {
  */
 function generatePartId(
   document: ProjectDocument,
-  primitive: PrimitiveKind | 'arc' | 'lathe' | 'sweep' | 'loft' | 'extrude',
+  primitive: PrimitiveKind | 'arc' | 'lathe' | 'sweep' | 'loft' | 'extrude' | 'mesh',
   baseRevision: number,
   commandIndex: number,
 ): string {
@@ -5720,6 +5728,146 @@ function applyCreateLoft(
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
     transform,
   })
+  recordAffected(affected, 'part', part.id)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  return {
+    ...working,
+    parts: [...working.parts, part],
+  }
+}
+
+function applyAddMesh(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'add-mesh' }>,
+  index: number,
+  baseRevision: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  // Count-first preflight (design section B): raw vertex/face/corner
+  // counts are charged before any element validation or allocation, so
+  // an over-budget mesh rejects before the builder runs.
+  const counts = countGeneratedMeshInput(command)
+  if (counts === null) {
+    fail(
+      issue(
+        'invalid-mesh',
+        `${commandPath}.vertices`,
+        index,
+        'vertices',
+        'expected vertices and faces to be arrays on add-mesh',
+      ),
+    )
+  }
+  const meshExceeded =
+    counts.vertices > MAX_GENERATED_MESH_VERTICES
+      ? { field: 'vertices', message: `generated mesh has ${counts.vertices} vertices, exceeding the cap of ${MAX_GENERATED_MESH_VERTICES}` }
+      : counts.faces > MAX_GENERATED_MESH_FACES
+        ? { field: 'faces', message: `generated mesh has ${counts.faces} faces, exceeding the cap of ${MAX_GENERATED_MESH_FACES}` }
+        : counts.corners > MAX_GENERATED_MESH_CORNERS
+          ? { field: 'faces', message: `generated mesh has more than ${MAX_GENERATED_MESH_CORNERS} corners, exceeding the cap` }
+          : null
+  if (meshExceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.${meshExceeded.field}`,
+        index,
+        meshExceeded.field,
+        meshExceeded.message,
+      ),
+    )
+  }
+  // Preflight the shared expansion budgets before creating anything:
+  // this command's faces against the per-command cap, and its generated
+  // part/faces/work summed with earlier batch commands against the batch
+  // caps. accountGeneratedExpansion re-posts the same totals afterwards
+  // (charged exactly once, by diff).
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 1
+  const batchFaces = ledger.generatedFaces + counts.faces
+  const batchWork = ledger.generatedParts + ledger.generatedFaces + ledger.generatedVertices + 1 + counts.faces + counts.vertices
+  const exceeded =
+    counts.faces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `add-mesh would generate ${counts.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.faces`,
+        index,
+        'faces',
+        exceeded,
+      ),
+    )
+  }
+  const id = generatePartId(working, 'mesh', baseRevision, index)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  // Element ids (`${id}-vN` / `${id}-fN`) must be globally safe: seed the
+  // builder with every id namespace in the working document so any
+  // candidate collision suffix-shifts the whole prefix deterministically.
+  const occupiedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+    ...working.textures.map((texture) => texture.id),
+    ...(working.materials ?? []).map((material) => material.id),
+    ...working.clips.map((clip) => clip.id),
+  ])
+  for (const part of working.parts) {
+    for (const vertex of part.mesh.vertices) occupiedIds.add(vertex.id)
+    for (const face of part.mesh.faces) occupiedIds.add(face.id)
+  }
+  const built = buildGeneratedPart(
+    {
+      name: command.name,
+      position: cloneVec3(command.position),
+      rotation: command.rotation
+        ? normalizeQuaternion(command.rotation)
+        : undefined,
+      scale: command.scale ? cloneVec3(command.scale) : undefined,
+      baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+      vertices: command.vertices.map(
+        (vertex) => [vertex[0], vertex[1], vertex[2]] as [number, number, number],
+      ),
+      faces: command.faces.map((face) => ({
+        indices: [...face.indices],
+        baseColor: face.baseColor ? cloneRgba(face.baseColor) : undefined,
+        smoothShading: face.smoothShading,
+      })),
+    },
+    { id, parentGroupId, occupiedIds, path: commandPath },
+  )
+  if (!built.ok) {
+    const first = built.issues[0]
+    const code =
+      first.reason === 'invalid-topology'
+        ? 'invalid-topology'
+        : first.reason === 'expansion-budget-exceeded'
+          ? 'expansion-budget-exceeded'
+          : 'invalid-mesh'
+    const field =
+      first.path === commandPath
+        ? 'type'
+        : first.path.startsWith(`${commandPath}.`)
+          ? first.path.slice(commandPath.length + 1)
+          : first.path
+    fail(issue(code, first.path, index, field, first.message))
+  }
+  const part = built.part
   recordAffected(affected, 'part', part.id)
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)
@@ -18309,6 +18457,7 @@ function linkedInstanceGuard(
     case 'lathe-profile':
     case 'sweep-profile':
     case 'loft-profile':
+    case 'add-mesh':
     case 'extrude-profile':
       checkParent(command.parentGroupId)
       return
@@ -19244,6 +19393,8 @@ function applyPlannedCommand(
       return applyPanelizeQuad(working, command, index, viewState, affected)
     case 'loft-profile':
       return applyCreateLoft(working, command, index, baseRevision, affected)
+    case 'add-mesh':
+      return applyAddMesh(working, command, index, baseRevision, affected)
     case 'set-metadata':
       return applySetMetadata(working, command, index, viewState, affected)
     case 'set-asset-profile':
@@ -19386,6 +19537,8 @@ function accountGeneratedExpansion(
                   ? 'idPrefix'
               : command.type === 'loft-profile'
                 ? 'stations'
+                : command.type === 'add-mesh'
+                  ? 'faces'
           : command.type === 'mirror-group' || command.type === 'duplicate-group'
             ? 'groupId'
             : 'type'

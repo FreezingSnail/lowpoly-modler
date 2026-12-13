@@ -286,7 +286,7 @@ fn detached_server_initializes_and_lists_tools() {
         assert_text_matches_structured(&page);
         let structured = &page["structuredContent"];
         assert_eq!(structured["topic"], "index");
-        assert_eq!(structured["total"], 94);
+        assert_eq!(structured["total"], 95);
         for row in structured["commands"].as_array().unwrap() {
             names.push(row["name"].as_str().unwrap().to_owned());
             assert!(!row["category"].as_str().unwrap().is_empty());
@@ -297,7 +297,7 @@ fn detached_server_initializes_and_lists_tools() {
             None => break,
         }
     }
-    assert_eq!(names.len(), 94);
+    assert_eq!(names.len(), 95);
     assert!(names.iter().any(|name| name == "animate-rotation"));
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "each command must appear once");

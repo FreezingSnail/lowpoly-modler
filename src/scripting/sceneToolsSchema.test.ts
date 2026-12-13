@@ -1189,6 +1189,7 @@ describe('MCP scene tool schema', () => {
       'extrudeProfile',
       'panelizeQuad',
       'wrapAround',
+      'addMesh',
     ])
 
     const definitions = schemaDefinitions()

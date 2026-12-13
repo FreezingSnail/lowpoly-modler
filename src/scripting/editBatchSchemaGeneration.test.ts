@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 94 command defs, in declaration order after the shared set.
+    // 12 shared defs + 95 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -386,6 +386,7 @@ describe('generated MCP apply_edits schema', () => {
       'extrude-profile',
       'panelize-quad',
       'wrap-around',
+      'add-mesh',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1606,6 +1607,16 @@ describe('generated MCP apply_edits schema', () => {
           startAngleDegrees: 0,
           sweepDegrees: 360,
         },
+        {
+          type: 'add-mesh',
+          position: { x: 0, y: 0, z: 0 },
+          vertices: [
+            [0, 0, 0],
+            [2, 0, 0],
+            [2, 1, 0],
+          ],
+          faces: [{ indices: [0, 1, 2] }],
+        },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
@@ -1615,7 +1626,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 94
+    // The generated catalog describes the same batch: the demo covers all 95
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

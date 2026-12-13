@@ -62,6 +62,9 @@
  * - `loft-profile` creates a tapered body through corresponding CCW
  *   profile rings at strictly increasing z (equal point counts, no
  *   resampling; cross-station self-intersection is not detected).
+ * - `add-mesh` creates one editable part from indexed triangles
+ *   (exactly three indices per face in this step; count-first budget
+ *   preflight, then shared-builder topology validation).
  * - `create-paint-sheet` allocates a fresh arbitrary-UV sheet (imported
  *   semantics, capped size) and maps one solid face onto it with
  *   pixel-centre fitted UVs, leaving slot pages untouched.
@@ -189,6 +192,8 @@ import {
   MAX_ALIGN_PARTS,
   SET_DIMENSIONS_DECLARATION,
   LOFT_PROFILE_DECLARATION,
+  ADD_MESH_DECLARATION,
+  MESH_FACE_INDICES,
   CREATE_PAINT_SHEET_DECLARATION,
   ALLOCATE_FACE_REGION_DECLARATION,
   PROJECT_UV_DECLARATION,
@@ -2676,6 +2681,53 @@ export interface LoftProfileCommand {
   smoothShading?: boolean
 }
 
+/** One triangular face of an {@link AddMeshCommand}. */
+export interface AddMeshFaceCommand {
+  /** Exactly three distinct zero-based vertex indices, in winding order. */
+  indices: number[]
+  /** Optional solid RGBA base colour overriding the mesh `baseColor`. */
+  baseColor?: Rgba
+  /** Stored only when true; omission/false means flat shading. */
+  smoothShading?: boolean
+}
+
+/**
+ * Create one editable part from an indexed triangle list.
+ *
+ * Placement follows `add-part` exactly; the part id is deterministic
+ * (`part-mesh-r{baseRevision}-{index}`), vertex ids are `${partId}-v{i}`
+ * and face ids `${partId}-f{i}` in input order (the whole prefix is
+ * suffix-shifted deterministically when any candidate id is occupied
+ * document-wide). `vertices` are part-local finite `[x, y, z]` triples
+ * (|component| <= 1,000,000) addressed by zero-based indices; every face
+ * carries exactly three distinct indices in this step. The planner
+ * counts vertices/faces/corners first (8192 / 4096 / 16384 per mesh),
+ * then the shared generated-mesh builder validates geometry and
+ * indexed-map topology (no unreferenced vertices, duplicate faces,
+ * over-incident or same-direction shared edges, or bow-tie fans;
+ * boundary edges and disjoint components are allowed). Generation is
+ * preflighted against the shared expansion budgets, charged once.
+ */
+export interface AddMeshCommand {
+  type: 'add-mesh'
+  /** Local pivot position in the parent's space (required, as add-part). */
+  position: Vec3
+  /** Local rotation quaternion; defaults to identity. */
+  rotation?: Quaternion
+  /** Positive local scale; defaults to unit scale. */
+  scale?: Vec3
+  /** Optional display name; defaults to "Mesh". */
+  name?: string
+  /** Optional solid RGBA fallback colour for faces without their own. */
+  baseColor?: Rgba
+  /** Optional parent group id; null or omitted means the scene root. */
+  parentGroupId?: string | null
+  /** Part-local vertex triples addressed (zero-based) by face indices. */
+  vertices: [number, number, number][]
+  /** Triangles in winding order; exactly three indices each. */
+  faces: AddMeshFaceCommand[]
+}
+
 /** Inclusive per-part mesh-order face index range for a {@link FaceSelector}. */
 export interface FaceIndexRange {
   /** First included face index (0-based, per part). */
@@ -3078,6 +3130,7 @@ export type EditCommand =
   | PanelizeQuadCommand
   | WrapAroundCommand
   | LoftProfileCommand
+  | AddMeshCommand
   | RecolorFacesCommand
   | PaintGradientCommand
   | PaintStripesCommand
@@ -5177,6 +5230,8 @@ export type EditDslIssueCode =
   | 'degenerate-loft-section'
   | 'self-intersecting-loft-section'
   | 'invalid-loft-caps'
+  | 'invalid-mesh'
+  | 'invalid-topology'
   | 'invalid-sheet-size'
   | 'already-mapped'
   | 'zero-projection-area'
@@ -5462,6 +5517,10 @@ const SET_DIMENSIONS_FIELDS = SET_DIMENSIONS_DECLARATION.fields.map(
 const LOFT_PROFILE_FIELDS = LOFT_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
+const ADD_MESH_FIELDS = ADD_MESH_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ADD_MESH_FACE_FIELDS = ['indices', 'baseColor', 'smoothShading']
 const ALLOCATE_FACE_REGION_FIELDS = ALLOCATE_FACE_REGION_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -13894,6 +13953,148 @@ function validateLoftProfile(
   }
 }
 
+function validateAddMesh(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ADD_MESH_FIELDS, path, commandIndex, issues)
+
+  if (!('position' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.position`, commandIndex, 'position', 'missing position'),
+    )
+  } else {
+    validatePosition(command.position, `${path}.position`, commandIndex, issues)
+  }
+  if ('rotation' in command) {
+    validateRotation(command.rotation, `${path}.rotation`, commandIndex, issues)
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  // Shape only: finiteness here, coordinate bound / index range /
+  // topology in the planner's shared builder (count-first). The first
+  // mesh shape problem per list stops that list, mirroring the builder.
+  if (!('vertices' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.vertices`, commandIndex, 'vertices', 'missing vertices'),
+    )
+  } else if (!Array.isArray(command.vertices)) {
+    issues.push(
+      issue('invalid-mesh', `${path}.vertices`, commandIndex, 'vertices', 'expected vertices to be an array of [x, y, z] triples'),
+    )
+  } else {
+    for (let i = 0; i < command.vertices.length; i += 1) {
+      const triple: unknown = command.vertices[i]
+      if (!Array.isArray(triple) || triple.length !== 3) {
+        issues.push(
+          issue('invalid-mesh', `${path}.vertices[${i}]`, commandIndex, `vertices[${i}]`, `expected vertices[${i}] to be an [x, y, z] triple`),
+        )
+        break
+      }
+      let bad = false
+      for (let k = 0; k < 3; k += 1) {
+        if (!isFiniteNumber(triple[k])) {
+          issues.push(
+            issue('invalid-mesh', `${path}.vertices[${i}][${k}]`, commandIndex, `vertices[${i}][${k}]`, `expected vertices[${i}][${k}] to be a finite number`),
+          )
+          bad = true
+          break
+        }
+      }
+      if (bad) break
+    }
+  }
+
+  if (!('faces' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.faces`, commandIndex, 'faces', 'missing faces'),
+    )
+  } else if (!Array.isArray(command.faces)) {
+    issues.push(
+      issue('invalid-mesh', `${path}.faces`, commandIndex, 'faces', 'expected faces to be an array of { indices } records'),
+    )
+  } else if (command.faces.length === 0) {
+    issues.push(
+      issue('invalid-mesh', `${path}.faces`, commandIndex, 'faces', 'expected at least one face'),
+    )
+  } else {
+    for (let f = 0; f < command.faces.length; f += 1) {
+      const before = issues.length
+      const face: unknown = command.faces[f]
+      const facePath = `${path}.faces[${f}]`
+      if (!isRecord(face)) {
+        issues.push(
+          issue('invalid-mesh', facePath, commandIndex, `faces[${f}]`, `expected faces[${f}] to be an { indices } object`),
+        )
+        break
+      }
+      validateKnownFields(face, ADD_MESH_FACE_FIELDS, facePath, commandIndex, issues)
+      const indices: unknown = face.indices
+      if (!Array.isArray(indices) || indices.length !== MESH_FACE_INDICES) {
+        issues.push(
+          issue(
+            'invalid-mesh',
+            `${facePath}.indices`,
+            commandIndex,
+            `faces[${f}].indices`,
+            `expected faces[${f}].indices to have exactly ${MESH_FACE_INDICES} indices in this step`,
+          ),
+        )
+      } else {
+        for (let c = 0; c < indices.length; c += 1) {
+          const entry: unknown = indices[c]
+          if (typeof entry !== 'number' || !Number.isSafeInteger(entry) || entry < 0) {
+            issues.push(
+              issue(
+                'invalid-mesh',
+                `${facePath}.indices[${c}]`,
+                commandIndex,
+                `faces[${f}].indices[${c}]`,
+                `expected faces[${f}].indices[${c}] to be a zero-based safe-integer vertex index`,
+              ),
+            )
+            break
+          }
+        }
+      }
+      if ('baseColor' in face) {
+        validateColor(face.baseColor, `${facePath}.baseColor`, commandIndex, issues, `faces[${f}].baseColor`)
+      }
+      if ('smoothShading' in face && typeof face.smoothShading !== 'boolean') {
+        issues.push(
+          issue(
+            'invalid-mesh',
+            `${facePath}.smoothShading`,
+            commandIndex,
+            `faces[${f}].smoothShading`,
+            `expected faces[${f}].smoothShading to be a boolean when present`,
+          ),
+        )
+      }
+      if (issues.length > before) break
+    }
+  }
+}
+
 /** One malformed `FaceSelector` shape problem (never document-aware). */
 function faceSelectorIssue(
   path: string,
@@ -14951,6 +15152,9 @@ function validateCommand(
       return
     case 'loft-profile':
       validateLoftProfile(value, path, index, issues)
+      return
+    case 'add-mesh':
+      validateAddMesh(value, path, index, issues)
       return
     case 'create-paint-sheet':
       validateCreatePaintSheet(value, path, index, issues)

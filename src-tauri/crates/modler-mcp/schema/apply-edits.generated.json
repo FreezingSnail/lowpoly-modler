@@ -94,7 +94,8 @@
     "distribute-details",
     "extrude-profile",
     "panelize-quad",
-    "wrap-around"
+    "wrap-around",
+    "add-mesh"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -420,6 +421,9 @@
             },
             {
               "$ref": "#/$defs/wrapAround"
+            },
+            {
+              "$ref": "#/$defs/addMesh"
             }
           ]
         }
@@ -5985,6 +5989,94 @@
           }
         },
         "description": "Wraps one detail part around a faceted cylinder (G07) via the copy path: every qualifying side facet of the cylinder (corners at one radius from its Y axis, outward normal perpendicular to the axis; at least five facets sharing one radius) whose center angle falls in the sweep receives one copy of the detail (duplicate-part semantics: fresh ids, independent paint, no animation tracks, source untouched). Each copy is parented like the cylinder, its pivot placed at the facet center plus the axial offset, its local +Y aligned to the facet outward normal (shortest arc from the rotated detail up axis, detailRotation ∘ +Y, composed over the detail rotation), so details sit flush on the facets for any detail rotation. An incompatible target (fewer than five qualifying facets or inconsistent radii — a box target rejects) fails with incompatible-cylinder on cylinderPartId; locked detail or cylinder parts reject with part-locked. Copies count against the shared expansion budgets preflighted before creation. One undo step."
+      },
+      "addMesh": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "position",
+          "vertices",
+          "faces"
+        ],
+        "properties": {
+          "type": {
+            "const": "add-mesh"
+          },
+          "position": {
+            "$ref": "#/$defs/vec3"
+          },
+          "rotation": {
+            "$ref": "#/$defs/quaternion"
+          },
+          "scale": {
+            "$ref": "#/$defs/positiveScale"
+          },
+          "name": {
+            "$ref": "#/$defs/clipName"
+          },
+          "baseColor": {
+            "$ref": "#/$defs/color"
+          },
+          "parentGroupId": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/referenceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional parent group id; null or omitted means the scene root."
+          },
+          "vertices": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 8192,
+            "items": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              }
+            },
+            "description": "Part-local [x, y, z] triples (finite, absolute component at most 1000000 in the planner): at most 8192 vertices in one mesh (expansion-budget-exceeded counts preflight before any geometry work). Zero-based face indices address this list; unreferenced vertices reject invalid-topology. Larger loops are a later step: every face here carries exactly three indices."
+          },
+          "faces": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4096,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "indices"
+              ],
+              "properties": {
+                "indices": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "baseColor": {
+                  "$ref": "#/$defs/color"
+                },
+                "smoothShading": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "description": "Triangles {indices, baseColor?, smoothShading?}: indices holds exactly three distinct zero-based vertex indices in winding order; baseColor (a solid RGBA tuple) overrides the mesh baseColor for that face, smoothShading when true tags the stored face smooth. At most 4096 faces and 16384 corners in one mesh; count-first preflight rejects over-budget input with expansion-budget-exceeded before building anything. Degenerate triangles, duplicate faces (even rotated or reversed), edges with over two incident faces, same-direction shared edges and disconnected vertex fans reject invalid-topology; boundary edges and disconnected components with disjoint indices are allowed."
+          }
+        },
+        "description": "Creates one editable part from an indexed triangle list as a single part with stable deterministic ids derived from the generated part id (`part-mesh-r{baseRevision}-{index}`: vertices `-v{inputIndex}`, faces `-f{inputIndex}`, both suffix-collision-shifted as a whole prefix when any candidate id is occupied document-wide). Position/rotation/scale/name/baseColor/parentGroupId follow add-part exactly (position required; defaults identity rotation, unit scale, zero pivot, name \"Mesh\", the default primitive colour); a face baseColor overrides the mesh baseColor, and smoothShading is stored only when true. Vertices are part-local finite triples (|component| <= 1000000) addressed by zero-based indices; faces carry exactly three distinct indices in this step. The planner counts vertices/faces/corners first (caps 8192 vertices, 4096 faces, 16384 corners per mesh), then validates structure, geometry and indexed-map topology through the shared generated-mesh builder (unreferenced vertices, repeated corners, degenerate or zero-length faces, duplicate faces even rotated/reversed, an edge with over two incident faces, a shared edge walked twice in the same direction, and bow-tie vertex fans reject; boundary edges and disconnected components with disjoint indices are allowed, with no welding or orientation reversal). Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary and loft commands, charged exactly once); over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. Affected ids report the new part (and its parent group when parented). The whole mesh is one undo step."
       }
     }
   }
