@@ -4,7 +4,7 @@
     {
       "name": "inspect_scene",
       "title": "Inspect open scene",
-      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: {query:{kind:\"summary\"}} returns revision, selection counts and part/group/face/paintable/clip totals with one bounded group-count page and a cursor, without face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected rows in document order with allowlisted fields; ids are always returned. A geometry query returns ranked polygon/triangle/vertex budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates; it never deletes or simplifies anything. A simplify-preview query and a primitive-segments-preview query return read-only before/after counts per part (echo previewRevision to apply via simplify-parts or set-primitive-segments). A delete-group-preview query returns group, part and affected-track counts with protected/locked blockers (echo its revision as previewRevision on a subtree delete-group). An export-budget query returns decoded-GLB-equal model-only counts without encoding. A node-metadata query returns one node's cloned extras (or null). A materials query pages named materials with effective flags and usage counts. A changes query returns the bounded delta since sinceRevision with a revision-pinned cursor; when it cannot be expressed it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object: revision, selection, groups, parts and faces with stable ids, local transforms, bounds, base colours, texture ids and per-face paintable flags. Other {query} pages cover clips, keys, one face-paint mapping and paint bounds, intersections, the declared Shared Rig controls, and one part's vertices, canonical edges or ordered face loops (part-topology), and linked instance records with current/stale/broken status (instances). A lighting query accepts exactly {kind:\"lighting\"} and returns authored present-only and effective resolved lighting, including point-light ids, bounded by the light list with no geometry rows. Full per-kind fields and worked examples: get_modeling_reference topic=query. Initialize and tools/list work while Modler is closed; scene calls connect automatically to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
+      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: {query:{kind:\"summary\"}} returns revision, selection counts and part/group/face/paintable/clip totals with one bounded group-count page and a cursor, without face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected rows in document order with allowlisted fields; ids are always returned. A geometry query returns ranked polygon/triangle/vertex budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates; it never deletes or simplifies anything. A simplify-preview query and a primitive-segments-preview query return read-only before/after counts per part (echo previewRevision to apply via simplify-parts or set-primitive-segments). A delete-group-preview query returns group, part and affected-track counts with protected/locked blockers (echo its revision as previewRevision on a subtree delete-group). An export-budget query returns decoded-GLB-equal model-only counts without encoding. A node-metadata query returns one node's cloned extras (or null). A materials query pages named materials with effective flags and usage counts. A changes query returns the bounded delta since sinceRevision with a revision-pinned cursor; when it cannot be expressed it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object: revision, selection, groups, parts and faces with stable ids, local transforms, bounds, base colours, texture ids and per-face paintable flags. Other {query} pages cover clips, keys, one face-paint mapping and paint bounds, intersections, the declared Shared Rig controls, and one part's vertices, canonical edges or ordered face loops (part-topology), and linked instance records with current/stale/broken status (instances). A lighting query accepts exactly {kind:\"lighting\"} and returns authored present-only and effective resolved lighting, including point-light ids, bounded by the light list with no geometry rows. An edit-batch-preflight query dry-runs a batch through the real planner and reports counts, limits, expansion and affected totals. bulk-edit-preview. Full per-kind fields and worked examples: get_modeling_reference topic=query. Initialize and tools/list work while Modler is closed; scene calls connect automatically to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -15,7 +15,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/inspect-scene.json",
         "title": "InspectSceneInput",
-        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. Prefer {query:{kind:\"summary\"}} first (revision, selection counts and totals, one bounded group-count page, no face rows). Parts and faces accept at most one of groupId/partId plus includeDescendants (group scope only) and an allowlisted fields list (omit=all, []=ids only; ids always returned, unknown fields rejected). The geometry query adds optional rankBy (default triangles) and returns ranked budgets with bounded duplicate-mesh, hidden-part and enclosed-part candidates; one cursor pages parts and groups in parallel. The simplify-preview query (at most 512 parts) returns read-only per-part before/after counts; echo its revision as previewRevision on simplify-parts. A delete-group-preview query returns part, group and affected-track counts with protected/locked blockers; echo its revision as previewRevision on a subtree delete-group. The primitive-segments-preview query requires segments (8, 16 or 32) and returns before/after counts with eligibility; echo previewRevision on set-primitive-segments. The export-budget query accepts exactly {kind:\"export-budget\"} (model-only counts without encoding; primitives are a cost proxy, not measured draw calls). The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns nodeKind, name and cloned extras (or null). The materials query accepts {kind:\"materials\"} plus an optional revision-pinned cursor. The changes query requires a nonnegative safe-integer sinceRevision, accepts an optional generation token and cursor, and returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists when the delta cannot be expressed. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean. The part-topology query requires an exact stored partId and an element (vertices, edges or faces). The lighting query accepts exactly {kind:\"lighting\"} and returns authored/effective lighting only, bounded by the light list. Per-kind fields and worked examples: get_modeling_reference topic=query.",
+        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. Prefer {query:{kind:\"summary\"}} first (revision, selection counts and totals, one bounded group-count page, no face rows). Parts and faces accept at most one of groupId/partId plus includeDescendants (group scope only) and an allowlisted fields list (omit=all, []=ids only; ids always returned, unknown fields rejected). The geometry query adds optional rankBy (default triangles) and returns ranked budgets with bounded duplicate-mesh, hidden-part and enclosed-part candidates; one cursor pages parts and groups in parallel. The simplify-preview query (at most 512 parts) returns read-only per-part before/after counts; echo its revision as previewRevision on simplify-parts. A delete-group-preview query returns part, group and affected-track counts with protected/locked blockers; echo its revision as previewRevision on a subtree delete-group. The primitive-segments-preview query requires segments (8, 16 or 32) and returns before/after counts with eligibility; echo previewRevision on set-primitive-segments. The export-budget query accepts exactly {kind:\"export-budget\"} (model-only counts without encoding; primitives are a cost proxy, not measured draw calls). The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns nodeKind, name and cloned extras (or null). The materials query accepts {kind:\"materials\"} plus an optional revision-pinned cursor. The changes query requires a nonnegative safe-integer sinceRevision, accepts an optional generation token and cursor, and returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists when the delta cannot be expressed. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean. The part-topology query requires an exact stored partId and an element (vertices, edges or faces). The lighting query accepts exactly {kind:\"lighting\"} and returns authored/effective lighting only, bounded by the light list. An edit-batch-preflight query reports costs or exact issues. bulk-edit-preview matches. Per-kind fields and worked examples: get_modeling_reference topic=query.",
         "type": "object",
         "properties": {
           "query": {
@@ -44,7 +44,9 @@
               { "$ref": "#/$defs/camerasQuery" },
               { "$ref": "#/$defs/screenLayoutQuery" },
               { "$ref": "#/$defs/instancesQuery" },
-              { "$ref": "#/$defs/lightingQuery" }
+              { "$ref": "#/$defs/lightingQuery" },
+              { "$ref": "#/$defs/bulkEditPreviewQuery" },
+              { "$ref": "#/$defs/editBatchPreflightQuery" }
             ]
           }
         },
@@ -112,6 +114,43 @@
             "description": "Read-only compact lighting snapshot: revision, cloned present-only authored lighting (ditheredLighting, grain, directionSpace, ambient, directional, pointLights, glow) and effective lighting resolved over legacy defaults (enabled, grain or null, space, normalized direction, directional and ambient colour/intensity, ambientFloor, pointLights or an empty array, glow). Colours are sRGB bytes; the reply is bounded by the light list (at most eight point lights) and independent of geometry size. No scope, cursor or other fields are accepted.",
             "properties": {
               "kind": { "const": "lighting" }
+            }
+          },
+          "bulkEditPreviewQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "scope"],
+            "description": "Read-only impact preview for one filtered bulk part scope (aff.4). scope is exactly one of partIds (1-256 unique stored ids) or groupId, with includeDescendants only with groupId and an optional case-sensitive nameFilter (exact, prefix, suffix or contains). Matches resolve in document order; unknown ids fail unknown-part, unknown groups unknown-group and more than 256 matches part-scope-too-large. Returns revision, exact partCount, bounded partIds, faceCount, mappedFaceCount, and bounded hidden/locked matched part id lists with exact totals from host view state. Echo the returned revision as previewRevision on bulk-edit-parts. Never mutates the document, revision, selection or undo history.",
+            "properties": {
+              "kind": { "const": "bulk-edit-preview" },
+              "scope": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "partIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 256,
+                    "items": { "$ref": "#/$defs/referenceId" }
+                  },
+                  "groupId": { "$ref": "#/$defs/referenceId" },
+                  "includeDescendants": {
+                    "type": "boolean",
+                    "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
+                  },
+                  "nameFilter": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "value"],
+                    "properties": {
+                      "kind": { "enum": ["exact", "prefix", "suffix", "contains"] },
+                      "value": { "type": "string", "minLength": 1, "maxLength": 120 }
+                    },
+                    "description": "Case-sensitive part-name filter applied after scope resolution."
+                  }
+                },
+                "description": "Exactly one of partIds or groupId must be supplied."
+              }
             }
           },
           "sharedRigQuery": {
@@ -521,6 +560,26 @@
               },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
+          },
+          "editBatchPreflightQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "baseRevision", "commands"],
+            "description": "Read-only edit-batch preflight. baseRevision must equal the current revision (an older value returns stale-revision with the current revision and no issues). commands are validated exactly like an apply_edits request (1 to 64 commands, the same envelope and command issue paths) and then planned on a discarded working document. On success returns complete:true with commandCount, configured limits, before/planned counts (parts, groups, faces, vertices, clips, textures, materials, decoded RGBA texture bytes), generated parts/faces/vertices/work expansion, cumulative modifierWork and affected-id totals. A rejected batch returns complete:false and the exact apply issues; a busy editor returns editor-busy; worker-only weld-parts cannot be planned synchronously and returns complete:false with an unsupported list. Never mutates the document, revision, selection, caches, undo history or dirty state.",
+            "properties": {
+              "kind": { "const": "edit-batch-preflight" },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Revision the batch intends to apply to; must equal the current revision."
+              },
+              "commands": {
+                "type": "array",
+                "items": { "type": "object" },
+                "description": "Ordered edit commands, validated and planned exactly like apply_edits (at most 64)."
+              }
+            }
           }
         }
       }
@@ -900,10 +959,16 @@
                   "$ref": "#/$defs/bakeRecipe"
                 },
                 {
+                  "$ref": "#/$defs/updateRadialAssembly"
+                },
+                {
                   "$ref": "#/$defs/createSurface"
                 },
                 {
                   "$ref": "#/$defs/deleteGroup"
+                },
+                {
+                  "$ref": "#/$defs/bulkEditParts"
                 }
               ]
             }
@@ -2764,9 +2829,39 @@
               "linked": {
                 "type": "boolean",
                 "description": "Link mode, exactly as instance-group: false (default) stamps independent static copies with no link records; true additionally records a source link per copy (correspondence + signature) inspectable via kind=instances. Non-boolean values reject invalid-link-mode."
+              },
+              "recipe": {
+                "type": "boolean",
+                "description": "VUB.5 persistence opt-in. When true the resolved ring (and its attached spokes) is recorded as a version-24 radial-assembly recipe owning every slot id, pose and digest so `update-radial-assembly` can change count/radius/phase/sweep and `bake-recipe` can drop ownership. Defaults to false, so ordinary arrays stay byte-identical."
+              },
+              "spokePartId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Spoke template part id inside the source group subtree (`recipe: true` only). Every slot receives a fitted copy whose long axis spans the hub (the pivot) and the district ring anchor; the included source slot fits this template itself."
+              },
+              "spokeAxis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "description": "Canonical spoke part-local long axis used by fit-between (x by default). The template must be a centered primitive along this axis."
+              },
+              "spokeRingOffset": {
+                "$ref": "#/$defs/vec3",
+                "description": "District-local contact offset marking the ring end of every spoke (default origin). The hub end is always the assembly pivot."
+              },
+              "spokeHubInset": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Distance pulled in from the hub end along the spoke; defaults to 0 and must stay below the slot span."
+              },
+              "spokeRingInset": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Distance pulled in from the ring end along the spoke; defaults to 0 and must stay below the slot span."
               }
             },
-            "description": "Creates a bounded circular arrangement of independent editable copies of one group subtree around a parent-local pivot and axis (duplicate-group copy semantics: fresh part/vertex/face/texture ids and independent atlas regions, copied paint, no animation tracks), with the radial-array seam rules: step k copy-root position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source root position - pivot), stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free) or by total steps minus one for a partial arc (endpoints inclusive), and total steps is count with includeSource (default) or count + 1 without it. Copy roots are parented under the source root parent and named `${source root name} ${k}`; descendant nodes are named `${source name} copy`. With alignRotation (default) a copy-root rotation is axisRotation(stepAngle) composed with the source rotation; otherwise the source rotation is kept verbatim. With linked:true each copy records a source link as instance-group does. Nested parts, textures and expanded work are planned together against the shared expansion budgets before the first copy; duplicate placement or generated ids, locked nodes, authored keys, Shared Rig membership and over-budget input reject with expansion-budget-exceeded (or the matching guard code) and the document unchanged, with the exact overrun reported (including copy and per-copy part/face/vertex counts) on `count`. The whole array is one undo step."
+            "description": "Creates a bounded circular arrangement of independent editable copies of one group subtree around a parent-local pivot and axis (duplicate-group copy semantics: fresh part/vertex/face/texture ids and independent atlas regions, copied paint, no animation tracks), with the radial-array seam rules: step k copy-root position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source root position - pivot), stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free) or by total steps minus one for a partial arc (endpoints inclusive), and total steps is count with includeSource (default) or count + 1 without it. Copy roots are parented under the source root parent and named `${source root name} ${k}`; descendant nodes are named `${source name} copy`. With alignRotation (default) a copy-root rotation is axisRotation(stepAngle) composed with the source rotation; otherwise the source rotation is kept verbatim. With linked:true each copy records a source link as instance-group does. Nested parts, textures and expanded work are planned together against the shared expansion budgets before the first copy; duplicate placement or generated ids, locked nodes, authored keys, Shared Rig membership and over-budget input reject with expansion-budget-exceeded (or the matching guard code) and the document unchanged, with the exact overrun reported (including copy and per-copy part/face/vertex counts) on `count`. With recipe:true the resolved ring is persisted as a radial-assembly recipe and, when spokePartId names a centered part inside the source subtree, every slot receives a fit-between copy spanning the pivot and its district ring anchor (spokeAxis/spokeRingOffset/spokeHubInset/spokeRingInset) before ownership is recorded. The whole array is one undo step."
           },
           "mirrorGroup": {
             "type": "object",
@@ -7860,8 +7955,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "type",
-              "partId"
+              "type"
             ],
             "properties": {
               "type": {
@@ -7869,9 +7963,84 @@
               },
               "partId": {
                 "$ref": "#/$defs/referenceId"
+              },
+              "sourceGroupId": {
+                "$ref": "#/$defs/referenceId"
               }
             },
-            "description": "Bakes one part with a persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId must name a part that owns a recipe (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects)."
+            "anyOf": [
+              {
+                "required": [
+                  "partId"
+                ]
+              },
+              {
+                "required": [
+                  "sourceGroupId"
+                ]
+              }
+            ],
+            "description": "Bakes one persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId names an annular-sector recipe; sourceGroupId names a radial-assembly recipe (VUB.5) and drops that layout ownership only. Exactly one of the two fields is required (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects)."
+          },
+          "updateRadialAssembly": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "sourceGroupId"
+            ],
+            "properties": {
+              "type": {
+                "const": "update-radial-assembly"
+              },
+              "sourceGroupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256,
+                "description": "Replacement total ring slots (1-256). Added steps copy the current source subtree with fresh ids, paint and no keys; removed steps must be pristine (no pose edits, authored keys, geometry/paint edits or instance links) or the command rejects with the affected ids."
+              },
+              "radius": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Replacement ring radius: the source group root is re-placed on its current bearing at this distance from the pivot, then every slot and attached spoke refits."
+              },
+              "phaseDegrees": {
+                "type": "number",
+                "description": "Replacement initial angle offset in degrees; the included source slot is never moved by phase."
+              },
+              "sweepDegrees": {
+                "type": "number",
+                "minimum": -360,
+                "maximum": 360,
+                "description": "Replacement signed total sweep in degrees; seam and endpoint rules match radial-group-array."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "count"
+                ]
+              },
+              {
+                "required": [
+                  "radius"
+                ]
+              },
+              {
+                "required": [
+                  "phaseDegrees"
+                ]
+              },
+              {
+                "required": [
+                  "sweepDegrees"
+                ]
+              }
+            ],
+            "description": "Regenerates one persisted radial assembly from changed layout dimensions (VUB.5). The source group keeps its id and subtree; surviving slots keep their ids, independent paint/material overrides and authored keys, while pristine slots take the new bearing/radius and every attached spoke is refitted between the pivot and its district ring anchor by the shared fit-between math. Additions are copied from the current source subtree and preflighted against the shared expansion budgets; removals reject with recipe-conflict naming the affected node ids when a slot was edited, keyed, repainted, resculpted or referenced by an instance link. Planning happens on a detached document, so any failure (unknown recipe, stale ownership, ambiguous ownership, budget overrun, rebuild failure) leaves the revision untouched. One undo step; a no-op override publishes nothing."
           },
           "createSurface": {
             "type": "object",
@@ -7998,6 +8167,121 @@
               }
             },
             "description": "Removes one group. Empty-only by default: only a group with no direct child parts or groups, no authored keys on the group, no Shared Rig control and no linked-instance mapping is removed, leaving every part, face, texture and other group untouched. groupId must name an existing group (unknown-group; a part id rejects with unknown-group and a distinct message). Empty-only refusals: group-not-empty, keyed-target, delete-group-rig-member, linked-instance. subtree:true removes the whole nested assembly and its tracks after a delete-group-preview pin; it refuses part-locked descendants, Shared Rig conflicts and linked dependencies that cannot be preserved, while shared textures keep a valid surviving owner and unrelated keys stay. Rejections leave the whole batch untouched. One undo step; removed group, part, texture and clip ids are reported."
+          },
+          "bulkEditParts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "scope",
+              "previewRevision"
+            ],
+            "properties": {
+              "type": {
+                "const": "bulk-edit-parts"
+              },
+              "scope": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "partIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 256,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  },
+                  "groupId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "includeDescendants": {
+                    "type": "boolean"
+                  },
+                  "nameFilter": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "exact",
+                          "prefix",
+                          "suffix",
+                          "contains"
+                        ]
+                      },
+                      "value": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      }
+                    }
+                  }
+                },
+                "description": "Bounded part scope: explicit partIds XOR groupId, an optional includeDescendants flag (groupId only) and an optional case-sensitive nameFilter. Matched parts resolve in document order."
+              },
+              "previewRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Revision returned by the matching bulk-edit-preview query. Must equal the batch baseRevision (older rejects stale-preview; ahead rejects invalid-preview-revision)."
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "baseColor": {
+                "$ref": "#/$defs/color"
+              },
+              "materialId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "translation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "rotation": {
+                "$ref": "#/$defs/quaternion"
+              },
+              "scale": {
+                "$ref": "#/$defs/positiveScale"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "name"
+                ]
+              },
+              {
+                "required": [
+                  "baseColor"
+                ]
+              },
+              {
+                "required": [
+                  "materialId"
+                ]
+              },
+              {
+                "required": [
+                  "translation"
+                ]
+              },
+              {
+                "required": [
+                  "rotation"
+                ]
+              },
+              {
+                "required": [
+                  "scale"
+                ]
+              }
+            ],
+            "description": "Applies one transactional property patch to every part matched by a filtered scope: set-part name/baseColor semantics (mapped faces keep their texture and baseColor), assign-material materialId semantics on every face of each matched part, and one transform-parts world delta about the resolved set centre. Scope resolves in document order; explicit partIds are reordered and unknown ids reject unknown-part. At most 256 matched parts (part-scope-too-large). Every matched part must be unlocked (part-locked) and, when a transform is requested, visible (part-hidden); linked-instance descendants reject linked-instance except a material-only patch. previewRevision must equal baseRevision. An empty match is a successful no-op. One undo step."
           }
         }
       }

@@ -399,8 +399,10 @@ describe('generated MCP apply_edits schema', () => {
       'create-shape',
       'update-annular-recipe',
       'bake-recipe',
+      'update-radial-assembly',
       'create-surface',
       'delete-group',
+      'bulk-edit-parts',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1778,6 +1780,12 @@ describe('generated MCP apply_edits schema', () => {
           partId: 'part-annular',
         },
         {
+          type: 'update-radial-assembly',
+          sourceGroupId: 'district',
+          count: 24,
+          radius: 12,
+        },
+        {
           type: 'create-surface',
           position: { x: 0, y: 0, z: 0 },
           points: [
@@ -1797,6 +1805,18 @@ describe('generated MCP apply_edits schema', () => {
           wrapV: false,
           interpolation: 'catmull-rom',
           smoothShading: true,
+        },
+        {
+          type: 'bulk-edit-parts',
+          scope: {
+            groupId: 'district',
+            includeDescendants: true,
+            nameFilter: { kind: 'contains', value: 'Vent' },
+          },
+          previewRevision: 1,
+          baseColor: [32, 40, 48, 255],
+          materialId: 'material-vent',
+          translation: { x: 0, y: 0.25, z: 0 },
         },
         {
           type: 'delete-group',

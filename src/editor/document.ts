@@ -585,13 +585,15 @@ export interface PartRecord extends NodeRecord {
 }
 
 /** Versioned generator families that may own editable geometry. */
-export const PROCEDURAL_RECIPE_KINDS = ['annular-sector'] as const
+export const PROCEDURAL_RECIPE_KINDS = ['annular-sector', 'radial-assembly'] as const
 export type ProceduralRecipeKind = (typeof PROCEDURAL_RECIPE_KINDS)[number]
 
 /** Supported recipe schema versions, per kind. */
 export const ANNULAR_RECIPE_VERSION = 1
+export const RADIAL_ASSEMBLY_RECIPE_VERSION = 1
 export const PROCEDURAL_RECIPE_VERSIONS = {
   'annular-sector': ANNULAR_RECIPE_VERSION,
+  'radial-assembly': RADIAL_ASSEMBLY_RECIPE_VERSION,
 } as const
 
 /**
@@ -644,13 +646,102 @@ export interface AnnularRecipeRecord {
   signature: string
 }
 
-/** Any persisted recipe record; currently the annular family only. */
-export type ProceduralRecipeRecord = AnnularRecipeRecord
+/** Parent-local rotation axes accepted by radial assemblies. */
+export type RadialAssemblyAxis = 'x' | 'y' | 'z'
+
+/**
+ * One attached spoke template (VUB.5): a centered primitive part inside the
+ * source group subtree that every district slot receives a fitted copy of.
+ */
+export interface RadialAssemblySpokeParams {
+  /** Template spoke part id inside the source group subtree. */
+  partId: string
+  /** Canonical part-local long axis used by fit-between. */
+  axis: Vec3
+  /** District-local contact offset marking the ring end (default origin). */
+  ringOffset: Vec3
+  /** Distance pulled in from the hub end along the spoke. */
+  hubInset: number
+  /** Distance pulled in from the ring end along the spoke. */
+  ringInset: number
+}
+
+/**
+ * Declarative radial-layout parameters owned by one assembly recipe. The
+ * source group subtree is repeated around `pivot`/`axis` with the exact
+ * `radial-group-array` seam rules; the optional spoke template is fitted
+ * between the hub and each district anchor.
+ */
+export interface RadialAssemblyRecipeParams {
+  axis: RadialAssemblyAxis
+  pivot: Vec3
+  sweepDegrees: number
+  count: number
+  phaseDegrees: number
+  alignRotation: boolean
+  includeSource: boolean
+  idPrefix: string
+  spoke?: RadialAssemblySpokeParams
+}
+
+/**
+ * One owned node inside a radial slot: source correspondence plus the
+ * generated pose captured at the last regeneration. A pose mismatch is
+ * authored drift; `mesh`/`appearance` digests gate protected removals.
+ */
+export interface RadialAssemblySlotNode {
+  /** Node id in the source group subtree at generation time. */
+  sourceId: string
+  /** Owned node id in this slot (root included). */
+  nodeId: string
+  position: Vec3
+  rotation: Quaternion
+  scale: Vec3
+  /** FNV-1a 64-bit digest of a part's mesh geometry; absent for groups. */
+  mesh?: string
+  /** FNV-1a 64-bit digest of a part's resolved face appearance. */
+  appearance?: string
+}
+
+/** Stable slot ownership of one radial district (VUB.5). */
+export interface RadialAssemblySlotRecord {
+  /** Step number inside the ring; 0 is the included source. */
+  step: number
+  /** Copy-root group id (the source group for step 0). */
+  copyRootId: string
+  /** Every owned node of the slot in document order (root included). */
+  nodes: RadialAssemblySlotNode[]
+}
+
+/** Slot ownership of one persisted radial assembly (VUB.5). */
+export interface RadialAssemblyOwnership {
+  slots: RadialAssemblySlotRecord[]
+}
+
+/** One persisted radial-assembly layout record (VUB.5). */
+export interface RadialAssemblyRecipeRecord {
+  kind: 'radial-assembly'
+  version: typeof RADIAL_ASSEMBLY_RECIPE_VERSION
+  /** Source group repeated around the ring. */
+  sourceGroupId: string
+  params: RadialAssemblyRecipeParams
+  ownership: RadialAssemblyOwnership
+  /** FNV-1a 64-bit hexadecimal digest of the owned layout. */
+  signature: string
+}
+
+/** Any persisted recipe record. */
+export type ProceduralRecipeRecord =
+  | AnnularRecipeRecord
+  | RadialAssemblyRecipeRecord
 
 /** Deep-copy one recipe record (contour and ownership arrays cloned). */
 export function cloneProceduralRecipe(
   recipe: ProceduralRecipeRecord,
 ): ProceduralRecipeRecord {
+  if (recipe.kind === 'radial-assembly') {
+    return cloneRadialAssemblyRecipe(recipe)
+  }
   return {
     kind: recipe.kind,
     version: recipe.version,
@@ -677,6 +768,55 @@ export function cloneProceduralRecipe(
       partId: recipe.ownership.partId,
       vertexIds: [...recipe.ownership.vertexIds],
       faceIds: [...recipe.ownership.faceIds],
+    },
+    signature: recipe.signature,
+  }
+}
+
+/** Deep-copy one radial-assembly recipe record. */
+function cloneRadialAssemblyRecipe(
+  recipe: RadialAssemblyRecipeRecord,
+): RadialAssemblyRecipeRecord {
+  const spoke = recipe.params.spoke
+  return {
+    kind: 'radial-assembly',
+    version: recipe.version,
+    sourceGroupId: recipe.sourceGroupId,
+    params: {
+      axis: recipe.params.axis,
+      pivot: { ...recipe.params.pivot },
+      sweepDegrees: recipe.params.sweepDegrees,
+      count: recipe.params.count,
+      phaseDegrees: recipe.params.phaseDegrees,
+      alignRotation: recipe.params.alignRotation,
+      includeSource: recipe.params.includeSource,
+      idPrefix: recipe.params.idPrefix,
+      ...(spoke === undefined
+        ? {}
+        : {
+            spoke: {
+              partId: spoke.partId,
+              axis: { ...spoke.axis },
+              ringOffset: { ...spoke.ringOffset },
+              hubInset: spoke.hubInset,
+              ringInset: spoke.ringInset,
+            },
+          }),
+    },
+    ownership: {
+      slots: recipe.ownership.slots.map((slot) => ({
+        step: slot.step,
+        copyRootId: slot.copyRootId,
+        nodes: slot.nodes.map((node) => ({
+          sourceId: node.sourceId,
+          nodeId: node.nodeId,
+          position: { ...node.position },
+          rotation: { ...node.rotation },
+          scale: { ...node.scale },
+          ...(node.mesh === undefined ? {} : { mesh: node.mesh }),
+          ...(node.appearance === undefined ? {} : { appearance: node.appearance }),
+        })),
+      })),
     },
     signature: recipe.signature,
   }
@@ -2592,6 +2732,258 @@ function validateAnnularRecipeParams(
 }
 
 /**
+ * Validate one radial spoke template: a centered primitive part inside the
+ * source subtree plus the fit endpoints/insets.
+ */
+function validateRadialAssemblySpokeParams(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a radial spoke params object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (
+      key !== 'partId' &&
+      key !== 'axis' &&
+      key !== 'ringOffset' &&
+      key !== 'hubInset' &&
+      key !== 'ringInset'
+    ) {
+      pushIssue(issues, `${path}.${key}`, `unknown radial spoke field "${key}"`)
+    }
+  }
+  validateId(value.partId, `${path}.partId`, issues)
+  validateVec3(value.axis, `${path}.axis`, issues)
+  validateVec3(value.ringOffset, `${path}.ringOffset`, issues)
+  for (const field of ['hubInset', 'ringInset'] as const) {
+    const inset = value[field]
+    if (
+      typeof inset !== 'number' ||
+      !Number.isFinite(inset) ||
+      inset < 0
+    ) {
+      pushIssue(issues, `${path}.${field}`, 'expected a finite number >= 0')
+    }
+  }
+}
+
+/** Validate one persisted radial-assembly parameter record. */
+function validateRadialAssemblyRecipeParams(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a radial assembly params object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (
+      key !== 'axis' &&
+      key !== 'pivot' &&
+      key !== 'sweepDegrees' &&
+      key !== 'count' &&
+      key !== 'phaseDegrees' &&
+      key !== 'alignRotation' &&
+      key !== 'includeSource' &&
+      key !== 'idPrefix' &&
+      key !== 'spoke'
+    ) {
+      pushIssue(issues, `${path}.${key}`, `unknown radial assembly field "${key}"`)
+    }
+  }
+  if (value.axis !== 'x' && value.axis !== 'y' && value.axis !== 'z') {
+    pushIssue(issues, `${path}.axis`, 'expected one of "x", "y", "z"')
+  }
+  validateVec3(value.pivot, `${path}.pivot`, issues)
+  const sweep = value.sweepDegrees
+  if (
+    typeof sweep !== 'number' ||
+    !Number.isFinite(sweep) ||
+    Math.abs(sweep) > 360
+  ) {
+    pushIssue(issues, `${path}.sweepDegrees`, 'expected a finite sweep in -360..360')
+  }
+  const count = value.count
+  if (
+    typeof count !== 'number' ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 256
+  ) {
+    pushIssue(issues, `${path}.count`, 'expected a safe integer in 1-256')
+  }
+  if (typeof value.phaseDegrees !== 'number' || !Number.isFinite(value.phaseDegrees)) {
+    pushIssue(issues, `${path}.phaseDegrees`, 'expected a finite number')
+  }
+  for (const field of ['alignRotation', 'includeSource'] as const) {
+    if (typeof value[field] !== 'boolean') {
+      pushIssue(issues, `${path}.${field}`, 'expected a boolean')
+    }
+  }
+  validateId(value.idPrefix, `${path}.idPrefix`, issues)
+  if (value.spoke !== undefined) {
+    validateRadialAssemblySpokeParams(value.spoke, `${path}.spoke`, issues)
+  }
+}
+
+/** Validate the stable slot ownership of one radial assembly. */
+function validateRadialAssemblyOwnership(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  sourceGroupId: unknown,
+  includeSource: unknown,
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected an ownership object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'slots') {
+      pushIssue(issues, `${path}.${key}`, `unknown ownership field "${key}"`)
+    }
+  }
+  if (!Array.isArray(value.slots)) {
+    pushIssue(issues, `${path}.slots`, 'expected an array of radial slots')
+    return
+  }
+  if (value.slots.length === 0) {
+    pushIssue(issues, `${path}.slots`, 'expected at least one radial slot')
+  }
+  const seenSteps = new Set<number>()
+  const seenRootIds = new Set<string>()
+  const seenNodeIds = new Set<string>()
+  let sawSourceSlot = false
+  value.slots.forEach((slot, slotIndex) => {
+    const slotPath = `${path}.slots[${slotIndex}]`
+    if (!isRecord(slot)) {
+      pushIssue(issues, slotPath, 'expected a radial slot object')
+      return
+    }
+    for (const key of Object.keys(slot)) {
+      if (key !== 'step' && key !== 'copyRootId' && key !== 'nodes') {
+        pushIssue(issues, `${slotPath}.${key}`, `unknown radial slot field "${key}"`)
+      }
+    }
+    const step = slot.step
+    if (
+      typeof step !== 'number' ||
+      !Number.isSafeInteger(step) ||
+      step < 0 ||
+      step > 255
+    ) {
+      pushIssue(issues, `${slotPath}.step`, 'expected a safe integer step in 0-255')
+    } else if (seenSteps.has(step)) {
+      pushIssue(issues, `${slotPath}.step`, `duplicate radial slot step ${step}`)
+    } else {
+      seenSteps.add(step)
+      if (step === 0) {
+        sawSourceSlot = true
+        if (includeSource === true && slot.copyRootId !== sourceGroupId) {
+          pushIssue(
+            issues,
+            `${slotPath}.copyRootId`,
+            'expected the source slot root to match sourceGroupId',
+          )
+        }
+      } else if (step > 0 && slot.copyRootId === sourceGroupId) {
+        pushIssue(
+          issues,
+          `${slotPath}.copyRootId`,
+          'only the included source slot may own the source group id',
+        )
+      }
+    }
+    if (validateId(slot.copyRootId, `${slotPath}.copyRootId`, issues)) {
+      if (seenRootIds.has(slot.copyRootId)) {
+        pushIssue(
+          issues,
+          `${slotPath}.copyRootId`,
+          `duplicate radial slot root "${slot.copyRootId}"`,
+        )
+      }
+      seenRootIds.add(slot.copyRootId)
+    }
+    if (!Array.isArray(slot.nodes) || slot.nodes.length === 0) {
+      pushIssue(issues, `${slotPath}.nodes`, 'expected at least one owned node')
+      return
+    }
+    let rootOwned = false
+    slot.nodes.forEach((node, nodeIndex) => {
+      const nodePath = `${slotPath}.nodes[${nodeIndex}]`
+      if (!isRecord(node)) {
+        pushIssue(issues, nodePath, 'expected a radial slot node object')
+        return
+      }
+      for (const key of Object.keys(node)) {
+        if (
+          key !== 'sourceId' &&
+          key !== 'nodeId' &&
+          key !== 'position' &&
+          key !== 'rotation' &&
+          key !== 'scale' &&
+          key !== 'mesh' &&
+          key !== 'appearance'
+        ) {
+          pushIssue(issues, `${nodePath}.${key}`, `unknown radial slot node field "${key}"`)
+        }
+      }
+      validateId(node.sourceId, `${nodePath}.sourceId`, issues)
+      if (validateId(node.nodeId, `${nodePath}.nodeId`, issues)) {
+        if (seenNodeIds.has(node.nodeId)) {
+          pushIssue(issues, `${nodePath}.nodeId`, `duplicate owned node "${node.nodeId}"`)
+        }
+        seenNodeIds.add(node.nodeId)
+        if (node.nodeId === slot.copyRootId) {
+          rootOwned = true
+        }
+      }
+      validateVec3(node.position, `${nodePath}.position`, issues)
+      validateQuaternion(node.rotation, `${nodePath}.rotation`, issues)
+      validateVec3(node.scale, `${nodePath}.scale`, issues)
+      for (const digest of ['mesh', 'appearance'] as const) {
+        if (
+          node[digest] !== undefined &&
+          (typeof node[digest] !== 'string' ||
+            !RECIPE_SIGNATURE_PATTERN.test(node[digest] as string))
+        ) {
+          pushIssue(
+            issues,
+            `${nodePath}.${digest}`,
+            'expected a 16-character lowercase hexadecimal signature',
+          )
+        }
+      }
+    })
+    if (!rootOwned) {
+      pushIssue(
+        issues,
+        `${slotPath}.nodes`,
+        'expected the owned nodes to include the slot copy root',
+      )
+    }
+  })
+  if (includeSource === true && !sawSourceSlot) {
+    pushIssue(
+      issues,
+      `${path}.slots`,
+      'expected an included source slot (step 0) when includeSource is true',
+    )
+  }
+  if (includeSource === false && sawSourceSlot) {
+    pushIssue(
+      issues,
+      `${path}.slots`,
+      'expected no source slot (step 0) when includeSource is false',
+    )
+  }
+}
+
+/**
  * Validate the opt-in procedural recipe array without touching any part.
  * Shared by the document validator and the manifest codec so malformed
  * recipes fail before a document is constructed.
@@ -2609,21 +3001,23 @@ export function validateProceduralRecipeRecords(
     return
   }
   const recipePartIds = new Set<string>()
+  const recipeSourceGroupIds = new Set<string>()
   value.forEach((recipe, index) => {
     const recipePath = `${path}[${index}]`
     if (!isRecord(recipe)) {
       pushIssue(issues, recipePath, 'expected a procedural recipe object')
       return
     }
+    const isRadial = recipe.kind === 'radial-assembly'
     for (const key of Object.keys(recipe)) {
-      if (
-        key !== 'kind' &&
-        key !== 'version' &&
-        key !== 'partId' &&
-        key !== 'params' &&
-        key !== 'ownership' &&
-        key !== 'signature'
-      ) {
+      const allowed =
+        key === 'kind' ||
+        key === 'version' ||
+        key === 'params' ||
+        key === 'ownership' ||
+        key === 'signature' ||
+        (isRadial ? key === 'sourceGroupId' : key === 'partId')
+      if (!allowed) {
         pushIssue(issues, `${recipePath}.${key}`, `unknown procedural recipe field "${key}"`)
       }
     }
@@ -2643,6 +3037,46 @@ export function validateProceduralRecipeRecords(
           `expected annulus recipe version ${ANNULAR_RECIPE_VERSION}`,
         )
       }
+    } else if (kind === 'radial-assembly') {
+      if (recipe.version !== RADIAL_ASSEMBLY_RECIPE_VERSION) {
+        pushIssue(
+          issues,
+          `${recipePath}.version`,
+          `expected radial assembly recipe version ${RADIAL_ASSEMBLY_RECIPE_VERSION}`,
+        )
+      }
+    }
+    if (kind === 'radial-assembly') {
+      if (validateId(recipe.sourceGroupId, `${recipePath}.sourceGroupId`, issues)) {
+        if (recipeSourceGroupIds.has(recipe.sourceGroupId)) {
+          pushIssue(
+            issues,
+            `${recipePath}.sourceGroupId`,
+            `duplicate radial recipe for group "${recipe.sourceGroupId}"`,
+          )
+        }
+        recipeSourceGroupIds.add(recipe.sourceGroupId)
+      }
+      validateRadialAssemblyRecipeParams(recipe.params, `${recipePath}.params`, issues)
+      const params = isRecord(recipe.params) ? recipe.params : {}
+      validateRadialAssemblyOwnership(
+        recipe.ownership,
+        `${recipePath}.ownership`,
+        issues,
+        recipe.sourceGroupId,
+        params.includeSource,
+      )
+      if (
+        typeof recipe.signature !== 'string' ||
+        !RECIPE_SIGNATURE_PATTERN.test(recipe.signature)
+      ) {
+        pushIssue(
+          issues,
+          `${recipePath}.signature`,
+          'expected a 16-character lowercase hexadecimal signature',
+        )
+      }
+      return
     }
     if (!validateId(recipe.partId, `${recipePath}.partId`, issues)) {
       return
@@ -3445,7 +3879,57 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
   if (Array.isArray(value.recipes)) {
     const recipePartIds = new Set<string>()
     value.recipes.forEach((recipe, index) => {
-      if (!isRecord(recipe) || !isNonEmptyString(recipe.partId)) {
+      if (!isRecord(recipe)) {
+        return
+      }
+      if (recipe.kind === 'radial-assembly') {
+        if (
+          isNonEmptyString(recipe.sourceGroupId) &&
+          !groupIds.has(recipe.sourceGroupId)
+        ) {
+          pushIssue(
+            issues,
+            `recipes[${index}].sourceGroupId`,
+            `references unknown group "${recipe.sourceGroupId}"`,
+          )
+        }
+        const ownership = isRecord(recipe.ownership) ? recipe.ownership : {}
+        const slots = Array.isArray(ownership.slots) ? ownership.slots : []
+        slots.forEach((slot, slotIndex) => {
+          if (!isRecord(slot) || !Array.isArray(slot.nodes)) {
+            return
+          }
+          slot.nodes.forEach((node, nodeIndex) => {
+            if (
+              !isRecord(node) ||
+              !isNonEmptyString(node.nodeId) ||
+              groupIds.has(node.nodeId) ||
+              partIds.has(node.nodeId)
+            ) {
+              return
+            }
+            pushIssue(
+              issues,
+              `recipes[${index}].ownership.slots[${slotIndex}].nodes[${nodeIndex}].nodeId`,
+              `references unknown node "${node.nodeId}"`,
+            )
+          })
+        })
+        const params = isRecord(recipe.params) ? recipe.params : {}
+        if (
+          isRecord(params.spoke) &&
+          isNonEmptyString(params.spoke.partId) &&
+          !partIds.has(params.spoke.partId)
+        ) {
+          pushIssue(
+            issues,
+            `recipes[${index}].params.spoke.partId`,
+            `references unknown part "${params.spoke.partId}"`,
+          )
+        }
+        return
+      }
+      if (!isNonEmptyString(recipe.partId)) {
         return
       }
       if (recipePartIds.has(recipe.partId)) {

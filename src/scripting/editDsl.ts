@@ -197,6 +197,9 @@ import {
 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type {
+  BulkPartScope,
+} from '../editor/bulkEditPlanner'
+import type {
   PrimitiveKind,
   RoundPrimitiveSegments,
 } from '../editor/primitives'
@@ -313,6 +316,7 @@ import {
   CREATE_SHAPE_DECLARATION,
   UPDATE_ANNULAR_RECIPE_DECLARATION,
   BAKE_RECIPE_DECLARATION,
+  UPDATE_RADIAL_ASSEMBLY_DECLARATION,
   CREATE_SHAPE_VALUES,
   CREATE_SURFACE_DECLARATION,
   MAX_SURFACE_CONTROL_AXIS,
@@ -409,6 +413,8 @@ import {
   SCATTER_PARTS_DECLARATION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
+  MAX_BULK_EDIT_PARTS,
+  MAX_BULK_EDIT_PREVIEW_IDS,
   MAX_CLIP_NAME_LENGTH,
   MAX_COLOR_CHANNEL,
   MAX_GENERATED_FACES_PER_BATCH,
@@ -457,6 +463,8 @@ import {
   SHELL_PART_DECLARATION,
   CONFORM_PART_DECLARATION,
   BRIDGE_LOOPS_DECLARATION,
+  BULK_EDIT_PARTS_DECLARATION,
+  BULK_NAME_FILTER_KINDS,
   CONNECT_POINTS_DECLARATION,
   DISTRIBUTE_DETAILS_DECLARATION,
   MAX_DISTRIBUTE_FACES,
@@ -581,6 +589,8 @@ export {
   MAX_TRANSFORM_UV_SCALE,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
+  MAX_BULK_EDIT_PARTS,
+  MAX_BULK_EDIT_PREVIEW_IDS,
   MAX_CLIP_NAME_LENGTH,
   MAX_COLOR_CHANNEL,
   MAX_FACE_SELECTOR_IDS,
@@ -1270,6 +1280,36 @@ export interface SetPartCommand {
   name?: string
   /** Replacement sRGB base colour for unmapped faces only. */
   baseColor?: Rgba
+}
+
+/**
+ * Apply one transactional property patch to a filtered, bounded part scope
+ * (aff.4). The scope resolves in document order before any mutation; a
+ * required `previewRevision` pins the matching `bulk-edit-preview` query.
+ *
+ * Semantics reuse the single-target commands: `name`/`baseColor` follow
+ * `set-part`, `materialId` follows `assign-material` on every face of each
+ * matched part, and translation/rotation/scale apply one `transform-parts`
+ * world delta about the resolved set centre.
+ */
+export interface BulkEditPartsCommand {
+  type: 'bulk-edit-parts'
+  /** Bounded explicit list XOR group scope, plus an optional name filter. */
+  scope: BulkPartScope
+  /** Revision of the matching `bulk-edit-preview` query; equals baseRevision. */
+  previewRevision: number
+  /** Replacement nonblank display name applied to every matched part. */
+  name?: string
+  /** Replacement sRGB base colour for unmapped faces of every matched part. */
+  baseColor?: Rgba
+  /** Named material assigned to every face of every matched part. */
+  materialId?: string
+  /** Optional shared world translation delta about the set centre. */
+  translation?: Vec3
+  /** Optional shared world XYZW rotation delta about the set centre. */
+  rotation?: Quaternion
+  /** Optional shared positive world scale about the set centre. */
+  scale?: Vec3
 }
 
 /**
@@ -2689,6 +2729,45 @@ export interface RadialGroupArrayCommand {
    * semantics). Defaults to false.
    */
   linked?: boolean
+  /**
+   * Persist the resolved ring as a radial-assembly recipe (VUB.5). Defaults
+   * to false; true records slot ids, correspondence, poses and digests so
+   * `update-radial-assembly` can regenerate and `bake-recipe` can drop
+   * ownership.
+   */
+  recipe?: boolean
+  /**
+   * Spoke template part inside the source subtree (`recipe: true` only).
+   * Every slot receives a fitted copy spanning the pivot and its district
+   * ring anchor.
+   */
+  spokePartId?: string
+  /** Canonical spoke part-local long axis; defaults to x. */
+  spokeAxis?: EditAxis
+  /** District-local ring contact offset; defaults to the origin. */
+  spokeRingOffset?: Vec3
+  /** Distance pulled in from the hub end; defaults to 0. */
+  spokeHubInset?: number
+  /** Distance pulled in from the ring end; defaults to 0. */
+  spokeRingInset?: number
+}
+
+/**
+ * Change one persisted radial assembly's district count, ring radius, phase
+ * or sweep (VUB.5). Omitted fields keep the stored layout values.
+ */
+export interface UpdateRadialAssemblyCommand {
+  type: 'update-radial-assembly'
+  /** Exact stored id of a group that owns a radial-assembly recipe. */
+  sourceGroupId: string
+  /** Replacement ring slots: safe integer 1-256. */
+  count?: number
+  /** Replacement ring radius: finite, > 0. */
+  radius?: number
+  /** Replacement initial angle offset in degrees. */
+  phaseDegrees?: number
+  /** Replacement signed total sweep in degrees (|sweep| <= 360). */
+  sweepDegrees?: number
 }
 
 /**
@@ -3317,8 +3396,10 @@ export interface UpdateAnnularRecipeCommand {
  */
 export interface BakeRecipeCommand {
   type: 'bake-recipe'
-  /** Exact stored id of a part that owns a recipe. */
-  partId: string
+  /** Exact stored id of a part that owns an annular recipe. */
+  partId?: string
+  /** Exact stored id of a group that owns a radial-assembly recipe. */
+  sourceGroupId?: string
 }
 
 /**
@@ -4144,6 +4225,7 @@ export type EditCommand =
   | RotateAroundPointCommand
   | ResizePartCommand
   | SetPartCommand
+  | BulkEditPartsCommand
   | SetMetadataCommand
   | SetAssetProfileCommand
   | CreateSocketCommand
@@ -4190,6 +4272,7 @@ export type EditCommand =
   | CreateShapeCommand
   | UpdateAnnularRecipeCommand
   | BakeRecipeCommand
+  | UpdateRadialAssemblyCommand
   | CreateSurfaceCommand
   | LatheProfileCommand
   | SweepProfileCommand
@@ -5296,6 +5379,165 @@ export interface DeleteGroupPreviewResult {
 export const MAX_DELETE_GROUP_PREVIEW_LOCKS = 64
 
 /**
+ * Read-only impact preview for one filtered bulk part scope (aff.4).
+ * Resolves the scope exactly like `bulk-edit-parts` and reports the matched
+ * parts in document order with bounded hidden/locked id lists, so a caller
+ * can review matches and view-state blockers before an edit. Echo the
+ * returned revision as `previewRevision`. Never mutates the document,
+ * revision, selection or undo history.
+ */
+export interface BulkEditPreviewQuery {
+  kind: 'bulk-edit-preview'
+  /** Explicit id list XOR group scope, plus an optional name filter. */
+  scope: BulkPartScope
+}
+
+/**
+ * Result of a bulk-edit-preview query. `partIds` and the hidden/locked lists
+ * are bounded to {@link MAX_BULK_EDIT_PREVIEW_IDS} entries; `partCount`,
+ * `hiddenPartCount` and `lockedPartCount` are exact. `mappedFaceCount` counts
+ * matched faces whose `set-part` recolor would be skipped.
+ */
+export interface BulkEditPreviewResult {
+  kind: 'bulk-edit-preview'
+  revision: ProjectRevision
+  /** Exact matched part count in document order. */
+  partCount: number
+  /** Matched part ids in document order, bounded. */
+  partIds: string[]
+  /** Faces carried by every matched part. */
+  faceCount: number
+  /** Matched faces with a texture mapping (recolor leaves these untouched). */
+  mappedFaceCount: number
+  /** Hidden matched part ids in document order, bounded. */
+  hiddenPartIds: string[]
+  /** Exact hidden matched total before the bounded list. */
+  hiddenPartCount: number
+  /** Locked matched part ids in document order, bounded. */
+  lockedPartIds: string[]
+  /** Exact locked matched total before the bounded list. */
+  lockedPartCount: number
+}
+
+/**
+ * Read-only preflight of one edit batch against the real synchronous
+ * planner. The commands are validated exactly like an `apply_edits` request
+ * (`dslVersion` 1, the same envelope and command paths), then planned on a
+ * discarded working document. The result reports the resulting scene counts,
+ * configured batch limits, generated-expansion totals, affected-id totals and
+ * decoded texture bytes, or the exact planner issues an apply would return.
+ * `revision` must equal the committed revision; a stale request returns
+ * `stale-revision` and the current revision. A busy editor returns the same
+ * `editor-busy` issue as apply. Worker-only commands (`weld-parts`) cannot be
+ * planned synchronously, so they reject with `complete: false` and an
+ * explicit `unsupported` list before planning. Nothing is mutated: the
+ * document, revision, selection, caches, undo/redo history and dirty state do
+ * not move.
+ */
+export interface EditBatchPreflightQuery {
+  kind: 'edit-batch-preflight'
+  /** Revision the batch intends to apply to. Must equal the current revision. */
+  baseRevision: ProjectRevision
+  /** Ordered commands; validated exactly as an apply envelope. */
+  commands: EditCommand[]
+}
+
+/** Configured per-batch limits reported by a preflight. */
+export interface EditBatchPreflightLimits {
+  maxCommands: number
+  maxExpansionFacesPerCommand: number
+  maxGeneratedParts: number
+  maxGeneratedFaces: number
+  maxExpansionWork: number
+  maxSmoothWork: number
+  maxConformWork: number
+}
+
+/** Document counts and decoded texture bytes on one side of a preflight. */
+export interface EditBatchPreflightCounts {
+  partCount: number
+  groupCount: number
+  faceCount: number
+  vertexCount: number
+  clipCount: number
+  textureCount: number
+  materialCount: number
+  /** Decoded RGBA bytes: width * height * 4 summed over every texture. */
+  textureBytes: number
+}
+
+/** Gross generated geometry charged by the shared expansion ledger. */
+export interface EditBatchPreflightExpansion {
+  generatedParts: number
+  generatedFaces: number
+  generatedVertices: number
+  /** generatedParts + generatedFaces + generatedVertices. */
+  work: number
+}
+
+/** Totals of the ids an applied batch would report as affected. */
+export interface EditBatchPreflightAffectedCounts {
+  partCount: number
+  faceCount: number
+  groupCount: number
+  clipCount: number
+  textureCount: number
+  materialCount: number
+  cameraCount: number
+  vertexCount: number
+  sharedRigChanged: boolean
+}
+
+/** A worker-only command the synchronous preflight cannot plan. */
+export interface EditBatchPreflightUnsupportedCommand {
+  /** Zero-based command index in the submitted batch. */
+  index: number
+  type: string
+  reason: 'worker-only'
+}
+
+/** Successful preflight with complete cost estimates. */
+export interface EditBatchPreflightSuccess {
+  kind: 'edit-batch-preflight'
+  ok: true
+  /** Current committed revision the query was pinned to. */
+  revision: ProjectRevision
+  /** True: every command was planned synchronously. */
+  complete: true
+  commandCount: number
+  limits: EditBatchPreflightLimits
+  before: EditBatchPreflightCounts
+  /** Counts after the planned batch; equal to apply's resulting totals. */
+  planned: EditBatchPreflightCounts
+  expansion: EditBatchPreflightExpansion
+  /** Cumulative modifier work charged by iterative commands. */
+  modifierWork: number
+  affected: EditBatchPreflightAffectedCounts
+}
+
+/** Rejected preflight; issues match the apply path for the same envelope. */
+export interface EditBatchPreflightFailure {
+  kind: 'edit-batch-preflight'
+  ok: false
+  /** False: no complete estimate is available. */
+  complete: false
+  code: EditBatchFailureCode
+  /** Current committed revision. */
+  revision: ProjectRevision
+  commandCount: number
+  limits: EditBatchPreflightLimits
+  /** Schema or planner issues, empty only for `stale-revision`. */
+  issues: EditDslIssue[]
+  /** Worker-only commands that blocked planning, when present. */
+  unsupported?: EditBatchPreflightUnsupportedCommand[]
+}
+
+/** Result of an edit-batch-preflight query. */
+export type EditBatchPreflightResult =
+  | EditBatchPreflightSuccess
+  | EditBatchPreflightFailure
+
+/**
  * Read-only primitive-segments preview for one scope. Scope and paging
  * mirror `simplify-preview` (at most
  * {@link MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS} scoped parts, else
@@ -5673,6 +5915,8 @@ export type SceneInspectionQuery =
   | InstancesInspectionQuery
   | SimplifyPreviewQuery
   | DeleteGroupPreviewQuery
+  | BulkEditPreviewQuery
+  | EditBatchPreflightQuery
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
@@ -6206,6 +6450,8 @@ export type SceneInspectionQueryResult =
   | InstancesInspectionResult
   | SimplifyPreviewResult
   | DeleteGroupPreviewResult
+  | BulkEditPreviewResult
+  | EditBatchPreflightResult
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
   | ClipsInspectionResult
@@ -6234,6 +6480,7 @@ export type InspectionErrorCode =
   | 'stale-revision'
   | 'simplify-scope-too-large'
   | 'primitive-segments-scope-too-large'
+  | 'part-scope-too-large'
 
 /** Machine-readable inspection failure payload. */
 export interface InspectionFailure {
@@ -6549,6 +6796,8 @@ export type EditDslIssueCode =
   | 'invalid-pulse-amplitude'
   | 'invalid-align-rotation'
   | 'invalid-motion-conflict'
+  | 'invalid-part-scope'
+  | 'part-scope-too-large'
   | 'invalid-preview-revision'
   | 'invalid-subtree'
   | 'stale-preview'
@@ -6651,6 +6900,15 @@ const RESIZE_PART_FIELDS = RESIZE_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SET_PART_FIELDS = SET_PART_DECLARATION.fields.map((field) => field.name)
+const BULK_EDIT_PARTS_FIELDS = BULK_EDIT_PARTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BULK_PART_SCOPE_FIELDS = [
+  'partIds',
+  'groupId',
+  'includeDescendants',
+  'nameFilter',
+] as const
 const SET_METADATA_FIELDS = SET_METADATA_DECLARATION.fields.map((field) => field.name)
 const SET_ASSET_PROFILE_FIELDS =
   SET_ASSET_PROFILE_DECLARATION.fields.map((field) => field.name)
@@ -6878,6 +7136,8 @@ const UPDATE_ANNULAR_RECIPE_FIELDS = UPDATE_ANNULAR_RECIPE_DECLARATION.fields.ma
 const BAKE_RECIPE_FIELDS = BAKE_RECIPE_DECLARATION.fields.map(
   (field) => field.name,
 )
+const UPDATE_RADIAL_ASSEMBLY_FIELDS =
+  UPDATE_RADIAL_ASSEMBLY_DECLARATION.fields.map((field) => field.name)
 const CREATE_SURFACE_FIELDS = CREATE_SURFACE_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -9722,6 +9982,340 @@ function validateSetPart(
   }
 }
 
+/**
+ * Validate one bounded bulk part scope (shared shape of `bulk-edit-parts`
+ * and `bulk-edit-preview`). Emits `invalid-part-scope` issues with exact
+ * nested paths; document existence is a planner concern.
+ */
+function validateBulkPartScope(
+  scope: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(scope)) {
+    issues.push(
+      issue(
+        'invalid-part-scope',
+        path,
+        commandIndex,
+        'scope',
+        'expected a part scope object',
+      ),
+    )
+    return
+  }
+  for (const field of Object.keys(scope)) {
+    if (!(BULK_PART_SCOPE_FIELDS as readonly string[]).includes(field)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${field}`,
+          commandIndex,
+          'scope',
+          `unknown scope field "${field}"`,
+        ),
+      )
+    }
+  }
+
+  const hasPartIds = 'partIds' in scope
+  const hasGroupId = 'groupId' in scope
+  if (hasPartIds === hasGroupId) {
+    issues.push(
+      issue(
+        'invalid-part-scope',
+        path,
+        commandIndex,
+        'scope',
+        hasPartIds
+          ? 'partIds and groupId scopes are mutually exclusive'
+          : 'expected exactly one of partIds or groupId',
+      ),
+    )
+  }
+
+  if (hasPartIds) {
+    if (!Array.isArray(scope.partIds)) {
+      issues.push(
+        issue(
+          'invalid-part-scope',
+          `${path}.partIds`,
+          commandIndex,
+          'partIds',
+          'expected an array of part ids',
+        ),
+      )
+    } else {
+      if (scope.partIds.length < 1) {
+        issues.push(
+          issue(
+            'invalid-part-scope',
+            `${path}.partIds`,
+            commandIndex,
+            'partIds',
+            'expected at least one part id',
+          ),
+        )
+      }
+      if (scope.partIds.length > MAX_BULK_EDIT_PARTS) {
+        issues.push(
+          issue(
+            'invalid-part-scope',
+            `${path}.partIds`,
+            commandIndex,
+            'partIds',
+            `expected at most ${MAX_BULK_EDIT_PARTS} part ids`,
+          ),
+        )
+      }
+      const seen = new Set<string>()
+      scope.partIds.forEach((partId, memberIndex) => {
+        validateReferenceId(
+          partId,
+          `${path}.partIds[${memberIndex}]`,
+          commandIndex,
+          'partIds',
+          issues,
+        )
+        if (typeof partId === 'string') {
+          if (seen.has(partId)) {
+            issues.push(
+              issue(
+                'invalid-part-scope',
+                `${path}.partIds[${memberIndex}]`,
+                commandIndex,
+                'partIds',
+                `duplicate part id "${partId}"`,
+              ),
+            )
+          }
+          seen.add(partId)
+        }
+      })
+    }
+  }
+
+  if (hasGroupId) {
+    validateReferenceId(
+      scope.groupId,
+      `${path}.groupId`,
+      commandIndex,
+      'groupId',
+      issues,
+    )
+  }
+
+  if ('includeDescendants' in scope) {
+    if (typeof scope.includeDescendants !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-part-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'expected a boolean includeDescendants value',
+        ),
+      )
+    } else if (!hasGroupId) {
+      issues.push(
+        issue(
+          'invalid-part-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+
+  if ('nameFilter' in scope) {
+    const filter = scope.nameFilter
+    const filterPath = `${path}.nameFilter`
+    if (!isRecord(filter)) {
+      issues.push(
+        issue(
+          'invalid-part-scope',
+          filterPath,
+          commandIndex,
+          'nameFilter',
+          'expected a name filter object',
+        ),
+      )
+    } else {
+      for (const field of Object.keys(filter)) {
+        if (field !== 'kind' && field !== 'value') {
+          issues.push(
+            issue(
+              'unknown-field',
+              `${filterPath}.${field}`,
+              commandIndex,
+              'nameFilter',
+              `unknown name filter field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('kind' in filter)) {
+        issues.push(
+          issue(
+            'missing-field',
+            `${filterPath}.kind`,
+            commandIndex,
+            'nameFilter',
+            'missing name filter kind',
+          ),
+        )
+      } else if (
+        typeof filter.kind !== 'string' ||
+        !(BULK_NAME_FILTER_KINDS as readonly string[]).includes(filter.kind)
+      ) {
+        issues.push(
+          issue(
+            'invalid-part-scope',
+            `${filterPath}.kind`,
+            commandIndex,
+            'nameFilter',
+            `expected a name filter kind of ${BULK_NAME_FILTER_KINDS.join(', ')}`,
+          ),
+        )
+      }
+      if (!('value' in filter)) {
+        issues.push(
+          issue(
+            'missing-field',
+            `${filterPath}.value`,
+            commandIndex,
+            'nameFilter',
+            'missing name filter value',
+          ),
+        )
+      } else if (
+        typeof filter.value !== 'string' ||
+        filter.value.trim().length === 0 ||
+        codePointLength(filter.value) > MAX_CLIP_NAME_LENGTH
+      ) {
+        issues.push(
+          issue(
+            'invalid-part-scope',
+            `${filterPath}.value`,
+            commandIndex,
+            'nameFilter',
+            `expected a nonblank name filter value of at most ${MAX_CLIP_NAME_LENGTH} Unicode code points`,
+          ),
+        )
+      }
+    }
+  }
+}
+
+function validateBulkEditParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BULK_EDIT_PARTS_FIELDS, path, commandIndex, issues)
+
+  if (!('scope' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.scope`, commandIndex, 'scope', 'missing scope'),
+    )
+  } else {
+    validateBulkPartScope(command.scope, `${path}.scope`, commandIndex, issues)
+  }
+
+  if (!('previewRevision' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'missing previewRevision',
+      ),
+    )
+  } else if (!isRevision(command.previewRevision)) {
+    issues.push(
+      issue(
+        'invalid-preview-revision',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'expected a nonnegative safe integer previewRevision',
+      ),
+    )
+  }
+
+  let hasPatchField = false
+  if ('name' in command) {
+    hasPatchField = true
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    hasPatchField = true
+    validateColor(
+      command.baseColor,
+      `${path}.baseColor`,
+      commandIndex,
+      issues,
+      'baseColor',
+    )
+  }
+  if ('materialId' in command) {
+    hasPatchField = true
+    validateReferenceId(
+      command.materialId,
+      `${path}.materialId`,
+      commandIndex,
+      'materialId',
+      issues,
+    )
+  }
+  if ('translation' in command) {
+    hasPatchField = true
+    validateStrictVec3(
+      command.translation,
+      `${path}.translation`,
+      commandIndex,
+      'translation',
+      issues,
+    )
+  }
+  if ('rotation' in command) {
+    hasPatchField = true
+    validateStrictQuaternion(
+      command.rotation,
+      `${path}.rotation`,
+      commandIndex,
+      'rotation',
+      issues,
+    )
+  }
+  if ('scale' in command) {
+    hasPatchField = true
+    validateStrictPositiveScale(
+      command.scale,
+      `${path}.scale`,
+      commandIndex,
+      issues,
+    )
+  }
+
+  if (!hasPatchField) {
+    issues.push(
+      issue(
+        'invalid-part-update',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'expected at least one of name, baseColor, materialId, translation, rotation or scale',
+      ),
+    )
+  }
+}
+
 function validateSetPivot(
   command: Record<string, unknown>,
   path: string,
@@ -9916,6 +10510,99 @@ function validateUpdateAnnularRecipe(
   }
 }
 
+function validateUpdateRadialAssembly(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    UPDATE_RADIAL_ASSEMBLY_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'sourceGroupId', issues)
+
+  let hasOverride = false
+  if ('count' in command) {
+    hasOverride = true
+    if (
+      typeof command.count !== 'number' ||
+      !Number.isSafeInteger(command.count) ||
+      command.count < MIN_EXPANSION_STEPS ||
+      command.count > MAX_EXPANSION_STEPS_PER_COMMAND
+    ) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.count`,
+          commandIndex,
+          'count',
+          `expected count to be a safe integer in the ${MIN_EXPANSION_STEPS}-${MAX_EXPANSION_STEPS_PER_COMMAND} range`,
+        ),
+      )
+    }
+  }
+  if ('radius' in command) {
+    hasOverride = true
+    if (!isFiniteNumber(command.radius) || (command.radius as number) <= 0) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.radius`,
+          commandIndex,
+          'radius',
+          'expected radius to be a finite number greater than 0',
+        ),
+      )
+    }
+  }
+  if ('phaseDegrees' in command) {
+    hasOverride = true
+    if (!isFiniteNumber(command.phaseDegrees)) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.phaseDegrees`,
+          commandIndex,
+          'phaseDegrees',
+          'expected phaseDegrees to be a finite number',
+        ),
+      )
+    }
+  }
+  if ('sweepDegrees' in command) {
+    hasOverride = true
+    if (
+      !isFiniteNumber(command.sweepDegrees) ||
+      Math.abs(command.sweepDegrees as number) > MAX_RADIAL_SWEEP_DEGREES
+    ) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.sweepDegrees`,
+          commandIndex,
+          'sweepDegrees',
+          `expected sweepDegrees to be a finite number in the -${MAX_RADIAL_SWEEP_DEGREES}-${MAX_RADIAL_SWEEP_DEGREES} range`,
+        ),
+      )
+    }
+  }
+  if (!hasOverride) {
+    issues.push(
+      issue(
+        'invalid-recipe-update',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'expected at least one radial layout override',
+      ),
+    )
+  }
+}
+
 function validateBakeRecipe(
   command: Record<string, unknown>,
   path: string,
@@ -9923,7 +10610,31 @@ function validateBakeRecipe(
   issues: EditDslIssue[],
 ): void {
   validateKnownFields(command, BAKE_RECIPE_FIELDS, path, commandIndex, issues)
-  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  const hasPartId = 'partId' in command
+  const hasSourceGroupId = 'sourceGroupId' in command
+  if (hasPartId) {
+    validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  }
+  if (hasSourceGroupId) {
+    validateRequiredReferenceId(
+      command,
+      path,
+      commandIndex,
+      'sourceGroupId',
+      issues,
+    )
+  }
+  if (hasPartId === hasSourceGroupId) {
+    issues.push(
+      issue(
+        'invalid-recipe',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'bake-recipe requires exactly one of partId or sourceGroupId',
+      ),
+    )
+  }
 }
 
 function validateDuplicatePart(
@@ -14366,6 +15077,103 @@ function validateRadialGroupArray(
           `generated ids such as "${prefix}-${maxStep}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
         ),
       )
+    }
+  }
+
+  // VUB.5 recipe/spoke fields.
+  const spokeFields = [
+    'spokePartId',
+    'spokeAxis',
+    'spokeRingOffset',
+    'spokeHubInset',
+    'spokeRingInset',
+  ] as const
+  const hasSpokeField = spokeFields.some((field) => field in command)
+  if ('recipe' in command && typeof command.recipe !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-recipe',
+        `${path}.recipe`,
+        commandIndex,
+        'recipe',
+        'expected a boolean recipe flag',
+      ),
+    )
+  }
+  const recipes = command.recipe === true
+  if (!recipes && (hasSpokeField || (('recipe' in command) && command.recipe !== false))) {
+    issues.push(
+      issue(
+        'invalid-recipe',
+        `${path}.recipe`,
+        commandIndex,
+        'recipe',
+        'spoke fields require recipe: true',
+      ),
+    )
+  }
+  if (recipes) {
+    if (!('spokePartId' in command)) {
+      // A recipe without spokes is valid; only validate provided fields.
+      if ('spokeAxis' in command) {
+        issues.push(
+          issue(
+            'missing-field',
+            `${path}.spokePartId`,
+            commandIndex,
+            'spokePartId',
+            'spoke fields require spokePartId',
+          ),
+        )
+      }
+    } else {
+      validateReferenceId(
+        command.spokePartId,
+        `${path}.spokePartId`,
+        commandIndex,
+        'spokePartId',
+        issues,
+      )
+    }
+    if (
+      'spokeAxis' in command &&
+      (typeof command.spokeAxis !== 'string' ||
+        !EDIT_AXES.includes(command.spokeAxis as EditAxis))
+    ) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.spokeAxis`,
+          commandIndex,
+          'spokeAxis',
+          'expected one of "x", "y", "z"',
+        ),
+      )
+    }
+    if ('spokeRingOffset' in command) {
+      validateStrictVec3(
+        command.spokeRingOffset,
+        `${path}.spokeRingOffset`,
+        commandIndex,
+        'spokeRingOffset',
+        issues,
+      )
+    }
+    for (const field of ['spokeHubInset', 'spokeRingInset'] as const) {
+      if (
+        field in command &&
+        (!isFiniteNumber(command[field]) || (command[field] as number) < 0)
+      ) {
+        issues.push(
+          issue(
+            'invalid-recipe',
+            `${path}.${field}`,
+            commandIndex,
+            field,
+            `expected ${field} to be a finite number >= 0`,
+          ),
+        )
+      }
     }
   }
 }
@@ -19325,6 +20133,9 @@ function validateCommand(
     case 'set-part':
       validateSetPart(value, path, index, issues)
       return
+    case 'bulk-edit-parts':
+      validateBulkEditParts(value, path, index, issues)
+      return
     case 'set-metadata':
       validateSetMetadata(value, path, index, issues)
       return
@@ -19354,6 +20165,9 @@ function validateCommand(
       return
     case 'bake-recipe':
       validateBakeRecipe(value, path, index, issues)
+      return
+    case 'update-radial-assembly':
+      validateUpdateRadialAssembly(value, path, index, issues)
       return
     case 'duplicate-part':
       validateDuplicatePart(value, path, index, issues)
@@ -19844,6 +20658,160 @@ function validateInspectionReference(
   }
 }
 
+/** Validate the nested scope of a `bulk-edit-preview` query (aff.4). */
+function validateInspectionBulkPartScope(
+  scope: unknown,
+  path: string,
+  issues: InspectionQueryIssue[],
+): void {
+  if (!isRecord(scope)) {
+    issues.push(
+      inspectionQueryIssue(path, 'scope', 'expected a part scope object'),
+    )
+    return
+  }
+  for (const field of Object.keys(scope)) {
+    if (!(BULK_PART_SCOPE_FIELDS as readonly string[]).includes(field)) {
+      issues.push(
+        inspectionQueryIssue(
+          `${path}.${field}`,
+          'scope',
+          `unknown scope field "${field}"`,
+        ),
+      )
+    }
+  }
+  const hasPartIds = 'partIds' in scope
+  const hasGroupId = 'groupId' in scope
+  if (hasPartIds === hasGroupId) {
+    issues.push(
+      inspectionQueryIssue(
+        path,
+        'scope',
+        hasPartIds
+          ? 'partIds and groupId scopes are mutually exclusive'
+          : 'expected exactly one of partIds or groupId',
+      ),
+    )
+  }
+  if (hasPartIds) {
+    if (!Array.isArray(scope.partIds)) {
+      issues.push(
+        inspectionQueryIssue(
+          `${path}.partIds`,
+          'partIds',
+          'expected an array of part ids',
+        ),
+      )
+    } else {
+      if (scope.partIds.length < 1 || scope.partIds.length > MAX_BULK_EDIT_PARTS) {
+        issues.push(
+          inspectionQueryIssue(
+            `${path}.partIds`,
+            'partIds',
+            `expected 1-${MAX_BULK_EDIT_PARTS} part ids`,
+          ),
+        )
+      }
+      const seen = new Set<string>()
+      scope.partIds.forEach((partId, memberIndex) => {
+        validateInspectionReference(
+          partId,
+          `${path}.partIds[${memberIndex}]`,
+          'partIds',
+          issues,
+        )
+        if (typeof partId === 'string') {
+          if (seen.has(partId)) {
+            issues.push(
+              inspectionQueryIssue(
+                `${path}.partIds[${memberIndex}]`,
+                'partIds',
+                `duplicate part id "${partId}"`,
+              ),
+            )
+          }
+          seen.add(partId)
+        }
+      })
+    }
+  }
+  if (hasGroupId) {
+    validateInspectionReference(scope.groupId, `${path}.groupId`, 'groupId', issues)
+  }
+  if ('includeDescendants' in scope) {
+    if (typeof scope.includeDescendants !== 'boolean') {
+      issues.push(
+        inspectionQueryIssue(
+          `${path}.includeDescendants`,
+          'includeDescendants',
+          'expected a boolean includeDescendants value',
+        ),
+      )
+    } else if (!hasGroupId) {
+      issues.push(
+        inspectionQueryIssue(
+          `${path}.includeDescendants`,
+          'includeDescendants',
+          'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+  if ('nameFilter' in scope) {
+    const filter = scope.nameFilter
+    const filterPath = `${path}.nameFilter`
+    if (!isRecord(filter)) {
+      issues.push(
+        inspectionQueryIssue(
+          filterPath,
+          'nameFilter',
+          'expected a name filter object',
+        ),
+      )
+      return
+    }
+    for (const field of Object.keys(filter)) {
+      if (field !== 'kind' && field !== 'value') {
+        issues.push(
+          inspectionQueryIssue(
+            `${filterPath}.${field}`,
+            'nameFilter',
+            `unknown name filter field "${field}"`,
+          ),
+        )
+      }
+    }
+    if (
+      !('kind' in filter) ||
+      typeof filter.kind !== 'string' ||
+      !(BULK_NAME_FILTER_KINDS as readonly string[]).includes(filter.kind)
+    ) {
+      issues.push(
+        inspectionQueryIssue(
+          `${filterPath}.kind`,
+          'nameFilter',
+          `expected a name filter kind of ${BULK_NAME_FILTER_KINDS.join(', ')}`,
+        ),
+      )
+    }
+    if (
+      !('value' in filter) ||
+      typeof filter.value !== 'string' ||
+      filter.value.trim().length === 0 ||
+      codePointLength(filter.value) > MAX_CLIP_NAME_LENGTH
+    ) {
+      issues.push(
+        inspectionQueryIssue(
+          `${filterPath}.value`,
+          'nameFilter',
+          `expected a nonblank name filter value of at most ${MAX_CLIP_NAME_LENGTH} Unicode code points`,
+        ),
+      )
+    }
+  }
+}
+
 /**
  * Validate the shared shape of a scoped parts, faces or geometry query:
  * strict query fields, at most one of the `groupId`/`partId` scopes,
@@ -20266,6 +21234,71 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             'subtree',
             'subtree',
             'expected a boolean subtree value',
+          ),
+        )
+      }
+      return issues
+    }
+    case 'bulk-edit-preview': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'scope'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('scope' in value)) {
+        issues.push(inspectionQueryIssue('scope', 'scope', 'missing scope'))
+      } else {
+        validateInspectionBulkPartScope(value.scope, 'scope', issues)
+      }
+      return issues
+    }
+    case 'edit-batch-preflight': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'baseRevision', 'commands'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('baseRevision' in value)) {
+        issues.push(
+          inspectionQueryIssue(
+            'baseRevision',
+            'baseRevision',
+            'missing baseRevision',
+          ),
+        )
+      } else if (!isRevision(value.baseRevision)) {
+        issues.push(
+          inspectionQueryIssue(
+            'baseRevision',
+            'baseRevision',
+            'expected a non-negative safe integer revision',
+          ),
+        )
+      }
+      // Command shape stays deferred to the preflight itself so a rejected
+      // batch reports the same issue paths an apply would return.
+      if (!('commands' in value)) {
+        issues.push(
+          inspectionQueryIssue('commands', 'commands', 'missing commands'),
+        )
+      } else if (!Array.isArray(value.commands)) {
+        issues.push(
+          inspectionQueryIssue(
+            'commands',
+            'commands',
+            'expected a commands array',
           ),
         )
       }
@@ -20986,6 +22019,8 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   geometry: ['kind', 'groupId', 'partId', 'includeDescendants', 'rankBy', 'cursor'],
   'simplify-preview': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
   'delete-group-preview': ['kind', 'groupId', 'subtree'],
+  'edit-batch-preflight': ['kind', 'baseRevision', 'commands'],
+  'bulk-edit-preview': ['kind', 'scope'],
   'primitive-segments-preview': [
     'kind',
     'groupId',
@@ -21013,6 +22048,10 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   'maxMeshes',
   'maxSurfaces',
   'limit',
+  'partIds',
+  'scope',
+  'nameFilter',
+  'value',
 ])
 
 /** Sanitized rejection explanation safe to surface to MCP callers. */

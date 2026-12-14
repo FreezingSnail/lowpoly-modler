@@ -109,6 +109,11 @@ import {
 } from './editor/simplifyModelAction'
 import { remapFaceSelection } from './editor/simplifyModel'
 import { simplifyModelControlState } from './ui/simplifyModelControl'
+import {
+  hidePartSubset,
+  restorableSubsetCount,
+  restorePartSubset,
+} from './ui/partVisibility'
 import { applyShapeFacePick } from './editor/faceSelection'
 import {
   SHAPE_FACE_ACTIONS,
@@ -572,6 +577,12 @@ export default function App() {
   const [lockedPartIds, setLockedPartIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   )
+  /**
+   * Session-only memory of the last multi-part hidden subset. Restore puts
+   * exactly these parts back without touching the project, export or other
+   * hidden parts.
+   */
+  const [restoreHiddenSubset, setRestoreHiddenSubset] = useState<string[]>([])
   const [interactionMode, setInteractionMode] = useState<'orbit' | 'pan'>(
     'orbit',
   )
@@ -1265,6 +1276,10 @@ export default function App() {
       : editableBlockReason(primaryPartId, partViewState)
   const currentTextureSize = projectTextureSize(document)
   const sceneHasVisibleGeometry = hasVisibleGeometry(document, hiddenPartIds)
+  const restorableHiddenCount = restorableSubsetCount(
+    hiddenPartIds,
+    restoreHiddenSubset,
+  )
   const asepriteTexture =
     asepriteTextureId === null
       ? null
@@ -1873,6 +1888,55 @@ export default function App() {
       hide
         ? `${part.name} hidden · still saved and exported`
         : `${part.name} visible · back in the same place`,
+    )
+  }
+
+  /**
+   * Hide the whole multi-part selection in one session-only step and remember
+   * exactly that subset for Restore.
+   */
+  const handleHideSelectedParts = (): void => {
+    const existing = new Set(document.parts.map((part) => part.id))
+    const ids = [...new Set(selectedPartIds)].filter((partId) =>
+      existing.has(partId),
+    )
+    if (ids.length === 0) {
+      return
+    }
+    const result = hidePartSubset(hiddenPartIds, ids)
+    if (result.addedPartIds.length === 0) {
+      setStatus('Selected parts are already hidden · use Restore to show them')
+      return
+    }
+    const added = new Set(result.addedPartIds)
+    setHiddenPartIds(result.hiddenPartIds)
+    setRestoreHiddenSubset(result.restoreSubset)
+    setSelectedPartIds((current) =>
+      current.filter((partId) => !added.has(partId)),
+    )
+    if (primaryPartId !== null && added.has(primaryPartId)) {
+      setSelectedFaceIds([])
+      setSelectedCornerIds([])
+      setHoveredFace(null)
+    }
+    setStatus(
+      result.addedPartIds.length === 1
+        ? '1 selected part hidden · still saved and exported'
+        : `${result.addedPartIds.length} selected parts hidden · still saved and exported`,
+    )
+  }
+
+  /** Restore exactly the remembered hidden subset, leaving others hidden. */
+  const handleRestoreHiddenSubset = (): void => {
+    const result = restorePartSubset(hiddenPartIds, restoreHiddenSubset)
+    if (result.restoredPartIds.length === 0) {
+      return
+    }
+    setHiddenPartIds(result.hiddenPartIds)
+    setStatus(
+      result.restoredPartIds.length === 1
+        ? '1 hidden part restored · same place'
+        : `${result.restoredPartIds.length} hidden parts restored · same place`,
     )
   }
 
@@ -4374,6 +4438,7 @@ export default function App() {
     setSelectedCornerIds([])
     setHoveredFace(null)
     setHiddenPartIds(new Set<string>())
+    setRestoreHiddenSubset([])
     setLockedPartIds(new Set<string>())
     // Project-owned async feedback and simplify state belong to the replaced
     // project; a late save/export callback is also generation-gated.
@@ -7405,6 +7470,16 @@ export default function App() {
             >
               Reveal
             </button>
+            <button
+              type="button"
+              className="parts-reveal"
+              data-restore-hidden-subset=""
+              disabled={restorableHiddenCount === 0}
+              title="Restore the last hidden multi-part selection without touching the project or export"
+              onClick={handleRestoreHiddenSubset}
+            >
+              Restore{restorableHiddenCount > 0 ? ` (${restorableHiddenCount})` : ''}
+            </button>
             <span
               className="parts-search-count"
               data-parts-match-count={partsFilter.visiblePartIds.size}
@@ -7426,6 +7501,15 @@ export default function App() {
               <span className="panel-hint" data-group-selection-count="">
                 {selectedPartIds.length} selected
               </span>
+              <button
+                type="button"
+                data-hide-selected-parts=""
+                aria-label="Hide selected parts"
+                title="Hide the selected parts in the editor only; they stay saved and exported. Restore brings this exact subset back."
+                onClick={handleHideSelectedParts}
+              >
+                Hide
+              </button>
               <button
                 type="button"
                 data-group-parts=""

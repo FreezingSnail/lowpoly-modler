@@ -674,7 +674,7 @@ fn reference_category(name: &str) -> &'static str {
         "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "fit-between" | "place-on-face" | "distribute-along-axis" | "rotate-around-point" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
         | "delete-part" | "duplicate-part" | "move-vertices" | "randomize-vertices" | "taper-part" | "bend-part" | "twist-part" | "shear-part" | "smooth-part" | "displace-part" | "subdivide-part" | "shell-part" | "conform-part" | "bridge-loops" | "pull-face" | "inset-face"
         | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
-        | "transform-parts" | "weld-parts" => "part",
+        | "transform-parts" | "weld-parts" | "bulk-edit-parts" => "part",
         "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "duplicate-group" | "instance-group" | "make-unique" | "refresh-instances" | "set-instance-material-override" | "set-group-pivot"
         | "group-parts" | "mirror-group" | "create-socket" | "attach-to-node" | "delete-group" => "group",
         "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
@@ -684,7 +684,7 @@ fn reference_category(name: &str) -> &'static str {
         | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "radial-group-array" | "scatter-parts" | "create-arc" | "lathe-profile"
-        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "create-surface" | "save-camera" => "creation",
+        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "update-radial-assembly" | "create-surface" | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
@@ -1541,6 +1541,22 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "sharedRigChanged",
             "totals",
             "nextCursor",
+        ],
+        "edit-batch-preflight" => vec![
+            "kind",
+            "ok",
+            "complete",
+            "code",
+            "revision",
+            "commandCount",
+            "limits",
+            "before",
+            "planned",
+            "expansion",
+            "modifierWork",
+            "affected",
+            "issues",
+            "unsupported",
         ],
         "geometry" => vec![
             "kind",
@@ -3408,6 +3424,8 @@ mod tests {
                 "#/$defs/screenLayoutQuery",
                 "#/$defs/instancesQuery",
                 "#/$defs/lightingQuery",
+                "#/$defs/bulkEditPreviewQuery",
+                "#/$defs/editBatchPreflightQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -4044,8 +4062,10 @@ mod tests {
                 "create-shape",
                 "update-annular-recipe",
                 "bake-recipe",
+                "update-radial-assembly",
                 "create-surface",
-                "delete-group"
+                "delete-group",
+                "bulk-edit-parts"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -4061,13 +4081,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 109 commands (121 $defs entries).
+        // envelope and all 111 commands (123 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 121);
+        assert_eq!(generated_defs.len(), 123);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -6504,7 +6524,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 109);
+        assert_eq!(expected.len(), 111);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

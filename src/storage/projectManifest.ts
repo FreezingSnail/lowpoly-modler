@@ -102,8 +102,9 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * the optional shading profile (`grain` record and camera
  * `directionSpace` inside `presentation`, P02); older versions omit
  * and reject those fields explicitly. Version 24 adds opt-in procedural
- * recipe records (`recipes`, VUB.4); older versions omit and reject the
- * field explicitly, so ordinary projects stay byte-identical below it.
+ * recipe records (`recipes`, VUB.4) and the radial-assembly recipe kind
+ * (VUB.5, same field); older versions omit and reject the field explicitly,
+ * so ordinary projects stay byte-identical below it.
  */
 export const PROJECT_FORMAT_VERSION = 24
 

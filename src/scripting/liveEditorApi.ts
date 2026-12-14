@@ -22,8 +22,11 @@ import type {
   CamerasInspectionResult,
   ClipsInspectionResult,
   CompactEditBatchResult,
+  BulkEditPreviewResult,
   DeleteGroupPreviewResult,
   EditBatchAffectedIds,
+  EditBatchPreflightQuery,
+  EditBatchPreflightResult,
   EditBatchRequest,
   EditBatchResult,
   EditCommand,
@@ -93,6 +96,7 @@ import type {
   InstancesInspectionResult,
 } from './editDsl'
 import {
+  EDIT_DSL_VERSION,
   FACE_INSPECTION_FIELDS,
   InspectionError,
   MAX_CHANGE_ENTRY_BYTES,
@@ -102,6 +106,7 @@ import {
   MAX_COMPACT_RESULT_BYTES,
   MAX_COMPACT_RESULT_IDS_PER_LIST,
   MAX_DELETE_GROUP_PREVIEW_LOCKS,
+  MAX_BULK_EDIT_PREVIEW_IDS,
   MAX_ANIMATE_KEYS_PER_COMMAND,
   MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
@@ -137,6 +142,7 @@ import {
 } from './editDsl'
 import * as THREE from 'three'
 import type {
+  AnnularRecipeRecord,
   Face,
   GroupRecord,
   MappedFace,
@@ -186,6 +192,11 @@ import {
 } from '../editor/editability'
 import { simplifyModel } from '../editor/simplifyModel'
 import {
+  inspectBulkEditMatch,
+  resolveBulkEditPartIds,
+  type BulkEditScopeError,
+} from '../editor/bulkEditPlanner'
+import {
   DeleteEmptyGroupError,
   deleteGroupDeletionBlock,
   deleteGroupInventory,
@@ -208,8 +219,6 @@ import {
   bendPointAlongArc,
   axisAlignedBounds,
   axisAngleAboutPoint,
-  axisExtentOfPoints,
-  canonicalAxisIndex,
   createNodeLocalMatrix,
   createNodeMatrixRelativeToAncestor,
   createNodeWorldMatrix,
@@ -229,6 +238,7 @@ import {
   buildGroupLookup,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
+import { planFitPartBetween } from '../scene/fitBetween'
 import {
   buildGeneratedPart,
   countGeneratedMeshInput,
@@ -288,6 +298,14 @@ import {
   planAnnularRecipeUpdate,
   type AnnularRecipePlanError,
 } from '../editor/procedural/annularRecipe'
+import {
+  createRadialAssemblyRecipeRecord,
+  findRadialAssemblyRecipe,
+  planRadialAssemblyBake,
+  planRadialAssemblyUpdate,
+  resolveRadialAssemblySpokes,
+  type RadialAssemblyPlanError,
+} from '../editor/procedural/radialAssemblyRecipe'
 import {
   ControlSurfaceError,
   buildControlSurfaceIndexedMesh,
@@ -384,6 +402,11 @@ import {
 } from '../editor/procedural/bridgeLoops'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { planRadialGroupPlacements } from './radialGroupArray'
+import {
+  EDIT_BATCH_PREFLIGHT_LIMITS,
+  buildEditBatchPreflightCosts,
+  findEditBatchPreflightUnsupportedCommands,
+} from './editPreflight'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
 import { pullFaceWithUvs } from '../editor/pullFaceUv'
@@ -940,7 +963,7 @@ export interface LiveEditorApi {
   inspect(): SceneInspection
   /**
    * Read one summary, scoped parts/faces, geometry budgets, simplify-preview,
-   * changes-since-revision, clip, key, lighting,
+   * edit-batch-preflight, changes-since-revision, clip, key, lighting,
    * face-paint, intersections, shared-rig or part-topology page at the committed
    * revision. Invalid arguments and stale cursors throw a typed
    * `InspectionError`.
@@ -1093,6 +1116,14 @@ class EditPlanError extends Error {
 interface PlannedBatch {
   document: ProjectDocument
   affected: Required<EditBatchAffectedIds>
+  /** Gross generated expansion charged across this batch (preflight cost). */
+  expansion: {
+    generatedParts: number
+    generatedFaces: number
+    generatedVertices: number
+  }
+  /** Cumulative iterative modifier work charged across this batch. */
+  modifierWork: number
 }
 
 /** Insertion-ordered ID sets accumulated while planning one batch. */
@@ -1172,6 +1203,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'create-shape',
   'update-annular-recipe',
   'bake-recipe',
+  'update-radial-assembly',
   'create-surface',
   'lathe-profile',
   'sweep-profile',
@@ -1446,7 +1478,7 @@ function partBounds(
 
 function inspectionNode(
   node: GroupRecord | PartRecord,
-  recipe?: NonNullable<ProjectDocument['recipes']>[number],
+  recipe?: AnnularRecipeRecord,
 ): SceneInspectionNode {
   const result: SceneInspectionNode = {
     id: node.id,
@@ -4126,6 +4158,199 @@ function inspectDeleteGroupPreview(
 }
 
 /**
+ * Read-only preflight of one edit batch against the real planner. Validation
+ * and planning are the same functions the synchronous apply path uses, so a
+ * rejected batch reports the same issue objects and paths; success reports
+ * resulting counts, limits, expansion and affected totals from the planned
+ * working document. Nothing in the session is touched.
+ */
+function inspectEditBatchPreflight(
+  document: ProjectDocument,
+  revision: number,
+  query: EditBatchPreflightQuery,
+  partViewState: PartViewState,
+  isEditing: boolean,
+): EditBatchPreflightResult {
+  const commandCount = query.commands.length
+  const limits = EDIT_BATCH_PREFLIGHT_LIMITS
+  const envelope: EditBatchRequest = {
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: query.baseRevision,
+    commands: query.commands,
+  }
+
+  const schemaIssues = validateEditBatch(envelope)
+  if (schemaIssues.length > 0) {
+    return {
+      kind: 'edit-batch-preflight',
+      ok: false,
+      complete: false,
+      code: 'invalid-batch',
+      revision,
+      commandCount,
+      limits,
+      issues: schemaIssues,
+    }
+  }
+
+  if (query.baseRevision !== revision) {
+    return {
+      kind: 'edit-batch-preflight',
+      ok: false,
+      complete: false,
+      code: 'stale-revision',
+      revision,
+      commandCount,
+      limits,
+      issues: [],
+    }
+  }
+
+  if (isEditing) {
+    return {
+      kind: 'edit-batch-preflight',
+      ok: false,
+      complete: false,
+      code: 'invalid-batch',
+      revision,
+      commandCount,
+      limits,
+      issues: [
+        issue(
+          'editor-busy',
+          '$',
+          null,
+          '$',
+          'the editor is busy with an active transaction',
+        ),
+      ],
+    }
+  }
+
+  const unsupported = findEditBatchPreflightUnsupportedCommands(
+    query.commands,
+  )
+  if (unsupported.length > 0) {
+    const first = unsupported[0]
+    return {
+      kind: 'edit-batch-preflight',
+      ok: false,
+      complete: false,
+      code: 'invalid-batch',
+      revision,
+      commandCount,
+      limits,
+      issues: [
+        issue(
+          'weld-async-required',
+          `commands[${first.index}].type`,
+          first.index,
+          'type',
+          'weld-parts requires the asynchronous desktop execution path (executeAsync through desktop apply_edits); the synchronous API cannot run the cancellable Weld worker',
+        ),
+      ],
+      unsupported,
+    }
+  }
+
+  let planned: PlannedBatch
+  try {
+    planned = planBatch(
+      document,
+      query.commands,
+      query.baseRevision,
+      partViewState,
+    )
+  } catch (error) {
+    if (error instanceof EditPlanError) {
+      return {
+        kind: 'edit-batch-preflight',
+        ok: false,
+        complete: false,
+        code: 'invalid-batch',
+        revision,
+        commandCount,
+        limits,
+        issues: [error.issue],
+      }
+    }
+    const newCommands = usesNewCommand(query.commands)
+    return {
+      kind: 'edit-batch-preflight',
+      ok: false,
+      complete: false,
+      code: 'invalid-batch',
+      revision,
+      commandCount,
+      limits,
+      issues: [
+        newCommands
+          ? issue('edit-failed', '$', null, '$', 'failed to plan the edit batch')
+          : issue(
+              'invalid-paint-region',
+              '$',
+              null,
+              '$',
+              error instanceof Error
+                ? error.message
+                : 'failed to plan the edit batch',
+            ),
+      ],
+    }
+  }
+
+  return {
+    kind: 'edit-batch-preflight',
+    ok: true,
+    complete: true,
+    revision,
+    commandCount,
+    limits,
+    ...buildEditBatchPreflightCosts(
+      document,
+      planned.document,
+      planned.affected,
+      planned.expansion,
+      planned.modifierWork,
+    ),
+  }
+}
+
+/**
+ * Read-only bulk-edit impact preview (aff.4). Scope resolution is exactly
+ * the apply planner's, so previewed matches match what an edit would touch.
+ * Hidden/locked flags come from the host `PartViewState` captured at
+ * inspection. Nothing is mutated and no cursor is involved.
+ */
+function inspectBulkEditPreview(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'bulk-edit-preview' }>,
+  partViewState: PartViewState,
+): BulkEditPreviewResult {
+  const resolved = inspectBulkEditMatch(document, query.scope, partViewState)
+  if (!resolved.ok) {
+    const error = resolved.error
+    const code: InspectionErrorCode =
+      error.code === 'part-scope-too-large' ? 'part-scope-too-large' : error.code
+    failInspection(code, error.message)
+  }
+  const report = resolved.report
+  return {
+    kind: 'bulk-edit-preview',
+    revision,
+    partCount: report.partIds.length,
+    partIds: report.partIds.slice(0, MAX_BULK_EDIT_PREVIEW_IDS),
+    faceCount: report.faceCount,
+    mappedFaceCount: report.mappedFaceCount,
+    hiddenPartIds: report.hiddenPartIds.slice(0, MAX_BULK_EDIT_PREVIEW_IDS),
+    hiddenPartCount: report.hiddenPartIds.length,
+    lockedPartIds: report.lockedPartIds.slice(0, MAX_BULK_EDIT_PREVIEW_IDS),
+    lockedPartCount: report.lockedPartIds.length,
+  }
+}
+
+/**
  * Read-only simplify preview for one scope. Scope resolution reuses
  * {@link resolveScopedParts} exactly (unknown group/part codes included);
  * hidden/locked come from the host `PartViewState` captured by
@@ -5699,7 +5924,7 @@ function applyCreateShape(
 
 /** Fail one recipe plan error through the batch issue envelope. */
 function failAnnularRecipePlan(
-  error: AnnularRecipePlanError,
+  error: AnnularRecipePlanError | RadialAssemblyPlanError,
   commandPath: string,
   index: number,
 ): never {
@@ -5803,17 +6028,148 @@ function applyBakeRecipe(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'bake-recipe' }>,
   index: number,
+  viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const result = planAnnularRecipeBake(working, command.partId)
+  const hasPartId = command.partId !== undefined
+  const hasSourceGroupId = command.sourceGroupId !== undefined
+  if (hasPartId === hasSourceGroupId) {
+    fail(
+      issue(
+        'invalid-recipe',
+        `${commandPath}.type`,
+        index,
+        'type',
+        'bake-recipe requires exactly one of partId or sourceGroupId',
+      ),
+    )
+  }
+  if (hasPartId) {
+    const result = planAnnularRecipeBake(working, command.partId as string)
+    if (!result.ok) {
+      failAnnularRecipePlan(result, commandPath, index)
+    }
+    if (!result.changed) {
+      return working
+    }
+    recordAffected(affected, 'part', command.partId as string)
+    return result.document
+  }
+  const sourceGroupId = command.sourceGroupId as string
+  const recipe = findRadialAssemblyRecipe(working, sourceGroupId)
+  if (recipe === undefined) {
+    fail(
+      issue(
+        'unknown-recipe',
+        `${commandPath}.sourceGroupId`,
+        index,
+        'sourceGroupId',
+        `group "${sourceGroupId}" has no persisted radial assembly recipe`,
+      ),
+    )
+  }
+  for (const slot of recipe.ownership.slots) {
+    for (const node of slot.nodes) {
+      requireUnlocked(
+        nodeLockedBlock(working, node.nodeId, viewState),
+        commandPath,
+        index,
+        'sourceGroupId',
+      )
+    }
+  }
+  const result = planRadialAssemblyBake(working, sourceGroupId)
   if (!result.ok) {
     failAnnularRecipePlan(result, commandPath, index)
   }
   if (!result.changed) {
     return working
   }
-  recordAffected(affected, 'part', command.partId)
+  for (const slot of recipe.ownership.slots) {
+    if (working.groups.some((group) => group.id === slot.copyRootId)) {
+      recordAffected(affected, 'group', slot.copyRootId)
+    }
+  }
+  return result.document
+}
+
+/**
+ * `update-radial-assembly` (VUB.5): plan the whole next layout on a detached
+ * document, then publish the single resulting document. Ownership guards,
+ * per-slot drift, protected removals, stale links and the aggregate expansion
+ * ledger all reject before anything is written; one session edit restores the
+ * prior layout on undo.
+ */
+function applyUpdateRadialAssembly(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'update-radial-assembly' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const recipe = findRadialAssemblyRecipe(working, command.sourceGroupId)
+  if (recipe === undefined) {
+    const wrongKind = working.parts.some(
+      (part) => part.id === command.sourceGroupId,
+    )
+    fail(
+      issue(
+        'unknown-recipe',
+        `${commandPath}.sourceGroupId`,
+        index,
+        'sourceGroupId',
+        wrongKind
+          ? `"${command.sourceGroupId}" is a part, not a group with a radial assembly recipe`
+          : `group "${command.sourceGroupId}" has no persisted radial assembly recipe`,
+      ),
+    )
+  }
+  for (const slot of recipe.ownership.slots) {
+    for (const node of slot.nodes) {
+      requireUnlocked(
+        nodeLockedBlock(working, node.nodeId, viewState),
+        commandPath,
+        index,
+        'sourceGroupId',
+      )
+    }
+  }
+  const result = planRadialAssemblyUpdate(
+    working,
+    command.sourceGroupId,
+    {
+      ...(command.count === undefined ? {} : { count: command.count }),
+      ...(command.radius === undefined ? {} : { radius: command.radius }),
+      ...(command.phaseDegrees === undefined
+        ? {}
+        : { phaseDegrees: command.phaseDegrees }),
+      ...(command.sweepDegrees === undefined
+        ? {}
+        : { sweepDegrees: command.sweepDegrees }),
+    },
+    {
+      maxFacesPerCommand: MAX_EXPANSION_FACES_PER_COMMAND,
+      maxPartsPerBatch: MAX_GENERATED_PARTS_PER_BATCH,
+      maxWorkPerBatch: MAX_EXPANSION_WORK_PER_BATCH,
+    },
+  )
+  if (!result.ok) {
+    failAnnularRecipePlan(result, commandPath, index)
+  }
+  if (!result.changed) {
+    return working
+  }
+  for (const groupId of result.affected.groupIds) {
+    recordAffected(affected, 'group', groupId)
+  }
+  for (const partId of result.affected.partIds) {
+    recordAffected(affected, 'part', partId)
+  }
+  for (const faceId of result.affected.faceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
   return result.document
 }
 
@@ -8858,228 +9214,39 @@ function applyFitBetween(
     'nodeId',
   )
 
-  const axisLength = Math.hypot(command.axis.x, command.axis.y, command.axis.z)
-  const axisNorm = {
-    x: command.axis.x / axisLength,
-    y: command.axis.y / axisLength,
-    z: command.axis.z / axisLength,
-  }
-  const canonical = canonicalAxisIndex(command.axis)
-  if (canonical === null) {
-    fail(
-      issue(
-        'invalid-axis',
-        `${commandPath}.axis`,
-        index,
-        'axis',
-        'fit-between axis must align with a canonical X, Y or Z axis',
-      ),
-    )
-  }
-
-  // Measured local extents in the part's parent frame, relative to the
-  // pivot (its local position): centered parts span symmetric extents.
-  const localMatrix = createNodeLocalMatrix(part)
-  const relPoints: Array<{ x: number; y: number; z: number }> = []
-  for (const vertex of part.mesh.vertices) {
-    const point = new THREE.Vector3(
-      vertex.position.x,
-      vertex.position.y,
-      vertex.position.z,
-    ).applyMatrix4(localMatrix)
-    relPoints.push({
-      x: point.x - part.position.x,
-      y: point.y - part.position.y,
-      z: point.z - part.position.z,
-    })
-  }
-  const localExtent = axisExtentOfPoints(relPoints, axisNorm)
-  if (localExtent === null || !(localExtent.length > 1e-12)) {
-    fail(
-      issue(
-        'zero-extent',
-        `${commandPath}.axis`,
-        index,
-        'axis',
-        `part "${part.id}" has zero extent along the fit axis`,
-      ),
-    )
-  }
-  // Centered primitive: the full local bounds centre sits on the pivot.
-  const relBounds = axisAlignedBounds(relPoints)
-  const boundsCenter = relBounds === null
-    ? { x: 0, y: 0, z: 0 }
-    : {
-        x: (relBounds.min.x + relBounds.max.x) / 2,
-        y: (relBounds.min.y + relBounds.max.y) / 2,
-        z: (relBounds.min.z + relBounds.max.z) / 2,
-      }
-  const centerOffset = Math.hypot(boundsCenter.x, boundsCenter.y, boundsCenter.z)
-  if (centerOffset > 1e-6 * Math.max(1, localExtent!.length)) {
-    fail(
-      issue(
-        'transform-not-representable',
-        `${commandPath}.nodeId`,
-        index,
-        'nodeId',
-        `part "${part.id}" is not centered on its pivot; fit-between requires a centered primitive`,
-      ),
-    )
-  }
-
-  const currentWorld = createNodeWorldMatrix(part, working)
-  const analysis = analyzeWorldMatrix(currentWorld)
-  if (analysis.trs === null) {
-    fail(
-      issue(
-        'transform-not-representable',
-        `${commandPath}.nodeId`,
-        index,
-        'nodeId',
-        `current world transform of "${part.id}" is not representable as TRS (${analysis.diagnostic})`,
-      ),
-    )
-  }
-  const elements = currentWorld.elements
-  const axisWorld = new THREE.Vector3(
-    elements[0] * axisNorm.x + elements[4] * axisNorm.y + elements[8] * axisNorm.z,
-    elements[1] * axisNorm.x + elements[5] * axisNorm.y + elements[9] * axisNorm.z,
-    elements[2] * axisNorm.x + elements[6] * axisNorm.y + elements[10] * axisNorm.z,
+  const result = planFitPartBetween(
+    working,
+    part,
+    command.axis,
+    command.from,
+    command.to,
   )
-  const axisWorldLength = axisWorld.length()
-  if (!(axisWorldLength > 0) || !Number.isFinite(axisWorldLength)) {
+  if (!result.ok) {
     fail(
       issue(
-        'transform-not-representable',
-        `${commandPath}.nodeId`,
+        result.code,
+        `${commandPath}.${result.field}`,
         index,
-        'nodeId',
-        `axis of "${part.id}" has no world direction (degenerate world scale)`,
+        result.field,
+        result.message,
       ),
     )
   }
-  const axisWorldUnit = {
-    x: axisWorld.x / axisWorldLength,
-    y: axisWorld.y / axisWorldLength,
-    z: axisWorld.z / axisWorldLength,
-  }
-  const worldPoints: Array<{ x: number; y: number; z: number }> = []
-  for (const vertex of part.mesh.vertices) {
-    const point = new THREE.Vector3(
-      vertex.position.x,
-      vertex.position.y,
-      vertex.position.z,
-    ).applyMatrix4(currentWorld)
-    worldPoints.push({ x: point.x, y: point.y, z: point.z })
-  }
-  const worldExtent = axisExtentOfPoints(worldPoints, axisWorldUnit)
-  if (worldExtent === null || !(worldExtent.length > 1e-12)) {
-    fail(
-      issue(
-        'zero-extent',
-        `${commandPath}.axis`,
-        index,
-        'axis',
-        `part "${part.id}" has zero world extent along the fit axis`,
-      ),
-    )
-  }
-
-  const direction = {
-    x: command.to.x - command.from.x,
-    y: command.to.y - command.from.y,
-    z: command.to.z - command.from.z,
-  }
-  const span = Math.hypot(direction.x, direction.y, direction.z)
-  const midpoint = {
-    x: (command.from.x + command.to.x) / 2,
-    y: (command.from.y + command.to.y) / 2,
-    z: (command.from.z + command.to.z) / 2,
-  }
-  const turn = shortestArcQuaternion(axisWorldUnit, direction)
-  const worldRotation = new THREE.Quaternion(turn.x, turn.y, turn.z, turn.w)
-    .multiply(new THREE.Quaternion(
-      analysis.trs!.rotation.x,
-      analysis.trs!.rotation.y,
-      analysis.trs!.rotation.z,
-      analysis.trs!.rotation.w,
-    ))
-  const worldScale = { ...analysis.trs!.scale }
-  const scaleKeys = ['x', 'y', 'z'] as const
-  worldScale[scaleKeys[canonical!]] *= span / worldExtent!.length
-  const handleWorld = new THREE.Matrix4().compose(
-    new THREE.Vector3(midpoint.x, midpoint.y, midpoint.z),
-    worldRotation,
-    new THREE.Vector3(worldScale.x, worldScale.y, worldScale.z),
-  )
-  const local = worldMatrixToLocalTransform(part, working, handleWorld)
-  const localValid =
-    Number.isFinite(local.position.x)
-    && Number.isFinite(local.position.y)
-    && Number.isFinite(local.position.z)
-    && Number.isFinite(local.rotation.x)
-    && Number.isFinite(local.rotation.y)
-    && Number.isFinite(local.rotation.z)
-    && Number.isFinite(local.rotation.w)
-    && Number.isFinite(local.scale.x)
-    && Number.isFinite(local.scale.y)
-    && Number.isFinite(local.scale.z)
-    && local.scale.x !== 0
-    && local.scale.y !== 0
-    && local.scale.z !== 0
-  if (!localValid) {
-    fail(
-      issue(
-        'transform-not-representable',
-        `${commandPath}.nodeId`,
-        index,
-        'nodeId',
-        `fit for "${part.id}" is not representable in its parent space (degenerate local scale)`,
-      ),
-    )
-  }
-  const candidate = {
-    ...part,
-    position: local.position,
-    rotation: local.rotation,
-    scale: local.scale,
-  }
-  const expectedWorld = handleWorld
-    .clone()
-    .multiply(new THREE.Matrix4().makeTranslation(-part.pivot.x, -part.pivot.y, -part.pivot.z))
-  const actualWorld = createNodeWorldMatrix(candidate, working)
-  const magnification = Math.max(
-    1,
-    ...expectedWorld.elements.map((value) => Math.abs(value)),
-  )
-  const maxDifference = expectedWorld.elements.reduce(
-    (worst, value, elementIndex) =>
-      Math.max(worst, Math.abs(value - actualWorld.elements[elementIndex])),
-    0,
-  )
-  if (!(maxDifference <= 1e-6 * magnification)) {
-    fail(
-      issue(
-        'transform-not-representable',
-        `${commandPath}.nodeId`,
-        index,
-        'nodeId',
-        `fit for "${part.id}" is not representable in its parent space (shear)`,
-      ),
-    )
-  }
-  if (
-    vec3Equal(local.position, part.position)
-    && quaternionEqual(local.rotation, part.rotation)
-    && vec3Equal(local.scale, part.scale)
-  ) {
+  if (!result.changed) {
     return working
   }
-  recordAffected(affected, 'part', part.id)
+  recordAffected(affected, "part", part.id)
   return {
     ...working,
     parts: working.parts.map((entry) =>
-      entry.id === part.id ? candidate : entry,
+      entry.id === part.id
+        ? {
+            ...entry,
+            position: result.position,
+            rotation: result.rotation,
+            scale: result.scale,
+          }
+        : entry,
     ),
   }
 }
@@ -10446,8 +10613,42 @@ function applySetPart(
   }
 
   const part = working.parts[partIndex]
-  const name = command.name ?? part.name
   const requestedColor = command.baseColor
+
+  // Recolouring unmapped faces is a paint change and respects the
+  // lock; renaming alone is metadata and stays allowed, matching the
+  // human editor's rename path.
+  if (
+    requestedColor !== undefined &&
+    part.mesh.faces.some(
+      (face) => face.textureId === null && !rgbaEqual(face.baseColor, requestedColor),
+    )
+  ) {
+    requireUnlocked(
+      partLockedBlock(working, part.id, viewState),
+      commandPath,
+      index,
+      'partId',
+    )
+  }
+
+  return setPartFields(working, partIndex, command.name, requestedColor, affected)
+}
+
+/**
+ * Shared `set-part` core: rename and/or recolour one already-validated part
+ * by index. Unmapped faces take `baseColor`; mapped faces keep their texture,
+ * UVs and base colour. Lock checking stays with the caller.
+ */
+function setPartFields(
+  working: ProjectDocument,
+  partIndex: number,
+  requestedName: string | undefined,
+  requestedColor: Rgba | undefined,
+  affected: MutableAffected,
+): ProjectDocument {
+  const part = working.parts[partIndex]
+  const name = requestedName ?? part.name
   const changedFaceIds: string[] = []
   let faces = part.mesh.faces
 
@@ -10462,18 +10663,6 @@ function applySetPart(
     if (changedFaceIds.length > 0) {
       faces = nextFaces
     }
-  }
-
-  // Recolouring unmapped faces is a paint change and respects the
-  // lock; renaming alone is metadata and stays allowed, matching the
-  // human editor's rename path.
-  if (changedFaceIds.length > 0) {
-    requireUnlocked(
-      partLockedBlock(working, part.id, viewState),
-      commandPath,
-      index,
-      'partId',
-    )
   }
 
   const renamed = name !== part.name
@@ -13273,7 +13462,7 @@ function applyRadialGroupArray(
       `${placements.length * verticesPerCopy} vertices)`
   }
 
-  return applyGroupStampPlan(
+  const stamped = applyGroupStampPlan(
     working,
     {
       commandLabel: 'radial-group-array',
@@ -13296,6 +13485,101 @@ function applyRadialGroupArray(
     viewState,
     affected,
   )
+
+  if (command.recipe !== true) {
+    if (command.spokePartId !== undefined || command.spokeAxis !== undefined) {
+      fail(
+        issue(
+          'invalid-recipe',
+          `${commandPath}.recipe`,
+          index,
+          'recipe',
+          'spoke fields require recipe: true',
+        ),
+      )
+    }
+    return stamped
+  }
+
+  // VUB.5: fit attached spokes, then persist the layout record. The recipe
+  // parameters mirror the stamped command exactly (defaults resolved here).
+  const params = {
+    axis: command.axis,
+    pivot: { ...command.pivot },
+    sweepDegrees: command.sweepDegrees,
+    count: command.count,
+    phaseDegrees: command.phaseDegrees ?? 0,
+    alignRotation: command.alignRotation !== false,
+    includeSource: command.includeSource !== false,
+    idPrefix: command.idPrefix,
+    ...(command.spokePartId === undefined
+      ? {}
+      : {
+          spoke: {
+            partId: command.spokePartId,
+            axis:
+              command.spokeAxis === undefined
+                ? { x: 1, y: 0, z: 0 }
+                : command.spokeAxis === 'x'
+                  ? { x: 1, y: 0, z: 0 }
+                  : command.spokeAxis === 'y'
+                    ? { x: 0, y: 1, z: 0 }
+                    : { x: 0, y: 0, z: 1 },
+            ringOffset: command.spokeRingOffset ?? { x: 0, y: 0, z: 0 },
+            hubInset: command.spokeHubInset ?? 0,
+            ringInset: command.spokeRingInset ?? 0,
+          },
+        }),
+  }
+  let current = stamped
+  if (command.spokePartId !== undefined) {
+    const subtree = collectGroupSubtree(current, root.id)
+    if (!subtree.parts.some((part) => part.id === command.spokePartId)) {
+      fail(
+        issue(
+          'invalid-recipe',
+          `${commandPath}.spokePartId`,
+          index,
+          'spokePartId',
+          `spoke part "${command.spokePartId}" is not inside source group "${root.id}"`,
+        ),
+      )
+    }
+    const fitted = resolveRadialAssemblySpokes(current, root.id, params)
+    if (!fitted.ok) {
+      failAnnularRecipePlan(fitted, commandPath, index)
+    }
+    current = fitted.document
+    for (const partId of fitted.affected.partIds) {
+      recordAffected(affected, 'part', partId)
+      const spoke = current.parts.find((part) => part.id === partId)
+      if (spoke !== undefined) {
+        for (const face of spoke.mesh.faces) {
+          recordAffected(affected, 'face', face.id)
+        }
+      }
+    }
+  }
+  let record: ReturnType<typeof createRadialAssemblyRecipeRecord>
+  try {
+    record = createRadialAssemblyRecipeRecord(current, root.id, params)
+  } catch (error) {
+    fail(
+      issue(
+        'recipe-rebuild-failed',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        error instanceof Error
+          ? error.message
+          : 'failed to record the radial assembly layout',
+      ),
+    )
+  }
+  return {
+    ...current,
+    recipes: [...(current.recipes ?? []), record],
+  }
 }
 
 interface LocatedFace {
@@ -14402,23 +14686,50 @@ function applyAssignOrDetachMaterial(
     )
   }
 
+  const targets: MaterialFaceTarget[] = resolved.map((match) => ({
+    partIndex: match.partIndex,
+    faceIndex: match.faceIndex,
+    faceId: match.faceId,
+  }))
+  return assignMaterialToFaceTargets(working, targets, materialId, affected)
+}
+
+/** One resolved face target for the shared material assignment core. */
+interface MaterialFaceTarget {
+  partIndex: number
+  faceIndex: number
+  faceId: string
+}
+
+/**
+ * Shared material assignment core (assign-material, detach-material and
+ * bulk-edit-parts): set `materialId` on the listed faces, skip unchanged
+ * faces without recording them, and report changed faces once in target
+ * order. Callers preflight locks before calling.
+ */
+function assignMaterialToFaceTargets(
+  working: ProjectDocument,
+  targets: readonly MaterialFaceTarget[],
+  materialId: string | null,
+  affected: MutableAffected,
+): ProjectDocument {
   const changedFaceIds = new Set<string>()
   const byPart = new Map<number, Set<number>>()
-  for (const match of resolved) {
-    const face = working.parts[match.partIndex].mesh.faces[match.faceIndex]
+  for (const target of targets) {
+    const face = working.parts[target.partIndex].mesh.faces[target.faceIndex]
     if ((face.materialId ?? null) === materialId) continue
-    const indices = byPart.get(match.partIndex) ?? new Set<number>()
-    indices.add(match.faceIndex)
-    byPart.set(match.partIndex, indices)
-    changedFaceIds.add(match.faceId)
+    const indices = byPart.get(target.partIndex) ?? new Set<number>()
+    indices.add(target.faceIndex)
+    byPart.set(target.partIndex, indices)
+    changedFaceIds.add(target.faceId)
   }
   if (changedFaceIds.size === 0) {
     return working
   }
 
-  for (const match of resolved) {
-    if (changedFaceIds.has(match.faceId)) {
-      recordAffected(affected, 'face', match.faceId)
+  for (const target of targets) {
+    if (changedFaceIds.has(target.faceId)) {
+      recordAffected(affected, 'face', target.faceId)
     }
   }
 
@@ -20406,12 +20717,52 @@ function applyTransformParts(
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const parts = command.partIds.map((partId, memberIndex) => {
+  return applyWorldDeltaToPartIds(
+    working,
+    command.partIds,
+    {
+      translation: command.translation,
+      rotation: command.rotation,
+      scale: command.scale,
+    },
+    index,
+    viewState,
+    affected,
+    commandPath,
+    'partIds',
+    (memberIndex) => `${commandPath}.partIds[${memberIndex}]`,
+  )
+}
+
+/** One world delta shared by `transform-parts` and `bulk-edit-parts`. */
+interface WorldDelta {
+  translation?: Vec3
+  rotation?: Quaternion
+  scale?: Vec3
+}
+
+/**
+ * Shared world-delta core: preflight every member (locked/hidden) exactly
+ * like the viewport multi-part gesture, then apply one delta about the
+ * combined world-bounds centre.
+ */
+function applyWorldDeltaToPartIds(
+  working: ProjectDocument,
+  partIds: readonly string[],
+  delta: WorldDelta,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+  errorPath: string,
+  errorField: string,
+  memberErrorPath: (memberIndex: number) => string,
+): ProjectDocument {
+  const parts = partIds.map((partId, memberIndex) => {
     const part = resolveSharedPart(
       working,
       partId,
       memberIndex,
-      commandPath,
+      errorPath,
       index,
     )
     const lockBlock = partLockedBlock(working, part.id, viewState)
@@ -20419,9 +20770,9 @@ function applyTransformParts(
       fail(
         issue(
           'part-locked',
-          `${commandPath}.partIds[${memberIndex}]`,
+          memberErrorPath(memberIndex),
           index,
-          'partIds',
+          errorField,
           lockBlock.message,
         ),
       )
@@ -20430,9 +20781,9 @@ function applyTransformParts(
       fail(
         issue(
           'part-hidden',
-          `${commandPath}.partIds[${memberIndex}]`,
+          memberErrorPath(memberIndex),
           index,
-          'partIds',
+          errorField,
           `part "${part.id}" is hidden`,
         ),
       )
@@ -20441,13 +20792,13 @@ function applyTransformParts(
   })
 
   const center = combinedWorldBoundsCenter(working, parts)
-  const translation: Vec3 = command.translation
-    ? cloneVec3(command.translation)
+  const translation: Vec3 = delta.translation
+    ? cloneVec3(delta.translation)
     : { x: 0, y: 0, z: 0 }
-  const rotation = command.rotation
-    ? normalizeQuaternion(command.rotation)
+  const rotation = delta.rotation
+    ? normalizeQuaternion(delta.rotation)
     : cloneQuaternion(IDENTITY_ROTATION)
-  const scale: Vec3 = command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE)
+  const scale: Vec3 = delta.scale ? cloneVec3(delta.scale) : cloneVec3(UNIT_SCALE)
   const translationOnly =
     isIdentityRotation(rotation) &&
     scale.x === 1 &&
@@ -20458,30 +20809,30 @@ function applyTransformParts(
   if (translationOnly) {
     const capture = captureMultiPartMove(
       working,
-      command.partIds,
+      partIds,
       center,
       viewState,
     )
     if (!capture.ok) {
-      failTransformNotRepresentable(capture.reason, commandPath, index, command.partIds)
+      failTransformNotRepresentable(capture.reason, errorPath, index, partIds)
     }
     const plan = planMultiPartMove(capture.baseline, translation)
     if (!plan.ok) {
-      failTransformNotRepresentable(plan.reason, commandPath, index, command.partIds)
+      failTransformNotRepresentable(plan.reason, errorPath, index, partIds)
     }
     transforms = plan.transforms
   } else {
     const capture = captureMultiPartTransform(
       working,
-      command.partIds,
+      partIds,
       center,
       viewState,
     )
     if (!capture.ok) {
-      failTransformNotRepresentable(capture.reason, commandPath, index, command.partIds)
+      failTransformNotRepresentable(capture.reason, errorPath, index, partIds)
     }
     // One world delta about the centre: T(c+t) * R * S * T(-c).
-    const delta = new THREE.Matrix4()
+    const matrix = new THREE.Matrix4()
       .makeTranslation(center.x + translation.x, center.y + translation.y, center.z + translation.z)
       .multiply(
         new THREE.Matrix4().makeRotationFromQuaternion(
@@ -20490,15 +20841,15 @@ function applyTransformParts(
       )
       .multiply(new THREE.Matrix4().makeScale(scale.x, scale.y, scale.z))
       .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z))
-    const plan = planMultiPartTransform(capture.baseline, delta)
+    const plan = planMultiPartTransform(capture.baseline, matrix)
     if (!plan.ok) {
-      failTransformNotRepresentable(plan.reason, commandPath, index, command.partIds)
+      failTransformNotRepresentable(plan.reason, errorPath, index, partIds)
     }
     transforms = plan.transforms
   }
 
   const changed = new Map<string, { position: Vec3; rotation: Quaternion; scale: Vec3 }>()
-  command.partIds.forEach((partId) => {
+  partIds.forEach((partId) => {
     const part = parts.find((candidate) => candidate.id === partId)!
     const transform = transforms.get(partId)!
     if (
@@ -20515,6 +20866,166 @@ function applyTransformParts(
     return working
   }
   return setNodeLocalTransforms(working, changed)
+}
+
+/** Map a bulk-scope resolution failure onto its indexed DSL issue. */
+function bulkScopeFail(
+  error: BulkEditScopeError,
+  commandPath: string,
+  index: number,
+): never {
+  if (error.code === 'unknown-part') {
+    fail(
+      issue(
+        'unknown-part',
+        `${commandPath}.scope.partIds[${error.memberIndex ?? 0}]`,
+        index,
+        'scope',
+        error.message,
+      ),
+    )
+  }
+  if (error.code === 'unknown-group') {
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.scope.groupId`,
+        index,
+        'scope',
+        error.message,
+      ),
+    )
+  }
+  fail(
+    issue('part-scope-too-large', `${commandPath}.scope`, index, 'scope', error.message),
+  )
+}
+
+/**
+ * `bulk-edit-parts` (aff.4): resolve one filtered, bounded scope in document
+ * order, preflight every matched part, then apply the requested property
+ * patch transactionally. `name`/`baseColor` reuse `set-part` semantics,
+ * `materialId` reuses the `assign-material` core on every face of each
+ * matched part, and translation/rotation/scale reuse the `transform-parts`
+ * world-delta core about the resolved set centre. Empty matches are no-ops.
+ */
+function applyBulkEditParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bulk-edit-parts' }>,
+  index: number,
+  baseRevision: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+
+  if (command.previewRevision > baseRevision) {
+    fail(
+      issue(
+        'invalid-preview-revision',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is ahead of baseRevision ${baseRevision}; run a bulk-edit-preview at the current revision first`,
+      ),
+    )
+  }
+  if (command.previewRevision < baseRevision) {
+    fail(
+      issue(
+        'stale-preview',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is stale; the bulk preview was taken at an older revision than baseRevision ${baseRevision} — re-run bulk-edit-preview`,
+      ),
+    )
+  }
+
+  if (command.materialId !== undefined) {
+    requireMaterial(working, command.materialId, commandPath, index)
+  }
+
+  const resolved = resolveBulkEditPartIds(working, command.scope)
+  if (!resolved.ok) {
+    bulkScopeFail(resolved.error, commandPath, index)
+  }
+  if (resolved.partIds.length === 0) {
+    return working
+  }
+
+  const moving =
+    command.translation !== undefined ||
+    command.rotation !== undefined ||
+    command.scale !== undefined
+  const partIndexById = new Map<string, number>()
+  working.parts.forEach((part, partIndex) => {
+    partIndexById.set(part.id, partIndex)
+  })
+  for (const partId of resolved.partIds) {
+    const part = working.parts[partIndexById.get(partId)!]
+    const lockBlock = partLockedBlock(working, part.id, viewState)
+    if (lockBlock !== null) {
+      fail(issue('part-locked', `${commandPath}.scope`, index, 'scope', lockBlock.message))
+    }
+    if (moving && isPartHidden(part.id, viewState)) {
+      fail(
+        issue(
+          'part-hidden',
+          `${commandPath}.scope`,
+          index,
+          'scope',
+          `part "${part.id}" is hidden`,
+        ),
+      )
+    }
+  }
+
+  const materialTargets: MaterialFaceTarget[] = []
+  for (const partId of resolved.partIds) {
+    const partIndex = partIndexById.get(partId)!
+    working.parts[partIndex].mesh.faces.forEach((face, faceIndex) => {
+      materialTargets.push({ partIndex, faceIndex, faceId: face.id })
+    })
+  }
+
+  let next = working
+  for (const partId of resolved.partIds) {
+    if (command.name === undefined && command.baseColor === undefined) break
+    next = setPartFields(
+      next,
+      partIndexById.get(partId)!,
+      command.name,
+      command.baseColor,
+      affected,
+    )
+  }
+  if (command.materialId !== undefined) {
+    next = assignMaterialToFaceTargets(
+      next,
+      materialTargets,
+      command.materialId,
+      affected,
+    )
+  }
+  if (moving) {
+    next = applyWorldDeltaToPartIds(
+      next,
+      resolved.partIds,
+      {
+        translation: command.translation,
+        rotation: command.rotation,
+        scale: command.scale,
+      },
+      index,
+      viewState,
+      affected,
+      `${commandPath}.scope`,
+      'scope',
+      () => `${commandPath}.scope`,
+    )
+  }
+  return next
 }
 
 /** Map a shared sheet-op failure onto this command's indexed issue path. */
@@ -21952,8 +22463,18 @@ function linkedInstanceGuard(
       checkFace(command.faceId, 'faceId')
       return
     case 'update-annular-recipe':
-    case 'bake-recipe':
       checkNode(command.partId, 'partId', false)
+      return
+    case 'update-radial-assembly':
+      checkNode(command.sourceGroupId, 'sourceGroupId', false)
+      return
+    case 'bake-recipe':
+      if (typeof command.partId === 'string') {
+        checkNode(command.partId, 'partId', false)
+      }
+      if (typeof command.sourceGroupId === 'string') {
+        checkNode(command.sourceGroupId, 'sourceGroupId', false)
+      }
       return
     case 'bevel-edge':
       checkNode(command.partId, 'partId', false)
@@ -21994,6 +22515,23 @@ function linkedInstanceGuard(
     case 'transform-parts':
       checkNodes(command.partIds, 'partIds', false)
       return
+    case 'bulk-edit-parts': {
+      const resolved = resolveBulkEditPartIds(working, command.scope)
+      if (!resolved.ok) bulkScopeFail(resolved.error, commandPath, index)
+      const materialOnly =
+        command.materialId !== undefined &&
+        command.name === undefined &&
+        command.baseColor === undefined &&
+        command.translation === undefined &&
+        command.rotation === undefined &&
+        command.scale === undefined
+      for (const partId of resolved.partIds) {
+        const rootId = descendantRoot.get(partId)
+        if (rootId !== undefined && !materialOnly) reject(partId, 'scope', rootId)
+        if (!materialOnly && roots.has(partId)) reject(partId, 'scope', partId)
+      }
+      return
+    }
     case 'animate-rotation':
       checkNode(command.nodeId, 'nodeId', true)
       return
@@ -22823,6 +23361,15 @@ function applyPlannedCommand(
       return applyResizePart(working, command, index, viewState, affected)
     case 'set-part':
       return applySetPart(working, command, index, viewState, affected)
+    case 'bulk-edit-parts':
+      return applyBulkEditParts(
+        working,
+        command,
+        index,
+        baseRevision,
+        viewState,
+        affected,
+      )
     case 'set-pivot':
       return applySetPivot(working, command, index, viewState, affected)
     case 'delete-part':
@@ -22927,7 +23474,15 @@ function applyPlannedCommand(
     case 'update-annular-recipe':
       return applyUpdateAnnularRecipe(working, command, index, viewState, affected)
     case 'bake-recipe':
-      return applyBakeRecipe(working, command, index, affected)
+      return applyBakeRecipe(working, command, index, viewState, affected)
+    case 'update-radial-assembly':
+      return applyUpdateRadialAssembly(
+        working,
+        command,
+        index,
+        viewState,
+        affected,
+      )
     case 'create-surface':
       return applyCreateSurface(working, command, index, baseRevision, affected)
     case 'lathe-profile':
@@ -23198,6 +23753,8 @@ function finishPlannedBatch(
       vertexIds: [...affected.vertexIds],
       sharedRigChanged: affected.sharedRigChanged,
     },
+    expansion: { ...affected.expansion },
+    modifierWork: affected.modifierWork,
   }
 }
 
@@ -24099,7 +24656,12 @@ export function createLiveEditorApi(
       const selection = getSelection?.() ?? EMPTY_SELECTION
       const textureIds = new Set(document.textures.map((texture) => texture.id))
       const recipeByPartId = new Map(
-        (document.recipes ?? []).map((recipe) => [recipe.partId, recipe]),
+        (document.recipes ?? [])
+          .filter(
+            (recipe): recipe is AnnularRecipeRecord =>
+              recipe.kind === 'annular-sector',
+          )
+          .map((recipe) => [recipe.partId, recipe] as const),
       )
 
       return {
@@ -24175,9 +24737,27 @@ export function createLiveEditorApi(
             query,
             getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
           )
+        case 'edit-batch-preflight':
+          // Validation and planning run on a discarded working document;
+          // nothing in the session is applied.
+          return inspectEditBatchPreflight(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+            session.isEditing,
+          )
         case 'delete-group-preview':
           // Inventory and lock state are read-only; nothing is applied.
           return inspectDeleteGroupPreview(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          )
+        case 'bulk-edit-preview':
+          // Matches and view-state flags are read-only; nothing is applied.
+          return inspectBulkEditPreview(
             document,
             revision,
             query,

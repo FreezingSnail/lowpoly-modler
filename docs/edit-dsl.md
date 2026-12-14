@@ -440,7 +440,8 @@ material-dependent face the new topology would drop rejects with
 Drop one persisted recipe while keeping the current resolved geometry exactly.
 The part id, every vertex/face, paint, material bindings, transform and keyed
 tracks are untouched; only the recipe record and ownership are removed. One
-undo step restores the recipe.
+undo step restores the recipe. Exactly one of `partId` (annular-sector) or
+`sourceGroupId` (radial-assembly) is required.
 
 ```json
 { "type": "bake-recipe", "partId": "ring-habitat" }
@@ -448,7 +449,54 @@ undo step restores the recipe.
 
 | Field | Contract |
 | --- | --- |
-| `partId` | Exact stored id of a part that owns a recipe; otherwise `unknown-recipe`. |
+| `partId` | Exact stored id of a part that owns an annular recipe; otherwise `unknown-recipe`. |
+| `sourceGroupId` | Exact stored id of a group that owns a radial-assembly recipe (VUB.5); otherwise `unknown-recipe`. |
+
+### `radius`-driven radial assemblies (VUB.5)
+
+`radial-group-array` gains `recipe: true` plus optional spoke fields. With
+`recipe: true` the resolved ring is persisted as a `radial-assembly` recipe
+inside the same version-24 `recipes` array as annular-sector records: the
+source group, every slot root, the source-node correspondence, the pose each
+slot last generated and FNV digests of each owned part's geometry and face
+appearance (painted slot pixels included). Ordinary arrays omit `recipe` and
+stay byte-identical below format version 24.
+
+| Field | Contract |
+| --- | --- |
+| `recipe` | Optional boolean, default `false`. Persists slot ownership and digests; spoke fields require it. |
+| `spokePartId` | Optional part inside the source subtree (`recipe: true` only) fitted as one spoke per slot; the included source slot fits the template itself. |
+| `spokeAxis` | Optional canonical part-local long axis (`x` default) used by the shared fit-between math. |
+| `spokeRingOffset` | Optional district-local ring contact offset (default the origin); the hub end is always the pivot. |
+| `spokeHubInset` / `spokeRingInset` | Optional finite distances `>= 0` pulled in from each end; together they must stay below the slot span. |
+
+`update-radial-assembly` regenerates the layout in place. Omitted fields keep
+the stored value; at least one override is required. Surviving slots keep
+their ids, independent paint/material overrides and authored keys, and take
+the new bearing/radius; every attached spoke is refitted between the pivot and
+its district ring anchor. Additions copy the current source subtree with fresh
+ids, paint and no keys and are preflighted against the shared expansion
+budgets. Removed slots must be pristine: authored keys, pose/geometry/paint
+edits or instance links referencing their nodes reject with `recipe-conflict`
+naming the affected ids. Planning happens on a detached document, so any
+failure publishes nothing; one undo step restores the prior layout.
+
+```json
+{
+  "type": "update-radial-assembly",
+  "sourceGroupId": "district",
+  "count": 24,
+  "radius": 12
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `sourceGroupId` | Exact stored id of a group that owns a radial-assembly recipe; otherwise `unknown-recipe`. Locked owned nodes reject with `part-locked`. |
+| `count` | Optional safe integer 1–256; added/removed slots follow the pristine-removal rules above. |
+| `radius` | Optional finite number `> 0`: re-places the source root on its current bearing at this distance from the pivot. |
+| `phaseDegrees` | Optional finite initial angle offset; the included source slot is never moved by phase. |
+| `sweepDegrees` | Optional finite signed sweep with `|sweepDegrees| <= 360`, using the same seam rules as `radial-group-array`. |
 
 ### `duplicate-part`
 
@@ -3614,6 +3662,58 @@ for the preview result shape, totals semantics and the
 geometry → simplify-preview → primitive-segments-preview → apply
 route.
 
+### `bulk-edit-parts` (preview, then apply)
+
+Apply one transactional property patch to every part matched by a
+filtered, bounded scope. Resolve matches first with a
+`bulk-edit-preview` inspection query, then echo its `revision` as the
+command's required `previewRevision`:
+
+```json
+{
+  "type": "bulk-edit-parts",
+  "scope": {
+    "groupId": "group-district",
+    "includeDescendants": true,
+    "nameFilter": { "kind": "contains", "value": "Vent" }
+  },
+  "previewRevision": 8,
+  "baseColor": [32, 40, 48, 255],
+  "materialId": "material-vent",
+  "translation": { "x": 0, "y": 0.25, "z": 0 }
+}
+```
+
+`scope` is an exact record holding exactly one of `partIds` (1–256
+unique stored ids) or `groupId`. `includeDescendants` requires
+`groupId`; `nameFilter` is a case-sensitive `{ kind, value }` record
+where kind is `exact`, `prefix`, `suffix` or `contains`. Matches are
+resolved in document order (explicit ids are reordered), then the
+filter intersects the set. At most 256 matches
+(`part-scope-too-large`); unknown explicit ids reject
+`unknown-part`, unknown group scopes `unknown-group`, and an empty
+match is a successful no-op.
+
+The patch takes at least one of `name`, `baseColor`, `materialId`,
+`translation`, `rotation` or `scale`. Semantics reuse the single
+commands: `name`/`baseColor` follow `set-part` (unmapped faces change;
+mapped faces keep their texture, UVs and base colour), `materialId`
+follows `assign-material` on every face of every matched part, and the
+transform fields apply one `transform-parts` world delta about the
+resolved set's combined world-bounds centre. `previewRevision` must
+equal `baseRevision` (`stale-preview` / `invalid-preview-revision`).
+
+Every matched part must be unlocked (`part-locked`); a transform patch
+also requires every matched part visible in host view state
+(`part-hidden`). Linked-instance copy descendants reject
+`linked-instance` unless the patch is material-only (the permitted
+per-instance override). Nothing is applied on any failure. The whole
+bulk edit is one undo step.
+
+Editor view visibility stays separate: Hide/Restore controls change
+only the session `PartViewState`, never the project, revision, undo
+history or export visibility. Hidden parts remain saved and exported.
+
 ### `create-paint-sheet`
 
 Create a fresh arbitrary-UV paint sheet and map one solid face onto it
@@ -4210,6 +4310,20 @@ and legacy command codes above.
 - `not-siblings` on the first mismatching `partIds[i]` when grouped parts
   do not share one parent.
 
+### Bulk property planning codes
+
+- `unknown-part` on `scope.partIds[i]` when an explicit id is missing or
+  names a group; `unknown-group` on `scope.groupId` for an unknown or
+  wrong-kind group; `part-scope-too-large` on `scope` above 256 matches.
+- `part-locked` on `scope` when any matched part is locked; `part-hidden`
+  on `scope` when a transform patch matches a hidden part.
+- `unknown-material` on `materialId` before scope resolution.
+- `stale-preview` / `invalid-preview-revision` on `previewRevision` when it
+  is older or ahead of `baseRevision`; `linked-instance` on `scope` for a
+  linked copy descendant unless the patch is material-only.
+- `transform-not-representable` on `scope` when the shared delta is
+  singular or would need shear for some matched member.
+
 ### Weld planning codes
 
 - `invalid-destination` on `destinationId` when the Weld destination is not
@@ -4414,6 +4528,7 @@ part is `unknown-part`.
 - `{ "kind": "geometry", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "rankBy"?: "triangles" | "polygons" | "vertices", "cursor"?: { ... } }` — ranked per-part/group polygon, triangle, vertex and unique-edge budgets plus bounded redundant-mesh candidates, with the same scope rules as `parts`/`faces`. Read-only; see [live-editor-api.md](./live-editor-api.md#geometry).
 - `{ "kind": "simplify-preview", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "cursor"?: { ... } }` — read-only per-part before/after seam-merge counts with skip reasons and full-scope totals (at most 512 scoped parts), with the same scope rules as `parts`/`faces`. Echo its `revision` as `previewRevision` on `simplify-parts`; see [live-editor-api.md](./live-editor-api.md#simplify-preview) and [`simplify-parts`](#simplify-parts-preview-then-apply-simplify-parts).
 - `{ "kind": "primitive-segments-preview", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "segments": 8 | 16 | 32, "cursor"?: { ... } }` — read-only per-part round-primitive before/after polygon/triangle/vertex counts with eligibility (`eligible` / `skipped` + `skipReason` / `unchanged`), recognized `primitiveKind`/`currentSegments`, and full-scope totals (at most 512 scoped parts), with the same scope rules as `parts`/`faces`. Echo its `revision` as `previewRevision` on `set-primitive-segments`; see [live-editor-api.md](./live-editor-api.md#primitive-segments-preview) and [`set-primitive-segments`](#set-primitive-segments-preview-then-apply-set-primitive-segments).
+- `{ "kind": "edit-batch-preflight", "baseRevision": n, "commands": [...] }` — read-only dry run of one batch through the real synchronous planner: validates exactly like `apply_edits` (identical issue codes and paths, 1–64 commands), then reports before/planned scene counts, decoded texture bytes, configured limits, generated-expansion totals, cumulative modifier work and affected-id totals. A stale `baseRevision` returns `stale-revision`, a busy editor returns `editor-busy`, and worker-only `weld-parts` returns `complete: false` with an explicit `unsupported` list. Never mutates the document, revision, selection, caches, undo/redo history or dirty state; see [live-editor-api.md](./live-editor-api.md#edit-batch-preflight).
 - `{ "kind": "changes", "sinceRevision": n, "generation"?: "...", "cursor"?: { ... } }` — bounded net delta (created/modified/removed part, group, clip, face and texture ids, `paintChanges`, per-target key-frame touches, exact `totals`) since the cached revision, paged by a flattened row cursor (64 rows / 4,000 bytes per page). Identity is `(generation, revision)`: a replaced project, evicted journal history (128 entries / 256 KiB, 64 KiB per entry) or a future `sinceRevision` returns `resyncRequired: true` with `reason` (`project-replaced` / `evicted-history` / `unknown-revision`) and empty lists instead of leaking ids; a stale cursor with a retained window stays `stale-revision`. See [live-editor-api.md](./live-editor-api.md#changes).
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
 - `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`

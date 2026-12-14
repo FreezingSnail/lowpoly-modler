@@ -11,9 +11,16 @@ import sceneInspection from '../../src-tauri/crates/modler-mcp/fixtures/scene-in
 import sceneToolCatalog from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
 import { PRIMITIVE_KINDS } from '../editor/primitives'
 import {
+  BULK_NAME_FILTER_KINDS as PLANNER_BULK_NAME_FILTER_KINDS,
+  MAX_BULK_EDIT_PARTS as PLANNER_MAX_BULK_EDIT_PARTS,
+  MAX_BULK_EDIT_PREVIEW_IDS as PLANNER_MAX_BULK_EDIT_PREVIEW_IDS,
+} from '../editor/bulkEditPlanner'
+import {
   EDIT_DSL_VERSION,
   MAX_BATCH_COMMANDS,
   MAX_BATCH_LABEL_LENGTH,
+  MAX_BULK_EDIT_PARTS,
+  MAX_BULK_EDIT_PREVIEW_IDS,
   MAX_CLIP_NAME_LENGTH,
   MAX_CHANGE_ENTRY_BYTES,
   MAX_CHANGE_JOURNAL_BYTES,
@@ -584,6 +591,8 @@ describe('MCP scene tool schema', () => {
       '#/$defs/screenLayoutQuery',
       '#/$defs/instancesQuery',
       '#/$defs/lightingQuery',
+      '#/$defs/bulkEditPreviewQuery',
+      '#/$defs/editBatchPreflightQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -1023,6 +1032,33 @@ describe('MCP scene tool schema', () => {
     expect(inspect.inputSchema.description).toContain(
       'delete-group-preview',
     )
+    expect(MAX_BULK_EDIT_PARTS).toBe(256)
+    expect(MAX_BULK_EDIT_PREVIEW_IDS).toBe(64)
+    expect(MAX_BULK_EDIT_PARTS).toBe(PLANNER_MAX_BULK_EDIT_PARTS)
+    expect(MAX_BULK_EDIT_PREVIEW_IDS).toBe(PLANNER_MAX_BULK_EDIT_PREVIEW_IDS)
+    const bulkPreviewQuery = object(definitions.bulkEditPreviewQuery)
+    expect(bulkPreviewQuery.required).toEqual(['kind', 'scope'])
+    expect(bulkPreviewQuery.additionalProperties).toBe(false)
+    expect(object(object(bulkPreviewQuery.properties).kind).const).toBe(
+      'bulk-edit-preview',
+    )
+    const bulkScope = object(object(bulkPreviewQuery.properties).scope)
+    expect(bulkScope.additionalProperties).toBe(false)
+    expect(Object.keys(object(bulkScope.properties))).toEqual([
+      'partIds',
+      'groupId',
+      'includeDescendants',
+      'nameFilter',
+    ])
+    expect(object(object(bulkScope.properties).partIds).maxItems).toBe(
+      MAX_BULK_EDIT_PARTS,
+    )
+    expect(
+      object(
+        object(object(object(bulkScope.properties).nameFilter).properties).kind,
+      ).enum,
+    ).toEqual([...PLANNER_BULK_NAME_FILTER_KINDS])
+    expect(inspect.inputSchema.description).toContain('bulk-edit-preview')
     expect(MAX_SIMPLIFY_PREVIEW_PARTS).toBe(512)
     expect(MAX_SIMPLIFY_PAGE_BYTES).toBe(4000)
     expect(MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS).toBe(512)
@@ -1229,8 +1265,10 @@ describe('MCP scene tool schema', () => {
       'createShape',
       'updateAnnularRecipe',
       'bakeRecipe',
+      'updateRadialAssembly',
       'createSurface',
       'deleteGroup',
+      'bulkEditParts',
     ])
 
     const definitions = schemaDefinitions()
@@ -2144,6 +2182,7 @@ describe('MCP scene tool schema', () => {
       'animate-rotation',
       'assign-material',
       'bevel-edge',
+      'bulk-edit-parts',
       'capture-shared-rig',
       'clear-shared-rig',
       'close-loop',

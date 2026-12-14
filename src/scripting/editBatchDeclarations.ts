@@ -613,6 +613,15 @@ export const MAX_STRIPE_COLORS = 32
 /** Orientation signs accepted by a face selector's `orientation` criterion. */
 export const FACE_ORIENTATION_SIGN_VALUES = ['positive', 'negative'] as const
 
+/** Name-filter kinds accepted by a bounded bulk part scope (aff.4). */
+export const BULK_NAME_FILTER_KINDS = ['exact', 'prefix', 'suffix', 'contains'] as const
+
+/** Largest number of parts one bulk edit may match. */
+export const MAX_BULK_EDIT_PARTS = 256
+
+/** Largest number of matched ids echoed per list by a bulk preview. */
+export const MAX_BULK_EDIT_PREVIEW_IDS = 64
+
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 
 /** Field schema kinds shared by runtime metadata and JSON Schema output. */
@@ -627,6 +636,7 @@ export type EditFieldSchemaKind =
   | 'sweepPathPointList'
   | 'sweepSectionPointList'
   | 'faceSelector'
+  | 'partScope'
   | 'faceRef'
   | 'gradientStopList'
   | 'colorList'
@@ -1888,6 +1898,51 @@ export const DELETE_GROUP_DECLARATION: EditCommandDeclaration = {
     'Removes one group. Empty-only by default: only a group with no direct child parts or groups, no authored keys on the group, no Shared Rig control and no linked-instance mapping is removed, leaving every part, face, texture and other group untouched. groupId must name an existing group (unknown-group; a part id rejects with unknown-group and a distinct message). Empty-only refusals: group-not-empty, keyed-target, delete-group-rig-member, linked-instance. subtree:true removes the whole nested assembly and its tracks after a delete-group-preview pin; it refuses part-locked descendants, Shared Rig conflicts and linked dependencies that cannot be preserved, while shared textures keep a valid surviving owner and unrelated keys stay. Rejections leave the whole batch untouched. One undo step; removed group, part, texture and clip ids are reported.',
 }
 
+/**
+ * `bulk-edit-parts`: filtered bulk properties over one bounded part scope
+ * (aff.4). Appended last so the published declaration order and generated
+ * schema only gain one entry.
+ */
+export const BULK_EDIT_PARTS_DECLARATION: EditCommandDeclaration = {
+  type: 'bulk-edit-parts',
+  schemaName: 'bulkEditParts',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bulk-edit-parts' },
+    {
+      name: 'scope',
+      required: true,
+      kind: 'partScope',
+      description:
+        'Bounded part scope: explicit partIds XOR groupId, an optional includeDescendants flag (groupId only) and an optional case-sensitive nameFilter. Matched parts resolve in document order.',
+    },
+    {
+      name: 'previewRevision',
+      required: true,
+      kind: 'integer',
+      minimum: 0,
+      maximum: MAX_SAFE_INTEGER,
+      description:
+        'Revision returned by the matching bulk-edit-preview query. Must equal the batch baseRevision (older rejects stale-preview; ahead rejects invalid-preview-revision).',
+    },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    { name: 'materialId', required: false, kind: 'referenceId' },
+    { name: 'translation', required: false, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+  ],
+  atLeastOneOf: [
+    ['name'],
+    ['baseColor'],
+    ['materialId'],
+    ['translation'],
+    ['rotation'],
+    ['scale'],
+  ],
+  description:
+    'Applies one transactional property patch to every part matched by a filtered scope: set-part name/baseColor semantics (mapped faces keep their texture and baseColor), assign-material materialId semantics on every face of each matched part, and one transform-parts world delta about the resolved set centre. Scope resolves in document order; explicit partIds are reordered and unknown ids reject unknown-part. At most 256 matched parts (part-scope-too-large). Every matched part must be unlocked (part-locked) and, when a transform is requested, visible (part-hidden); linked-instance descendants reject linked-instance except a material-only patch. previewRevision must equal baseRevision. An empty match is a successful no-op. One undo step.',
+}
+
 /** `duplicate-part`: existing part plus a fresh stable id. */
 export const DUPLICATE_PART_DECLARATION: EditCommandDeclaration = {
   type: 'duplicate-part',
@@ -2723,9 +2778,54 @@ export const RADIAL_GROUP_ARRAY_DECLARATION: EditCommandDeclaration = {
       description:
         'Link mode, exactly as instance-group: false (default) stamps independent static copies with no link records; true additionally records a source link per copy (correspondence + signature) inspectable via kind=instances. Non-boolean values reject invalid-link-mode.',
     },
+    {
+      name: 'recipe',
+      required: false,
+      kind: 'boolean',
+      description:
+        'VUB.5 persistence opt-in. When true the resolved ring (and its attached spokes) is recorded as a version-24 radial-assembly recipe owning every slot id, pose and digest so `update-radial-assembly` can change count/radius/phase/sweep and `bake-recipe` can drop ownership. Defaults to false, so ordinary arrays stay byte-identical.',
+    },
+    {
+      name: 'spokePartId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Spoke template part id inside the source group subtree (`recipe: true` only). Every slot receives a fitted copy whose long axis spans the hub (the pivot) and the district ring anchor; the included source slot fits this template itself.',
+    },
+    {
+      name: 'spokeAxis',
+      required: false,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Canonical spoke part-local long axis used by fit-between (x by default). The template must be a centered primitive along this axis.',
+    },
+    {
+      name: 'spokeRingOffset',
+      required: false,
+      kind: 'vec3',
+      description:
+        'District-local contact offset marking the ring end of every spoke (default origin). The hub end is always the assembly pivot.',
+    },
+    {
+      name: 'spokeHubInset',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Distance pulled in from the hub end along the spoke; defaults to 0 and must stay below the slot span.',
+    },
+    {
+      name: 'spokeRingInset',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Distance pulled in from the ring end along the spoke; defaults to 0 and must stay below the slot span.',
+    },
   ],
   description:
-    'Creates a bounded circular arrangement of independent editable copies of one group subtree around a parent-local pivot and axis (duplicate-group copy semantics: fresh part/vertex/face/texture ids and independent atlas regions, copied paint, no animation tracks), with the radial-array seam rules: step k copy-root position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source root position - pivot), stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free) or by total steps minus one for a partial arc (endpoints inclusive), and total steps is count with includeSource (default) or count + 1 without it. Copy roots are parented under the source root parent and named `${source root name} ${k}`; descendant nodes are named `${source name} copy`. With alignRotation (default) a copy-root rotation is axisRotation(stepAngle) composed with the source rotation; otherwise the source rotation is kept verbatim. With linked:true each copy records a source link as instance-group does. Nested parts, textures and expanded work are planned together against the shared expansion budgets before the first copy; duplicate placement or generated ids, locked nodes, authored keys, Shared Rig membership and over-budget input reject with expansion-budget-exceeded (or the matching guard code) and the document unchanged, with the exact overrun reported (including copy and per-copy part/face/vertex counts) on `count`. The whole array is one undo step.',
+    'Creates a bounded circular arrangement of independent editable copies of one group subtree around a parent-local pivot and axis (duplicate-group copy semantics: fresh part/vertex/face/texture ids and independent atlas regions, copied paint, no animation tracks), with the radial-array seam rules: step k copy-root position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source root position - pivot), stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free) or by total steps minus one for a partial arc (endpoints inclusive), and total steps is count with includeSource (default) or count + 1 without it. Copy roots are parented under the source root parent and named `${source root name} ${k}`; descendant nodes are named `${source name} copy`. With alignRotation (default) a copy-root rotation is axisRotation(stepAngle) composed with the source rotation; otherwise the source rotation is kept verbatim. With linked:true each copy records a source link as instance-group does. Nested parts, textures and expanded work are planned together against the shared expansion budgets before the first copy; duplicate placement or generated ids, locked nodes, authored keys, Shared Rig membership and over-budget input reject with expansion-budget-exceeded (or the matching guard code) and the document unchanged, with the exact overrun reported (including copy and per-copy part/face/vertex counts) on `count`. With recipe:true the resolved ring is persisted as a radial-assembly recipe and, when spokePartId names a centered part inside the source subtree, every slot receives a fit-between copy spanning the pivot and its district ring anchor (spokeAxis/spokeRingOffset/spokeHubInset/spokeRingInset) before ownership is recorded. The whole array is one undo step.',
 }
 
 /** `mirror-group`: duplicate a group subtree as an editable mirrored hierarchy. */
@@ -3275,10 +3375,60 @@ export const BAKE_RECIPE_DECLARATION: EditCommandDeclaration = {
   schemaName: 'bakeRecipe',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'bake-recipe' },
-    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'partId', required: false, kind: 'referenceId' },
+    { name: 'sourceGroupId', required: false, kind: 'referenceId' },
   ],
+  atLeastOneOf: [['partId'], ['sourceGroupId']],
   description:
-    'Bakes one part with a persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId must name a part that owns a recipe (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects).',
+    'Bakes one persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId names an annular-sector recipe; sourceGroupId names a radial-assembly recipe (VUB.5) and drops that layout ownership only. Exactly one of the two fields is required (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects).',
+}
+
+/**
+ * `update-radial-assembly`: change a persisted radial assembly's district
+ * count, ring radius, phase or sweep (VUB.5). Omitted fields keep the stored
+ * layout; at least one override is required.
+ */
+export const UPDATE_RADIAL_ASSEMBLY_DECLARATION: EditCommandDeclaration = {
+  type: 'update-radial-assembly',
+  schemaName: 'updateRadialAssembly',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'update-radial-assembly' },
+    { name: 'sourceGroupId', required: true, kind: 'referenceId' },
+    {
+      name: 'count',
+      required: false,
+      kind: 'integer',
+      minimum: MIN_EXPANSION_STEPS,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+      description:
+        'Replacement total ring slots (1-256). Added steps copy the current source subtree with fresh ids, paint and no keys; removed steps must be pristine (no pose edits, authored keys, geometry/paint edits or instance links) or the command rejects with the affected ids.',
+    },
+    {
+      name: 'radius',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Replacement ring radius: the source group root is re-placed on its current bearing at this distance from the pivot, then every slot and attached spoke refits.',
+    },
+    {
+      name: 'phaseDegrees',
+      required: false,
+      kind: 'number',
+      description: 'Replacement initial angle offset in degrees; the included source slot is never moved by phase.',
+    },
+    {
+      name: 'sweepDegrees',
+      required: false,
+      kind: 'number',
+      minimum: -MAX_RADIAL_SWEEP_DEGREES,
+      maximum: MAX_RADIAL_SWEEP_DEGREES,
+      description: 'Replacement signed total sweep in degrees; seam and endpoint rules match radial-group-array.',
+    },
+  ],
+  atLeastOneOf: [['count'], ['radius'], ['phaseDegrees'], ['sweepDegrees']],
+  description:
+    'Regenerates one persisted radial assembly from changed layout dimensions (VUB.5). The source group keeps its id and subtree; surviving slots keep their ids, independent paint/material overrides and authored keys, while pristine slots take the new bearing/radius and every attached spoke is refitted between the pivot and its district ring anchor by the shared fit-between math. Additions are copied from the current source subtree and preflighted against the shared expansion budgets; removals reject with recipe-conflict naming the affected node ids when a slot was edited, keyed, repainted, resculpted or referenced by an instance link. Planning happens on a detached document, so any failure (unknown recipe, stale ownership, ambiguous ownership, budget overrun, rebuild failure) leaves the revision untouched. One undo step; a no-op override publishes nothing.',
 }
 
 /**
@@ -5190,8 +5340,10 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   CREATE_SHAPE_DECLARATION,
   UPDATE_ANNULAR_RECIPE_DECLARATION,
   BAKE_RECIPE_DECLARATION,
+  UPDATE_RADIAL_ASSEMBLY_DECLARATION,
   CREATE_SURFACE_DECLARATION,
   DELETE_GROUP_DECLARATION,
+  BULK_EDIT_PARTS_DECLARATION,
 ]
 
 /**
@@ -5311,6 +5463,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'duplicate-part',
     rule: 'partId must exist and newPartId must be unused across parts and groups; reading a locked source is allowed because the copy gets fresh ids.',
+  },
+  {
+    command: 'bulk-edit-parts',
+    rule: 'scope must hold exactly one of partIds (1-256 unique stored ids) or groupId; includeDescendants requires groupId; nameFilter kind is exact/prefix/suffix/contains with a nonblank value of at most 120 code points. Scope resolves in document order (explicit ids reordered), unknown ids reject unknown-part at scope.partIds[i], unknown group scopes unknown-group, and more than 256 matches part-scope-too-large. previewRevision must be present and equal baseRevision (stale-preview/invalid-preview-revision). Every matched part must be unlocked with part-locked; a transform patch also requires every matched part visible (part-hidden). Linked-instance copy descendants reject with linked-instance unless the patch is material-only. An empty match is a no-op; one undo step.',
   },
   {
     command: 'fill-face',
@@ -5446,7 +5602,11 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'bake-recipe',
-    rule: 'partId must name an existing part that owns a persisted procedural recipe (unknown-recipe). Baking removes only the recipe record and ownership; the resolved mesh, appearance, transform, parent, pivot, extras and authored keys stay byte-identical. One undo step restores the recipe.',
+    rule: 'Exactly one of partId or sourceGroupId is required (invalid-recipe when both or neither). partId must name an existing part that owns a persisted annular recipe, and sourceGroupId an existing group that owns a persisted radial-assembly recipe (unknown-recipe). Locked owned nodes reject with part-locked. Baking removes only the recipe record and ownership; the resolved mesh/layout, appearance, transforms, parents, pivots, extras and authored keys stay byte-identical. One undo step restores the recipe.',
+  },
+  {
+    command: 'update-radial-assembly',
+    rule: 'sourceGroupId must name an existing group that owns a persisted radial-assembly recipe at the supported version (unknown-recipe/recipe-malformed); locked owned nodes reject with part-locked. At least one of count/radius/phaseDegrees/sweepDegrees is required (invalid-recipe-update); count is a safe integer 1..256, radius a finite number > 0, phaseDegrees finite and sweepDegrees finite with |sweepDegrees| <= 360. The stored ownership must still cover the current source subtree and every slot subtree with unique owned ids (recipe-stale/recipe-conflict naming the affected ids); slot poses must match the recorded generated poses, except the source root when radius is supplied, or recipe-conflict lists the edited ids. Added slots duplicate the source subtree with fresh ids, paint and no keys and are preflighted against the shared expansion budgets (expansion-budget-exceeded on count). Removed slots must be pristine: authored keys, pose/geometry/appearance edits and instance links referencing their nodes reject with recipe-conflict naming the affected ids. Surviving slots keep their ids, paint/material overrides and keys and take the new bearing/radius; attached spokes refit between the pivot and the district ring anchor through the shared fit-between math, and a coincident or over-inset endpoint rejects with recipe-rebuild-failed. Planning is detached: any failure publishes nothing. One undo step; an override that changes nothing is a no-op.',
   },
   {
     command: 'create-surface',
@@ -5947,6 +6107,37 @@ function faceSelectorSchema(): Record<string, unknown> {
         properties: {
           axis: { enum: [...EDIT_AXIS_VALUES] },
           sign: { enum: [...FACE_ORIENTATION_SIGN_VALUES] },
+        },
+      },
+    },
+  }
+}
+
+/** Bounded bulk part-scope schema used by the `bulk-edit-parts` scope field. */
+function partScopeSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      partIds: {
+        type: 'array',
+        minItems: 1,
+        maxItems: MAX_BULK_EDIT_PARTS,
+        items: refSchema('referenceId'),
+      },
+      groupId: refSchema('referenceId'),
+      includeDescendants: { type: 'boolean' },
+      nameFilter: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['kind', 'value'],
+        properties: {
+          kind: { enum: [...BULK_NAME_FILTER_KINDS] },
+          value: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_CLIP_NAME_LENGTH,
+          },
         },
       },
     },
@@ -6458,6 +6649,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'faceSelector':
         schema = faceSelectorSchema()
+        break
+      case 'partScope':
+        schema = partScopeSchema()
         break
       case 'gradientStopList':
         schema = gradientStopListSchema()

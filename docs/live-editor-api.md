@@ -71,6 +71,7 @@ objects are:
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
 { kind: 'part-topology', partId: string, element: 'vertices' | 'edges' | 'faces', cursor?: { revision: number, offset: number } }
+{ kind: 'edit-batch-preflight', baseRevision: number, commands: EditCommand[] }
 ```
 
 `clipId`, `faceId`, `partId` and each `nodeIds` entry are exact nonblank
@@ -465,6 +466,34 @@ The intended route is geometry (find the budget) → simplify-preview
 `previewRevision` set to this result's `revision` (apply, one undo
 step). The apply re-derives the classification and does not consume
 preview pages.
+
+### edit-batch-preflight
+
+```json
+{ "query": { "kind": "edit-batch-preflight", "baseRevision": 7, "commands": [{ "type": "resize-part", "partId": "part-wall", "axis": "y", "factor": 1.5 }] } }
+```
+
+Runs the same `validateEditBatch` envelope check and `planBatch` planner
+as `execute`, on a discarded working document. A rejected batch returns
+the exact apply issue objects and paths (`batch-too-large`,
+`expansion-budget-exceeded`, `invalid-loft-caps`, …); a stale
+`baseRevision` returns `stale-revision` with the current `revision`, a
+busy editor returns the `editor-busy` issue, and `weld-parts` (which
+needs the asynchronous worker) returns `complete: false` with an
+`unsupported` list. Success reports:
+
+- `commandCount` and the configured `limits` (commands, expansion and
+  modifier-work caps).
+- `before` and `planned` counts: parts, groups, faces, vertices, clips,
+  textures, materials and decoded RGBA `textureBytes`.
+- `expansion` (`generatedParts`, `generatedFaces`, `generatedVertices`,
+  `work`) and cumulative `modifierWork`.
+- `affected` totals (`partCount`, `faceCount`, groups, clips, textures,
+  materials, cameras, vertices, `sharedRigChanged`).
+
+The document, revision, selection, caches, undo/redo history and dirty
+state never move. Use it to diagnose an oversized request before
+splitting or committing it.
 
 ### primitive-segments-preview
 
@@ -1488,6 +1517,22 @@ Neither command changes the UI selection.
   `not-siblings`; a reused `groupId` rejects with `duplicate-id`. The
   command reports the parts, the new group, and the previous parent when
   its child links change.
+
+### Bulk property command and preview
+
+`bulk-edit-parts` applies one transactional patch to a filtered, bounded
+part scope. A `bulk-edit-preview` inspection query resolves the same scope
+first and reports matched ids, face/mapped-face counts and bounded
+hidden/locked members; echo its `revision` as the command's required
+`previewRevision`. Matches resolve in document order, explicit ids are
+reordered, and the name filter intersects the scoped set. The patch reuses
+`set-part`, `assign-material` and `transform-parts` semantics, rejects the
+whole batch on the first unknown/locked/hidden/linked target and commits one
+undo step. An empty match is a no-op. See
+[edit-dsl.md](./edit-dsl.md#bulk-edit-parts-preview-then-apply).
+
+Editor Hide/Restore for a multi-part selection changes only session view
+state; it never enters the document, revision, undo history or export.
 
 ### Worker-backed Weld command
 

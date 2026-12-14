@@ -49,6 +49,11 @@ function fnv1a64(canonical: string): string {
   return hash.toString(16).padStart(RECIPE_SIGNATURE_LENGTH, '0')
 }
 
+/** FNV-1a 64-bit hexadecimal digest of one canonical string (VUB.5 reuse). */
+export function fnv1a64Hex(canonical: string): string {
+  return fnv1a64(canonical)
+}
+
 /** Stable geometry signature for one resolved mesh. */
 export function annularMeshSignature(mesh: Mesh): string {
   return fnv1a64(
@@ -263,7 +268,10 @@ export function planAnnularRecipeUpdate(
   occupiedIds: Iterable<string>,
 ): AnnularRecipePlanResult {
   const recipes = document.recipes ?? []
-  const recipe = recipes.find((candidate) => candidate.partId === partId)
+  const recipe = recipes.find(
+    (candidate): candidate is AnnularRecipeRecord =>
+      candidate.kind === ANNULAR_SECTOR_SHAPE && candidate.partId === partId,
+  )
   if (recipe === undefined) {
     return planError(
       'unknown-recipe',
@@ -411,7 +419,9 @@ export function planAnnularRecipeUpdate(
         candidate.id === part.id ? nextPart : candidate,
       ),
       recipes: recipes.map((candidate) =>
-        candidate.partId === part.id ? nextRecipe : candidate,
+        candidate.kind === ANNULAR_SECTOR_SHAPE && candidate.partId === part.id
+          ? nextRecipe
+          : candidate,
       ),
     },
   }
@@ -427,7 +437,10 @@ export function planAnnularRecipeBake(
   partId: string,
 ): AnnularRecipePlanResult {
   const recipes = document.recipes ?? []
-  const exists = recipes.some((candidate) => candidate.partId === partId)
+  const exists = recipes.some(
+    (candidate) =>
+      candidate.kind === ANNULAR_SECTOR_SHAPE && candidate.partId === partId,
+  )
   if (!exists) {
     return planError(
       'unknown-recipe',
@@ -441,7 +454,10 @@ export function planAnnularRecipeBake(
     document: {
       ...document,
       recipes: cloneProceduralRecipes(
-        recipes.filter((candidate) => candidate.partId !== partId),
+        recipes.filter(
+          (candidate) =>
+            !(candidate.kind === ANNULAR_SECTOR_SHAPE && candidate.partId === partId),
+        ),
       ),
     },
   }

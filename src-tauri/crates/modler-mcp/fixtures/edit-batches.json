@@ -1628,6 +1628,28 @@
           }
         ]
       }
+    },
+    {
+      "name": "bulk-edit-district-vents",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "label": "Recolor, material and move district vent parts",
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": {
+              "groupId": "group-district",
+              "includeDescendants": true,
+              "nameFilter": { "kind": "contains", "value": "Vent" }
+            },
+            "previewRevision": 8,
+            "baseColor": [32, 40, 48, 255],
+            "materialId": "material-vent",
+            "translation": { "x": 0, "y": 0.25, "z": 0 }
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -4111,6 +4133,125 @@
               "z": 0,
               "w": 1
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "bulk-edit-both-scopes",
+      "expectedCodes": ["invalid-part-scope"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": {
+              "partIds": ["part-wall"],
+              "groupId": "group-building"
+            },
+            "previewRevision": 8,
+            "baseColor": [10, 10, 10, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bulk-edit-missing-scope",
+      "expectedCodes": ["invalid-part-scope"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": {},
+            "previewRevision": 8,
+            "baseColor": [10, 10, 10, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bulk-edit-descendants-without-group",
+      "expectedCodes": ["invalid-part-scope"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": {
+              "partIds": ["part-wall"],
+              "includeDescendants": true
+            },
+            "previewRevision": 8,
+            "baseColor": [10, 10, 10, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bulk-edit-bad-name-filter-kind",
+      "expectedCodes": ["invalid-part-scope"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": {
+              "groupId": "group-building",
+              "nameFilter": { "kind": "glob", "value": "Vent*" }
+            },
+            "previewRevision": 8,
+            "baseColor": [10, 10, 10, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bulk-edit-missing-patch",
+      "expectedCodes": ["invalid-part-update"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": { "groupId": "group-building" },
+            "previewRevision": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "bulk-edit-missing-preview-revision",
+      "expectedCodes": ["missing-field"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": { "groupId": "group-building" },
+            "baseColor": [10, 10, 10, 255]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bulk-edit-duplicate-part-id",
+      "expectedCodes": ["invalid-part-scope"],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "commands": [
+          {
+            "type": "bulk-edit-parts",
+            "scope": { "partIds": ["part-wall", "part-wall"] },
+            "previewRevision": 8,
+            "baseColor": [10, 10, 10, 255]
           }
         ]
       }

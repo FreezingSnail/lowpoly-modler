@@ -225,9 +225,11 @@ describe('annular recipe plan', () => {
     )
     expect(maxRadius).toBeCloseTo(5, 6)
     const recipe = result.document.recipes?.[0]
-    expect(recipe?.partId).toBe('ring')
-    expect(recipe?.params).toMatchObject({ innerRadius: 2.5, outerRadius: 5, height: 1.75 })
-    expect(recipe?.signature).toBe(annularMeshSignature(next.mesh))
+    expect(recipe?.kind).toBe('annular-sector')
+    if (recipe?.kind !== 'annular-sector') throw new Error('expected annular recipe')
+    expect(recipe.partId).toBe('ring')
+    expect(recipe.params).toMatchObject({ innerRadius: 2.5, outerRadius: 5, height: 1.75 })
+    expect(recipe.signature).toBe(annularMeshSignature(next.mesh))
   })
 
   it('rejects stale signatures before rewriting anything', () => {

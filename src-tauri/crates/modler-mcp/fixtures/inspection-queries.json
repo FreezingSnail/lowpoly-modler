@@ -276,6 +276,42 @@
         "partId": "part-wall",
         "cursor": { "revision": 7, "offset": 64 }
       }
+    },
+    {
+      "name": "edit-batch-preflight-clean-batch",
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "commands": [
+          { "type": "resize-part", "partId": "part-wall", "axis": "y", "factor": 1 }
+        ]
+      }
+    },
+    {
+      "name": "edit-batch-preflight-command-issues-deferred",
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "commands": [{ "type": "not-a-command" }]
+      }
+    },
+    {
+      "name": "bulk-edit-preview-explicit-ids",
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": { "partIds": ["part-vent-a", "part-vent-b"] }
+      }
+    },
+    {
+      "name": "bulk-edit-preview-group-filter",
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": {
+          "groupId": "group-district",
+          "includeDescendants": true,
+          "nameFilter": { "kind": "contains", "value": "Vent" }
+        }
+      }
     }
   ],
   "invalid": [
@@ -645,6 +681,98 @@
         "kind": "asset-check",
         "rootGroupId": "root-splitter",
         "limits": { "maxSpanM": -1 }
+      }
+    },
+    {
+      "name": "edit-batch-preflight-missing-commands",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "edit-batch-preflight", "baseRevision": 7 }
+    },
+    {
+      "name": "edit-batch-preflight-nonarray-commands",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "commands": {}
+      }
+    },
+    {
+      "name": "edit-batch-preflight-bad-revision",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "edit-batch-preflight", "baseRevision": -1, "commands": [] }
+    },
+    {
+      "name": "edit-batch-preflight-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "commands": [],
+        "label": "x"
+      }
+    },
+    {
+      "name": "bulk-edit-preview-both-scopes",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": {
+          "partIds": ["part-vent-a"],
+          "groupId": "group-district"
+        }
+      }
+    },
+    {
+      "name": "bulk-edit-preview-empty-part-ids",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": { "partIds": [] }
+      }
+    },
+    {
+      "name": "bulk-edit-preview-missing-scope",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "bulk-edit-preview" }
+    },
+    {
+      "name": "bulk-edit-preview-bad-filter",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": {
+          "groupId": "group-district",
+          "nameFilter": { "kind": "glob", "value": "Vent*" }
+        }
+      }
+    },
+    {
+      "name": "bulk-edit-preview-unknown-scope-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": { "groupId": "group-district", "depth": 2 }
+      }
+    },
+    {
+      "name": "bulk-edit-preview-descendants-without-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": {
+          "partIds": ["part-vent-a"],
+          "includeDescendants": true
+        }
+      }
+    },
+    {
+      "name": "bulk-edit-preview-extra-query-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": { "groupId": "group-district" },
+        "cursor": { "revision": 7, "offset": 64 }
       }
     }
   ]

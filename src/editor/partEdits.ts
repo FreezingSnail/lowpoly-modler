@@ -499,8 +499,13 @@ export function deleteNode(
     ...(document.recipes === undefined
       ? {}
       : {
-          recipes: document.recipes.filter(
-            (recipe) => !deletedPartIds.has(recipe.partId),
+          recipes: document.recipes.filter((recipe) =>
+            recipe.kind === 'annular-sector'
+              ? !deletedPartIds.has(recipe.partId)
+              : !deletedNodeIds.has(recipe.sourceGroupId) &&
+                recipe.ownership.slots.every((slot) =>
+                  slot.nodes.every((node) => !deletedNodeIds.has(node.nodeId)),
+                ),
           ),
         }),
   }
