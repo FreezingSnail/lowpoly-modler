@@ -8,6 +8,7 @@
 //!
 //! Usage:
 //!   modler-mcp-diagnose [--json] [--timeout-secs <n>]
+//!                       [--expected-schema-dir <dir>]
 //!                       [--host-tools <name,name,...>]
 //!                       [--helper <path>] [--helper-arg <arg>]...
 //!                       [helper-path]
@@ -15,6 +16,10 @@
 //! The helper may be given positionally or with `--helper`; extra helper
 //! argv goes through repeatable `--helper-arg <arg>` or a trailing `--`
 //! separator (everything after `--` is passed to the helper verbatim).
+//!
+//! `--expected-schema-dir` points at the checkout schema directory
+//! (`scene-tools.schema.json` + `apply-edits.generated.json`). Omit it to
+//! compare against the artifacts embedded at build time.
 //!
 //! `--host-tools` accepts a comma-separated list of tool names a host
 //! reported (copy them from the host yourself; this tool never opens host
@@ -34,7 +39,8 @@ use modler_mcp::diagnose::{format_human, run_diagnostic, DiagnoseOptions, DEFAUL
 use serde::Serialize;
 
 const USAGE: &str = "\
-usage: modler-mcp-diagnose [--json] [--timeout-secs <n>] [--host-tools <name,name,...>]
+usage: modler-mcp-diagnose [--json] [--timeout-secs <n>] [--expected-schema-dir <dir>]
+                            [--host-tools <name,name,...>]
                             [--helper <path>] [--helper-arg <arg>]... [helper-path]
        modler-mcp-diagnose --help
 
@@ -44,6 +50,7 @@ exit codes: 0 = helper matches expected, 1 = drift, 2 = diagnostic failure";
 struct Cli {
     json: bool,
     timeout_secs: Option<u64>,
+    expected_schema_dir: Option<PathBuf>,
     host_tools: Option<Vec<String>>,
     helper: Option<PathBuf>,
     helper_args: Vec<String>,
@@ -81,6 +88,9 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
                 cli.timeout_secs = Some(value.parse::<u64>().map_err(|_| {
                     format!("--timeout-secs must be a non-negative integer\n{USAGE}")
                 })?);
+            }
+            "--expected-schema-dir" => {
+                cli.expected_schema_dir = Some(PathBuf::from(take_value("--expected-schema-dir")?));
             }
             "--host-tools" => {
                 let value = take_value("--host-tools")?;
@@ -140,6 +150,7 @@ fn main() -> ExitCode {
             .map(Duration::from_secs)
             .unwrap_or(DEFAULT_TIMEOUT),
         host_tools: cli.host_tools,
+        expected_schema_dir: cli.expected_schema_dir,
         helper_args: cli.helper_args,
         ..Default::default()
     };

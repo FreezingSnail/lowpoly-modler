@@ -56,6 +56,16 @@ Both `src-tauri/binaries/` and Cargo's `target/` are generated and ignored by
 git. A clean checkout creates them on demand; staging or copy failures stop the
 build with a non-zero exit.
 
+After copying, staging runs `modler-mcp-diagnose` against the staged file with
+`--expected-schema-dir src-tauri/crates/modler-mcp/schema`, so a helper built
+from stale inputs fails with the precise command/field mismatch and the
+matching restage/restart instructions instead of silently shipping. To inspect
+an existing staged helper without rebuilding it:
+
+```sh
+npm run desktop:stage-mcp -- --check
+```
+
 The first macOS target is `aarch64-apple-darwin`, which is also Apple Silicon's
 `rustc` host triple. For an explicit target:
 

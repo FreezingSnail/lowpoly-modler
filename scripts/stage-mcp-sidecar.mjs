@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SRC_TAURI = path.join(ROOT, 'src-tauri')
 const BINARIES = path.join(SRC_TAURI, 'binaries')
+const SCHEMA_DIR = path.join(SRC_TAURI, 'crates', 'modler-mcp', 'schema')
+const BOOLEAN_FLAGS = new Set(['check'])
 
 function parseArgs(argv) {
   const options = {}
@@ -25,6 +27,11 @@ function parseArgs(argv) {
       throw new Error(`unexpected argument: ${arg}`)
     }
     const [flag, inline] = arg.includes('=') ? arg.split(/=(.*)/s, 2) : [arg, undefined]
+    if (BOOLEAN_FLAGS.has(flag.slice(2))) {
+      if (inline !== undefined) throw new Error(`${flag} does not take a value`)
+      options[flag.slice(2)] = true
+      continue
+    }
     const value = inline ?? argv[index + 1]
     if (!value || (inline === undefined && value.startsWith('--'))) {
       throw new Error(`${flag} requires a value`)
@@ -63,6 +70,113 @@ function run(command, args, env) {
   }
 }
 
+function buildDiagnose(target, profile) {
+  run(
+    'cargo',
+    [
+      'build',
+      '--manifest-path',
+      'src-tauri/Cargo.toml',
+      '--package',
+      'modler-mcp',
+      '--bin',
+      'modler-mcp-diagnose',
+      '--target',
+      target,
+      ...(profile === 'release' ? ['--release'] : []),
+    ],
+    process.env,
+  )
+}
+
+function remedy(helper, profile) {
+  return {
+    restage: `npm run desktop:stage-mcp -- --profile ${profile}`,
+    restart:
+      'restart the desktop app, or run `opencode reload` (or `opencode service restart`) ' +
+      'in OpenCode, then start a fresh session so the host re-reads tools/list; ' +
+      'keep the same helper path',
+  }
+}
+
+function describeMismatch(mismatch) {
+  const field = mismatch.field ? `.${mismatch.field}` : ''
+  return `  - ${mismatch.kind} ${mismatch.target}${field}: expected ${mismatch.expected}, advertised ${mismatch.actual}`
+}
+
+// Compare the helper the host launches with this checkout. The checkout
+// schema directory is passed explicitly so an older diagnostic binary can
+// never certify a stale helper against its own stale copy.
+function verifyStagedHelper(stagedFile, { profile, target }) {
+  if (!existsSync(stagedFile)) {
+    const steps = remedy(stagedFile, profile)
+    throw new Error(
+      `no staged helper at ${stagedFile}\nrestage: ${steps.restage}\nrestart: ${steps.restart}`,
+    )
+  }
+  const diagnose = path.join(SRC_TAURI, 'target', target, profile, 'modler-mcp-diagnose')
+  // `--check` must not trust an existing diagnostic binary: build it from
+  // this checkout so the comparison cannot use stale embedded artifacts.
+  buildDiagnose(target, profile)
+
+  const result = spawnSync(
+    diagnose,
+    [
+      '--json',
+      '--timeout-secs',
+      '20',
+      '--expected-schema-dir',
+      SCHEMA_DIR,
+      '--helper',
+      stagedFile,
+    ],
+    { cwd: ROOT, encoding: 'utf8' },
+  )
+  if (result.error) throw result.error
+  const stdout = (result.stdout ?? '').trim()
+  if (!stdout) {
+    throw new Error(
+      `diagnose produced no report (status ${result.status}): ${(result.stderr ?? '').trim()}`,
+    )
+  }
+  const report = JSON.parse(stdout)
+  if (result.status === 2 || report.ok === false) {
+    throw new Error(
+      `diagnose failed (${report.errorKind ?? 'unknown'}): ${report.error ?? stdout}`,
+    )
+  }
+  if (result.status !== 0 || report.compatible === false) {
+    const lines = [`staged helper does not match this checkout: ${stagedFile}`]
+    for (const tool of report.missingTools ?? []) {
+      lines.push(`  - missing tool: ${tool}`)
+    }
+    for (const mismatch of report.capabilityMismatches ?? []) {
+      lines.push(describeMismatch(mismatch))
+    }
+    if (report.capabilityMismatchesTruncated) {
+      lines.push('  - (capability mismatch list truncated)')
+    }
+    if (!(report.capabilityMismatches ?? []).length && !(report.missingTools ?? []).length) {
+      lines.push(
+        `  - apply_edits schema ${report.schemaStatus}: advertised ${report.advertisedSchemaFingerprint ?? '(none)'}, expected ${report.expectedSchemaFingerprint}`,
+      )
+    }
+    const steps = report.remediation
+      ? {
+          restage: report.remediation.restageCommand,
+          restart: report.remediation.restartInstruction,
+        }
+      : remedy(stagedFile, profile)
+    lines.push(`restage: ${steps.restage}`)
+    lines.push(`restart: ${steps.restart}`)
+    throw new Error(lines.join('\n'))
+  }
+  const commands = report.advertisedCapabilities?.commandCount ?? 0
+  process.stdout.write(
+    `verified ${stagedFile}: ${commands} commands, ${report.advertisedTools?.length ?? 0} tools, apply_edits schema ${report.schemaStatus}\n`,
+  )
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2))
   const profile = options.profile ?? 'debug'
@@ -73,6 +187,12 @@ function main() {
     options.target ?? process.env.TAURI_TARGET_TRIPLE ?? process.env.CARGO_BUILD_TARGET ?? hostTriple()
   if (target === 'universal-apple-darwin') {
     throw new Error('universal-apple-darwin staging is not implemented; stage each architecture')
+  }
+
+  const staged = path.join(BINARIES, `modler-mcp-${target}`)
+  if (options.check) {
+    verifyStagedHelper(staged, { profile, target })
+    return
   }
 
   const cargoArgs = [
@@ -94,13 +214,13 @@ function main() {
   }
 
   mkdirSync(BINARIES, { recursive: true })
-  const staged = path.join(BINARIES, `modler-mcp-${target}`)
   copyFileSync(built, staged)
   chmodSync(staged, 0o755)
   if (statSync(staged).size === 0) {
     throw new Error(`staged helper is empty: ${staged}`)
   }
   process.stdout.write(`staged ${staged}\n`)
+  verifyStagedHelper(staged, { profile, target })
 }
 
 try {

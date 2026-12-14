@@ -14,6 +14,35 @@ use modler_mcp::diagnose::{
 };
 use serde_json::Value;
 
+fn checkout_schema_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema")
+}
+
+fn host_target_triple() -> Option<&'static str> {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("aarch64", "macos") => Some("aarch64-apple-darwin"),
+        ("x86_64", "macos") => Some("x86_64-apple-darwin"),
+        ("x86_64", "linux") => Some("x86_64-unknown-linux-gnu"),
+        ("aarch64", "linux") => Some("aarch64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+/// A staged desktop sidecar for this host. `MODLER_MCP_STAGED_HELPER` wins;
+/// otherwise the Tauri input directory is checked. `None` means the live
+/// stdio leg cannot run in this environment.
+fn staged_helper() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("MODLER_MCP_STAGED_HELPER") {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let triple = host_target_triple()?;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../binaries")
+        .join(format!("modler-mcp-{triple}"));
+    path.is_file().then_some(path)
+}
+
 fn fixture(name: &str) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -67,6 +96,141 @@ fn full_real_helper_matches_expected_capabilities() {
     );
     assert!(report.matches_expected());
     assert!(report.host.is_none(), "no host list provided");
+    assert_eq!(report.expected_source, "embedded");
+    assert_eq!(report.catalog_pages, 1, "the real helper does not paginate");
+    assert!(report.expected_capabilities.command_count > 0);
+    assert_eq!(
+        report.expected_capabilities.command_count,
+        report.expected_capabilities.command_types.len()
+    );
+    assert!(report.capability_mismatches.is_empty());
+    assert!(!report.capability_mismatches_truncated);
+    assert!(
+        report.remediation.is_none(),
+        "a current helper needs no restage"
+    );
+    let capabilities = report
+        .advertised_capabilities
+        .as_ref()
+        .expect("advertised apply_edits schema present");
+    assert!(capabilities.command_count > 0);
+    assert!(
+        capabilities
+            .shape_values
+            .iter()
+            .any(|value| value == "annular-sector"),
+        "annular-sector is discoverable from the advertised schema"
+    );
+    for command in [
+        "loft-profile",
+        "lathe-profile",
+        "sweep-profile",
+        "extrude-profile",
+    ] {
+        assert!(
+            capabilities
+                .part_id_commands
+                .iter()
+                .any(|candidate| candidate == command),
+            "{command} must expose the optional partId field"
+        );
+    }
+}
+
+#[test]
+fn checkout_schema_dir_is_the_comparison_source() {
+    let opts = DiagnoseOptions {
+        expected_schema_dir: Some(checkout_schema_dir()),
+        ..with_timeout(fast_opts(), Duration::from_secs(10))
+    };
+    let report = run_diagnostic(&real_helper(), &opts).expect("current helper matches checkout");
+    assert_eq!(report.expected_source, "checkout");
+    assert!(report.matches_expected());
+    assert!(report.capability_mismatches.is_empty());
+}
+
+#[test]
+fn staged_helper_matches_checkout_contract() {
+    let Some(staged) = staged_helper() else {
+        eprintln!(
+            "NOT RUN staged helper smoke test: no sidecar for this host; \
+             run `npm run desktop:stage-mcp` to create src-tauri/binaries/modler-mcp-<triple>"
+        );
+        return;
+    };
+    let opts = DiagnoseOptions {
+        expected_schema_dir: Some(checkout_schema_dir()),
+        ..with_timeout(fast_opts(), Duration::from_secs(20))
+    };
+    let report = run_diagnostic(&staged, &opts).expect("staged helper answers the handshake");
+    assert_eq!(report.helper, staged.display().to_string());
+    assert_eq!(report.server_name.as_deref(), Some("lowpoly-modler"));
+    assert_eq!(report.expected_source, "checkout");
+    if !report.matches_expected() {
+        // A concurrent checkout change can leave an older sidecar behind.
+        // The live leg still verifies that the diagnostic identifies it
+        // precisely and names the matching recovery, rather than treating
+        // an equal command count as compatible.
+        assert!(
+            !report.capability_mismatches.is_empty() || !report.missing_tools.is_empty(),
+            "drift must be described, not just asserted: {:#?}",
+            report
+        );
+        let remediation = report
+            .remediation
+            .as_ref()
+            .expect("stale helper names restage/restart");
+        assert!(remediation.restage_command.contains("desktop:stage-mcp"));
+        assert!(remediation.restart_instruction.contains("opencode reload"));
+        eprintln!(
+            "stale staged helper detected (run `{}`); precise mismatches: {:#?}",
+            remediation.restage_command, report.capability_mismatches
+        );
+        return;
+    }
+    assert!(
+        report.remediation.is_none(),
+        "a restaged helper needs no restage instructions"
+    );
+    let capabilities = report
+        .advertised_capabilities
+        .as_ref()
+        .expect("staged helper advertises apply_edits");
+    assert!(capabilities
+        .shape_values
+        .iter()
+        .any(|value| value == "annular-sector"));
+    for command in [
+        "loft-profile",
+        "lathe-profile",
+        "sweep-profile",
+        "extrude-profile",
+    ] {
+        assert!(capabilities
+            .part_id_commands
+            .iter()
+            .any(|candidate| candidate == command));
+    }
+}
+
+#[test]
+fn paginated_helper_catalog_is_followed_across_pages() {
+    let report = run_diagnostic(&fixture("paginated.sh"), &fast_opts()).unwrap();
+    assert_eq!(
+        report.catalog_pages, 2,
+        "the diagnostic must follow tools/list nextCursor"
+    );
+    assert_eq!(
+        report.advertised_tools, report.expected_tools,
+        "capabilities split across pages are all discovered"
+    );
+    assert!(report.missing_tools.is_empty());
+    assert!(report.extra_tools.is_empty());
+    assert_eq!(report.schema_status, "drift");
+    assert!(!report.capability_mismatches.is_empty());
+    let remediation = report.remediation.expect("drift names recovery steps");
+    assert!(remediation.restage_command.contains("desktop:stage-mcp"));
+    assert!(remediation.restart_instruction.contains("opencode reload"));
 }
 
 #[test]
@@ -75,7 +239,15 @@ fn four_tool_fixture_reports_missing_save_snapshot_and_new() {
     assert_eq!(report.server_name.as_deref(), Some("fake-helper"));
     assert_eq!(
         report.missing_tools,
-        ["get_modeling_reference", "import_model", "insert_component", "new_project", "open_project", "save_project", "snapshot_project"],
+        [
+            "get_modeling_reference",
+            "import_model",
+            "insert_component",
+            "new_project",
+            "open_project",
+            "save_project",
+            "snapshot_project"
+        ],
         "missing expected capabilities are named"
     );
     assert!(report.extra_tools.is_empty());
@@ -194,7 +366,15 @@ fn host_list_missing_tools_are_reported_separately_from_helper() {
     let host = report.host.expect("host section present");
     assert_eq!(
         host.missing_from_host,
-        ["get_modeling_reference", "import_model", "insert_component", "new_project", "open_project", "save_project", "snapshot_project"]
+        [
+            "get_modeling_reference",
+            "import_model",
+            "insert_component",
+            "new_project",
+            "open_project",
+            "save_project",
+            "snapshot_project"
+        ]
     );
     assert!(host.extra_in_host.is_empty());
 }
@@ -205,10 +385,9 @@ fn cli_binary_exit_codes_and_json_shape() {
 
     // Complete helper + four-name host list: exit 0, host-only missing.
     let out = Command::new(diagnose)
+        .args(["--json", "--timeout-secs", "10", "--expected-schema-dir"])
+        .arg(checkout_schema_dir())
         .args([
-            "--json",
-            "--timeout-secs",
-            "10",
             "--host-tools",
             "inspect_scene,apply_edits,render_scene,export_scene",
             "--helper",
@@ -224,13 +403,38 @@ fn cli_binary_exit_codes_and_json_shape() {
     );
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["schemaStatus"], "match");
+    assert_eq!(report["compatible"], true);
+    assert_eq!(report["expectedSource"], "checkout");
+    assert_eq!(report["remediation"], Value::Null);
+    assert!(
+        report["expectedCapabilities"]["commandCount"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        report["expectedCapabilities"]["commandCount"],
+        report["expectedCapabilities"]["commandTypes"]
+            .as_array()
+            .unwrap()
+            .len() as u64
+    );
     assert_eq!(
         report["host"]["missingFromHost"],
-        serde_json::json!(["get_modeling_reference", "import_model", "insert_component", "new_project", "open_project", "save_project", "snapshot_project"])
+        serde_json::json!([
+            "get_modeling_reference",
+            "import_model",
+            "insert_component",
+            "new_project",
+            "open_project",
+            "save_project",
+            "snapshot_project"
+        ])
     );
     assert_eq!(report["missingTools"], serde_json::json!([]));
 
-    // Four-tool fixture helper: drift, exit 1.
+    // Four-tool fixture helper: drift, exit 1, with precise mismatches and
+    // matching restage/restart instructions.
     let out = Command::new(diagnose)
         .args(["--json"])
         .arg(fixture("four-tools.sh"))
@@ -245,8 +449,30 @@ fn cli_binary_exit_codes_and_json_shape() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         report["missingTools"],
-        serde_json::json!(["get_modeling_reference", "import_model", "insert_component", "new_project", "open_project", "save_project", "snapshot_project"])
+        serde_json::json!([
+            "get_modeling_reference",
+            "import_model",
+            "insert_component",
+            "new_project",
+            "open_project",
+            "save_project",
+            "snapshot_project"
+        ])
     );
+    assert_eq!(report["compatible"], false);
+    assert_eq!(
+        report["capabilityMismatchesTruncated"],
+        serde_json::json!(true),
+        "107 missing commands exceed the bounded mismatch list"
+    );
+    assert_eq!(
+        report["remediation"]["restageCommand"],
+        "npm run desktop:stage-mcp -- --profile debug"
+    );
+    assert!(report["remediation"]["restartInstruction"]
+        .as_str()
+        .unwrap()
+        .contains("opencode reload"));
     assert_eq!(report["host"], Value::Null);
 
     // Unavailable helper: diagnostic failure, exit 2.

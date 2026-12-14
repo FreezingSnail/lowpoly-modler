@@ -194,7 +194,7 @@ transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the ten names above, do not assume a
+If the session shows fewer tools than the eleven names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -202,18 +202,38 @@ one helper directly over stdio:
 
 ```sh
 modler-mcp-diagnose --helper "<command[0]>" \
+  --expected-schema-dir src-tauri/crates/modler-mcp/schema \
   --host-tools inspect_scene,apply_edits,render_scene,export_scene
 ```
 
-It runs `initialize` + `tools/list` with bounded stdout (1 MiB / 512 records)
-and a 10s overall deadline, reaps the child on every path, and reports the
-helper's `serverInfo`, advertised tool names, any expected tools missing
-from the helper, and an `apply_edits` schema fingerprint (FNV-1a 64 over
-canonical JSON of the advertised `inputSchema`, compared with the embedded
-`schema/apply-edits.generated.json`). Pass `--json` for the machine-readable
-report. Exit codes: `0` helper matches expected capabilities, `1` drift
-detected in the helper, `2` diagnostic failure (spawn, handshake, timeout,
-oversized output).
+It runs `initialize` + paginated `tools/list` with bounded stdout (1 MiB /
+512 records), an eight-page cursor cap and a 10s overall deadline, reaps the
+child on every path, and reports the helper's `serverInfo`, advertised tool
+names, any expected tools missing from the helper, the number of catalog pages
+read, and an `apply_edits` schema fingerprint (FNV-1a 64 over canonical JSON
+of the advertised `inputSchema`).
+
+Capabilities are compared by schema shape, never by a command count. Each
+`apply_edits` command type is read from `properties.commands.items`, its
+fields from the resolved `$defs` entry, and `create-shape`'s `shape` enum
+values are compared individually. The report lists precise mismatches such as
+`missing-command`, `missing-field` (for example the optional `partId` on
+`loft-profile`, `lathe-profile`, `sweep-profile` or `extrude-profile`) and
+`missing-shape-value` (for example `annular-sector`). A helper that advertises
+the same number of commands as the checkout still fails when one command or
+field is stale; a constraint-only change falls back to the first differing
+JSON path. Command and field lists are bounded, with
+`capabilityMismatchesTruncated` set when the cap is reached.
+
+`--expected-schema-dir` compares against the `scene-tools.schema.json` and
+`apply-edits.generated.json` files in a checkout. Omit it to use the artifacts
+embedded at build time. Pass `--json` for the machine-readable report. Exit
+codes: `0` helper matches the intended build artifact, `1` drift detected in
+the helper, `2` diagnostic failure (spawn, handshake, timeout, oversized
+output, unreadable checkout schema). On helper drift the report adds
+`remediation.restageCommand` and `remediation.restartInstruction`, matching
+the helper path (for a staged sidecar, `npm run desktop:stage-mcp -- --profile
+debug`, or `--profile release` for a packaged app).
 
 `--host-tools` takes a comma-separated list of tool names the host reported
 (copy them from the host yourself). That comparison is reported in a separate
@@ -222,6 +242,15 @@ against a current helper, the report shows `save_project` and
 `snapshot_project` as missing **from the host list only**, with the helper
 section clean — reload the host and start a fresh session rather than
 rebuilding the helper.
+
+The desktop staging command runs the same comparison after copying the helper
+and fails with the precise mismatch plus restage/restart steps:
+
+```sh
+npm run desktop:stage-mcp                 # build, stage, verify
+npm run desktop:stage-mcp -- --check      # verify the existing staged helper
+```
+
 
 ### Recover a failed connection
 
@@ -241,7 +270,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all ten tools. An absent helper path stays
+reload`, then reconnects with all eleven tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement

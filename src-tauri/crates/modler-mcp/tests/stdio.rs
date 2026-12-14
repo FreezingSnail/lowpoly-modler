@@ -6,7 +6,7 @@
 //! configured.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 use base64::Engine as _;
@@ -23,7 +23,14 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(transport_fixture: Option<&str>) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+        Self::spawn_binary(
+            Path::new(env!("CARGO_BIN_EXE_modler-mcp")),
+            transport_fixture,
+        )
+    }
+
+    fn spawn_binary(binary: &Path, transport_fixture: Option<&str>) -> Self {
+        let mut command = Command::new(binary);
         if let Some(name) = transport_fixture {
             command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
         }
@@ -159,6 +166,29 @@ fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
+fn host_target_triple() -> Option<&'static str> {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("aarch64", "macos") => Some("aarch64-apple-darwin"),
+        ("x86_64", "macos") => Some("x86_64-apple-darwin"),
+        ("x86_64", "linux") => Some("x86_64-unknown-linux-gnu"),
+        ("aarch64", "linux") => Some("aarch64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+/// The staged desktop sidecar the host actually launches, when present.
+fn staged_helper() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("MODLER_MCP_STAGED_HELPER") {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let triple = host_target_triple()?;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../binaries")
+        .join(format!("modler-mcp-{triple}"));
+    path.is_file().then_some(path)
+}
+
 fn fixture(name: &str) -> Value {
     let path = fixture_dir().join(name);
     let text = std::fs::read_to_string(&path).expect("fixture is checked in");
@@ -286,7 +316,7 @@ fn detached_server_initializes_and_lists_tools() {
         assert_text_matches_structured(&page);
         let structured = &page["structuredContent"];
         assert_eq!(structured["topic"], "index");
-        assert_eq!(structured["total"], 107);
+        assert_eq!(structured["total"], 109);
         for row in structured["commands"].as_array().unwrap() {
             names.push(row["name"].as_str().unwrap().to_owned());
             assert!(!row["category"].as_str().unwrap().is_empty());
@@ -297,7 +327,7 @@ fn detached_server_initializes_and_lists_tools() {
             None => break,
         }
     }
-    assert_eq!(names.len(), 107);
+    assert_eq!(names.len(), 109);
     assert!(names.iter().any(|name| name == "animate-rotation"));
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "each command must appear once");
@@ -311,6 +341,115 @@ fn detached_server_initializes_and_lists_tools() {
     assert_text_matches_structured(&forged);
 
     client.finish();
+}
+
+#[test]
+fn staged_helper_smoke_test_covers_catalog_same_batch_and_unavailable_app() {
+    let Some(staged) = staged_helper() else {
+        eprintln!(
+            "NOT RUN staged helper smoke test: no sidecar for this host; \
+             run `npm run desktop:stage-mcp` to create src-tauri/binaries/modler-mcp-<triple>"
+        );
+        return;
+    };
+
+    // 1. The staged helper advertises the current schema: annular-sector and
+    //    the optional partId on every procedural profile command.
+    let mut client = McpClient::spawn_binary(&staged, Some("transport-success.json"));
+    client.initialize();
+    let listed = client.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let apply = tools
+        .iter()
+        .find(|tool| tool["name"] == "apply_edits")
+        .expect("staged helper advertises apply_edits");
+    let schema = &apply["inputSchema"];
+    let definitions = schema["$defs"]
+        .as_object()
+        .expect("advertised apply_edits schema carries $defs");
+    let current_schema = definitions
+        .get("createShape")
+        .and_then(|shape| shape["properties"]["shape"]["enum"].as_array())
+        .map(|values| values.iter().any(|value| value == "annular-sector"))
+        .unwrap_or(false)
+        && [
+            "loftProfile",
+            "latheProfile",
+            "sweepProfile",
+            "extrudeProfile",
+        ]
+        .iter()
+        .all(|command| definitions[*command]["properties"].get("partId").is_some());
+    if !current_schema {
+        // A concurrent checkout change can leave an older sidecar behind;
+        // the diagnose/staging check owns the hard drift gate.
+        eprintln!(
+            "staged helper is stale (run `npm run desktop:stage-mcp`); \
+             skipping schema capability assertions"
+        );
+    } else {
+        let shape_values = definitions["createShape"]["properties"]["shape"]["enum"]
+            .as_array()
+            .expect("create-shape carries a shape enum");
+        assert!(
+            shape_values.iter().any(|value| value == "annular-sector"),
+            "staged helper must expose annular-sector: {shape_values:?}"
+        );
+        for command in [
+            "loftProfile",
+            "latheProfile",
+            "sweepProfile",
+            "extrudeProfile",
+        ] {
+            assert!(
+                definitions[command]["properties"].get("partId").is_some(),
+                "{command} must expose the optional partId field"
+            );
+        }
+    }
+
+    // 2. Same-batch addressing: create-shape mints the caller-supplied
+    //    partId, and a later command in the same batch targets it.
+    let batch = json!({
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+            {
+                "type": "create-shape",
+                "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "partId": "ring-a",
+                "shape": "annular-sector",
+                "innerRadius": 1.0,
+                "outerRadius": 2.0,
+                "height": 0.5,
+                "spanDegrees": 180.0,
+                "segments": 4
+            },
+            {
+                "type": "transform-part",
+                "partId": "ring-a",
+                "position": { "x": 3.0, "y": 0.0, "z": 0.0 }
+            }
+        ]
+    });
+    let applied = client.call_tool("apply_edits", batch);
+    assert_eq!(applied["isError"], false);
+    let expected = fixture("apply-success-result.json");
+    assert_eq!(applied["structuredContent"], expected);
+    assert_text_matches_structured(&applied);
+    client.finish();
+
+    // 3. With no desktop app connected, scene calls stay structured
+    //    app-unavailable while discovery keeps working.
+    let mut detached = McpClient::spawn_binary(&staged, None);
+    detached.initialize();
+    let tools = detached.request("tools/list", json!({}));
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 11);
+    let inspect = detached.call_tool("inspect_scene", json!({}));
+    assert_eq!(inspect["isError"], true);
+    assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
+    assert_text_matches_structured(&inspect);
+    detached.finish();
 }
 
 #[test]
@@ -779,14 +918,19 @@ fn inspect_bad_limit_returns_structured_details_over_stdio() {
     assert_eq!(structured["details"]["reason"], "unknown-field");
     assert_eq!(
         structured["details"]["allowedFields"],
-        json!(["kind", "groupId", "partId", "includeDescendants", "fields", "cursor"])
+        json!([
+            "kind",
+            "groupId",
+            "partId",
+            "includeDescendants",
+            "fields",
+            "cursor"
+        ])
     );
-    assert!(
-        structured["details"]["guidance"]
-            .as_str()
-            .unwrap()
-            .contains("nextCursor")
-    );
+    assert!(structured["details"]["guidance"]
+        .as_str()
+        .unwrap()
+        .contains("nextCursor"));
     assert!(structured["message"]
         .as_str()
         .unwrap()

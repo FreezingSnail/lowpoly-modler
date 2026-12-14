@@ -1,30 +1,45 @@
-//! Local MCP helper/host capability diagnostic (lowpoly-modler-aa8.1).
+//! Local MCP helper/host capability diagnostic (lowpoly-modler-aa8.1,
+//! extended in lowpoly-modler-k0u.1).
 //!
 //! This is deliberately **not** an MCP tool: it adds no `tools/list` entry
 //! and never touches host configuration. It launches one selected helper
-//! binary over stdio, speaks the `initialize` + `tools/list` handshake, and
-//! reports drift between what the helper advertises and what this crate
-//! expects. An optional host-reported tool list can be compared in a
-//! strictly separate report section; the two sections are never conflated,
-//! so a host that only surfaces four tools is reported as missing tools
-//! *from the host list*, not as a helper defect.
+//! binary over stdio, speaks the `initialize` + paginated `tools/list`
+//! handshake, and reports drift between what the helper advertises and what
+//! the intended build artifact expects. An optional host-reported tool list
+//! can be compared in a strictly separate report section; the two sections
+//! are never conflated, so a host that only surfaces four tools is reported
+//! as missing tools *from the host list*, not as a helper defect.
+//!
+//! The expected contract comes from the checked-in schema artifacts
+//! (`schema/scene-tools.schema.json` for tool names and
+//! `schema/apply-edits.generated.json` for the batch envelope) embedded at
+//! build time. [`DiagnoseOptions::expected_schema_dir`] overrides the source
+//! with the files in a checkout directory, so a diagnostic binary built
+//! earlier cannot report a stale helper as current by comparing it with its
+//! own stale copy.
+//!
+//! Capability comparison is by schema and fields, never by a fixed command
+//! count: a helper that advertises the same number of commands but omits a
+//! command, a field (such as the optional `partId` on `loft-profile`) or a
+//! `create-shape` value (such as `annular-sector`) is reported with the
+//! precise mismatch, plus the matching restage and restart instructions.
 //!
 //! Bounds: stdout is byte-capped ([`MAX_STDOUT_BYTES`] by default) and
 //! record-capped, one overall wall-clock deadline ([`DiagnoseOptions::timeout`],
-//! 10s by default) covers the whole run, and the child is always reaped
-//! (graceful stdin close on success, kill + wait on error/timeout).
+//! 10s by default) covers the whole run, the page chain is capped
+//! ([`MAX_PAGES`]) and the child is always reaped (graceful stdin close on
+//! success, kill + wait on error/timeout).
 //!
 //! Fingerprint: FNV-1a 64-bit over the canonical JSON reserialization of
 //! the advertised `apply_edits` `inputSchema` (object keys sorted
 //! recursively, compact separators). This crate has no SHA-2 dependency;
 //! FNV-1a is only a drift fingerprint, not a security hash. The expected
-//! fingerprint is computed the same way from the embedded
-//! `schema/apply-edits.generated.json` (`inputSchema` member), the same
-//! schema [`crate::load_catalog`]-equivalent catalog advertises.
+//! fingerprint is computed the same way from the expected contract's
+//! `apply_edits` `inputSchema`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -32,7 +47,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::{APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA, EXPECTED_TOOL_NAMES, MCP_PROTOCOL_VERSION};
+use crate::{APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA, MCP_PROTOCOL_VERSION, SCENE_TOOLS_SCHEMA};
 
 /// Default overall wall-clock deadline for one diagnostic run.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,6 +57,8 @@ pub const MAX_STDOUT_BYTES: usize = 1 << 20;
 pub const MAX_RECORDS: usize = 512;
 /// Maximum `tools/list` pages followed via `nextCursor`.
 pub const MAX_PAGES: usize = 8;
+/// Maximum capability mismatches listed before truncating.
+pub const MAX_MISMATCHES: usize = 32;
 /// Bound for diagnostic snippets copied from helper output.
 const MAX_SNIPPET: usize = 200;
 /// Grace period for the child to exit after stdin closes on success.
@@ -60,6 +77,10 @@ pub struct DiagnoseOptions {
     pub helper_args: Vec<String>,
     /// Optional host-reported tool names, compared in a separate section.
     pub host_tools: Option<Vec<String>>,
+    /// Optional checkout schema directory (`scene-tools.schema.json` plus
+    /// `apply-edits.generated.json`). `None` uses the build-time embedded
+    /// artifacts.
+    pub expected_schema_dir: Option<PathBuf>,
 }
 
 impl Default for DiagnoseOptions {
@@ -70,6 +91,7 @@ impl Default for DiagnoseOptions {
             max_records: MAX_RECORDS,
             helper_args: Vec::new(),
             host_tools: None,
+            expected_schema_dir: None,
         }
     }
 }
@@ -103,6 +125,11 @@ pub enum DiagnoseError {
         stage: &'static str,
         message: String,
     },
+    /// The expected build artifact could not be loaded or is inconsistent.
+    ExpectedContract {
+        stage: &'static str,
+        message: String,
+    },
 }
 
 impl DiagnoseError {
@@ -115,6 +142,7 @@ impl DiagnoseError {
             Self::Disconnected { .. } => "disconnected",
             Self::RpcError { .. } => "rpc-error",
             Self::BadShape { .. } => "bad-result-shape",
+            Self::ExpectedContract { .. } => "expected-contract-invalid",
         }
     }
 }
@@ -137,11 +165,164 @@ impl std::fmt::Display for DiagnoseError {
             Self::BadShape { stage, message } => {
                 write!(f, "unexpected result shape during {stage}: {message}")
             }
+            Self::ExpectedContract { stage, message } => {
+                write!(f, "invalid expected contract during {stage}: {message}")
+            }
         }
     }
 }
 
 impl std::error::Error for DiagnoseError {}
+
+/// One schema-derived capability mismatch between the expected artifact and
+/// the helper advertisement. `kind` is stable and machine-readable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityMismatch {
+    /// `missing-command` | `extra-command` | `missing-field` | `extra-field`
+    /// | `missing-shape-value` | `extra-shape-value` | `schema-path`.
+    pub kind: String,
+    /// Command type, tool name or JSON path the mismatch applies to.
+    pub target: String,
+    /// Field or shape value, when the mismatch is narrower than the target.
+    pub field: Option<String>,
+    /// What the expected build artifact has.
+    pub expected: String,
+    /// What the helper advertised.
+    pub actual: String,
+}
+
+impl CapabilityMismatch {
+    fn describe(&self) -> String {
+        let mut out = format!("{} {}", self.kind, self.target);
+        if let Some(field) = &self.field {
+            out.push('.');
+            out.push_str(field);
+        }
+        out.push_str(&format!(
+            ": expected {}, advertised {}",
+            self.expected, self.actual
+        ));
+        out
+    }
+}
+
+/// Capabilities derived from one `apply_edits` input schema.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogCapabilities {
+    /// Number of command variants in `properties.commands.items`.
+    pub command_count: usize,
+    /// Sorted command type discriminators (kebab-case).
+    pub command_types: Vec<String>,
+    /// Commands whose definition carries the optional `partId` field.
+    pub part_id_commands: Vec<String>,
+    /// `create-shape` `shape` enum values, sorted.
+    pub shape_values: Vec<String>,
+}
+
+/// Matching recovery steps when the helper differs from the build artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Remediation {
+    /// Rebuild and copy the helper the host actually launches.
+    pub restage_command: String,
+    /// Reload the host so it re-reads `tools/list` from the new helper.
+    pub restart_instruction: String,
+}
+
+/// The intended build artifact this diagnostic compares against.
+#[derive(Debug, Clone)]
+pub struct ExpectedContract {
+    pub tool_names: Vec<String>,
+    pub apply_edits_schema: Value,
+    /// `embedded` or `checkout`.
+    pub source: String,
+}
+
+impl ExpectedContract {
+    /// Compile-time embedded checked-in artifacts.
+    pub fn embedded() -> Self {
+        let catalog: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA)
+            .expect("checked-in scene tool schema must parse");
+        let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
+            .expect("checked-in generated apply_edits schema must parse");
+        Self {
+            tool_names: catalog_tool_names(&catalog)
+                .expect("embedded scene tool catalog must list tool names"),
+            apply_edits_schema: generated
+                .get("inputSchema")
+                .cloned()
+                .expect("embedded generated apply_edits schema must have an inputSchema"),
+            source: "embedded".to_owned(),
+        }
+    }
+
+    /// Read the checkout schema JSONs instead of the embedded copies.
+    pub fn from_checkout_dir(dir: &Path) -> Result<Self, DiagnoseError> {
+        let catalog = read_json_file(dir, "scene-tools.schema.json")?;
+        let generated = read_json_file(dir, "apply-edits.generated.json")?;
+        let tool_names =
+            catalog_tool_names(&catalog).map_err(|message| DiagnoseError::ExpectedContract {
+                stage: "scene-tools.schema.json",
+                message,
+            })?;
+        let apply_edits_schema = generated.get("inputSchema").cloned().ok_or_else(|| {
+            DiagnoseError::ExpectedContract {
+                stage: "apply-edits.generated.json",
+                message: "inputSchema member is missing".to_owned(),
+            }
+        })?;
+        if let Some(published) = catalog
+            .get("tools")
+            .and_then(Value::as_array)
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == APPLY_EDITS))
+            .and_then(|tool| tool.get("inputSchema"))
+        {
+            if canonical_json(published) != canonical_json(&apply_edits_schema) {
+                return Err(DiagnoseError::ExpectedContract {
+                    stage: "checkout schema",
+                    message: "scene-tools.schema.json apply_edits.inputSchema is stale against \
+                              apply-edits.generated.json; run `npm run mcp:schema:check`"
+                        .to_owned(),
+                });
+            }
+        }
+        Ok(Self {
+            tool_names,
+            apply_edits_schema,
+            source: "checkout".to_owned(),
+        })
+    }
+}
+
+fn read_json_file(dir: &Path, name: &str) -> Result<Value, DiagnoseError> {
+    let path = dir.join(name);
+    let text = std::fs::read_to_string(&path).map_err(|error| DiagnoseError::ExpectedContract {
+        stage: "checkout schema",
+        message: bounded(&format!("could not read {name}: {error}")),
+    })?;
+    serde_json::from_str(&text).map_err(|error| DiagnoseError::ExpectedContract {
+        stage: "checkout schema",
+        message: bounded(&format!("{name} is not valid JSON: {error}")),
+    })
+}
+
+fn catalog_tool_names(catalog: &Value) -> Result<Vec<String>, String> {
+    let tools = catalog
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "tools array is missing".to_owned())?;
+    let mut names = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "tool entry without a string name".to_owned())?;
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
 
 /// Host-reported comparison, kept strictly separate from helper findings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -168,7 +349,7 @@ pub struct DiagnosticReport {
     pub protocol_version: Option<String>,
     /// Tool names the helper advertises via `tools/list`, sorted.
     pub advertised_tools: Vec<String>,
-    /// Expected tool names from this crate's single-source list, sorted.
+    /// Expected tool names from the intended build artifact, sorted.
     pub expected_tools: Vec<String>,
     /// Expected tools the helper does **not** advertise.
     pub missing_tools: Vec<String>,
@@ -178,17 +359,33 @@ pub struct DiagnosticReport {
     pub schema_status: String,
     /// FNV-1a fingerprint of the advertised `apply_edits` inputSchema.
     pub advertised_schema_fingerprint: Option<String>,
-    /// FNV-1a fingerprint of the embedded expected inputSchema.
+    /// FNV-1a fingerprint of the expected inputSchema.
     pub expected_schema_fingerprint: String,
+    /// `tools/list` pages followed (1 when the helper does not paginate).
+    pub catalog_pages: usize,
+    /// `embedded` or `checkout`, naming the expected contract source.
+    pub expected_source: String,
+    /// Schema-derived capabilities the helper advertised.
+    pub advertised_capabilities: Option<CatalogCapabilities>,
+    /// Schema-derived capabilities of the intended build artifact.
+    pub expected_capabilities: CatalogCapabilities,
+    /// Precise capability mismatches (empty when capabilities align).
+    pub capability_mismatches: Vec<CapabilityMismatch>,
+    /// True when `capability_mismatches` was capped at [`MAX_MISMATCHES`].
+    pub capability_mismatches_truncated: bool,
+    /// Helper-side verdict, independent of the host section.
+    pub compatible: bool,
+    /// Restage/restart steps present whenever the helper verdict is `false`.
+    pub remediation: Option<Remediation>,
     /// Host-reported comparison; `None` when no host list was provided.
     pub host: Option<HostComparison>,
 }
 
 impl DiagnosticReport {
-    /// Helper-side verdict: no missing tools and no schema drift.
-    /// The host section never affects this verdict.
+    /// Helper-side verdict: no missing tools, no schema drift and no
+    /// capability mismatch. The host section never affects this verdict.
     pub fn matches_expected(&self) -> bool {
-        self.missing_tools.is_empty() && self.schema_status == "match"
+        self.compatible
     }
 }
 
@@ -251,6 +448,305 @@ pub fn expected_schema_fingerprint() -> String {
     schema_fingerprint(&expected_apply_edits_schema())
 }
 
+/// Follow one level (bounded) of `#/$defs/...` references.
+fn resolve_definition<'a>(root: &'a Value, entry: &'a Value) -> Option<&'a Value> {
+    let mut current = entry;
+    let mut steps = 0;
+    while let Some(reference) = current.get("$ref").and_then(Value::as_str) {
+        let name = reference.strip_prefix("#/$defs/")?;
+        current = root.get("$defs")?.get(name)?;
+        steps += 1;
+        if steps > 8 {
+            return None;
+        }
+    }
+    Some(current)
+}
+
+/// Command type discriminator -> (`$defs` name, resolved definition).
+///
+/// Commands whose `$defs` entry is a `oneOf`/`anyOf` of space variants (for
+/// example `draw-face-shape`) contribute the union of their variant fields
+/// under the single shared command type.
+fn command_definitions(schema: &Value) -> BTreeMap<String, (String, Value)> {
+    let mut commands = BTreeMap::new();
+    let Some(items) = schema
+        .get("properties")
+        .and_then(|properties| properties.get("commands"))
+        .and_then(|commands| commands.get("items"))
+    else {
+        return commands;
+    };
+    let Some(variants) = items
+        .get("oneOf")
+        .or_else(|| items.get("anyOf"))
+        .and_then(Value::as_array)
+    else {
+        return commands;
+    };
+    for variant in variants {
+        collect_command_definition(schema, variant, &mut commands);
+    }
+    commands
+}
+
+fn collect_command_definition(
+    schema: &Value,
+    entry: &Value,
+    commands: &mut BTreeMap<String, (String, Value)>,
+) {
+    let def_name = entry
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.strip_prefix("#/$defs/"))
+        .unwrap_or("")
+        .to_owned();
+    let Some(definition) = resolve_definition(schema, entry) else {
+        return;
+    };
+    if let Some(command_type) = definition
+        .get("properties")
+        .and_then(|properties| properties.get("type"))
+        .and_then(|discriminator| discriminator.get("const"))
+        .and_then(Value::as_str)
+    {
+        let merged = commands
+            .entry(command_type.to_owned())
+            .or_insert_with(|| (def_name.clone(), definition.clone()));
+        if merged.0.is_empty() {
+            merged.0 = def_name.clone();
+        }
+        if let (Some(existing), Some(additional)) = (
+            merged
+                .1
+                .get_mut("properties")
+                .and_then(Value::as_object_mut),
+            definition.get("properties").and_then(Value::as_object),
+        ) {
+            for (name, value) in additional {
+                existing
+                    .entry(name.clone())
+                    .or_insert_with(|| value.clone());
+            }
+        }
+        return;
+    }
+    if let Some(nested) = definition
+        .get("oneOf")
+        .or_else(|| definition.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        for item in nested {
+            collect_command_definition(schema, item, commands);
+        }
+    }
+}
+
+fn property_names(definition: &Value) -> BTreeSet<String> {
+    definition
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|properties| properties.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Capabilities named by the task's acceptance checks, derived from schema
+/// shape rather than a fixed command count.
+pub fn extract_capabilities(schema: &Value) -> CatalogCapabilities {
+    let commands = command_definitions(schema);
+    let mut part_id_commands = Vec::new();
+    for (command_type, (_, definition)) in &commands {
+        if definition
+            .get("properties")
+            .map(|properties| properties.get("partId").is_some())
+            .unwrap_or(false)
+        {
+            part_id_commands.push(command_type.clone());
+        }
+    }
+    let mut shape_values: Vec<String> = commands
+        .get("create-shape")
+        .and_then(|(_, definition)| definition.get("properties"))
+        .and_then(|properties| properties.get("shape"))
+        .and_then(|shape| shape.get("enum"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    shape_values.sort();
+    CatalogCapabilities {
+        command_count: commands.len(),
+        command_types: commands.keys().cloned().collect(),
+        part_id_commands,
+        shape_values,
+    }
+}
+
+/// Compare schema-derived capabilities. `bool` is true when the list was
+/// capped at [`MAX_MISMATCHES`]. Equal counts never suppress a mismatch:
+/// commands and fields are compared by name, not cardinality.
+pub fn compare_capabilities(
+    expected: &Value,
+    advertised: &Value,
+) -> (Vec<CapabilityMismatch>, bool) {
+    let expected_commands = command_definitions(expected);
+    let advertised_commands = command_definitions(advertised);
+    let expected_names: BTreeSet<&String> = expected_commands.keys().collect();
+    let advertised_names: BTreeSet<&String> = advertised_commands.keys().collect();
+    let mut mismatches = Vec::new();
+
+    for command_type in expected_names.difference(&advertised_names) {
+        mismatches.push(CapabilityMismatch {
+            kind: "missing-command".to_owned(),
+            target: (*command_type).clone(),
+            field: None,
+            expected: "present".to_owned(),
+            actual: "absent".to_owned(),
+        });
+    }
+    for command_type in advertised_names.difference(&expected_names) {
+        mismatches.push(CapabilityMismatch {
+            kind: "extra-command".to_owned(),
+            target: (*command_type).clone(),
+            field: None,
+            expected: "absent".to_owned(),
+            actual: "present".to_owned(),
+        });
+    }
+    for command_type in expected_names.intersection(&advertised_names) {
+        let expected_fields = property_names(&expected_commands[*command_type].1);
+        let advertised_fields = property_names(&advertised_commands[*command_type].1);
+        for field in expected_fields.difference(&advertised_fields) {
+            mismatches.push(CapabilityMismatch {
+                kind: "missing-field".to_owned(),
+                target: (*command_type).clone(),
+                field: Some(field.clone()),
+                expected: "present".to_owned(),
+                actual: "absent".to_owned(),
+            });
+        }
+        for field in advertised_fields.difference(&expected_fields) {
+            mismatches.push(CapabilityMismatch {
+                kind: "extra-field".to_owned(),
+                target: (*command_type).clone(),
+                field: Some(field.clone()),
+                expected: "absent".to_owned(),
+                actual: "present".to_owned(),
+            });
+        }
+    }
+
+    let expected_shapes: BTreeSet<String> = extract_capabilities(expected)
+        .shape_values
+        .into_iter()
+        .collect();
+    let advertised_shapes: BTreeSet<String> = extract_capabilities(advertised)
+        .shape_values
+        .into_iter()
+        .collect();
+    for value in expected_shapes.difference(&advertised_shapes) {
+        mismatches.push(CapabilityMismatch {
+            kind: "missing-shape-value".to_owned(),
+            target: "create-shape".to_owned(),
+            field: Some("shape".to_owned()),
+            expected: value.clone(),
+            actual: "absent".to_owned(),
+        });
+    }
+    for value in advertised_shapes.difference(&expected_shapes) {
+        mismatches.push(CapabilityMismatch {
+            kind: "extra-shape-value".to_owned(),
+            target: "create-shape".to_owned(),
+            field: Some("shape".to_owned()),
+            expected: "absent".to_owned(),
+            actual: value.clone(),
+        });
+    }
+
+    let truncated = mismatches.len() > MAX_MISMATCHES;
+    mismatches.truncate(MAX_MISMATCHES);
+    (mismatches, truncated)
+}
+
+/// First differing JSON path (deterministic key order), used as a precise
+/// pointer when capabilities align but a constraint still differs.
+fn first_difference(
+    expected: &Value,
+    advertised: &Value,
+    path: &str,
+) -> Option<(String, Value, Value)> {
+    match (expected, advertised) {
+        (Value::Object(expected_map), Value::Object(advertised_map)) => {
+            let keys: BTreeSet<&String> =
+                expected_map.keys().chain(advertised_map.keys()).collect();
+            for key in keys {
+                let next = format!("{path}.{key}");
+                match (expected_map.get(key), advertised_map.get(key)) {
+                    (Some(expected_value), Some(advertised_value)) => {
+                        if expected_value != advertised_value {
+                            if let Some(found) =
+                                first_difference(expected_value, advertised_value, &next)
+                            {
+                                return Some(found);
+                            }
+                        }
+                    }
+                    (Some(expected_value), None) => {
+                        return Some((
+                            next,
+                            expected_value.clone(),
+                            Value::String("(absent)".to_owned()),
+                        ));
+                    }
+                    (None, Some(advertised_value)) => {
+                        return Some((
+                            next,
+                            Value::String("(absent)".to_owned()),
+                            advertised_value.clone(),
+                        ));
+                    }
+                    (None, None) => {}
+                }
+            }
+            None
+        }
+        (Value::Array(expected_items), Value::Array(advertised_items)) => {
+            if expected_items.len() != advertised_items.len() {
+                return Some((
+                    format!("{path}.length"),
+                    json!(expected_items.len()),
+                    json!(advertised_items.len()),
+                ));
+            }
+            for (index, (expected_item, advertised_item)) in expected_items
+                .iter()
+                .zip(advertised_items.iter())
+                .enumerate()
+            {
+                if expected_item != advertised_item {
+                    if let Some(found) = first_difference(
+                        expected_item,
+                        advertised_item,
+                        &format!("{path}[{index}]"),
+                    ) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        _ if expected != advertised => {
+            Some((path.to_owned(), expected.clone(), advertised.clone()))
+        }
+        _ => None,
+    }
+}
+
 fn bounded(text: &str) -> String {
     let mut snippet: String = text.chars().take(MAX_SNIPPET).collect();
     if text.chars().count() > MAX_SNIPPET {
@@ -259,16 +755,43 @@ fn bounded(text: &str) -> String {
     snippet
 }
 
+fn bounded_value(value: &Value) -> String {
+    bounded(&canonical_json(value))
+}
+
 fn set_diff(expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> Vec<String> {
     expected.difference(actual).cloned().collect()
 }
 
-/// Spawn `helper`, run initialize + tools/list, and build the report.
-/// The child is always reaped before this returns (success or failure).
+/// Restage and restart guidance for a helper whose catalog differs from the
+/// intended build artifact.
+pub fn remediation_for(helper: &Path) -> Remediation {
+    let display = helper.to_string_lossy();
+    let profile = if display.contains("release") {
+        "release"
+    } else {
+        "debug"
+    };
+    Remediation {
+        restage_command: format!("npm run desktop:stage-mcp -- --profile {profile}"),
+        restart_instruction: "restart the desktop app, or run `opencode reload` (or \
+                              `opencode service restart`) in OpenCode, then start a fresh \
+                              session so the host re-reads tools/list; keep the same helper path"
+            .to_owned(),
+    }
+}
+
+/// Spawn `helper`, run initialize + paginated tools/list, and build the
+/// report. The child is always reaped before this returns (success or
+/// failure).
 pub fn run_diagnostic(
     helper: &Path,
     opts: &DiagnoseOptions,
 ) -> Result<DiagnosticReport, DiagnoseError> {
+    let contract = match &opts.expected_schema_dir {
+        Some(dir) => ExpectedContract::from_checkout_dir(dir)?,
+        None => ExpectedContract::embedded(),
+    };
     let deadline = Instant::now() + opts.timeout;
     let mut command = Command::new(helper);
     command
@@ -280,9 +803,12 @@ pub fn run_diagnostic(
         .spawn()
         .map_err(|e| DiagnoseError::Spawn(bounded(&format!("{}: {e}", helper.display()))))?;
 
-    let mut result = run_handshake(&mut child, opts, deadline);
+    let mut result = run_handshake(&mut child, opts, &contract, deadline);
     if let Ok(report) = &mut result {
         report.helper = helper.display().to_string();
+        if !report.compatible {
+            report.remediation = Some(remediation_for(helper));
+        }
     }
     // Always reap: success closes stdin gracefully first; every failure
     // path (timeout, flood, disconnect, bad shape) kills then waits, so
@@ -401,6 +927,7 @@ impl LineReader {
 fn run_handshake(
     child: &mut Child,
     opts: &DiagnoseOptions,
+    contract: &ExpectedContract,
     deadline: Instant,
 ) -> Result<DiagnosticReport, DiagnoseError> {
     let mut stdin = child.stdin.take().expect("stdin piped");
@@ -493,6 +1020,7 @@ fn run_handshake(
     let mut advertised: BTreeSet<String> = BTreeSet::new();
     let mut advertised_apply_schema: Option<Value> = None;
     let mut cursor: Option<String> = None;
+    let mut catalog_pages = 0usize;
     for page in 0..MAX_PAGES {
         let mut params = Map::new();
         if let Some(cursor) = &cursor {
@@ -508,6 +1036,7 @@ fn run_handshake(
             }),
         )?;
         let listed = lines.wait_for_id(2, "tools/list", deadline)?;
+        catalog_pages += 1;
         let tools = listed
             .get("tools")
             .and_then(Value::as_array)
@@ -545,18 +1074,53 @@ fn run_handshake(
 
     // Stdin stays open for reap()'s graceful close; report from here.
     drop(stdin);
-    let expected: BTreeSet<String> = EXPECTED_TOOL_NAMES.iter().map(|s| s.to_string()).collect();
-    let expected_fp = expected_schema_fingerprint();
-    let (schema_status, advertised_fp) = match &advertised_apply_schema {
-        // Tool advertised but carried no inputSchema object: drift, not missing.
-        Some(schema) => {
-            let fp = schema_fingerprint(schema);
-            let status = if fp == expected_fp { "match" } else { "drift" };
-            (status.to_owned(), Some(fp))
-        }
-        None if advertised.contains(APPLY_EDITS) => ("drift".to_owned(), None),
-        None => ("missing-apply_edits".to_owned(), None),
-    };
+    let expected: BTreeSet<String> = contract.tool_names.iter().cloned().collect();
+    let expected_fp = schema_fingerprint(&contract.apply_edits_schema);
+    let expected_capabilities = extract_capabilities(&contract.apply_edits_schema);
+    let (schema_status, advertised_fp, advertised_capabilities, mismatches, truncated) =
+        match &advertised_apply_schema {
+            // Tool advertised but carried no inputSchema object: drift, not missing.
+            Some(schema) => {
+                let fp = schema_fingerprint(schema);
+                let (mut mismatches, mut truncated) =
+                    compare_capabilities(&contract.apply_edits_schema, schema);
+                if mismatches.is_empty() && fp != expected_fp {
+                    if let Some((path, expected_value, advertised_value)) =
+                        first_difference(&contract.apply_edits_schema, schema, "inputSchema")
+                    {
+                        mismatches.push(CapabilityMismatch {
+                            kind: "schema-path".to_owned(),
+                            target: path,
+                            field: None,
+                            expected: bounded_value(&expected_value),
+                            actual: bounded_value(&advertised_value),
+                        });
+                    }
+                }
+                truncated |= mismatches.len() > MAX_MISMATCHES;
+                mismatches.truncate(MAX_MISMATCHES);
+                let status = if fp == expected_fp { "match" } else { "drift" };
+                (
+                    status.to_owned(),
+                    Some(fp),
+                    Some(extract_capabilities(schema)),
+                    mismatches,
+                    truncated,
+                )
+            }
+            None if advertised.contains(APPLY_EDITS) => {
+                ("drift".to_owned(), None, None, Vec::new(), false)
+            }
+            None => (
+                "missing-apply_edits".to_owned(),
+                None,
+                None,
+                Vec::new(),
+                false,
+            ),
+        };
+    let missing_tools = set_diff(&expected, &advertised);
+    let compatible = missing_tools.is_empty() && schema_status == "match" && mismatches.is_empty();
     let host = opts.host_tools.as_ref().map(|provided| {
         let provided_set: BTreeSet<String> = provided.iter().cloned().collect();
         HostComparison {
@@ -573,11 +1137,19 @@ fn run_handshake(
         protocol_version,
         advertised_tools: advertised.iter().cloned().collect(),
         expected_tools: expected.iter().cloned().collect(),
-        missing_tools: set_diff(&expected, &advertised),
+        missing_tools,
         extra_tools: set_diff(&advertised, &expected),
         schema_status,
         advertised_schema_fingerprint: advertised_fp,
         expected_schema_fingerprint: expected_fp,
+        catalog_pages,
+        expected_source: contract.source.clone(),
+        advertised_capabilities,
+        expected_capabilities,
+        capability_mismatches: mismatches,
+        capability_mismatches_truncated: truncated,
+        compatible,
+        remediation: None,
         host,
     })
 }
@@ -619,6 +1191,19 @@ pub fn format_human(report: &DiagnosticReport) -> String {
         list(&report.missing_tools)
     ));
     out.push_str(&format!("extra in helper: {}\n", list(&report.extra_tools)));
+    out.push_str(&format!(
+        "catalog pages: {} (expected contract: {})\n",
+        report.catalog_pages, report.expected_source
+    ));
+    out.push_str(&format!(
+        "commands: advertised {} / expected {}\n",
+        report
+            .advertised_capabilities
+            .as_ref()
+            .map(|capabilities| capabilities.command_count)
+            .unwrap_or(0),
+        report.expected_capabilities.command_count
+    ));
     out.push_str(&format!("apply_edits schema: {}\n", report.schema_status));
     out.push_str(&format!(
         "apply_edits schema fingerprint (advertised): {}\n",
@@ -631,14 +1216,33 @@ pub fn format_human(report: &DiagnosticReport) -> String {
         "apply_edits schema fingerprint (expected):   {}\n",
         report.expected_schema_fingerprint
     ));
+    if report.capability_mismatches.is_empty() {
+        out.push_str("capability mismatches: (none)\n");
+    } else {
+        out.push_str(&format!(
+            "capability mismatches ({}):\n",
+            report.capability_mismatches.len()
+        ));
+        for mismatch in &report.capability_mismatches {
+            out.push_str(&format!("  - {}\n", mismatch.describe()));
+        }
+        if report.capability_mismatches_truncated {
+            out.push_str(&format!("  - (truncated at {MAX_MISMATCHES} mismatches)\n"));
+        }
+    }
     out.push_str(&format!(
         "verdict: {}\n",
         if report.matches_expected() {
-            "helper matches expected capabilities"
+            "helper matches the intended build artifact"
         } else {
-            "DRIFT detected in helper capabilities"
+            "DRIFT detected: helper differs from the intended build artifact"
         }
     ));
+    if let Some(remediation) = &report.remediation {
+        out.push_str("remediation:\n");
+        out.push_str(&format!("  restage: {}\n", remediation.restage_command));
+        out.push_str(&format!("  restart: {}\n", remediation.restart_instruction));
+    }
     match &report.host {
         Some(host) => {
             out.push_str("\nhost-reported tools (provided separately; not helper-advertised):\n");
@@ -668,6 +1272,28 @@ pub fn format_human(report: &DiagnosticReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EXPECTED_TOOL_NAMES;
+
+    fn checkout_schema_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema")
+    }
+
+    fn expected_schema() -> Value {
+        expected_apply_edits_schema()
+    }
+
+    fn mismatch_kinds(mismatches: &[CapabilityMismatch]) -> Vec<(String, String, Option<String>)> {
+        mismatches
+            .iter()
+            .map(|mismatch| {
+                (
+                    mismatch.kind.clone(),
+                    mismatch.target.clone(),
+                    mismatch.field.clone(),
+                )
+            })
+            .collect()
+    }
 
     #[test]
     fn fingerprint_ignores_key_order_but_not_mutation() {
@@ -688,19 +1314,198 @@ mod tests {
 
     #[test]
     fn expected_tools_match_crate_constants() {
-        assert_eq!(EXPECTED_TOOL_NAMES.len(), 11);
-        assert!(EXPECTED_TOOL_NAMES.contains(&"get_modeling_reference"));
-        assert!(EXPECTED_TOOL_NAMES.contains(&"save_project"));
-        assert!(EXPECTED_TOOL_NAMES.contains(&"snapshot_project"));
-        assert!(EXPECTED_TOOL_NAMES.contains(&"new_project"));
-        assert!(EXPECTED_TOOL_NAMES.contains(&"open_project"));
-        assert!(EXPECTED_TOOL_NAMES.contains(&"import_model"));
-        assert!(EXPECTED_TOOL_NAMES.contains(&"insert_component"));
-        let sorted: Vec<_> = EXPECTED_TOOL_NAMES
+        let contract = ExpectedContract::embedded();
+        assert_eq!(contract.source, "embedded");
+        let mut names = contract.tool_names.clone();
+        names.sort();
+        let mut constants: Vec<String> = EXPECTED_TOOL_NAMES
             .iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
+            .map(|name| (*name).to_owned())
             .collect();
-        assert_eq!(*sorted.first().unwrap(), &"apply_edits");
+        constants.sort();
+        assert_eq!(names, constants);
+        assert_eq!(EXPECTED_TOOL_NAMES.len(), 11);
+    }
+
+    #[test]
+    fn checkout_contract_matches_embedded_artifacts() {
+        let embedded = ExpectedContract::embedded();
+        let checkout =
+            ExpectedContract::from_checkout_dir(&checkout_schema_dir()).expect("checkout schema");
+        assert_eq!(checkout.source, "checkout");
+        let mut checkout_names = checkout.tool_names.clone();
+        checkout_names.sort();
+        let mut embedded_names = embedded.tool_names.clone();
+        embedded_names.sort();
+        assert_eq!(checkout_names, embedded_names);
+        assert_eq!(
+            canonical_json(&checkout.apply_edits_schema),
+            canonical_json(&embedded.apply_edits_schema),
+            "checkout and embedded apply_edits artifacts must agree"
+        );
+        assert_eq!(
+            schema_fingerprint(&checkout.apply_edits_schema),
+            expected_schema_fingerprint()
+        );
+    }
+
+    #[test]
+    fn missing_checkout_dir_is_a_contract_failure() {
+        let error = ExpectedContract::from_checkout_dir(Path::new("no-such-schema-directory-here"))
+            .unwrap_err();
+        assert_eq!(error.kind(), "expected-contract-invalid");
+        assert!(matches!(error, DiagnoseError::ExpectedContract { .. }));
+        assert!(
+            error.to_string().len() < 400,
+            "message stays bounded: {error}"
+        );
+    }
+
+    #[test]
+    fn capabilities_name_annular_sector_and_part_id_commands() {
+        let capabilities = extract_capabilities(&expected_schema());
+        assert!(capabilities.command_count > 0);
+        assert_eq!(capabilities.command_count, capabilities.command_types.len());
+        assert!(
+            capabilities
+                .command_types
+                .iter()
+                .any(|command| command == "draw-face-shape"),
+            "oneOf command definitions contribute their shared type"
+        );
+        let variants = expected_schema()["properties"]["commands"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(
+            capabilities.command_count, variants,
+            "every command variant type is represented once"
+        );
+        assert!(capabilities
+            .shape_values
+            .iter()
+            .any(|value| value == "annular-sector"));
+        for command in [
+            "loft-profile",
+            "lathe-profile",
+            "sweep-profile",
+            "extrude-profile",
+        ] {
+            assert!(
+                capabilities
+                    .part_id_commands
+                    .iter()
+                    .any(|candidate| candidate == command),
+                "{command} must advertise the optional partId field"
+            );
+        }
+    }
+
+    #[test]
+    fn equal_command_count_missing_part_id_is_a_precise_mismatch() {
+        let expected = expected_schema();
+        let mut stale = expected.clone();
+        stale["$defs"]["loftProfile"]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("partId");
+        assert_eq!(
+            extract_capabilities(&expected).command_count,
+            extract_capabilities(&stale).command_count,
+            "the fixture keeps the same command count"
+        );
+        let (mismatches, truncated) = compare_capabilities(&expected, &stale);
+        assert!(!truncated);
+        assert_eq!(
+            mismatch_kinds(&mismatches),
+            vec![(
+                "missing-field".to_owned(),
+                "loft-profile".to_owned(),
+                Some("partId".to_owned())
+            )]
+        );
+        assert_eq!(
+            mismatches[0].describe(),
+            "missing-field loft-profile.partId: expected present, advertised absent"
+        );
+    }
+
+    #[test]
+    fn equal_command_count_missing_shape_value_is_a_precise_mismatch() {
+        let expected = expected_schema();
+        let mut stale = expected.clone();
+        stale["$defs"]["createShape"]["properties"]["shape"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|value| value != "annular-sector");
+        assert_eq!(
+            extract_capabilities(&expected).command_count,
+            extract_capabilities(&stale).command_count
+        );
+        let (mismatches, _) = compare_capabilities(&expected, &stale);
+        assert!(mismatches.iter().any(|mismatch| {
+            mismatch.kind == "missing-shape-value"
+                && mismatch.target == "create-shape"
+                && mismatch.field.as_deref() == Some("shape")
+                && mismatch.expected == "annular-sector"
+        }));
+    }
+
+    #[test]
+    fn equal_command_count_renamed_command_is_a_precise_mismatch() {
+        let expected = expected_schema();
+        let mut stale = expected.clone();
+        stale["$defs"]["extrudeProfile"]["properties"]["type"]["const"] =
+            json!("extrude-profile-old");
+        assert_eq!(
+            extract_capabilities(&expected).command_count,
+            extract_capabilities(&stale).command_count
+        );
+        let (mismatches, _) = compare_capabilities(&expected, &stale);
+        let kinds = mismatch_kinds(&mismatches);
+        assert!(kinds.contains(&(
+            "missing-command".to_owned(),
+            "extrude-profile".to_owned(),
+            None
+        )));
+        assert!(kinds.contains(&(
+            "extra-command".to_owned(),
+            "extrude-profile-old".to_owned(),
+            None
+        )));
+    }
+
+    #[test]
+    fn first_difference_names_the_mutated_schema_location() {
+        let expected = expected_schema();
+        let mut stale = expected.clone();
+        stale["$defs"]["loftProfile"]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("partId");
+        let (path, expected_value, advertised_value) =
+            first_difference(&expected, &stale, "inputSchema").expect("schemas differ");
+        assert_eq!(path, "inputSchema.$defs.loftProfile.properties.partId");
+        assert_eq!(expected_value["$ref"], "#/$defs/stableId");
+        assert_eq!(advertised_value, json!("(absent)"));
+    }
+
+    #[test]
+    fn remediation_names_restage_and_restart() {
+        let remediation = remediation_for(Path::new(
+            "src-tauri/target/aarch64-apple-darwin/release/modler-mcp",
+        ));
+        assert_eq!(
+            remediation.restage_command,
+            "npm run desktop:stage-mcp -- --profile release"
+        );
+        assert!(remediation.restart_instruction.contains("opencode reload"));
+        let debug = remediation_for(Path::new(
+            "src-tauri/binaries/modler-mcp-aarch64-apple-darwin",
+        ));
+        assert_eq!(
+            debug.restage_command,
+            "npm run desktop:stage-mcp -- --profile debug"
+        );
     }
 }
