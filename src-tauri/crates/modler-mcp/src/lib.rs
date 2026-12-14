@@ -681,7 +681,7 @@ fn reference_category(name: &str) -> &'static str {
         | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
         | "animate-oscillate" | "animate-pulse" => "animation",
         "fill-face" | "make-face-paintable" | "draw-face-shape" | "draw-face-shapes" | "paint-pattern" | "industrial-panels" | "allocate-face-region" | "recolor-faces"
-        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" | "set-instance-paint-override" | "clear-instance-paint-override" => "paint",
+        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" | "pack-parts" | "set-instance-paint-override" | "clear-instance-paint-override" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "radial-group-array" | "scatter-parts" | "create-arc" | "lathe-profile"
         | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "update-radial-assembly" | "create-surface" | "detail-preset" | "save-camera" => "creation",
@@ -4179,6 +4179,7 @@ mod tests {
                 "animate-oscillate",
                 "animate-pulse",
                 "simplify-parts",
+                "pack-parts",
                 "set-primitive-segments",
                 "move-vertices",
                 "pull-face",
@@ -4247,13 +4248,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 115 commands (127 $defs entries).
+        // envelope and all 116 commands (128 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 127);
+        assert_eq!(generated_defs.len(), 128);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -6806,7 +6807,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 115);
+        assert_eq!(expected.len(), 116);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

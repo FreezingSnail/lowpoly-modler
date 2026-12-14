@@ -1210,6 +1210,24 @@
       }
     },
     {
+      "name": "pack-parts-group-preview-pinned",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "label": "Pack the building group after a preview at revision 7",
+        "commands": [
+          {
+            "type": "pack-parts",
+            "groupId": "group-building",
+            "includeDescendants": true,
+            "solidIslandSize": 16,
+            "gutter": 1,
+            "previewRevision": 7
+          }
+        ]
+      }
+    },
+    {
       "name": "set-primitive-segments-group-preview-pinned",
       "batch": {
         "dslVersion": 1,
@@ -1625,6 +1643,25 @@
             "groupId": "group-district",
             "subtree": true,
             "previewRevision": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "snap-shuttle-to-dock",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "label": "Dock the shuttle on the ventral port",
+        "commands": [
+          {
+            "type": "snap-sockets",
+            "movingRootId": "group-shuttle",
+            "movingSocketId": "socket-shuttle-hitch",
+            "targetSocketId": "socket-dock-mount",
+            "fitRevision": 8,
+            "rollDegrees": 90,
+            "offset": { "x": 0, "y": 0.05, "z": 0 }
           }
         ]
       }
@@ -3582,6 +3619,22 @@
             "cycles": 1,
             "startFrame": 0,
             "endFrame": 288
+          }
+        ]
+      }
+    },
+    {
+      "name": "pack-parts-missing-preview-revision",
+      "expectedCodes": [
+        "missing-field"
+      ],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "pack-parts",
+            "partId": "part-wall"
           }
         ]
       }
