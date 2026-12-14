@@ -802,6 +802,23 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtimeRef.current?.setOutlines(props.outlines ?? false)
   }, [props.outlines])
 
+  // lowpoly-modler-8kv headless gesture probe: read-only camera snapshot so
+  // the desktop DOM flow can distinguish orbit, pan and zoom. Distinct from
+  // the l5j.1 performance hook; never mutates the document or the camera.
+  useEffect(() => {
+    const target = window as typeof window & {
+      __lowpolyViewportCamera8kv?: {
+        getCameraState: () => ViewportCameraState | null
+      }
+    }
+    target.__lowpolyViewportCamera8kv = {
+      getCameraState: () => cameraRigRef.current?.getCameraState() ?? null,
+    }
+    return () => {
+      delete target.__lowpolyViewportCamera8kv
+    }
+  }, [])
+
   useEffect(() => {
     const host = hostRef.current
     if (host === null) {
