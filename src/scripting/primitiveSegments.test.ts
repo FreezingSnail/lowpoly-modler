@@ -4,6 +4,7 @@ import { encode as encodePng } from 'fast-png'
 import {
   createGroup,
   createProject,
+  resolveFaceAppearanceColor,
   type GroupRecord,
   type PartRecord,
   type ProjectDocument,
@@ -531,6 +532,137 @@ describe('primitive-segments guards', () => {
       status: 'skipped',
       skipReason: 'nonuniform-material',
     })
+  })
+
+  it('nonuniform emission and differing face settings skip sphere, tube and cylinder', () => {
+    const kinds = ['cylinder', 'sphere', 'tube'] as const
+    const variants: Array<{
+      name: string
+      extras: [Partial<PartRecord['mesh']['faces'][number]>, Partial<PartRecord['mesh']['faces'][number]>]
+    }> = [
+      {
+        name: 'conflicting emission',
+        extras: [
+          { emissive: [1, 0, 0] },
+          { emissive: [0, 1, 0] },
+        ],
+      },
+      {
+        name: 'emission absent vs present',
+        extras: [{}, { emissive: [0, 1, 0] }],
+      },
+      {
+        name: 'conflicting unlit',
+        extras: [{ unlit: true }, {}],
+      },
+      {
+        name: 'conflicting map tint',
+        extras: [
+          { mapTint: [0.5, 0.5, 0.5] },
+          { mapTint: [0.25, 0.5, 0.5] },
+        ],
+      },
+      {
+        name: 'conflicting alpha settings',
+        extras: [
+          { alphaMode: 'MASK', alphaCutoff: 0.2 },
+          { alphaMode: 'MASK', alphaCutoff: 0.8 },
+        ],
+      },
+    ]
+
+    for (const kind of kinds) {
+      for (const variant of variants) {
+        const part = createPrimitivePart({
+          id: `${kind}-nonuniform`,
+          name: `${kind} nonuniform`,
+          kind,
+          segments: 16,
+        })
+        part.mesh.faces = part.mesh.faces.map((face, index) => {
+          if (index === 0) return { ...face, ...variant.extras[0] } as typeof face
+          if (index === 1) return { ...face, ...variant.extras[1] } as typeof face
+          return face
+        })
+        const h = single(part)
+        const beforeDoc = h.session.document
+        const row = preview(h.api, {}).rows[0]
+        expect(row.status, `${kind} ${variant.name}`).toBe('skipped')
+        expect(row.skipReason, `${kind} ${variant.name}`).toBe(
+          'nonuniform-appearance',
+        )
+        expect(row.after, `${kind} ${variant.name}`).toBeUndefined()
+        const rejected = applySegs(h.api, h.session.revision, {
+          partId: part.id,
+        })
+        expect(rejected.ok, `${kind} ${variant.name}`).toBe(false)
+        if (!rejected.ok) {
+          expect(rejected.issues[0].code, `${kind} ${variant.name}`).toBe(
+            'primitive-segments-part-skipped',
+          )
+          expect(rejected.issues[0].message, `${kind} ${variant.name}`).toContain(
+            'nonuniform-appearance',
+          )
+        }
+        expect(h.session.document, `${kind} ${variant.name}`).toBe(beforeDoc)
+        expect(
+          partOf(h.session.document, part.id).mesh,
+          `${kind} ${variant.name}`,
+        ).toEqual(part.mesh)
+      }
+    }
+  })
+
+  it('uniform emission, unlit, named material and flags survive sphere, tube and cylinder rebuilds', () => {
+    const kinds = ['cylinder', 'sphere', 'tube'] as const
+    const materials = [
+      { id: 'mat-a', name: 'A', color: [200, 30, 90, 255] as Rgba },
+    ]
+    for (const kind of kinds) {
+      const part = createPrimitivePart({
+        id: `${kind}-uniform`,
+        name: `${kind} uniform`,
+        kind,
+        segments: 16,
+        baseColor: INK,
+      })
+      part.mesh.faces = part.mesh.faces.map((face) => ({
+        ...face,
+        materialId: 'mat-a',
+        emissive: [0.3, 0.5, 0.7] as [number, number, number],
+        unlit: true as const,
+        mapTint: [0.5, 0.75, 1] as [number, number, number],
+        alphaMode: 'MASK' as const,
+        alphaCutoff: 0.25,
+      }))
+      const h = single(part, materials)
+      const originalMesh = part.mesh
+      const row = preview(h.api, {}).rows[0]
+      expect(row.status, kind).toBe('eligible')
+      expect(row.after, kind).toBeDefined()
+      const applied = applySegs(h.api, h.session.revision, {
+        partId: part.id,
+      })
+      expect(applied.ok, kind).toBe(true)
+      const rebuilt = partOf(h.session.document, part.id)
+      expect(countsOf(rebuilt), kind).toEqual(row.after!)
+      for (const face of rebuilt.mesh.faces) {
+        expect(face.baseColor, kind).toEqual([...INK])
+        expect(face.materialId, kind).toBe('mat-a')
+        expect(face.emissive, kind).toEqual([0.3, 0.5, 0.7])
+        expect(face.unlit, kind).toBe(true)
+        expect(face.mapTint, kind).toEqual([0.5, 0.75, 1])
+        expect(face.alphaMode, kind).toBe('MASK')
+        expect(face.alphaCutoff, kind).toBe(0.25)
+        expect(resolveFaceAppearanceColor(h.session.document, face), kind).toEqual([
+          ...materials[0].color,
+        ])
+      }
+      expect(h.session.undo(), kind).toBe(true)
+      expect(partOf(h.session.document, part.id).mesh, kind).toEqual(
+        originalMesh,
+      )
+    }
   })
 
   it('locked and hidden skip and strict-reject apply', () => {

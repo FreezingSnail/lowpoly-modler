@@ -5464,6 +5464,13 @@ export type SimplifySkipReason =
    * assignments skip the part rather than silently dropping one side.
    */
   | 'nonuniform-material'
+  /**
+   * A merge would collapse faces carrying conflicting authored face
+   * settings (`emissive`, `unlit`, `mapTint`, alpha, shading or sidedness,
+   * including absent-vs-present). The planner skips the part instead of
+   * silently dropping one side's appearance.
+   */
+  | 'nonuniform-appearance'
   /** The mesh cannot be classified at all (e.g. a face references a missing vertex). */
   | 'unsupported'
 
@@ -5994,6 +6001,12 @@ export type PrimitiveSegmentsSkipReason =
   | 'nonuniform-material'
   /** Solid faces carry more than one distinct base colour. */
   | 'painted-mesh'
+  /**
+   * Faces carry differing authored appearance settings (`emissive`,
+   * `unlit`, `mapTint`, alpha fields, including absent-vs-present). A
+   * rebuild cannot preserve both, so the part is skipped.
+   */
+  | 'nonuniform-appearance'
   /** Mesh matches no known primitive topology (recognized non-round kinds included). */
   | 'unsupported-kind'
   /** Round-primitive counts match a builder, but content differs (edited geometry/topology/flags). */

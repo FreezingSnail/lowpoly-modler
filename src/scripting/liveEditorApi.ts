@@ -200,7 +200,11 @@ import {
   isPartLocked,
   type PartViewState,
 } from '../editor/editability'
-import { simplifyModel } from '../editor/simplifyModel'
+import {
+  compareFaceAppearance,
+  faceAppearanceFields,
+  simplifyModel,
+} from '../editor/simplifyModel'
 import {
   inspectBulkEditMatch,
   resolveBulkEditPartIds,
@@ -4201,6 +4205,17 @@ function classifySimplifyPart(
     return skippedClassification(part, before, 'unsupported')
   }
 
+  const appearanceConflict =
+    result.appearanceConflicts.find(
+      (conflict) => conflict === 'nonuniform-material',
+    ) ??
+    result.appearanceConflicts.find(
+      (conflict) => conflict === 'nonuniform-appearance',
+    )
+  if (appearanceConflict !== undefined) {
+    return skippedClassification(part, before, appearanceConflict)
+  }
+
   if (!result.changed) {
     return {
       row: {
@@ -4942,10 +4957,12 @@ function skippedSegmentsClassification(
 /**
  * Classify one part for a primitive-segments preview/apply at the
  * target segment count. Precedence: hidden, locked, mapped-paint,
- * nonuniform-material, painted-mesh, unsupported-kind, edited-mesh.
- * Eligible rebuilds use the recognized smooth-shading parameter, the
- * part's uniform base colour and uniform material assignment; the
- * rebuilt mesh is fresh builder output with `idPrefix = part.id`.
+ * nonuniform-material, painted-mesh, nonuniform-appearance,
+ * unsupported-kind, edited-mesh. Eligible rebuilds use the recognized
+ * smooth-shading parameter and reapply the part's compatible uniform
+ * authored appearance (base colour, material binding, unlit, emission,
+ * map tint, alpha fields); the rebuilt mesh is fresh builder output with
+ * `idPrefix = part.id`.
  */
 function classifyPrimitiveSegmentsPart(
   part: PartRecord,
@@ -4964,15 +4981,17 @@ function classifyPrimitiveSegmentsPart(
   if (part.mesh.faces.some((face) => face.textureId !== null)) {
     return skippedSegmentsClassification(part, before, 'mapped-paint', recognition)
   }
-  const materialIds = new Set(part.mesh.faces.map((face) => faceMaterialId(face)))
-  if (materialIds.size > 1) {
+  const appearanceConflict = compareFaceAppearance(part.mesh.faces, {
+    includeShadingFlags: false,
+  })
+  if (appearanceConflict === 'nonuniform-material') {
     return skippedSegmentsClassification(part, before, 'nonuniform-material', recognition)
   }
-  const colorKeys = new Set(
-    part.mesh.faces.map((face) => face.baseColor.join(',')),
-  )
-  if (colorKeys.size > 1) {
+  if (appearanceConflict === 'painted-mesh') {
     return skippedSegmentsClassification(part, before, 'painted-mesh', recognition)
+  }
+  if (appearanceConflict === 'nonuniform-appearance') {
+    return skippedSegmentsClassification(part, before, 'nonuniform-appearance', recognition)
   }
   if (recognition.roundSegments === null) {
     return skippedSegmentsClassification(part, before, 'unsupported-kind', recognition)
@@ -4997,18 +5016,20 @@ function classifyPrimitiveSegmentsPart(
     }
   }
 
-  const uniformColor = part.mesh.faces[0]?.baseColor ?? [200, 200, 200, 255]
-  const uniformMaterialId = [...materialIds][0] ?? null
+  const appearanceTemplate = part.mesh.faces[0]
+  const uniformColor = appearanceTemplate?.baseColor ?? [200, 200, 200, 255]
   const builtMesh = createPrimitiveMesh(kind, {
     idPrefix: part.id,
     baseColor: [...uniformColor] as typeof uniformColor,
     segments: targetSegments,
     smoothShading: recognition.smoothShading,
   })
-  const faces =
-    uniformMaterialId === null
-      ? builtMesh.faces
-      : builtMesh.faces.map((face) => ({ ...face, materialId: uniformMaterialId }))
+  const faces = builtMesh.faces.map((face) => ({
+    ...face,
+    ...(appearanceTemplate === undefined
+      ? {}
+      : faceAppearanceFields(appearanceTemplate)),
+  }))
   const rebuiltPart: PartRecord = {
     ...part,
     mesh: { vertices: builtMesh.vertices, faces },

@@ -4,7 +4,9 @@ import {
   createGroup,
   createPart,
   createProject,
+  resolveEmissive,
   resolveFaceAppearanceColor,
+  resolveUnlit,
   type Face,
   type GroupRecord,
   type PartRecord,
@@ -59,13 +61,18 @@ function transformAt(
 function splitRect(
   id: string,
   parentGroupId: string | null = null,
-  options: { colors?: [Rgba, Rgba]; materialIds?: [string | null, string | null] } = {},
+  options: {
+    colors?: [Rgba, Rgba]
+    materialIds?: [string | null, string | null]
+    faceExtras?: [Partial<Face>, Partial<Face>]
+  } = {},
 ): PartRecord {
   const [lc, rc] = options.colors ?? [NEUTRAL, NEUTRAL]
   const [lm, rm] = options.materialIds ?? [null, null]
+  const [le, re] = options.faceExtras ?? [{}, {}]
   const faces: Face[] = [
-    solidFace(`${id}-left`, [`${id}-v0`, `${id}-v1`, `${id}-v2`, `${id}-v3`], lc),
-    solidFace(`${id}-right`, [`${id}-v1`, `${id}-v4`, `${id}-v5`, `${id}-v2`], rc),
+    solidFace(`${id}-left`, [`${id}-v0`, `${id}-v1`, `${id}-v2`, `${id}-v3`], lc, le),
+    solidFace(`${id}-right`, [`${id}-v1`, `${id}-v4`, `${id}-v5`, `${id}-v2`], rc, re),
   ]
   if (lm !== null) faces[0] = { ...faces[0], materialId: lm } as Face
   if (rm !== null) faces[1] = { ...faces[1], materialId: rm } as Face
@@ -839,6 +846,168 @@ describe('simplify guards', () => {
       expect(rejected.issues[0].message).toContain('nonuniform-material')
     }
     expect(partOf(harness2.session.document, 'matrect').mesh.faces).toHaveLength(2)
+  })
+
+  it('uniform material, emission, unlit and flags survive; preview matches apply and undo restores', () => {
+    const materials = [
+      { id: 'mat-a', name: 'A', color: [200, 30, 90, 255] as Rgba },
+    ]
+    const extras: Partial<Face> = {
+      materialId: 'mat-a',
+      emissive: [0.25, 0.5, 0.75],
+      unlit: true,
+      mapTint: [0.5, 0.75, 1],
+      alphaMode: 'MASK',
+      alphaCutoff: 0.3,
+    }
+    const part = splitRect('rect', null, {
+      materialIds: ['mat-a', 'mat-a'],
+      faceExtras: [
+        { ...extras, emissive: [0.25, 0.5, 0.75] },
+        { ...extras, emissive: [0.25, 0.5, 0.75] },
+      ],
+    })
+    const document = createProject({
+      id: 'p-uniform-appearance',
+      name: 'Uniform appearance',
+      parts: [part],
+      materials,
+    })
+    const { api, session } = apiFor(document)
+    const original = session.document
+
+    const result = preview(api, { partId: 'rect' })
+    expect(result.rows[0].status).toBe('simplifiable')
+    expect(result.rows[0].before.polygons).toBe(2)
+    expect(result.rows[0].after).toEqual({
+      ...result.rows[0].before,
+      polygons: 1,
+      triangles: 2,
+      vertices: 4,
+      uniqueEdges: 4,
+    })
+
+    const applied = applySimplify(api, session.revision, { partId: 'rect' })
+    expect(applied.ok).toBe(true)
+    const after = partOf(session.document, 'rect')
+    expect(countsOf(after)).toEqual({
+      polygons: result.rows[0].after!.polygons,
+      triangles: result.rows[0].after!.triangles,
+      vertices: result.rows[0].after!.vertices,
+    })
+    const survivor = after.mesh.faces[0]
+    expect(survivor.id).toBe('rect-left')
+    expect(survivor.materialId).toBe('mat-a')
+    expect(survivor.emissive).toEqual([0.25, 0.5, 0.75])
+    expect(survivor.unlit).toBe(true)
+    expect(survivor.mapTint).toEqual([0.5, 0.75, 1])
+    expect(survivor.alphaMode).toBe('MASK')
+    expect(survivor.alphaCutoff).toBe(0.3)
+    expect(resolveFaceAppearanceColor(session.document, survivor)).toEqual(
+      [...materials[0].color],
+    )
+    expect(resolveEmissive(session.document, survivor)).toEqual([
+      0.25, 0.5, 0.75,
+    ])
+    expect(resolveUnlit(session.document, survivor)).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(original)
+  })
+
+  it('conflicting material, emission including absent-vs-present and flags skip; apply rejects', () => {
+    const materials = [
+      { id: 'mat-a', name: 'A', color: [200, 30, 90, 255] as Rgba },
+      { id: 'mat-b', name: 'B', color: [40, 180, 120, 255] as Rgba },
+    ]
+    const cases: Array<{
+      name: string
+      options: Parameters<typeof splitRect>[2]
+      reason: string
+    }> = [
+      {
+        name: 'conflicting materials',
+        options: { materialIds: ['mat-a', 'mat-b'] },
+        reason: 'nonuniform-material',
+      },
+      {
+        name: 'material present vs absent',
+        options: { materialIds: ['mat-a', null] },
+        reason: 'nonuniform-material',
+      },
+      {
+        name: 'conflicting emission',
+        options: {
+          faceExtras: [
+            { emissive: [1, 0, 0] },
+            { emissive: [0, 1, 0] },
+          ],
+        },
+        reason: 'nonuniform-appearance',
+      },
+      {
+        name: 'emission absent vs present',
+        options: {
+          faceExtras: [{}, { emissive: [0, 1, 0] }],
+        },
+        reason: 'nonuniform-appearance',
+      },
+      {
+        name: 'conflicting unlit',
+        options: {
+          faceExtras: [{ unlit: true }, {}],
+        },
+        reason: 'nonuniform-appearance',
+      },
+      {
+        name: 'conflicting alpha flags',
+        options: {
+          faceExtras: [
+            { alphaMode: 'MASK', alphaCutoff: 0.2 },
+            { alphaMode: 'BLEND' },
+          ],
+        },
+        reason: 'nonuniform-appearance',
+      },
+      {
+        name: 'conflicting shading flags',
+        options: {
+          faceExtras: [{ smoothShading: true }, {}],
+        },
+        reason: 'nonuniform-appearance',
+      },
+    ]
+
+    for (const testCase of cases) {
+      const document = createProject({
+        id: 'p-conflict-appearance',
+        name: 'Conflict appearance',
+        parts: [splitRect('rect', null, testCase.options)],
+        materials,
+      })
+      const { api, session } = apiFor(document)
+      const before = session.document
+      const revision = session.revision
+      const result = preview(api, { partId: 'rect' })
+      expect(result.rows[0].status, testCase.name).toBe('skipped')
+      expect(result.rows[0].skipReason, testCase.name).toBe(testCase.reason)
+      const applied = applySimplify(api, session.revision, { partId: 'rect' })
+      expect(applied.ok, testCase.name).toBe(false)
+      if (!applied.ok) {
+        expect(applied.issues[0].code, testCase.name).toBe(
+          'simplify-part-skipped',
+        )
+        expect(applied.issues[0].message, testCase.name).toContain(
+          testCase.reason,
+        )
+      }
+      expect(session.document, testCase.name).toBe(before)
+      expect(session.revision, testCase.name).toBe(revision)
+      expect(session.canUndo, testCase.name).toBe(false)
+      const faces = partOf(session.document, 'rect').mesh.faces
+      expect(faces, testCase.name).toHaveLength(2)
+      expect(faces[0], testCase.name).toEqual(before.parts[0].mesh.faces[0])
+      expect(faces[1], testCase.name).toEqual(before.parts[0].mesh.faces[1])
+    }
   })
 
   it('apply over the 512-part cap rejects with simplify-scope-too-large', () => {

@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   createPart,
   createProject,
+  type Face,
   type GroupRecord,
+  type MaterialRecord,
   type PartRecord,
   type ProjectDocument,
+  type Rgba,
   type TextureRecord,
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
@@ -381,6 +384,140 @@ describe('planImportedModel', () => {
     expect(plan.simplified).toBe(false)
     expect(plan.report).toBeNull()
     expect(plan.document.parts).toHaveLength(2)
+  })
+
+  it('preserves compatible material, emission, unlit and flags through import simplify and pack', () => {
+    const material: MaterialRecord = {
+      id: 'mat-a',
+      name: 'A',
+      color: [200, 30, 90, 255] as Rgba,
+    }
+    const part = splitRectanglePart('appearance', 3)
+    const extras: Partial<Face> = {
+      materialId: 'mat-a',
+      emissive: [0.25, 0.5, 0.75],
+      unlit: true,
+      mapTint: [0.5, 0.75, 1],
+      alphaMode: 'MASK',
+      alphaCutoff: 0.3,
+    }
+    part.mesh.faces = part.mesh.faces.map(
+      (face) =>
+        ({
+          ...face,
+          ...extras,
+          emissive: [0.25, 0.5, 0.75] as [number, number, number],
+          mapTint: [0.5, 0.75, 1] as [number, number, number],
+        }) as unknown as Face,
+    )
+    const baseModel = importedModel([part])
+    const model = { ...baseModel, materials: [material] }
+    const document = documentWithExistingPaint()
+    const session = new EditorSession(document)
+
+    const plan = planImportedModel({
+      document: session.document,
+      model,
+      simplifyOnImport: true,
+    })
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+    expect(plan.simplified).toBe(true)
+    expect(plan.merge?.removedFaces).toBe(1)
+    expect(plan.report?.solidIslands).toBe(1)
+    const incoming = plan.document.parts.find(
+      (candidate) => candidate.id === 'appearance',
+    )!
+    expect(incoming.mesh.faces).toHaveLength(1)
+    const survivor = incoming.mesh.faces[0]
+    expect(survivor.id).toBe('appearance-left')
+    expect(survivor.materialId).toBe('mat-a')
+    expect(survivor.emissive).toEqual([0.25, 0.5, 0.75])
+    expect(survivor.unlit).toBe(true)
+    expect(survivor.mapTint).toEqual([0.5, 0.75, 1])
+    expect(survivor.alphaMode).toBe('MASK')
+    expect(survivor.alphaCutoff).toBe(0.3)
+
+    expect(session.apply(() => plan.document)).toBe(true)
+    const committed = session.document
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(document)
+    expect(committed.parts.find((p) => p.id === 'appearance')!.mesh.faces).toHaveLength(1)
+  })
+
+  it('refuses conflicting material and emission merges on import and keeps faces distinct', () => {
+    const materials: MaterialRecord[] = [
+      { id: 'mat-a', name: 'A', color: [200, 30, 90, 255] as Rgba },
+      { id: 'mat-b', name: 'B', color: [40, 180, 120, 255] as Rgba },
+    ]
+    const materialConflict = splitRectanglePart('mat-conflict', 3)
+    materialConflict.mesh.faces[0] = {
+      ...materialConflict.mesh.faces[0],
+      materialId: 'mat-a',
+    } as Face
+    materialConflict.mesh.faces[1] = {
+      ...materialConflict.mesh.faces[1],
+      materialId: 'mat-b',
+    } as Face
+
+    const emissionConflict = splitRectanglePart('emission-conflict', 8)
+    emissionConflict.mesh.faces[0] = {
+      ...emissionConflict.mesh.faces[0],
+      emissive: [1, 0, 0],
+    } as Face
+    emissionConflict.mesh.faces[1] = {
+      ...emissionConflict.mesh.faces[1],
+      emissive: [0, 1, 0],
+    } as Face
+
+    const absentVsPresent = splitRectanglePart('absent-emission', 13)
+    absentVsPresent.mesh.faces[0] = {
+      ...absentVsPresent.mesh.faces[0],
+      emissive: [0, 1, 0],
+    } as Face
+
+    const baseModel = importedModel([
+      materialConflict,
+      emissionConflict,
+      absentVsPresent,
+    ])
+    const model = { ...baseModel, materials }
+    const plan = planImportedModel({
+      document: documentWithExistingPaint(),
+      model,
+      simplifyOnImport: true,
+    })
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+    expect(plan.simplified).toBe(true)
+    expect(plan.merge?.removedFaces).toBe(0)
+    expect(plan.report?.solidIslands).toBe(6)
+
+    const matFaces = plan.document.parts.find(
+      (candidate) => candidate.id === 'mat-conflict',
+    )!.mesh.faces
+    expect(matFaces.map((face) => face.id)).toEqual([
+      'mat-conflict-left',
+      'mat-conflict-right',
+    ])
+    expect(matFaces.map((face) => face.materialId)).toEqual([
+      'mat-a',
+      'mat-b',
+    ])
+    const emissionFaces = plan.document.parts.find(
+      (candidate) => candidate.id === 'emission-conflict',
+    )!.mesh.faces
+    expect(emissionFaces).toHaveLength(2)
+    expect(emissionFaces.map((face) => face.emissive)).toEqual([
+      [1, 0, 0],
+      [0, 1, 0],
+    ])
+    const absentFaces = plan.document.parts.find(
+      (candidate) => candidate.id === 'absent-emission',
+    )!.mesh.faces
+    expect(absentFaces).toHaveLength(2)
+    expect(absentFaces[0].emissive).toEqual([0, 1, 0])
+    expect(absentFaces[1].emissive).toBeUndefined()
   })
 
   it('still rejects a superseded import against a changed snapshot', () => {

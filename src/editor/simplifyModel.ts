@@ -40,6 +40,135 @@ const POSITION_EPSILON = 1e-6
 const NORMAL_EPSILON = 1e-6
 const COPLANAR_EPSILON = 1e-5
 
+/** Why faces cannot merge without losing authored appearance. */
+export type FaceAppearanceConflict =
+  | 'nonuniform-material'
+  | 'painted-mesh'
+  | 'nonuniform-appearance'
+
+function sameOptionalTriple(
+  a: readonly [number, number, number] | undefined,
+  b: readonly [number, number, number] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) {
+    return a === b
+  }
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]
+}
+
+/**
+ * Compare authored appearance across faces in precedence order: named
+ * material assignment, base colour, then remaining face settings
+ * (unlit, emission, map tint, alpha, and optionally shading/sidedness).
+ * Returns null when every face agrees and a merge can preserve them all.
+ */
+export function compareFaceAppearance(
+  faces: readonly Face[],
+  options: { includeShadingFlags?: boolean } = {},
+): FaceAppearanceConflict | null {
+  const first = faces[0]
+  if (first === undefined) {
+    return null
+  }
+  let materialConflict = false
+  let colorConflict = false
+  let settingsConflict = false
+  for (const face of faces.slice(1)) {
+    if ((first.materialId ?? null) !== (face.materialId ?? null)) {
+      materialConflict = true
+    }
+    if (!sameColor(first.baseColor, face.baseColor)) {
+      colorConflict = true
+    }
+    if ((first.unlit === true) !== (face.unlit === true)) {
+      settingsConflict = true
+    }
+    if (!sameOptionalTriple(first.emissive, face.emissive)) {
+      settingsConflict = true
+    }
+    if (!sameOptionalTriple(first.mapTint, face.mapTint)) {
+      settingsConflict = true
+    }
+    if ((first.alphaMode ?? null) !== (face.alphaMode ?? null)) {
+      settingsConflict = true
+    }
+    if ((first.alphaCutoff ?? null) !== (face.alphaCutoff ?? null)) {
+      settingsConflict = true
+    }
+    if (options.includeShadingFlags !== false) {
+      if ((first.smoothShading === true) !== (face.smoothShading === true)) {
+        settingsConflict = true
+      }
+      if ((first.twoSided === true) !== (face.twoSided === true)) {
+        settingsConflict = true
+      }
+    }
+  }
+  if (materialConflict) {
+    return 'nonuniform-material'
+  }
+  if (colorConflict) {
+    return 'painted-mesh'
+  }
+  return settingsConflict ? 'nonuniform-appearance' : null
+}
+
+/**
+ * Authored appearance fields carried verbatim onto a rebuilt face. Builder
+ * output and merge helpers only know geometry/colour, so callers reapply
+ * these from the compatible source face.
+ */
+export function faceAppearanceFields(
+  face: Face,
+): Pick<
+  Face,
+  | 'materialId'
+  | 'unlit'
+  | 'emissive'
+  | 'mapTint'
+  | 'alphaMode'
+  | 'alphaCutoff'
+> {
+  return {
+    ...(face.materialId === undefined ? {} : { materialId: face.materialId }),
+    ...(face.unlit === true ? { unlit: true as const } : {}),
+    ...(face.emissive === undefined
+      ? {}
+      : { emissive: [...face.emissive] as [number, number, number] }),
+    ...(face.mapTint === undefined
+      ? {}
+      : { mapTint: [...face.mapTint] as [number, number, number] }),
+    ...(face.alphaMode === undefined ? {} : { alphaMode: face.alphaMode }),
+    ...(face.alphaCutoff === undefined
+      ? {}
+      : { alphaCutoff: face.alphaCutoff }),
+  }
+}
+
+/** Replace a face's authored appearance fields exactly with `source`'s. */
+export function copyAuthoredFaceAppearance(
+  target: Face,
+  source: Face,
+): Face {
+  const stripped = { ...target } as Face & Record<string, unknown>
+  delete stripped.materialId
+  delete stripped.unlit
+  delete stripped.emissive
+  delete stripped.mapTint
+  delete stripped.alphaMode
+  delete stripped.alphaCutoff
+  delete stripped.smoothShading
+  delete stripped.twoSided
+  return {
+    ...stripped,
+    ...faceAppearanceFields(source),
+    ...(source.smoothShading === true
+      ? { smoothShading: true as const }
+      : {}),
+    ...(source.twoSided === true ? { twoSided: true as const } : {}),
+  } as Face
+}
+
 interface EdgeUse {
   faceId: string
   fromKey: string
@@ -164,6 +293,8 @@ export interface SimplifyPartResult {
   mergedRegions: number
   /** Faces removed from the part. */
   removedFaces: number
+  /** Appearance conflicts that refused an otherwise eligible merge. */
+  appearanceConflicts: FaceAppearanceConflict[]
 }
 
 /** Result of simplifying every visible, unlocked part. */
@@ -175,6 +306,8 @@ export interface SimplifyModelResult {
   faceRemap: Map<string, string>
   mergedRegions: number
   removedFaces: number
+  /** Appearance conflicts that refused an otherwise eligible merge. */
+  appearanceConflicts: FaceAppearanceConflict[]
 }
 
 function positionKey(position: Vec3): string {
@@ -524,6 +657,27 @@ function mergeComponent(
   } else {
     joined = joinFaces(welded, partId, component.faceIds)
   }
+  const anchor = component.faces[0]
+  if (anchor !== undefined) {
+    joined = {
+      ...joined,
+      parts: joined.parts.map((candidate) =>
+        candidate.id === partId
+          ? {
+              ...candidate,
+              mesh: {
+                ...candidate.mesh,
+                faces: candidate.mesh.faces.map((face) =>
+                  face.id === anchor.id
+                    ? copyAuthoredFaceAppearance(face, anchor)
+                    : face,
+                ),
+              },
+            }
+          : candidate,
+      ),
+    }
+  }
   return pruneOrphanedVertices(joined, partId)
 }
 
@@ -539,6 +693,7 @@ export function simplifyPart(
   const faceRemap = new Map<string, string>()
   const mergedFaceIds = new Set<string>()
   const skipped = new Set<string>()
+  const appearanceConflicts = new Set<FaceAppearanceConflict>()
   let mergedRegions = 0
   let removedFaces = 0
 
@@ -559,6 +714,12 @@ export function simplifyPart(
 
       const strategy = chooseMergeStrategy(current, part, component)
       if (strategy === null) {
+        skipped.add(signature)
+        continue
+      }
+      const appearanceConflict = compareFaceAppearance(component.faces)
+      if (appearanceConflict !== null) {
+        appearanceConflicts.add(appearanceConflict)
         skipped.add(signature)
         continue
       }
@@ -598,6 +759,7 @@ export function simplifyPart(
     mergedFaceIds: [...mergedFaceIds],
     mergedRegions,
     removedFaces,
+    appearanceConflicts: [...appearanceConflicts],
   }
 }
 
@@ -637,6 +799,7 @@ export function simplifyModel(
   let current = document
   const changedParts: string[] = []
   const faceRemap = new Map<string, string>()
+  const appearanceConflicts = new Set<FaceAppearanceConflict>()
   let mergedRegions = 0
   let removedFaces = 0
 
@@ -649,6 +812,9 @@ export function simplifyModel(
     }
 
     const result = simplifyPart(current, part.id)
+    for (const conflict of result.appearanceConflicts) {
+      appearanceConflicts.add(conflict)
+    }
     if (!result.changed) {
       continue
     }
@@ -669,5 +835,6 @@ export function simplifyModel(
     faceRemap,
     mergedRegions,
     removedFaces,
+    appearanceConflicts: [...appearanceConflicts],
   }
 }
