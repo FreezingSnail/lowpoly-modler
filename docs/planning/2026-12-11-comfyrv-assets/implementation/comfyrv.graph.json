@@ -1,0 +1,222 @@
+{
+  "nodes": [
+    {
+      "key": "G",
+      "title": "Publish approved Modler assets through Comfy RV tooling",
+      "priority": 1,
+      "type": "epic",
+      "labels": [
+        "modler-integration",
+        "flash-luna"
+      ],
+      "description": "Game repository handoff. Bind native sources to deterministic exports, stage the external glTF package, validate gameplay and publish via the existing game pipeline.\n\n## Success Criteria\n\nA disposable pilot publishes twice identically and passes real Godot checks. Existing Roadliner, artwork and legacy constructors remain protected. Verify a failure restores previous files.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nUse Comfy RV AGENTS.md and docs/agent-roles.md. Steps G1–G9 run on staged copies. G10 requires an approved catalog entry and source-policy change."
+    },
+    {
+      "key": "G1",
+      "priority": 1,
+      "parent_key": "G",
+      "title": "Inspect Modler source packages without publishing",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-tools",
+        "step-g1"
+      ],
+      "description": "G1 · comfyrv-tools · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Independent starting point.\n\nStart in tools/assets/model-library/lib/common.mjs, tools/assets/model-library/CONTRACT.md, tools/assets/modler/inspect.mjs (new).\n\nImplement a read-only Node inspector for the receipt below. Verify version, sizes and hashes independently. Reject missing files, traversal and symlinks outside the package. Keep native bytes opaque. Print only a bounded deterministic summary.\n\nFirst write a failing behavioral check. Use synthetic inputs first. Tamper one byte, remove a file and change version. Each must fail before writing. Use a real W2 package when available. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nRun node tools/assets/modler/inspect.mjs <fixture-directory> twice with identical output.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G2",
+      "priority": 1,
+      "parent_key": "G",
+      "title": "Stage GLB as external glTF, binary and PNGs",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-tools",
+        "step-g2"
+      ],
+      "description": "G2 · comfyrv-tools · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G1.\n\nStart in tools/assets/model-library/lib/gltf.mjs, lib/png.mjs, tools/assets/modler/stage.mjs (new).\n\nValidate GLB 2.0 JSON and BIN chunk ranges. Extract stable PNG names and one external .bin. Remove embedded image payloads, remap retained views and preserve four-byte alignment. Keep samplers, attributes, materials, extensions, extras and hierarchy. Write only to a fresh temporary directory.\n\nFirst write a failing behavioral check. Check shared PNGs, duplicate names, interleaved accessors, malformed offsets, unsupported encoding and no-image chair. Reload and compare accessor values, pixel hashes, primitive counts and node names. Reject nonlocal URIs. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nStage a chair and a two-image van twice with identical hashes, no embedded data and no writes to live game outputs.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G3",
+      "priority": 1,
+      "parent_key": "G",
+      "title": "Validate an opt-in Modler profile and manifest",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-tools",
+        "step-g3"
+      ],
+      "description": "G3 · comfyrv-tools · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G2.\n\nStart in tools/assets/model-library/lib/{profile-contract,registry,validate,catalog}.mjs, poc/src/models/modelLibrary.js.\n\nDefine a discriminated source kind for pilot fixtures. Validate native source, receipt and exporter identity, generated file hashes, units and axes, counts, bounds, semantic bindings, pivots and textures. Use a temporary catalog until source policy is accepted. Preserve legacy constructor graph checks and the reviewed Roadliner exception.\n\nFirst write a failing behavioral check. Reject ID collisions, mismatched family, missing files, forged hash, axis drift and missing required parts. Also run node tools/assets/model-library/validate-asset.mjs --registered --quiet. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nStage and validate a synthetic prop. Corrupt one coordinate field and get a specific diagnostic without publication.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G4",
+      "priority": 1,
+      "parent_key": "G",
+      "title": "Publish a pilot chair transactionally with repeatable Godot metadata",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-tools",
+        "step-g4"
+      ],
+      "description": "G4 · comfyrv-tools · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G3.\n\nStart in tools/assets/model-library/lib/{export-asset,import-metadata}.mjs, test-rollback.mjs, tools/godot/model-library/import-profile.json.\n\nReuse publishStagedExport with the new validator in a disposable repository. Default to staging, require an opt-in pilot catalog ID and preserve compatible sidecars, UIDs and art. Reject collisions with any reviewed or constructor-owned output.\n\nFirst write a failing behavioral check. Inject a failure after generated-directory replacement. Verify manifest and old files restored byte-for-byte. Check nearest sampling, no mipmaps or automatic compression and stable hash on repeat. Run existing rollback and import-policy checks on disposable copies. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nPublish the fixture twice, then perform fresh headless Godot import with seven surfaces, 84 triangles and chair swatch #9a6d48 within one byte.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G5",
+      "priority": 1,
+      "parent_key": "G",
+      "title": "Exercise actual Roadliner paint, steering and shader bindings",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-gameplay",
+        "step-g5"
+      ],
+      "description": "G5 · comfyrv-gameplay · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G3.\n\nStart in godot/scripts/vehicles/roadliner_paint_binder.gd, godot/scripts/driving/driving_vehicle_visual.gd, godot/scripts/rendering/retro_material_adapter.gd, tools/assets/model-library/verify-godot-import.mjs.\n\nAdd a temporary-project comparison mode with real game lookups against staged and reference scenes. Inspect one Roadliner_BodyPaint surface, four axle names, two steering flags and their world pivots. Run before and after retro adaptation. Require the B4/W2 round trip for final acceptance.\n\nFirst write a failing behavioral check. Apply sage to instance A and keep cream on B. Verify no shared override, front steering response, stationary rear axles and 29 surfaces/600 triangles on the unchanged round trip. Corrupt a name and pivot separately. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nPrint a machine-readable diff showing the sage swap succeeds and the reviewed Roadliner files remain unchanged.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G6",
+      "priority": 2,
+      "parent_key": "G",
+      "title": "Validate adjustable splitter fit across starter RVs",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-gameplay",
+        "step-g6"
+      ],
+      "description": "G6 · comfyrv-gameplay · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G3.\n\nStart in godot/scripts/cosmetics/cosmetic_fit.gd, godot/data/cosmetic_part_catalog.gd, tools/assets/tuner-garage/validate-tuner-garage.mjs.\n\nUse a throwaway catalog with staged splitter and real wrapper mounts. Check mount space under SourceOrientation/CosmeticMounts, separate center/end nodes and one axis conversion. Report direct path and name fallback separately. Fail ambiguous fallback.\n\nFirst write a failing behavioral check. Test 1.70, 1.80 and 1.94 m spans. Only center scales on Z. Ends retain scale and move to ±span/2. Reapplying creates no duplicates. Missing sections or unsupported span leave Stock. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nFit the candidate to Roadliner, Daytripper and Rambler. Record seam overlap, names, world bounds and unchanged collision.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G7",
+      "priority": 1,
+      "parent_key": "G",
+      "title": "Protect layered artwork and validate staged paint layouts",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-assets",
+        "step-g7"
+      ],
+      "description": "G7 · comfyrv-assets · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G3.\n\nStart in tools/assets/texture-sources/{lib,validate}.mjs, tools/aseprite/, godot/data/paints/roadliner_paints.gd.\n\nValidate native provenance against exact dimensions, region orientation and the existing 28 paint masks. Compare game semantic UV hash only with its own algorithm. Keep editor layout digest separate. Use game Aseprite tooling only, preserve HAND_PAINT and exclude GUIDES.\n\nFirst write a failing behavioral check. Test missing layers, flipped UV, changed mask, incorrect PNG dimensions and valid edited colors on copies. Run node tools/assets/texture-sources/validate.mjs. Compare original art and provenance hashes before/after. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nAccept two disposable variants on a matching 1024 by 512 sheet and reject a rotated region with a named diagnostic.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G8",
+      "priority": 2,
+      "parent_key": "G",
+      "title": "Verify room placement and vehicle orientation on staged imports",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-assets",
+        "step-g8"
+      ],
+      "description": "G8 · comfyrv-assets · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G3.\n\nStart in poc/src/models/modelLibrary.js, poc/src/models/windows.js, tools/godot/model-library/build-model-library.mjs, godot/scripts/camp/camp_visual_attachment.gd.\n\nAdd isolated wrapper comparison for expanded Roadliner room and exterior. Apply +X vehicle and +Z room conversion once. Validate 3 by 4 living grid, extra cab area, window identity and furnishing placements against source metadata. Keep expanded scale independent.\n\nFirst write a failing behavioral check. Catch a missing tile, doubled rotation, reversed living window and shifted ground contact. Compare rest bounds at harness tolerance and check 90 surfaces/1320 triangles on unchanged interior-roadliner. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nLoad the temporary wrapper with twelve usable slots. Show a useful diff after perturbing one placement.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G9",
+      "priority": 2,
+      "parent_key": "G",
+      "title": "Capture matched game views of staged candidates",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-assets",
+        "step-g9"
+      ],
+      "description": "G9 · comfyrv-assets · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G5 G6 G7 G8.\n\nStart in tools/assets/ps1-rendering/{presets.json,capture.mjs}, godot/scenes/qa/ps1_baseline.gd, godot/scripts/rendering/retro_material_adapter.gd.\n\nAdd candidate versus reference capture mode using identical cameras, lighting and retro settings per pair. Include garage, chase, camp with character scale, and interior. Use the existing evidence format in isolated output. Cover chair, lantern, splitter, painted Roadliner and room.\n\nFirst write a failing behavioral check. Record engine, viewport, input hashes, cameras and diagnostics. Reject missing frames and mixed revisions. Report absent display as incomplete. Separate rendered evidence, headless checks and device timing. Never refresh accepted baselines. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nGenerate a paired review index for lamps, windows, seams, wheel stance and fit, with image metrics and space for visible differences.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    },
+    {
+      "key": "G10",
+      "priority": 2,
+      "parent_key": "G",
+      "title": "Enroll one approved native-source prop in the catalog",
+      "type": "feature",
+      "labels": [
+        "modler-integration",
+        "flash-luna",
+        "comfyrv-tools",
+        "step-g10"
+      ],
+      "description": "G10 · comfyrv-tools · Comfy RV repo only. Read AGENTS.md and docs/agent-roles.md. Use existing game dispatch and lead review rules. Depends on G4 G9.\n\nStart in tools/assets/model-library/lib/registry.mjs, tools/assets/model-library/validate-asset.mjs, tools/godot/model-library/build-model-library.mjs, docs/design/godot-model-library.md.\n\nRequires a game-approved source policy extension and new asset ID. If missing, record the decision needed and leave blocked. Connect native profile to registered validation, publication and wrapper generation. Do not invent IDs, migrate constructor entries or replace Roadliner.\n\nFirst write a failing behavioral check. Run full registered validation and fresh and repeat Godot imports. Check wrapper orientation, unchanged unrelated manifests and stale receipt rejection after a native edit. Verify a negative fixture still catches legacy source drift. Add a focused repeatable command in the relevant tools directory. Report command, result, changed paths and skipped checks. Never modify reviewed assets or user artwork as test setup.\n\n## Acceptance Criteria\n\nShow the new prop in the game gallery after repeat export and report source, output hashes and capture evidence.\n\nReceipt v1 uses three fixed siblings source.lowpoly, model.glb and receipt.json. UTF-8 receipt fields are version (1), mode (model-only), exporterVersion (nonblank string), source and model (each {sha256,byteLength}, lowercase hex SHA-256 and positive integer byte count), counts ({meshes,primitives,triangles,materials,textures}, nonnegative integers). Use the exact archived source and the serialized model bytes. Count textures as unique glTF texture entries. No timestamps, absolute paths or gameplay IDs in the receipt. A digest checks integrity. Rebuild from source to verify provenance.\n\nCross-repo references only. Modler lowpoly-modler-aa8.2 stages the input. lowpoly-modler-opi.4 checks GLB bindings. Use synthetic fixtures while those are pending. Never claim a real candidate passed from fixture evidence."
+    }
+  ],
+  "edges": [
+    {
+      "from_key": "G2",
+      "to_key": "G1",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G3",
+      "to_key": "G2",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G4",
+      "to_key": "G3",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G5",
+      "to_key": "G3",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G6",
+      "to_key": "G3",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G7",
+      "to_key": "G3",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G8",
+      "to_key": "G3",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G9",
+      "to_key": "G5",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G9",
+      "to_key": "G6",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G9",
+      "to_key": "G7",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G9",
+      "to_key": "G8",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G10",
+      "to_key": "G4",
+      "type": "blocks"
+    },
+    {
+      "from_key": "G10",
+      "to_key": "G9",
+      "type": "blocks"
+    }
+  ]
+}

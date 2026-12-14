@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Heliograph · Orbital mass driver</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;overflow:hidden;background:#030610;color:#daeaff}
+  canvas {display:block;cursor:grab;touch-action:none}
+  canvas:active {cursor:grabbing}
+  nav {position:fixed;bottom:20px;right:20px;display:flex;gap:8px}
+  button {cursor:pointer;background:#101d30a8;border:1px solid #95b5d444;color:inherit;border-radius:50%;width:42px;height:42px;display:grid;place-items:center}
+  button:hover,button:focus-visible {background:#22354c;border-color:#69e5ff}
+  svg {width:18px;height:18px}
+  #play[aria-label^="Play"] .pause,#play[aria-label^="Pause"] .start {display:none}
+</style>
+</head>
+<body>
+<nav aria-label="Model controls">
+<button id="play" aria-label="Pause animation" title="Play / pause (Space)"><svg viewBox="0 0 20 20" fill="currentColor"><path class="pause" d="M4 3h4v14H4zM12 3h4v14h-4z"/><path class="start" d="M5 2v16l13-8z"/></svg></button>
+<button id="home" aria-label="Reset camera" title="Reset camera (R)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M3 9a7 7 0 1 1 1 5M3 3v6h6"/></svg></button>
+</nav>
+<script type="module" src="./viewer.js"></script>
+</body>
+</html>

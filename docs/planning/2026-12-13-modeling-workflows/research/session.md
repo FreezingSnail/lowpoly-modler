@@ -1,0 +1,17 @@
+# Modeling session findings
+
+The space and sea dioramas exposed editing issues. The larger Meridian Colony exposed batch, repetition and delivery limits. Use the [1,592-part colony](../../2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly) for scale. For docking tests, add an empty approach socket under the ventral port in a copy. The benchmark has already had that marker removed.
+
+| Observed behavior | Source evidence | Planning decision |
+| --- | --- | --- |
+| Clearing Dock 01 metadata left an empty named group. | [Subtree deletion](../../../../src/editor/partEdits.ts#L115) exists below the mesh-only [script delete path](../../../../src/scripting/liveEditorApi.ts#L10437). | Add safe empty-group deletion, then explicit recursive deletion with an impact report. |
+| Moving the relay into the diorama rejected a keyed descendant. | [Hierarchy guards](../../../../src/scripting/liveEditorApi.ts#L7343) reject keyed subtrees. | Preserve supported animation when parents are static. |
+| The helper exposed 94 commands and omitted procedural IDs. The checkout lists 105. | [Generated schema](../../../../src-tauri/crates/modler-mcp/schema/apply-edits.generated.json), [optional ID validation](../../../../src/scripting/editDsl.ts#L14310) and [diagnosis](../../../../src-tauri/crates/modler-mcp/src/diagnose.rs) | Check the staged helper against the expected build. Counts describe this session only. The specific cause of divergence requires diagnosis. |
+| The project stored its startup camera while every inspected camera reported false. | [Camera inspection](../../../../src/scripting/liveEditorApi.ts#L1750) hardcodes false. [Rendering](../../../../src/scripting/sceneRender.ts#L1669) already accepts saved cameras with isolation. | Fix inspection and exercise isolation on a frame sheet. |
+| Batches of 66 and 68 commands failed against the 64-command limit. | [Limits and declarations](../../../../src/scripting/editBatchDeclarations.ts#L33) and [planner](../../../../src/scripting/liveEditorApi.ts#L22529) | Add a planner-backed dry run and bounded multi-chunk transaction. |
+| A colony GLB of 8,638,260 bytes exceeded the 8,388,608-byte embedded limit. | [Embedded limit](../../../../src/scripting/sceneExport.ts#L40) and [desktop save path](../../../../src/desktop/projectIo.ts#L162) | Add native delivery with an editor-owned picker. |
+| District placements required repeated coordinate calculations. | [Ring builder](../../../../src/editor/procedural/annularSector.ts) supports full rings and partial sectors. [Group placement](../../../../src/scripting/liveEditorApi.ts#L12270) accepts explicit poses. | Reuse both for radial assemblies and editable profiles. |
+| The first swept shuttle wing extended in the wrong direction. | [Extrusion contract](../../../../src/scripting/editBatchDeclarations.ts#L3365) defines an implicit basis. | Add optional orientation control and keep default behavior. |
+| Linked copies need their own signage and packing. | [Material override path](../../../../src/scripting/liveEditorApi.ts#L21961) and [sheet planner](../../../../src/paint/packTextureSheet.ts) | Add face-paint overrides, then expose the existing packing planner independently of simplification. |
+
+Viewport performance is tracked separately under `lowpoly-modler-l5j`. The [performance study](../../2026-12-13-meridian-viewport-performance/research/viewport.md) distinguishes estimated submissions from WebGL measurements. The workflow tickets use those distinctions for diagnostics.
