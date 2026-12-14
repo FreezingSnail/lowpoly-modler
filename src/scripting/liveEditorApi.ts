@@ -25,10 +25,12 @@ import type {
   BulkEditPreviewResult,
   DeleteGroupPreviewResult,
   EditBatchAffectedIds,
+  EditBatchEnvelope,
   EditBatchPreflightQuery,
   EditBatchPreflightResult,
   EditBatchRequest,
   EditBatchResult,
+  EditBatchTransactionRequest,
   EditCommand,
   EditDslIssue,
   EditDslIssueCode,
@@ -137,7 +139,9 @@ import {
   MAX_SUMMARY_GROUPS_PAGE_BYTES,
   MIN_RESIZE_FACTOR,
   PART_INSPECTION_FIELDS,
+  isEditBatchTransactionEnvelope,
   validateEditBatch,
+  validateEditBatchTransaction,
   validateInspectionQuery,
 } from './editDsl'
 import * as THREE from 'three'
@@ -1074,10 +1078,12 @@ export interface LiveEditorApi {
    */
   insertComponent(value: unknown): Promise<InsertComponentResult>
   /**
-   * Validate, plan and apply one batch as a single undo step. The synchronous
-   * path cannot run the cancellable Weld worker, so a batch containing
-   * `weld-parts` is rejected with `weld-async-required`; use `executeAsync`
-   * (the desktop `apply_edits` path) for Weld batches.
+   * Validate, plan and apply one batch or bounded transaction as a single
+   * undo step. A request carrying `chunks` instead of `commands` plans every
+   * chunk on one detached working document with shared budgets and commits
+   * exactly one revision. The synchronous path cannot run the cancellable
+   * Weld worker, so `weld-parts` is rejected with `weld-async-required`; use
+   * `executeAsync` (the desktop `apply_edits` path) for single Weld batches.
    */
   execute(value: unknown): EditBatchResult
   /**
@@ -1085,7 +1091,8 @@ export interface LiveEditorApi {
    * candidate, awaits any Weld worker union, rechecks the request binding
    * (grant, generation, deadline, revision and lock/visibility immediately
    * before commit), and publishes exactly once. Batches without Weld keep
-   * the synchronous planning behaviour.
+   * the synchronous planning behaviour; a chunked transaction plans
+   * synchronously and still runs the binding gates before its one commit.
    */
   executeAsync(
     value: unknown,
@@ -4171,132 +4178,118 @@ function inspectEditBatchPreflight(
   partViewState: PartViewState,
   isEditing: boolean,
 ): EditBatchPreflightResult {
-  const commandCount = query.commands.length
+  const chunked = query.chunks !== undefined
+  const addressed = chunked
+    ? addressEditBatchChunks(query.chunks ?? [])
+    : addressEditBatchCommands(query.commands ?? [])
+  const commandCount = addressed.length
   const limits = EDIT_BATCH_PREFLIGHT_LIMITS
-  const envelope: EditBatchRequest = {
-    dslVersion: EDIT_DSL_VERSION,
-    baseRevision: query.baseRevision,
-    commands: query.commands,
-  }
+  const chunkCount = chunked ? (query.chunks?.length ?? 0) : undefined
+  const envelope: EditBatchEnvelope = chunked
+    ? {
+        dslVersion: EDIT_DSL_VERSION,
+        baseRevision: query.baseRevision,
+        chunks: query.chunks ?? [],
+      }
+    : {
+        dslVersion: EDIT_DSL_VERSION,
+        baseRevision: query.baseRevision,
+        commands: query.commands ?? [],
+      }
 
-  const schemaIssues = validateEditBatch(envelope)
+  const failure = (
+    code: 'invalid-batch' | 'stale-revision',
+    issues: EditDslIssue[],
+    unsupported?: {
+      index: number
+      type: string
+      reason: 'worker-only'
+      path?: string
+    }[],
+  ): EditBatchPreflightResult => ({
+    kind: 'edit-batch-preflight',
+    ok: false,
+    complete: false,
+    code,
+    revision,
+    commandCount,
+    ...(chunkCount === undefined ? {} : { chunkCount }),
+    limits,
+    issues,
+    ...(unsupported === undefined ? {} : { unsupported }),
+  })
+
+  const schemaIssues = chunked
+    ? validateEditBatchTransaction(envelope)
+    : validateEditBatch(envelope)
   if (schemaIssues.length > 0) {
-    return {
-      kind: 'edit-batch-preflight',
-      ok: false,
-      complete: false,
-      code: 'invalid-batch',
-      revision,
-      commandCount,
-      limits,
-      issues: schemaIssues,
-    }
+    return failure('invalid-batch', schemaIssues)
   }
 
   if (query.baseRevision !== revision) {
-    return {
-      kind: 'edit-batch-preflight',
-      ok: false,
-      complete: false,
-      code: 'stale-revision',
-      revision,
-      commandCount,
-      limits,
-      issues: [],
-    }
+    return failure('stale-revision', [])
   }
 
   if (isEditing) {
-    return {
-      kind: 'edit-batch-preflight',
-      ok: false,
-      complete: false,
-      code: 'invalid-batch',
-      revision,
-      commandCount,
-      limits,
-      issues: [
-        issue(
-          'editor-busy',
-          '$',
-          null,
-          '$',
-          'the editor is busy with an active transaction',
-        ),
-      ],
-    }
+    return failure('invalid-batch', [
+      issue(
+        'editor-busy',
+        '$',
+        null,
+        '$',
+        'the editor is busy with an active transaction',
+      ),
+    ])
   }
 
-  const unsupported = findEditBatchPreflightUnsupportedCommands(
-    query.commands,
-  )
+  const unsupported = chunked
+    ? findEditBatchPreflightUnsupportedAddressedCommands(addressed)
+    : findEditBatchPreflightUnsupportedCommands(
+        addressed.map((entry) => entry.command),
+      )
   if (unsupported.length > 0) {
     const first = unsupported[0]
-    return {
-      kind: 'edit-batch-preflight',
-      ok: false,
-      complete: false,
-      code: 'invalid-batch',
-      revision,
-      commandCount,
-      limits,
-      issues: [
+    return failure(
+      'invalid-batch',
+      [
         issue(
           'weld-async-required',
-          `commands[${first.index}].type`,
+          first.path ?? `commands[${first.index}].type`,
           first.index,
           'type',
           'weld-parts requires the asynchronous desktop execution path (executeAsync through desktop apply_edits); the synchronous API cannot run the cancellable Weld worker',
         ),
       ],
       unsupported,
-    }
+    )
   }
 
   let planned: PlannedBatch
   try {
-    planned = planBatch(
+    planned = planAddressedBatch(
       document,
-      query.commands,
+      addressed,
       query.baseRevision,
       partViewState,
     )
   } catch (error) {
     if (error instanceof EditPlanError) {
-      return {
-        kind: 'edit-batch-preflight',
-        ok: false,
-        complete: false,
-        code: 'invalid-batch',
-        revision,
-        commandCount,
-        limits,
-        issues: [error.issue],
-      }
+      return failure('invalid-batch', [error.issue])
     }
-    const newCommands = usesNewCommand(query.commands)
-    return {
-      kind: 'edit-batch-preflight',
-      ok: false,
-      complete: false,
-      code: 'invalid-batch',
-      revision,
-      commandCount,
-      limits,
-      issues: [
-        newCommands
-          ? issue('edit-failed', '$', null, '$', 'failed to plan the edit batch')
-          : issue(
-              'invalid-paint-region',
-              '$',
-              null,
-              '$',
-              error instanceof Error
-                ? error.message
-                : 'failed to plan the edit batch',
-            ),
-      ],
-    }
+    const newCommands = usesNewCommand(addressed.map((entry) => entry.command))
+    return failure('invalid-batch', [
+      newCommands
+        ? issue('edit-failed', '$', null, '$', 'failed to plan the edit batch')
+        : issue(
+            'invalid-paint-region',
+            '$',
+            null,
+            '$',
+            error instanceof Error
+              ? error.message
+              : 'failed to plan the edit batch',
+          ),
+    ])
   }
 
   return {
@@ -4305,6 +4298,7 @@ function inspectEditBatchPreflight(
     complete: true,
     revision,
     commandCount,
+    ...(chunkCount === undefined ? {} : { chunkCount }),
     limits,
     ...buildEditBatchPreflightCosts(
       document,
@@ -23711,6 +23705,7 @@ function finishPlannedBatch(
   affected: MutableAffected,
   authorizedUnlockTextureIds: ReadonlySet<string> = new Set(),
   layoutCommandIndex = 0,
+  layoutCommandPath = `commands[${layoutCommandIndex}]`,
 ): PlannedBatch {
   // Locked paint-layout guard (shared with the GUI session guard): any
   // geometry/UV/dimension/topology change to a texture locked in the
@@ -23729,7 +23724,7 @@ function finishPlannedBatch(
     fail(
       issue(
         'layout-locked',
-        `commands[${layoutCommandIndex}].textureId`,
+        `${layoutCommandPath}.textureId`,
         layoutCommandIndex,
         'textureId',
         first.reason,
@@ -23758,6 +23753,88 @@ function finishPlannedBatch(
   }
 }
 
+/**
+ * Re-label a planner failure with the command's envelope path. Legacy batches
+ * keep `commands[i]`; transaction chunks keep `chunks[c].commands[j]` while
+ * `commandIndex` stays the global index used for generated ids.
+ */
+function addressEditPlanError(
+  error: unknown,
+  entry: AddressedEditBatchCommand,
+): never {
+  if (error instanceof EditPlanError) {
+    const legacyPrefix = `commands[${entry.index}]`
+    if (entry.path !== legacyPrefix) {
+      const suffix = error.issue.path.startsWith(legacyPrefix)
+        ? error.issue.path.slice(legacyPrefix.length)
+        : null
+      if (suffix !== null) {
+        throw new EditPlanError({
+          ...error.issue,
+          path: `${entry.path}${suffix}`,
+          commandIndex: entry.index,
+        })
+      }
+    }
+  }
+  throw error
+}
+
+/**
+ * Plan an addressed command list on one detached working document. Addresses
+ * come from a legacy batch or a transaction chunk list, so generated ids use
+ * the global index while issue paths keep their envelope location.
+ */
+function planAddressedBatch(
+  document: ProjectDocument,
+  addressed: readonly AddressedEditBatchCommand[],
+  baseRevision: number,
+  viewState: PartViewState,
+): PlannedBatch {
+  const affected = newMutableAffected()
+  let working = document
+  for (const entry of addressed) {
+    const before = working
+    try {
+      working = applyPlannedCommand(
+        working,
+        entry.command,
+        entry.index,
+        baseRevision,
+        viewState,
+        affected,
+      )
+      accountGeneratedExpansion(
+        before,
+        working,
+        entry.command,
+        entry.index,
+        affected,
+      )
+    } catch (error) {
+      throw addressEditPlanError(error, entry)
+    }
+  }
+  const layout = addressed.find(
+    (entry) => entry.command.type === 'set-sheet-layout',
+  )
+  const authorizedUnlockTextureIds = new Set(
+    addressed.flatMap((entry) =>
+      entry.command.type === 'set-sheet-layout'
+        ? [entry.command.textureId]
+        : [],
+    ),
+  )
+  return finishPlannedBatch(
+    document,
+    working,
+    affected,
+    authorizedUnlockTextureIds,
+    layout?.index ?? 0,
+    layout?.path ?? addressed[0]?.path ?? `commands[0]`,
+  )
+}
+
 /** Plan the entire resulting document without touching the session. */
 function planBatch(
   document: ProjectDocument,
@@ -23765,33 +23842,11 @@ function planBatch(
   baseRevision: number,
   viewState: PartViewState,
 ): PlannedBatch {
-  const affected = newMutableAffected()
-  let working = document
-  commands.forEach((command, index) => {
-    const before = working
-    working = applyPlannedCommand(
-      working,
-      command,
-      index,
-      baseRevision,
-      viewState,
-      affected,
-    )
-    accountGeneratedExpansion(before, working, command, index, affected)
-  })
-  return finishPlannedBatch(
+  return planAddressedBatch(
     document,
-    working,
-    affected,
-    new Set(
-      commands
-        .filter((command) => command.type === 'set-sheet-layout')
-        .map((command) => command.textureId),
-    ),
-    Math.max(
-      0,
-      commands.findIndex((command) => command.type === 'set-sheet-layout'),
-    ),
+    addressEditBatchCommands(commands),
+    baseRevision,
+    viewState,
   )
 }
 
@@ -24645,6 +24700,233 @@ export function createLiveEditorApi(
       nextCursor:
         nextOffset < rows.length ? { revision, offset: nextOffset } : null,
     }
+  }
+
+  /**
+   * Apply a bounded transaction envelope as exactly one revision and one undo
+   * step. Chunks are validated and planned on one detached working document,
+   * so ids created in an earlier chunk are visible later and a failure in any
+   * chunk leaves the session untouched. Worker-only commands are rejected
+   * before planning, because the synchronous transaction path cannot run the
+   * cancellable Weld worker; the async path only adds the desktop binding
+   * gates around the same synchronous plan.
+   */
+  const executeTransaction = (
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): EditBatchResult => {
+    const schemaIssues = validateEditBatchTransaction(value)
+    if (schemaIssues.length > 0) {
+      return {
+        ok: false,
+        code: 'invalid-batch',
+        revision: session.revision,
+        issues: schemaIssues,
+      }
+    }
+
+    const transaction = value as EditBatchTransactionRequest
+
+    if (transaction.baseRevision !== session.revision) {
+      return {
+        ok: false,
+        code: 'stale-revision',
+        revision: session.revision,
+        issues: [],
+      }
+    }
+
+    if (session.isEditing) {
+      return {
+        ok: false,
+        code: 'invalid-batch',
+        revision: session.revision,
+        issues: [
+          issue(
+            'editor-busy',
+            '$',
+            null,
+            '$',
+            'the editor is busy with an active transaction',
+          ),
+        ],
+      }
+    }
+
+    const addressed = addressEditBatchChunks(transaction.chunks)
+    const unsupported =
+      findEditBatchPreflightUnsupportedAddressedCommands(addressed)
+    if (unsupported.length > 0) {
+      const first = unsupported[0]
+      return {
+        ok: false,
+        code: 'invalid-batch',
+        revision: session.revision,
+        issues: [
+          issue(
+            'weld-async-required',
+            first.path ?? `chunks[0].commands[0].type`,
+            first.index,
+            'type',
+            'weld-parts requires the asynchronous desktop execution path (executeAsync through desktop apply_edits); the synchronous API cannot run the cancellable Weld worker',
+          ),
+        ],
+      }
+    }
+
+    const commands = addressed.map((entry) => entry.command)
+    const newCommands = usesNewCommand(commands)
+    const capturedRevision = session.revision
+    const capturedDocument = session.document
+    const capturedGeneration = options.getProjectGeneration?.()
+    const partViewState = getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
+    const now = options.now ?? Date.now
+
+    const planFailure = (error: unknown): EditBatchResult => {
+      if (error instanceof EditPlanError) {
+        return {
+          ok: false,
+          code: 'invalid-batch',
+          revision: session.revision,
+          issues: [error.issue],
+        }
+      }
+      return {
+        ok: false,
+        code: 'invalid-batch',
+        revision: session.revision,
+        issues: [
+          newCommands
+            ? issue(
+                'edit-failed',
+                '$',
+                null,
+                '$',
+                'failed to plan the edit transaction',
+              )
+            : issue(
+                'invalid-paint-region',
+                '$',
+                null,
+                '$',
+                error instanceof Error
+                  ? error.message
+                  : 'failed to plan the edit transaction',
+              ),
+        ],
+      }
+    }
+
+    let planned: PlannedBatch
+    try {
+      planned = planAddressedBatch(
+        capturedDocument,
+        addressed,
+        transaction.baseRevision,
+        partViewState,
+      )
+    } catch (error) {
+      return planFailure(error)
+    }
+
+    // Commit gate: no await from here to `session.apply`, so the binding
+    // checks and the single publication are one synchronous step.
+    const staleResult = (): EditBatchResult => ({
+      ok: false,
+      code: 'stale-revision',
+      revision: session.revision,
+      issues: [],
+    })
+    if (execution?.isCurrent !== undefined && !execution.isCurrent()) {
+      return staleResult()
+    }
+    if (
+      capturedGeneration !== undefined &&
+      options.getProjectGeneration?.() !== capturedGeneration
+    ) {
+      return staleResult()
+    }
+    if (
+      execution?.deadlineAt !== undefined &&
+      now() > execution.deadlineAt
+    ) {
+      return {
+        ok: false,
+        code: 'invalid-batch',
+        revision: session.revision,
+        issues: [
+          issue(
+            'weld-timeout',
+            '$',
+            null,
+            '$',
+            'the edit transaction exceeded the request deadline; nothing was applied',
+          ),
+        ],
+      }
+    }
+    if (execution?.signal?.aborted) {
+      return {
+        ok: false,
+        code: 'invalid-batch',
+        revision: session.revision,
+        issues: [
+          issue(
+            'weld-cancelled',
+            '$',
+            null,
+            '$',
+            'the edit transaction was cancelled before it committed; nothing was applied',
+          ),
+        ],
+      }
+    }
+    if (session.isEditing) {
+      return {
+        ok: false,
+        code: 'invalid-batch',
+        revision: session.revision,
+        issues: [
+          issue(
+            'editor-busy',
+            '$',
+            null,
+            '$',
+            'the editor is busy with an active transaction',
+          ),
+        ],
+      }
+    }
+    if (
+      session.revision !== capturedRevision ||
+      session.document !== capturedDocument
+    ) {
+      return staleResult()
+    }
+
+    let applied = false
+    try {
+      applied = session.apply(() => planned.document)
+    } catch (error) {
+      return planFailure(error)
+    }
+
+    const success: EditBatchResult = {
+      ok: true,
+      revision: session.revision,
+      affected: applied
+        ? affectedIds(planned.affected)
+        : { partIds: [], faceIds: [] },
+      label: transaction.label ?? null,
+    }
+    if (transaction.includeCompactResult === true && success.ok) {
+      success.compact = compactEditResult(
+        capturedDocument,
+        session.committedDocument,
+        session.revision,
+      )
+    }
+    return success
   }
 
   return {
@@ -26073,6 +26355,9 @@ export function createLiveEditorApi(
     },
 
     execute(value: unknown): EditBatchResult {
+      if (isEditBatchTransactionEnvelope(value)) {
+        return executeTransaction(value)
+      }
       const schemaIssues = validateEditBatch(value)
       if (schemaIssues.length > 0) {
         return {
@@ -26251,6 +26536,9 @@ export function createLiveEditorApi(
       value: unknown,
       execution: LiveEditorExecutionContext = {},
     ): Promise<EditBatchResult> {
+      if (isEditBatchTransactionEnvelope(value)) {
+        return executeTransaction(value, execution)
+      }
       const schemaIssues = validateEditBatch(value)
       if (schemaIssues.length > 0) {
         return {

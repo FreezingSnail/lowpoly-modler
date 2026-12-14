@@ -13,6 +13,7 @@ import { MAX_CONFORM_WORK_PER_BATCH } from '../editor/procedural/conformPart'
 import { MAX_SMOOTH_WORK_PER_BATCH } from '../editor/procedural/smoothPart'
 import type {
   EditBatchAffectedIds,
+  EditBatchChunk,
   EditBatchPreflightAffectedCounts,
   EditBatchPreflightCounts,
   EditBatchPreflightExpansion,
@@ -21,6 +22,7 @@ import type {
   EditCommand,
 } from './editDsl'
 import {
+  MAX_BATCH_CHUNKS,
   MAX_BATCH_COMMANDS,
   MAX_EXPANSION_FACES_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
@@ -31,6 +33,7 @@ import {
 /** Configured limits echoed on every preflight result. */
 export const EDIT_BATCH_PREFLIGHT_LIMITS: EditBatchPreflightLimits = {
   maxCommands: MAX_BATCH_COMMANDS,
+  maxChunks: MAX_BATCH_CHUNKS,
   maxExpansionFacesPerCommand: MAX_EXPANSION_FACES_PER_COMMAND,
   maxGeneratedParts: MAX_GENERATED_PARTS_PER_BATCH,
   maxGeneratedFaces: MAX_GENERATED_FACES_PER_BATCH,
@@ -57,6 +60,74 @@ export function findEditBatchPreflightUnsupportedCommands(
       unsupported.push({ index, type: command.type, reason: 'worker-only' })
     }
   })
+  return unsupported
+}
+
+/** One command with its stable envelope address. */
+export interface AddressedEditBatchCommand {
+  command: EditCommand
+  /** Global zero-based command index across the whole envelope. */
+  index: number
+  /** Exact path prefix, e.g. `commands[2]` or `chunks[1].commands[3]`. */
+  path: string
+  /** Chunk index for a transaction envelope; null for a legacy batch. */
+  chunkIndex: number | null
+  /** Command index inside its chunk; null for a legacy batch. */
+  chunkCommandIndex: number | null
+}
+
+/** Address a legacy single-batch command list. */
+export function addressEditBatchCommands(
+  commands: readonly EditCommand[],
+): AddressedEditBatchCommand[] {
+  return commands.map((command, index) => ({
+    command,
+    index,
+    path: `commands[${index}]`,
+    chunkIndex: null,
+    chunkCommandIndex: null,
+  }))
+}
+
+/**
+ * Flatten ordered transaction chunks into one command list whose indices and
+ * paths stay stable across chunk boundaries. Generated ids use the global
+ * index, and issue paths keep the submitting chunk visible.
+ */
+export function addressEditBatchChunks(
+  chunks: readonly EditBatchChunk[],
+): AddressedEditBatchCommand[] {
+  const addressed: AddressedEditBatchCommand[] = []
+  chunks.forEach((chunk, chunkIndex) => {
+    chunk.commands.forEach((command, chunkCommandIndex) => {
+      const index = addressed.length
+      addressed.push({
+        command,
+        index,
+        path: `chunks[${chunkIndex}].commands[${chunkCommandIndex}]`,
+        chunkIndex,
+        chunkCommandIndex,
+      })
+    })
+  })
+  return addressed
+}
+
+/** Worker-only commands in first-command order, preserving envelope paths. */
+export function findEditBatchPreflightUnsupportedAddressedCommands(
+  addressed: readonly AddressedEditBatchCommand[],
+): EditBatchPreflightUnsupportedCommand[] {
+  const unsupported: EditBatchPreflightUnsupportedCommand[] = []
+  for (const entry of addressed) {
+    if (EDIT_BATCH_PREFLIGHT_WORKER_COMMAND_TYPES.has(entry.command.type)) {
+      unsupported.push({
+        index: entry.index,
+        type: entry.command.type,
+        reason: 'worker-only',
+        path: `${entry.path}.type`,
+      })
+    }
+  }
   return unsupported
 }
 

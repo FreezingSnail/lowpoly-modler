@@ -29,8 +29,15 @@
 /** The only DSL version accepted by the batch validator. */
 export const EDIT_DSL_VERSION = 1 as const
 
-/** Maximum number of commands in one batch. */
+/** Maximum number of commands in one batch (and in one transaction chunk). */
 export const MAX_BATCH_COMMANDS = 64
+
+/**
+ * Maximum number of ordered chunks in one transaction envelope. Each chunk
+ * keeps the legacy 64-command bound, so at least two full chunks fit before
+ * the aggregate command bound applies.
+ */
+export const MAX_BATCH_CHUNKS = 4
 
 /** Maximum number of characters in an optional batch label. */
 export const MAX_BATCH_LABEL_LENGTH = 120
@@ -746,10 +753,24 @@ export const EDIT_BATCH_ENVELOPE_DECLARATION = {
     'previewDigest',
     'commands',
   ] as const,
-  required: ['dslVersion', 'baseRevision', 'commands'] as const,
+  /**
+   * Transaction envelope fields. A transaction carries one base revision and
+   * ordered chunks instead of a single `commands` list; preview digests stay
+   * a single-batch feature because the preview tool only previews one batch.
+   */
+  transactionFields: [
+    'dslVersion',
+    'baseRevision',
+    'label',
+    'includeCompactResult',
+    'chunks',
+  ] as const,
+  required: ['dslVersion', 'baseRevision'] as const,
   dslVersion: EDIT_DSL_VERSION,
   minCommands: 1,
   maxCommands: MAX_BATCH_COMMANDS,
+  minChunks: 1,
+  maxChunks: MAX_BATCH_CHUNKS,
   maxLabelLength: MAX_BATCH_LABEL_LENGTH,
 } as const
 
@@ -7091,10 +7112,14 @@ export function buildGeneratedApplyEditsSchema(): Record<string, unknown> {
       $id: 'https://lowpoly-modler.local/schema/apply-edits.json',
       title: 'EditBatchRequest',
       description:
-        'The canonical versioned edit batch consumed by src/scripting/editDsl.ts. Unknown fields are intentionally accepted by the native MCP layer and forwarded so the editor validator can reject them with issue paths.',
+        'The canonical versioned edit batch consumed by src/scripting/editDsl.ts. Exactly one of `commands` (legacy single batch) or `chunks` (bounded multi-chunk transaction) must be present; one transaction commits as one revision and one undo step. Unknown fields are intentionally accepted by the native MCP layer and forwarded so the editor validator can reject them with issue paths.',
       type: 'object',
       additionalProperties: false,
       required: [...envelope.required],
+      oneOf: [
+        { required: ['commands'], not: { required: ['chunks'] } },
+        { required: ['chunks'], not: { required: ['commands'] } },
+      ],
       properties: {
         dslVersion: { type: 'integer', const: envelope.dslVersion },
         baseRevision: {
@@ -7127,6 +7152,34 @@ export function buildGeneratedApplyEditsSchema(): Record<string, unknown> {
             oneOf: EDIT_COMMAND_DECLARATIONS.map((decl) =>
               refSchema(decl.schemaName),
             ),
+          },
+          description:
+            'Legacy single-batch commands, 1 to 64. Mutually exclusive with `chunks`.',
+        },
+        chunks: {
+          type: 'array',
+          minItems: envelope.minChunks,
+          maxItems: envelope.maxChunks,
+          description:
+            'Ordered transaction chunks sharing one baseRevision, working document and aggregate expansion/modifier budgets. Every chunk keeps the legacy 1-to-64 command bound, and generated ids stay unique across chunks. Mutually exclusive with `commands`.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['commands'],
+            properties: {
+              commands: {
+                type: 'array',
+                minItems: envelope.minCommands,
+                maxItems: envelope.maxCommands,
+                items: {
+                  oneOf: EDIT_COMMAND_DECLARATIONS.map((decl) =>
+                    refSchema(decl.schemaName),
+                  ),
+                },
+                description:
+                  'Commands of this chunk, 1 to 64, planned in order on the transaction-wide working document.',
+              },
+            },
           },
         },
       },
