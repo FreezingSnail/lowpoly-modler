@@ -27,6 +27,10 @@ import {
   type SpatialInspectionResult,
 } from './editDsl'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
+import {
+  decodeProjectArchive,
+  encodeProjectArchive,
+} from '../storage/projectArchive'
 
 const TEXTURE_ID = 'paged-tex'
 
@@ -1496,6 +1500,142 @@ describe('cameras inspection page (R15)', () => {
     }
     expect(page.items).toEqual([])
     expect(page.nextCursor).toBeNull()
+  })
+
+  type CameraPage = {
+    revision: number
+    items: Array<{ id: string; isDefault: boolean }>
+    nextCursor: { revision: number; offset: number } | null
+  }
+
+  function readCameras(
+    api: LiveEditorApi,
+    cursor?: { revision: number; offset: number },
+  ): CameraPage {
+    return api.inspectDetails(
+      cursor === undefined ? { kind: 'cameras' } : { kind: 'cameras', cursor },
+    ) as unknown as CameraPage
+  }
+
+  function defaultIds(page: CameraPage): string[] {
+    return page.items.filter((row) => row.isDefault).map((row) => row.id)
+  }
+
+  it('resolves the startup default from presentation across set, switch and clear', () => {
+    const session = new EditorSession(twoCameraProject())
+    const api = createLiveEditorApi({ session })
+
+    expect(defaultIds(readCameras(api))).toEqual([])
+
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-presentation', defaultCameraId: 'camera-front' }],
+    })).toMatchObject({ ok: true, revision: 1 })
+    expect(defaultIds(readCameras(api))).toEqual(['camera-front'])
+
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'set-presentation', defaultCameraId: 'camera-top' }],
+    })).toMatchObject({ ok: true, revision: 2 })
+    expect(defaultIds(readCameras(api))).toEqual(['camera-top'])
+
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [{ type: 'set-presentation', defaultCameraId: null }],
+    })).toMatchObject({ ok: true, revision: 3 })
+    expect(defaultIds(readCameras(api))).toEqual([])
+    expect(session.document.presentation?.defaultCameraId).toBeUndefined()
+  })
+
+  it('clears the default when the selected camera is deleted', () => {
+    const session = new EditorSession(twoCameraProject())
+    const api = createLiveEditorApi({ session })
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-presentation', defaultCameraId: 'camera-top' }],
+    })).toMatchObject({ ok: true, revision: 1 })
+
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'save-camera', cameraId: 'camera-top', remove: true }],
+    })).toMatchObject({ ok: true, revision: 2 })
+
+    const page = readCameras(api)
+    expect(page.items.map((row) => row.id)).toEqual(['camera-front'])
+    expect(defaultIds(page)).toEqual([])
+    expect(session.document.presentation?.defaultCameraId).toBeUndefined()
+  })
+
+  it('keeps exactly one default row across pages at the row cap', () => {
+    const cameras = Array.from({ length: MAX_INSPECTION_PAGE_ROWS + 1 }, (_, index) => ({
+      id: `camera-${String(index).padStart(2, '0')}`,
+      name: `Camera ${index}`,
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+    }))
+    const last = cameras[cameras.length - 1].id
+    const api = createLiveEditorApi({
+      session: new EditorSession(createProject({
+        id: 'project-camera-pages',
+        name: 'Camera pages',
+        cameras,
+        presentation: { defaultCameraId: last },
+      })),
+    })
+
+    const first = readCameras(api)
+    expect(first.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(defaultIds(first)).toEqual([])
+    expect(first.nextCursor).toEqual({
+      revision: 0,
+      offset: MAX_INSPECTION_PAGE_ROWS,
+    })
+
+    const second = readCameras(api, first.nextCursor!)
+    expect(second.items.map((row) => row.id)).toEqual([last])
+    expect(defaultIds(second)).toEqual([last])
+    expect(second.nextCursor).toBeNull()
+  })
+
+  it('reports zero defaults for missing and legacy dangling ids', () => {
+    const missing = createLiveEditorApi({
+      session: new EditorSession(twoCameraProject()),
+    })
+    expect(defaultIds(readCameras(missing))).toEqual([])
+
+    const legacy = createLiveEditorApi({
+      session: new EditorSession(createProject({
+        id: 'project-camera-legacy',
+        name: 'Legacy camera',
+        cameras: twoCameraProject().cameras,
+        presentation: { defaultCameraId: 'camera-gone' },
+      })),
+    })
+    const page = readCameras(legacy)
+    expect(page.items.map((row) => row.id)).toEqual(['camera-front', 'camera-top'])
+    expect(defaultIds(page)).toEqual([])
+  })
+
+  it('preserves the default row through an archive reopen', () => {
+    const session = new EditorSession(twoCameraProject())
+    const api = createLiveEditorApi({ session })
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-presentation', defaultCameraId: 'camera-top' }],
+    })).toMatchObject({ ok: true, revision: 1 })
+
+    const reopened = new EditorSession(
+      decodeProjectArchive(encodeProjectArchive(session.document)),
+    )
+    const page = readCameras(createLiveEditorApi({ session: reopened }))
+    expect(page.revision).toBe(0)
+    expect(defaultIds(page)).toEqual(['camera-top'])
   })
 
   it('rejects expired cursors and pages beyond the row cap', () => {

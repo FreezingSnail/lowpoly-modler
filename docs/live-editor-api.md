@@ -889,6 +889,38 @@ Undo history, selection or playhead. Scope note: these view
 actions are **not** exposed over the socket or as MCP tools; they are local
 to hosts that install the live editor API with camera hooks.
 
+## Example: rotating isolated module through a saved camera
+
+Save a named camera, make it the startup camera, then render one module at
+several clip frames while hiding the rest of the scene. The saved camera
+locks framing across every cell, and `isolateNodeIds` filters drawing only,
+so the surrounding assembly never occludes the subject.
+
+```json
+{ "dslVersion": 1, "baseRevision": 0, "commands": [
+  { "type": "save-camera", "cameraId": "camera-hero", "name": "Hero",
+    "position": { "x": 0, "y": 0, "z": 10 }, "target": { "x": 0, "y": 0, "z": 0 },
+    "projection": "perspective", "fovDegrees": 40 },
+  { "type": "set-presentation", "defaultCameraId": "camera-hero" } ] }
+```
+
+`inspect_scene` with `{ "kind": "cameras" }` now reports `isDefault: true` on
+exactly the `camera-hero` row (zero rows when the startup id is missing or
+dangling). Render the module group on the named clip:
+
+```json
+{ "baseRevision": 1, "width": 256, "height": 256,
+  "clipId": "clip-turn", "frames": [0, 360, 720],
+  "cameraId": "camera-hero", "isolateNodeIds": ["g-module"] }
+```
+
+Each `cells[]` entry carries identical `fixedCamera`, `framing`,
+`viewMatrix` and `projectionMatrix` (one locked camera), its sampled `frame`,
+and `isolatedNodeIds: ["g-module"]`; only module parts reach the renderer.
+An unknown isolate id fails with `unknown-node` before anything renders.
+Renders never change the revision, Undo history, selection or part
+visibility.
+
 ## Native save and snapshot
 
 Two methods persist the pinned committed document without ever exposing a

@@ -13169,6 +13169,225 @@ describe('live editor api render_scene', () => {
     expect(session.revision).toBe(0)
     vi.unstubAllGlobals()
   })
+
+  class CapturingRenderer {
+    outputColorSpace = ''
+    partMatrices: Array<Map<string, string>> = []
+    cameras: THREE.Camera[] = []
+    setPixelRatio(): void {}
+    setSize(): void {}
+    setClearColor(): void {}
+    setRenderTarget(): void {}
+    clear(): void {}
+    render(scene: THREE.Scene, camera?: THREE.Camera): void {
+      if (camera !== undefined) this.cameras.push(camera)
+      scene.updateMatrixWorld(true)
+      const matrices = new Map<string, string>()
+      scene.traverse((object) => {
+        const partId = object.userData.partId
+        if (typeof partId === 'string' && object instanceof THREE.Mesh) {
+          matrices.set(partId, object.matrixWorld.elements.join(','))
+        }
+      })
+      this.partMatrices.push(matrices)
+    }
+    readRenderTargetPixels(
+      _target: unknown,
+      _x: number,
+      _y: number,
+      width: number,
+      height: number,
+      out: Uint8Array,
+    ): void {
+      for (let pixel = 0; pixel < width * height; pixel += 1) {
+        const offset = pixel * 4
+        out[offset] = 30
+        out[offset + 1] = 40
+        out[offset + 2] = 80
+        out[offset + 3] = 255
+      }
+    }
+    dispose(): void {}
+    forceContextLoss(): void {}
+  }
+
+  function isolatedModuleDocument() {
+    return createProject({
+      id: 'project-isolated-module',
+      name: 'Isolated module',
+      groups: [createGroup({ id: 'g-module', name: 'Module' })],
+      parts: [
+        createPart({
+          id: 'part-core',
+          name: 'Core',
+          parentGroupId: 'g-module',
+          mesh: createBoxMesh({ idPrefix: 'part-core' }),
+        }),
+        createPart({
+          id: 'part-arm',
+          name: 'Arm',
+          parentGroupId: 'g-module',
+          transform: {
+            ...createIdentityTransform(),
+            position: { x: 1.2, y: 0, z: 0 },
+          },
+          mesh: createBoxMesh({ idPrefix: 'part-arm' }),
+        }),
+        createPart({
+          id: 'part-wall',
+          name: 'Occluder',
+          mesh: createBoxMesh({ idPrefix: 'part-wall' }),
+          transform: {
+            ...createIdentityTransform(),
+            position: { x: 0, y: 0, z: 4 },
+            scale: { x: 20, y: 20, z: 0.1 },
+          },
+        }),
+        createPart({
+          id: 'part-rock',
+          name: 'Ancient ground',
+          mesh: createBoxMesh({ idPrefix: 'part-rock' }),
+          transform: {
+            ...createIdentityTransform(),
+            position: { x: 30, y: 0, z: -30 },
+          },
+        }),
+      ],
+      clips: [{
+        id: 'clip-turn',
+        name: 'Turn',
+        endFrame: 720,
+        loop: false,
+        tracks: [{
+          nodeId: 'part-arm',
+          keys: [
+            {
+              frame: 0,
+              position: { x: 1.2, y: 0, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+            {
+              frame: 720,
+              position: { x: 1.2, y: 0, z: 0 },
+              rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+            },
+          ],
+        }],
+      }],
+    })
+  }
+
+  it('renders an isolated module at several frames through the saved default camera', async () => {
+    vi.stubGlobal('document', { createElement: () => ({}) })
+    const session = new EditorSession(isolatedModuleDocument())
+    const capture = new CapturingRenderer()
+    const selection: LiveEditorSelection = {
+      partIds: ['part-core'],
+      groupIds: [],
+      faceIds: [],
+    }
+    const viewState = createPartViewState({ hiddenPartIds: ['part-rock'] })
+    const api = createLiveEditorApi({
+      session,
+      getSelection: () => selection,
+      getPartViewState: () => viewState,
+      renderOptions: {
+        rendererFactory: () => capture as unknown as THREE.WebGLRenderer,
+      },
+    })
+
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'save-camera',
+          cameraId: 'camera-hero',
+          name: 'Hero',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 40,
+        },
+        { type: 'set-presentation', defaultCameraId: 'camera-hero' },
+      ],
+    })).toMatchObject({ ok: true, revision: 1 })
+    const beforeDocument = session.document
+    const beforeUndo = session.canUndo
+    const beforeRedo = session.canRedo
+
+    const cameras = api.inspectDetails({ kind: 'cameras' }) as unknown as {
+      items: Array<{ id: string; isDefault: boolean }>
+    }
+    expect(cameras.items).toEqual([
+      expect.objectContaining({ id: 'camera-hero', isDefault: true }),
+    ])
+
+    const result = await api.renderScene({
+      baseRevision: 1,
+      width: 32,
+      height: 32,
+      clipId: 'clip-turn',
+      frames: [0, 360, 720],
+      cameraId: 'camera-hero',
+      isolateNodeIds: ['g-module'],
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.cells).toHaveLength(3)
+    expect(result.cells!.map((cell) => cell.frame)).toEqual([0, 360, 720])
+
+    // One saved camera locks every frame; isolation filters drawing only.
+    const [first, ...rest] = result.cells!
+    for (const cell of rest) {
+      expect(cell.camera).toEqual(first.camera)
+      expect(cell.framing).toEqual(first.framing)
+      expect(cell.viewMatrix).toEqual(first.viewMatrix)
+      expect(cell.projectionMatrix).toEqual(first.projectionMatrix)
+      expect(cell.isolatedNodeIds).toEqual(['g-module'])
+    }
+    expect(first.cameraId).toBe('camera-hero')
+    expect(first.fixedCamera).toMatchObject({
+      mode: 'explicit',
+      projection: 'perspective',
+      fovDegrees: 40,
+      position: { x: 0, y: 0, z: 10 },
+    })
+
+    // Occluders never reach the scene; only module parts are drawn.
+    expect(capture.partMatrices).toHaveLength(3)
+    for (const drawn of capture.partMatrices) {
+      expect([...drawn.keys()].sort()).toEqual(['part-arm', 'part-core'])
+    }
+    const armMatrices = capture.partMatrices.map((drawn) => drawn.get('part-arm'))
+    expect(new Set(armMatrices).size).toBe(3)
+    const coreMatrices = capture.partMatrices.map((drawn) => drawn.get('part-core'))
+    expect(new Set(coreMatrices).size).toBe(1)
+
+    // Reads and renders leave revision, history, visibility and selection intact.
+    const missing = await api.renderScene({
+      baseRevision: 1,
+      width: 32,
+      height: 32,
+      clipId: 'clip-turn',
+      frames: [0],
+      cameraId: 'camera-hero',
+      isolateNodeIds: ['part-missing'],
+    })
+    expect(missing).toMatchObject({ ok: false, code: 'unknown-node' })
+    expect(session.revision).toBe(1)
+    expect(session.document).toBe(beforeDocument)
+    expect(session.canUndo).toBe(beforeUndo)
+    expect(session.canRedo).toBe(beforeRedo)
+    expect(selection).toEqual({
+      partIds: ['part-core'],
+      groupIds: [],
+      faceIds: [],
+    })
+    expect([...viewState.hiddenPartIds]).toEqual(['part-rock'])
+    expect([...viewState.lockedPartIds]).toEqual([])
+    vi.unstubAllGlobals()
+  })
 })
 
 describe('live editor api installation', () => {

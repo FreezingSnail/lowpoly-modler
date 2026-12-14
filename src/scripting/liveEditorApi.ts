@@ -1716,8 +1716,10 @@ function inspectClips(
  * revision-pinned offset paging, stale cursors reject via
  * requireCursorRevision. Rows resolve effective pose/lens defaults
  * (up +Y, projection from lens fields, perspective FOV 45) mirroring
- * the fixed-camera render request; `isDefault` stays false until a
- * default-camera mechanism exists (R08).
+ * the fixed-camera render request. `isDefault` mirrors the committed
+ * startup selection (`presentation.defaultCameraId`, R08): exactly one
+ * row is true when the stored id names a saved camera; a missing or
+ * dangling id yields no default row.
  */
 function inspectCameras(
   document: ProjectDocument,
@@ -1727,6 +1729,7 @@ function inspectCameras(
   const cursor = query.cursor
   requireCursorRevision(cursor, revision)
   const cameras = namedCameras(document)
+  const defaultCameraId = document.presentation?.defaultCameraId
   const offset = pageOffset(cursor, cameras.length)
   const items = cameras
     .slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
@@ -1747,7 +1750,7 @@ function inspectCameras(
             : null,
         orthoHeight:
           projection === 'orthographic' ? (camera.orthoHeight ?? null) : null,
-        isDefault: false,
+        isDefault: defaultCameraId !== undefined && camera.id === defaultCameraId,
       }
     })
   const nextOffset = offset + items.length
