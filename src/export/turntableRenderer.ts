@@ -667,6 +667,7 @@ export async function renderTurntableFrames(
     documentScene = new DocumentScene({
       ditheredLighting: snapshot.ditheredLighting,
       vertexSnap: false,
+      instanceBatching: false,
     })
     documentScene.setHiddenPartIds(hiddenPartIds)
     documentScene.sync(snapshot.document, poseOverrides)

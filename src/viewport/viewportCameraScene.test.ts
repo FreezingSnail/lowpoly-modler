@@ -52,7 +52,7 @@ interface FrameSnapshot {
 }
 
 function snapshot(
-  root: THREE.Object3D,
+  documentScene: DocumentScene,
   ids: readonly string[],
   grid: THREE.GridHelper,
 ): FrameSnapshot {
@@ -60,9 +60,7 @@ function snapshot(
   const worldCorners: Record<string, number[]> = {}
 
   for (const id of ids) {
-    const object = root.children.find(
-      (child) => child.userData.partId === id,
-    )
+    const object = documentScene.getPartObject(id)?.object
     if (object === undefined) {
       throw new Error(`missing part object ${id}`)
     }
@@ -97,22 +95,22 @@ describe('viewport camera leaves world geometry fixed', () => {
   it('keeps a large thin ground fixed under orbit, pan and zoom', () => {
     const { documentScene, scene, grid, cameraRig } = setup()
     try {
-      const before = snapshot(documentScene.root, ids, grid)
+      const before = snapshot(documentScene, ids, grid)
       const groundCornerBefore = new THREE.Vector3().fromArray(
         before.worldCorners['part-ground'],
       )
 
       cameraRig.orbit(140, -30)
       scene.updateMatrixWorld(true)
-      expect(snapshot(documentScene.root, ids, grid)).toEqual(before)
+      expect(snapshot(documentScene, ids, grid)).toEqual(before)
 
       cameraRig.pan(60, 40)
       scene.updateMatrixWorld(true)
-      expect(snapshot(documentScene.root, ids, grid)).toEqual(before)
+      expect(snapshot(documentScene, ids, grid)).toEqual(before)
 
       cameraRig.zoom(-240)
       scene.updateMatrixWorld(true)
-      expect(snapshot(documentScene.root, ids, grid)).toEqual(before)
+      expect(snapshot(documentScene, ids, grid)).toEqual(before)
 
       // The camera itself did move, so the fixed ground projects elsewhere.
       const groundCornerAfter = new THREE.Vector3().fromArray(

@@ -35,13 +35,16 @@ import {
   pickPart,
   type PoseOverrideMap,
 } from './meshGeometry'
-import { setNodeLocalTransform } from './partTransform'
+import { setNodeLocalTransform, setNodeLocalTransformEdit } from './partTransform'
 import {
   DocumentScene,
   TextureCache,
   coalesceFaceSpans,
   collectOutlineSegments,
   createPartObject,
+  instanceGeometryBytesEqual,
+  instanceGeometrySignature,
+  isSupportedInstanceTransform,
   lightingPreviewStats,
   outlineStats,
   partRenderKey,
@@ -57,6 +60,8 @@ import {
   restGrainCellFromLocal,
   restTransformNormalMatrix,
 } from './ditheredLighting'
+import { isPointOccluded } from './shapeVisibility'
+import { paintSampleFromHit } from './paintInteraction'
 
 function boxPart(id = 'part-box'): PartRecord {
   return createPart({
@@ -3749,3 +3754,625 @@ function baseCommittedPresentation() {
     },
   }
 }
+
+/**
+ * l5j.2 instance batching. A homogeneous repeated mesh becomes one
+ * InstancedMesh submission while every authored part keeps its own mesh,
+ * triangle map, bounds, selection box and transform matrix.
+ */
+describe('instance batches (l5j.2)', () => {
+  /** A grid of unit boxes with distinct ids, positions and equal geometry. */
+  function repeatedBoxes(count: number): PartRecord[] {
+    const perRow = Math.ceil(Math.sqrt(count))
+    return Array.from({ length: count }, (_, index) => {
+      const column = index % perRow
+      const row = Math.floor(index / perRow)
+      return createPart({
+        id: `part-${index}`,
+        name: `Box ${index}`,
+        transform: {
+          ...createIdentityTransform(),
+          position: { x: column * 2, y: 0, z: row * 2 },
+        },
+        mesh: createBoxMesh({ idPrefix: `part-${index}` }),
+      })
+    })
+  }
+
+  function boxesInGroup(count: number): {
+    document: ReturnType<typeof createProject>
+    parts: PartRecord[]
+    group: GroupRecord
+  } {
+    const group = createGroup({
+      id: 'group-boxes',
+      name: 'Boxes',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 2, z: 3 },
+      },
+    })
+    const parts = repeatedBoxes(count).map((part, index) => ({
+      ...part,
+      parentGroupId: group.id,
+      position: { x: index * 2, y: 0, z: 0 },
+    }))
+    return { document: createProject({ parts, groups: [group] }), parts, group }
+  }
+
+  function topRay(x: number, z: number): THREE.Raycaster {
+    return new THREE.Raycaster(
+      new THREE.Vector3(x, 6, z),
+      new THREE.Vector3(0, -1, 0),
+    )
+  }
+
+  function readInstanceMatrix(
+    view: ReturnType<DocumentScene['instanceBatchViews']>[number],
+    slot: number,
+  ): THREE.Matrix4 {
+    const matrix = new THREE.Matrix4()
+    view.object.getMatrixAt(slot, matrix)
+    return matrix
+  }
+
+  it('shortlists equal layouts by hash and rejects byte-different geometry', () => {
+    const first = createPartObject(boxPart('part-a'))
+    const second = createPartObject(boxPart('part-b'))
+    expect(instanceGeometrySignature(first.derived)).toBe(
+      instanceGeometrySignature(second.derived),
+    )
+    expect(instanceGeometryBytesEqual(first.derived, second.derived)).toBe(true)
+
+    const shifted = boxPart('part-c')
+    const moved: Mesh = {
+      ...shifted.mesh,
+      vertices: shifted.mesh.vertices.map((vertex, index) =>
+        index === 0
+          ? { ...vertex, position: { ...vertex.position, x: vertex.position.x + 0.25 } }
+          : vertex,
+      ),
+    }
+    const third = createPartObject({ ...shifted, mesh: moved })
+    expect(instanceGeometryBytesEqual(first.derived, third.derived)).toBe(false)
+    first.dispose()
+    second.dispose()
+    third.dispose()
+  })
+
+  it('draws 100 compatible boxes as one instanced submission of 1,200 triangles', () => {
+    const parts = repeatedBoxes(100)
+    const document = createProject({ parts })
+    const scene = new DocumentScene()
+    scene.sync(document)
+    try {
+      const views = scene.instanceBatchViews()
+      expect(views).toHaveLength(1)
+      const batch = views[0]!
+      expect(batch.instanceCount).toBe(100)
+      expect(batch.triangleCount).toBe(12)
+      expect(batch.triangleCount * batch.instanceCount).toBe(1200)
+      // Exactly one renderable in the root and exactly one draw submission.
+      expect(scene.root.children).toHaveLength(1)
+      expect(scene.root.children[0]).toBe(batch.object)
+      expect(scene.renderSubmissionCount()).toBe(1)
+      expect(batch.object.count).toBe(100)
+      expect(batch.partIds).toHaveLength(100)
+      // Slot maps are consistent in both directions.
+      batch.partIds.forEach((partId, slot) => {
+        expect(batch.partIdToSlot.get(partId)).toBe(slot)
+        expect(scene.instanceSlotForPart(partId)).toBe(slot)
+      })
+      // Every canonical part still exists with its own mesh and triangle map.
+      for (const part of parts) {
+        const object = scene.getPartObject(part.id)!
+        expect(object.object).not.toBe(batch.object)
+        expect(object.derived.triangles).toHaveLength(12)
+        expect(object.object.parent).not.toBe(scene.root)
+      }
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('keeps every instance separately selectable with exact face and UV hits', () => {
+    const parts = repeatedBoxes(100)
+    const document = createProject({ parts })
+    const scene = new DocumentScene()
+    scene.sync(document)
+    try {
+      const batch = scene.instanceBatchViews()[0]!
+      expect(batch).toBeDefined()
+      const seen = new Set<string>()
+      parts.forEach((part, index) => {
+        const column = index % 10
+        const row = Math.floor(index / 10)
+        const ray = topRay(column * 2, row * 2)
+        const intersections = ray.intersectObjects(scene.root.children, false)
+        const resolved = intersections
+          .map((intersection) => scene.readHit(intersection))
+          .find((hit) => hit !== null)
+        expect(resolved).not.toBeNull()
+        expect(resolved!.partId).toBe(part.id)
+        seen.add(resolved!.partId)
+
+        // The same ray against the part's own canonical mesh resolves the
+        // identical triangle, face, image UV and local point.
+        const canonical = scene.getPartObject(part.id)!
+        canonical.object.updateMatrixWorld(true)
+        const canonicalRay = topRay(column * 2, row * 2)
+        const canonicalHit = pickPart(canonicalRay, canonical.object, canonical.derived)
+        expect(canonicalHit).not.toBeNull()
+        expect(resolved!.faceId).toBe(canonicalHit!.faceId)
+        expect(resolved!.triangleIndex).toBe(canonicalHit!.triangleIndex)
+        expect(resolved!.faceTriangleIndex).toBe(canonicalHit!.faceTriangleIndex)
+        expect(resolved!.uv).toEqual(canonicalHit!.uv)
+        expect(resolved!.localPoint.x).toBeCloseTo(canonicalHit!.localPoint.x, 6)
+        expect(resolved!.localPoint.y).toBeCloseTo(canonicalHit!.localPoint.y, 6)
+        expect(resolved!.localPoint.z).toBeCloseTo(canonicalHit!.localPoint.z, 6)
+      })
+      expect(seen.size).toBe(100)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('resolves paint and eyedropper samples through the shared hit path', () => {
+    const solidParts = repeatedBoxes(2)
+    const textured: PartRecord = {
+      ...mappedBoxPart('part-textured', 'texture-page'),
+      position: { x: 12, y: 0, z: 0.5 },
+    }
+    const page = new Uint8Array(8 * 8 * 4)
+    page.fill(200)
+    for (let index = 3; index < page.length; index += 4) {
+      page[index] = 255
+    }
+    const document = createProject({
+      parts: [...solidParts, textured],
+      textures: [
+        {
+          id: 'texture-page',
+          ownerPartId: textured.id,
+          width: 8,
+          height: 8,
+          pixels: page,
+        },
+      ],
+    })
+    const scene = new DocumentScene()
+    scene.sync(document)
+    try {
+      // Solid copies batch; the textured face stays an ordinary mesh.
+      expect(scene.instanceBatchViews()).toHaveLength(1)
+      expect(scene.instanceBatchViews()[0]!.instanceCount).toBe(2)
+      const ray = new THREE.Raycaster(
+        new THREE.Vector3(12, 4, 0.5),
+        new THREE.Vector3(0, -1, 0),
+      )
+      const hit = ray
+        .intersectObjects(scene.root.children, false)
+        .map((intersection) => scene.readHit(intersection))
+        .find((candidate) => candidate !== null)
+      expect(hit).not.toBeNull()
+      expect(hit!.partId).toBe(textured.id)
+      const sample = paintSampleFromHit(document, hit!)
+      expect(sample).not.toBeNull()
+      expect(sample!.textureId).toBe('texture-page')
+      expect(sample!.x).toBeGreaterThanOrEqual(0)
+      expect(sample!.y).toBeGreaterThanOrEqual(0)
+      expect(sample!.x).toBeLessThanOrEqual(8)
+      expect(sample!.y).toBeLessThanOrEqual(8)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('keeps occlusion, selection bounds and transform matrices per copy', () => {
+    const parts = repeatedBoxes(2).map((part, index) => ({
+      ...part,
+      position: { x: 0, y: 0, z: index === 0 ? 0 : -2 },
+    }))
+    const document = createProject({ parts })
+    const scene = new DocumentScene()
+    scene.sync(document)
+    try {
+      const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100)
+      camera.position.set(0, 0, 6)
+      camera.lookAt(0, 0, 0)
+      camera.updateMatrixWorld(true)
+      camera.updateProjectionMatrix()
+      const raycaster = new THREE.Raycaster()
+      const viewport = { viewportWidth: 512, viewportHeight: 512 }
+
+      // Front face of the near box is visible.
+      expect(
+        isPointOccluded(
+          new THREE.Vector3(0, 0, 0.5),
+          camera,
+          raycaster,
+          scene.root.children,
+          viewport,
+        ),
+      ).toBe(false)
+      // The far box front face is behind the near box.
+      expect(
+        isPointOccluded(
+          new THREE.Vector3(0, 0, -1.5),
+          camera,
+          raycaster,
+          scene.root.children,
+          viewport,
+        ),
+      ).toBe(true)
+
+      for (const part of parts) {
+        const object = scene.getPartObject(part.id)!
+        object.object.updateMatrixWorld(true)
+        const box = new THREE.Box3().setFromObject(object.object)
+        const center = box.getCenter(new THREE.Vector3())
+        expect(center.x).toBeCloseTo(part.position.x, 6)
+        expect(center.y).toBeCloseTo(part.position.y, 6)
+        expect(center.z).toBeCloseTo(part.position.z, 6)
+        // The selection outline helper still builds real line geometry.
+        const helper = new THREE.BoxHelper(object.object, 0xffc857)
+        expect(
+          helper.geometry.getAttribute('position').count,
+        ).toBeGreaterThan(0)
+        helper.geometry.dispose()
+        ;(helper.material as THREE.Material).dispose()
+        // Transform-handle source matrix is the authored world matrix.
+        const expected = createPartWorldMatrix(part, document)
+        for (let index = 0; index < 16; index += 1) {
+          expect(object.object.matrix.elements[index]).toBe(expected.elements[index])
+        }
+      }
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('rebuilds membership on hide/reveal and removes batches below two members', () => {
+    const parts = repeatedBoxes(4)
+    const document = createProject({ parts })
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      expect(scene.instanceBatchViews()[0]!.instanceCount).toBe(4)
+
+      scene.setHiddenPartIds(new Set([parts[0]!.id, parts[1]!.id]))
+      scene.sync(document)
+      const hiddenView = scene.instanceBatchViews()
+      expect(hiddenView).toHaveLength(1)
+      expect(hiddenView[0]!.instanceCount).toBe(2)
+      expect(scene.instanceSlotForPart(parts[0]!.id)).toBeNull()
+
+      // One visible member is no longer an instance: it returns to the root.
+      scene.setHiddenPartIds(new Set([parts[0]!.id, parts[1]!.id, parts[2]!.id]))
+      scene.sync(document)
+      expect(scene.instanceBatchViews()).toHaveLength(0)
+      expect(scene.instanceSlotForPart(parts[3]!.id)).toBeNull()
+      expect(scene.root.children).toContain(scene.getPartObject(parts[3]!.id)!.object)
+      expect(scene.renderSubmissionCount()).toBe(1)
+
+      scene.setHiddenPartIds(new Set())
+      scene.sync(document)
+      expect(scene.instanceBatchViews()[0]!.instanceCount).toBe(4)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('splits on material overrides and rejoins when restored', () => {
+    const parts = repeatedBoxes(3)
+    const project = createProject({ parts })
+    const scene = new DocumentScene()
+    try {
+      scene.sync(project)
+      expect(scene.instanceBatchViews()).toHaveLength(1)
+      expect(scene.renderSubmissionCount()).toBe(1)
+
+      const override = parts.map((part, index) =>
+        index === 0
+          ? {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) => ({
+                  ...face,
+                  baseColor: COLOUR_B,
+                })),
+              },
+            }
+          : part,
+      )
+      scene.sync(createProject({ parts: override }))
+      expect(scene.instanceBatchViews()).toHaveLength(1)
+      expect(scene.instanceBatchViews()[0]!.instanceCount).toBe(2)
+      expect(scene.instanceSlotForPart(parts[0]!.id)).toBeNull()
+      expect(scene.renderSubmissionCount()).toBe(2)
+
+      scene.sync(project)
+      expect(scene.instanceBatchViews()[0]!.instanceCount).toBe(3)
+      expect(scene.renderSubmissionCount()).toBe(1)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('follows group link refresh, detach, removal and disposal', () => {
+    const { document, parts, group } = boxesInGroup(3)
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      const batch = scene.instanceBatchViews()[0]!
+      expect(batch.instanceCount).toBe(3)
+
+      // Move the shared parent: every instance matrix follows the link refresh.
+      const movedGroup: GroupRecord = {
+        ...group,
+        position: { x: -4, y: 1, z: 2 },
+      }
+      const moved = createProject({
+        parts,
+        groups: [movedGroup],
+      })
+      scene.sync(moved)
+      const movedView = scene.instanceBatchViews()[0]!
+      for (const [slot, partId] of movedView.partIds.entries()) {
+        const part = parts.find((candidate) => candidate.id === partId)!
+        const expected = createPartWorldMatrix(part, moved)
+        const instance = readInstanceMatrix(movedView, slot)
+        for (let index = 0; index < 16; index += 1) {
+          expect(instance.elements[index]).toBeCloseTo(expected.elements[index], 6)
+        }
+      }
+
+      // Detach one part to the root: it stays batched at its new world matrix.
+      const detachedParts = parts.map((part, index) =>
+        index === 0
+          ? {
+              ...part,
+              parentGroupId: null,
+              position: { x: 8, y: 0, z: 0 },
+            }
+          : part,
+      )
+      const detached = createProject({ parts: detachedParts, groups: [movedGroup] })
+      scene.sync(detached)
+      const detachedView = scene.instanceBatchViews()[0]!
+      expect(detachedView.instanceCount).toBe(3)
+      const detachedSlot = detachedView.partIdToSlot.get(parts[0]!.id)!
+      const detachedMatrix = readInstanceMatrix(detachedView, detachedSlot)
+      expect(detachedMatrix.elements[12]).toBeCloseTo(8, 6)
+
+      // Removal below two members drops the batch and restores ordinary meshes.
+      scene.sync(createProject({ parts: detachedParts.slice(0, 1) }))
+      expect(scene.instanceBatchViews()).toHaveLength(0)
+      expect(scene.root.children).toHaveLength(1)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('updates instance matrices on pose playback and undo/redo', () => {
+    const { document, parts, group } = boxesInGroup(3)
+    const session = new EditorSession(document)
+    const scene = new DocumentScene()
+    try {
+      scene.sync(session.document)
+      const pivot = new THREE.Vector3(1, 2, 3)
+      const overrides: PoseOverrideMap = new Map([
+        [
+          group.id,
+          {
+            position: { x: pivot.x, y: pivot.y, z: pivot.z },
+            rotation: {
+              x: 0,
+              y: Math.sin(Math.PI / 8),
+              z: 0,
+              w: Math.cos(Math.PI / 8),
+            },
+          },
+        ],
+      ])
+      scene.applyPose(session.document, overrides)
+      const posed = scene.instanceBatchViews()[0]!
+      for (const [slot, partId] of posed.partIds.entries()) {
+        const part = parts.find((candidate) => candidate.id === partId)!
+        const expected = createPartWorldMatrix(part, session.document, overrides)
+        const instance = readInstanceMatrix(posed, slot)
+        for (let index = 0; index < 16; index += 1) {
+          expect(instance.elements[index]).toBeCloseTo(expected.elements[index], 6)
+        }
+        // Rest matrices stay anchored to the committed pose.
+        const restArray = posed.geometry.getAttribute('instanceRestMatrix')
+          .array as Float32Array
+        const restMatrix = new THREE.Matrix4().fromArray(restArray, slot * 16)
+        const expectedRest = createPartWorldMatrix(part, session.document)
+        for (let index = 0; index < 16; index += 1) {
+          expect(restMatrix.elements[index]).toBeCloseTo(
+            expectedRest.elements[index],
+            10,
+          )
+        }
+      }
+
+      // Undoable transform edit moves exactly one slot; undo restores it.
+      expect(
+        session.apply(
+          setNodeLocalTransformEdit(parts[0]!.id, {
+            position: { x: 10, y: 0, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            scale: { x: 1, y: 1, z: 1 },
+          }),
+        ),
+      ).toBe(true)
+      scene.sync(session.document)
+      const edited = scene.instanceBatchViews()[0]!
+      const slot0 = edited.partIdToSlot.get(parts[0]!.id)!
+      expect(edited.partIdToSlot.size).toBe(3)
+      // Local x=10 under the group at x=1.
+      expect(readInstanceMatrix(edited, slot0).elements[12]).toBeCloseTo(11, 6)
+      expect(session.undo()).toBe(true)
+      scene.sync(session.document)
+      const undone = scene.instanceBatchViews()[0]!
+      expect(
+        readInstanceMatrix(undone, undone.partIdToSlot.get(parts[0]!.id)!)
+          .elements[12],
+      ).toBeCloseTo(1, 6)
+      expect(session.redo()).toBe(true)
+      scene.sync(session.document)
+      const redone = scene.instanceBatchViews()[0]!
+      expect(
+        readInstanceMatrix(redone, redone.partIdToSlot.get(parts[0]!.id)!)
+          .elements[12],
+      ).toBeCloseTo(11, 6)
+      scene.dispose()
+      expect(scene.instanceBatchViews()).toHaveLength(0)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('instances nonuniform scale but falls back for mirrored transforms', () => {
+    const build = (scale: { x: number; y: number; z: number }): PartRecord[] =>
+      repeatedBoxes(2).map((part, index) => ({
+        ...part,
+        position: { x: index * 2, y: 0, z: 0 },
+        scale,
+      }))
+
+    // Nonuniform scale is orthogonal (R * S) and instanced exactly.
+    const nonuniformScene = new DocumentScene()
+    try {
+      const parts = build({ x: 2, y: 1, z: 0.5 })
+      const document = createProject({ parts })
+      nonuniformScene.sync(document)
+      const view = nonuniformScene.instanceBatchViews()
+      expect(view).toHaveLength(1)
+      expect(view[0]!.instanceCount).toBe(2)
+      for (const part of parts) {
+        expect(
+          isSupportedInstanceTransform(createPartWorldMatrix(part, document)),
+        ).toBe(true)
+        expect(nonuniformScene.instanceSlotForPart(part.id)).not.toBeNull()
+      }
+    } finally {
+      nonuniformScene.dispose()
+    }
+
+    // A mirrored transform keeps the ordinary mesh path.
+    const mirrorScene = new DocumentScene()
+    try {
+      const parts = build({ x: -1, y: 1, z: 1 })
+      const document = createProject({ parts })
+      mirrorScene.sync(document)
+      expect(mirrorScene.instanceBatchViews()).toHaveLength(0)
+      expect(mirrorScene.root.children).toHaveLength(2)
+      for (const part of parts) {
+        expect(
+          isSupportedInstanceTransform(createPartWorldMatrix(part, document)),
+        ).toBe(false)
+        expect(mirrorScene.getPartObject(part.id)!.object.parent).toBe(
+          mirrorScene.root,
+        )
+      }
+    } finally {
+      mirrorScene.dispose()
+    }
+  })
+
+  it('matches rest grain, lighting and snapping with ordinary meshes at rest and in motion', () => {
+    const batched = repeatedBoxes(2)
+    const mirror = {
+      ...repeatedBoxes(1)[0]!,
+      id: 'part-mirror',
+      name: 'Mirror',
+      position: { x: 10, y: 0, z: 0 },
+      scale: { x: -1, y: 1, z: 1 },
+      mesh: createBoxMesh({ idPrefix: 'part-mirror' }),
+    }
+    const parts = [...batched, mirror]
+    const document = createProject({ parts })
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      const view = scene.instanceBatchViews()[0]!
+      expect(view.instanceCount).toBe(2)
+      const mirrorObject = scene.getPartObject(mirror.id)!
+      const mirrorMaterial = mirrorObject.materials[0] as THREE.ShaderMaterial
+      const batchMaterial = view.object.material as THREE.ShaderMaterial
+      // Shared lighting/snap uniform objects are the same live state.
+      expect(batchMaterial.uniforms.uLightDirection).toBe(
+        mirrorMaterial.uniforms.uLightDirection,
+      )
+      expect(batchMaterial.uniforms.uDitherEnabled).toBe(
+        mirrorMaterial.uniforms.uDitherEnabled,
+      )
+      expect(batchMaterial.uniforms.uVertexSnapEnabled).toBe(
+        mirrorMaterial.uniforms.uVertexSnapEnabled,
+      )
+      expect(batchMaterial.uniforms.uGrainProfileActive).toBe(
+        mirrorMaterial.uniforms.uGrainProfileActive,
+      )
+
+      const restArray = view.geometry.getAttribute('instanceRestMatrix')
+        .array as Float32Array
+      const point = { x: 0.25, y: 0.5, z: -0.25 }
+      const normal = { x: 0, y: 1, z: 0 }
+      for (let slot = 0; slot < view.instanceCount; slot += 1) {
+        const partId = view.partIds[slot]!
+        const part = parts.find((candidate) => candidate.id === partId)!
+        const partObject = scene.getPartObject(partId)!
+        const instanceRest = new THREE.Matrix4().fromArray(restArray, slot * 16)
+        expect(restGrainCellFromLocal(instanceRest, point, normal)).toEqual(
+          restGrainCellFromLocal(partObject.restMatrix, point, normal),
+        )
+        const expectedRest = createPartWorldMatrix(part, document)
+        for (let index = 0; index < 16; index += 1) {
+          expect(instanceRest.elements[index]).toBeCloseTo(
+            expectedRest.elements[index],
+            10,
+          )
+        }
+      }
+
+      // Motion updates posed matrices but never the rest grain lattice.
+      const pose = new Map([
+        [
+          batched[0]!.id,
+          {
+            position: { x: 1, y: 0, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+          },
+        ],
+      ]) as PoseOverrideMap
+      scene.applyPose(document, pose)
+      const posedView = scene.instanceBatchViews()[0]!
+      const posedSlot = posedView.partIdToSlot.get(batched[0]!.id)!
+      expect(readInstanceMatrix(posedView, posedSlot).elements[12]).toBeCloseTo(1, 6)
+      const posedRestArray = posedView.geometry.getAttribute('instanceRestMatrix')
+        .array as Float32Array
+      const posedRest = new THREE.Matrix4().fromArray(posedRestArray, posedSlot * 16)
+      expect(restGrainCellFromLocal(posedRest, point, normal)).toEqual(
+        restGrainCellFromLocal(scene.getPartObject(batched[0]!.id)!.restMatrix, point, normal),
+      )
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('disposes batch GPU resources once when the scene closes', () => {
+    const parts = repeatedBoxes(3)
+    const document = createProject({ parts })
+    const scene = new DocumentScene()
+    scene.sync(document)
+    const view = scene.instanceBatchViews()[0]!
+    const geometryDispose = vi.spyOn(view.geometry, 'dispose')
+    const materialDispose = vi.spyOn(view.object.material as THREE.Material, 'dispose')
+    scene.dispose()
+    expect(geometryDispose).toHaveBeenCalledTimes(1)
+    expect(materialDispose).toHaveBeenCalledTimes(1)
+  })
+})

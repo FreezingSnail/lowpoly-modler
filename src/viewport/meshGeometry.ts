@@ -517,10 +517,18 @@ export function derivePartGeometry(
   }
 }
 
-/** Resolve one Three.js intersection into document data. */
+/**
+ * Resolve one Three.js intersection into document data.
+ *
+ * `localPointOverride` supplies the hit point in geometry-local space for
+ * render objects whose `worldToLocal` cannot recover it (an InstancedMesh
+ * hit carries the batch object, not the instance transform). Ordinary
+ * callers omit it and use the object's own inverse world matrix.
+ */
 export function readPartHit(
   intersection: THREE.Intersection,
   derived: DerivedPartGeometry,
+  localPointOverride?: THREE.Vector3,
 ): PartHit | null {
   const faceIndex = intersection.faceIndex
   if (faceIndex === undefined || faceIndex === null) {
@@ -532,8 +540,10 @@ export function readPartHit(
     return null
   }
 
-  const localPoint = intersection.point.clone()
-  intersection.object.worldToLocal(localPoint)
+  const localPoint =
+    localPointOverride === undefined
+      ? intersection.object.worldToLocal(intersection.point.clone())
+      : localPointOverride.clone()
 
   let uv: Uv | null = null
   const imageUvs = triangle.imageUvs

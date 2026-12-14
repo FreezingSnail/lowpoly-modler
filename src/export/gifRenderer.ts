@@ -239,6 +239,7 @@ async function withGifCaptureSession<T>(
     documentScene = new DocumentScene({
       ditheredLighting: snapshot.ditheredLighting,
       vertexSnap: false,
+      instanceBatching: false,
     })
     documentScene.setHiddenPartIds(hiddenPartIds)
     documentScene.sync(

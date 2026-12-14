@@ -52,7 +52,6 @@ import {
   frameSelectionPartIds,
 } from './frameSelection'
 import { selectionOutlinePartIds } from './partSelection'
-import { readPartHit } from './meshGeometry'
 import {
   createNodeWorldMatrix,
   worldMatrixToLocalTransform,
@@ -91,7 +90,6 @@ import {
   pullDragDistance,
   pullHandlePlacement,
 } from './shapeMath'
-import { pickShapeFaceFromIntersections } from './shapePicking'
 import type { ShapeFaceHit } from './shapePicking'
 import {
   canHoverShapeFace,
@@ -1914,8 +1912,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         documentScene.root.children,
         false,
       )) {
-        const partId = hit.object.userData.partId
-        if (typeof partId === 'string') {
+        const partId = documentScene.partIdForIntersection(hit)
+        if (partId !== null) {
           return partId
         }
       }
@@ -1982,10 +1980,17 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraRig.camera,
       )
 
-      return pickShapeFaceFromIntersections(
-        raycaster.intersectObjects(documentScene.root.children, false),
-        (partId) => documentScene.getPartObject(partId)?.derived,
+      const intersections = raycaster.intersectObjects(
+        documentScene.root.children,
+        false,
       )
+      for (const intersection of intersections) {
+        const read = documentScene.readHit(intersection)
+        if (read !== null) {
+          return { partId: read.partId, faceId: read.faceId }
+        }
+      }
+      return null
     }
 
     const paintSampleAt = (
@@ -2009,15 +2014,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         documentScene.root.children,
         false,
       )) {
-        const partId = hit.object.userData.partId
-        if (typeof partId !== 'string') {
-          continue
-        }
-        const partObject = documentScene.getPartObject(partId)
-        if (partObject === undefined) {
-          continue
-        }
-        const read = readPartHit(hit, partObject.derived)
+        const read = documentScene.readHit(hit)
         if (read === null) {
           continue
         }
@@ -2065,15 +2062,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         documentScene.root.children,
         false,
       )) {
-        const partId = hit.object.userData.partId
-        if (typeof partId !== 'string') {
-          continue
-        }
-        const partObject = documentScene.getPartObject(partId)
-        if (partObject === undefined) {
-          continue
-        }
-        const read = readPartHit(hit, partObject.derived)
+        const read = documentScene.readHit(hit)
         if (read === null) {
           return null
         }
@@ -3278,7 +3267,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     documentSyncCountRef.current += 1
     if (hostRef.current !== null) {
       hostRef.current.dataset.renderedPartCount = String(
-        runtime.documentScene.root.children.length,
+        runtime.documentScene.partCount,
       )
       hostRef.current.dataset.documentSyncCount = String(
         documentSyncCountRef.current,

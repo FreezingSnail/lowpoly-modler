@@ -669,6 +669,82 @@ describe('Meridian colony draw runs (l5j.1)', () => {
 })
 
 /**
+ * Meridian colony instance batching (l5j.2): repeated single-material
+ * opaque solid sets render through shared InstancedMesh submissions while
+ * the remaining parts stay ordinary meshes. Counts and triangle totals are
+ * deterministic; no timings or WebGL driver calls are asserted.
+ */
+describe('Meridian colony instance batches (l5j.2)', () => {
+  const COLONY_PATH = fileURLToPath(
+    new URL(
+      '../../docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+      import.meta.url,
+    ),
+  )
+  const COLONY_SHA256 =
+    '729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028'
+  const COLONY_PARTS = 1592
+  const COLONY_TRIANGLES = 65940
+  // l5j.1 coalesced the at-rest colony to at most 1,827 draw runs.
+  const COALESCED_SUBMISSIONS = 1827
+
+  it('draws eligible repeats through batches with fewer submissions at equal triangles', () => {
+    const bytes = new Uint8Array(readFileSync(COLONY_PATH))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(COLONY_SHA256)
+
+    const document = decodeProjectArchive(bytes)
+    const scene = new DocumentScene()
+    scene.sync(document)
+
+    const batches = scene.instanceBatchViews()
+    const instancedPartIds = new Set<string>()
+    for (const batch of batches) {
+      for (const partId of batch.partIds) {
+        instancedPartIds.add(partId)
+      }
+    }
+    let fallbackParts = 0
+    let ordinaryTriangles = 0
+    let canonicalTriangles = 0
+    let coalescedSubmissions = 0
+    for (const part of document.parts) {
+      const object = scene.getPartObject(part.id)
+      if (object === undefined) {
+        continue
+      }
+      const triangles = object.derived.triangles.length
+      canonicalTriangles += triangles
+      coalescedSubmissions += object.derived.geometry.groups.length
+      if (scene.instanceSlotForPart(part.id) === null) {
+        fallbackParts += 1
+        ordinaryTriangles += triangles
+      }
+    }
+    const instancedParts = instancedPartIds.size
+    const instancedTriangles = batches.reduce(
+      (total, batch) => total + batch.triangleCount * batch.instanceCount,
+      0,
+    )
+    const submissions = scene.renderSubmissionCount()
+    scene.dispose()
+
+    console.log(
+      `l5j.2 Meridian at rest (${process.platform}/${process.arch}): ${instancedParts} instanced parts in ${batches.length} batches, ${fallbackParts} fallback parts; rendered triangles ${instancedTriangles + ordinaryTriangles} (canonical ${canonicalTriangles}); submissions ${submissions} vs coalesced ${coalescedSubmissions} (ceiling ${COALESCED_SUBMISSIONS})`,
+    )
+    expect(canonicalTriangles).toBe(COLONY_TRIANGLES)
+    expect(instancedParts + fallbackParts).toBe(COLONY_PARTS)
+    expect(instancedTriangles + ordinaryTriangles).toBe(COLONY_TRIANGLES)
+    // Deterministic at-rest membership on the archived colony.
+    expect(batches.length).toBe(34)
+    expect(instancedParts).toBe(1302)
+    expect(fallbackParts).toBe(290)
+    expect(submissions).toBe(559)
+    expect(submissions).toBeLessThan(COALESCED_SUBMISSIONS)
+    expect(submissions).toBeLessThan(coalescedSubmissions)
+  })
+})
+
+/**
  * Meridian colony texture sharing (l5j.3): 118 authored texture IDs carry 13
  * distinct compatible payloads. Distinct GPU allocations and their bytes are
  * asserted separately from the estimated per-ID upload total.

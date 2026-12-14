@@ -52,9 +52,11 @@ import {
   derivePartGeometry,
   materialDocumentForRecord,
   materialIndexFor,
+  readPartHit,
   type DerivedFaceSpan,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
+  type PartHit,
 } from './meshGeometry'
 import {
   buildGroupLookup,
@@ -78,6 +80,13 @@ export interface PartObject {
   object: THREE.Mesh
   derived: DerivedPartGeometry
   materials: readonly THREE.Material[]
+  /**
+   * l5j.2 live instance-batch link, or undefined for an ordinary mesh. The
+   * canonical `object` stays the per-part picking/bounds/overlay authority;
+   * a batched part's mesh leaves the render root and this link writes its
+   * posed/rest matrices into the shared InstancedMesh slot instead.
+   */
+  instance?: InstanceSlot
   /** Cheap key for deciding whether the transform changed. */
   transformKey: string
   /**
@@ -385,6 +394,7 @@ function refreshPartObject(
   }
   partObject.object.matrix.copy(worldMatrix)
   partObject.object.matrixWorldNeedsUpdate = true
+  partObject.instance?.writePosedMatrix(worldMatrix)
   partObject.transformKey = worldMatrix.elements.join(',')
   return true
 }
@@ -406,6 +416,7 @@ function refreshRestTransform(
   }
   partObject.restMatrix.copy(restMatrix)
   setRestTransformUniforms(partObject.restTransform, restMatrix)
+  partObject.instance?.writeRestMatrix(restMatrix)
   return true
 }
 
@@ -1085,6 +1096,384 @@ export function coalesceFaceSpans(
   return runs
 }
 
+/**
+ * l5j.2 instance batching. Repeated single-material opaque solid parts are
+ * verified byte-identical (geometry layout + attribute bytes + effective
+ * material state) and drawn through one shared InstancedMesh. Every part
+ * keeps its canonical mesh (picking, bounds, outlines, handles); only the
+ * render submission is shared.
+ */
+
+/** Live per-slot handle stored on a batched `PartObject`. */
+export interface InstanceSlot {
+  readonly slot: number
+  writePosedMatrix(matrix: THREE.Matrix4): void
+  writeRestMatrix(matrix: THREE.Matrix4): void
+}
+
+/** Diagnostic snapshot of one live batch (tests/probes). */
+export interface InstanceBatchView {
+  key: string
+  /** Slot index to part id, in slot order. */
+  partIds: readonly string[]
+  partIdToSlot: ReadonlyMap<string, number>
+  object: THREE.InstancedMesh
+  geometry: THREE.BufferGeometry
+  /** Triangles per instance (base geometry). */
+  triangleCount: number
+  instanceCount: number
+}
+
+/** Float32 bit pattern of one number, exact for hashing attribute bytes. */
+const floatBitsScratch = new Float32Array(1)
+const floatBitsView = new Int32Array(floatBitsScratch.buffer)
+
+function floatBits(value: number): number {
+  floatBitsScratch[0] = value
+  return floatBitsView[0]!
+}
+
+const instanceGeometrySignatureCache = new WeakMap<
+  THREE.BufferGeometry,
+  string
+>()
+
+/**
+ * Hash shortlist key for one derived geometry: attribute layout (name,
+ * itemSize, normalized flag, count) plus a 64-bit content hash and the
+ * draw-group layout. Matches are always confirmed by
+ * `instanceGeometryBytesEqual`; this only buckets candidates.
+ */
+export function instanceGeometrySignature(
+  derived: DerivedPartGeometry,
+): string {
+  const geometry = derived.geometry
+  const cached = instanceGeometrySignatureCache.get(geometry)
+  if (cached !== undefined) {
+    return cached
+  }
+  const names = Object.keys(geometry.attributes).sort()
+  const chunks: string[] = []
+  for (const name of names) {
+    const attribute = geometry.attributes[name] as THREE.BufferAttribute
+    const array = attribute.array as ArrayLike<number>
+    let laneA = 0x811c9dc5
+    let laneB = 0x9e3779b9
+    for (let index = 0; index < array.length; index += 1) {
+      const bits = floatBits(array[index]!)
+      laneA = Math.imul(laneA ^ bits, 0x01000193)
+      laneB = (laneB + bits) | 0
+      laneB = Math.imul(laneB ^ (laneB >>> 15), 0x85ebca6b)
+    }
+    chunks.push(
+      `${name}:${attribute.itemSize}:${attribute.normalized ? 1 : 0}:` +
+        `${attribute.count}:${array.length}:` +
+        `${(laneA >>> 0).toString(36)}:${(laneB >>> 0).toString(36)}`,
+    )
+  }
+  chunks.push(
+    `groups:${geometry.groups
+      .map((group) => `${group.start}/${group.count}/${group.materialIndex ?? -1}`)
+      .join(',')}`,
+  )
+  const signature = chunks.join('|')
+  instanceGeometrySignatureCache.set(geometry, signature)
+  return signature
+}
+
+function numberArraysEqual(
+  left: ArrayLike<number>,
+  right: ArrayLike<number>,
+): boolean {
+  if (left.length !== right.length) {
+    return false
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Full byte comparison of two derived geometries (attribute layout, every
+ * attribute value and the group ranges). Used after the hash shortlist so a
+ * collision can never merge unequal payloads.
+ */
+export function instanceGeometryBytesEqual(
+  left: DerivedPartGeometry,
+  right: DerivedPartGeometry,
+): boolean {
+  const leftGeometry = left.geometry
+  const rightGeometry = right.geometry
+  const leftNames = Object.keys(leftGeometry.attributes).sort()
+  const rightNames = Object.keys(rightGeometry.attributes).sort()
+  if (leftNames.length !== rightNames.length) {
+    return false
+  }
+  for (let index = 0; index < leftNames.length; index += 1) {
+    if (leftNames[index] !== rightNames[index]) {
+      return false
+    }
+  }
+  for (const name of leftNames) {
+    const a = leftGeometry.attributes[name] as THREE.BufferAttribute
+    const b = rightGeometry.attributes[name] as THREE.BufferAttribute
+    if (
+      a.itemSize !== b.itemSize ||
+      a.normalized !== b.normalized ||
+      a.count !== b.count ||
+      a.array.constructor !== b.array.constructor
+    ) {
+      return false
+    }
+    if (!numberArraysEqual(a.array as ArrayLike<number>, b.array as ArrayLike<number>)) {
+      return false
+    }
+  }
+  if (leftGeometry.groups.length !== rightGeometry.groups.length) {
+    return false
+  }
+  for (let index = 0; index < leftGeometry.groups.length; index += 1) {
+    const a = leftGeometry.groups[index]!
+    const b = rightGeometry.groups[index]!
+    if (
+      a.start !== b.start ||
+      a.count !== b.count ||
+      a.materialIndex !== b.materialIndex
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Effective render state that must match before parts may share one
+ * instance material: the derived material key (colour, sidedness, unlit,
+ * emissive, tint, alpha mode/cutoff, metallic/roughness) plus the native
+ * Three.js flags the material factory sets from it.
+ */
+function instanceMaterialStateKey(
+  info: DerivedMaterialInfo,
+  material: THREE.Material,
+): string {
+  return [
+    info.key,
+    material.side,
+    material.transparent ? 1 : 0,
+    material.depthWrite ? 1 : 0,
+    material.alphaTest,
+  ].join('|')
+}
+
+/**
+ * Only opaque single-material solid parts participate: no texture, no
+ * legacy unlit basic material, no blend/mask alpha, fully opaque base
+ * colour and the dithered-lighting shader (which carries the instanced
+ * rest path).
+ */
+function isEligibleInstanceMaterial(
+  info: DerivedMaterialInfo,
+  material: THREE.Material,
+): boolean {
+  if (info.textureId !== null || info.unlit) {
+    return false
+  }
+  if (info.alphaMode !== null && info.alphaMode !== 'OPAQUE') {
+    return false
+  }
+  if (info.baseColor[3] !== 255) {
+    return false
+  }
+  if (!(material instanceof THREE.ShaderMaterial)) {
+    return false
+  }
+  return material.uniforms.uRestMatrix !== undefined
+}
+
+const INSTANCE_TRANSFORM_TOLERANCE = 1e-4
+
+/**
+ * Whether a matrix is a supported instance transform: finite, orthogonal
+ * columns (no shear) with a positive determinant. Scale may be nonuniform —
+ * the instanced vertex shader divides normals by the squared column lengths,
+ * which is exactly the inverse-transpose for any R * S with per-axis scale.
+ * Mirrored (negative determinant) and sheared parts stay ordinary meshes.
+ */
+export function isSupportedInstanceTransform(matrix: THREE.Matrix4): boolean {
+  const e = matrix.elements
+  for (let index = 0; index < 16; index += 1) {
+    if (!Number.isFinite(e[index]!)) {
+      return false
+    }
+  }
+  const x0 = Math.hypot(e[0]!, e[1]!, e[2]!)
+  const x1 = Math.hypot(e[4]!, e[5]!, e[6]!)
+  const x2 = Math.hypot(e[8]!, e[9]!, e[10]!)
+  const principal = Math.max(x0, x1, x2)
+  if (!(principal > 1e-9) || !Number.isFinite(principal)) {
+    return false
+  }
+  const tolerance = principal * principal * INSTANCE_TRANSFORM_TOLERANCE
+  const dot01 = e[0]! * e[4]! + e[1]! * e[5]! + e[2]! * e[6]!
+  const dot02 = e[0]! * e[8]! + e[1]! * e[9]! + e[2]! * e[10]!
+  const dot12 = e[4]! * e[8]! + e[5]! * e[9]! + e[6]! * e[10]!
+  if (
+    Math.abs(dot01) > tolerance ||
+    Math.abs(dot02) > tolerance ||
+    Math.abs(dot12) > tolerance
+  ) {
+    return false
+  }
+  return matrix.determinant() > 0
+}
+
+function copyInstanceGeometry(
+  source: THREE.BufferGeometry,
+): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry()
+  for (const [name, attribute] of Object.entries(source.attributes)) {
+    const typed = attribute as THREE.BufferAttribute
+    const array = (typed.array as Float32Array).slice()
+    geometry.setAttribute(
+      name,
+      new THREE.BufferAttribute(array, typed.itemSize, typed.normalized),
+    )
+  }
+  for (const group of source.groups) {
+    geometry.addGroup(group.start, group.count, group.materialIndex)
+  }
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
+  return geometry
+}
+
+class LiveInstanceSlot implements InstanceSlot {
+  constructor(
+    private readonly batch: LiveInstanceBatch,
+    readonly slot: number,
+  ) {}
+
+  writePosedMatrix(matrix: THREE.Matrix4): void {
+    this.batch.writePosedMatrix(this.slot, matrix)
+  }
+
+  writeRestMatrix(matrix: THREE.Matrix4): void {
+    this.batch.writeRestMatrix(this.slot, matrix)
+  }
+}
+
+/**
+ * One shared InstancedMesh. Owns independent copies of the base geometry
+ * and material so disposal never touches a part's canonical resources.
+ */
+class LiveInstanceBatch {
+  readonly key: string
+  readonly object: THREE.InstancedMesh
+  readonly geometry: THREE.BufferGeometry
+  readonly material: THREE.Material
+  readonly slotToPartId: string[] = []
+  readonly partIdToSlot = new Map<string, number>()
+  readonly slots: LiveInstanceSlot[] = []
+  private readonly restAttribute: THREE.InstancedBufferAttribute
+  dirtyBounds = true
+
+  constructor(
+    key: string,
+    members: readonly PartObject[],
+    lighting: DitheredLightingState,
+    vertexSnap: VertexSnapState,
+  ) {
+    this.key = key
+    const reference = members[0]!
+    const referenceGeometry = reference.derived.geometry
+    const info = reference.derived.materials[0]!
+    this.geometry = copyInstanceGeometry(referenceGeometry)
+    this.restAttribute = new THREE.InstancedBufferAttribute(
+      new Float32Array(members.length * 16),
+      16,
+    )
+    this.geometry.setAttribute('instanceRestMatrix', this.restAttribute)
+    this.material = createMaterial(
+      info,
+      () => null,
+      lighting,
+      vertexSnap,
+      createRestTransformUniforms(),
+    )
+    if (info.twoSided) {
+      this.material.side = THREE.DoubleSide
+    }
+    this.object = new THREE.InstancedMesh(
+      this.geometry,
+      this.material,
+      members.length,
+    )
+    this.object.name = `InstanceBatch:${key}`
+    this.object.userData = { ...this.object.userData, instanceBatch: true }
+    this.object.matrixAutoUpdate = false
+    this.object.matrix.identity()
+    this.object.matrixWorldNeedsUpdate = true
+
+    members.forEach((member, slot) => {
+      const instanceSlot = new LiveInstanceSlot(this, slot)
+      this.slots.push(instanceSlot)
+      this.slotToPartId.push(member.partId)
+      this.partIdToSlot.set(member.partId, slot)
+      member.instance = instanceSlot
+      this.writePosedMatrix(slot, member.object.matrix)
+      this.writeRestMatrix(slot, member.restMatrix)
+    })
+    this.object.computeBoundingSphere()
+    this.dirtyBounds = false
+  }
+
+  get triangleCount(): number {
+    const position = this.geometry.getAttribute('position')
+    return position === undefined ? 0 : position.count / 3
+  }
+
+  matches(members: readonly PartObject[]): boolean {
+    if (members.length !== this.slotToPartId.length) {
+      return false
+    }
+    for (let slot = 0; slot < members.length; slot += 1) {
+      if (members[slot]!.partId !== this.slotToPartId[slot]) {
+        return false
+      }
+    }
+    return true
+  }
+
+  writePosedMatrix(slot: number, matrix: THREE.Matrix4): void {
+    this.object.setMatrixAt(slot, matrix)
+    this.object.instanceMatrix.needsUpdate = true
+    this.dirtyBounds = true
+  }
+
+  writeRestMatrix(slot: number, matrix: THREE.Matrix4): void {
+    matrix.toArray(this.restAttribute.array as Float32Array, slot * 16)
+    this.restAttribute.needsUpdate = true
+  }
+
+  refreshBounds(): void {
+    if (!this.dirtyBounds) {
+      return
+    }
+    this.object.computeBoundingSphere()
+    this.dirtyBounds = false
+  }
+
+  dispose(): void {
+    this.object.removeFromParent()
+    this.object.dispose()
+    this.geometry.dispose()
+    this.material.dispose()
+  }
+}
+
 /** Build a renderable, raycastable mesh from one document part. */
 export function createPartObject(
   part: PartRecord,
@@ -1537,8 +1926,17 @@ export class DocumentScene {
     readonly overrides: ReadonlyMap<string, PoseOverrideSnapshot>
   } | null = null
   private outlinesEnabled: boolean
+  private readonly instanceBatching: boolean
   private guideSignature = ''
   private readonly parts = new Map<string, PartObject>()
+  /**
+   * l5j.2 instance batches by stable key. Batched parts keep their canonical
+   * mesh in `detachedRoot` (never rendered or raycast) so the single
+   * InstancedMesh is the only draw for that geometry set.
+   */
+  private readonly batches = new Map<string, LiveInstanceBatch>()
+  private readonly batchByObject = new WeakMap<THREE.Object3D, LiveInstanceBatch>()
+  private readonly detachedRoot = new THREE.Group()
   private readonly textures = new TextureCache()
   private readonly lighting: DitheredLightingState
   private readonly vertexSnap: VertexSnapState
@@ -1727,14 +2125,22 @@ export class DocumentScene {
       previewOverrides?: ReadonlyMap<string, THREE.Texture>
       /** R13: show the R11 crease/boundary edge outlines in the viewport. */
       outlines?: boolean
+      /**
+       * l5j.2: group eligible repeated parts into InstancedMesh batches.
+       * Viewport-only; physical export captures pass false so their render
+       * graph keeps one canonical mesh per part.
+       */
+      instanceBatching?: boolean
     } = {},
   ) {
     this.outlinesEnabled = options.outlines ?? false
+    this.instanceBatching = options.instanceBatching ?? true
     this.outlineRoot.name = 'DocumentOutlines'
     if (options.previewOverrides !== undefined) {
       this.previewOverrides = options.previewOverrides
     }
     this.root.name = 'DocumentScene'
+    this.detachedRoot.name = 'DocumentSceneDetached'
     this.lighting = createDitheredLightingState(
       options.ditheredLighting ?? true,
     )
@@ -1746,6 +2152,94 @@ export class DocumentScene {
 
   getPartObject(partId: string): PartObject | undefined {
     return this.parts.get(partId)
+  }
+
+  /** Number of visible logical parts (independent of instance batching). */
+  get partCount(): number {
+    return this.parts.size
+  }
+
+  /** Live instance batches in reconciliation order (tests/probes). */
+  instanceBatchViews(): InstanceBatchView[] {
+    return [...this.batches.values()].map((batch) => ({
+      key: batch.key,
+      partIds: [...batch.slotToPartId],
+      partIdToSlot: new Map(batch.partIdToSlot),
+      object: batch.object,
+      geometry: batch.geometry,
+      triangleCount: batch.triangleCount,
+      instanceCount: batch.slotToPartId.length,
+    }))
+  }
+
+  /** Instance slot for a batched part, or null when it renders ordinarily. */
+  instanceSlotForPart(partId: string): number | null {
+    const partObject = this.parts.get(partId)
+    return partObject?.instance?.slot ?? null
+  }
+
+  /**
+   * Draw submissions implied by the render root: one per InstancedMesh
+   * batch (its shared geometry groups) plus each ordinary part mesh's
+   * coalesced material groups. Bounds, picking and overlays never count.
+   */
+  renderSubmissionCount(): number {
+    let submissions = 0
+    for (const child of this.root.children) {
+      const mesh = child as THREE.Mesh
+      const groups = mesh.geometry?.groups
+      submissions += groups !== undefined && groups.length > 0 ? groups.length : 1
+    }
+    return submissions
+  }
+
+  /**
+   * Resolve an intersection's part id through the ordinary part mesh's
+   * userData or the InstancedMesh's stable slot map. Returns null for
+   * editor-only objects and stale instance slots.
+   */
+  partIdForIntersection(intersection: THREE.Intersection): string | null {
+    const direct = intersection.object.userData.partId
+    if (typeof direct === 'string') {
+      return direct
+    }
+    const batch = this.batchByObject.get(intersection.object)
+    const instanceId = intersection.instanceId
+    if (batch === undefined || instanceId === undefined) {
+      return null
+    }
+    return batch.slotToPartId[instanceId] ?? null
+  }
+
+  /**
+   * One hit-resolution path for selection, paint, eyedropper and Shape
+   * tools. Ordinary hits use the object's inverse world matrix; instance
+   * hits recover the geometry-local point from the slot's instance matrix
+   * and resolve the face through that part's original triangle map.
+   */
+  readHit(intersection: THREE.Intersection): PartHit | null {
+    const partId = this.partIdForIntersection(intersection)
+    if (partId === null) {
+      return null
+    }
+    const partObject = this.parts.get(partId)
+    if (partObject === undefined) {
+      return null
+    }
+    const batch = this.batchByObject.get(intersection.object)
+    let localPoint: THREE.Vector3 | undefined
+    if (batch !== undefined && intersection.instanceId !== undefined) {
+      const instanceMatrix = new THREE.Matrix4()
+      batch.object.getMatrixAt(intersection.instanceId, instanceMatrix)
+      const batchMatrixWorld = intersection.object.matrixWorld
+      const worldMatrix = new THREE.Matrix4().multiplyMatrices(
+        batchMatrixWorld,
+        instanceMatrix,
+      )
+      worldMatrix.invert()
+      localPoint = intersection.point.clone().applyMatrix4(worldMatrix)
+    }
+    return readPartHit(intersection, partObject.derived, localPoint)
   }
 
   /**
@@ -1938,6 +2432,148 @@ export class DocumentScene {
     this.visibleBoundsDirty = true
   }
 
+  /** Whether a part's current render state can join an instance batch. */
+  private instanceEligibilityKey(partObject: PartObject): string | null {
+    const derived = partObject.derived
+    if (derived.triangles.length === 0 || derived.materials.length !== 1) {
+      return null
+    }
+    const info = derived.materials[0]!
+    const material = partObject.materials[0]
+    if (material === undefined || !isEligibleInstanceMaterial(info, material)) {
+      return null
+    }
+    if (
+      !isSupportedInstanceTransform(partObject.object.matrix) ||
+      !isSupportedInstanceTransform(partObject.restMatrix)
+    ) {
+      return null
+    }
+    return `${instanceGeometrySignature(derived)}|${instanceMaterialStateKey(info, material)}`
+  }
+
+  /**
+   * Reconcile instance membership with the current visible parts. Desired
+   * groups are hash-shortlisted then byte-compared; only 2+ byte-identical
+   * members become a batch, and an existing batch is reused in place when
+   * its slot order is unchanged. Every batched part's canonical mesh moves
+   * to the detached root; every ordinary part returns to the render root.
+   */
+  private reconcileInstances(): boolean {
+    if (!this.instanceBatching) {
+      if (this.batches.size === 0) {
+        return false
+      }
+      for (const [key, batch] of [...this.batches]) {
+        this.disposeBatch(key, batch)
+      }
+      return true
+    }
+    let changed = false
+    const buckets = new Map<string, PartObject[]>()
+    for (const partObject of this.parts.values()) {
+      const key = this.instanceEligibilityKey(partObject)
+      if (key === null) {
+        continue
+      }
+      const bucket = buckets.get(key)
+      if (bucket === undefined) {
+        buckets.set(key, [partObject])
+      } else {
+        bucket.push(partObject)
+      }
+    }
+
+    const desired = new Map<string, PartObject[]>()
+    for (const [baseKey, members] of buckets) {
+      const clusters: PartObject[][] = []
+      for (const member of members) {
+        let matched = false
+        for (const cluster of clusters) {
+          if (
+            instanceGeometryBytesEqual(cluster[0]!.derived, member.derived)
+          ) {
+            cluster.push(member)
+            matched = true
+            break
+          }
+        }
+        if (!matched) {
+          clusters.push([member])
+        }
+      }
+      for (let index = 0; index < clusters.length; index += 1) {
+        const cluster = clusters[index]!
+        if (cluster.length < 2) {
+          continue
+        }
+        const key = clusters.length === 1 ? baseKey : `${baseKey}#${index}`
+        desired.set(key, cluster)
+      }
+    }
+
+    for (const partObject of this.parts.values()) {
+      partObject.instance = undefined
+    }
+
+    const reused = new Set<string>()
+    for (const [key, batch] of [...this.batches]) {
+      const members = desired.get(key)
+      if (members !== undefined && batch.matches(members)) {
+        for (let slot = 0; slot < members.length; slot += 1) {
+          const member = members[slot]!
+          const instanceSlot = batch.slots[slot]!
+          member.instance = instanceSlot
+          batch.writePosedMatrix(slot, member.object.matrix)
+          batch.writeRestMatrix(slot, member.restMatrix)
+        }
+        reused.add(key)
+        continue
+      }
+      this.disposeBatch(key, batch)
+      changed = true
+    }
+
+    for (const [key, members] of desired) {
+      if (reused.has(key)) {
+        continue
+      }
+      const batch = new LiveInstanceBatch(
+        key,
+        members,
+        this.lighting,
+        this.vertexSnap,
+      )
+      this.batches.set(key, batch)
+      this.batchByObject.set(batch.object, batch)
+      this.root.add(batch.object)
+      changed = true
+    }
+
+    for (const partObject of this.parts.values()) {
+      const target =
+        partObject.instance === undefined ? this.root : this.detachedRoot
+      if (partObject.object.parent !== target) {
+        partObject.object.removeFromParent()
+        target.add(partObject.object)
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  private disposeBatch(key: string, batch: LiveInstanceBatch): void {
+    this.batches.delete(key)
+    this.batchByObject.delete(batch.object)
+    batch.dispose()
+  }
+
+  private refreshInstanceBounds(): void {
+    for (const batch of this.batches.values()) {
+      batch.refreshBounds()
+    }
+  }
+
   sync(
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
@@ -2042,7 +2678,7 @@ export class DocumentScene {
       })
 
       if (existing !== undefined) {
-        this.root.remove(existing.object)
+        existing.object.removeFromParent()
         existing.dispose()
       }
 
@@ -2054,7 +2690,7 @@ export class DocumentScene {
 
     for (const [partId, partObject] of [...this.parts]) {
       if (!nextPartIds.has(partId)) {
-        this.root.remove(partObject.object)
+        partObject.object.removeFromParent()
         partObject.dispose()
         this.parts.delete(partId)
         // F09: removals (deleted or newly hidden) drop the bounds
@@ -2075,9 +2711,14 @@ export class DocumentScene {
     ) {
       sceneChanged = true
     }
+    if (this.reconcileInstances()) {
+      sceneChanged = true
+    }
+    this.refreshInstanceBounds()
 
     if (sceneChanged) {
       this.root.updateMatrixWorld(true)
+      this.detachedRoot.updateMatrixWorld(true)
     }
     this.refreshPartBoundsCache(boundsChangedPartIds)
     this.rememberPoseInputs(groupsById, poseOverrides)
@@ -2262,19 +2903,26 @@ export class DocumentScene {
     }
     if (changed) {
       this.root.updateMatrixWorld(true)
+      this.detachedRoot.updateMatrixWorld(true)
       this.guidesRoot.updateMatrixWorld(true)
       this.outlineRoot.updateMatrixWorld(true)
     }
+    this.refreshInstanceBounds()
     this.refreshPartBoundsCache(boundsChangedPartIds)
     this.rememberPoseInputs(groupsById, poseOverrides)
   }
 
   dispose(): void {
+    for (const batch of this.batches.values()) {
+      batch.dispose()
+    }
+    this.batches.clear()
     for (const partObject of this.parts.values()) {
-      this.root.remove(partObject.object)
+      partObject.object.removeFromParent()
       partObject.dispose()
     }
     this.parts.clear()
+    this.detachedRoot.clear()
     for (const child of [...this.guidesRoot.children]) {
       this.guidesRoot.remove(child)
       disposeObjectTree(child)

@@ -1096,6 +1096,12 @@ uniform mat4 uRestMatrix;
 uniform mat3 uRestNormalMatrix;
 
 attribute vec3 geometricNormal;
+// l5j.2 instanced rest transform: one committed rest matrix per instance,
+// bound only for InstancedMesh batches (USE_INSTANCING). Ordinary meshes
+// keep the per-part uRestMatrix path below unchanged.
+#ifdef USE_INSTANCING
+attribute mat4 instanceRestMatrix;
+#endif
 
 varying vec2 vUv;
 varying vec3 vViewNormal;
@@ -1109,6 +1115,45 @@ varying vec3 vRestGeometricNormal;
 
 void main() {
   vUv = uv;
+  vObjectNormal = normal;
+  vObjectGeometricNormal = geometricNormal;
+  // D02 rest frame: same geometric-normal fallback as the legacy solid
+  // path (geometricNormal, else the lighting normal), transformed by the
+  // rest inverse-transpose so plane selection reads rest-space orientation.
+  vec3 restNormalSource = dot(geometricNormal, geometricNormal) < 1e-6 ? normal : geometricNormal;
+#ifdef USE_INSTANCING
+  // l5j.2 instance path. Inverse-transpose of an orthogonal-column instance
+  // matrix: divide the normal by the squared column lengths, then
+  // rotate/scale. Handles uniform and per-axis (nonuniform) committed scales
+  // as well as posed nonuniform scales. Rest positions stay committed-world
+  // (capture transforms never enter), matching the ordinary uRestMatrix path
+  // exactly.
+  mat3 instanceBasis = mat3(instanceMatrix);
+  vec3 instanceSquared = vec3(
+    dot(instanceBasis[0], instanceBasis[0]),
+    dot(instanceBasis[1], instanceBasis[1]),
+    dot(instanceBasis[2], instanceBasis[2])
+  );
+  vec3 instanceNormal = instanceBasis * (normal / instanceSquared);
+  mat3 restBasis = mat3(instanceRestMatrix);
+  vec3 restSquared = vec3(
+    dot(restBasis[0], restBasis[0]),
+    dot(restBasis[1], restBasis[1]),
+    dot(restBasis[2], restBasis[2])
+  );
+  mat4 objectMatrix = modelMatrix * instanceMatrix;
+  vViewNormal = normalize(normalMatrix * instanceNormal);
+  vec3 modelAxisScale = vec3(
+    length(objectMatrix[0].xyz),
+    length(objectMatrix[1].xyz),
+    length(objectMatrix[2].xyz)
+  );
+  vDitherPosition = position * modelAxisScale;
+  vWorldPosition = (objectMatrix * vec4(position, 1.0)).xyz;
+  vRestPosition = (instanceRestMatrix * vec4(position, 1.0)).xyz;
+  vRestGeometricNormal = restBasis * (restNormalSource / restSquared);
+  vec4 viewPosition = modelViewMatrix * (instanceMatrix * vec4(position, 1.0));
+#else
   vViewNormal = normalize(normalMatrix * normal);
   vec3 modelAxisScale = vec3(
     length(modelMatrix[0].xyz),
@@ -1117,16 +1162,10 @@ void main() {
   );
   vDitherPosition = position * modelAxisScale;
   vWorldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
-  vObjectNormal = normal;
-  vObjectGeometricNormal = geometricNormal;
-  // D02 rest frame: same geometric-normal fallback as the legacy solid
-  // path (geometricNormal, else the lighting normal), transformed by the
-  // rest inverse-transpose so plane selection reads rest-space orientation.
-  vec3 restNormalSource = dot(geometricNormal, geometricNormal) < 1e-6 ? normal : geometricNormal;
   vRestPosition = (uRestMatrix * vec4(position, 1.0)).xyz;
   vRestGeometricNormal = uRestNormalMatrix * restNormalSource;
-
   vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+#endif
   vViewPosition = viewPosition.xyz;
   vec4 clipPosition = projectionMatrix * viewPosition;
 ${VERTEX_SNAP_GLSL}
