@@ -2,14 +2,17 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
 import {
   createGroup,
   createIdentityTransform,
   createPart,
   createProject,
+  socketOf,
   type ProjectDocument,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
+import { resolveClipTracks, sampleClipPose } from '../editor/animationPose'
 import { decodeProjectArchive } from '../storage/projectArchive'
 import {
   buildGroupLookup,
@@ -18,6 +21,7 @@ import {
   type NodePoseOverride,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
+import { pickPart } from './meshGeometry'
 import {
   DocumentScene,
   boundsStats,
@@ -660,5 +664,743 @@ describe('Meridian colony draw runs (l5j.1)', () => {
     expect(triangles).toBe(COLONY_TRIANGLES)
     expect(drawRuns).toBeGreaterThan(0)
     expect(drawRuns).toBeLessThanOrEqual(MAX_DRAW_RUNS)
+  })
+})
+
+/**
+ * l5j.4 shared-ancestor memoization: deterministic composition counters
+ * are the gate. One pose update builds the group lookup once and
+ * composes each needed ancestor group world matrix at most once on a
+ * valid hierarchy; unchanged parts keep zero box transforms. Timings
+ * below are evidence only.
+ */
+const MEMO_ROOT = 'l5j4-root'
+const MEMO_MID = 'l5j4-mid'
+const MEMO_LEAF = 'l5j4-leaf'
+const MEMO_EMPTY = 'l5j4-empty'
+const MEMO_HIDDEN = 'l5j4-hidden'
+
+function memoDocument(partCount = 100): ProjectDocument {
+  const groups = [
+    createGroup({ id: MEMO_ROOT, name: 'Root' }),
+    createGroup({
+      id: MEMO_MID,
+      name: 'Mid',
+      parentGroupId: MEMO_ROOT,
+      transform: { ...createIdentityTransform(), position: { x: 2, y: 0, z: 0 } },
+    }),
+    createGroup({
+      id: MEMO_LEAF,
+      name: 'Leaf',
+      parentGroupId: MEMO_MID,
+      transform: { ...createIdentityTransform(), position: { x: 0, y: 1, z: 0 } },
+    }),
+    // Empty group: never needed by any part chain.
+    createGroup({ id: MEMO_EMPTY, name: 'Empty', parentGroupId: MEMO_LEAF }),
+  ]
+  const parentFor = (index: number): string | null =>
+    index < partCount * 0.5
+      ? MEMO_LEAF
+      : index < partCount * 0.75
+        ? MEMO_MID
+        : null
+  const parts = Array.from({ length: partCount }, (_, index) =>
+    createPart({
+      id: `l5j4-part-${index}`,
+      name: `Part ${index}`,
+      parentGroupId: parentFor(index),
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: index * 3, y: 0.5, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: `l5j4-part-${index}` }),
+    }),
+  )
+  parts.push(
+    createPart({
+      id: MEMO_HIDDEN,
+      name: 'Hidden',
+      parentGroupId: MEMO_LEAF,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: -31, y: 0.5, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: MEMO_HIDDEN }),
+    }),
+  )
+  return createProject({
+    id: 'l5j4-memo',
+    name: 'l5j4 memo',
+    groups,
+    parts,
+  })
+}
+
+function resetPoseCounters(): void {
+  sceneMathStats.parentLookupBuilds = 0
+  sceneMathStats.groupWorldCompositions = 0
+  boundsStats.boxTransforms = 0
+}
+
+function expectMatrixElementsClose(
+  actual: readonly number[],
+  expected: readonly number[],
+  digits = 10,
+): void {
+  expect(actual.length).toBe(expected.length)
+  actual.forEach((value, index) =>
+    expect(value, `element ${index}`).toBeCloseTo(expected[index]!, digits),
+  )
+}
+
+/** Every synced part's matrix still equals the uncached per-part walk. */
+function expectLegacyMatrices(
+  scene: DocumentScene,
+  document: ProjectDocument,
+  pose: PoseOverrideMap | undefined,
+): void {
+  const lookup = buildGroupLookup(document)
+  for (const part of document.parts) {
+    const partObject = scene.getPartObject(part.id)
+    if (partObject === undefined) {
+      continue
+    }
+    expectMatrixElementsClose(
+      partObject.object.matrix.elements,
+      createPartWorldMatrix(part, document, pose, lookup).elements,
+    )
+  }
+}
+
+/** Ancestor-hop count the pre-l5j.4 per-part walk would have composed. */
+function countLegacyChainCompositions(
+  document: ProjectDocument,
+  pose: PoseOverrideMap | undefined,
+): number {
+  const lookup = new Map(document.groups.map((group) => [group.id, group]))
+  let total = 0
+  for (const part of document.parts) {
+    const affected = pose?.has(part.id) === true
+    let chainIds: string[] = []
+    {
+      const seen = new Set<string>([part.id])
+      let parentId = part.parentGroupId
+      while (parentId !== null && !seen.has(parentId)) {
+        seen.add(parentId)
+        const group = lookup.get(parentId)
+        if (group === undefined) {
+          break
+        }
+        chainIds.push(group.id)
+        if (pose?.has(group.id) === true) {
+          // Affected flag needs the completed chain below; recompute after.
+        }
+        parentId = group.parentGroupId
+      }
+    }
+    let isAffected = affected
+    for (const groupId of chainIds) {
+      if (pose?.has(groupId) === true) {
+        isAffected = true
+      }
+    }
+    if (isAffected) {
+      total += chainIds.length
+    }
+  }
+  return total
+}
+
+/**
+ * Ancestor groups one pose update can touch: chains of parts whose own
+ * or ancestor override is present, plus every socket group chain (the
+ * guide signature composes those). Each id must be composed at most once.
+ */
+function collectNeededGroups(
+  document: ProjectDocument,
+  pose: PoseOverrideMap | undefined,
+): Set<string> {
+  const lookup = new Map(document.groups.map((group) => [group.id, group]))
+  const needed = new Set<string>()
+  const chainOf = (selfId: string, parentGroupId: string | null) => {
+    const chain: string[] = []
+    const seen = new Set<string>([selfId])
+    let parentId = parentGroupId
+    while (parentId !== null && !seen.has(parentId)) {
+      seen.add(parentId)
+      const group = lookup.get(parentId)
+      if (group === undefined) {
+        break
+      }
+      chain.push(group.id)
+      parentId = group.parentGroupId
+    }
+    return chain
+  }
+  for (const part of document.parts) {
+    const chain = chainOf(part.id, part.parentGroupId)
+    const affected =
+      pose?.has(part.id) === true ||
+      chain.some((groupId) => pose?.has(groupId) === true)
+    if (affected) {
+      for (const groupId of chain) {
+        needed.add(groupId)
+      }
+    }
+  }
+  for (const group of document.groups) {
+    if (socketOf(group) === null) {
+      continue
+    }
+    needed.add(group.id)
+    for (const groupId of chainOf(group.id, group.parentGroupId)) {
+      needed.add(groupId)
+    }
+  }
+  return needed
+}
+
+function pickSignature(
+  scene: DocumentScene,
+  partId: string,
+): { partId: string; faceId: string; point: { x: number; y: number; z: number } } | null {
+  const partObject = scene.getPartObject(partId)
+  if (partObject === undefined) {
+    return null
+  }
+  partObject.object.updateMatrixWorld(true)
+  const origin = new THREE.Vector3().setFromMatrixPosition(
+    partObject.object.matrixWorld,
+  )
+  origin.z += 5
+  const raycaster = new THREE.Raycaster(
+    origin,
+    new THREE.Vector3(0, 0, -1),
+  )
+  const hit = pickPart(raycaster, partObject.object, partObject.derived)
+  if (hit === null) {
+    return null
+  }
+  return { partId: hit.partId, faceId: hit.faceId, point: hit.point }
+}
+
+function outlinePositions(scene: DocumentScene): number[] {
+  const lines = scene.outlineRoot.children[0] as
+    | THREE.LineSegments
+    | undefined
+  if (lines === undefined) {
+    return []
+  }
+  return Array.from(
+    lines.geometry.getAttribute('position').array as ArrayLike<number>,
+  )
+}
+
+describe('shared ancestor memo during pose updates (l5j.4)', () => {
+  it('composes each needed ancestor once for 1% and 100% moving parts, mixed tracks and unchanged poses', () => {
+    const document = memoDocument(100)
+    const scene = new DocumentScene()
+    scene.setHiddenPartIds(new Set([MEMO_HIDDEN]))
+    scene.sync(document)
+
+    const visibleParts = document.parts.filter(
+      (part) => part.id !== MEMO_HIDDEN,
+    )
+    // Settle at rest: sync already remembers the rest-chain snapshot.
+    scene.applyPose(document)
+
+    // 1% moving: one leaf child pays root + mid + leaf exactly once.
+    const sparse = xPose([[visibleParts[0]!.id, 5]])
+    resetPoseCounters()
+    scene.applyPose(document, sparse)
+    expect(sceneMathStats.parentLookupBuilds).toBe(1)
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+    expect(boundsStats.boxTransforms).toBe(1)
+    expect(countLegacyChainCompositions(document, sparse)).toBe(3)
+
+    // Same numbers in fresh objects: zero compositions, zero boxes.
+    resetPoseCounters()
+    scene.applyPose(document, xPose([[visibleParts[0]!.id, 5]]))
+    expect(sceneMathStats.parentLookupBuilds).toBe(1)
+    expect(sceneMathStats.groupWorldCompositions).toBe(0)
+    expect(boundsStats.boxTransforms).toBe(0)
+
+    // 100% moving across all three ancestor depths: still three groups.
+    const all = xPose(visibleParts.map((part, index) => [part.id, index * 0.1] as const))
+    resetPoseCounters()
+    scene.applyPose(document, all)
+    expect(sceneMathStats.parentLookupBuilds).toBe(1)
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+    expect(boundsStats.boxTransforms).toBe(visibleParts.length)
+    expect(countLegacyChainCompositions(document, all)).toBe(50 * 3 + 25 * 2)
+
+    // Mixed group + child tracks: descendants of mid recompose once each
+    // ancestor; root-level parts stay skipped (zero boxes).
+    scene.applyPose(document) // settle back to rest first
+    const mixed = new Map<string, NodePoseOverride>([
+      [
+        MEMO_MID,
+        {
+          position: { x: 4, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+      [
+        visibleParts[0]!.id,
+        {
+          position: { x: 0, y: 2, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    resetPoseCounters()
+    scene.applyPose(document, mixed)
+    expect(sceneMathStats.parentLookupBuilds).toBe(1)
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+    expect(boundsStats.boxTransforms).toBe(75)
+
+    // Group-only track: same three ancestors, zero part-level overrides.
+    scene.applyPose(document) // settle back to rest first
+    const groupOnly = new Map<string, NodePoseOverride>([
+      [
+        MEMO_ROOT,
+        {
+          position: { x: -2, y: 0, z: 3 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    resetPoseCounters()
+    scene.applyPose(document, groupOnly)
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+    expect(boundsStats.boxTransforms).toBe(75)
+    expectLegacyMatrices(scene, document, groupOnly)
+
+    scene.dispose()
+  })
+
+  it('covers hidden parts, empty groups, changed geometry and resync without stale matrices', () => {
+    const document = memoDocument(100)
+    const scene = new DocumentScene()
+    const hidden = new Set([MEMO_HIDDEN])
+    scene.setHiddenPartIds(hidden)
+    scene.sync(document)
+    expect(scene.getPartObject(MEMO_HIDDEN)).toBeUndefined()
+
+    const visibleParts = document.parts.filter(
+      (part) => part.id !== MEMO_HIDDEN,
+    )
+    const pose = new Map<string, NodePoseOverride>([
+      [
+        MEMO_MID,
+        {
+          position: { x: 4, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+      [
+        visibleParts[1]!.id,
+        {
+          position: { x: 0, y: 2, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    resetPoseCounters()
+    scene.applyPose(document, pose)
+    expect(sceneMathStats.parentLookupBuilds).toBe(1)
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+    // 75 visible descendants of mid/leaf; the hidden leaf part stays out.
+    expect(boundsStats.boxTransforms).toBe(75)
+    expect(scene.getPartWorldBounds(MEMO_HIDDEN)).toBeNull()
+    expectLegacyMatrices(scene, document, pose)
+
+    // Changed geometry: rebuild one visible leaf part, resync, then pose.
+    const resized = {
+      ...visibleParts[0]!,
+      mesh: {
+        ...visibleParts[0]!.mesh,
+        vertices: visibleParts[0]!.mesh.vertices.map((vertex) => ({
+          ...vertex,
+          position: {
+            x: vertex.position.x * 3,
+            y: vertex.position.y * 3,
+            z: vertex.position.z * 3,
+          },
+        })),
+      },
+    }
+    const resizedDocument: ProjectDocument = {
+      ...document,
+      parts: document.parts.map((part) =>
+        part.id === resized.id ? resized : part,
+      ),
+    }
+    scene.sync(resizedDocument)
+    const coldResized = new DocumentScene()
+    coldResized.setHiddenPartIds(hidden)
+    coldResized.sync(resizedDocument)
+    expectBoxEqual(scene.visibleBounds(), coldResized.visibleBounds())
+    expectBoxEqual(
+      scene.getPartWorldBounds(resized.id),
+      coldResized.getPartWorldBounds(resized.id),
+    )
+    coldResized.dispose()
+
+    resetPoseCounters()
+    scene.applyPose(resizedDocument, pose)
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+    expectLegacyMatrices(scene, resizedDocument, pose)
+
+    // Structural resync: reparent one part from leaf to mid and move the
+    // root's rest transform; the new frame composes from fresh records.
+    const reparented = {
+      ...visibleParts[0]!,
+      parentGroupId: MEMO_MID,
+    }
+    const movedGroups = resizedDocument.groups.map((group) =>
+      group.id === MEMO_ROOT
+        ? {
+            ...group,
+            position: { x: 10, y: 0, z: 0 },
+          }
+        : group,
+    )
+    const restructured: ProjectDocument = {
+      ...resizedDocument,
+      groups: movedGroups,
+      parts: resizedDocument.parts.map((part) =>
+        part.id === reparented.id ? reparented : part,
+      ),
+    }
+    scene.sync(restructured)
+    const coldRestructured = new DocumentScene()
+    coldRestructured.setHiddenPartIds(hidden)
+    coldRestructured.sync(restructured)
+    coldRestructured.applyPose(restructured, pose)
+    scene.applyPose(restructured, pose)
+    expectBoxEqual(scene.visibleBounds(), coldRestructured.visibleBounds())
+    for (const part of restructured.parts) {
+      expectBoxEqual(
+        scene.getPartWorldBounds(part.id),
+        coldRestructured.getPartWorldBounds(part.id),
+      )
+    }
+    expectLegacyMatrices(scene, restructured, pose)
+    coldRestructured.dispose()
+    scene.dispose()
+  })
+
+  it('keeps missing-ancestor and cyclic chains at their cold-rebuild matrices', () => {
+    const orphan = createGroup({
+      id: 'l5j4-orphan',
+      name: 'Orphan',
+      parentGroupId: 'l5j4-missing',
+      transform: { ...createIdentityTransform(), position: { x: 3, y: 0, z: 0 } },
+    })
+    const orphanPart = createPart({
+      id: 'l5j4-orphan-part',
+      name: 'Orphan part',
+      parentGroupId: orphan.id,
+      transform: { ...createIdentityTransform(), position: { x: 1, y: 0, z: 0 } },
+      mesh: createBoxMesh({ idPrefix: 'l5j4-orphan-part' }),
+    })
+    const cycleA = createGroup({
+      id: 'l5j4-cycle-a',
+      name: 'Cycle A',
+      parentGroupId: 'l5j4-cycle-b',
+      transform: { ...createIdentityTransform(), position: { x: 1, y: 0, z: 0 } },
+    })
+    const cycleB = createGroup({
+      id: 'l5j4-cycle-b',
+      name: 'Cycle B',
+      parentGroupId: 'l5j4-cycle-a',
+      transform: { ...createIdentityTransform(), position: { x: 0, y: 2, z: 0 } },
+    })
+    const cyclePart = createPart({
+      id: 'l5j4-cycle-part',
+      name: 'Cycle part',
+      parentGroupId: cycleA.id,
+      transform: { ...createIdentityTransform(), position: { x: 0, y: 0, z: 4 } },
+      mesh: createBoxMesh({ idPrefix: 'l5j4-cycle-part' }),
+    })
+    const document = createProject({
+      id: 'l5j4-malformed',
+      name: 'Malformed chains',
+      groups: [orphan, cycleA, cycleB],
+      parts: [orphanPart, cyclePart],
+    })
+    const scene = new DocumentScene()
+    scene.sync(document)
+
+    const pose = new Map<string, NodePoseOverride>([
+      [
+        orphan.id,
+        {
+          position: { x: 6, y: 1, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+      [
+        cycleB.id,
+        {
+          position: { x: 0, y: 4, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    resetPoseCounters()
+    scene.applyPose(document, pose)
+    expect(sceneMathStats.parentLookupBuilds).toBe(1)
+    // Missing ancestor ends the chain in one composed group; the cycle
+    // chain falls back to the exact legacy walk (no memo entries).
+    expect(sceneMathStats.groupWorldCompositions).toBe(1)
+    expectLegacyMatrices(scene, document, pose)
+
+    const cold = new DocumentScene()
+    cold.sync(document)
+    cold.applyPose(document, pose)
+    expectBoxEqual(scene.visibleBounds(), cold.visibleBounds())
+    for (const part of document.parts) {
+      expectBoxEqual(
+        scene.getPartWorldBounds(part.id),
+        cold.getPartWorldBounds(part.id),
+      )
+    }
+    cold.dispose()
+    scene.dispose()
+  })
+
+  it('matches a cold rebuild for posed matrices, bounds, outlines, picks and boundsVersion', () => {
+    const document = memoDocument(40)
+    const scene = new DocumentScene({ outlines: true })
+    scene.sync(document)
+    const visibleParts = document.parts.filter(
+      (part) => part.id !== MEMO_HIDDEN,
+    )
+
+    // Poses 1 and 2: direct part and group tracks.
+    const firstPose = xPose(visibleParts.map((part, index) => [part.id, index * 0.2] as const))
+    scene.applyPose(document, firstPose)
+    const secondPose = new Map<string, NodePoseOverride>([
+      [
+        MEMO_LEAF,
+        {
+          position: { x: -3, y: 2, z: 0 },
+          rotation: { x: 0, y: 0.5, z: 0, w: 0.8660254037844386 },
+        },
+      ],
+      [
+        visibleParts[0]!.id,
+        {
+          position: { x: 0, y: 0, z: 6 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    scene.applyPose(document, secondPose)
+    // Final pose touches every chain so both scenes recompose all parts.
+    const finalPose = new Map<string, NodePoseOverride>([
+      [
+        MEMO_MID,
+        {
+          position: { x: 5, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1.5, y: 1.5, z: 1.5 },
+        },
+      ],
+      ...visibleParts.map(
+        (part, index) =>
+          [
+            part.id,
+            {
+              position: { x: index * 0.05, y: 0, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+            },
+          ] as const,
+      ),
+    ])
+    scene.applyPose(document, finalPose)
+
+    const cold = new DocumentScene({ outlines: true })
+    cold.sync(document)
+    cold.applyPose(document, finalPose)
+
+    // Posed matrices equal both the fresh cold scene and the uncached walk.
+    for (const part of document.parts) {
+      const warm = scene.getPartObject(part.id)
+      const rebuilt = cold.getPartObject(part.id)
+      expect(warm).toBeDefined()
+      expect(rebuilt).toBeDefined()
+      expectMatrixElementsClose(
+        warm!.object.matrix.elements,
+        rebuilt!.object.matrix.elements,
+        12,
+      )
+    }
+    expectLegacyMatrices(scene, document, finalPose)
+
+    // Visible bounds and every per-part box agree.
+    expectBoxEqual(scene.visibleBounds(), cold.visibleBounds())
+    for (const part of document.parts) {
+      expectBoxEqual(
+        scene.getPartWorldBounds(part.id),
+        cold.getPartWorldBounds(part.id),
+      )
+    }
+
+    // Outlines rebuilt from the same posed matrices.
+    const warmOutline = outlinePositions(scene)
+    const coldOutline = outlinePositions(cold)
+    expect(warmOutline.length).toBe(coldOutline.length)
+    warmOutline.forEach((value, index) =>
+      expect(value).toBeCloseTo(coldOutline[index]!, 6),
+    )
+    expect(warmOutline.length).toBeGreaterThan(0)
+
+    // Picking hits the same faces at the same points.
+    for (const part of document.parts) {
+      const warmPick = pickSignature(scene, part.id)
+      const coldPick = pickSignature(cold, part.id)
+      expect(warmPick?.partId).toBe(coldPick?.partId)
+      expect(warmPick?.faceId).toBe(coldPick?.faceId)
+      expect(warmPick?.point.x).toBeCloseTo(coldPick!.point.x, 6)
+      expect(warmPick?.point.y).toBeCloseTo(coldPick!.point.y, 6)
+      expect(warmPick?.point.z).toBeCloseTo(coldPick!.point.z, 6)
+    }
+
+    // boundsVersion behavior: an unchanged pose (fresh objects, same
+    // numbers) leaves the settled version untouched; a changed pose bumps it.
+    scene.visibleBounds()
+    const settled = scene.boundsVersion
+    const repeated = new Map<string, NodePoseOverride>(
+      [...finalPose].map(([id, override]) => [
+        id,
+        {
+          position: { ...override.position },
+          rotation: { ...override.rotation },
+          ...(override.scale !== undefined
+            ? { scale: { ...override.scale } }
+            : {}),
+        },
+      ]),
+    )
+    scene.applyPose(document, repeated)
+    scene.visibleBounds()
+    expect(scene.boundsVersion).toBe(settled)
+    const movedAgain = new Map<string, NodePoseOverride>([
+      [
+        MEMO_MID,
+        {
+          position: { x: 9, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+    ])
+    scene.applyPose(document, movedAgain)
+    scene.visibleBounds()
+    expect(scene.boundsVersion).toBeGreaterThan(settled)
+
+    cold.dispose()
+    scene.dispose()
+  })
+
+  it('reports before/after composition counts and warm pose timings (evidence)', () => {
+    const document = denseDocument(1000, true)
+    const scene = new DocumentScene()
+    scene.sync(document)
+    const frames = Array.from({ length: 100 }, (_, index) =>
+      xPose(
+        document.parts.map((part, partIndex) => [
+          part.id,
+          (index + partIndex % 7) * 0.01,
+        ] as const),
+      ),
+    )
+    for (let warm = 0; warm < 15; warm += 1) {
+      scene.applyPose(document, frames[warm % frames.length]!)
+    }
+    resetPoseCounters()
+    const samples: number[] = []
+    for (const pose of frames) {
+      const started = performance.now()
+      scene.applyPose(document, pose)
+      samples.push(performance.now() - started)
+    }
+    const compositionsPerFrame =
+      sceneMathStats.groupWorldCompositions / frames.length
+    const lookupPerFrame = sceneMathStats.parentLookupBuilds / frames.length
+    expect(lookupPerFrame).toBe(1)
+    expect(compositionsPerFrame).toBeLessThanOrEqual(3)
+    const before = countLegacyChainCompositions(document, frames[0])
+    console.log(
+      `l5j.4 pose update (${process.platform}/${process.arch}) 1000 grouped parts, all-moving 100 frames after 15 warmups: median ${median(samples).toFixed(3)}ms p95 ${p95(samples).toFixed(3)}ms; group lookup/frame ${lookupPerFrame}; ancestor compositions/frame ${compositionsPerFrame} (per-part walk would compose ${before}/frame)`,
+    )
+    scene.dispose()
+  })
+
+  it('Meridian colony pose demo at clip frames 0/120/240/360/480 (evidence, optional)', () => {
+    const COLONY_PATH = fileURLToPath(
+      new URL(
+        '../../docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+        import.meta.url,
+      ),
+    )
+    const document = decodeProjectArchive(
+      new Uint8Array(readFileSync(COLONY_PATH)),
+    )
+    const clip = document.clips[0]
+    if (clip === undefined) {
+      console.log('l5j.4 Meridian pose demo: NOT RUN (archive has no clips)')
+      return
+    }
+    const tracks = resolveClipTracks(document, clip)
+    if (tracks.length === 0) {
+      console.log('l5j.4 Meridian pose demo: NOT RUN (first clip has no tracks)')
+      return
+    }
+    const candidates = [0, 120, 240, 360, 480].filter(
+      (frame) => frame <= clip.endFrame,
+    )
+    const scene = new DocumentScene()
+    scene.sync(document)
+    const sampleAndPose = (frame: number): number => {
+      const started = performance.now()
+      const pose = sampleClipPose(tracks, frame)
+      scene.applyPose(document, pose)
+      return performance.now() - started
+    }
+    for (let warm = 0; warm < 15; warm += 1) {
+      sampleAndPose(candidates[warm % candidates.length]!)
+    }
+    resetPoseCounters()
+    const samples: number[] = []
+    const frameRows: string[] = []
+    let peakCompositions = 0
+    for (let run = 0; run < 100; run += 1) {
+      const frame = candidates[run % candidates.length]!
+      const startedCompositions = sceneMathStats.groupWorldCompositions
+      samples.push(sampleAndPose(frame))
+      peakCompositions = Math.max(
+        peakCompositions,
+        sceneMathStats.groupWorldCompositions - startedCompositions,
+      )
+    }
+    const neededGroups = collectNeededGroups(
+      document,
+      sampleClipPose(tracks, candidates[0]!),
+    )
+    for (const frame of candidates) {
+      const pose = sampleClipPose(tracks, frame)
+      frameRows.push(
+        `frame ${frame}: per-part walk would compose ${countLegacyChainCompositions(document, pose)} ancestor matrices`,
+      )
+    }
+    console.log(
+      `l5j.4 Meridian pose demo (${process.platform}/${process.arch}) clip "${clip.name}" end ${clip.endFrame}, ${tracks.length} tracks, ${document.parts.length} parts: sample+applyPose median ${median(samples).toFixed(3)}ms p95 ${p95(samples).toFixed(3)}ms over 100 frames after 15 warmups; group lookup/frame ${(sceneMathStats.parentLookupBuilds / 100).toFixed(2)}; peak ancestor compositions/frame ${peakCompositions} of ${neededGroups.size} needed groups${frameRows.length > 0 ? `\n${frameRows.join('\n')}` : ''}`,
+    )
+    expect(sceneMathStats.parentLookupBuilds).toBeGreaterThanOrEqual(100)
+    expect(peakCompositions).toBeLessThanOrEqual(neededGroups.size)
+    scene.dispose()
   })
 })

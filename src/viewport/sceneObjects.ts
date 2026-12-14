@@ -60,9 +60,13 @@ import {
   buildGroupLookup,
   createNodeLocalMatrix,
   createNodeWorldMatrix,
+  createNodeWorldMatrixCached,
+  createParentWorldMatrixCache,
   createPartWorldMatrix,
+  createPartWorldMatrixCached,
   polygonNormal,
   type NodePoseOverride,
+  type ParentWorldMatrixCache,
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { socketOf, type AssetSocket } from '../editor/document'
@@ -1195,6 +1199,12 @@ export function collectOutlineSegments(
   hiddenPartIds: ReadonlySet<string>,
   poseOverrides?: PoseOverrideMap,
   groupsById: ReadonlyMap<string, GroupRecord> = buildGroupLookup(document),
+  /**
+   * Optional frame-local ancestor memo (l5j.4): pose updates pass the
+   * cache that already composed this frame's part matrices so outline
+   * refresh never recomposes a shared ancestor.
+   */
+  parentCache?: ParentWorldMatrixCache,
 ): Array<{ x: number; y: number; z: number }> {
   const points: Array<{ x: number; y: number; z: number }> = []
   const point = new THREE.Vector3()
@@ -1202,7 +1212,16 @@ export function collectOutlineSegments(
     if (hiddenPartIds.has(part.id)) {
       continue
     }
-    const world = createPartWorldMatrix(part, document, poseOverrides, groupsById)
+    const world =
+      parentCache === undefined
+        ? createPartWorldMatrix(part, document, poseOverrides, groupsById)
+        : createPartWorldMatrixCached(
+            part,
+            document,
+            poseOverrides,
+            groupsById,
+            parentCache,
+          )
     for (const segment of localOutlineSegmentsForMesh(part.mesh)) {
       point.set(segment.a.x, segment.a.y, segment.a.z).applyMatrix4(world)
       points.push({ x: point.x, y: point.y, z: point.z })
@@ -1563,6 +1582,12 @@ export class DocumentScene {
      * the caller's shared lookup, exactly as before.
      */
     precomputedElements?: ReadonlyMap<string, readonly number[]>,
+    /**
+     * Frame-local ancestor memo (l5j.4): reused for fallback matrices
+     * and the overlay rebuild so no shared ancestor is composed twice
+     * in one pose update.
+     */
+    parentCache?: ParentWorldMatrixCache,
   ): boolean {
     const entries = this.outlinesEnabled
       ? document.parts
@@ -1572,8 +1597,20 @@ export class DocumentScene {
             mesh: part.mesh,
             elements:
               precomputedElements?.get(part.id) ??
-              createPartWorldMatrix(part, document, poseOverrides, groupsById)
-                .elements,
+              (parentCache === undefined
+                ? createPartWorldMatrix(
+                    part,
+                    document,
+                    poseOverrides,
+                    groupsById,
+                  ).elements
+                : createPartWorldMatrixCached(
+                    part,
+                    document,
+                    poseOverrides,
+                    groupsById ?? buildGroupLookup(document),
+                    parentCache,
+                  ).elements),
           }))
       : []
     const previous = this.outlineInputs
@@ -1597,7 +1634,13 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     if (this.outlinesEnabled) {
-      const points = collectOutlineSegments(document, this.hiddenPartIds, poseOverrides, groupsById)
+      const points = collectOutlineSegments(
+        document,
+        this.hiddenPartIds,
+        poseOverrides,
+        groupsById,
+        parentCache,
+      )
       if (points.length > 0) {
         const positions = new Float32Array(points.length * 3)
         points.forEach((point, index) => {
@@ -1832,11 +1875,26 @@ export class DocumentScene {
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
     groupsById?: ReadonlyMap<string, GroupRecord>,
+    /**
+     * Frame-local ancestor memo (l5j.4): pose updates share this frame's
+     * group world matrices so a socket group already composed for a part
+     * chain is not recomposed for its guide signature.
+     */
+    parentCache?: ParentWorldMatrixCache,
   ): boolean {
     const socketSignature = document.groups
       .filter((group) => socketOf(group) !== null)
       .map((group) => {
-        const world = createNodeWorldMatrix(group, document, poseOverrides, groupsById)
+        const world =
+          parentCache === undefined
+            ? createNodeWorldMatrix(group, document, poseOverrides, groupsById)
+            : createNodeWorldMatrixCached(
+                group,
+                document,
+                poseOverrides,
+                groupsById ?? buildGroupLookup(document),
+                parentCache,
+              )
         return `${group.id}:${group.name}:${JSON.stringify(socketOf(group))}:${world.elements.join(',')}`
       })
       .join('|')
@@ -1871,6 +1929,12 @@ export class DocumentScene {
    * posed object matrices move; per-part rest matrices/uniforms are
    * never refreshed here, so the grain lattice stays anchored to the
    * committed rest frame through animation and turntable pivots.
+   *
+   * l5j.4: every part shares one frame-local ancestor memo, so moving
+   * siblings compose each group world matrix at most once per update.
+   * The memo dies with this call — structural changes can never read a
+   * stale matrix — and cyclic chains fall back to the exact legacy
+   * walk.
    */
   applyPose(
     document: ProjectDocument,
@@ -1878,6 +1942,7 @@ export class DocumentScene {
   ): void {
     let changed = false
     const groupsById = buildGroupLookup(document)
+    const parentCache = createParentWorldMatrixCache(groupsById, poseOverrides)
     const boundsChangedPartIds = new Set<string>()
     const outlineElements = this.outlinesEnabled
       ? new Map<string, readonly number[]>()
@@ -1899,11 +1964,12 @@ export class DocumentScene {
         continue
       }
 
-      const worldMatrix = createPartWorldMatrix(
+      const worldMatrix = createPartWorldMatrixCached(
         part,
         document,
         poseOverrides,
         groupsById,
+        parentCache,
       )
       outlineElements?.set(part.id, worldMatrix.elements)
       if (refreshPartObject(partObject, part, worldMatrix)) {
@@ -1912,11 +1978,24 @@ export class DocumentScene {
       }
     }
 
-    if (this.refreshSocketGuides(document, poseOverrides, groupsById)) {
+    if (
+      this.refreshSocketGuides(
+        document,
+        poseOverrides,
+        groupsById,
+        parentCache,
+      )
+    ) {
       changed = true
     }
     if (
-      this.refreshOutlines(document, poseOverrides, groupsById, outlineElements)
+      this.refreshOutlines(
+        document,
+        poseOverrides,
+        groupsById,
+        outlineElements,
+        parentCache,
+      )
     ) {
       changed = true
     }

@@ -16,10 +16,13 @@ import {
   createNodeLocalMatrix,
   createNodeWorldMatrix,
   createParentWorldMatrix,
+  createParentWorldMatrixCache,
   createPartWorldMatrix,
+  createPartWorldMatrixCached,
   fitPerspectiveDistance,
   leastAlignedCanonicalAxis,
   orbitCameraPosition,
+  sceneMathStats,
   shortestArcQuaternion,
   worldMatrixToLocalTransform,
 } from './sceneMath'
@@ -177,6 +180,172 @@ describe('sceneMath composition', () => {
     expect(world.elements.every((value) => Number.isFinite(value))).toBe(true)
   })
 })
+
+describe('shared ancestor memo (l5j.4)', () => {
+  function deepDocument(): ProjectDocument {
+    const root = createGroup({
+      id: 'memo-root',
+      name: 'Root',
+      transform: transformWith({
+        position: { x: 4, y: -2, z: 1 },
+        rotation: { x: 0, y: 0.3, z: 0, w: 0.9539392014169456 },
+        scale: { x: 1.5, y: 0.5, z: 2 },
+      }),
+    })
+    const mid = createGroup({
+      id: 'memo-mid',
+      name: 'Mid',
+      parentGroupId: root.id,
+      transform: transformWith({
+        position: { x: -1, y: 1, z: 2 },
+        pivot: { x: 0.5, y: 0, z: -0.25 },
+        scale: { x: 2, y: 3, z: 0.25 },
+      }),
+    })
+    const leaf = createGroup({
+      id: 'memo-leaf',
+      name: 'Leaf',
+      parentGroupId: mid.id,
+      transform: transformWith({
+        position: { x: 0, y: 2, z: -1 },
+        rotation: { x: 0, y: 0, z: 0.5, w: 0.8660254037844386 },
+        scale: { x: 0.5, y: 1.25, z: 2 },
+      }),
+    })
+    const parts = Array.from({ length: 6 }, (_, index) =>
+      createPart({
+        id: `memo-part-${index}`,
+        name: `Part ${index}`,
+        parentGroupId: index % 2 === 0 ? leaf.id : mid.id,
+        transform: transformWith({
+          position: { x: index, y: index * 0.5, z: 0 },
+          pivot: { x: 0.1, y: 0.2, z: 0.3 },
+          scale: { x: 1 + index * 0.1, y: 0.75, z: 1 },
+        }),
+      }),
+    )
+    return createProject({ id: 'memo-doc', name: 'Memo', groups: [root, mid, leaf], parts })
+  }
+
+  function poseMap(): ReadonlyMap<string, { position: Vec3; rotation: { x: number; y: number; z: number; w: number }; scale?: Vec3 }> {
+    return new Map([
+      [
+        'memo-mid',
+        {
+          position: { x: 3, y: 0.5, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1, y: 2, z: 0.5 },
+        },
+      ],
+      [
+        'memo-part-1',
+        {
+          position: { x: 0, y: 0, z: 4 },
+          rotation: { x: 0, y: 0.25, z: 0, w: 0.9682458365518543 },
+        },
+      ],
+    ])
+  }
+
+  it('matches the direct walk for nested pivots, non-uniform scales and overrides', () => {
+    const document = deepDocument()
+    const groupsById = new Map(document.groups.map((group) => [group.id, group]))
+    const overrides = poseMap()
+    const cache = createParentWorldMatrixCache(groupsById, overrides)
+    for (const part of document.parts) {
+      expectMatrixClose(
+        createPartWorldMatrixCached(part, document, overrides, groupsById, cache),
+        createPartWorldMatrix(part, document, overrides, groupsById),
+      )
+    }
+  })
+
+  it('composes each needed group world matrix once per cache', () => {
+    const document = deepDocument()
+    const groupsById = new Map(document.groups.map((group) => [group.id, group]))
+    const overrides = poseMap()
+    sceneMathStats.groupWorldCompositions = 0
+    const cache = createParentWorldMatrixCache(groupsById, overrides)
+    for (const part of document.parts) {
+      createPartWorldMatrixCached(part, document, overrides, groupsById, cache)
+    }
+    // root, mid and leaf only: six parts share three ancestors.
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+
+    const again = createPartWorldMatrixCached(
+      document.parts[0]!,
+      document,
+      overrides,
+      groupsById,
+      cache,
+    )
+    expect(sceneMathStats.groupWorldCompositions).toBe(3)
+    expectMatrixClose(
+      again,
+      createPartWorldMatrix(document.parts[0]!, document, overrides, groupsById),
+    )
+  })
+
+  it('returns null and falls back for missing ancestors and cycles', () => {
+    const orphan = createGroup({
+      id: 'memo-orphan',
+      name: 'Orphan',
+      parentGroupId: 'missing-group',
+    })
+    const orphanPart = createPart({
+      id: 'memo-orphan-part',
+      name: 'Orphan part',
+      parentGroupId: orphan.id,
+      transform: transformWith({ position: { x: 2, y: 0, z: 0 } }),
+    })
+    const missingDoc = createProject({
+      groups: [orphan],
+      parts: [orphanPart],
+    })
+    const missingLookup = new Map(missingDoc.groups.map((group) => [group.id, group]))
+    const missingCache = createParentWorldMatrixCache(missingLookup)
+    expect(
+      missingCache.groupWorldMatrix('memo-orphan')?.elements,
+    ).toEqual(createNodeLocalMatrix(orphan).elements)
+
+    const cycleA = createGroup({
+      id: 'memo-cycle-a',
+      name: 'A',
+      parentGroupId: 'memo-cycle-b',
+      transform: transformWith({ position: { x: 1, y: 0, z: 0 } }),
+    })
+    const cycleB = createGroup({
+      id: 'memo-cycle-b',
+      name: 'B',
+      parentGroupId: 'memo-cycle-a',
+      transform: transformWith({ position: { x: 0, y: 2, z: 0 } }),
+    })
+    const cyclePart = createPart({
+      id: 'memo-cycle-part',
+      name: 'Cycle part',
+      parentGroupId: cycleA.id,
+    })
+    const cycleDoc = createProject({
+      groups: [cycleA, cycleB],
+      parts: [cyclePart],
+    })
+    const cycleLookup = new Map(cycleDoc.groups.map((group) => [group.id, group]))
+    const cycleCache = createParentWorldMatrixCache(cycleLookup)
+    expect(cycleCache.groupWorldMatrix(cycleA.id)).toBeNull()
+    expect(cycleCache.groupWorldMatrix(cycleB.id)).toBeNull()
+    expectMatrixClose(
+      createPartWorldMatrixCached(
+        cyclePart,
+        cycleDoc,
+        undefined,
+        cycleLookup,
+        cycleCache,
+      ),
+      createPartWorldMatrix(cyclePart, cycleDoc),
+    )
+  })
+})
+
 
 describe('sceneMath decomposition', () => {
   it('removes a translated parent group from a moved world handle', () => {

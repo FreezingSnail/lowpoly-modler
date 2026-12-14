@@ -211,8 +211,14 @@ export function createNodeLocalMatrix(
  * Shared parent-lookup build counter (4yi.4 profiling): incremented by
  * {@link buildGroupLookup} so dense-scene tests can assert one build
  * per scene update instead of one per part.
+ *
+ * `groupWorldCompositions` (l5j.4 profiling) counts ancestor group world
+ * matrices actually composed by one {@link createParentWorldMatrixCache}
+ * instance: a frame that reuses shared ancestors stays at or below the
+ * number of distinct groups on the moved chains, and an unchanged pose
+ * composes none.
  */
-export const sceneMathStats = { parentLookupBuilds: 0 }
+export const sceneMathStats = { parentLookupBuilds: 0, groupWorldCompositions: 0 }
 
 /** Build the group-id lookup once for reuse across a scene update. */
 export function buildGroupLookup(
@@ -264,6 +270,142 @@ export function createNodeWorldMatrix(
   return createParentWorldMatrix(node, document, poseOverrides, groupsById).multiply(
     createNodeLocalMatrix(node, poseOverrides?.get(node.id)),
   )
+}
+
+/**
+ * Frame-local memo over ancestor group world matrices (l5j.4).
+ *
+ * One instance serves exactly one scene update: create it next to the
+ * shared group lookup, compose every part/group of the update through
+ * {@link createParentWorldMatrixCached} / {@link createNodeWorldMatrixCached},
+ * then drop it. Nothing is retained across updates, so structural edits
+ * (re-parenting, renames, deleted groups) can never observe a stale
+ * matrix.
+ *
+ * `groupWorldMatrix(id)` returns the group's full world matrix
+ * (`parentWorld * local`), composing each ancestor at most once. A
+ * group's parent chain is acyclic in a valid document; when the chain
+ * revisits a group the method returns null and callers must fall back
+ * to {@link createParentWorldMatrix}, whose exact walk terminates at
+ * the revisit (malformed documents keep their existing finite result
+ * and exact matrix value).
+ */
+export interface ParentWorldMatrixCache {
+  /**
+   * World matrix of `group id`, or null when its ancestor chain repeats
+   * a group id (caller falls back to the non-memoized walk). Missing
+   * parent records end the chain like `createParentWorldMatrix`.
+   */
+  readonly groupWorldMatrix: (groupId: string) => THREE.Matrix4 | null
+}
+
+/**
+ * Build a frame-local ancestor memo over `groupsById` + sampled pose
+ * overrides (l5j.4). Pivot order is unchanged: every ancestor composes
+ * through {@link createNodeLocalMatrix} around its own saved pivot, and
+ * world matrices nest as `parentWorld * local`, exactly the premultiply
+ * order of {@link createParentWorldMatrix}. Nested non-uniform scales
+ * therefore compose identically.
+ */
+export function createParentWorldMatrixCache(
+  groupsById: ReadonlyMap<string, GroupRecord>,
+  poseOverrides?: PoseOverrideMap,
+): ParentWorldMatrixCache {
+  const memo = new Map<string, THREE.Matrix4>()
+  const cyclic = new Set<string>()
+
+  const groupWorldMatrix = (groupId: string): THREE.Matrix4 | null => {
+    const cached = memo.get(groupId)
+    if (cached !== undefined) {
+      return cached
+    }
+    if (cyclic.has(groupId)) {
+      return null
+    }
+    // Walk to the first memoized/root/missing ancestor, then compose
+    // back down so every group on the chain is stored exactly once.
+    const chain: GroupRecord[] = []
+    const visited = new Set<string>()
+    let current = groupsById.get(groupId)
+    const world = new THREE.Matrix4()
+    while (current !== undefined) {
+      const hit = memo.get(current.id)
+      if (hit !== undefined) {
+        world.copy(hit)
+        break
+      }
+      if (cyclic.has(current.id)) {
+        for (const group of chain) {
+          cyclic.add(group.id)
+        }
+        return null
+      }
+      if (visited.has(current.id)) {
+        // Revisit: every group on this chain has an undefined world
+        // matrix under the historical walk-from-node semantics.
+        for (const group of chain) {
+          cyclic.add(group.id)
+        }
+        cyclic.add(current.id)
+        return null
+      }
+      visited.add(current.id)
+      chain.push(current)
+      current =
+        current.parentGroupId === null
+          ? undefined
+          : groupsById.get(current.parentGroupId)
+    }
+    for (let index = chain.length - 1; index >= 0; index -= 1) {
+      const group = chain[index]
+      world.multiply(createNodeLocalMatrix(group, poseOverrides?.get(group.id)))
+      sceneMathStats.groupWorldCompositions += 1
+      memo.set(group.id, world.clone())
+    }
+    return memo.get(groupId) ?? null
+  }
+
+  return { groupWorldMatrix }
+}
+
+/**
+ * Cached parent-world variant of {@link createParentWorldMatrix}.
+ * Falls back to the exact non-memoized walk only for cyclic chains, so
+ * valid hierarchies compose each ancestor once per update while
+ * malformed ones keep their previous matrix value.
+ */
+export function createParentWorldMatrixCached(
+  node: NodeRecord,
+  document: ProjectDocument,
+  poseOverrides: PoseOverrideMap | undefined,
+  groupsById: ReadonlyMap<string, GroupRecord>,
+  cache: ParentWorldMatrixCache,
+): THREE.Matrix4 {
+  if (node.parentGroupId === null) {
+    return new THREE.Matrix4()
+  }
+  const parent = cache.groupWorldMatrix(node.parentGroupId)
+  if (parent === null) {
+    return createParentWorldMatrix(node, document, poseOverrides, groupsById)
+  }
+  return parent.clone()
+}
+
+/** Cached world matrix for any part or group (l5j.4). */
+export function createNodeWorldMatrixCached(
+  node: NodeRecord,
+  document: ProjectDocument,
+  poseOverrides: PoseOverrideMap | undefined,
+  groupsById: ReadonlyMap<string, GroupRecord>,
+  cache: ParentWorldMatrixCache,
+): THREE.Matrix4 {
+  return createParentWorldMatrixCached(
+    node,
+    document,
+    poseOverrides,
+    groupsById,
+    cache,
+  ).multiply(createNodeLocalMatrix(node, poseOverrides?.get(node.id)))
 }
 
 /**
@@ -396,6 +538,23 @@ export function createPartWorldMatrix(
   groupsById?: ReadonlyMap<string, GroupRecord>,
 ): THREE.Matrix4 {
   return createNodeWorldMatrix(part, document, poseOverrides, groupsById)
+}
+
+/** Cached-world-matrix variant of {@link createPartWorldMatrix} (l5j.4). */
+export function createPartWorldMatrixCached(
+  part: PartRecord,
+  document: ProjectDocument,
+  poseOverrides: PoseOverrideMap | undefined,
+  groupsById: ReadonlyMap<string, GroupRecord>,
+  cache: ParentWorldMatrixCache,
+): THREE.Matrix4 {
+  return createNodeWorldMatrixCached(
+    part,
+    document,
+    poseOverrides,
+    groupsById,
+    cache,
+  )
 }
 
 /**
