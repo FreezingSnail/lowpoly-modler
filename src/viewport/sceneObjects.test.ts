@@ -12,6 +12,7 @@ import {
   type Mesh,
   type MeshVertex,
   type PartRecord,
+  type Rgba,
   type TextureRecord,
   type Transform,
 } from '../editor/document'
@@ -22,6 +23,7 @@ import {
   createTubeMesh,
 } from '../editor/primitives'
 import { setFaceSmoothShading } from '../editor/faceShading'
+import { fillFaceInSession } from '../paint/fillFace'
 import { EditorSession } from '../editor/session'
 import { appendImportedModel, importModelFiles } from '../import/modelImport'
 import type { GltfImportFile } from '../import/gltfImport'
@@ -37,6 +39,7 @@ import { setNodeLocalTransform } from './partTransform'
 import {
   DocumentScene,
   TextureCache,
+  coalesceFaceSpans,
   collectOutlineSegments,
   createPartObject,
   lightingPreviewStats,
@@ -89,6 +92,145 @@ function mappedPlanePart(id = 'part-plane'): PartRecord {
   }
 }
 
+const COLOUR_A: Rgba = [200, 40, 30, 255]
+const COLOUR_B: Rgba = [30, 90, 200, 255]
+
+/** Box whose six faces are recoloured from the given 6-entry pattern. */
+function colouredBoxPart(id: string, colours: readonly Rgba[]): PartRecord {
+  const box = boxPart(id)
+  return {
+    ...box,
+    mesh: {
+      ...box.mesh,
+      faces: box.mesh.faces.map((face, index) => ({
+        ...face,
+        baseColor: colours[index] ?? COLOUR_A,
+      })),
+    },
+  }
+}
+
+/** Box with every face mapped to one texture, each face a UV seam of its own. */
+function mappedBoxPart(
+  id = 'part-mapped-box',
+  textureId = 'texture-test',
+): PartRecord {
+  const box = boxPart(id)
+  return {
+    ...box,
+    mesh: {
+      ...box.mesh,
+      faces: box.mesh.faces.map((face, faceIndex) => {
+        const mapped: MappedFace = {
+          id: face.id,
+          vertexIds: [...face.vertexIds],
+          baseColor: face.baseColor,
+          textureId,
+          slot: 0,
+          // Alternating orientation per face: neighbouring faces meet at a
+          // deliberately discontinuous UV seam.
+          uvs: face.vertexIds.map((_, corner) => {
+            const column = corner % 2
+            const row = corner < 2 ? 0 : 1
+            return faceIndex % 2 === 0
+              ? { u: column / 2, v: row }
+              : { u: 1 - column / 2, v: 1 - row }
+          }),
+        }
+        return mapped
+      }),
+    },
+  }
+}
+
+type DrawRun = { start: number; count: number; materialIndex: number }
+
+function drawRuns(object: PartObject): DrawRun[] {
+  return object.derived.geometry.groups.map((group) => ({
+    start: group.start,
+    count: group.count,
+    materialIndex: group.materialIndex ?? -1,
+  }))
+}
+
+/**
+ * l5j.1 coverage contract: runs tile the whole non-indexed vertex buffer in
+ * order, stay whole-triangle sized, use a real material index, and every
+ * retained face span maps onto one run with its own resolved material.
+ */
+function expectRunCoverage(object: PartObject): void {
+  const groups = object.derived.geometry.groups
+  const vertices = object.derived.geometry.getAttribute('position').count
+  let cursor = 0
+  for (const group of groups) {
+    expect(group.start).toBe(cursor)
+    expect(group.count % 3).toBe(0)
+    expect(group.count).toBeGreaterThan(0)
+    expect(group.materialIndex).toBeGreaterThanOrEqual(0)
+    expect(group.materialIndex).toBeLessThan(object.materials.length)
+    cursor += group.count
+  }
+  expect(cursor).toBe(vertices)
+  const indexByKey = new Map(
+    object.derived.materials.map((info, index) => [info.key, index] as const),
+  )
+  for (const span of object.derived.faceSpans) {
+    const startVertex = span.start * 3
+    const group = groups.find(
+      (candidate) =>
+        startVertex >= candidate.start &&
+        startVertex < candidate.start + candidate.count,
+    )
+    expect(group, span.faceId).toBeDefined()
+    expect(group!.materialIndex).toBe(indexByKey.get(span.materialKey))
+    expect(startVertex + span.count * 3).toBeLessThanOrEqual(
+      group!.start + group!.count,
+    )
+  }
+}
+
+/** Raycast every derived triangle from outside along its own normal. */
+function pickEveryTriangle(object: PartObject): string[] {
+  object.object.updateMatrixWorld(true)
+  const raycaster = new THREE.Raycaster()
+  return object.derived.triangles.map((triangle) => {
+    const [a, b, c] = triangle.positions
+    const centroid = new THREE.Vector3(
+      (a.x + b.x + c.x) / 3,
+      (a.y + b.y + c.y) / 3,
+      (a.z + b.z + c.z) / 3,
+    )
+    const normal = new THREE.Vector3(
+      triangle.geometricNormal.x,
+      triangle.geometricNormal.y,
+      triangle.geometricNormal.z,
+    )
+    raycaster.set(centroid.clone().addScaledVector(normal, 4), normal.negate())
+    const hit = pickPart(raycaster, object.object, object.derived)
+    return hit === null ? '' : hit.faceId
+  })
+}
+
+/** Face/triangle identity snapshot for paint-history parity checks. */
+function pickingSignature(object: PartObject) {
+  return {
+    spans: object.derived.faceSpans.map((span) => ({
+      faceId: span.faceId,
+      start: span.start,
+      count: span.count,
+      materialKey: span.materialKey,
+    })),
+    triangles: object.derived.triangles.map((triangle) => ({
+      faceId: triangle.faceId,
+      triangleIndex: triangle.triangleIndex,
+      faceTriangleIndex: triangle.faceTriangleIndex,
+      imageUvs: triangle.imageUvs,
+    })),
+    uv: Array.from(object.derived.geometry.getAttribute('uv').array),
+    runs: drawRuns(object),
+  }
+}
+
 function textureRecord(): TextureRecord {
   // Two rows: red then green. Document order is top-row-first.
   return {
@@ -110,7 +252,7 @@ function textureRecord(): TextureRecord {
 }
 
 describe('createPartObject', () => {
-  it('groups derived triangles by face material and applies the world matrix', () => {
+  it('coalesces a solid box into one draw run while every face stays pickable', () => {
     const part = boxPart()
     const document = createProject({ parts: [part] })
     const object = createPartObject(part, { document })
@@ -119,10 +261,200 @@ describe('createPartObject', () => {
     expect(object.transformKey).toBe(
       createPartWorldMatrix(part, document).elements.join(','),
     )
-    expect(object.derived.geometry.groups).toHaveLength(
-      object.derived.faceSpans.length,
-    )
+    // Six same-material faces, twelve triangles: one contiguous GPU run.
+    expect(drawRuns(object)).toEqual([
+      { start: 0, count: 36, materialIndex: 0 },
+    ])
+    expect(object.derived.triangles).toHaveLength(12)
+    expectRunCoverage(object)
     expect(object.object.userData.partId).toBe('part-box')
+
+    // Six distinct faces stay pickable in original triangle order.
+    const hitFaceIds = pickEveryTriangle(object)
+    expect(new Set(hitFaceIds).size).toBe(6)
+    expect(hitFaceIds).toEqual(
+      object.derived.triangles.map((triangle) => triangle.faceId),
+    )
+  })
+
+  it('keeps interleaved A/B/A material spans as three draw runs', () => {
+    const part = colouredBoxPart('part-aba', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const object = createPartObject(part)
+
+    expect(drawRuns(object)).toEqual([
+      { start: 0, count: 6, materialIndex: 0 },
+      { start: 6, count: 6, materialIndex: 1 },
+      { start: 12, count: 24, materialIndex: 0 },
+    ])
+    expect(object.derived.faceSpans).toHaveLength(6)
+    expectRunCoverage(object)
+  })
+
+  it('merges adjacent A/A/B faces and flushes only at material changes', () => {
+    const part = colouredBoxPart('part-aab', [
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_B,
+      COLOUR_B,
+      COLOUR_B,
+    ])
+    const object = createPartObject(part)
+
+    expect(drawRuns(object)).toEqual([
+      { start: 0, count: 12, materialIndex: 0 },
+      { start: 12, count: 24, materialIndex: 1 },
+    ])
+    expectRunCoverage(object)
+  })
+
+  it('flushes runs at span gaps and unresolved material keys', () => {
+    const spans = [
+      { start: 0, count: 2, materialKey: 'A' },
+      { start: 2, count: 1, materialKey: 'A' },
+      // Gap at triangle 3: contiguous vertex ranges break.
+      { start: 4, count: 2, materialKey: 'A' },
+      { start: 6, count: 1, materialKey: 'missing' },
+      { start: 7, count: 1, materialKey: 'B' },
+    ]
+    const runs = coalesceFaceSpans(
+      spans,
+      new Map([
+        ['A', 0],
+        ['B', 1],
+      ]),
+    )
+
+    expect(runs).toEqual([
+      { startVertex: 0, vertexCount: 9, materialIndex: 0 },
+      { startVertex: 12, vertexCount: 6, materialIndex: 0 },
+      { startVertex: 21, vertexCount: 3, materialIndex: 1 },
+    ])
+    expect(runs.reduce((sum, run) => sum + run.vertexCount, 0)).toBe(18)
+  })
+
+  it('merges textured faces across UV seams without touching UVs', () => {
+    const part = mappedBoxPart()
+    const object = createPartObject(part)
+
+    expect(drawRuns(object)).toEqual([
+      { start: 0, count: 36, materialIndex: 0 },
+    ])
+    expectRunCoverage(object)
+
+    // UV payload is per corner and unchanged by the grouping.
+    const derived = derivePartGeometry(part)
+    expect(Array.from(object.derived.geometry.getAttribute('uv').array)).toEqual(
+      Array.from(derived.geometry.getAttribute('uv').array),
+    )
+    const seamCount = new Set(
+      object.derived.triangles.flatMap((triangle) =>
+        (triangle.imageUvs ?? []).map((uv) => `${uv.u},${uv.v}`),
+      ),
+    ).size
+    expect(seamCount).toBe(6)
+    // Adjacent faces still meet at a discontinuous UV seam.
+    const firstFaceUvs = object.derived.triangles[0]!.imageUvs
+    const secondFaceUvs = object.derived.triangles[2]!.imageUvs
+    expect(firstFaceUvs).not.toEqual(secondFaceUvs)
+  })
+
+  it('splits transparency and sidedness into separate adjacent runs', () => {
+    const box = boxPart('part-mixed-alpha')
+    const faces = box.mesh.faces.map((face, index) =>
+      index === 0
+        ? { ...face, alphaMode: 'BLEND' as const }
+        : index === 1
+          ? { ...face, twoSided: true as const }
+          : face,
+    )
+    const part: PartRecord = { ...box, mesh: { ...box.mesh, faces } }
+    const object = createPartObject(part)
+
+    expect(drawRuns(object)).toEqual([
+      { start: 0, count: 6, materialIndex: 0 },
+      { start: 6, count: 6, materialIndex: 1 },
+      { start: 12, count: 24, materialIndex: 2 },
+    ])
+    expect(object.materials[0]!.transparent).toBe(true)
+    expect(object.materials[1]!.side).toBe(THREE.DoubleSide)
+    expect(object.materials[2]!.side).toBe(THREE.FrontSide)
+    expectRunCoverage(object)
+  })
+
+  it('keeps smooth normals and run layout unchanged when shading is toggled', () => {
+    const makeCylinder = (smoothShading: boolean): PartRecord =>
+      createPart({
+        id: 'part-smooth',
+        name: 'Cylinder',
+        mesh: createCylinderMesh({ idPrefix: 'part-smooth', smoothShading }),
+      })
+    const flatObject = createPartObject(makeCylinder(false))
+    const smoothObject = createPartObject(makeCylinder(true))
+
+    expect(smoothObject.derived.faceSpans.some((span) => span.smoothShading)).toBe(
+      true,
+    )
+    // Same material everywhere: one run before and after the shading toggle.
+    expect(drawRuns(smoothObject)).toEqual(drawRuns(flatObject))
+    expect(drawRuns(smoothObject)).toHaveLength(1)
+    expect(smoothObject.derived.triangles.length).toBeGreaterThan(6)
+    expect(
+      Array.from(smoothObject.derived.geometry.getAttribute('normal').array),
+    ).not.toEqual(
+      Array.from(flatObject.derived.geometry.getAttribute('normal').array),
+    )
+    expectRunCoverage(smoothObject)
+  })
+
+  it('preserves face IDs, UVs and runs across paint, undo and redo', () => {
+    const part = mappedBoxPart('part-parity', 'texture-page')
+    const page = new Uint8Array(32 * 32 * 4)
+    for (let offset = 0; offset < page.length; offset += 4) {
+      page[offset] = 10
+      page[offset + 1] = 20
+      page[offset + 2] = 30
+      page[offset + 3] = 255
+    }
+    const session = new EditorSession(
+      createProject({
+        parts: [part],
+        textures: [
+          {
+            id: 'texture-page',
+            ownerPartId: part.id,
+            width: 32,
+            height: 32,
+            pixels: page,
+          },
+        ],
+      }),
+    )
+    const scene = new DocumentScene()
+    scene.sync(session.document)
+    const before = pickingSignature(scene.getPartObject(part.id)!)
+
+    expect(fillFaceInSession(session, part.mesh.faces[0]!.id, [255, 0, 0, 255])).toBe(true)
+    scene.sync(session.document)
+    const painted = pickingSignature(scene.getPartObject(part.id)!)
+    expect(painted).toEqual(before)
+
+    expect(session.undo()).toBe(true)
+    scene.sync(session.document)
+    expect(pickingSignature(scene.getPartObject(part.id)!)).toEqual(before)
+
+    expect(session.redo()).toBe(true)
+    scene.sync(session.document)
+    expect(pickingSignature(scene.getPartObject(part.id)!)).toEqual(before)
+
+    scene.dispose()
   })
 
   it('renders a single-face plane from both sides while solids remain front-sided', () => {

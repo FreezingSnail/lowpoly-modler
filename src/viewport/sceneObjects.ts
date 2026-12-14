@@ -52,6 +52,7 @@ import {
   derivePartGeometry,
   materialDocumentForRecord,
   materialIndexFor,
+  type DerivedFaceSpan,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from './meshGeometry'
@@ -763,6 +764,71 @@ function createMaterial(
   })
 }
 
+/** One contiguous draw range over non-indexed vertices (l5j.1). */
+export interface GeometryDrawRun {
+  /** First vertex of the run in the non-indexed position buffer. */
+  startVertex: number
+  /** Vertex count; always a multiple of three (whole triangles). */
+  vertexCount: number
+  /** Index into the derived materials list. */
+  materialIndex: number
+}
+
+/**
+ * Coalesce adjacent face spans into draw runs (l5j.1): a run extends
+ * while the next span shares the resolved material index and starts
+ * exactly where the previous span ended. Gaps, unresolved material keys
+ * and material changes flush the current run. Span order and triangle
+ * order are untouched, so `derived.faceSpans` / `derived.triangles`
+ * remain the picking authority (see meshGeometry `readPartHit`).
+ */
+export function coalesceFaceSpans(
+  faceSpans: readonly Pick<
+    DerivedFaceSpan,
+    'start' | 'count' | 'materialKey'
+  >[],
+  materialIndexByKey: ReadonlyMap<string, number>,
+): GeometryDrawRun[] {
+  const runs: GeometryDrawRun[] = []
+  let runStart = 0
+  let runCount = 0
+  let runMaterial = -1
+  const flush = (): void => {
+    if (runCount > 0) {
+      runs.push({
+        startVertex: runStart,
+        vertexCount: runCount,
+        materialIndex: runMaterial,
+      })
+    }
+    runCount = 0
+  }
+  for (const span of faceSpans) {
+    const materialIndex = materialIndexByKey.get(span.materialKey)
+    // Non-indexed group units are vertices, three per triangle.
+    const startVertex = span.start * 3
+    const vertexCount = span.count * 3
+    if (materialIndex === undefined || vertexCount <= 0) {
+      flush()
+      continue
+    }
+    if (
+      runCount > 0 &&
+      materialIndex === runMaterial &&
+      startVertex === runStart + runCount
+    ) {
+      runCount += vertexCount
+      continue
+    }
+    flush()
+    runStart = startVertex
+    runCount = vertexCount
+    runMaterial = materialIndex
+  }
+  flush()
+  return runs
+}
+
 /** Build a renderable, raycastable mesh from one document part. */
 export function createPartObject(
   part: PartRecord,
@@ -816,12 +882,17 @@ export function createPartObject(
     materials.push(new THREE.MeshLambertMaterial({ flatShading: true }))
   }
 
-  for (const span of derived.faceSpans) {
-    const materialIndex = materialIndexByKey.get(span.materialKey)
-    if (materialIndex !== undefined) {
-      // Non-indexed group units are vertices, three per triangle.
-      derived.geometry.addGroup(span.start * 3, span.count * 3, materialIndex)
-    }
+  for (const run of coalesceFaceSpans(
+    derived.faceSpans,
+    materialIndexByKey,
+  )) {
+    // Adjacent same-material spans share one GPU group (l5j.1); span and
+    // triangle order stay per face for picking.
+    derived.geometry.addGroup(
+      run.startVertex,
+      run.vertexCount,
+      run.materialIndex,
+    )
   }
 
   const worldMatrix =

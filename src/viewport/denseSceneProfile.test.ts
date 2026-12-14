@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   createGroup,
@@ -7,6 +10,7 @@ import {
   type ProjectDocument,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
+import { decodeProjectArchive } from '../storage/projectArchive'
 import {
   buildGroupLookup,
   createPartWorldMatrix,
@@ -586,5 +590,75 @@ describe('dense scene sync profile (4yi.4)', () => {
     expect(scene.outlineRoot.children[0]).toBe(movedLines)
     expect(positionsOf()).toEqual(movedPositions)
     scene.dispose()
+  })
+})
+
+/**
+ * Meridian colony at rest (l5j.1): the deterministic viewport draw-run
+ * probe. Counts only — no timings — so CI stays stable across hosts.
+ */
+describe('Meridian colony draw runs (l5j.1)', () => {
+  const COLONY_PATH = fileURLToPath(
+    new URL(
+      '../../docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+      import.meta.url,
+    ),
+  )
+  const COLONY_SHA256 =
+    '729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028'
+  // Archived Meridian Colony totals from research/viewport.md.
+  const COLONY_PARTS = 1592
+  const COLONY_FACES = 34814
+  const COLONY_TRIANGLES = 65940
+  // Acceptance ceiling: adjacent same-material faces collapse to 1,827 runs.
+  const MAX_DRAW_RUNS = 1827
+
+  it('coalesces the at-rest colony to at most 1,827 runs over 65,940 triangles', () => {
+    const bytes = new Uint8Array(readFileSync(COLONY_PATH))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(COLONY_SHA256)
+
+    const document = decodeProjectArchive(bytes)
+    const scene = new DocumentScene()
+    scene.sync(document)
+
+    let parts = 0
+    let faceSpans = 0
+    let triangles = 0
+    let drawRuns = 0
+    for (const part of document.parts) {
+      const object = scene.getPartObject(part.id)
+      if (object === undefined) {
+        continue
+      }
+      expect(object.object.visible, part.id).toBe(true)
+      parts += 1
+      faceSpans += object.derived.faceSpans.length
+      triangles += object.derived.triangles.length
+      const groups = object.derived.geometry.groups
+      drawRuns += groups.length
+      // Runs tile the part's whole vertex buffer, in order, without overlap.
+      let cursor = 0
+      for (const group of groups) {
+        expect(group.start, part.id).toBe(cursor)
+        expect(group.count, part.id).toBeGreaterThan(0)
+        expect(group.count % 3, part.id).toBe(0)
+        expect(group.materialIndex, part.id).toBeGreaterThanOrEqual(0)
+        expect(group.materialIndex, part.id).toBeLessThan(object.materials.length)
+        cursor += group.count
+      }
+      expect(cursor, part.id).toBe(
+        object.derived.geometry.getAttribute('position').count,
+      )
+    }
+    scene.dispose()
+
+    console.log(
+      `l5j.1 Meridian at rest (${process.platform}/${process.arch}): ${parts} parts, ${faceSpans} faces, ${triangles} triangles -> ${drawRuns} draw runs (ceiling ${MAX_DRAW_RUNS})`,
+    )
+    expect(parts).toBe(COLONY_PARTS)
+    expect(faceSpans).toBe(COLONY_FACES)
+    expect(triangles).toBe(COLONY_TRIANGLES)
+    expect(drawRuns).toBeGreaterThan(0)
+    expect(drawRuns).toBeLessThanOrEqual(MAX_DRAW_RUNS)
   })
 })
