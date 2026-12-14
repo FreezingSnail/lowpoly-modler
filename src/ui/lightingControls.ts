@@ -296,6 +296,10 @@ export function removePointLightPatch(
 /* rotated into world space, where r is the finite positive visible   */
 /* bounding-sphere radius; initial range is 2r. Absent/empty/invalid  */
 /* context falls back deterministically to (2,2,2) with range 6.      */
+/* When projection metadata is supplied the offset is uniformly       */
+/* scaled so the lamp and its L04 gizmo stay inside the safe viewport */
+/* NDC margin (z50); omitted projection metadata keeps the legacy     */
+/* unscaled placement.                                                */
 /* ------------------------------------------------------------------ */
 
 /** Camera context needed to place a new point light near the view. */
@@ -306,6 +310,16 @@ export interface PointLightPlacementContext {
   cameraQuaternion?: { x: number; y: number; z: number; w: number }
   /** Finite positive visible bounding-sphere radius; null = unavailable. */
   boundsRadius?: number | null
+  /** Active viewport width/height ratio; required with `projection`. */
+  aspect?: number
+  /** Active camera projection; omitted disables the frustum clamp. */
+  projection?: 'perspective' | 'orthographic'
+  /** Perspective vertical FOV in degrees; required for perspective. */
+  fovDegrees?: number
+  /** Orthographic frustum height (2× half-height); required for ortho. */
+  orthoHeight?: number
+  /** Perspective camera-to-target distance; required for perspective. */
+  cameraDistance?: number
 }
 
 export interface PointLightPlacement {
@@ -321,6 +335,103 @@ export const FALLBACK_POINT_LIGHT_PLACEMENT: PointLightPlacement = {
 
 /** Camera-local placement offset, scaled by the bounds radius r (L). */
 export const POINT_LIGHT_PLACEMENT_OFFSET: Vec3 = { x: 0.35, y: 0.5, z: 0.5 }
+
+/**
+ * Safe projected NDC half-extent for new lamps. Keeping the center within
+ * ±0.32 leaves ≥34% of the viewport per side: enough for the selected
+ * marker and the 0.85-size L04 TransformControls gizmo (~12.8% height
+ * radius) while clearing the top-right sun overlay and bottom-right help
+ * controls at the hero framing. The camera-local offset is always (+x,+y),
+ * so unclamped lamps head toward that top-right overlay corner.
+ */
+export const POINT_LIGHT_SAFE_NDC = 0.32
+
+/** Perspective fraction of camera distance the offset may close. */
+const POINT_LIGHT_MAX_TOWARD_CAMERA = 0.8
+
+/**
+ * Uniform scale for the camera-local placement offset from optional
+ * frustum metadata (z50). Returns 1 when projection metadata is omitted,
+ * a scale in (0, 1] when it is valid, and null when supplied metadata is
+ * invalid (caller falls back deterministically).
+ */
+function pointLightFrustumScale(
+  context: PointLightPlacementContext,
+  boundsRadius: number,
+): number | null {
+  const { projection, aspect } = context
+  if (projection === undefined) return 1
+  if (projection !== 'perspective' && projection !== 'orthographic') {
+    return null
+  }
+  if (aspect === undefined || !Number.isFinite(aspect) || aspect <= 0) {
+    return null
+  }
+  const limit = POINT_LIGHT_SAFE_NDC
+  const x0 = POINT_LIGHT_PLACEMENT_OFFSET.x * boundsRadius
+  const y0 = POINT_LIGHT_PLACEMENT_OFFSET.y * boundsRadius
+  const z0 = POINT_LIGHT_PLACEMENT_OFFSET.z * boundsRadius
+  let scale = 1
+  if (projection === 'orthographic') {
+    const { orthoHeight } = context
+    if (
+      orthoHeight === undefined ||
+      !Number.isFinite(orthoHeight) ||
+      orthoHeight <= 0
+    ) {
+      return null
+    }
+    const halfHeight = orthoHeight / 2
+    if (Math.abs(x0) > 0) {
+      scale = Math.min(
+        scale,
+        (limit * halfHeight * aspect) / Math.abs(x0),
+      )
+    }
+    if (Math.abs(y0) > 0) {
+      scale = Math.min(scale, (limit * halfHeight) / Math.abs(y0))
+    }
+  } else {
+    const { fovDegrees, cameraDistance } = context
+    if (
+      fovDegrees === undefined ||
+      !Number.isFinite(fovDegrees) ||
+      fovDegrees <= 0 ||
+      fovDegrees >= 180
+    ) {
+      return null
+    }
+    if (
+      cameraDistance === undefined ||
+      !Number.isFinite(cameraDistance) ||
+      cameraDistance <= 0
+    ) {
+      return null
+    }
+    const tanHalf = Math.tan((fovDegrees * Math.PI) / 360)
+    if (!Number.isFinite(tanHalf) || tanHalf <= 0) return null
+    // NDC = s·axis / ((distance − s·z0)·tanHalf·scale) ≤ limit, solved
+    // for s. Uniform s preserves the camera-local direction.
+    const xK = limit * tanHalf * aspect
+    const yK = limit * tanHalf
+    const xDen = Math.abs(x0) + xK * z0
+    const yDen = Math.abs(y0) + yK * z0
+    if (xDen > 0) {
+      scale = Math.min(scale, (xK * cameraDistance) / xDen)
+    }
+    if (yDen > 0) {
+      scale = Math.min(scale, (yK * cameraDistance) / yDen)
+    }
+    if (z0 > 0) {
+      scale = Math.min(
+        scale,
+        (POINT_LIGHT_MAX_TOWARD_CAMERA * cameraDistance) / z0,
+      )
+    }
+  }
+  if (!Number.isFinite(scale) || scale <= 0) return null
+  return Math.min(1, scale)
+}
 
 function fallbackPlacement(): PointLightPlacement {
   return {
@@ -349,9 +460,11 @@ function rotateVec3ByQuaternion(
 }
 
 /**
- * Placement for a newly added point light (L02). Valid context: finite
- * target, finite positive radius, and (when supplied) a finite nonzero
- * camera quaternion. Anything else yields the deterministic fallback.
+ * Placement for a newly added point light (L02/z50). Valid context: finite
+ * target, finite positive radius, (when supplied) a finite nonzero camera
+ * quaternion, and (when supplied) valid projection metadata. The optional
+ * frustum clamp scales the camera-local offset inside the safe viewport
+ * margin; anything invalid yields the deterministic fallback.
  */
 export function pointLightPlacementFromContext(
   context?: PointLightPlacementContext | null,
@@ -382,11 +495,13 @@ export function pointLightPlacementFromContext(
   }
   const range = 2 * boundsRadius
   if (!Number.isFinite(range) || range <= 0) return fallbackPlacement()
+  const scale = pointLightFrustumScale(context, boundsRadius)
+  if (scale === null) return fallbackPlacement()
   const offset = rotateVec3ByQuaternion(
     {
-      x: POINT_LIGHT_PLACEMENT_OFFSET.x * boundsRadius,
-      y: POINT_LIGHT_PLACEMENT_OFFSET.y * boundsRadius,
-      z: POINT_LIGHT_PLACEMENT_OFFSET.z * boundsRadius,
+      x: POINT_LIGHT_PLACEMENT_OFFSET.x * boundsRadius * scale,
+      y: POINT_LIGHT_PLACEMENT_OFFSET.y * boundsRadius * scale,
+      z: POINT_LIGHT_PLACEMENT_OFFSET.z * boundsRadius * scale,
     },
     quaternion,
   )

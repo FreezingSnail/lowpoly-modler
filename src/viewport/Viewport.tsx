@@ -162,15 +162,22 @@ export interface ViewportHandle {
   /** Snapshot active camera position/target/aspect for view actions. */
   getCameraState: () => ViewportCameraState | null
   /**
-   * Camera placement context for a newly added point light (L02): the
-   * active view target, the active camera's world quaternion, and the
-   * finite visible bounding-sphere radius (null when no visible bounds).
-   * Read-only snapshot; never moves the camera or touches the document.
+   * Camera placement context for a newly added point light (L02/z50): the
+   * active view target, the active camera's world quaternion, the finite
+   * visible bounding-sphere radius (null when no visible bounds), and the
+   * projection metadata used to clamp the lamp inside the visible
+   * viewport. Read-only snapshot; never moves the camera or touches the
+   * document.
    */
   getPointLightPlacementContext: () => {
     target: Vec3
     cameraQuaternion: { x: number; y: number; z: number; w: number }
     boundsRadius: number | null
+    aspect: number
+    projection: 'perspective' | 'orthographic'
+    fovDegrees: number
+    orthoHeight?: number
+    cameraDistance: number
   } | null
   /** Apply a pose (frameNodes view action); lens fields optional (R05). */
   setCameraState: (state: ViewportCameraPoseInput) => void
@@ -3782,6 +3789,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         target: Vec3
         cameraQuaternion: { x: number; y: number; z: number; w: number }
         boundsRadius: number | null
+        aspect: number
+        projection: 'perspective' | 'orthographic'
+        fovDegrees: number
+        orthoHeight?: number
+        cameraDistance: number
       } | null {
         const runtime = runtimeRef.current
         if (runtime === null) {
@@ -3794,7 +3806,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           boundsRadius = Number.isFinite(radius) ? radius : null
         }
         const target = runtime.cameraRig.target
-        const quaternion = runtime.cameraRig.camera.quaternion
+        const camera = runtime.cameraRig.camera
+        const quaternion = camera.quaternion
+        const state = runtime.cameraRig.getCameraState()
+        const projection = state.projection ?? 'perspective'
         return {
           target: { x: target.x, y: target.y, z: target.z },
           cameraQuaternion: {
@@ -3804,6 +3819,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             w: quaternion.w,
           },
           boundsRadius,
+          aspect: state.aspect,
+          projection,
+          fovDegrees: state.fovDegrees ?? 45,
+          ...(projection === 'orthographic' && state.orthoHeight !== undefined
+            ? { orthoHeight: state.orthoHeight }
+            : {}),
+          cameraDistance: camera.position.distanceTo(target),
         }
       },
       setCameraState(state: ViewportCameraPoseInput): void {

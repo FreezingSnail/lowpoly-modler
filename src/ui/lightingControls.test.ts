@@ -20,6 +20,8 @@ import { LightGestureController } from './lightGesture'
 import {
   FALLBACK_POINT_LIGHT_PLACEMENT,
   LIGHTING_PANEL_SECTION_IDS,
+  POINT_LIGHT_PLACEMENT_OFFSET,
+  POINT_LIGHT_SAFE_NDC,
   addPointLightPatch,
   ambientLightPatch,
   canAddPointLight,
@@ -264,6 +266,140 @@ describe('lighting control values (M11)', () => {
     const placed = pointLightPlacementFromContext()
     placed.position.x = 999
     expect(FALLBACK_POINT_LIGHT_PLACEMENT.position.x).toBe(2)
+  })
+
+  it('placement: perspective frustum clamp scales the offset inside the safe NDC margin (z50)', () => {
+    const context = {
+      target: { x: 0, y: 0, z: 0 },
+      boundsRadius: 10,
+      projection: 'perspective' as const,
+      aspect: 1.5,
+      fovDegrees: 45,
+      cameraDistance: 20,
+    }
+    const placed = pointLightPlacementFromContext(context)
+    expect(placed.range).toBe(20)
+    // Direction is preserved: local offset components keep the (0.35,0.5,0.5) ray.
+    expect(placed.position.x / placed.position.y).toBeCloseTo(0.7, 12)
+    expect(placed.position.z / placed.position.y).toBeCloseTo(1, 12)
+    // Vertical constraint binds first; the projected center lands on the limit.
+    const tanHalf = Math.tan((45 * Math.PI) / 360)
+    const depth = context.cameraDistance - placed.position.z
+    const ndcX = placed.position.x / (depth * tanHalf * context.aspect)
+    const ndcY = placed.position.y / (depth * tanHalf)
+    expect(ndcY).toBeCloseTo(POINT_LIGHT_SAFE_NDC, 12)
+    expect(Math.abs(ndcX)).toBeLessThan(POINT_LIGHT_SAFE_NDC)
+    // Legacy unscaled placement would project above the safe margin.
+    const legacyY = 5 / ((20 - 5) * tanHalf)
+    expect(legacyY).toBeGreaterThan(POINT_LIGHT_SAFE_NDC)
+  })
+
+  it('placement: perspective clamp respects aspect and stays in front of the camera (z50)', () => {
+    const base = {
+      target: { x: 0, y: 0, z: 0 },
+      boundsRadius: 10,
+      projection: 'perspective' as const,
+      fovDegrees: 45,
+      cameraDistance: 20,
+    }
+    const tanHalf = Math.tan((45 * Math.PI) / 360)
+    // Narrow aspect: horizontal bound binds instead of vertical.
+    const narrow = pointLightPlacementFromContext({ ...base, aspect: 0.4 })
+    const narrowDepth = base.cameraDistance - narrow.position.z
+    expect(
+      narrow.position.x / (narrowDepth * tanHalf * 0.4),
+    ).toBeCloseTo(POINT_LIGHT_SAFE_NDC, 12)
+    expect(narrow.position.y / (narrowDepth * tanHalf)).toBeLessThan(
+      POINT_LIGHT_SAFE_NDC,
+    )
+    // Wide aspect leaves the vertical constraint binding.
+    const wide = pointLightPlacementFromContext({ ...base, aspect: 3 })
+    const wideDepth = base.cameraDistance - wide.position.z
+    expect(wide.position.y / (wideDepth * tanHalf)).toBeCloseTo(
+      POINT_LIGHT_SAFE_NDC,
+      12,
+    )
+    expect(wide.position.z).toBeGreaterThan(narrow.position.z)
+    // Offset toward the camera never passes its 0.8×distance limit.
+    const close = pointLightPlacementFromContext({
+      ...base,
+      aspect: 2,
+      cameraDistance: 4,
+      boundsRadius: 20,
+    })
+    expect(close.position.z).toBeLessThanOrEqual(0.8 * 4 + 1e-12)
+    expect(4 - close.position.z).toBeGreaterThan(0)
+  })
+
+  it('placement: orthographic frustum clamp uses orthoHeight and aspect (z50)', () => {
+    const base = {
+      target: { x: 0, y: 0, z: 0 },
+      boundsRadius: 10,
+      projection: 'orthographic' as const,
+      orthoHeight: 40,
+      aspect: 2,
+    }
+    // Inside the safe margin already: unchanged legacy direction and scale.
+    expect(pointLightPlacementFromContext(base)).toEqual({
+      position: {
+        x: POINT_LIGHT_PLACEMENT_OFFSET.x * 10,
+        y: POINT_LIGHT_PLACEMENT_OFFSET.y * 10,
+        z: POINT_LIGHT_PLACEMENT_OFFSET.z * 10,
+      },
+      range: 20,
+    })
+    const halfHeight = base.orthoHeight / 2
+    // Vertical bound binds (y offset 20 on a 20-unit half-height).
+    const tall = pointLightPlacementFromContext({ ...base, boundsRadius: 40 })
+    expect(tall.position.y / halfHeight).toBeCloseTo(
+      POINT_LIGHT_SAFE_NDC,
+      12,
+    )
+    expect(
+      Math.abs(tall.position.x / (halfHeight * base.aspect)),
+    ).toBeLessThan(POINT_LIGHT_SAFE_NDC)
+    // Narrow aspect: horizontal bound binds first.
+    const narrow = pointLightPlacementFromContext({
+      ...base,
+      boundsRadius: 40,
+      aspect: 0.5,
+    })
+    expect(
+      Math.abs(narrow.position.x / (halfHeight * 0.5)),
+    ).toBeCloseTo(POINT_LIGHT_SAFE_NDC, 12)
+    expect(narrow.position.y / halfHeight).toBeLessThan(
+      POINT_LIGHT_SAFE_NDC,
+    )
+    expect(narrow.position.x).toBeCloseTo(
+      POINT_LIGHT_SAFE_NDC * halfHeight * 0.5,
+      12,
+    )
+  })
+
+  it('placement: invalid projection metadata falls back deterministically (z50)', () => {
+    const fallback = FALLBACK_POINT_LIGHT_PLACEMENT
+    const base = {
+      target: { x: 0, y: 0, z: 0 },
+      boundsRadius: 10,
+    }
+    for (const context of [
+      { ...base, projection: 'perspective' as const },
+      { ...base, projection: 'perspective' as const, aspect: 0, fovDegrees: 45, cameraDistance: 20 },
+      { ...base, projection: 'perspective' as const, aspect: NaN, fovDegrees: 45, cameraDistance: 20 },
+      { ...base, projection: 'perspective' as const, aspect: 1, fovDegrees: 0, cameraDistance: 20 },
+      { ...base, projection: 'perspective' as const, aspect: 1, fovDegrees: 180, cameraDistance: 20 },
+      { ...base, projection: 'perspective' as const, aspect: 1, fovDegrees: Infinity, cameraDistance: 20 },
+      { ...base, projection: 'perspective' as const, aspect: 1, fovDegrees: 45, cameraDistance: 0 },
+      { ...base, projection: 'perspective' as const, aspect: 1, fovDegrees: 45, cameraDistance: -2 },
+      { ...base, projection: 'perspective' as const, aspect: 1, fovDegrees: 45, cameraDistance: NaN },
+      { ...base, projection: 'orthographic' as const, aspect: 1 },
+      { ...base, projection: 'orthographic' as const, aspect: 1, orthoHeight: 0 },
+      { ...base, projection: 'orthographic' as const, aspect: 1, orthoHeight: NaN },
+      { ...base, projection: 'orthographic' as const, aspect: 0, orthoHeight: 10 },
+      { ...base, projection: 'isometric' as unknown as 'perspective', aspect: 1 },
+    ]) {
+      expect(pointLightPlacementFromContext(context)).toEqual(fallback)
+    }
   })
 
   it('two adds near a distant focus get distinct ids; editing B never changes A (L02)', () => {
