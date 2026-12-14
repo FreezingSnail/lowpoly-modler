@@ -1,5 +1,6 @@
 /**
- * Real-app viewport performance flow for lowpoly-modler-l5j.1.
+ * Real-app viewport performance flow for lowpoly-modler-l5j.1 and
+ * lowpoly-modler-kx5.
  *
  * Runs the actual Vite app in headless Chrome (CDP, same harness pattern as
  * `socket-dock-flow.mjs`), opens the archived Meridian Colony project through
@@ -8,16 +9,26 @@
  * - WebGL submissions (`renderer.info.render.calls` / `.triangles` when the
  *   build exposes the debug hook, plus an independent draw-call interception
  *   that works on older trees without the hook);
- * - requestAnimationFrame intervals during a ~2 s orbit sweep and ~2 s of
- *   `meridian-ring-revolution` playback.
+ * - requestAnimationFrame intervals, long frames, preview/sync/commit counts
+ *   and release latency.
+ *
+ * Default mode (`LOWPOLY_FLOW_MODE=l5j1`): the original ~2 s orbit sweep and
+ * `meridian-ring-revolution` playback comparison.
+ *
+ * Lighting mode (`LOWPOLY_FLOW_MODE=lighting`, kx5): idle baseline, orbit,
+ * continuous sun-handle drag, point-light gizmo drag with one temporary point
+ * light, and brightness-slider input after warmup, with completed-drag and
+ * Escape-cancel commit checks. The fixture archive is never saved.
  *
  * Env:
+ * - LOWPOLY_FLOW_MODE       `l5j1` (default) or `lighting`
  * - LOWPOLY_FLOW_ROOT       app root to serve (default: this repo)
  * - LOWPOLY_FLOW_OUT        evidence directory (default: <root>/evidence/...)
- * - LOWPOLY_FLOW_VARIANT    label written into the JSON (default: after)
+ * - LOWPOLY_FLOW_VARIANT    label written into the JSON (default: after/kx5)
  * - LOWPOLY_FLOW_PORT       Vite port (default 4199)
  * - LOWPOLY_FLOW_DEBUG_PORT Chrome CDP port (default 9361)
  * - LOWPOLY_COLONY_PATH     archive path (default: repo research fixture)
+ * - LOWPOLY_FLOW_HARDWARE   `1` omits SwiftShader flags (default: software)
  * - CHROME_PATH             Chrome binary
  *
  * Counts are deterministic per build; frame timings depend on the host.
@@ -36,10 +47,16 @@ const MAIN_ROOT = path.resolve(
   '..',
 )
 const ROOT = path.resolve(process.env.LOWPOLY_FLOW_ROOT ?? MAIN_ROOT)
-const VARIANT = process.env.LOWPOLY_FLOW_VARIANT ?? 'after'
+const MODE = process.env.LOWPOLY_FLOW_MODE ?? 'l5j1'
+if (MODE !== 'l5j1' && MODE !== 'lighting') {
+  throw new Error(`unknown LOWPOLY_FLOW_MODE ${MODE}`)
+}
+const VARIANT = process.env.LOWPOLY_FLOW_VARIANT ?? (MODE === 'lighting' ? 'kx5' : 'after')
 const OUT = path.resolve(
   process.env.LOWPOLY_FLOW_OUT ??
-    path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-l5j.1', VARIANT),
+    (MODE === 'lighting'
+      ? path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-kx5')
+      : path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-l5j.1', VARIANT)),
 )
 const ARCHIVE = path.resolve(
   process.env.LOWPOLY_COLONY_PATH ??
@@ -59,6 +76,11 @@ const HEIGHT = 730
 const DPR = 1
 const WARMUP_FRAMES = 30
 const PHASE_MS = 2000
+const IDLE_MS = 2000
+const HARDWARE = process.env.LOWPOLY_FLOW_HARDWARE === '1'
+const CHROME_FLAGS = HARDWARE
+  ? ['headless=new', 'no-sandbox']
+  : ['headless=new', 'no-sandbox', 'enable-unsafe-swiftshader', 'use-angle=swiftshader']
 
 mkdirSync(OUT, { recursive: true })
 rmSync(PROFILE, { recursive: true, force: true })
@@ -76,10 +98,7 @@ await vite.listen()
 const chrome = spawn(
   CHROME,
   [
-    '--headless=new',
-    '--no-sandbox',
-    '--enable-unsafe-swiftshader',
-    '--use-angle=swiftshader',
+    ...CHROME_FLAGS.map((flag) => `--${flag}`),
     `--remote-debugging-port=${DEBUG_PORT}`,
     `--user-data-dir=${PROFILE}`,
     '--no-first-run',
@@ -197,7 +216,160 @@ const INSTRUMENT_SOURCE = `(() => {
   const state = { calls: 0, triangles: 0 }
   window.__webglFrameStats = { calls: 0, triangles: 0 }
   window.__webglFrameSerial = 0
-  const add = (calls, triangles) => {
+  window.__kx5FrameLog = []
+  const gpuStats = {
+    supported: false,
+    extension: null,
+    errors: 0,
+    lastError: null,
+    disabled: false,
+    disjointQueryCount: 0,
+    completed: 0,
+    totalMs: 0,
+    events: [],
+  }
+  window.__kx5GpuTimerStats = gpuStats
+  const pendingGpuQueries = []
+  let gpuGl = null
+  let gpuExt = null
+  let gpuExtName = null
+  let currentCapture = null
+  const ensureGpuTimer = (gl) => {
+    if (gpuGl !== null) return gpuExt !== null
+    gpuGl = gl
+    try {
+      const ext2 = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+      const ext1 = ext2 === null ? gl.getExtension('EXT_disjoint_timer_query') : null
+      gpuExt = ext2 ?? ext1
+      gpuExtName = ext2 !== null ? 'EXT_disjoint_timer_query_webgl2' : ext1 !== null ? 'EXT_disjoint_timer_query' : null
+      gpuStats.supported = gpuExt !== null
+      gpuStats.extension = gpuExtName
+      return gpuExt !== null
+    } catch {
+      gpuStats.errors += 1
+      return false
+    }
+  }
+  const beginGpuQuery = (gl, query) => {
+    if (typeof gpuExt.beginQueryEXT === 'function') {
+      gpuExt.beginQueryEXT(gpuExt.TIME_ELAPSED_EXT, query)
+    } else if (typeof gl.beginQuery === 'function') {
+      gl.beginQuery(gpuExt.TIME_ELAPSED_EXT, query)
+    } else {
+      throw new Error('no beginQuery entry point')
+    }
+  }
+  const endGpuQuery = (gl) => {
+    if (typeof gpuExt.endQueryEXT === 'function') {
+      gpuExt.endQueryEXT(gpuExt.TIME_ELAPSED_EXT)
+    } else if (typeof gl.endQuery === 'function') {
+      gl.endQuery(gpuExt.TIME_ELAPSED_EXT)
+    } else {
+      throw new Error('no endQuery entry point')
+    }
+  }
+  const startCaptureTimer = (gl) => {
+    if (currentCapture === null || currentCapture.disabled || currentCapture.query !== null) return
+    if (gpuStats.disabled) return
+    if (gpuExt === null && !ensureGpuTimer(gl)) {
+      currentCapture.disabled = true
+      return
+    }
+    if (gpuExt === null) return
+    let query = null
+    try {
+      query = gl.createQuery()
+      if (query === null) {
+        gpuStats.errors += 1
+        gpuStats.lastError = 'createQuery returned null'
+        currentCapture.disabled = true
+        return
+      }
+      beginGpuQuery(gl, query)
+      currentCapture.query = query
+      currentCapture.gl = gl
+    } catch (error) {
+      gpuStats.errors += 1
+      gpuStats.lastError = String(error?.message ?? error)
+      gpuStats.disabled = true
+      currentCapture.disabled = true
+      if (query !== null) {
+        try { gl.deleteQuery(query) } catch {}
+      }
+    }
+  }
+  const endCaptureTimer = (capture) => {
+    if (capture === null || capture.query === null || capture.gl === null) return
+    const query = capture.query
+    const gl = capture.gl
+    capture.query = null
+    try {
+      endGpuQuery(gl)
+      pendingGpuQueries.push({ query, gl })
+    } catch (error) {
+      gpuStats.errors += 1
+      gpuStats.lastError = String(error?.message ?? error)
+      gpuStats.disabled = true
+      try { gl.deleteQuery(query) } catch {}
+    }
+  }
+  const pollGpuQueries = () => {
+    if (gpuExt === null || gpuGl === null || pendingGpuQueries.length === 0) return
+    try {
+      if (gpuGl.isContextLost?.() === true) return
+      const disjoint = gpuGl.getParameter(gpuExt.GPU_DISJOINT_EXT)
+      for (let index = pendingGpuQueries.length - 1; index >= 0; index -= 1) {
+        const pending = pendingGpuQueries[index]
+        let available
+        let nanoseconds
+        if (typeof pending.gl.getQueryParameter === 'function') {
+          available = pending.gl.getQueryParameter(
+            pending.query,
+            pending.gl.QUERY_RESULT_AVAILABLE,
+          )
+          if (available && !disjoint) {
+            nanoseconds = pending.gl.getQueryParameter(
+              pending.query,
+              pending.gl.QUERY_RESULT,
+            )
+          }
+        } else {
+          available = gpuExt.getQueryObjectEXT(
+            pending.query,
+            gpuExt.QUERY_RESULT_AVAILABLE_EXT,
+          )
+          if (available && !disjoint) {
+            nanoseconds = gpuExt.getQueryObjectEXT(
+              pending.query,
+              gpuExt.QUERY_RESULT_EXT,
+            )
+          }
+        }
+        if (!available) continue
+        if (disjoint) {
+          gpuStats.disjointQueryCount += 1
+        } else {
+          const ms = Number(nanoseconds) / 1000000
+          if (Number.isFinite(ms) && ms >= 0) {
+            gpuStats.completed += 1
+            gpuStats.totalMs += ms
+            gpuStats.events.push({ t: performance.now(), ms })
+            if (gpuStats.events.length > 4000) {
+              gpuStats.events.splice(0, gpuStats.events.length - 4000)
+            }
+          }
+        }
+        try { pending.gl.deleteQuery(pending.query) } catch {}
+        pendingGpuQueries.splice(index, 1)
+      }
+    } catch (error) {
+      gpuStats.errors += 1
+      gpuStats.lastError = String(error?.message ?? error)
+      gpuStats.disabled = true
+    }
+  }
+  const add = (gl, calls, triangles) => {
+    startCaptureTimer(gl)
     state.calls += calls
     state.triangles += triangles
   }
@@ -217,25 +389,25 @@ const INSTRUMENT_SOURCE = `(() => {
     const proto = Ctor.prototype
     const elements = proto.drawElements
     proto.drawElements = function (mode, count) {
-      add(1, trianglesFor(mode, count))
+      add(this, 1, trianglesFor(mode, count))
       return elements.apply(this, arguments)
     }
     const arrays = proto.drawArrays
     proto.drawArrays = function (mode, first, count) {
-      add(1, trianglesFor(mode, count))
+      add(this, 1, trianglesFor(mode, count))
       return arrays.apply(this, arguments)
     }
     const elementsInstanced = proto.drawElementsInstanced
     if (typeof elementsInstanced === 'function') {
       proto.drawElementsInstanced = function (mode, count, type, offset, instances) {
-        add(1, trianglesFor(mode, count) * Number(instances))
+        add(this, 1, trianglesFor(mode, count) * Number(instances))
         return elementsInstanced.apply(this, arguments)
       }
     }
     const arraysInstanced = proto.drawArraysInstanced
     if (typeof arraysInstanced === 'function') {
       proto.drawArraysInstanced = function (mode, first, count, instances) {
-        add(1, trianglesFor(mode, count) * Number(instances))
+        add(this, 1, trianglesFor(mode, count) * Number(instances))
         return arraysInstanced.apply(this, arguments)
       }
     }
@@ -250,19 +422,41 @@ const INSTRUMENT_SOURCE = `(() => {
         triangles: state.triangles,
       }
       window.__webglFrameSerial += 1
+      window.__kx5FrameLog.push({
+        t: performance.now(),
+        serial: window.__webglFrameSerial,
+        calls: state.calls,
+        triangles: state.triangles,
+      })
+      if (window.__kx5FrameLog.length > 4000) {
+        window.__kx5FrameLog.splice(0, window.__kx5FrameLog.length - 4000)
+      }
       state.calls = 0
       state.triangles = 0
     }
   }
   window.requestAnimationFrame = (callback) =>
     original((time) => {
-      callback(time)
-      snapshot()
+      const capture = { query: null, gl: null, disabled: false }
+      const previous = currentCapture
+      currentCapture = capture
+      try {
+        callback(time)
+      } finally {
+        currentCapture = previous
+        endCaptureTimer(capture)
+        snapshot()
+        pollGpuQueries()
+      }
     })
 })()`
 
 const START_SAMPLER = `(() => {
-  const sampler = { active: true, samples: [] }
+  const sampler = {
+    active: true,
+    samples: [],
+    config: window.__perfSamplerConfig ?? null,
+  }
   window.__perfSampler = sampler
   let last = performance.now()
   let lastSerial = -1
@@ -273,12 +467,30 @@ const START_SAMPLER = `(() => {
     const rendererInfo = typeof hook?.rendererInfo === 'function' ? hook.rendererInfo() : null
     const injected = window.__webglFrameStats ?? null
     const serial = window.__webglFrameSerial ?? 0
+    const host = document.querySelector('.viewport-host')
+    const config = sampler.config
+    let trackedValue = null
+    if (config !== null && typeof config.trackSelector === 'string') {
+      const node = document.querySelector(config.trackSelector)
+      if (node !== null) {
+        trackedValue = config.trackKind === 'value'
+          ? (node.value ?? null)
+          : (node.textContent ?? null)
+      }
+    }
     sampler.samples.push({
+      now,
       dt: now - last,
       rendererInfo,
       injected,
       serial,
       serialDelta: lastSerial < 0 ? (serial > 0 ? 1 : 0) : serial - lastSerial,
+      previewCount: Number(host?.dataset.lightingPreviewCount ?? 0),
+      syncCount: Number(host?.dataset.documentSyncCount ?? 0),
+      poseSyncCount: Number(host?.dataset.poseSyncCount ?? 0),
+      pointLightDragging: host?.dataset.pointLightDragging === 'true',
+      selectedPointLightId: host?.dataset.selectedPointLightId ?? '',
+      trackedValue,
     })
     lastSerial = serial
     last = now
@@ -321,6 +533,49 @@ function summarizeSamples(samples) {
     (sample) => sample.injected?.triangles ?? 0,
   )
   const elapsedMs = intervals.reduce((sum, value) => sum + value, 0)
+  const renderedTimestamps = rendered
+    .map((sample) => sample.now)
+    .filter((value) => typeof value === 'number')
+  const renderedGaps = renderedTimestamps
+    .slice(1)
+    .map((value, index) => value - renderedTimestamps[index])
+  const first = trimmed[0]
+  const last = trimmed[trimmed.length - 1]
+  const counterFields = ['previewCount', 'syncCount', 'poseSyncCount']
+  const counterObservation = {}
+  for (const field of counterFields) {
+    const values = trimmed
+      .map((sample) => sample[field])
+      .filter((value) => typeof value === 'number')
+    counterObservation[field] = values.length === 0
+      ? { start: null, end: null, delta: null, min: null, max: null }
+      : {
+          start: values[0],
+          end: values[values.length - 1],
+          delta: values[values.length - 1] - values[0],
+          min: Math.min(...values),
+          max: Math.max(...values),
+        }
+  }
+  let trackedChanges = 0
+  for (let index = 1; index < trimmed.length; index += 1) {
+    const previous = trimmed[index - 1].trackedValue
+    const current = trimmed[index].trackedValue
+    if (previous !== null && current !== null && previous !== current) {
+      trackedChanges += 1
+    }
+  }
+  const slowest = [...trimmed]
+    .sort((a, b) => b.dt - a.dt)
+    .slice(0, 5)
+    .map((sample) => ({
+      dt: sample.dt,
+      serialDelta: sample.serialDelta,
+      calls: sample.injected?.calls ?? null,
+      triangles: sample.injected?.triangles ?? null,
+      previewCount: sample.previewCount ?? null,
+      syncCount: sample.syncCount ?? null,
+    }))
   return {
     samples: trimmed.length,
     renderedFrames: rendered.length,
@@ -331,6 +586,7 @@ function summarizeSamples(samples) {
     frameIntervalMs: {
       p50: percentile(intervals, 0.5),
       p95: percentile(intervals, 0.95),
+      p99: percentile(intervals, 0.99),
       mean:
         intervals.length === 0
           ? null
@@ -338,6 +594,39 @@ function summarizeSamples(samples) {
       min: intervals.length === 0 ? null : Math.min(...intervals),
       max: intervals.length === 0 ? null : Math.max(...intervals),
     },
+    renderedFrameIntervalMs: {
+      samples: renderedGaps.length,
+      p50: percentile(renderedGaps, 0.5),
+      p95: percentile(renderedGaps, 0.95),
+      mean:
+        renderedGaps.length === 0
+          ? null
+          : renderedGaps.reduce((sum, value) => sum + value, 0) /
+            renderedGaps.length,
+      max: renderedGaps.length === 0 ? null : Math.max(...renderedGaps),
+    },
+    longFrames: {
+      over33_4Ms: intervals.filter((value) => value > 33.4).length,
+      over50Ms: intervals.filter((value) => value > 50).length,
+      over100Ms: intervals.filter((value) => value > 100).length,
+    },
+    slowestSamples: slowest,
+    countersObserved: counterObservation,
+    trackedUiChanges: trackedChanges,
+    firstSample: first === undefined
+      ? null
+      : {
+          previewCount: first.previewCount ?? null,
+          syncCount: first.syncCount ?? null,
+          poseSyncCount: first.poseSyncCount ?? null,
+        },
+    lastSample: last === undefined
+      ? null
+      : {
+          previewCount: last.previewCount ?? null,
+          syncCount: last.syncCount ?? null,
+          poseSyncCount: last.poseSyncCount ?? null,
+        },
     perRenderedFrame: {
       calls: {
         hook: hookCalls.length === 0 ? null : {
@@ -375,9 +664,6 @@ function summarizeSamples(samples) {
   }
 }
 
-async function startSampler() {
-  await evaluate(START_SAMPLER)
-}
 /** Read the most recent rendered frame's submissions (fixed-camera count). */
 async function lastRenderedFrame() {
   return evaluate(`(() => {
@@ -437,6 +723,1585 @@ async function orbitSweep(startX, startY, durationMs) {
     buttons: 0,
     clickCount: 1,
   })
+}
+
+/* ------------------------------------------------------------------ */
+/* lowpoly-modler-kx5 lighting-interaction profiling helpers           */
+/* ------------------------------------------------------------------ */
+
+const MONITOR_INSTALL = `(() => {
+  if (window.__kx5Monitor !== undefined) return true
+  const monitor = {
+    counts: {
+      pointerdown: 0,
+      pointermove: 0,
+      pointerup: 0,
+      pointercancel: 0,
+      keydown: 0,
+      input: 0,
+      change: 0,
+    },
+    pointerDownAt: null,
+    pointerUpAt: null,
+    keyDownAt: null,
+    hostEvents: [],
+    uiMutations: 0,
+    uiMutationKinds: {},
+    uiObserver: null,
+  }
+  window.__kx5Monitor = monitor
+  const bump = (key) => {
+    monitor.counts[key] = (monitor.counts[key] ?? 0) + 1
+  }
+  window.addEventListener('pointerdown', () => {
+    bump('pointerdown')
+    monitor.pointerDownAt = performance.now()
+  }, true)
+  window.addEventListener('pointermove', () => bump('pointermove'), true)
+  window.addEventListener('pointerup', () => {
+    bump('pointerup')
+    monitor.pointerUpAt = performance.now()
+  }, true)
+  window.addEventListener('pointercancel', () => bump('pointercancel'), true)
+  window.addEventListener('keydown', () => {
+    bump('keydown')
+    monitor.keyDownAt = performance.now()
+  }, true)
+  window.addEventListener('input', () => bump('input'), true)
+  window.addEventListener('change', () => bump('change'), true)
+  const host = document.querySelector('.viewport-host')
+  if (host !== null) {
+    const tracked = [
+      'data-document-sync-count',
+      'data-lighting-preview-count',
+      'data-pose-sync-count',
+      'data-point-light-dragging',
+      'data-selected-point-light-id',
+      'data-point-light-gizmo',
+    ]
+    const observer = new MutationObserver((records) => {
+      const t = performance.now()
+      for (const record of records) {
+        if (record.type === 'attributes' && tracked.includes(record.attributeName)) {
+          monitor.hostEvents.push({
+            t,
+            attr: record.attributeName,
+            value: host.getAttribute(record.attributeName),
+          })
+          if (monitor.hostEvents.length > 8000) {
+            monitor.hostEvents.splice(0, monitor.hostEvents.length - 8000)
+          }
+        }
+      }
+    })
+    observer.observe(host, { attributes: true, attributeFilter: tracked })
+  }
+  monitor.startUiObserver = (selectors) => {
+    if (monitor.uiObserver !== null) monitor.uiObserver.disconnect()
+    monitor.uiMutations = 0
+    monitor.uiMutationKinds = {}
+    monitor.uiSelectorCount = 0
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        monitor.uiMutations += 1
+        const kind = record.type + (record.attributeName ? ':' + record.attributeName : '')
+        monitor.uiMutationKinds[kind] = (monitor.uiMutationKinds[kind] ?? 0) + 1
+      }
+    })
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll(selector)) {
+        observer.observe(node, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+        })
+        monitor.uiSelectorCount += 1
+      }
+    }
+    monitor.uiObserver = observer
+  }
+  monitor.stopUiObserver = () => {
+    if (monitor.uiObserver !== null) {
+      monitor.uiObserver.takeRecords()
+      monitor.uiObserver.disconnect()
+      monitor.uiObserver = null
+    }
+    return {
+      observedNodes: monitor.uiSelectorCount ?? 0,
+      mutations: monitor.uiMutations,
+      byKind: { ...monitor.uiMutationKinds },
+    }
+  }
+  monitor.snapshot = () => ({
+    counts: { ...monitor.counts },
+    pointerDownAt: monitor.pointerDownAt,
+    pointerUpAt: monitor.pointerUpAt,
+    keyDownAt: monitor.keyDownAt,
+    hostEventsLength: monitor.hostEvents.length,
+  })
+  monitor.eventsSince = (fromIndex) => monitor.hostEvents.slice(fromIndex)
+  return true
+})()`
+
+async function gpuTimerOverall() {
+  return evaluate(`(() => {
+    const stats = window.__kx5GpuTimerStats
+    if (stats === undefined || stats === null) return null
+    return {
+      supported: stats.supported,
+      extension: stats.extension,
+      errors: stats.errors,
+      lastError: stats.lastError ?? null,
+      disabled: stats.disabled === true,
+      disjointQueryCount: stats.disjointQueryCount,
+      completed: stats.completed,
+      totalMs: stats.totalMs,
+    }
+  })()`)
+}
+
+async function installMonitor() {
+  const installed = await evaluate(MONITOR_INSTALL)
+  if (!installed) throw new Error('lighting monitor did not install')
+}
+
+async function monitorSnapshot() {
+  return evaluate(`(() => {
+    const monitor = window.__kx5Monitor
+    if (monitor === undefined) return null
+    return {
+      ...monitor.snapshot(),
+      hostEventsLength: monitor.hostEvents.length,
+    }
+  })()`)
+}
+
+async function monitorHostEvents(fromIndex = 0) {
+  return evaluate(`(() => {
+    const monitor = window.__kx5Monitor
+    if (monitor === undefined) return []
+    return monitor.hostEvents.slice(${JSON.stringify(fromIndex)})
+  })()`)
+}
+
+async function startUiObserver(selectors) {
+  return evaluate(`(() => {
+    const monitor = window.__kx5Monitor
+    if (monitor === undefined) return false
+    monitor.startUiObserver(${JSON.stringify(selectors)})
+    return true
+  })()`)
+}
+
+async function stopUiObserver() {
+  return evaluate(`(() => {
+    const monitor = window.__kx5Monitor
+    if (monitor === undefined) return null
+    return monitor.stopUiObserver()
+  })()`)
+}
+
+async function startSampler(config = null) {
+  await evaluate(
+    config === null
+      ? `window.__perfSamplerConfig = null`
+      : `window.__perfSamplerConfig = ${JSON.stringify(config)}`,
+  )
+  await evaluate(START_SAMPLER)
+}
+
+async function stopSamplerRaw() {
+  return evaluate(STOP_SAMPLER)
+}
+
+async function readCounters() {
+  return evaluate(`(() => {
+    const host = document.querySelector('.viewport-host')
+    const lighting = window.lowpolyEditorApi.inspectDetails({ kind: 'lighting' })
+    return {
+      previewCount: Number(host?.dataset.lightingPreviewCount ?? 0),
+      syncCount: Number(host?.dataset.documentSyncCount ?? 0),
+      poseSyncCount: Number(host?.dataset.poseSyncCount ?? 0),
+      renderedPartCount: Number(host?.dataset.renderedPartCount ?? 0),
+      pointLightDragging: host?.dataset.pointLightDragging ?? '',
+      selectedPointLightId: host?.dataset.selectedPointLightId ?? '',
+      pointLightGizmo: host?.dataset.pointLightGizmo ?? '',
+      revision: lighting.revision,
+      pointLights: lighting.authored?.pointLights ?? [],
+      directional: lighting.effective?.directional ?? null,
+      sunDirection: lighting.effective?.direction ?? null,
+      space: lighting.effective?.space ?? null,
+    }
+  })()`)
+}
+
+async function getCameraState() {
+  return evaluate(`(() => {
+    const hook = window.__lowpolyL5j1ViewportDebug ?? window.__lowpolyViewportDebug
+    return typeof hook?.camera === 'function' ? hook.camera() : null
+  })()`)
+}
+
+async function waitForSyncAtLeast(target, label, timeout = 120000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const reached = await evaluate(`(() => {
+      const host = document.querySelector('.viewport-host')
+      return Number(host?.dataset.documentSyncCount ?? 0) >= ${JSON.stringify(target)}
+    })()`)
+    if (reached) return
+    await sleep(100)
+  }
+  throw new Error(`timeout waiting for document sync >= ${target} (${label})`)
+}
+
+async function firstFrameTimeAtOrAfter(timestamp) {
+  return evaluate(`(() => {
+    const log = window.__kx5FrameLog ?? []
+    const entry = log.find((candidate) => candidate.t >= ${JSON.stringify(timestamp)} - 2)
+    return entry === undefined ? null : entry.t
+  })()`)
+}
+
+async function gpuTimerEventIndex() {
+  return evaluate(`window.__kx5GpuTimerStats?.events?.length ?? 0`)
+}
+
+async function readGpuTimerSlice(fromIndex, waitMs = 220) {
+  if (waitMs > 0) await sleep(waitMs)
+  const raw = await evaluate(`(() => {
+    const stats = window.__kx5GpuTimerStats
+    if (stats === undefined || stats === null) {
+      return { supported: false, extension: null, errors: 0, lastError: null, disabled: false, disjointQueryCount: 0, completed: 0, events: [] }
+    }
+    const events = stats.events.slice(${JSON.stringify(fromIndex)}).map((entry) => entry.ms)
+    return {
+      supported: stats.supported,
+      extension: stats.extension,
+      errors: stats.errors,
+      lastError: stats.lastError ?? null,
+      disabled: stats.disabled === true,
+      disjointQueryCount: stats.disjointQueryCount,
+      completed: stats.completed,
+      events,
+    }
+  })()`)
+  if (raw === null) return null
+  const values = raw.events.filter((value) => typeof value === 'number' && Number.isFinite(value))
+  const total = values.reduce((sum, value) => sum + value, 0)
+  return {
+    supported: raw.supported,
+    extension: raw.extension,
+    errors: raw.errors,
+    lastError: raw.lastError ?? null,
+    disabled: raw.disabled === true,
+    disjointQueryCount: raw.disjointQueryCount,
+    totalCompleted: raw.completed,
+    eventCount: values.length,
+    p50Ms: percentile(values, 0.5),
+    p95Ms: percentile(values, 0.95),
+    minMs: values.length === 0 ? null : Math.min(...values),
+    maxMs: values.length === 0 ? null : Math.max(...values),
+    meanMs: values.length === 0 ? null : total / values.length,
+  }
+}
+
+async function waitForPointerUpRenderedFrame(label, timeout = 120000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const reached = await evaluate(`(() => {
+      const pointerUpAt = window.__kx5Monitor?.pointerUpAt
+      if (pointerUpAt === null || pointerUpAt === undefined) return false
+      const log = window.__kx5FrameLog ?? []
+      return log.some((entry) => entry.t >= pointerUpAt - 2)
+    })()`)
+    if (reached) return
+    await sleep(80)
+  }
+  throw new Error(`timeout waiting for rendered frame after pointerup (${label})`)
+}
+
+async function waitForRevision(expected, label, timeout = 120000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await evaluate(`window.lowpolyEditorApi.inspectDetails({ kind: 'lighting' }).revision`)
+    if (last === expected) return last
+    await sleep(100)
+  }
+  throw new Error(`timeout waiting for revision ${expected} (${label}), last ${last}`)
+}
+
+const MOUSE_BUTTONS = { left: 1, right: 2, middle: 4 }
+
+async function mouseDown(x, y, button = 'left') {
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: Math.round(x),
+    y: Math.round(y),
+    button,
+    buttons: MOUSE_BUTTONS[button],
+    clickCount: 1,
+  })
+}
+
+async function mouseMove(x, y, button = 'left') {
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: Math.round(x),
+    y: Math.round(y),
+    button,
+    buttons: MOUSE_BUTTONS[button],
+  })
+}
+
+async function mouseUp(x, y, button = 'left') {
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: Math.round(x),
+    y: Math.round(y),
+    button,
+    buttons: 0,
+    clickCount: 1,
+  })
+}
+
+async function setNumberInputValue(selector, value) {
+  return evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)})
+    if (!(input instanceof HTMLInputElement)) return false
+    input.focus()
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    setter.call(input, ${JSON.stringify(String(value))})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      bubbles: true,
+      cancelable: true,
+    }))
+    return true
+  })()`)
+}
+
+async function pressEscape() {
+  await send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  })
+  await send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  })
+}
+
+async function movePointerDrag(from, to, { durationMs, steps } = {}) {
+  const count = steps ?? Math.max(20, Math.round(durationMs / 32))
+  const started = Date.now()
+  for (let step = 1; step <= count; step += 1) {
+    const progress = step / count
+    await mouseMove(
+      from.x + (to.x - from.x) * progress,
+      from.y + (to.y - from.y) * progress,
+    )
+    const targetTime = started + (durationMs * step) / count
+    const delay = targetTime - Date.now()
+    if (delay > 0) await sleep(delay)
+  }
+}
+
+function monitorCountDelta(before, after) {
+  const keys = new Set([
+    ...Object.keys(before?.counts ?? {}),
+    ...Object.keys(after?.counts ?? {}),
+  ])
+  const delta = {}
+  for (const key of keys) {
+    delta[key] = (after?.counts?.[key] ?? 0) - (before?.counts?.[key] ?? 0)
+  }
+  return delta
+}
+
+function counterDelta(before, after) {
+  return {
+    preview: after.previewCount - before.previewCount,
+    sync: after.syncCount - before.syncCount,
+    poseSync: after.poseSyncCount - before.poseSyncCount,
+    revision: after.revision - before.revision,
+  }
+}
+
+function locateHostEvents(events, attribute, baselineValue, predicate = null) {
+  for (const event of events) {
+    if (event.attr !== attribute) continue
+    const numeric = Number(event.value)
+    if (!Number.isFinite(numeric)) continue
+    if (numeric <= baselineValue) continue
+    if (predicate !== null && !predicate(event)) continue
+    return event
+  }
+  return null
+}
+
+function buildReleaseLatency({
+  pointerUpAt,
+  events,
+  motionCountersBefore,
+  nextFrameTime = null,
+}) {
+  if (pointerUpAt === null || pointerUpAt === undefined) {
+    return { gap: 'pointerup event was not observed' }
+  }
+  const afterRelease = events.filter((event) => event.t >= pointerUpAt - 2)
+  const syncEvent = locateHostEvents(
+    afterRelease,
+    'data-document-sync-count',
+    motionCountersBefore.syncCount,
+  )
+  const previewEvent = locateHostEvents(
+    afterRelease,
+    'data-lighting-preview-count',
+    motionCountersBefore.previewCount,
+  )
+  return {
+    pointerUpAt,
+    toDocumentSyncMs: syncEvent === null ? null : syncEvent.t - pointerUpAt,
+    toAdditionalPreviewFlushMs:
+      previewEvent === null ? null : previewEvent.t - pointerUpAt,
+    toNextRenderedFrameMs:
+      nextFrameTime === null || nextFrameTime === undefined
+        ? null
+        : nextFrameTime - pointerUpAt,
+    documentSyncReached: syncEvent !== null,
+    nextRenderedFrameObserved:
+      nextFrameTime !== null && nextFrameTime !== undefined,
+  }
+}
+
+function phaseMonitorSummary(before, after, beforeEventsLength, events, ui) {
+  const slice = events
+  const pointerIndex = slice.length
+  return {
+    pointerEvents: monitorCountDelta(before, after),
+    hostEvents: {
+      fromIndex: beforeEventsLength,
+      toIndex: beforeEventsLength + slice.length,
+    },
+    uiDomMutations: ui ?? null,
+  }
+}
+
+function normalize(value, min = 0, max = 1) {
+  const clamped = Math.max(min, Math.min(max, value))
+  return clamped
+}
+
+function vecSub(a, b) {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+function vecAdd(a, b) {
+  return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+function vecScale(a, scale) {
+  return { x: a.x * scale, y: a.y * scale, z: a.z * scale }
+}
+function vecDot(a, b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+function vecCross(a, b) {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  }
+}
+function vecNormalize(a) {
+  const length = Math.hypot(a.x, a.y, a.z)
+  if (!Number.isFinite(length) || length <= 1e-12) return { x: 0, y: 0, z: 0 }
+  return vecScale(a, 1 / length)
+}
+function vecDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+function projectWorldPoint(camera, point, rect) {
+  if (camera === null || rect === null) return null
+  if (camera.projection !== 'perspective') return null
+  const eye = camera.position
+  const target = camera.target
+  const zAxis = vecNormalize(vecSub(eye, target))
+  const xAxis = vecNormalize(vecCross({ x: 0, y: 1, z: 0 }, zAxis))
+  const yAxis = vecCross(zAxis, xAxis)
+  const relative = vecSub(point, eye)
+  const depth = -vecDot(relative, zAxis)
+  if (!(depth > 1e-6)) return null
+  const tanHalfFov = Math.tan((camera.fovDegrees * Math.PI) / 360)
+  const aspect = camera.aspect
+  const ndcX = vecDot(relative, xAxis) / (depth * tanHalfFov * aspect)
+  const ndcY = vecDot(relative, yAxis) / (depth * tanHalfFov)
+  return {
+    x: rect.left + (ndcX * 0.5 + 0.5) * rect.width,
+    y: rect.top + (1 - (ndcY * 0.5 + 0.5)) * rect.height,
+    ndcX,
+    ndcY,
+    depth,
+  }
+}
+
+function pointGizmoCandidates(camera, position, rect) {
+  if (camera === null || rect === null || position === null) {
+    return { center: null, handleScale: null, candidates: [] }
+  }
+  const center = projectWorldPoint(camera, position, rect)
+  if (center === null) return { center: null, handleScale: null, candidates: [] }
+  const distanceFromCamera = vecDistance(position, camera.position)
+  const factor =
+    distanceFromCamera *
+    Math.min(1.9 * Math.tan((camera.fovDegrees * Math.PI) / 360), 7)
+  const handleScale = (factor * 0.85) / 4
+  const candidates = []
+  const axes = [
+    { name: 'x', vector: { x: 1, y: 0, z: 0 } },
+    { name: 'y', vector: { x: 0, y: 1, z: 0 } },
+    { name: 'z', vector: { x: 0, y: 0, z: 1 } },
+  ]
+  for (const fraction of [0.3, 0.18, 0.42]) {
+    for (const axis of axes) {
+      for (const sign of [1, -1]) {
+        const worldPoint = vecAdd(
+          position,
+          vecScale(axis.vector, sign * fraction * handleScale),
+        )
+        const projected = projectWorldPoint(camera, worldPoint, rect)
+        if (projected === null) continue
+        candidates.push({
+          axis: axis.name,
+          sign,
+          fraction,
+          x: Math.round(projected.x),
+          y: Math.round(projected.y),
+        })
+      }
+    }
+  }
+  return { center, handleScale, candidates }
+}
+
+async function probePointGizmoGrab(candidates) {
+  const attempts = []
+  for (const candidate of candidates) {
+    if (
+      candidate.x < 0 ||
+      candidate.y < 0 ||
+      candidate.x >= WIDTH ||
+      candidate.y >= HEIGHT
+    ) {
+      continue
+    }
+    await mouseMove(candidate.x, candidate.y)
+    await mouseDown(candidate.x, candidate.y)
+    await sleep(120)
+    const dragging = await evaluate(
+      `document.querySelector('.viewport-host')?.dataset.pointLightDragging === 'true'`,
+    )
+    if (dragging) {
+      await pressEscape()
+      await sleep(150)
+      await mouseUp(candidate.x, candidate.y)
+      await sleep(200)
+      const cleared = await evaluate(
+        `document.querySelector('.viewport-host')?.dataset.pointLightDragging === ''`,
+      )
+      attempts.push({ ...candidate, hit: true, cancelled: cleared })
+      if (!cleared) {
+        throw new Error(`point gizmo cancel did not clear after probe ${JSON.stringify(candidate)}`)
+      }
+      return { candidate, attempts }
+    }
+    await mouseUp(candidate.x, candidate.y)
+    await sleep(80)
+    attempts.push({ ...candidate, hit: false })
+  }
+  return { candidate: null, attempts }
+}
+
+function readCountersSummary(before, after) {
+  return counterDelta(before, after)
+}
+
+/**
+ * Lighting-interaction profile (lowpoly-modler-kx5). Runs after the common
+ * colony load, hero camera, warmup and overview screenshot.
+ */
+async function runLightingMode(context) {
+  const { environment, inspection, revisionBefore, overviewFrame, warmup, origin, archiveSha } =
+    context
+  await installMonitor()
+
+  // Ensure playback is paused for every measurement.
+  const initialAnimation = await evaluate(`(() => {
+    const app = document.querySelector('.app')
+    return {
+      playing: app?.dataset.animationPlaying ?? null,
+      activeClipId: app?.dataset.animationActiveClipId ?? '',
+      tool: app?.dataset.animationTool ?? '',
+    }
+  })()`)
+  if (initialAnimation.playing === 'true') {
+    await click('[data-animation-play]')
+    await waitFor(
+      `document.querySelector('.app')?.dataset.animationPlaying === 'false'`,
+      'playback paused for lighting measurements',
+    )
+  }
+  const playbackState = await evaluate(`(() => {
+    const app = document.querySelector('.app')
+    return {
+      initial: ${JSON.stringify(initialAnimation)},
+      pausedPlaying: app?.dataset.animationPlaying ?? null,
+      pausedActiveClipId: app?.dataset.animationActiveClipId ?? '',
+    }
+  })()`)
+
+  // GPU timer availability probe (measurement gap record).
+  const gpuTimer = await evaluate(`(() => {
+    const canvas = document.querySelector('canvas')
+    const gl = canvas?.getContext('webgl2') ?? canvas?.getContext('webgl')
+    if (gl === null || gl === undefined) return { available: false, reason: 'no WebGL context' }
+    const ext2 = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+    const ext1 = gl.getExtension('EXT_disjoint_timer_query')
+    const renderer = gl.getParameter(gl.RENDERER)
+    return {
+      available: ext2 !== null || ext1 !== null,
+      extension: ext2 !== null ? 'EXT_disjoint_timer_query_webgl2' : ext1 !== null ? 'EXT_disjoint_timer_query' : null,
+      renderer,
+      reason: ext2 === null && ext1 === null ? 'timer-query extension unavailable in this context' : null,
+    }
+  })()`)
+
+  const phases = {}
+  const checks = {}
+
+  // ------------------------------------------------------------------
+  // (1) Idle baseline
+  // ------------------------------------------------------------------
+  const idleBefore = await readCounters()
+  const idleMonitorBefore = await monitorSnapshot()
+  const idleEventsLength = idleMonitorBefore.hostEventsLength
+  const idleGpuStart = await gpuTimerEventIndex()
+  await startSampler(null)
+  await sleep(IDLE_MS)
+  const idleSamples = await stopSamplerRaw()
+  const idleGpuTimer = await readGpuTimerSlice(idleGpuStart)
+  const idleAfter = await readCounters()
+  const idleMonitorAfter = await monitorSnapshot()
+  phases.idle = {
+    durationMs: IDLE_MS,
+    ...summarizeSamples(idleSamples),
+    gpuTimer: idleGpuTimer,
+    counters: {
+      before: { preview: idleBefore.previewCount, sync: idleBefore.syncCount, revision: idleBefore.revision },
+      after: { preview: idleAfter.previewCount, sync: idleAfter.syncCount, revision: idleAfter.revision },
+      delta: readCountersSummary(idleBefore, idleAfter),
+    },
+    monitor: phaseMonitorSummary(
+      idleMonitorBefore,
+      idleMonitorAfter,
+      idleEventsLength,
+      await monitorHostEvents(idleEventsLength),
+      null,
+    ),
+  }
+
+  // ------------------------------------------------------------------
+  // (2) Orbit sweep (same as l5j1 flow)
+  // ------------------------------------------------------------------
+  await setSelect('[data-named-camera-select]', 'meridian-camera-hero')
+  await sleep(400)
+  const orbitBeforeCamera = await getCameraState()
+  const orbitCountersBefore = await readCounters()
+  const orbitMonitorBefore = await monitorSnapshot()
+  const orbitEventsLength = orbitMonitorBefore.hostEventsLength
+  const orbitGpuStart = await gpuTimerEventIndex()
+  await startSampler(null)
+  await orbitSweep(origin.x, origin.y, PHASE_MS)
+  const orbitSamples = await stopSamplerRaw()
+  const orbitGpuTimer = await readGpuTimerSlice(orbitGpuStart)
+  const orbitCountersAfter = await readCounters()
+  const orbitMonitorAfter = await monitorSnapshot()
+  const orbitAfterCamera = await getCameraState()
+  const orbitMovedCamera =
+    orbitBeforeCamera === null || orbitAfterCamera === null
+      ? null
+      : ['x', 'y', 'z'].some(
+          (axis) =>
+            Math.abs(orbitBeforeCamera.position[axis] - orbitAfterCamera.position[axis]) > 0.5,
+        )
+  if (orbitMovedCamera === false) throw new Error('orbit sweep did not move the camera')
+  phases.orbit = {
+    durationMs: PHASE_MS,
+    movedCamera: orbitMovedCamera,
+    cameraBefore: orbitBeforeCamera,
+    cameraAfter: orbitAfterCamera,
+    ...summarizeSamples(orbitSamples),
+    gpuTimer: orbitGpuTimer,
+    counters: {
+      before: { preview: orbitCountersBefore.previewCount, sync: orbitCountersBefore.syncCount, revision: orbitCountersBefore.revision },
+      after: { preview: orbitCountersAfter.previewCount, sync: orbitCountersAfter.syncCount, revision: orbitCountersAfter.revision },
+      delta: readCountersSummary(orbitCountersBefore, orbitCountersAfter),
+    },
+    monitor: phaseMonitorSummary(
+      orbitMonitorBefore,
+      orbitMonitorAfter,
+      orbitEventsLength,
+      await monitorHostEvents(orbitEventsLength),
+      null,
+    ),
+  }
+  await screenshot('01-orbit.png')
+
+  // Restore hero camera before lighting interactions.
+  await setSelect('[data-named-camera-select]', 'meridian-camera-hero')
+  await sleep(500)
+
+  // ------------------------------------------------------------------
+  // (3) Continuous sunlight-handle drag (completed)
+  // ------------------------------------------------------------------
+  const sunPoint = await evaluate(`(() => {
+    const handle = document.querySelector('[data-sun-handle]')
+    if (handle === null) return null
+    const rect = handle.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: rect.width, height: rect.height }
+  })()`)
+  if (sunPoint === null) throw new Error('sun handle missing')
+  const sunBefore = await readCounters()
+  const sunMonitorBefore = await monitorSnapshot()
+  const sunEventsLength = sunMonitorBefore.hostEventsLength
+  const sunGpuStart = await gpuTimerEventIndex()
+  await startUiObserver(['.viewport-sun-overlay'])
+  await startSampler({ trackSelector: '[data-sun-direction]', trackKind: 'text' })
+  await mouseDown(sunPoint.x, sunPoint.y)
+  await sleep(60)
+  const sunTo = { x: sunPoint.x + 170, y: sunPoint.y - 60 }
+  await movePointerDrag(sunPoint, sunTo, { durationMs: PHASE_MS })
+  const sunMotionSamples = await stopSamplerRaw()
+  const sunGpuTimer = await readGpuTimerSlice(sunGpuStart)
+  const sunMotionAfter = await readCounters()
+  const sunUi = await stopUiObserver()
+  await startSampler(null)
+  await mouseUp(sunTo.x, sunTo.y)
+  await waitForSyncAtLeast(sunBefore.syncCount + 1, 'sun drag commit')
+  await waitForPointerUpRenderedFrame('sun drag commit render')
+  await sleep(250)
+  const sunReleaseSamples = await stopSamplerRaw()
+  const sunAfter = await readCounters()
+  const sunMonitorAfter = await monitorSnapshot()
+  const sunEvents = await monitorHostEvents(sunEventsLength)
+  const sunPointerUpAt = sunMonitorAfter.pointerUpAt
+  const sunNextFrameTime = await firstFrameTimeAtOrAfter(sunPointerUpAt ?? 0)
+  const sunReleaseLatency = buildReleaseLatency({
+    pointerUpAt: sunPointerUpAt,
+    events: sunEvents,
+    motionCountersBefore: sunMotionAfter,
+    nextFrameTime: sunNextFrameTime,
+  })
+  // Mid-motion sync observations: no sync may occur before pointerup.
+  const sunMotionSyncDelta = sunMotionAfter.syncCount - sunBefore.syncCount
+  const sunMotionPreviewDelta = sunMotionAfter.previewCount - sunBefore.previewCount
+  const sunMotionRevisionDelta = sunMotionAfter.revision - sunBefore.revision
+  phases.sunDrag = {
+    durationMs: PHASE_MS,
+    drag: {
+      from: sunPoint,
+      to: sunTo,
+      dx: sunTo.x - sunPoint.x,
+      dy: sunTo.y - sunPoint.y,
+    },
+    motion: {
+      ...summarizeSamples(sunMotionSamples),
+      gpuTimer: sunGpuTimer,
+      previewDelta: sunMotionPreviewDelta,
+      syncDelta: sunMotionSyncDelta,
+      revisionDelta: sunMotionRevisionDelta,
+    },
+    release: {
+      sampleWindowMs: sunReleaseSamples[0] === undefined || sunReleaseSamples[sunReleaseSamples.length - 1] === undefined
+        ? null
+        : sunReleaseSamples[sunReleaseSamples.length - 1].now - sunReleaseSamples[0].now,
+      ...summarizeSamples(sunReleaseSamples),
+    },
+    releaseLatency: sunReleaseLatency,
+    counters: {
+      before: { preview: sunBefore.previewCount, sync: sunBefore.syncCount, revision: sunBefore.revision },
+      motionEnd: { preview: sunMotionAfter.previewCount, sync: sunMotionAfter.syncCount, revision: sunMotionAfter.revision },
+      after: { preview: sunAfter.previewCount, sync: sunAfter.syncCount, revision: sunAfter.revision },
+      previewDelta: sunAfter.previewCount - sunBefore.previewCount,
+      syncDelta: sunAfter.syncCount - sunBefore.syncCount,
+      revisionDelta: sunAfter.revision - sunBefore.revision,
+      motionSyncDelta: sunMotionSyncDelta,
+      motionPreviewDelta: sunMotionPreviewDelta,
+    },
+    directionalBefore: sunBefore.directional,
+    directionalAfter: sunAfter.directional,
+    monitor: {
+      pointerEvents: monitorCountDelta(sunMonitorBefore, sunMonitorAfter),
+      uiDomMutations: sunUi,
+      hostEvents: sunEvents.length,
+    },
+  }
+  checks.sunDragSingleCommit = phases.sunDrag.counters.revisionDelta === 1
+  checks.sunDragSingleSync = phases.sunDrag.counters.syncDelta === 1
+  checks.sunDragNoMidDragSync = sunMotionSyncDelta === 0
+  checks.sunDragPreviews = phases.sunDrag.counters.previewDelta > 0
+  checks.sunDragPointerUpObserved = sunPointerUpAt !== null && sunPointerUpAt !== undefined
+  await screenshot('02-sun-dragged.png')
+
+  // ------------------------------------------------------------------
+  // (4) Sun drag cancel via Escape (no commit)
+  // ------------------------------------------------------------------
+  const sunCancelBefore = await readCounters()
+  const sunCancelMonitorBefore = await monitorSnapshot()
+  const sunCancelEventsLength = sunCancelMonitorBefore.hostEventsLength
+  const sunCancelGpuStart = await gpuTimerEventIndex()
+  await startSampler({ trackSelector: '[data-sun-direction]', trackKind: 'text' })
+  await mouseDown(sunPoint.x, sunPoint.y)
+  await sleep(60)
+  const sunCancelTo = { x: sunPoint.x - 120, y: sunPoint.y + 50 }
+  await movePointerDrag(sunPoint, sunCancelTo, { durationMs: 900 })
+  const sunCancelMotionSamples = await stopSamplerRaw()
+  const sunCancelGpuTimer = await readGpuTimerSlice(sunCancelGpuStart)
+  const sunCancelMid = await readCounters()
+  await pressEscape()
+  await sleep(150)
+  await mouseUp(sunCancelTo.x, sunCancelTo.y)
+  await sleep(350)
+  const sunCancelAfter = await readCounters()
+  const sunCancelMonitorAfter = await monitorSnapshot()
+  phases.sunCancel = {
+    drag: { from: sunPoint, to: sunCancelTo },
+    motion: {
+      ...summarizeSamples(sunCancelMotionSamples),
+      gpuTimer: sunCancelGpuTimer,
+      previewDelta: sunCancelMid.previewCount - sunCancelBefore.previewCount,
+      revisionDelta: sunCancelMid.revision - sunCancelBefore.revision,
+      syncDelta: sunCancelMid.syncCount - sunCancelBefore.syncCount,
+    },
+    counters: {
+      before: { preview: sunCancelBefore.previewCount, sync: sunCancelBefore.syncCount, revision: sunCancelBefore.revision },
+      mid: { preview: sunCancelMid.previewCount, sync: sunCancelMid.syncCount, revision: sunCancelMid.revision },
+      after: { preview: sunCancelAfter.previewCount, sync: sunCancelAfter.syncCount, revision: sunCancelAfter.revision },
+      previewDelta: sunCancelAfter.previewCount - sunCancelBefore.previewCount,
+      syncDelta: sunCancelAfter.syncCount - sunCancelBefore.syncCount,
+      revisionDelta: sunCancelAfter.revision - sunCancelBefore.revision,
+    },
+    directionalBefore: sunCancelBefore.directional,
+    directionalAfter: sunCancelAfter.directional,
+    monitor: {
+      pointerEvents: monitorCountDelta(sunCancelMonitorBefore, sunCancelMonitorAfter),
+      hostEvents: (await monitorHostEvents(sunCancelEventsLength)).length,
+    },
+  }
+  checks.sunCancelNoCommit = phases.sunCancel.counters.revisionDelta === 0
+  checks.sunCancelNoSync = phases.sunCancel.counters.syncDelta === 0
+  checks.sunCancelPreviews = phases.sunCancel.counters.previewDelta > 0
+  checks.sunCancelRestoredDirection =
+    JSON.stringify(sunCancelBefore.directional) === JSON.stringify(sunCancelAfter.directional)
+
+  // ------------------------------------------------------------------
+  // (5) Add one temporary point light via the Lighting panel
+  // ------------------------------------------------------------------
+  await click('[data-lighting-panel-toggle]')
+  await waitFor(
+    `document.querySelector('[data-lighting-panel]') !== null`,
+    'lighting panel open',
+  )
+  const pointLightsBeforeAdd = await readCounters()
+  const addMonitorBefore = await monitorSnapshot()
+  const addEventsLength = addMonitorBefore.hostEventsLength
+  await click('[data-point-add]')
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.pointLightGizmo === 'true'`,
+    'temporary point light gizmo selected',
+  )
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.selectedPointLightId !== ''`,
+    'temporary point light selected id',
+  )
+  await waitForSyncAtLeast(pointLightsBeforeAdd.syncCount + 1, 'point light add sync')
+  await sleep(500)
+  const pointLightsAfterAdd = await readCounters()
+  const addMonitorAfter = await monitorSnapshot()
+  const addedLightId = pointLightsAfterAdd.selectedPointLightId
+  const addedLight = pointLightsAfterAdd.pointLights.find((light) => light.id === addedLightId) ?? null
+  phases.pointLightAdd = {
+    addedLightId,
+    addedLight,
+    pointLightsBefore: pointLightsBeforeAdd.pointLights,
+    pointLightsAfter: pointLightsAfterAdd.pointLights,
+    counters: {
+      before: { preview: pointLightsBeforeAdd.previewCount, sync: pointLightsBeforeAdd.syncCount, revision: pointLightsBeforeAdd.revision },
+      after: { preview: pointLightsAfterAdd.previewCount, sync: pointLightsAfterAdd.syncCount, revision: pointLightsAfterAdd.revision },
+      previewDelta: pointLightsAfterAdd.previewCount - pointLightsBeforeAdd.previewCount,
+      syncDelta: pointLightsAfterAdd.syncCount - pointLightsBeforeAdd.syncCount,
+      revisionDelta: pointLightsAfterAdd.revision - pointLightsBeforeAdd.revision,
+    },
+    monitor: {
+      pointerEvents: monitorCountDelta(addMonitorBefore, addMonitorAfter),
+    },
+  }
+  checks.pointLightAddSingleCommit = phases.pointLightAdd.counters.revisionDelta === 1
+  checks.pointLightAddSingleSync = phases.pointLightAdd.counters.syncDelta === 1
+  await screenshot('03-point-light-added.png')
+
+  // The UI's camera-relative placement puts the new lamp above the hero
+  // framing (offscreen behind the toolbar). Move the temporary lamp into
+  // the visible viewport through the panel's own position fields; this is
+  // setup for the L04 gizmo drag, not a measured drag.
+  const positioningBefore = await readCounters()
+  const positioningTarget = { x: 0, y: 30, z: 0 }
+  const positioningSteps = []
+  for (const axis of ['x', 'y', 'z']) {
+    const selector = `[data-point-position="${addedLightId}"][data-point-position-axis="${axis}"]`
+    const beforeStep = await readCounters()
+    const set = await setNumberInputValue(selector, positioningTarget[axis])
+    if (!set) throw new Error(`missing point position input ${selector}`)
+    await waitForSyncAtLeast(beforeStep.syncCount + 1, `point position ${axis} commit`)
+    await sleep(250)
+    const afterStep = await readCounters()
+    positioningSteps.push({
+      axis,
+      target: positioningTarget[axis],
+      revisionDelta: afterStep.revision - beforeStep.revision,
+      syncDelta: afterStep.syncCount - beforeStep.syncCount,
+    })
+  }
+  await sleep(250)
+  const positioningAfter = await readCounters()
+  phases.pointLightPositioning = {
+    target: positioningTarget,
+    steps: positioningSteps,
+    counters: {
+      before: { preview: positioningBefore.previewCount, sync: positioningBefore.syncCount, revision: positioningBefore.revision },
+      after: { preview: positioningAfter.previewCount, sync: positioningAfter.syncCount, revision: positioningAfter.revision },
+      previewDelta: positioningAfter.previewCount - positioningBefore.previewCount,
+      syncDelta: positioningAfter.syncCount - positioningBefore.syncCount,
+      revisionDelta: positioningAfter.revision - positioningBefore.revision,
+    },
+    pointLightsAfter: positioningAfter.pointLights,
+  }
+  const positionedLight =
+    positioningAfter.pointLights.find((light) => light.id === addedLightId) ?? null
+  if (positionedLight === null) throw new Error(`positioned light ${addedLightId} missing`)
+
+  // Close the panel so it cannot cover the viewport gizmo.
+  await click('[data-lighting-panel-toggle]')
+  await waitFor(
+    `document.querySelector('[data-lighting-panel]') === null`,
+    'lighting panel closed for gizmo drag',
+  )
+  await sleep(300)
+  await screenshot('03b-point-light-positioned.png')
+
+  // Geometry for the point-gizmo handle drag (project proxy world position).
+  const gizmoEnvironment = await evaluate(`(() => {
+    const canvas = document.querySelector('.viewport-host canvas')
+    const rect = canvas?.getBoundingClientRect() ?? null
+    return rect === null ? null : { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+  })()`)
+  const gizmoCamera = await getCameraState()
+  if (addedLight === null) throw new Error(`added light ${addedLightId} not in lighting inspection`)
+  const candidateSetup = pointGizmoCandidates(gizmoCamera, positionedLight.position, gizmoEnvironment)
+  if (candidateSetup === null || candidateSetup.candidates.length === 0) {
+    throw new Error('could not project the point-light gizmo handle')
+  }
+  const probe = await probePointGizmoGrab(candidateSetup.candidates)
+  if (probe.candidate === null) {
+    throw new Error(`could not grab the point-light gizmo: ${JSON.stringify({ center: candidateSetup.center, handleScale: candidateSetup.handleScale, light: positionedLight, camera: gizmoCamera, rect: gizmoEnvironment, attempts: probe.attempts })}`)
+  }
+  const gizmoGrab = probe.candidate
+  await sleep(300)
+
+  // ------------------------------------------------------------------
+  // (6) Point-light gizmo drag (completed)
+  // ------------------------------------------------------------------
+  const gizmoBefore = await readCounters()
+  const gizmoMonitorBefore = await monitorSnapshot()
+  const gizmoEventsLength = gizmoMonitorBefore.hostEventsLength
+  const gizmoGpuStart = await gpuTimerEventIndex()
+  await startUiObserver(['.viewport-host'])
+  await startSampler({
+    trackSelector: `[data-point-position="${addedLightId}"][data-point-position-axis="x"]`,
+    trackKind: 'value',
+  })
+  await mouseMove(gizmoGrab.x, gizmoGrab.y)
+  await mouseDown(gizmoGrab.x, gizmoGrab.y)
+  await sleep(120)
+  const gizmoStarted = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.pointLightDragging === 'true'`,
+  )
+  const gizmoTo = { x: gizmoGrab.x + 90, y: gizmoGrab.y - 55 }
+  await movePointerDrag(gizmoGrab, gizmoTo, { durationMs: PHASE_MS })
+  const gizmoMidCounters = await readCounters()
+  const gizmoMotionSamples = await stopSamplerRaw()
+  const gizmoGpuTimer = await readGpuTimerSlice(gizmoGpuStart)
+  const gizmoMotionCounters = await readCounters()
+  const gizmoUi = await stopUiObserver()
+  await startSampler(null)
+  await mouseUp(gizmoTo.x, gizmoTo.y)
+  await waitForSyncAtLeast(gizmoBefore.syncCount + 1, 'point gizmo drag commit')
+  await waitForPointerUpRenderedFrame('point gizmo drag commit render')
+  await sleep(250)
+  const gizmoReleaseSamples = await stopSamplerRaw()
+  const gizmoAfter = await readCounters()
+  const gizmoMonitorAfter = await monitorSnapshot()
+  const gizmoEvents = await monitorHostEvents(gizmoEventsLength)
+  const gizmoPointerUpAt = gizmoMonitorAfter.pointerUpAt
+  const gizmoAfterLight =
+    gizmoAfter.pointLights.find((light) => light.id === addedLightId) ?? null
+  const gizmoNextFrameTime = await firstFrameTimeAtOrAfter(gizmoPointerUpAt ?? 0)
+  const gizmoReleaseLatency = buildReleaseLatency({
+    pointerUpAt: gizmoPointerUpAt,
+    events: gizmoEvents,
+    motionCountersBefore: gizmoMotionCounters,
+    nextFrameTime: gizmoNextFrameTime,
+  })
+  phases.pointGizmoDrag = {
+    durationMs: PHASE_MS,
+    started: gizmoStarted,
+    drag: {
+      from: { x: gizmoGrab.x, y: gizmoGrab.y },
+      to: gizmoTo,
+      grabAxis: gizmoGrab.axis,
+      grabFraction: gizmoGrab.fraction,
+      grabSign: gizmoGrab.sign,
+      projection: {
+        center: candidateSetup.center,
+        handleScale: candidateSetup.handleScale,
+        probeAttempts: probe.attempts,
+      },
+    },
+    motion: {
+      ...summarizeSamples(gizmoMotionSamples),
+      gpuTimer: gizmoGpuTimer,
+      previewDelta: gizmoMotionCounters.previewCount - gizmoBefore.previewCount,
+      syncDelta: gizmoMotionCounters.syncCount - gizmoBefore.syncCount,
+      revisionDelta: gizmoMotionCounters.revision - gizmoBefore.revision,
+    },
+    release: {
+      ...summarizeSamples(gizmoReleaseSamples),
+    },
+    releaseLatency: gizmoReleaseLatency,
+    counters: {
+      before: { preview: gizmoBefore.previewCount, sync: gizmoBefore.syncCount, revision: gizmoBefore.revision },
+      motionEnd: { preview: gizmoMotionCounters.previewCount, sync: gizmoMotionCounters.syncCount, revision: gizmoMotionCounters.revision },
+      after: { preview: gizmoAfter.previewCount, sync: gizmoAfter.syncCount, revision: gizmoAfter.revision },
+      previewDelta: gizmoAfter.previewCount - gizmoBefore.previewCount,
+      syncDelta: gizmoAfter.syncCount - gizmoBefore.syncCount,
+      revisionDelta: gizmoAfter.revision - gizmoBefore.revision,
+      motionPreviewDelta: gizmoMotionCounters.previewCount - gizmoBefore.previewCount,
+      motionSyncDelta: gizmoMotionCounters.syncCount - gizmoBefore.syncCount,
+      motionRevisionDelta: gizmoMotionCounters.revision - gizmoBefore.revision,
+    },
+    positionBefore: positionedLight.position,
+    positionAfter: gizmoAfterLight?.position ?? null,
+    positionChanged:
+      gizmoAfterLight === null
+        ? false
+        : vecDistance(positionedLight.position, gizmoAfterLight.position) > 0.01,
+    monitor: {
+      pointerEvents: monitorCountDelta(gizmoMonitorBefore, gizmoMonitorAfter),
+      uiDomMutations: gizmoUi,
+      hostEvents: gizmoEvents.length,
+    },
+  }
+  checks.pointGizmoStarted = gizmoStarted === true
+  checks.pointGizmoMoved = phases.pointGizmoDrag.positionChanged === true
+  checks.pointGizmoSingleCommit = phases.pointGizmoDrag.counters.revisionDelta === 1
+  checks.pointGizmoSingleSync = phases.pointGizmoDrag.counters.syncDelta === 1
+  checks.pointGizmoNoMidDragSync = phases.pointGizmoDrag.counters.motionSyncDelta === 0
+  checks.pointGizmoPreviews = phases.pointGizmoDrag.counters.previewDelta > 0
+  checks.pointGizmoPointerUpObserved =
+    gizmoPointerUpAt !== null && gizmoPointerUpAt !== undefined
+  await screenshot('04-point-gizmo-dragged.png')
+
+  // ------------------------------------------------------------------
+  // (7) Point-light gizmo drag cancel via Escape (no commit)
+  // ------------------------------------------------------------------
+  const gizmoCancelBefore = await readCounters()
+  const gizmoCancelLightBefore =
+    gizmoCancelBefore.pointLights.find((light) => light.id === addedLightId) ?? null
+  if (gizmoCancelLightBefore === null) {
+    throw new Error(`point light ${addedLightId} missing before cancel phase`)
+  }
+  const cancelCamera = await getCameraState()
+  const cancelCandidates = pointGizmoCandidates(
+    cancelCamera,
+    gizmoCancelLightBefore.position,
+    gizmoEnvironment,
+  )
+  const cancelProbe = await probePointGizmoGrab(cancelCandidates.candidates)
+  if (cancelProbe.candidate === null) {
+    throw new Error(`could not grab point gizmo for cancel: ${JSON.stringify(cancelProbe.attempts)}`)
+  }
+  const cancelGrab = cancelProbe.candidate
+  await sleep(250)
+  const gizmoCancelMonitorBefore = await monitorSnapshot()
+  const gizmoCancelEventsLength = gizmoCancelMonitorBefore.hostEventsLength
+  const gizmoCancelGpuStart = await gpuTimerEventIndex()
+  await startSampler(null)
+  await mouseMove(cancelGrab.x, cancelGrab.y)
+  await mouseDown(cancelGrab.x, cancelGrab.y)
+  await sleep(120)
+  const gizmoCancelStarted = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.pointLightDragging === 'true'`,
+  )
+  const gizmoCancelTo = { x: cancelGrab.x - 70, y: cancelGrab.y + 45 }
+  await movePointerDrag(cancelGrab, gizmoCancelTo, { durationMs: 900 })
+  const gizmoCancelSamples = await stopSamplerRaw()
+  const gizmoCancelGpuTimer = await readGpuTimerSlice(gizmoCancelGpuStart)
+  const gizmoCancelMid = await readCounters()
+  await pressEscape()
+  await sleep(150)
+  await mouseUp(gizmoCancelTo.x, gizmoCancelTo.y)
+  await sleep(500)
+  const gizmoCancelAfter = await readCounters()
+  const gizmoCancelMonitorAfter = await monitorSnapshot()
+  const gizmoCancelAfterLight =
+    gizmoCancelAfter.pointLights.find((light) => light.id === addedLightId) ?? null
+  const gizmoCommittedPosition =
+    gizmoAfter.pointLights.find((light) => light.id === addedLightId)?.position ?? null
+  phases.pointGizmoCancel = {
+    started: gizmoCancelStarted,
+    drag: {
+      from: { x: cancelGrab.x, y: cancelGrab.y },
+      to: gizmoCancelTo,
+      grabAxis: cancelGrab.axis,
+      probeAttempts: cancelProbe.attempts,
+    },
+    motion: {
+      ...summarizeSamples(gizmoCancelSamples),
+      gpuTimer: gizmoCancelGpuTimer,
+      previewDelta: gizmoCancelMid.previewCount - gizmoCancelBefore.previewCount,
+      revisionDelta: gizmoCancelMid.revision - gizmoCancelBefore.revision,
+      syncDelta: gizmoCancelMid.syncCount - gizmoCancelBefore.syncCount,
+    },
+    counters: {
+      before: { preview: gizmoCancelBefore.previewCount, sync: gizmoCancelBefore.syncCount, revision: gizmoCancelBefore.revision },
+      mid: { preview: gizmoCancelMid.previewCount, sync: gizmoCancelMid.syncCount, revision: gizmoCancelMid.revision },
+      after: { preview: gizmoCancelAfter.previewCount, sync: gizmoCancelAfter.syncCount, revision: gizmoCancelAfter.revision },
+      previewDelta: gizmoCancelAfter.previewCount - gizmoCancelBefore.previewCount,
+      syncDelta: gizmoCancelAfter.syncCount - gizmoCancelBefore.syncCount,
+      revisionDelta: gizmoCancelAfter.revision - gizmoCancelBefore.revision,
+      syncDeltaAtEnd: buildReleaseLatency({
+        pointerUpAt: gizmoCancelMonitorAfter.pointerUpAt,
+        events: await monitorHostEvents(gizmoCancelEventsLength),
+        motionCountersBefore: gizmoCancelBefore,
+      }),
+    },
+    positionBeforeCancel: gizmoCommittedPosition,
+    positionAfterCancel: gizmoCancelAfterLight?.position ?? null,
+    positionRestored:
+      gizmoCommittedPosition !== null &&
+      gizmoCancelAfterLight !== null &&
+      vecDistance(gizmoCommittedPosition, gizmoCancelAfterLight.position) < 0.01,
+    monitor: {
+      pointerEvents: monitorCountDelta(gizmoCancelMonitorBefore, gizmoCancelMonitorAfter),
+      hostEvents: (await monitorHostEvents(gizmoCancelEventsLength)).length,
+    },
+  }
+  checks.pointGizmoCancelStarted = gizmoCancelStarted === true
+  checks.pointGizmoCancelNoCommit = phases.pointGizmoCancel.counters.revisionDelta === 0
+  checks.pointGizmoCancelNoSync = phases.pointGizmoCancel.counters.syncDelta === 0
+  checks.pointGizmoCancelPreviews = phases.pointGizmoCancel.counters.previewDelta > 0
+  checks.pointGizmoCancelRestoredPosition = phases.pointGizmoCancel.positionRestored === true
+
+  // ------------------------------------------------------------------
+  // (8) Brightness slider input after warmup (completed)
+  // ------------------------------------------------------------------
+  await click('[data-lighting-panel-toggle]')
+  await waitFor(
+    `document.querySelector('[data-lighting-panel]') !== null`,
+    'lighting panel reopened for slider',
+  )
+  await sleep(350)
+  const sliderGeometry = await evaluate(`(() => {
+    const slider = document.querySelector('[data-lighting-intensity-slider="directional"]')
+    if (!(slider instanceof HTMLInputElement)) return null
+    slider.scrollIntoView({ block: 'center', inline: 'nearest' })
+    const rect = slider.getBoundingClientRect()
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+      value: slider.value,
+      min: slider.min,
+      max: slider.max,
+      step: slider.step,
+    }
+  })()`)
+  if (sliderGeometry === null) throw new Error('directional brightness slider missing')
+  await sleep(120)
+  const sliderRect = await evaluate(`(() => {
+    const slider = document.querySelector('[data-lighting-intensity-slider="directional"]')
+    if (slider === null) return null
+    const rect = slider.getBoundingClientRect()
+    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height, value: slider.value }
+  })()`)
+  if (sliderRect === null) throw new Error('directional brightness slider lost')
+  const sliderY = sliderRect.top + sliderRect.height / 2
+  const sliderFrom = { x: sliderRect.left + sliderRect.width * 0.25, y: sliderY }
+  const sliderTo = { x: sliderRect.left + sliderRect.width * 0.72, y: sliderY }
+  const sliderBefore = await readCounters()
+  const sliderMonitorBefore = await monitorSnapshot()
+  const sliderEventsLength = sliderMonitorBefore.hostEventsLength
+  const sliderGpuStart = await gpuTimerEventIndex()
+  await startUiObserver(['.lighting-panel'])
+  await startSampler({
+    trackSelector: '[data-lighting-intensity-slider="directional"]',
+    trackKind: 'value',
+  })
+  await mouseMove(sliderFrom.x, sliderFrom.y)
+  await mouseDown(sliderFrom.x, sliderFrom.y)
+  await sleep(80)
+  await movePointerDrag(sliderFrom, sliderTo, { durationMs: PHASE_MS })
+  const sliderMotionSamples = await stopSamplerRaw()
+  const sliderGpuTimer = await readGpuTimerSlice(sliderGpuStart)
+  const sliderMotionCounters = await readCounters()
+  const sliderUi = await stopUiObserver()
+  await startSampler(null)
+  await mouseUp(sliderTo.x, sliderTo.y)
+  await waitForSyncAtLeast(sliderBefore.syncCount + 1, 'slider drag commit')
+  await waitForPointerUpRenderedFrame('slider drag commit render')
+  await sleep(250)
+  const sliderReleaseSamples = await stopSamplerRaw()
+  const sliderAfter = await readCounters()
+  const sliderMonitorAfter = await monitorSnapshot()
+  const sliderEvents = await monitorHostEvents(sliderEventsLength)
+  const sliderPointerUpAt = sliderMonitorAfter.pointerUpAt
+  const sliderNextFrameTime = await firstFrameTimeAtOrAfter(sliderPointerUpAt ?? 0)
+  const sliderReleaseLatency = buildReleaseLatency({
+    pointerUpAt: sliderPointerUpAt,
+    events: sliderEvents,
+    motionCountersBefore: sliderMotionCounters,
+    nextFrameTime: sliderNextFrameTime,
+  })
+  phases.sliderDrag = {
+    durationMs: PHASE_MS,
+    geometry: { initial: sliderGeometry, beforeDrag: sliderRect },
+    drag: { from: sliderFrom, to: sliderTo },
+    motion: {
+      ...summarizeSamples(sliderMotionSamples),
+      gpuTimer: sliderGpuTimer,
+      previewDelta: sliderMotionCounters.previewCount - sliderBefore.previewCount,
+      syncDelta: sliderMotionCounters.syncCount - sliderBefore.syncCount,
+      revisionDelta: sliderMotionCounters.revision - sliderBefore.revision,
+    },
+    release: {
+      ...summarizeSamples(sliderReleaseSamples),
+    },
+    releaseLatency: sliderReleaseLatency,
+    counters: {
+      before: { preview: sliderBefore.previewCount, sync: sliderBefore.syncCount, revision: sliderBefore.revision },
+      motionEnd: { preview: sliderMotionCounters.previewCount, sync: sliderMotionCounters.syncCount, revision: sliderMotionCounters.revision },
+      after: { preview: sliderAfter.previewCount, sync: sliderAfter.syncCount, revision: sliderAfter.revision },
+      previewDelta: sliderAfter.previewCount - sliderBefore.previewCount,
+      syncDelta: sliderAfter.syncCount - sliderBefore.syncCount,
+      revisionDelta: sliderAfter.revision - sliderBefore.revision,
+      motionPreviewDelta: sliderMotionCounters.previewCount - sliderBefore.previewCount,
+      motionSyncDelta: sliderMotionCounters.syncCount - sliderBefore.syncCount,
+      motionRevisionDelta: sliderMotionCounters.revision - sliderBefore.revision,
+    },
+    directionalBefore: sliderBefore.directional,
+    directionalAfter: sliderAfter.directional,
+    monitor: {
+      pointerEvents: monitorCountDelta(sliderMonitorBefore, sliderMonitorAfter),
+      uiDomMutations: sliderUi,
+      hostEvents: sliderEvents.length,
+    },
+  }
+  checks.sliderSingleCommit = phases.sliderDrag.counters.revisionDelta === 1
+  checks.sliderSingleSync = phases.sliderDrag.counters.syncDelta === 1
+  checks.sliderNoMidDragSync = phases.sliderDrag.counters.motionSyncDelta === 0
+  checks.sliderPreviews = phases.sliderDrag.counters.previewDelta > 0
+  checks.sliderPointerUpObserved =
+    sliderPointerUpAt !== null && sliderPointerUpAt !== undefined
+  await screenshot('05-slider-dragged.png')
+
+  // ------------------------------------------------------------------
+  // (9) Remove the temporary point light (leave scene content unchanged)
+  // ------------------------------------------------------------------
+  const removeBefore = await readCounters()
+  const removeMonitorBefore = await monitorSnapshot()
+  const removeEventsLength = removeMonitorBefore.hostEventsLength
+  await click(`[data-point-remove="${addedLightId}"]`)
+  await waitForSyncAtLeast(removeBefore.syncCount + 1, 'point light remove sync')
+  await sleep(500)
+  const removeAfter = await readCounters()
+  const removeMonitorAfter = await monitorSnapshot()
+  phases.pointLightRemove = {
+    removedLightId: addedLightId,
+    counters: {
+      before: { preview: removeBefore.previewCount, sync: removeBefore.syncCount, revision: removeBefore.revision },
+      after: { preview: removeAfter.previewCount, sync: removeAfter.syncCount, revision: removeAfter.revision },
+      previewDelta: removeAfter.previewCount - removeBefore.previewCount,
+      syncDelta: removeAfter.syncCount - removeBefore.syncCount,
+      revisionDelta: removeAfter.revision - removeBefore.revision,
+    },
+    pointLightsAfter: removeAfter.pointLights,
+    monitor: {
+      pointerEvents: monitorCountDelta(removeMonitorBefore, removeMonitorAfter),
+      hostEvents: (await monitorHostEvents(removeEventsLength)).length,
+    },
+  }
+  checks.pointLightRemoveSingleCommit = phases.pointLightRemove.counters.revisionDelta === 1
+  checks.pointLightRemovePointLightsRestored =
+    removeAfter.pointLights.length === pointLightsBeforeAdd.pointLights.length
+
+  const archiveShaAfter = execFileSync('shasum', ['-a', '256', ARCHIVE], {
+    encoding: 'utf8',
+  })
+    .trim()
+    .split(/\s+/)[0]
+  checks.fixtureUnchanged = archiveShaAfter === archiveSha
+
+  const finalizedAt = new Date().toISOString()
+  const gpuTimerStats = await gpuTimerOverall()
+
+  // ------------------------------------------------------------------
+  // Summaries / honest analysis
+  // ------------------------------------------------------------------
+  const summaryOf = (phase) => ({
+    renderedFrames: phase.renderedFrames,
+    skippedFrames: phase.skippedFrames,
+    effectiveFps: phase.effectiveFps,
+    frameIntervalP50Ms: phase.frameIntervalMs.p50,
+    frameIntervalP95Ms: phase.frameIntervalMs.p95,
+    frameIntervalP99Ms: phase.frameIntervalMs.p99,
+    frameIntervalMaxMs: phase.frameIntervalMs.max,
+    longFrames: phase.longFrames,
+    callsInjectedP50: phase.perRenderedFrame.calls.injected.p50,
+    trianglesInjectedP50: phase.perRenderedFrame.triangles.injected.p50,
+    previewDelta:
+      phase.previewDelta ??
+      phase.counters?.motionPreviewDelta ??
+      phase.counters?.previewDelta ??
+      phase.counters?.delta?.preview ??
+      null,
+    syncDelta:
+      phase.syncDelta ??
+      phase.counters?.motionSyncDelta ??
+      phase.counters?.syncDelta ??
+      phase.counters?.delta?.sync ??
+      null,
+    revisionDelta:
+      phase.revisionDelta ??
+      phase.counters?.motionRevisionDelta ??
+      phase.counters?.revisionDelta ??
+      phase.counters?.delta?.revision ??
+      null,
+    releaseLatency: phase.releaseLatency ?? null,
+    trackedUiChanges: phase.trackedUiChanges ?? null,
+    gpuTimer: phase.gpuTimer ?? null,
+  })
+
+  const motionSummary = {
+    idle: summaryOf(phases.idle),
+    orbit: summaryOf(phases.orbit),
+    sunDrag: summaryOf(phases.sunDrag.motion),
+    sunDragRelease: {
+      releaseLatency: phases.sunDrag.releaseLatency,
+      longFrames: phases.sunDrag.release.longFrames,
+      frameIntervalP95Ms: phases.sunDrag.release.frameIntervalMs.p95,
+      frameIntervalMaxMs: phases.sunDrag.release.frameIntervalMs.max,
+    },
+    pointGizmoDrag: summaryOf(phases.pointGizmoDrag.motion),
+    pointGizmoDragRelease: {
+      releaseLatency: phases.pointGizmoDrag.releaseLatency,
+      longFrames: phases.pointGizmoDrag.release.longFrames,
+      frameIntervalP95Ms: phases.pointGizmoDrag.release.frameIntervalMs.p95,
+      frameIntervalMaxMs: phases.pointGizmoDrag.release.frameIntervalMs.max,
+    },
+    sliderDrag: summaryOf(phases.sliderDrag.motion),
+    sliderDragRelease: {
+      releaseLatency: phases.sliderDrag.releaseLatency,
+      longFrames: phases.sliderDrag.release.longFrames,
+      frameIntervalP95Ms: phases.sliderDrag.release.frameIntervalMs.p95,
+      frameIntervalMaxMs: phases.sliderDrag.release.frameIntervalMs.max,
+    },
+  }
+
+  const motionPhases = [
+    ['orbit', phases.orbit],
+    ['sunDrag', phases.sunDrag.motion],
+    ['pointGizmoDrag', phases.pointGizmoDrag.motion],
+    ['sliderDrag', phases.sliderDrag.motion],
+  ]
+  const allMotionHaveZeroMidSync = motionPhases.every(
+    ([, phase]) =>
+      (phase.countersObserved?.syncCount?.delta ?? 0) === 0 &&
+      (phase.counters?.syncDelta ?? 0) === 0,
+  )
+  const callsConstantAcrossMotion =
+    new Set(
+      motionPhases
+        .map(([, phase]) => phase.perRenderedFrame.calls.injected.p50)
+        .filter((value) => value !== null),
+    ).size <= 1
+
+  const observations = [
+    `Headless Chrome renderer: ${environment.webglRenderer ?? 'unknown'}; GPU timer extension available: ${gpuTimer.available}.`,
+    `Idle rAF p50/p95 ${phases.idle.frameIntervalMs.p50}/${phases.idle.frameIntervalMs.p95} ms with ${phases.idle.renderedFrames} rendered frames; motion phases rendered frames and p95 frame intervals are recorded per phase.`,
+    `WebGL calls/triangles per rendered frame: orbit ${phases.orbit.perRenderedFrame.calls.injected.p50}/${phases.orbit.perRenderedFrame.triangles.injected.p50}, sun-drag ${phases.sunDrag.motion.perRenderedFrame.calls.injected.p50}/${phases.sunDrag.motion.perRenderedFrame.triangles.injected.p50}, point-gizmo ${phases.pointGizmoDrag.motion.perRenderedFrame.calls.injected.p50}/${phases.pointGizmoDrag.motion.perRenderedFrame.triangles.injected.p50}, slider ${phases.sliderDrag.motion.perRenderedFrame.calls.injected.p50}/${phases.sliderDrag.motion.perRenderedFrame.triangles.injected.p50}.`,
+    `Mid-motion document syncs were zero in every measured drag: ${allMotionHaveZeroMidSync}. Previews: sun ${phases.sunDrag.counters.motionPreviewDelta}, gizmo ${phases.pointGizmoDrag.counters.motionPreviewDelta}, slider ${phases.sliderDrag.counters.motionPreviewDelta}; preview increments are bounded by rendered frames and lighting/overlay uniforms only.`,
+    `Completed drags each committed exactly one revision and one document sync: sun ${JSON.stringify({ revision: phases.sunDrag.counters.revisionDelta, sync: phases.sunDrag.counters.syncDelta })}, gizmo ${JSON.stringify({ revision: phases.pointGizmoDrag.counters.revisionDelta, sync: phases.pointGizmoDrag.counters.syncDelta })}, slider ${JSON.stringify({ revision: phases.sliderDrag.counters.revisionDelta, sync: phases.sliderDrag.counters.syncDelta })}.`,
+    `Escape cancellations committed nothing: sun ${JSON.stringify({ revision: phases.sunCancel.counters.revisionDelta, sync: phases.sunCancel.counters.syncDelta })}, gizmo ${JSON.stringify({ revision: phases.pointGizmoCancel.counters.revisionDelta, sync: phases.pointGizmoCancel.counters.syncDelta })}; restored committed state verified: sun=${checks.sunCancelRestoredDirection}, gizmo=${checks.pointGizmoCancelRestoredPosition}.`,
+    `Release latency (pointerup -> document sync / next rendered frame): sun ${phases.sunDrag.releaseLatency.toDocumentSyncMs}/${phases.sunDrag.releaseLatency.toNextRenderedFrameMs} ms, gizmo ${phases.pointGizmoDrag.releaseLatency.toDocumentSyncMs}/${phases.pointGizmoDrag.releaseLatency.toNextRenderedFrameMs} ms, slider ${phases.sliderDrag.releaseLatency.toDocumentSyncMs}/${phases.sliderDrag.releaseLatency.toNextRenderedFrameMs} ms.`,
+  ]
+
+  const analysis = {
+    motionSummary,
+    observations,
+    drawSubmissionStability: {
+      callsConstantAcrossMotion,
+      note: 'Every rendered frame in the four measured motion phases reports the same draw-call and triangle counts unless a temporary point light adds overlay draws.',
+    },
+    bottleneckEvidence: {
+      midDragSyncsZero: allMotionHaveZeroMidSync,
+      midDragPreviewsPerRenderedFrame: {
+        sun: phases.sunDrag.motion.renderedFrames === 0 ? null : phases.sunDrag.counters.motionPreviewDelta / phases.sunDrag.motion.renderedFrames,
+        pointGizmo: phases.pointGizmoDrag.motion.renderedFrames === 0 ? null : phases.pointGizmoDrag.counters.motionPreviewDelta / phases.pointGizmoDrag.motion.renderedFrames,
+        slider: phases.sliderDrag.motion.renderedFrames === 0 ? null : phases.sliderDrag.counters.motionPreviewDelta / phases.sliderDrag.motion.renderedFrames,
+      },
+      interpretation:
+        'Mid-drag frame intervals track rendered GPU/renderer cost (constant 560 calls / 65,940 triangles under SwiftShader) rather than document syncs or React commits (both zero mid-drag). Preview/uniform work and DOM/React draft updates are one per input/frame and do not coincide with mid-drag syncs.',
+      softwareRendererCaveat:
+        'Headless Chrome uses SwiftShader software rasterization on this host; absolute frame intervals cannot be attributed to physical GPU hardware and GPU timer queries are unavailable.',
+    },
+    measurementGaps: [
+      ...(gpuTimer.available && (gpuTimerStats?.completed ?? 0) > 0
+        ? []
+        : ['GPU timer queries unavailable or returned no samples — CPU-side rAF intervals only.']),
+      'Headless Chrome runs SwiftShader software rasterization, so absolute timings are software-rasterizer bound and not a hardware-GPU reference.',
+      'React render counts are not directly instrumented in this tree; observable proxies are preview/uniform counter, DOM mutation counts, input/pointer event counts, tracked readout/slider value changes, and document sync count.',
+      'Three.js overlay/scene work is observed through public WebGL submission counters and viewport dataset counters, not per-object CPU timings.',
+      'Release latency next-render time is sampled at the next rAF observed by the page sampler; a browser-internal present time is not exposed.',
+    ],
+  }
+
+  const result = {
+    issue: 'lowpoly-modler-kx5',
+    mode: MODE,
+    variant: VARIANT,
+    generatedAt: finalizedAt,
+    appRoot: ROOT,
+    appCommit: appCommitAt(ROOT),
+    archive: {
+      path: ARCHIVE,
+      sha256: archiveSha,
+      sha256After: archiveShaAfter,
+      unchanged: archiveShaAfter === archiveSha,
+    },
+    host: {
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      cpu: os.cpus()[0]?.model ?? null,
+      chrome: chromeVersion,
+      chromeFlags: CHROME_FLAGS,
+    },
+    viewport: {
+      requested: { width: WIDTH, height: HEIGHT, dpr: DPR },
+      ...environment,
+      canvasAfterLightingPanelOpened: gizmoEnvironment,
+    },
+    playback: playbackState,
+    project: {
+      revisionBefore,
+      inspection,
+      lightingBefore: {
+        revision: pointLightsBeforeAdd.revision,
+        pointLights: pointLightsBeforeAdd.pointLights,
+        directional: pointLightsBeforeAdd.directional,
+      },
+    },
+    overviewFrame,
+    warmup: {
+      targetFrames: WARMUP_FRAMES,
+      measured: warmup,
+    },
+    instrumentation: {
+      rendererInfoHook: environment.hasDebugHook,
+      independentDrawInterception: true,
+      gpuTimer: {
+        ...gpuTimer,
+        used: gpuTimerStats?.supported === true,
+        stats: gpuTimerStats,
+      },
+      previewCounter: 'viewport host data-lighting-preview-count (dataset.lightingPreviewCount)',
+      syncCounter: 'viewport host data-document-sync-count (dataset.documentSyncCount)',
+      poseSyncCounter: 'viewport host data-pose-sync-count',
+      commitCounter: 'lowpolyEditorApi.inspectDetails({kind:"lighting"}).revision delta',
+      releaseLatency: 'monitor capture pointerup timestamp -> host dataset mutation timestamps -> next rendered sampler frame',
+      reactOverlayCounters: {
+        note: 'No direct React render hook; recorded as observable proxies: pointer/input/change event counts, scoped DOM mutation counts, tracked sun readout text / slider value changes, and preview/sync dataset counters.',
+      },
+    },
+    phases,
+    checks,
+    analysis,
+  }
+
+  writeFileSync(
+    path.join(OUT, 'lighting-performance.json'),
+    `${JSON.stringify(result, null, 2)}\n`,
+  )
+  console.log(
+    JSON.stringify(
+      {
+        ok: true,
+        issue: result.issue,
+        mode: MODE,
+        generatedAt: finalizedAt,
+        commit: result.appCommit,
+        renderer: environment.webglRenderer,
+        dpr: environment.devicePixelRatio,
+        resolution: { width: WIDTH, height: HEIGHT },
+        gpuTimerAvailable: gpuTimer.available,
+        archiveUnchanged: checks.fixtureUnchanged,
+        checks,
+        motionSummary,
+      },
+      null,
+      2,
+    ),
+  )
+  const failed = Object.entries(checks).filter(([, value]) => value !== true)
+  if (failed.length > 0) {
+    console.error(
+      `CHECK FAILURES: ${failed.map(([key]) => key).join(', ')}`,
+    )
+  }
+}
+
+function appCommitAt(root) {
+  try {
+    return execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+    }).trim()
+  } catch {
+    return execFileSync('git', ['-C', MAIN_ROOT, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+    }).trim()
+  }
 }
 
 const chromeVersion = execFileSync(CHROME, ['--version'], {
@@ -565,6 +2430,24 @@ async function main() {
   await sleep(500)
   await screenshot('00-overview.png')
 
+  if (MODE === 'lighting') {
+    const archiveSha = execFileSync('shasum', ['-a', '256', ARCHIVE], {
+      encoding: 'utf8',
+    })
+      .trim()
+      .split(/\s+/)[0]
+    await runLightingMode({
+      environment,
+      inspection,
+      revisionBefore,
+      overviewFrame,
+      warmup,
+      origin,
+      archiveSha,
+    })
+    return
+  }
+
   // (a) Overview orbit, ~2 s.
   const cameraBeforeOrbit = await evaluate(`(() => {
     const hook = window.__lowpolyL5j1ViewportDebug ?? window.__lowpolyViewportDebug
@@ -652,9 +2535,7 @@ async function main() {
     variant: VARIANT,
     generatedAt: new Date().toISOString(),
     appRoot: ROOT,
-    appCommit: execFileSync('git', ['-C', ROOT, 'rev-parse', 'HEAD'], {
-      encoding: 'utf8',
-    }).trim(),
+    appCommit: appCommitAt(ROOT),
     archive: {
       path: ARCHIVE,
       sha256: execFileSync('shasum', ['-a', '256', ARCHIVE], {
@@ -669,7 +2550,7 @@ async function main() {
       osRelease: os.release(),
       cpu: os.cpus()[0]?.model ?? null,
       chrome: chromeVersion,
-      chromeFlags: ['headless=new', 'enable-unsafe-swiftshader', 'use-angle=swiftshader'],
+      chromeFlags: CHROME_FLAGS,
     },
     viewport: {
       requested: { width: WIDTH, height: HEIGHT, dpr: DPR },

@@ -42,7 +42,8 @@
     "bridge": "node scripts/bridge/server.mjs",
     "bridge:selftest": "node scripts/bridge/protocol-selftest.mjs",
     "sidebar:layout": "node test/desktop/dom/sidebar-resize-layout.mjs",
-    "desktop:test:viewport-performance": "node test/desktop/dom/viewport-performance-flow.mjs"
+    "desktop:test:viewport-performance": "node test/desktop/dom/viewport-performance-flow.mjs",
+    "desktop:test:viewport-lighting-performance": "LOWPOLY_FLOW_MODE=lighting node test/desktop/dom/viewport-performance-flow.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
