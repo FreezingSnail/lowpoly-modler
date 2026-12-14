@@ -4,7 +4,9 @@ import { createProject, type PartRecord, type ProjectDocument } from '../editor/
 import { EditorSession } from '../editor/session'
 import {
   CREATE_SHAPE_VALUES,
+  MAX_ANNULAR_CONTOUR_POINTS,
   MAX_ANNULAR_SEGMENTS as DECL_MAX_SEGMENTS,
+  MIN_ANNULAR_CONTOUR_POINTS,
   MIN_ANNULAR_SEGMENTS as DECL_MIN_SEGMENTS,
 } from './editBatchDeclarations'
 import { validateEditBatch } from './editDsl'
@@ -14,6 +16,7 @@ import {
   MIN_ANNULAR_SEGMENTS,
   countAnnularSectorGeometry,
   normalizeAnnularSectorSpec,
+  type AnnularContourPoint,
 } from '../editor/procedural/annularSector'
 import applyEditsSchema from '../../src-tauri/crates/modler-mcp/schema/apply-edits.generated.json'
 import sceneToolsSchema from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
@@ -37,6 +40,35 @@ function annularCommand(overrides: Record<string, unknown> = {}): Record<string,
     segments: 4,
     ...overrides,
   }
+}
+
+/** Stepped habitat-ring cross-section: six points, all axis-aligned. */
+const STEPPED_CONTOUR: AnnularContourPoint[] = [
+  { radial: 0, axial: 0 },
+  { radial: 0.35, axial: 0 },
+  { radial: 0.35, axial: 0.5 },
+  { radial: 1, axial: 0.5 },
+  { radial: 1, axial: 1 },
+  { radial: 0, axial: 1 },
+]
+
+/** Docking-arc cross-section with one bevel edge (split band). */
+const BEVEL_CONTOUR: AnnularContourPoint[] = [
+  { radial: 0, axial: 0 },
+  { radial: 0.2, axial: 0 },
+  { radial: 1, axial: 0.3 },
+  { radial: 1, axial: 1 },
+  { radial: 0, axial: 1 },
+]
+
+/** Axis-aligned rectangle with extra collinear points on each edge. */
+function subdividedRectangle(perEdge: number): AnnularContourPoint[] {
+  const points: AnnularContourPoint[] = []
+  for (let i = 0; i < perEdge; i += 1) points.push({ radial: i / perEdge, axial: 0 })
+  for (let i = 0; i < perEdge; i += 1) points.push({ radial: 1, axial: i / perEdge })
+  for (let i = 0; i < perEdge; i += 1) points.push({ radial: 1 - i / perEdge, axial: 1 })
+  for (let i = 0; i < perEdge; i += 1) points.push({ radial: 0, axial: 1 - i / perEdge })
+  return points
 }
 
 function setup(document: ProjectDocument = createProject()) {
@@ -204,6 +236,90 @@ describe('create-shape D08 DSL validation', () => {
     )
   })
 
+  it('accepts stepped and beveled contours, including clockwise order', () => {
+    expect(
+      validateEditBatch(
+        batchOf([
+          annularCommand({ contour: STEPPED_CONTOUR }),
+          annularCommand({ contour: BEVEL_CONTOUR, spanDegrees: 120, segments: 6 }),
+          annularCommand({ contour: [...STEPPED_CONTOUR].reverse() }),
+          annularCommand({ contour: STEPPED_CONTOUR }),
+        ]),
+      ),
+    ).toEqual([])
+    expect(MAX_ANNULAR_CONTOUR_POINTS).toBe(32)
+    expect(MIN_ANNULAR_CONTOUR_POINTS).toBe(3)
+  })
+
+  it('rejects malformed contours with structured codes and paths', () => {
+    const cases: Array<[unknown, string, string]> = [
+      [[], 'invalid-contour', 'commands[0].contour'],
+      [[{ radial: 0, axial: 0 }, { radial: 1, axial: 1 }], 'invalid-contour', 'commands[0].contour'],
+      [
+        [
+          { radial: 0, axial: 0 },
+          { radial: 1.5, axial: 0 },
+          { radial: 1, axial: 1 },
+        ],
+        'invalid-contour-radial',
+        'commands[0].contour[1].radial',
+      ],
+      [
+        [
+          { radial: 0, axial: -1 },
+          { radial: 1, axial: 0 },
+          { radial: 1, axial: 1 },
+        ],
+        'invalid-contour-axial',
+        'commands[0].contour[0].axial',
+      ],
+      [
+        [
+          { radial: 0, axial: 0 },
+          { radial: 1, axial: 0 },
+          { radial: 1, axial: 0 },
+          { radial: 0, axial: 1 },
+        ],
+        'degenerate-contour',
+        'commands[0].contour[2]',
+      ],
+      [
+        [
+          { radial: 0.5, axial: 0 },
+          { radial: 0.5, axial: 1 },
+          { radial: 0.5, axial: 0.5 },
+        ],
+        'degenerate-bore',
+        'commands[0].contour',
+      ],
+      [
+        [
+          { radial: 0, axial: 0 },
+          { radial: 1, axial: 1 },
+          { radial: 1, axial: 0 },
+          { radial: 0, axial: 1 },
+        ],
+        'self-intersecting-contour',
+        'commands[0].contour',
+      ],
+    ]
+    for (const [contour, code, path] of cases) {
+      expect(validateEditBatch(batchOf([annularCommand({ contour })])), JSON.stringify(contour)).toContainEqual(
+        expect.objectContaining({ code, path }),
+      )
+    }
+    // Contour is annular-only.
+    for (const shape of ['superellipsoid', 'helix', 'airfoil']) {
+      expect(
+        validateEditBatch(
+          batchOf([{ ...annularCommand({ contour: STEPPED_CONTOUR }), shape }]),
+        ),
+      ).toContainEqual(
+        expect.objectContaining({ code: 'unknown-field', path: 'commands[0].contour' }),
+      )
+    }
+  })
+
   it('rejects malformed caller partIds with invalid-id', () => {
     for (const partId of ['', 'bad id!', 7]) {
       expect(validateEditBatch(batchOf([annularCommand({ partId })]))).toContainEqual(
@@ -227,6 +343,20 @@ describe('create-shape D08 DSL validation', () => {
       expect(createShape.properties.innerRadius).toBeDefined()
       expect(createShape.properties.outerRadius).toBeDefined()
       expect(createShape.properties.spanDegrees).toBeDefined()
+      const contour = createShape.properties.contour as {
+        type?: string
+        minItems?: number
+        maxItems?: number
+        items?: { required?: string[]; properties?: Record<string, { minimum?: number; maximum?: number }> }
+      }
+      expect(contour).toMatchObject({
+        type: 'array',
+        minItems: MIN_ANNULAR_CONTOUR_POINTS,
+        maxItems: MAX_ANNULAR_CONTOUR_POINTS,
+      })
+      expect(contour.items?.required).toEqual(['radial', 'axial'])
+      expect(contour.items?.properties?.radial).toMatchObject({ minimum: 0, maximum: 1 })
+      expect(contour.items?.properties?.axial).toMatchObject({ minimum: 0, maximum: 1 })
       // Flat-union segments range covers the prior 3..32 and annular 1..256.
       expect(createShape.properties.segments).toMatchObject({
         minimum: MIN_ANNULAR_SEGMENTS,
@@ -371,6 +501,125 @@ describe('create-shape D08 planner', () => {
     expect(session.revision).toBe(1)
   })
 
+  it('builds a stepped habitat ring and a partial docking arc with stable ids', () => {
+    const { session, api } = setup()
+    const result = api.execute(
+      batchOf([
+        annularCommand({
+          partId: 'habitat-ring',
+          spanDegrees: 360,
+          segments: 12,
+          contour: STEPPED_CONTOUR,
+        }),
+        annularCommand({
+          partId: 'docking-arc',
+          position: { x: 8, y: 0, z: 0 },
+          spanDegrees: 120,
+          segments: 6,
+          contour: BEVEL_CONTOUR,
+        }),
+      ]),
+    )
+    expect(result.ok).toBe(true)
+    const ring = findPart(session.document, 'habitat-ring')
+    const arc = findPart(session.document, 'docking-arc')
+    const ringCounts = countAnnularSectorGeometry(
+      normalizeAnnularSectorSpec({
+        innerRadius: 1,
+        outerRadius: 3,
+        height: 2,
+        spanDegrees: 360,
+        segments: 12,
+        contour: STEPPED_CONTOUR,
+      }),
+    )
+    const arcCounts = countAnnularSectorGeometry(
+      normalizeAnnularSectorSpec({
+        innerRadius: 1,
+        outerRadius: 3,
+        height: 2,
+        spanDegrees: 120,
+        segments: 6,
+        contour: BEVEL_CONTOUR,
+      }),
+    )
+    expect(ring.mesh.vertices).toHaveLength(ringCounts.vertices)
+    expect(ring.mesh.faces).toHaveLength(ringCounts.faces)
+    expect(arc.mesh.vertices).toHaveLength(arcCounts.vertices)
+    expect(arc.mesh.faces).toHaveLength(arcCounts.faces)
+    // Stable generated element ids.
+    expect(ring.mesh.vertices[0].id).toBe('habitat-ring-v0')
+    expect(ring.mesh.faces[0].id).toBe('habitat-ring-f0')
+    // Full contour seam is welded (no coincident positions), no caps.
+    const ringPositions = new Set(
+      ring.mesh.vertices.map((v) => `${v.position.x},${v.position.y},${v.position.z}`),
+    )
+    expect(ringPositions.size).toBe(ring.mesh.vertices.length)
+    expect(radialCapCount(ring)).toBe(0)
+    // Partial contour closes both ends with one flat ngon each.
+    expect(radialCapCount(arc)).toBe(2)
+    const arcCaps = arc.mesh.faces.filter((face) => face.vertexIds.length === BEVEL_CONTOUR.length)
+    expect(arcCaps).toHaveLength(2)
+    expect(arcCaps.every((face) => face.smoothShading !== true)).toBe(true)
+    // Watertight and outward for both.
+    for (const part of [ring, arc]) {
+      for (const count of edgeIncidence(part).values()) expect(count).toBe(2)
+      expect(signedVolume(part)).toBeGreaterThan(0)
+    }
+    // Exact envelope dimensions: radii 1..3, height -1..1.
+    for (const part of [ring, arc]) {
+      const radii = part.mesh.vertices.map((v) => Math.hypot(v.position.x, v.position.z))
+      expect(Math.min(...radii)).toBeCloseTo(1, 12)
+      expect(Math.max(...radii)).toBeCloseTo(3, 12)
+      expect(Math.min(...part.mesh.vertices.map((v) => v.position.y))).toBeCloseTo(-1, 12)
+      expect(Math.max(...part.mesh.vertices.map((v) => v.position.y))).toBeCloseTo(1, 12)
+    }
+    // Undo removes both in one step and redo restores the same topology.
+    expect(session.undo()).toBe(true)
+    expect(session.document.parts).toHaveLength(0)
+    expect(session.redo()).toBe(true)
+    expect(session.document.parts).toHaveLength(2)
+  })
+
+  it('paints a contour band face after make-face-paintable', () => {
+    const { session, api } = setup()
+    expect(api.execute(batchOf([annularCommand({ partId: 'deck', contour: STEPPED_CONTOUR })]))).toMatchObject({ ok: true })
+    const faceId = 'deck-f0'
+    expect(api.execute({ dslVersion: 1, baseRevision: 1, commands: [{ type: 'make-face-paintable', faceId }] })).toMatchObject({ ok: true })
+    expect(
+      api.execute({ dslVersion: 1, baseRevision: 2, commands: [{ type: 'fill-face', faceId, color: [255, 0, 0, 255] }] }),
+    ).toMatchObject({ ok: true })
+    const face = findPart(session.document, 'deck').mesh.faces.find((candidate) => candidate.id === faceId)!
+    expect(face.textureId).not.toBeNull()
+    expect(face.slot).not.toBeNull()
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document.parts).toHaveLength(0)
+  })
+
+  it('per-command contour budget rejects on contour before allocation', () => {
+    const { session, api } = setup()
+    const before = session.document
+    // 24 planar contour edges * 200 intervals = 4802 faces > 4096 cap.
+    const result = api.execute(
+      batchOf([annularCommand({ contour: subdividedRectangle(6), segments: 200 })]),
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: 'expansion-budget-exceeded',
+          path: 'commands[0].contour',
+          field: 'contour',
+        }),
+      )
+    }
+    expect(session.document).toBe(before)
+    expect(session.revision).toBe(0)
+  })
+
+
   it('batch over the shared face budget rejects on segments with rollback', () => {
     const { session, api } = setup()
     const before = session.document
@@ -472,6 +721,13 @@ describe('create-shape D08 preview', () => {
       spanDegrees: 360,
       segments: 12,
     }),
+    annularCommand({
+      partId: 'preview-docking',
+      position: { x: 0, y: 0, z: -8 },
+      spanDegrees: 120,
+      segments: 4,
+      contour: BEVEL_CONTOUR,
+    }),
   ])
 
   it('demo: previews quarter + full ring, digest commits once, tamper rejects', async () => {
@@ -490,6 +746,7 @@ describe('create-shape D08 preview', () => {
     )
     expect(renderer.partIds.has('preview-quarter')).toBe(true)
     expect(renderer.partIds.has('preview-ring')).toBe(true)
+    expect(renderer.partIds.has('preview-docking')).toBe(true)
     expect(session.document).toBe(doc)
     expect(session.revision).toBe(0)
 
@@ -511,7 +768,7 @@ describe('create-shape D08 preview', () => {
     const committed = api.execute({ ...DEMO_BATCH, previewDigest: preview.previewDigest })
     expect(committed).toMatchObject({ ok: true, revision: 1 })
     if (committed.ok) {
-      expect(committed.affected.partIds).toEqual(['preview-quarter', 'preview-ring'])
+      expect(committed.affected.partIds).toEqual(['preview-quarter', 'preview-ring', 'preview-docking'])
     }
     expect(session.undo()).toBe(true)
     expect(session.document).toBe(doc)

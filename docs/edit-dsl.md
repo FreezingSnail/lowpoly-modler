@@ -2097,7 +2097,8 @@ revolved about +Y, centred on the origin), `airfoil` (a cambered
 section lofted along +Z with a tapered tip), `helix` (a circular
 tube swept along a signed-pitch centreline), and `annular-sector` (a
 concentric ring sector about +Y whose partial spans close both radial
-ends and whose 360° span welds with no caps). Placement
+ends, whose 360° span welds with no caps, and whose optional contour
+replaces the rectangular cross-section). Placement
 follows `add-part` exactly: `position` is required and `rotation`
 (identity), `scale` (unit), `name` (`Superellipsoid`, `Rounded Box`,
 `Corner Wedge`, `Capsule`, `Dome`, `Ogive`, `Frustum`, `Airfoil`, `Helix` or `Annular Sector` per variant), `baseColor` and `parentGroupId` are
@@ -2152,6 +2153,7 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `innerRadius` | Required for `annular-sector`: bore radius from the +Y axis, finite and > 0 and strictly less than `outerRadius`, otherwise `invalid-dimensions` on `innerRadius` (a non-smaller `innerRadius` rejects on `outerRadius`). |
 | `outerRadius` | Required for `annular-sector`: outer radius from the +Y axis, finite and > 0, otherwise `invalid-dimensions` on `outerRadius`; must exceed `innerRadius`. |
 | `spanDegrees` | Required for `annular-sector`: angular span in degrees, finite with `0 < spanDegrees ≤ 360`, otherwise `invalid-dimensions` on `spanDegrees`. Angle 0 is +X increasing toward +Z; `360` is a complete welded ring. |
+| `contour` | Optional for `annular-sector`: 3–32 `{radial, axial}` points of a simple closed radial/axial cross-section, normalized to the existing radii and height (`radial` 0 = `innerRadius`, 1 = `outerRadius`; `axial` 0 = `−height/2`, 1 = `+height/2`), each finite and in 0–1. Omitted keeps the rectangular cross-section byte-identical. Wrong shape/count/keys are `invalid-contour` on `contour`; non-finite or out-of-range coordinates are `invalid-contour-radial` / `invalid-contour-axial` on `contour[i].radial` / `contour[i].axial`; duplicate consecutive points or zero signed area are `degenerate-contour`, zero radial extent is `degenerate-bore`, and self-intersection (including collinear overlap) is `self-intersecting-contour`. Clockwise input is reversed to canonical counter-clockwise order. |
 | `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box`, the axial variants, `airfoil`, `helix` and `annular-sector` only the side/band faces (including lathe pole fans; caps stay flat — for `annular-sector` the top/bottom/walls only, radial caps flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
 
 **Geometry (superellipsoid).** Latitude φ runs over `rings` intervals
@@ -2406,13 +2408,32 @@ A full ring is the same command with `"spanDegrees": 360` (and at
 least 3 segments). A flat torus-like ring here is an annular plate,
 not a tube — a torus remains `create-arc` with `spanDegrees: 360`.
 
-**Counts (annular-sector, exact).** Stations `segments + 1`
-(partial) or `segments` (full): vertices `4 · stations`; faces
-`4 · segments + 2` (partial, both radial caps included) or
-`4 · segments` (full, no caps); corners `16 · segments + 8` or
-`16 · segments`. Every face is a planar quad. The example above has
-36 vertices and 34 faces; a 12-segment full ring has 48 vertices and
-48 faces.
+**Contour (annular-sector, VUB.3).** `contour` replaces the four
+rectangular corners with a simple closed polygon in normalized
+`(radial, axial)` space, so a stepped pressure deck or beveled docking
+arc is one part instead of overlapping forms. Each contour edge sweeps
+one band per angular interval: an edge whose radial or axial coordinate
+is constant stays a planar quad (the rectangular default is exactly
+this four-edge case), while an edge changing both coordinates sweeps a
+non-planar quad and splits deterministically along its first-to-third
+diagonal into two triangles. Partial spans cap each radial end with one
+flat ngon over the whole contour; a `360°` span welds the seam and has
+no caps. Outward is the right of each directed edge, so a
+counter-clockwise contour (after normalization) winds every band and cap
+outward. Contours stay inside the `innerRadius`–`outerRadius` and
+`±height/2` envelope, which keeps the authored dimensions exact.
+
+**Counts (annular-sector, exact).** With `P` contour points (4 when
+the contour is omitted), stations `segments + 1` (partial) or
+`segments` (full): vertices `P · stations`; faces
+`segments · Σ(edge faces) + 2` (partial, both radial caps included) or
+`segments · Σ(edge faces)` (full, no caps), where a planar edge
+contributes 1 face and 4 corners and a split edge 2 faces and 6
+corners; cap corners add `2P` for a partial span. For the rectangular
+default that is the D08 shape: `4 · segments + 2` faces
+(`4 · segments` full), corners `16 · segments + 8` (`16 · segments`).
+The example above has 36 vertices and 34 faces; a 12-segment full ring
+has 48 vertices and 48 faces.
 
 **Budgets.** Counts are arithmetic-only and preflighted before any
 vertex or face array is allocated, against the shared expansion
@@ -2420,7 +2441,8 @@ budgets: this command's faces against the per-command cap (4,096),
 and generated parts (512), faces (8,192) and work (32,768), summed
 with every earlier command in the batch. Over-budget input rejects
 with `expansion-budget-exceeded` on the variant resolution field
-(`segments` / `cornerSteps` / `cornerHeights` / `steps`) and publishes nothing
+(`segments` / `cornerSteps` / `cornerHeights` / `steps`, or `contour`
+when an annular contour is present) and publishes nothing
 — document, revision and undo history untouched. The shape is built
 through the generated-mesh validation gate, commits as one undo step,
 and is previewable via `previewBatch` on the same terms as the profile

@@ -5225,7 +5225,9 @@ function applyCreateArc(
  * whose counts come from the shared sweep counter (via
  * `countHelixGeometry`); the D08 annular sector compiles to
  * concentric stations whose counts come from
- * `countAnnularSectorGeometry`.
+ * `countAnnularSectorGeometry` (an optional VUB.3 radial/axial contour
+ * replaces the rectangular cross-section; split bevel edges count two
+ * triangles per interval).
  * Counts are arithmetic-only and preflighted against the shared expansion
  * budgets BEFORE any vertex/face array is allocated; the part itself is
  * built through the generatedMesh gate (same validation and element-id
@@ -5464,9 +5466,10 @@ function applyCreateShape(
       height: command.height as number,
       spanDegrees: command.spanDegrees as number,
       segments: command.segments as number,
+      contour: command.contour,
     })
     counts = countAnnularSectorGeometry(spec)
-    budgetField = 'segments'
+    budgetField = spec.contour !== undefined ? 'contour' : 'segments'
     build = (occupiedIds) =>
       createAnnularSectorPart({
         id,
@@ -5480,6 +5483,7 @@ function applyCreateShape(
         height: spec.height,
         spanDegrees: spec.spanDegrees,
         segments: spec.segments,
+        contour: spec.contour,
         occupiedIds,
         path: commandPath,
       })

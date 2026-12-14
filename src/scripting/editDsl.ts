@@ -120,8 +120,10 @@
  *   along a signed-pitch centreline through the shared sweep core;
  *   `annular-sector`, a concentric ring sector about +Y whose partial
  *   spans close both radial ends and whose 360-degree span welds by
- *   index with no caps) with add-part placement and
- *   count-first budget preflight; exponent 1 is a plain ellipsoid.
+ *   index with no caps, with an optional bounded simple radial/axial
+ *   contour normalized to the existing radii and height) with add-part
+ *   placement and count-first budget preflight; exponent 1 is a plain
+ *   ellipsoid.
  * - `create-surface` samples one rectangular control net (`points[u][v]`)
  *   rows then columns with the D02 helpers (linear bilinear or
  *   tensor-product Catmull-Rom) into one editable surface part: open axes
@@ -244,6 +246,7 @@ import {
 } from '../editor/procedural/displacePart'
 import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
 import { validateShellThickness } from '../editor/procedural/shellPart'
+import { validateAnnularContour } from '../editor/procedural/annularSector'
 import {
   validateConformDirection,
   validateConformMaxDistance,
@@ -3238,6 +3241,15 @@ export interface CreateShapeCommand {
    * 360 welds the ring with no end caps (`annular-sector` only).
    */
   spanDegrees?: number
+  /**
+   * Annular-sector optional bounded simple radial/axial contour: 3..32
+   * `{radial, axial}` points normalized to the existing radii and height
+   * (radial 0 = `innerRadius`, 1 = `outerRadius`; axial 0 = `-height/2`,
+   * 1 = `+height/2`). Omitted keeps the rectangular cross-section
+   * byte-identical; clockwise input is reversed to canonical
+   * counter-clockwise order (`annular-sector` only).
+   */
+  contour?: Array<{ radial: number; axial: number }>
   /**
    * Smooth faces (every face; rounded-box/axial/airfoil/helix/
    * annular-sector sides and bands only, caps flat); defaults to flat.
@@ -6309,6 +6321,12 @@ export type EditDslIssueCode =
   | 'invalid-lathe-closure'
   | 'degenerate-lathe-segment'
   | 'self-intersecting-lathe-profile'
+  | 'invalid-contour'
+  | 'invalid-contour-radial'
+  | 'invalid-contour-axial'
+  | 'degenerate-contour'
+  | 'degenerate-bore'
+  | 'self-intersecting-contour'
   | 'invalid-sweep-path'
   | 'degenerate-sweep-path'
   | 'reversed-sweep-path'
@@ -15176,7 +15194,7 @@ function validateCreateShape(
     frustum: ['height', 'bottomRadius', 'topRadius', 'segments'],
     airfoil: ['chord', 'thickness', 'camber', 'span', 'tipScale', 'segments'],
     helix: ['radius', 'pitch', 'turns', 'tubeRadius', 'steps', 'segments'],
-    'annular-sector': ['innerRadius', 'outerRadius', 'height', 'spanDegrees', 'segments'],
+    'annular-sector': ['innerRadius', 'outerRadius', 'height', 'spanDegrees', 'segments', 'contour'],
   }
   if (shape !== null) {
     for (const [otherShape, fields] of Object.entries(variantFields)) {
@@ -15786,6 +15804,41 @@ function validateCreateShape(
             commandIndex,
             'segments',
             `expected each angular interval strictly below 180 degrees (spanDegrees/segments = ${interval}); increase segments`,
+          ),
+        )
+      }
+    }
+    if ('contour' in command) {
+      const contourIssue = validateAnnularContour(command.contour)
+      if (contourIssue !== null) {
+        const codeByReason = {
+          'invalid-contour': 'invalid-contour',
+          'invalid-radial': 'invalid-contour-radial',
+          'invalid-axial': 'invalid-contour-axial',
+          'degenerate-segment': 'degenerate-contour',
+          'degenerate-bore': 'degenerate-bore',
+          'degenerate-contour': 'degenerate-contour',
+          'self-intersecting': 'self-intersecting-contour',
+        } as const
+        let issuePath = `${path}.contour`
+        let issueField = 'contour'
+        if (contourIssue.pointIndex !== undefined) {
+          const coordinate =
+            contourIssue.reason === 'invalid-radial'
+              ? '.radial'
+              : contourIssue.reason === 'invalid-axial'
+                ? '.axial'
+                : ''
+          issuePath = `${path}.contour[${contourIssue.pointIndex}]${coordinate}`
+          issueField = `contour[${contourIssue.pointIndex}]${coordinate}`
+        }
+        issues.push(
+          issue(
+            codeByReason[contourIssue.reason],
+            issuePath,
+            commandIndex,
+            issueField,
+            contourIssue.message,
           ),
         )
       }

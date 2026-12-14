@@ -2,16 +2,21 @@ import { describe, expect, it } from 'vitest'
 import type { PartRecord } from '../document'
 import {
   MAX_ANNULAR_SEGMENTS as DECL_MAX_SEGMENTS,
+  MAX_ANNULAR_CONTOUR_POINTS as DECL_MAX_CONTOUR_POINTS,
   MIN_ANNULAR_SEGMENTS as DECL_MIN_SEGMENTS,
+  MIN_ANNULAR_CONTOUR_POINTS as DECL_MIN_CONTOUR_POINTS,
 } from '../../scripting/editBatchDeclarations'
 import {
   ANNULAR_SECTOR_SHAPE,
+  MAX_ANNULAR_CONTOUR_POINTS,
   MAX_ANNULAR_SEGMENTS,
+  MIN_ANNULAR_CONTOUR_POINTS,
   MIN_ANNULAR_SEGMENTS,
   buildAnnularSectorIndexedMesh,
   countAnnularSectorGeometry,
   createAnnularSectorPart,
   normalizeAnnularSectorSpec,
+  type AnnularContourPoint,
   type AnnularSectorInput,
 } from './annularSector'
 
@@ -167,6 +172,254 @@ describe('annular sector normalization', () => {
   it('declaration caps mirror builder caps', () => {
     expect(DECL_MIN_SEGMENTS).toBe(MIN_ANNULAR_SEGMENTS)
     expect(DECL_MAX_SEGMENTS).toBe(MAX_ANNULAR_SEGMENTS)
+    expect(DECL_MIN_CONTOUR_POINTS).toBe(MIN_ANNULAR_CONTOUR_POINTS)
+    expect(DECL_MAX_CONTOUR_POINTS).toBe(MAX_ANNULAR_CONTOUR_POINTS)
+    expect(MIN_ANNULAR_CONTOUR_POINTS).toBe(3)
+    expect(MAX_ANNULAR_CONTOUR_POINTS).toBe(32)
+  })
+})
+
+/** Stepped habitat-ring cross-section: axis-aligned, six points, CCW. */
+const STEPPED_CONTOUR: AnnularContourPoint[] = [
+  { radial: 0, axial: 0 },
+  { radial: 0.35, axial: 0 },
+  { radial: 0.35, axial: 0.5 },
+  { radial: 1, axial: 0.5 },
+  { radial: 1, axial: 1 },
+  { radial: 0, axial: 1 },
+]
+
+/** Bevel-heavy arc cross-section: one edge changes both radial and axial. */
+const BEVEL_CONTOUR: AnnularContourPoint[] = [
+  { radial: 0, axial: 0 },
+  { radial: 0.2, axial: 0 },
+  { radial: 1, axial: 0.3 },
+  { radial: 1, axial: 1 },
+  { radial: 0, axial: 1 },
+]
+
+const RECTANGLE_CONTOUR: AnnularContourPoint[] = [
+  { radial: 0, axial: 0 },
+  { radial: 1, axial: 0 },
+  { radial: 1, axial: 1 },
+  { radial: 0, axial: 1 },
+]
+
+function vertexPositionKey(p: PartRecord): string[] {
+  return p.mesh.vertices
+    .map((v) => `${v.position.x},${v.position.y},${v.position.z}`)
+    .sort()
+}
+
+function facePositionKeys(p: PartRecord): string[] {
+  const byId = new Map(p.mesh.vertices.map((v) => [v.id, v.position]))
+  return p.mesh.faces
+    .map((face) =>
+      face.vertexIds
+        .map((id) => {
+          const q = byId.get(id)!
+          return `${q.x},${q.y},${q.z}`
+        })
+        .sort()
+        .join('|'),
+    )
+    .sort()
+}
+
+describe('annular sector contour normalization', () => {
+  it('accepts simple contours, keeps CCW and reverses clockwise input', () => {
+    const ccw = spec({ contour: STEPPED_CONTOUR })
+    expect(ccw.contour).toHaveLength(6)
+    expect(ccw.contour?.[1]).toEqual({ radial: 0.35, axial: 0 })
+    const clockwise = [...STEPPED_CONTOUR].reverse()
+    const cw = spec({ contour: clockwise })
+    // Reversal keeps the authored first point and walks the other way.
+    expect(cw.contour?.[0]).toEqual(STEPPED_CONTOUR[STEPPED_CONTOUR.length - 1])
+    expect(
+      [...(cw.contour ?? [])]
+        .map((point) => JSON.stringify(point))
+        .sort(),
+    ).toEqual(ccw.contour?.map((point) => JSON.stringify(point)).sort())
+  })
+
+  it('rejects self-intersection, degenerate bore/area, duplicates and bounds', () => {
+    const cases: Array<[AnnularContourPoint[], RegExp]> = [
+      // Bow tie.
+      [
+        [
+          { radial: 0, axial: 0 },
+          { radial: 1, axial: 1 },
+          { radial: 1, axial: 0 },
+          { radial: 0, axial: 1 },
+        ],
+        /self-intersects/,
+      ],
+      // Every point on one radius: no bore extent.
+      [
+        [
+          { radial: 0.5, axial: 0 },
+          { radial: 0.5, axial: 1 },
+          { radial: 0.5, axial: 0.5 },
+        ],
+        /radial extent/,
+      ],
+      // Nearly collinear, area below the tolerance.
+      [
+        [
+          { radial: 0, axial: 0 },
+          { radial: 1, axial: 0 },
+          { radial: 1, axial: 1e-13 },
+          { radial: 0, axial: 1e-13 },
+        ],
+        /encloses no area/,
+      ],
+      // Duplicate consecutive points.
+      [
+        [
+          { radial: 0, axial: 0 },
+          { radial: 1, axial: 0 },
+          { radial: 1, axial: 0 },
+          { radial: 0, axial: 1 },
+        ],
+        /zero length/,
+      ],
+      // Out-of-range coordinates.
+      [
+        [
+          { radial: 1.2, axial: 0 },
+          { radial: 1, axial: 0 },
+          { radial: 1, axial: 1 },
+        ],
+        /radial/,
+      ],
+      [
+        [
+          { radial: 0, axial: -0.1 },
+          { radial: 1, axial: 0 },
+          { radial: 1, axial: 1 },
+        ],
+        /axial/,
+      ],
+      // Too few points.
+      [
+        [
+          { radial: 0, axial: 0 },
+          { radial: 1, axial: 1 },
+        ],
+        /at least 3/,
+      ],
+    ]
+    for (const [contour, message] of cases) {
+      expect(() => spec({ contour }), JSON.stringify(contour)).toThrow(message)
+    }
+    expect(() => spec({ contour: [{ radial: Number.NaN, axial: 0 }] })).toThrow(/contour/)
+  })
+})
+
+describe('annular sector contour counts', () => {
+  it('counts stepped partial/full rings from the contour point count', () => {
+    // Six planar contour edges: 6 faces per interval, 24 corners.
+    expect(countAnnularSectorGeometry(spec({ contour: STEPPED_CONTOUR, segments: 8 }))).toEqual({
+      vertices: 6 * 9,
+      faces: 6 * 8 + 2,
+      corners: 24 * 8 + 2 * 6,
+    })
+    expect(countAnnularSectorGeometry(spec({ contour: STEPPED_CONTOUR, segments: 8, spanDegrees: 360 }))).toEqual({
+      vertices: 6 * 8,
+      faces: 6 * 8,
+      corners: 24 * 8,
+    })
+    // Bevel contour: one split edge contributes 2 faces / 6 corners.
+    expect(countAnnularSectorGeometry(spec({ contour: BEVEL_CONTOUR, segments: 6 }))).toEqual({
+      vertices: 5 * 7,
+      faces: (1 + 2 + 1 + 1 + 1) * 6 + 2,
+      corners: (4 + 6 + 4 + 4 + 4) * 6 + 2 * 5,
+    })
+  })
+})
+
+describe('annular sector contour building', () => {
+  it('stepped partial ring: exact envelope, watertight, outward, deterministic', () => {
+    const p = part({ contour: STEPPED_CONTOUR, spanDegrees: 120, segments: 6 })
+    const counts = countAnnularSectorGeometry(
+      spec({ contour: STEPPED_CONTOUR, spanDegrees: 120, segments: 6 }),
+    )
+    expect(p.mesh.vertices).toHaveLength(counts.vertices)
+    expect(p.mesh.faces).toHaveLength(counts.faces)
+    for (const v of p.mesh.vertices) {
+      const radius = Math.hypot(v.position.x, v.position.z)
+      expect([1, 1.7, 3].some((r) => Math.abs(radius - r) < 1e-12)).toBe(true)
+      expect([-1, 0, 1].some((y) => Math.abs(v.position.y - y) < 1e-12)).toBe(true)
+    }
+    expect(Math.max(...p.mesh.vertices.map((v) => Math.hypot(v.position.x, v.position.z)))).toBeCloseTo(3, 12)
+    expect(Math.max(...p.mesh.vertices.map((v) => v.position.y))).toBeCloseTo(1, 12)
+    expect(Math.min(...p.mesh.vertices.map((v) => v.position.y))).toBeCloseTo(-1, 12)
+    for (const count of edgeIncidence(p).values()) expect(count).toBe(2)
+    expect(signedVolume(p)).toBeGreaterThan(0)
+    expect(radialCapFaces(p)).toHaveLength(2)
+    for (const faceIndex of radialCapFaces(p)) {
+      expect(p.mesh.faces[faceIndex].vertexIds).toHaveLength(STEPPED_CONTOUR.length)
+    }
+    // Watertight, consistently wound topology plus positive signed volume
+    // means every face points outward (shared edges are walked once each
+    // way; generatedMesh rejects inconsistent windings).
+    const again = part({ contour: STEPPED_CONTOUR, spanDegrees: 120, segments: 6 })
+    expect(again.mesh.vertices.map((v) => v.position)).toEqual(
+      p.mesh.vertices.map((v) => v.position),
+    )
+    expect(again.mesh.faces.map((f) => f.vertexIds)).toEqual(
+      p.mesh.faces.map((f) => f.vertexIds),
+    )
+  })
+
+  it('beveled docking arc splits warped bands into outward triangles', () => {
+    const p = part({ contour: BEVEL_CONTOUR, spanDegrees: 90, segments: 4 })
+    const counts = countAnnularSectorGeometry(
+      spec({ contour: BEVEL_CONTOUR, spanDegrees: 90, segments: 4 }),
+    )
+    expect(p.mesh.faces).toHaveLength(counts.faces)
+    for (const count of edgeIncidence(p).values()) expect(count).toBe(2)
+    expect(signedVolume(p)).toBeGreaterThan(0)
+    const triangleFaces = p.mesh.faces.filter((face) => face.vertexIds.length === 3)
+    expect(triangleFaces.length).toBeGreaterThan(0)
+  })
+
+  it('full ring contour welds the seam with no caps', () => {
+    const p = part({ contour: STEPPED_CONTOUR, spanDegrees: 360, segments: 12 })
+    const counts = countAnnularSectorGeometry(
+      spec({ contour: STEPPED_CONTOUR, spanDegrees: 360, segments: 12 }),
+    )
+    expect(p.mesh.vertices).toHaveLength(counts.vertices)
+    expect(p.mesh.faces).toHaveLength(counts.faces)
+    const positions = new Set(
+      p.mesh.vertices.map((v) => `${v.position.x},${v.position.y},${v.position.z}`),
+    )
+    expect(positions.size).toBe(p.mesh.vertices.length)
+    expect(radialCapFaces(p)).toHaveLength(0)
+    for (const count of edgeIncidence(p).values()) expect(count).toBe(2)
+    expect(signedVolume(p)).toBeGreaterThan(0)
+  })
+
+  it('rectangular contour matches the default branch geometry', () => {
+    const plain = part()
+    const rect = part({ contour: RECTANGLE_CONTOUR })
+    const clockwise = part({ contour: [...RECTANGLE_CONTOUR].reverse() })
+    expect(countAnnularSectorGeometry(spec({ contour: RECTANGLE_CONTOUR }))).toEqual(
+      countAnnularSectorGeometry(spec()),
+    )
+    expect(vertexPositionKey(rect)).toEqual(vertexPositionKey(plain))
+    expect(vertexPositionKey(clockwise)).toEqual(vertexPositionKey(plain))
+    expect(facePositionKeys(rect)).toEqual(facePositionKeys(plain))
+    expect(facePositionKeys(clockwise)).toEqual(facePositionKeys(plain))
+    expect(signedVolume(rect)).toBeCloseTo(signedVolume(plain), 9)
+  })
+
+  it('smoothShading tags contour bands only, radial caps flat', () => {
+    const p = part({ contour: STEPPED_CONTOUR, spanDegrees: 90, segments: 4 }, { smoothShading: true })
+    const bands = p.mesh.faces.slice(0, p.mesh.faces.length - 2)
+    const caps = p.mesh.faces.slice(p.mesh.faces.length - 2)
+    expect(bands.every((f) => f.smoothShading === true)).toBe(true)
+    expect(caps.every((f) => f.smoothShading !== true)).toBe(true)
   })
 })
 
