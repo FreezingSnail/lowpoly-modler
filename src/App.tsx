@@ -356,6 +356,16 @@ import {
 import AnimationRigPanel from './ui/AnimationRigPanel'
 import AnimationTimeline from './ui/AnimationTimeline'
 import SnapSettingsPanel from './ui/SnapSettingsPanel'
+import RadialAssemblyPanel from './ui/RadialAssemblyPanel'
+import {
+  draftFromRecipeTarget,
+  planRecipePreview,
+  recipeBakeCommand,
+  recipeCommitCommand,
+  resolveRecipePanelTarget,
+  type RecipePanelDraft,
+  type RecipePanelFeedback,
+} from './ui/recipePanel'
 import {
   defaultSnapSettings,
   updateSnapSetting,
@@ -6135,6 +6145,15 @@ export default function App() {
                   }
                 >
                   Linked · {instanceRowsByCopyRoot.get(group.id)!.status}
+                </span>
+              )}
+              {radialRecipeGroupIds.has(group.id) && (
+                <span
+                  className="group-recipe-badge"
+                  data-radial-recipe={group.id}
+                  title="Editable radial assembly recipe · select to adjust layout"
+                >
+                  Recipe
                 </span>
               )}
               {groupSelected && (

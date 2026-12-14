@@ -554,9 +554,14 @@ import {
 import { visiblePosedBounds } from '../export/turntableFraming'
 import { countModelExport } from '../export/exportGlb'
 import {
-  exportSceneGlb,
+  buildSceneGlb,
+  MAX_SCENE_EXPORT_BYTES,
   parseSceneExportRequest,
+  SCENE_EXPORT_MEDIA_TYPE,
   SceneExportError,
+  type SceneExportArtifact,
+  type SceneExportDeliveryOutcome,
+  type SceneExportDeliveryResult,
   type SceneExportOptions,
   type SceneExportResult,
 } from './sceneExport'
@@ -959,7 +964,34 @@ export interface LiveEditorApiOptions {
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
   exportOptions?: SceneExportOptions
+  /**
+   * Host delivery hook for an oversized `export_scene` result: writes the
+   * already-encoded GLB through the editor-owned native save picker and
+   * returns its display name, or `null` when the user canceled. The hook
+   * never receives or returns a filesystem path, never changes the active
+   * project destination, and must publish no partial destination on failure.
+   * Omitted means an oversized export keeps the legacy `scene-too-large`
+   * failure (no native delivery available).
+   */
+  exportGlbFile?: (
+    file: SceneExportDeliveryFile,
+  ) => Promise<SceneExportDeliveryHostOutcome>
 }
+
+/** Exact encoded GLB handed to the host delivery hook. */
+export interface SceneExportDeliveryFile {
+  /** Suggested `.glb` name derived from the committed project name. */
+  filename: string
+  /** Exact encoded GLB bytes; the host writes them verbatim. */
+  bytes: Uint8Array
+}
+
+/**
+ * Host answer for one native GLB delivery. `null` is a canceled picker;
+ * `{filename}` is the saved file's display name only. Thrown failures map to
+ * the fixed, path-free `failed` outcome.
+ */
+export type SceneExportDeliveryHostOutcome = { filename: string } | null
 
 /** Inspection and revision-checked execution surface for agents. */
 export interface LiveEditorApi {
@@ -994,8 +1026,16 @@ export interface LiveEditorApi {
    * Export one GLB of the committed document pinned to `baseRevision`.
    * Omitted mode keeps the legacy bundled model; `model-only` and
    * `animation-library` (with stored `clipIds`) select the other editor
-   * export shapes. Read-only: never changes revision, selection, viewport
-   * or Undo history.
+   * export shapes. Small payloads (at or below the 8 MiB inline cap) keep
+   * the legacy inline shape. A larger payload with a host `exportGlbFile`
+   * hook returns `{ok:true,outcome:'pending',requestId}` and is delivered
+   * locally through the editor-owned native save picker; poll with exactly
+   * `{baseRevision, requestId}` for the terminal `delivered`, `canceled`,
+   * `failed` or `stale` outcome (each token delivers once). A `busy` start
+   * names the picker already holding the slot and never opens a second
+   * dialog. No caller path is accepted or returned, and the active project
+   * save destination is never changed. Read-only: never changes revision,
+   * selection, viewport, Undo history or dirty baseline.
    */
   exportScene(value: unknown): Promise<SceneExportResult>
   /**
@@ -24270,6 +24310,36 @@ export function createLiveEditorApi(
   let importCounter = 0
   let insertCounter = 0
 
+  // One oversized-export delivery at a time. The native save picker can stay
+  // open past the scene request deadline, so the start call returns `pending`
+  // and the outcome is retained until a `{baseRevision, requestId}` poll
+  // consumes it exactly once (a duplicate poll is invalid-arguments).
+  type ExportDeliveryState = {
+    requestId: string
+    pinGeneration: string
+    revision: number
+    filename: string
+    mediaType: typeof SCENE_EXPORT_MEDIA_TYPE
+    byteLength: number
+    status: 'pending' | 'terminal'
+    terminal?: SceneExportDeliveryResult
+  }
+  let exportDeliveryState: ExportDeliveryState | null = null
+  let exportDeliveryCounter = 0
+
+  /** Active native picker owner across the shared file-open slot and export. */
+  const activePickerOwner = ():
+    | { kind: 'open' | 'import' | 'component' | 'export'; requestId: string }
+    | null => {
+    if (pickerState !== null) {
+      return { kind: pickerState.kind, requestId: pickerState.requestId }
+    }
+    if (exportDeliveryState !== null) {
+      return { kind: 'export', requestId: exportDeliveryState.requestId }
+    }
+    return null
+  }
+
   // Bounded import warnings: at most 8 entries of at most 200 chars,
   // with the exact total reported alongside.
   const MAX_IMPORT_WARNINGS = 8
@@ -25306,6 +25376,11 @@ export function createLiveEditorApi(
     },
 
     async exportScene(value: unknown): Promise<SceneExportResult> {
+      const invalidArguments = (): SceneExportResult => ({
+        ok: false,
+        code: 'invalid-arguments',
+        message: 'export_scene arguments are invalid.',
+      })
       let request
       try {
         request = parseSceneExportRequest(value)
@@ -25313,11 +25388,45 @@ export function createLiveEditorApi(
         if (error instanceof SceneExportError) {
           return { ok: false, code: error.code, message: error.message }
         }
-        return {
-          ok: false,
-          code: 'invalid-arguments',
-          message: 'export_scene arguments are invalid.',
+        return invalidArguments()
+      }
+
+      const deliveryResult = (
+        state: ExportDeliveryState,
+        outcome: SceneExportDeliveryOutcome,
+        filename = state.filename,
+      ): SceneExportDeliveryResult => ({
+        ok: true,
+        outcome,
+        revision: session.revision,
+        generation: currentGenerationToken(session.committedDocument),
+        filename,
+        mediaType: state.mediaType,
+        byteLength: state.byteLength,
+        requestId: state.requestId,
+        // Host failure text is never forwarded: it may embed paths.
+        ...(outcome === 'failed'
+          ? { error: 'The GLB could not be saved.' }
+          : {}),
+      })
+
+      // Poll: any baseRevision is accepted; the pin guards only the start.
+      if (request.requestId !== undefined) {
+        if (
+          exportDeliveryState === null ||
+          exportDeliveryState.requestId !== request.requestId
+        ) {
+          return invalidArguments()
         }
+        if (exportDeliveryState.status === 'pending') {
+          return deliveryResult(exportDeliveryState, 'pending')
+        }
+        const terminal =
+          exportDeliveryState.terminal ??
+          deliveryResult(exportDeliveryState, 'failed')
+        // Exactly once: a duplicate poll of the same requestId is invalid.
+        exportDeliveryState = null
+        return terminal
       }
 
       const revision = session.revision
@@ -25330,13 +25439,22 @@ export function createLiveEditorApi(
         }
       }
 
+      // One native picker at a time across open/import/component/export.
+      const owner = activePickerOwner()
+      if (owner !== null) {
+        return {
+          ok: true,
+          outcome: 'busy',
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          requestId: owner.requestId,
+          kind: owner.kind,
+        }
+      }
+
+      let artifact: SceneExportArtifact
       try {
-        return await exportSceneGlb(
-          document,
-          revision,
-          request,
-          options.exportOptions,
-        )
+        artifact = await buildSceneGlb(document, revision, request)
       } catch (error) {
         if (error instanceof SceneExportError) {
           return { ok: false, code: error.code, message: error.message }
@@ -25347,6 +25465,96 @@ export function createLiveEditorApi(
           message: 'The exporter could not produce a GLB.',
         }
       }
+
+      const maxBytes = options.exportOptions?.maxBytes ?? MAX_SCENE_EXPORT_BYTES
+      if (artifact.byteLength <= maxBytes) {
+        // Retain the legacy inline shape (and legacy cap) for small assets.
+        return {
+          ok: true,
+          revision: artifact.revision,
+          filename: artifact.filename,
+          mediaType: artifact.mediaType,
+          byteLength: artifact.byteLength,
+          glb: bytesToBase64(artifact.bytes),
+        }
+      }
+
+      if (options.exportGlbFile === undefined) {
+        return {
+          ok: false,
+          code: 'scene-too-large',
+          message: `The encoded GLB is ${artifact.byteLength} bytes, above the ${maxBytes}-byte export limit.`,
+        }
+      }
+
+      exportDeliveryCounter += 1
+      const state: ExportDeliveryState = {
+        requestId: `export-${exportDeliveryCounter}`,
+        pinGeneration: currentGenerationToken(document),
+        revision,
+        filename: artifact.filename,
+        mediaType: artifact.mediaType,
+        byteLength: artifact.byteLength,
+        status: 'pending',
+      }
+      exportDeliveryState = state
+
+      const settle = (
+        saved: SceneExportDeliveryHostOutcome | 'error',
+      ): void => {
+        if (exportDeliveryState !== state) {
+          return
+        }
+        if (
+          saved !== 'error' &&
+          currentGenerationToken(session.committedDocument) !== state.pinGeneration
+        ) {
+          state.status = 'terminal'
+          state.terminal = deliveryResult(state, 'stale')
+          return
+        }
+        if (saved === 'error') {
+          state.status = 'terminal'
+          state.terminal = deliveryResult(state, 'failed')
+          return
+        }
+        if (saved === null) {
+          state.status = 'terminal'
+          state.terminal = deliveryResult(state, 'canceled')
+          return
+        }
+        // Only a display name crosses back from the host; a malformed answer
+        // is a failed delivery rather than an empty "saved" result.
+        const filename =
+          typeof saved === 'object' &&
+          saved !== null &&
+          typeof (saved as { filename?: unknown }).filename === 'string' &&
+          (saved as { filename: string }).filename.trim().length > 0
+            ? (saved as { filename: string }).filename
+            : null
+        state.status = 'terminal'
+        state.terminal =
+          filename === null
+            ? deliveryResult(state, 'failed')
+            : deliveryResult(state, 'delivered', filename)
+      }
+
+      let pickPromise: Promise<SceneExportDeliveryHostOutcome>
+      try {
+        pickPromise = Promise.resolve(
+          options.exportGlbFile({
+            filename: artifact.filename,
+            bytes: artifact.bytes,
+          }),
+        )
+      } catch {
+        pickPromise = Promise.reject(new Error('native delivery failed'))
+      }
+      pickPromise.then(
+        (saved) => settle(saved),
+        () => settle('error'),
+      )
+      return deliveryResult(state, 'pending')
     },
 
     async saveProject(value: unknown): Promise<SaveProjectResult> {
@@ -25683,9 +25891,16 @@ export function createLiveEditorApi(
         return terminal
       }
 
-      // Start: a live or undelivered request rejects before anything else.
+      // Start: a live or undelivered request rejects before anything else,
+      // including a native GLB delivery holding the single picker slot.
       if (pickerState !== null) {
         return slotResult('busy')
+      }
+      if (exportDeliveryState !== null) {
+        return {
+          ...resultFor('busy', exportDeliveryState.requestId, session.committedDocument),
+          kind: 'export',
+        } as unknown as OpenProjectResult
       }
       const revision = session.revision
       const document = session.committedDocument
@@ -25914,6 +26129,12 @@ export function createLiveEditorApi(
 
       if (pickerState !== null) {
         return slotResult('busy')
+      }
+      if (exportDeliveryState !== null) {
+        return {
+          ...importResultFor('busy', exportDeliveryState.requestId),
+          kind: 'export',
+        } as unknown as ImportModelResult
       }
       const revision = session.revision
       const document = session.committedDocument
@@ -26190,6 +26411,12 @@ export function createLiveEditorApi(
 
       if (pickerState !== null) {
         return slotResult('busy')
+      }
+      if (exportDeliveryState !== null) {
+        return {
+          ...insertResultFor('busy', exportDeliveryState.requestId),
+          kind: 'export',
+        } as unknown as InsertComponentResult
       }
       const revision = session.revision
       const document = session.committedDocument
