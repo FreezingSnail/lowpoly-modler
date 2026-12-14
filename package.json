@@ -16,6 +16,8 @@
     "desktop:test:weld:packaged": "LOWPOLY_WELD_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/weld-kernel.e2e.mjs",
     "desktop:test:weld-parts": "node test/desktop/dom/weld-parts-flow.mjs",
     "desktop:test:radial-recipe": "node test/desktop/dom/radial-recipe-flow.mjs",
+    "desktop:test:paint-linked": "node test/desktop/dom/paint-linked-flow.mjs",
+    "desktop:test:socket-dock": "node test/desktop/dom/socket-dock-flow.mjs",
     "desktop:test:weld-parts:packaged": "LOWPOLY_WELD_PARTS_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/weld-parts.e2e.mjs",
     "build": "tsc --noEmit && vite build",
     "desktop:dev": "tauri dev",

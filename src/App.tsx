@@ -177,6 +177,7 @@ import type {
   EditCommand,
   IntersectionsInspectionResult,
   SceneInspectionIntersection,
+  SocketFitPreviewResult,
 } from './scripting/editDsl'
 import {
   createDesktopSceneClient,
@@ -359,6 +360,13 @@ import AnimationRigPanel from './ui/AnimationRigPanel'
 import AnimationTimeline from './ui/AnimationTimeline'
 import SnapSettingsPanel from './ui/SnapSettingsPanel'
 import RadialAssemblyPanel from './ui/RadialAssemblyPanel'
+import LinkedPaintPanel, {
+  type PaintLinkedFeedback,
+} from './ui/LinkedPaintPanel'
+import {
+  buildPaintLinkedModel,
+} from './ui/linkedPaintModel'
+import SocketDockingPanel from './ui/SocketDockingPanel'
 import {
   draftFromRecipeTarget,
   planRecipePreview,
@@ -368,6 +376,13 @@ import {
   type RecipePanelDraft,
   type RecipePanelFeedback,
 } from './ui/recipePanel'
+import {
+  applySocketFitPose,
+  documentHasSockets,
+  socketDockOffset,
+  type SocketDockFeedback,
+  type SocketDockOptions,
+} from './ui/socketDocking'
 import {
   defaultSnapSettings,
   updateSnapSetting,
@@ -5810,6 +5825,32 @@ export default function App() {
     () => instanceLinksByGroup(document),
     [document],
   )
+  /**
+   * REI.4 paint surface: resolve the current selection to a linked copy (or
+   * source) and derive the copy-local marking rows from the committed
+   * document plus the shared instance rows.
+   */
+  const paintLinkedModel = useMemo(
+    () =>
+      buildPaintLinkedModel(
+        document,
+        {
+          partIds: selectedPartIds,
+          groupIds: selectedGroupId === null ? [] : [selectedGroupId],
+          faceIds: effectiveFaceIds,
+        },
+        [...instanceRowsByCopyRoot.values()],
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      document,
+      selectedPartIds,
+      selectedGroupId,
+      selectedFaceIds,
+      primaryPartId,
+      instanceRowsByCopyRoot,
+    ],
+  )
 
   /**
    * VUB.6 recipe panel target. Resolve against the committed snapshot (never
@@ -6009,6 +6050,182 @@ export default function App() {
     [recipePanelTarget, session],
   )
 
+  /**
+   * 2qk.2 socket docking. The panel seeds from the committed selection, asks
+   * the shared `socket-fit` query for the transient pose, previews it through
+   * the session, then commits the same pair through the revision-pinned
+   * `snap-sockets` command. The fit and the command use one planner, so the
+   * previewed pose is the pose that would be committed.
+   */
+  const socketDockPanelMounted = useMemo(
+    () => documentHasSockets(document),
+    [document],
+  )
+  const socketDockPreviewActiveRef = useRef(false)
+  const socketDockPreviewRevisionRef = useRef<number | null>(null)
+
+  const endSocketDockPreview = (): void => {
+    if (!socketDockPreviewActiveRef.current) return
+    socketDockPreviewActiveRef.current = false
+    socketDockPreviewRevisionRef.current = null
+    if (session.isEditing) session.cancel()
+  }
+
+  const socketDockFeedbackFromFit = (
+    result: SocketFitPreviewResult,
+    previewing: boolean,
+  ): SocketDockFeedback => {
+    if (!result.ok) {
+      return {
+        ok: false,
+        code: result.code,
+        field: result.field,
+        message: result.message,
+      }
+    }
+    return {
+      ok: true,
+      message: result.changed
+        ? previewing
+          ? 'Previewing · Apply to commit, Cancel to restore'
+          : 'Fit solved · Apply to commit'
+        : 'Sockets already mated · nothing to apply',
+      distanceM: result.distanceM,
+      angleDegrees: result.angleDegrees,
+      span: result.span,
+      residual: result.residual,
+      changed: result.changed,
+    }
+  }
+
+  const socketDockQuery = (options: SocketDockOptions) => ({
+    kind: 'socket-fit' as const,
+    movingRootId: options.movingRootId,
+    movingSocketId: options.movingSocketId,
+    targetSocketId: options.targetSocketId,
+    rollDegrees: options.rollDegrees,
+    offset: socketDockOffset(options.clearanceM),
+  })
+
+  const handleSocketDockPreview = (
+    options: SocketDockOptions,
+  ): SocketDockFeedback => {
+    if (session.isEditing && !socketDockPreviewActiveRef.current) {
+      return {
+        ok: false,
+        code: 'busy',
+        message: 'Finish the current edit before previewing',
+      }
+    }
+    let result: SocketFitPreviewResult
+    try {
+      const inspected = liveApi.inspectDetails(socketDockQuery(options))
+      if (inspected.kind !== 'socket-fit') {
+        endSocketDockPreview()
+        return { ok: false, message: 'Socket fit is unavailable' }
+      }
+      result = inspected
+    } catch (error) {
+      endSocketDockPreview()
+      return {
+        ok: false,
+        message:
+          error instanceof Error ? error.message : 'Socket fit failed',
+      }
+    }
+    if (!result.ok) {
+      endSocketDockPreview()
+      setStatus(result.message)
+      return socketDockFeedbackFromFit(result, false)
+    }
+    if (!result.changed) {
+      endSocketDockPreview()
+      return socketDockFeedbackFromFit(result, false)
+    }
+    try {
+      if (!session.isEditing) {
+        session.begin()
+        socketDockPreviewRevisionRef.current = session.revision
+      }
+      socketDockPreviewActiveRef.current = true
+      const plan = result.plan
+      session.preview((current) =>
+        applySocketFitPose(current, options.movingRootId, plan),
+      )
+    } catch (error) {
+      endSocketDockPreview()
+      return {
+        ok: false,
+        message:
+          error instanceof Error ? error.message : 'Socket preview failed',
+      }
+    }
+    return socketDockFeedbackFromFit(result, true)
+  }
+
+  const handleSocketDockApply = (
+    options: SocketDockOptions,
+  ): SocketDockFeedback => {
+    // The previewed fit stays valid only at its own revision. Cancel the
+    // transient gesture first so the command sees the committed baseline.
+    const pinned = socketDockPreviewRevisionRef.current ?? session.revision
+    endSocketDockPreview()
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: pinned,
+      commands: [
+        {
+          type: 'snap-sockets',
+          movingRootId: options.movingRootId,
+          movingSocketId: options.movingSocketId,
+          targetSocketId: options.targetSocketId,
+          fitRevision: pinned,
+          rollDegrees: options.rollDegrees,
+          offset: socketDockOffset(options.clearanceM),
+        } as EditCommand,
+      ],
+    })
+    if (!result.ok) {
+      const first = result.issues[0]
+      const message =
+        first?.message ??
+        (result.code === 'stale-revision'
+          ? 'Project changed since the preview · preview again and apply'
+          : 'Socket docking failed')
+      setStatus(message)
+      return {
+        ok: false,
+        code: first?.code ?? result.code,
+        field: first?.path,
+        message,
+      }
+    }
+    setStatus('Docked assembly · Cmd/Ctrl+Z to undo')
+    return { ok: true, message: 'Applied · one undo step' }
+  }
+
+  const handleSocketDockCancel = (): void => {
+    if (!socketDockPreviewActiveRef.current) {
+      setStatus('Nothing to cancel')
+      return
+    }
+    endSocketDockPreview()
+    setStatus('Socket preview cancelled · committed pose restored')
+  }
+
+  // Selection, mode and lock/hidden changes clear the transient overlay and
+  // restore the committed pose; a committed document cannot change under an
+  // active gesture without the session cancelling it first.
+  useEffect(
+    () => () => {
+      if (!socketDockPreviewActiveRef.current) return
+      socketDockPreviewActiveRef.current = false
+      socketDockPreviewRevisionRef.current = null
+      if (session.isEditing) session.cancel()
+    },
+    [editorMode, selectedGroupId, primaryPartId, partViewState, session],
+  )
+
   const handleRefreshInstance = (copyRootId: string): void => {
     const result = liveApi.execute({
       dslVersion: 1,
@@ -6101,6 +6318,148 @@ export default function App() {
         : (result.issues[0]?.message ?? 'Linked copy failed'),
     )
   }
+
+  /**
+   * REI.4 copy-local paint markings. All three actions go through the normal
+   * one-undo DSL commands; the panel only names targets and shows the outcome.
+   */
+  const paintLinkCopyLabel = (copyRootId: string): string =>
+    document.groups.find((group) => group.id === copyRootId)?.name ?? copyRootId
+
+  const handleProtectPaintFaces = (
+    copyRootId: string,
+    faceIds: string[],
+  ): PaintLinkedFeedback => {
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{
+        type: 'set-instance-paint-override',
+        copyRootId,
+        faceIds,
+      }],
+    })
+    if (!result.ok) {
+      const first = result.issues[0]
+      const message = first?.message ?? 'Copy-local marking failed'
+      setStatus(message)
+      return { ok: false, code: first?.code ?? result.code, message }
+    }
+    const count = faceIds.length
+    const message = `Marked ${count} ${count === 1 ? 'face' : 'faces'} copy-local on ${paintLinkCopyLabel(copyRootId)} · Cmd/Ctrl+Z to undo`
+    setStatus(message)
+    return { ok: true, message }
+  }
+
+  const handleResetPaintFaces = (
+    copyRootId: string,
+    faceIds?: string[],
+  ): PaintLinkedFeedback => {
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{
+        type: 'clear-instance-paint-override',
+        copyRootId,
+        ...(faceIds === undefined ? {} : { faceIds }),
+      }],
+    })
+    if (!result.ok) {
+      const first = result.issues[0]
+      const message = first?.message ?? 'Reset marking failed'
+      setStatus(message)
+      return { ok: false, code: first?.code ?? result.code, message }
+    }
+    const label = paintLinkCopyLabel(copyRootId)
+    const message =
+      faceIds === undefined
+        ? `Released every copy-local marking on ${label} · Cmd/Ctrl+Z to undo`
+        : `Released ${faceIds.length === 1 ? '1 face' : `${faceIds.length} faces`} on ${label} · follows the source again`
+    setStatus(message)
+    return { ok: true, message }
+  }
+
+  /**
+   * Preflight the refresh with the planner the command will use. A missing
+   * source face or non-representable paint rect rejects here, before any
+   * copy's pixels move, and the panel keeps the conflict visible for
+   * resolution (release markings or detach).
+   */
+  const handleRefreshPaintLink = (
+    copyRootId: string,
+  ): PaintLinkedFeedback => {
+    let preflight
+    try {
+      preflight = liveApi.inspectDetails({
+        kind: 'edit-batch-preflight',
+        baseRevision: session.revision,
+        commands: [{ type: 'refresh-instances', copyRootId }],
+      })
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Refresh preflight failed'
+      setStatus(message)
+      return { ok: false, message }
+    }
+    if (preflight.kind !== 'edit-batch-preflight') {
+      const message = 'Refresh preflight is unavailable'
+      setStatus(message)
+      return { ok: false, message }
+    }
+    if (!preflight.ok) {
+      const first = preflight.issues[0]
+      const message =
+        first?.message ??
+        (preflight.code === 'stale-revision'
+          ? 'Project changed since this panel opened · reselect the copy'
+          : 'Refresh blocked')
+      setStatus(message)
+      return { ok: false, code: first?.code ?? preflight.code, message }
+    }
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'refresh-instances', copyRootId }],
+    })
+    if (!result.ok) {
+      const first = result.issues[0]
+      const message = first?.message ?? 'Refresh failed'
+      setStatus(message)
+      return { ok: false, code: first?.code ?? result.code, message }
+    }
+    const message =
+      'Refreshed from source · protected faces kept their paint · Cmd/Ctrl+Z to undo'
+    setStatus(message)
+    return { ok: true, message }
+  }
+
+  const handleDetachPaintLink = (
+    copyRootId: string,
+  ): PaintLinkedFeedback => {
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'make-unique', copyRootId }],
+    })
+    if (!result.ok) {
+      const first = result.issues[0]
+      const message = first?.message ?? 'Detach failed'
+      setStatus(message)
+      return { ok: false, code: first?.code ?? result.code, message }
+    }
+    const message = `Detached ${paintLinkCopyLabel(copyRootId)} · paint is now ordinary geometry`
+    setStatus(message)
+    return { ok: true, message }
+  }
+
+  const handleSelectPaintLinkCopy = (copyRootId: string): void => {
+    selectGroupOnly(copyRootId)
+    setCollapsedGroupIds((collapsed) =>
+      expandAncestorsForNodeIds(collapsed, document, [copyRootId]),
+    )
+    setStatus(`Selected linked copy ${paintLinkCopyLabel(copyRootId)}`)
+  }
+
   const partsFilter = useMemo(
     () => filterPartsTree(document, partsSearch),
     [document, partsSearch],
@@ -7853,6 +8212,23 @@ export default function App() {
             />
           )}
 
+          {editorMode === 'paint' && paintLinkedModel.kind !== 'none' && (
+            <LinkedPaintPanel
+              key={
+                paintLinkedModel.kind === 'copy'
+                  ? `copy:${paintLinkedModel.copy.copyRootId}`
+                  : `source:${paintLinkedModel.sourceGroupId}`
+              }
+              model={paintLinkedModel}
+              onProtectFaces={handleProtectPaintFaces}
+              onResetFaces={handleResetPaintFaces}
+              onRefresh={handleRefreshPaintLink}
+              onDetach={handleDetachPaintLink}
+              onSelectSource={handleGoToInstanceSource}
+              onSelectCopy={handleSelectPaintLinkCopy}
+            />
+          )}
+
           {editorMode === 'shape' && (
             <section
               className="panel-section shape-dock"
@@ -8532,6 +8908,16 @@ export default function App() {
             <p className="panel-hint">
               Cmd/Ctrl-click rows to add to the selection.
             </p>
+            {editorMode === 'object' && socketDockPanelMounted && (
+              <SocketDockingPanel
+                document={document}
+                viewState={partViewState}
+                selection={{ partId: primaryPartId, groupId: selectedGroupId }}
+                preview={handleSocketDockPreview}
+                apply={handleSocketDockApply}
+                cancel={handleSocketDockCancel}
+              />
+            )}
             <CheckpointPanel session={session} />
           </div>
           </div>
