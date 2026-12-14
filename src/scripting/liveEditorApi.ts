@@ -423,6 +423,7 @@ import {
   createPrimitiveMesh,
   createPrimitivePart,
   primitiveFaceIdForName,
+  SectionAxisHintError,
   ROUND_PRIMITIVE_KINDS,
   ROUND_PRIMITIVE_SEGMENT_VALUES,
   type LoftStation,
@@ -5817,6 +5818,39 @@ function applyCreateLathe(
   }
 }
 
+/**
+ * Build a creation part, mapping a `sectionAxis` hint rejection to the
+ * published `invalid-section-axis` issue at the exact hint field. The DSL
+ * validator pre-checks the same rules against the authored path; this
+ * guard covers the resampled path's exact first tangent and the extrude
+ * two-point path identically.
+ */
+function createWithSectionAxisHint(
+  build: () => PartRecord,
+  commandPath: string,
+  index: number,
+): PartRecord {
+  try {
+    return build()
+  } catch (error) {
+    if (error instanceof SectionAxisHintError) {
+      const field = error.coordinate
+        ? `sectionAxis.${error.coordinate}`
+        : 'sectionAxis'
+      fail(
+        issue(
+          'invalid-section-axis',
+          `${commandPath}.${field}`,
+          index,
+          'sectionAxis',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+}
+
 function applyCreateSweep(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'sweep-profile' }>,
@@ -5905,18 +5939,24 @@ function applyCreateSweep(
     scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
     pivot: cloneVec3(ZERO_PIVOT),
   }
-  const part = createSweepPart({
-    id,
-    name: command.name ?? 'Sweep',
-    parentGroupId,
-    path: effectivePath,
-    section: command.section,
-    closed: command.closed,
-    caps: command.caps,
-    smoothShading: command.smoothShading,
-    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
-    transform,
-  })
+  const part = createWithSectionAxisHint(
+    () =>
+      createSweepPart({
+        id,
+        name: command.name ?? 'Sweep',
+        parentGroupId,
+        path: effectivePath,
+        section: command.section,
+        sectionAxis: command.sectionAxis ? cloneVec3(command.sectionAxis) : undefined,
+        closed: command.closed,
+        caps: command.caps,
+        smoothShading: command.smoothShading,
+        baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+        transform,
+      }),
+    commandPath,
+    index,
+  )
   recordAffected(affected, 'part', part.id)
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)
@@ -6382,16 +6422,22 @@ function applyExtrudeProfile(
     scale: command.scale ? cloneVec3(command.scale) : cloneVec3(UNIT_SCALE),
     pivot: cloneVec3(ZERO_PIVOT),
   }
-  const part = createExtrudePart({
-    id,
-    name: command.name ?? 'Extrusion',
-    parentGroupId,
-    outline: command.outline,
-    offset: command.offset,
-    smoothShading: command.smoothShading,
-    baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
-    transform,
-  })
+  const part = createWithSectionAxisHint(
+    () =>
+      createExtrudePart({
+        id,
+        name: command.name ?? 'Extrusion',
+        parentGroupId,
+        outline: command.outline,
+        offset: command.offset,
+        sectionAxis: command.sectionAxis ? cloneVec3(command.sectionAxis) : undefined,
+        smoothShading: command.smoothShading,
+        baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+        transform,
+      }),
+    commandPath,
+    index,
+  )
   recordAffected(affected, 'part', part.id)
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)

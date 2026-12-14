@@ -62,6 +62,36 @@ function outlineArea(points: SweepSectionPoint[]): number {
   return twice / 2
 }
 
+type V3 = { x: number; y: number; z: number }
+function subV(a: V3, b: V3): V3 { return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+function addV(a: V3, b: V3): V3 { return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+function scaleV(a: V3, s: number): V3 { return { x: a.x * s, y: a.y * s, z: a.z * s } }
+function dotV(a: V3, b: V3): number { return a.x * b.x + a.y * b.y + a.z * b.z }
+function crossV(a: V3, b: V3): V3 {
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+function normV(a: V3): V3 {
+  const l = Math.hypot(a.x, a.y, a.z)
+  return { x: a.x / l, y: a.y / l, z: a.z / l }
+}
+/** Independent section-axis frame: unit hint projected off the tangent, B = N x T. */
+function hintFrame(offset: V3, hint: V3): { tangent: V3; normal: V3; binormal: V3 } {
+  const tangent = normV(offset)
+  const normal = normV(subV(hint, scaleV(tangent, dotV(hint, tangent))))
+  return { tangent, normal, binormal: crossV(normal, tangent) }
+}
+function expectManifold(mesh: Mesh): void {
+  const uses = new Map<string, number>()
+  for (const face of mesh.faces) {
+    const ids = face.vertexIds
+    for (let i = 0; i < ids.length; i += 1) {
+      const key = [ids[i], ids[(i + 1) % ids.length]].sort().join('|')
+      uses.set(key, (uses.get(key) ?? 0) + 1)
+    }
+  }
+  for (const [key, count] of uses) expect(count, key).toBe(2)
+}
+
 describe('createExtrudeMesh builder (G04)', () => {
   it('extrudes a five-point wing outline into a capped two-station sweep', () => {
     const mesh = createExtrudeMesh({
@@ -105,6 +135,68 @@ describe('createExtrudeMesh builder (G04)', () => {
     ).toThrow(/nonzero/)
   })
 })
+
+describe('createExtrudeMesh sectionAxis hint (VUB.2)', () => {
+  const cases: Array<{ offset: V3; hint: V3 }> = [
+    { offset: { x: 2, y: 0, z: 0 }, hint: { x: 0, y: 1, z: 0 } },
+    { offset: { x: -2, y: 0, z: 0 }, hint: { x: 0, y: 0, z: 1 } },
+    { offset: { x: 0, y: 2, z: 0 }, hint: { x: 0, y: 0, z: 1 } },
+    { offset: { x: 0, y: -2, z: 0 }, hint: { x: 1, y: 0, z: 0 } },
+    { offset: { x: 0, y: 0, z: 2 }, hint: { x: 0, y: 1, z: 0 } },
+    { offset: { x: 0, y: 0, z: -2 }, hint: { x: 1, y: 0, z: 0 } },
+    { offset: { x: 1, y: 1, z: 1 }, hint: { x: 0, y: 0, z: 1 } },
+  ]
+  it('pins the planform frame on every positive/negative axis and an oblique offset', () => {
+    cases.forEach(({ offset }, index) => {
+      const hint = cases[index].hint
+      const mesh = createExtrudeMesh({ idPrefix: 'wing', outline: WING, offset, sectionAxis: hint })
+      const { normal, binormal } = hintFrame(offset, hint)
+      const ring0 = mesh.vertices.filter((v) => v.id.includes('-vertex-ring-0-'))
+      const ring1 = mesh.vertices.filter((v) => v.id.includes('-vertex-ring-1-'))
+      ring0.forEach((vertex, j) => {
+        const expected = addV(scaleV(normal, WING[j].x), scaleV(binormal, WING[j].y))
+        expect(vertex.position.x).toBeCloseTo(expected.x, 9)
+        expect(vertex.position.y).toBeCloseTo(expected.y, 9)
+        expect(vertex.position.z).toBeCloseTo(expected.z, 9)
+      })
+      ring1.forEach((vertex, j) => {
+        const expected = addV(offset, addV(scaleV(normal, WING[j].x), scaleV(binormal, WING[j].y)))
+        expect(vertex.position.x).toBeCloseTo(expected.x, 9)
+        expect(vertex.position.y).toBeCloseTo(expected.y, 9)
+        expect(vertex.position.z).toBeCloseTo(expected.z, 9)
+      })
+      // Winding, caps and manifold shell unchanged by the hint.
+      expect(mesh.faces).toHaveLength(7)
+      expect(mesh.faces.map((f) => f.id)).toContain('wing-face-cap-start')
+      expect(mesh.faces.map((f) => f.id)).toContain('wing-face-cap-end')
+      expectManifold(mesh)
+      const length = Math.hypot(offset.x, offset.y, offset.z)
+      expect(signedVolume(mesh)).toBeCloseTo(outlineArea(WING) * length, 9)
+    })
+  })
+
+  it('scaling the hint does not change the frame; omitted hint is byte-identical', () => {
+    const a = createExtrudeMesh({
+      idPrefix: 'wing', outline: WING, offset: { x: 0, y: 0, z: 2 }, sectionAxis: { x: 0, y: 1, z: 0 },
+    })
+    const b = createExtrudeMesh({
+      idPrefix: 'wing', outline: WING, offset: { x: 0, y: 0, z: 2 }, sectionAxis: { x: 0, y: 7, z: 0 },
+    })
+    expect(b).toEqual(a)
+    const legacy = createExtrudeMesh({ idPrefix: 'wing', outline: WING, offset: { x: 1, y: 1, z: 1 } })
+    const explicit = createExtrudeMesh({ idPrefix: 'wing', outline: WING, offset: { x: 1, y: 1, z: 1 }, sectionAxis: undefined })
+    expect(JSON.stringify(explicit)).toBe(JSON.stringify(legacy))
+  })
+
+  it('rejects zero, non-finite and offset-parallel hints in the builder', () => {
+    const build = (sectionAxis: unknown) =>
+      createExtrudeMesh({ idPrefix: 'bad', outline: WING, offset: { x: 0, y: 0, z: 2 }, sectionAxis: sectionAxis as V3 })
+    expect(() => build({ x: 0, y: 0, z: 0 })).toThrow(/nonzero/)
+    expect(() => build({ x: 0, y: 0, z: 1 })).toThrow(/parallel/)
+    expect(() => build({ x: Number.NaN, y: 0, z: 1 })).toThrow(/finite/)
+  })
+})
+
 
 function setup(document: ProjectDocument) {
   const session = new EditorSession(document)
@@ -179,6 +271,65 @@ describe('extrude-profile planner (G04)', () => {
     expect(issues).toContainEqual(
       expect.objectContaining({ code: 'invalid-extrusion-offset', field: 'offset' }),
     )
+  })
+
+  it('sectionAxis hint validates and rejects at the hint field', () => {
+    expect(validateEditBatch(batch(0, [extrude({ sectionAxis: { x: 0, y: 1, z: 0 } })]))).toEqual([])
+    const cases: Array<[unknown, string]> = [
+      [{ x: 0, y: 0, z: 1 }, 'commands[0].sectionAxis'],
+      [{ x: 0, y: 0, z: 0 }, 'commands[0].sectionAxis'],
+      [{ x: Number.NaN, y: 0, z: 1 }, 'commands[0].sectionAxis.x'],
+      [{ x: 1, y: 0 }, 'commands[0].sectionAxis.z'],
+      ['nope', 'commands[0].sectionAxis'],
+    ]
+    for (const [sectionAxis, path] of cases) {
+      expect(
+        validateEditBatch(batch(0, [extrude({ sectionAxis })])),
+        JSON.stringify(sectionAxis),
+      ).toContainEqual(
+        expect.objectContaining({ code: 'invalid-section-axis', path, field: 'sectionAxis' }),
+      )
+    }
+    expect(validateEditBatch(batch(0, [extrude({ sectionAxis: { x: 1, y: 0, z: 0, w: 0 } })])))
+      .toContainEqual(
+        expect.objectContaining({ code: 'unknown-field', path: 'commands[0].sectionAxis.w', field: 'sectionAxis' }),
+      )
+  })
+
+  it('sectionAxis hint: apply matches the builder, mirrors the wing, one undo step', () => {
+    const start = createProject({ groups: [createGroup({ id: 'g1', name: 'Wings' })] })
+    const { session, api } = setup(start)
+    const hint = { x: 0, y: 1, z: 0 }
+    const offset = { x: 0, y: 0, z: 2 }
+    const r = api.execute(batch(0, [
+      extrude({ name: 'Right wing', parentGroupId: 'g1', sectionAxis: hint, offset }),
+      { type: 'mirror-group', groupId: 'g1', axis: 'x', idPrefix: 'mir' },
+    ]))
+    expect(r.ok).toBe(true)
+    const right = findPart(session.document, 'part-extrude-r0-0')
+    expect(right.parentGroupId).toBe('g1')
+    expect(right.position).toEqual({ x: 1, y: 2, z: 3 })
+    // Preview parity: the committed mesh is exactly the builder output.
+    expect(right.mesh).toEqual(createExtrudeMesh({
+      idPrefix: 'part-extrude-r0-0',
+      outline: WING,
+      offset,
+      sectionAxis: hint,
+    }))
+    const mirrored = findPart(session.document, 'mir-part-extrude-r0-0')
+    mirrored.mesh.vertices.forEach((vertex, index) => {
+      const source = right.mesh.vertices[index].position
+      expect(vertex.position.x).toBeCloseTo(-source.x, 9)
+      expect(vertex.position.y).toBeCloseTo(source.y, 9)
+      expect(vertex.position.z).toBeCloseTo(source.z, 9)
+    })
+    expect(mirrored.position.x).toBeCloseTo(-right.position.x, 9)
+    expect(mirrored.position.y).toBeCloseTo(right.position.y, 9)
+    expect(mirrored.position.z).toBeCloseTo(right.position.z, 9)
+    expect(mirrored.mesh.faces).toHaveLength(right.mesh.faces.length)
+    expectManifold(mirrored.mesh)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
   })
 })
 

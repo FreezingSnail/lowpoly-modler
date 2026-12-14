@@ -1525,6 +1525,19 @@ export interface SweepMeshOptions {
    */
   section: readonly SweepSectionPoint[]
   /**
+   * Optional local section-axis hint (VUB.2): the builder-space direction
+   * the section's +x (normal) axis should point along at the FIRST ring.
+   * It is projected onto the plane perpendicular to the initial path
+   * tangent and normalized, so any component along the tangent is
+   * ignored; the binormal is still `normal x tangent` (the existing
+   * handedness), and that basis is parallel-transported along the path
+   * exactly as before. Omitted keeps the legacy least-aligned-world-axis
+   * normal, so old fixtures stay byte-identical. A non-finite component,
+   * a zero vector or a hint parallel to the initial tangent throws
+   * {@link SectionAxisHintError}.
+   */
+  sectionAxis?: Vec3
+  /**
    * When true, the band wraps from the last ring back to the first (no
    * duplicated seam ring, caps ignored) and the closure twist is
    * distributed linearly around the loop. Closed paths need >= 3 points.
@@ -1988,6 +2001,121 @@ function swArcRotate(v: SweepVec, from: SweepVec, to: SweepVec): SweepVec {
 }
 
 /**
+ * Rejection reasons for an optional sweep `sectionAxis` hint (VUB.2):
+ * `nonfinite` (a component is not a finite number), `zero` (the direction
+ * vector has no length) or `parallel` (nothing is left after projecting
+ * onto the initial tangent plane, so the initial normal is undefined).
+ */
+export type SectionAxisHintIssueReason = 'nonfinite' | 'zero' | 'parallel'
+
+/** Coded `sectionAxis` hint rejection thrown by the sweep builder. */
+export class SectionAxisHintError extends Error {
+  readonly reason: SectionAxisHintIssueReason
+  readonly coordinate?: 'x' | 'y' | 'z'
+
+  constructor(
+    reason: SectionAxisHintIssueReason,
+    message: string,
+    coordinate?: 'x' | 'y' | 'z',
+  ) {
+    super(message)
+    this.name = 'SectionAxisHintError'
+    this.reason = reason
+    this.coordinate = coordinate
+  }
+}
+
+/** Smallest perpendicular residual accepted for a `sectionAxis` hint. */
+export const SECTION_AXIS_PARALLEL_EPSILON = 1e-6
+
+/**
+ * True when a `sectionAxis` hint has no component in the plane
+ * perpendicular to unit `tangent` (residual at or below the shared
+ * epsilon), so it cannot define an initial normal. Pure predicate so the
+ * DSL validator and the builder share one threshold. A zero or non-finite
+ * hint also reports parallel (both are rejected separately).
+ */
+export function sweepSectionAxisIsParallel(
+  sectionAxis: SweepVec,
+  tangent: SweepVec,
+): boolean {
+  const length = Math.hypot(sectionAxis.x, sectionAxis.y, sectionAxis.z)
+  if (!(length > 0) || !Number.isFinite(length)) return true
+  const unit = swScale(sectionAxis, 1 / length)
+  const projected = swSub(unit, swScale(tangent, swDot(unit, tangent)))
+  return Math.hypot(projected.x, projected.y, projected.z) <= SECTION_AXIS_PARALLEL_EPSILON
+}
+
+/**
+ * Resolve the initial normal from an optional section-axis hint: validate
+ * every component as finite, reject a zero vector, project the unit hint
+ * onto the plane perpendicular to unit `tangent`, and reject when the
+ * projection is parallel-degenerate. Returns the normalized residual.
+ */
+function resolveSectionAxisHint(hint: SweepVec, tangent: SweepVec): SweepVec {
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (typeof hint[axis] !== 'number' || !Number.isFinite(hint[axis])) {
+      throw new SectionAxisHintError(
+        'nonfinite',
+        `sweep sectionAxis.${axis} must be a finite number`,
+        axis,
+      )
+    }
+  }
+  const length = Math.hypot(hint.x, hint.y, hint.z)
+  if (!(length > 0)) {
+    throw new SectionAxisHintError(
+      'zero',
+      'sweep sectionAxis must be a nonzero direction vector',
+    )
+  }
+  if (sweepSectionAxisIsParallel(hint, tangent)) {
+    throw new SectionAxisHintError(
+      'parallel',
+      'sweep sectionAxis is parallel to the initial sweep tangent; project it onto the first section plane or omit it',
+    )
+  }
+  const unit = swScale(hint, 1 / length)
+  return swNorm(swSub(unit, swScale(tangent, swDot(unit, tangent))))
+}
+
+/** Normalized segment directions of a validated sweep path. */
+function sweepSegmentDirections(path: readonly Vec3[], closed: boolean): SweepVec[] {
+  const n = path.length
+  const segCount = closed ? n : n - 1
+  const dirs: SweepVec[] = []
+  for (let i = 0; i < segCount; i += 1) {
+    dirs.push(swNorm(swSub(path[(i + 1) % n], path[i])))
+  }
+  return dirs
+}
+
+/**
+ * Normalized tangent at the FIRST sweep ring, exactly as
+ * {@link computeSweepFrames} derives it: the single first segment
+ * direction for an open path, the bisector of the last and first segment
+ * directions for a closed one. Returns null when the direction is
+ * degenerate (the caller validates paths first). The DSL validator uses
+ * this to check a `sectionAxis` hint against the same tangent the builder
+ * will use (arc-length spline resampling starts along the first authored
+ * segment direction).
+ */
+export function sweepInitialTangent(
+  path: readonly Vec3[],
+  closed: boolean,
+): SweepVec | null {
+  const dirs = sweepSegmentDirections(path, closed)
+  const sum =
+    closed && dirs.length > 1
+      ? swAdd(dirs[dirs.length - 1], dirs[0])
+      : dirs[0]
+  if (sum === undefined) return null
+  const length = Math.hypot(sum.x, sum.y, sum.z)
+  if (!Number.isFinite(length) || length < 1e-12) return null
+  return swScale(sum, 1 / length)
+}
+
+/**
  * Deterministic parallel-transport frames for a validated sweep path.
  *
  * One frame (normal N, binormal B, tangent T) per path point:
@@ -1997,14 +2125,16 @@ function swArcRotate(v: SweepVec, from: SweepVec, to: SweepVec): SweepVec {
  *   segment directions — the single segment direction at open ends, the
  *   bisector of the incoming/outgoing directions at interior points.
  *   Validation guarantees the sum never degenerates (no 175°+ bends).
- * - Initial frame at ring 0: pick the world axis A in X, Y, Z order with
- *   the smallest |A·T0| (ties keep the earliest axis); N0 is A projected
- *   perpendicular to T0 and normalized.
+ * - Initial frame at ring 0: with a `sectionAxis` hint the normal is the
+ *   hint projected perpendicular to T0 and normalized (the hint names the
+ *   direction of the section +x axis); without one, pick the world axis A
+ *   in X, Y, Z order with the smallest |A·T0| (ties keep the earliest
+ *   axis) and project it perpendicular to T0.
  * - Handedness: B = N × T, so (N, B, T) is left-handed with N × B = -T.
  *   With the band winding below, a CCW section (positive signed area in
  *   (x, y)) faces outward and caps to positive signed volume, while a CW
  *   section flips every facing (documented; orientation is not
- *   normalized).
+ *   normalized). Binormal follows the same handedness either way.
  * - Transport: frame i+1 is frame i rotated by the shortest arc taking
  *   T_i to T_{i+1}, then N re-orthonormalized against T_{i+1}
  *   (project + normalize) and B recomputed as N × T. No Frenet frames —
@@ -2020,35 +2150,38 @@ function swArcRotate(v: SweepVec, from: SweepVec, to: SweepVec): SweepVec {
 function computeSweepFrames(
   path: readonly Vec3[],
   closed: boolean,
+  sectionAxis?: Vec3,
 ): Array<{ normal: SweepVec; binormal: SweepVec; tangent: SweepVec }> {
   const n = path.length
-  const segCount = closed ? n : n - 1
-  const dirs: SweepVec[] = []
-  for (let i = 0; i < segCount; i += 1) {
-    dirs.push(swNorm(swSub(path[(i + 1) % n], path[i])))
-  }
+  const dirs = sweepSegmentDirections(path, closed)
+  const segCount = dirs.length
   const tangents: SweepVec[] = path.map((_, i) => {
     if (closed) return swNorm(swAdd(dirs[(i - 1 + segCount) % segCount], dirs[i]))
     if (i === 0) return dirs[0]
     if (i === n - 1) return dirs[n - 2]
     return swNorm(swAdd(dirs[i - 1], dirs[i]))
   })
-  const axes: SweepVec[] = [
-    { x: 1, y: 0, z: 0 },
-    { x: 0, y: 1, z: 0 },
-    { x: 0, y: 0, z: 1 },
-  ]
   const t0 = tangents[0]
-  let axis = axes[0]
-  let best = Number.POSITIVE_INFINITY
-  for (const a of axes) {
-    const d = Math.abs(swDot(a, t0))
-    if (d < best) {
-      best = d
-      axis = a
+  let normal: SweepVec
+  if (sectionAxis !== undefined) {
+    normal = resolveSectionAxisHint(sectionAxis, t0)
+  } else {
+    const axes: SweepVec[] = [
+      { x: 1, y: 0, z: 0 },
+      { x: 0, y: 1, z: 0 },
+      { x: 0, y: 0, z: 1 },
+    ]
+    let axis = axes[0]
+    let best = Number.POSITIVE_INFINITY
+    for (const a of axes) {
+      const d = Math.abs(swDot(a, t0))
+      if (d < best) {
+        best = d
+        axis = a
+      }
     }
+    normal = swNorm(swSub(axis, swScale(t0, swDot(axis, t0))))
   }
-  let normal = swNorm(swSub(axis, swScale(t0, swDot(axis, t0))))
   const normals: SweepVec[] = [normal]
   for (let i = 1; i < n; i += 1) {
     const transported = swArcRotate(normals[i - 1], tangents[i - 1], tangents[i])
@@ -2099,12 +2232,15 @@ function computeSweepFrames(
  * Counts: see {@link countSweepGeometry}. Vertex ids are
  * `${idPrefix}-vertex-ring-{i}-{j}`; face ids are
  * `${idPrefix}-face-band-{segment}-{j}`, plus `-face-cap-start|end`.
+ * An optional `sectionAxis` hint only replaces the initial normal (see
+ * {@link SweepMeshOptions.sectionAxis}); all ids, counts, winding and
+ * caps are unchanged.
  */
 export function createSweepMesh(options: SweepMeshOptions): Mesh {
   const { idPrefix, baseColor = DEFAULT_PRIMITIVE_BASE_COLOR } = options
   const { path, section } = options
   const { closed, caps, smooth } = resolveSweepOptions(options)
-  const frames = computeSweepFrames(path, closed)
+  const frames = computeSweepFrames(path, closed, options.sectionAxis)
   const m = section.length
 
   const vertices: MeshVertex[] = []
@@ -2169,6 +2305,14 @@ export interface ExtrudeMeshOptions {
   outline: readonly SweepSectionPoint[]
   /** Straight extrusion vector in part-local units; must be finite and nonzero. */
   offset: Vec3
+  /**
+   * Optional local section-axis hint (VUB.2): builder-space direction the
+   * outline's +x axis points along at the origin ring, projected onto the
+   * plane perpendicular to `offset` and normalized. Binormal stays
+   * `normal x offset`. See {@link SweepMeshOptions.sectionAxis}; omitted
+   * keeps the legacy frame exactly.
+   */
+  sectionAxis?: Vec3
   /** When true, band faces are tagged smooth (caps stay flat). Defaults to flat. */
   smoothShading?: boolean
 }
@@ -2179,7 +2323,9 @@ export interface ExtrudeMeshOptions {
  * `offset`, built entirely by {@link createSweepMesh} with the two-point
  * path `[origin, offset]`, so winding, caps and frame conventions match
  * `sweep-profile` exactly (for a +Z offset the outline's +Y maps to
- * world -Y under the sweep frame). Self-intersecting outlines (bow ties)
+ * world -Y under the sweep frame; a `sectionAxis` hint pins the outline
+ * +x direction instead, e.g. `{x: 0, y: 1, z: 0}` for +Z maps outline +x
+ * to +Y and +y to +X). Self-intersecting outlines (bow ties)
  * and zero/non-finite offsets throw before any geometry is built.
  */
 export function createExtrudeMesh(options: ExtrudeMeshOptions): Mesh {
@@ -2201,6 +2347,7 @@ export function createExtrudeMesh(options: ExtrudeMeshOptions): Mesh {
     baseColor: options.baseColor,
     path: [{ x: 0, y: 0, z: 0 }, { ...offset }],
     section: options.outline,
+    sectionAxis: options.sectionAxis,
     closed: false,
     caps: true,
     smoothShading: options.smoothShading,
@@ -2222,6 +2369,7 @@ export function createExtrudePart(options: CreateExtrudePartOptions): PartRecord
     baseColor: options.baseColor,
     outline: options.outline,
     offset: options.offset,
+    sectionAxis: options.sectionAxis,
     smoothShading: options.smoothShading,
   })
   return createPart({
@@ -2503,6 +2651,7 @@ export function createSweepPart(options: CreateSweepPartOptions): PartRecord {
     baseColor: options.baseColor,
     path: options.path,
     section: options.section,
+    sectionAxis: options.sectionAxis,
     closed: options.closed,
     caps: options.caps,
     smoothShading: options.smoothShading,

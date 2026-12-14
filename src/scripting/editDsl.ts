@@ -203,6 +203,8 @@ import {
   validateLoftStations,
   validateSweepPathPoints,
   validateSweepSectionPoints,
+  sweepInitialTangent,
+  sweepSectionAxisIsParallel,
   type LatheProfilePoint,
   type LoftStation,
   type SweepSectionPoint,
@@ -220,7 +222,10 @@ import {
   type OutlineLoftInterpolationMode,
   type OutlineStationInput,
 } from '../editor/procedural/loftEnds'
-import type { SweepPathInterpolationMode } from '../editor/procedural/splineSweep'
+import {
+  resolveSweepPath,
+  type SweepPathInterpolationMode,
+} from '../editor/procedural/splineSweep'
 import {
   validateTaperProfile,
   validateTaperRegion,
@@ -3452,6 +3457,14 @@ export interface ExtrudeProfileCommand {
   outline: SweepSectionPoint[]
   /** Straight extrusion vector in part-local units; finite and nonzero. */
   offset: Vec3
+  /**
+   * Optional local section-axis hint (VUB.2): builder-space direction the
+   * outline +x axis points along at the origin ring, projected onto the
+   * plane perpendicular to `offset` and normalized; binormal stays
+   * `normal x offset`. Omitted keeps the legacy least-aligned-world-axis
+   * frame exactly.
+   */
+  sectionAxis?: Vec3
   /** Smooth band faces (cap ngons flat); defaults to flat. */
   smoothShading?: boolean
 }
@@ -3493,6 +3506,14 @@ export interface SweepProfileCommand {
   steps?: number
   /** Simple cross-section polygon, 3..32 points; see class doc. */
   section: SweepSectionPoint[]
+  /**
+   * Optional local section-axis hint (VUB.2): builder-space direction the
+   * section +x (normal) axis points along at the first ring, projected
+   * onto the initial tangent plane and normalized; the binormal follows
+   * the existing `normal x tangent` handedness and the basis transports
+   * along the path. Omitted keeps the legacy frame exactly.
+   */
+  sectionAxis?: Vec3
   /** Wrap the band into a welded loop; defaults to false. */
   closed?: boolean
   /** Ngon-cap open ends; defaults to true. Ignored when closed. */
@@ -6292,6 +6313,7 @@ export type EditDslIssueCode =
   | 'degenerate-sweep-path'
   | 'reversed-sweep-path'
   | 'invalid-sweep-section'
+  | 'invalid-section-axis'
   | 'invalid-extrusion-offset'
   | 'invalid-panel-quad'
   | 'invalid-wrap-range'
@@ -15915,6 +15937,94 @@ function validateLatheProfile(
   }
 }
 
+/**
+ * Shared `sectionAxis` hint validation for `sweep-profile` and
+ * `extrude-profile` (VUB.2): an exact finite nonzero {x, y, z} direction.
+ * When the path/offset is valid enough to yield an initial tangent, a
+ * hint with no component in the first section plane (parallel to the
+ * tangent) rejects as `invalid-section-axis` at `sectionAxis`; the
+ * builder re-checks with the same shared epsilon.
+ */
+function validateSectionAxisHint(
+  value: unknown,
+  initialTangent: null | { x: number; y: number; z: number },
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-section-axis',
+        path,
+        commandIndex,
+        'sectionAxis',
+        'expected a { x, y, z } sectionAxis direction object',
+      ),
+    )
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y', 'z'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          'sectionAxis',
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+  let allFinite = true
+  let nonzero = false
+  for (const axis of ['x', 'y', 'z'] as const) {
+    const component = value[axis]
+    if (!isFiniteNumber(component)) {
+      allFinite = false
+      issues.push(
+        issue(
+          'invalid-section-axis',
+          `${path}.${axis}`,
+          commandIndex,
+          'sectionAxis',
+          `expected sectionAxis.${axis} to be a finite number`,
+        ),
+      )
+    } else if (component !== 0) {
+      nonzero = true
+    }
+  }
+  if (!allFinite) return
+  if (!nonzero) {
+    issues.push(
+      issue(
+        'invalid-section-axis',
+        path,
+        commandIndex,
+        'sectionAxis',
+        'expected a nonzero sectionAxis direction; omit the hint for the legacy frame',
+      ),
+    )
+    return
+  }
+  if (initialTangent !== null) {
+    const hint = value as { x: number; y: number; z: number }
+    if (sweepSectionAxisIsParallel(hint, initialTangent)) {
+      issues.push(
+        issue(
+          'invalid-section-axis',
+          path,
+          commandIndex,
+          'sectionAxis',
+          'sectionAxis is parallel to the initial sweep tangent; it has no component in the first section plane',
+        ),
+      )
+    }
+  }
+}
+
 function validateSweepProfile(
   command: Record<string, unknown>,
   path: string,
@@ -16047,6 +16157,41 @@ function validateSweepProfile(
         issue(codeByReason[sectionIssue.reason], issuePath, commandIndex, issueField, sectionIssue.message),
       )
     }
+  }
+
+  // VUB.2: optional section-axis hint for the initial frame. The
+  // parallel check runs against the SAME effective path the planner will
+  // build: a spline path is arc-length resampled first (the validated
+  // spline fields only), so the first sampled chord — not just the
+  // authored first segment — defines the tangent the builder uses.
+  if ('sectionAxis' in command) {
+    const pathValid =
+      Array.isArray(command.path) &&
+      validateSweepPathPoints(command.path as Vec3[], closed) === null
+    let initialTangent: Vec3 | null = null
+    if (pathValid) {
+      let effectivePath = command.path as Vec3[]
+      try {
+        effectivePath = resolveSweepPath(command.path as Vec3[], {
+          pathInterpolation: command.pathInterpolation as
+            | SweepPathInterpolationMode
+            | undefined,
+          steps: command.steps as number | undefined,
+          closed,
+        })
+      } catch {
+        // Invalid spline pairing is reported by the S04 checks below;
+        // fall back to the authored polyline for the tangent.
+      }
+      initialTangent = sweepInitialTangent(effectivePath, closed)
+    }
+    validateSectionAxisHint(
+      command.sectionAxis,
+      initialTangent,
+      `${path}.sectionAxis`,
+      commandIndex,
+      issues,
+    )
   }
 
   // S04 spline sampling: pathInterpolation + steps are required
@@ -16458,6 +16603,36 @@ function validateExtrudeProfile(
         ),
       )
     }
+  }
+
+  // VUB.2: optional section-axis hint for the initial frame (the origin
+  // ring plane is perpendicular to `offset`).
+  if ('sectionAxis' in command) {
+    const offset = isRecord(command.offset) ? command.offset : null
+    const offsetValid =
+      offset !== null &&
+      ['x', 'y', 'z'].every((axis) => isFiniteNumber(offset[axis])) &&
+      ['x', 'y', 'z'].some((axis) => offset[axis] !== 0)
+    const initialTangent = offsetValid
+      ? sweepInitialTangent(
+          [
+            { x: 0, y: 0, z: 0 },
+            {
+              x: offset.x as number,
+              y: offset.y as number,
+              z: offset.z as number,
+            },
+          ],
+          false,
+        )
+      : null
+    validateSectionAxisHint(
+      command.sectionAxis,
+      initialTangent,
+      `${path}.sectionAxis`,
+      commandIndex,
+      issues,
+    )
   }
 
   if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {

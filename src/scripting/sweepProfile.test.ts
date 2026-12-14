@@ -25,6 +25,7 @@ import {
   MIN_SWEEP_PATH_POINTS as DECL_MIN_PATH,
   MIN_SWEEP_SECTION_POINTS as DECL_MIN_SECTION,
 } from './editBatchDeclarations'
+import { sampleSplineSweepPath } from '../editor/procedural/splineSweep'
 
 const EPS = 1e-9
 // CCW square (positive signed area in (x, y)), side 1.
@@ -48,6 +49,13 @@ const L_SECTION: SweepSectionPoint[] = [
   { x: -1, y: -1 }, { x: 1, y: -1 }, { x: 1, y: 0 },
   { x: 0, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 1 },
 ]
+// Asymmetric swept wing planform (CCW, leading edge forward, trailing
+// edge aft); no symmetry, so a flipped frame is visible in the vertices.
+const ASYM: SweepSectionPoint[] = [
+  { x: 0, y: 0 }, { x: 2, y: 0.3 }, { x: 3, y: 1 },
+  { x: 1, y: 1.6 }, { x: -0.5, y: 0.8 },
+]
+const OBLIQUE: Vec3[] = [{ x: 0, y: 0, z: 0 }, { x: 1, y: 2, z: 0.5 }, { x: 2, y: 2.5, z: 2 }]
 
 function opts(over: Record<string, unknown> = {}) {
   return { idPrefix: 'sw1', path: STRAIGHT, section: RECT, ...over } as Parameters<typeof createSweepMesh>[0]
@@ -118,7 +126,7 @@ function arcRotate(v: Vec3, fromT: Vec3, toT: Vec3): Vec3 {
   const angle = Math.atan2(len, dot(fromT, toT))
   return rotateAbout(v, scaleV(axis, 1 / len), angle)
 }
-function expectedRingVerts(path: Vec3[], section: SweepSectionPoint[], closed: boolean): Vec3[][] {
+function expectedRingVerts(path: Vec3[], section: SweepSectionPoint[], closed: boolean, hintNormal?: Vec3): Vec3[][] {
   const n = path.length
   const segCount = closed ? n : n - 1
   const dirs: Vec3[] = []
@@ -133,13 +141,18 @@ function expectedRingVerts(path: Vec3[], section: SweepSectionPoint[], closed: b
   })
   const axes: Vec3[] = [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 1 }]
   const t0 = tangents[0]
-  let axis = axes[0]
-  let best = Number.POSITIVE_INFINITY
-  for (const a of axes) {
-    const d = Math.abs(dot(a, t0))
-    if (d < best) { best = d; axis = a }
+  let normal: Vec3
+  if (hintNormal !== undefined) {
+    normal = norm(sub(hintNormal, scaleV(t0, dot(hintNormal, t0))))
+  } else {
+    let axis = axes[0]
+    let best = Number.POSITIVE_INFINITY
+    for (const a of axes) {
+      const d = Math.abs(dot(a, t0))
+      if (d < best) { best = d; axis = a }
+    }
+    normal = norm(sub(axis, scaleV(t0, dot(axis, t0))))
   }
-  let normal = norm(sub(axis, scaleV(t0, dot(axis, t0))))
   const normals: Vec3[] = [normal]
   for (let i = 1; i < n; i += 1) {
     const transported = arcRotate(normals[i - 1], tangents[i - 1], tangents[i])
@@ -160,8 +173,8 @@ function expectedRingVerts(path: Vec3[], section: SweepSectionPoint[], closed: b
     return section.map((s) => add(p, add(scaleV(normals[i], s.x), scaleV(b, s.y))))
   })
 }
-function expectMeshMatchesIndependent(mesh: Mesh, path: Vec3[], section: SweepSectionPoint[], closed: boolean): void {
-  const rings = expectedRingVerts(path, section, closed)
+function expectMeshMatchesIndependent(mesh: Mesh, path: Vec3[], section: SweepSectionPoint[], closed: boolean, hintNormal?: Vec3): void {
+  const rings = expectedRingVerts(path, section, closed, hintNormal)
   rings.forEach((ring, i) => {
     ring.forEach((expected, j) => {
       expectVec(pos(mesh, `sw1-vertex-ring-${i}-${j}`), expected, `ring ${i} pt ${j}`)
@@ -358,6 +371,75 @@ describe('createSweepMesh geometry', () => {
     expect(() => createSweepMesh(opts({ section }))).not.toThrow()
   })
 
+  it('sectionAxis pins the initial frame and transports it along an oblique path', () => {
+    const hint = { x: 0, y: 1, z: 0 }
+    const mesh = createSweepMesh(opts({ path: OBLIQUE, section: ASYM, sectionAxis: hint }))
+    const t0 = norm(sub(OBLIQUE[1], OBLIQUE[0]))
+    const n0 = norm(sub(hint, scaleV(t0, dot(hint, t0))))
+    expectMeshMatchesIndependent(mesh, OBLIQUE, ASYM, false, n0)
+    // Widened-hint equivalence: scaling the hint never changes the frame.
+    const scaled = createSweepMesh(opts({ path: OBLIQUE, section: ASYM, sectionAxis: { x: 0, y: 5, z: 0 } }))
+    scaled.vertices.forEach((vertex, index) => expectVec(vertex.position, mesh.vertices[index].position, `scaled ${index}`))
+    // Outward facing + manifold closed shell.
+    expect(signedVolume(mesh)).toBeGreaterThan(0)
+    expect(mesh.faces).toHaveLength((OBLIQUE.length - 1) * ASYM.length + 2)
+    const uses = new Map<string, number>()
+    for (const face of mesh.faces) {
+      const ids = face.vertexIds
+      for (let i = 0; i < ids.length; i += 1) {
+        const key = [ids[i], ids[(i + 1) % ids.length]].sort().join('|')
+        uses.set(key, (uses.get(key) ?? 0) + 1)
+      }
+    }
+    for (const [key, count] of uses) expect(count, key).toBe(2)
+    const rings = expectedRingVerts(OBLIQUE, ASYM, false, n0)
+    mesh.faces.forEach((face, index) => {
+      if (index >= (OBLIQUE.length - 1) * ASYM.length) {
+        expect(face.smoothShading).toBeUndefined()
+        return
+      }
+      const seg = Math.floor(index / ASYM.length)
+      const j = index % ASYM.length
+      const next = (j + 1) % ASYM.length
+      const corners = [
+        rings[seg][j], rings[seg + 1][j], rings[seg + 1][next], rings[seg][next],
+      ]
+      const expectedNormal = norm(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0])))
+      const actual = norm(faceNormal(mesh, face.id))
+      // Documented band winding: the quad normal keeps the section-edge
+      // outward direction (CCW section, B = N x T).
+      expect(dot(actual, expectedNormal)).toBeCloseTo(1, 9)
+      expect(face.smoothShading).toBeUndefined()
+    })
+  })
+
+  it('sectionAxis on a closed path keeps the welded seam and distributed twist', () => {
+    const hint = { x: 0, y: 0, z: 1 }
+    const mesh = createSweepMesh(opts({
+      path: SQUARE_LOOP, section: ASYM, closed: true, sectionAxis: hint,
+    }))
+    expectMeshMatchesIndependent(mesh, SQUARE_LOOP, ASYM, true, hint)
+    expect(countSweepGeometry({ path: SQUARE_LOOP, section: ASYM, closed: true }))
+      .toEqual({ vertices: SQUARE_LOOP.length * ASYM.length, faces: SQUARE_LOOP.length * ASYM.length })
+    expect(mesh.faces.some((f) => f.id.includes('cap'))).toBe(false)
+    expect(signedVolume(mesh)).toBeGreaterThan(0)
+    const uses = new Map<string, number>()
+    for (const face of mesh.faces) {
+      const ids = face.vertexIds
+      for (let i = 0; i < ids.length; i += 1) {
+        const key = [ids[i], ids[(i + 1) % ids.length]].sort().join('|')
+        uses.set(key, (uses.get(key) ?? 0) + 1)
+      }
+    }
+    for (const [key, count] of uses) expect(count, key).toBe(2)
+  })
+
+  it('omitted sectionAxis is byte-identical to the legacy frame', () => {
+    const legacy = createSweepMesh(opts({ path: OBLIQUE, section: ASYM }))
+    const explicit = createSweepMesh(opts({ path: OBLIQUE, section: ASYM, sectionAxis: undefined }))
+    expect(JSON.stringify(explicit)).toBe(JSON.stringify(legacy))
+  })
+
   it('builder rejects invalid paths, sections and options', () => {
     const manyPath: Vec3[] = Array.from({ length: MAX_SWEEP_PATH_POINTS + 1 }, (_, i) => ({ x: i, y: 0, z: 0 }))
     const manySection: SweepSectionPoint[] = Array.from({ length: MAX_SWEEP_SECTION_POINTS + 1 }, (_, i) => ({ x: i, y: i * i }))
@@ -400,6 +482,13 @@ describe('createSweepMesh geometry', () => {
       { closed: 'yes' },
       { caps: 1 },
       { smoothShading: 'yes' },
+      // sectionAxis hint problems: zero, parallel to the first tangent,
+      // non-finite/malformed components
+      { sectionAxis: { x: 0, y: 0, z: 0 } },
+      { sectionAxis: { x: 1, y: 0, z: 0 } },
+      { sectionAxis: { x: Number.NaN, y: 0, z: 1 } },
+      { sectionAxis: { x: 0, y: 0 } },
+      { sectionAxis: 'nope' },
     ]
     for (const over of bad) {
       expect(() => createSweepMesh(opts(over)), JSON.stringify(over)).toThrow()
@@ -465,6 +554,22 @@ describe('sweep-profile DSL validation', () => {
     })))).toEqual([])
     expect(validateEditBatch(wrap(sweep({ path: SQUARE_LOOP.map((p) => ({ ...p })), closed: true })))) .toEqual([])
     expect(validateEditBatch(wrap(sweep({ path: STRAIGHT.map((p) => ({ ...p })) })))).toEqual([])
+    expect(validateEditBatch(wrap(sweep({ sectionAxis: { x: 0, y: 1, z: 0 } })))).toEqual([])
+    expect(validateEditBatch(wrap(sweep({
+      path: OBLIQUE.map((p) => ({ ...p })),
+      sectionAxis: { x: 0, y: 1, z: 0 },
+    })))).toEqual([])
+    expect(validateEditBatch(wrap(sweep({
+      path: STRAIGHT.map((p) => ({ ...p })),
+      pathInterpolation: 'catmull-rom',
+      steps: 4,
+      sectionAxis: { x: 0, y: 1, z: 0 },
+    })))).toEqual([])
+    expect(validateEditBatch(wrap(sweep({
+      path: SQUARE_LOOP.map((p) => ({ ...p })),
+      closed: true,
+      sectionAxis: { x: 0, y: 0, z: 1 },
+    })))).toEqual([])
   })
   it('requires position, path, section', () => {
     for (const field of ['position', 'path', 'section']) {
@@ -509,6 +614,12 @@ describe('sweep-profile DSL validation', () => {
       [{ section: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }] }, 'degenerate-sweep-section', 'section'],
       [{ section: bowtie.map((p) => ({ ...p })) }, 'self-intersecting-sweep-section', 'section'],
       [{ section: [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 2 }, { x: 0, y: 0 }, { x: 0, y: 2 }] }, 'self-intersecting-sweep-section', 'section'],
+      [{ sectionAxis: 'nope' }, 'invalid-section-axis', 'sectionAxis'],
+      [{ sectionAxis: { x: 1, y: 0 } }, 'invalid-section-axis', 'sectionAxis.z'],
+      [{ sectionAxis: { x: Number.NaN, y: 0, z: 1 } }, 'invalid-section-axis', 'sectionAxis.x'],
+      [{ sectionAxis: { x: 0, y: 0, z: 0 } }, 'invalid-section-axis', 'sectionAxis'],
+      [{ sectionAxis: { x: 1, y: 0, z: 0 } }, 'invalid-section-axis', 'sectionAxis'],
+      [{ sectionAxis: { x: 0, y: 1, z: 0, w: 1 } }, 'unknown-field', 'sectionAxis.w'],
     ]
     for (const [over, code, field] of cases) {
       const issues = validateEditBatch(wrap(sweep(over)))
@@ -539,6 +650,49 @@ describe('sweep-profile planner', () => {
     expect(session.document).toBe(start)
     expect(session.redo()).toBe(true)
     expect(session.document.parts).toHaveLength(1)
+  })
+
+  it('sectionAxis hint: planner output matches the builder, one undo step', () => {
+    const start = createProject()
+    const { session, api } = setup(start)
+    const r = api.execute(batch(0, [sweep({
+      path: OBLIQUE.map((p) => ({ ...p })),
+      section: ASYM.map((p) => ({ ...p })),
+      sectionAxis: { x: 0, y: 1, z: 0 },
+    })]))
+    expect(r.ok).toBe(true)
+    const part = findPart(session.document, 'part-sweep-r0-0')
+    const expected = createSweepMesh({
+      idPrefix: 'part-sweep-r0-0',
+      path: OBLIQUE,
+      section: ASYM,
+      sectionAxis: { x: 0, y: 1, z: 0 },
+    })
+    expect(part.mesh).toEqual(expected)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('checks the hint against the spline-sampled first chord', () => {
+    const path: Vec3[] = [
+      { x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 1, y: 1, z: 0 },
+    ]
+    const sampled = sampleSplineSweepPath(path, 1)
+    const chord = norm(sub(sampled[1], sampled[0]))
+    const parallel = validateEditBatch(batch(0, [sweep({
+      path: path.map((p) => ({ ...p })), pathInterpolation: 'catmull-rom', steps: 1,
+      sectionAxis: chord,
+    })]))
+    expect(parallel).toContainEqual(
+      expect.objectContaining({ code: 'invalid-section-axis', path: 'commands[0].sectionAxis' }),
+    )
+    // A hint with a real component in the first section plane is accepted.
+    const freeAxis: Vec3 = Math.abs(chord.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 }
+    const projected = norm(sub(freeAxis, scaleV(chord, dot(freeAxis, chord))))
+    expect(validateEditBatch(batch(0, [sweep({
+      path: path.map((p) => ({ ...p })), pathInterpolation: 'catmull-rom', steps: 1,
+      sectionAxis: projected,
+    })]))).toEqual([])
   })
 
   it('executeAsync creates sweep', async () => {
