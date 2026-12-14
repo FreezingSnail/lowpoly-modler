@@ -8,10 +8,11 @@
  */
 
 import type { ProjectDocument } from '../editor/document'
+import { encodeProjectArchive } from '../storage/projectArchive'
 import {
-  decodeProjectArchive,
-  encodeProjectArchive,
-} from '../storage/projectArchive'
+  decodeProjectArchiveAsync,
+  type DecodeProjectArchiveAsyncOptions,
+} from '../storage/projectArchiveWorker'
 
 export const PROJECT_FILE_EXTENSION = '.lowpoly'
 
@@ -76,16 +77,38 @@ export interface OpenedProjectFile {
   document: ProjectDocument
 }
 
+export type OpenProjectFileOptions = DecodeProjectArchiveAsyncOptions
+
+/**
+ * Decode archive bytes already in memory off the UI thread. Desktop and MCP
+ * hosts use this to avoid a File/Blob copy round trip. Rejects with the
+ * codec's `ProjectArchiveError` when the payload is not a valid project.
+ */
+export async function openProjectFileBytes(
+  bytes: Uint8Array,
+  filename: string,
+  options: OpenProjectFileOptions = {},
+): Promise<OpenedProjectFile> {
+  return {
+    filename,
+    document: await decodeProjectArchiveAsync(bytes, options),
+  }
+}
+
 /**
  * Read and fully decode a picked file. Rejects with the codec's
- * `ProjectArchiveError` when the payload is not a valid project.
+ * `ProjectArchiveError` when the payload is not a valid project. Decoding
+ * runs in the bundled archive worker so a large project never blocks the
+ * UI thread; the file bytes are transferred to the worker without a copy.
  */
 export async function openProjectFile(
   file: File | Blob,
+  options: OpenProjectFileOptions = {},
 ): Promise<OpenedProjectFile> {
   const bytes = new Uint8Array(await file.arrayBuffer())
-  return {
-    filename: file instanceof File ? file.name : projectFileName('project'),
-    document: decodeProjectArchive(bytes),
-  }
+  return openProjectFileBytes(
+    bytes,
+    file instanceof File ? file.name : projectFileName('project'),
+    options,
+  )
 }

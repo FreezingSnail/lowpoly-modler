@@ -1,15 +1,88 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createPart,
   createProject,
   type ProjectDocument,
 } from '../editor/document'
-import { ProjectArchiveError } from '../storage/projectArchive'
+import {
+  ProjectArchiveError,
+  encodeProjectArchive,
+} from '../storage/projectArchive'
+import {
+  ProjectArchiveWorkerError,
+  type ProjectArchiveWorkerLike,
+} from '../storage/projectArchiveWorker'
+import {
+  decodeProjectArchiveMessage,
+  type DecodeProjectArchiveRequest,
+} from '../storage/projectArchive.worker'
 import {
   encodeProjectFile,
   openProjectFile,
+  openProjectFileBytes,
   projectFileName,
 } from './projectFile'
+
+class BrowserFakeWorker implements ProjectArchiveWorkerLike {
+  static instances: BrowserFakeWorker[] = []
+  static mode: 'reply' | 'error' | 'silent' = 'reply'
+  terminated = 0
+  requests: DecodeProjectArchiveRequest[] = []
+  transfers: Array<readonly Transferable[]> = []
+  private listeners = new Map<string, Set<(event: never) => void>>()
+
+  constructor(
+    readonly url: URL | string,
+    readonly options?: { type?: string },
+  ) {
+    BrowserFakeWorker.instances.push(this)
+  }
+
+  addEventListener(type: 'message' | 'error', listener: (event: never) => void): void {
+    const set = this.listeners.get(type) ?? new Set()
+    set.add(listener)
+    this.listeners.set(type, set)
+  }
+
+  removeEventListener(type: 'message' | 'error', listener: (event: never) => void): void {
+    this.listeners.get(type)?.delete(listener)
+  }
+
+  terminate(): void {
+    this.terminated += 1
+  }
+
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      ;(listener as (value: unknown) => void)(event)
+    }
+  }
+
+  postMessage(message: unknown, transfer: readonly Transferable[] = []): void {
+    const request = message as DecodeProjectArchiveRequest
+    this.requests.push(request)
+    this.transfers.push([...(transfer ?? [])])
+    if (BrowserFakeWorker.mode === 'silent') return
+    if (BrowserFakeWorker.mode === 'error') {
+      queueMicrotask(() => this.emit('error', { message: 'synthetic worker failure' }))
+      return
+    }
+    queueMicrotask(() => {
+      const { response, transfer: responseTransfer } =
+        decodeProjectArchiveMessage(request)
+      const data = structuredClone(response, {
+        transfer: responseTransfer as unknown as Transferable[],
+      })
+      this.emit('message', { data })
+    })
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  BrowserFakeWorker.instances = []
+  BrowserFakeWorker.mode = 'reply'
+})
 
 function createFixture(): ProjectDocument {
   const pixels = new Uint8Array([
@@ -120,5 +193,68 @@ describe('openProjectFile', () => {
 
     expect(error).toBeInstanceOf(ProjectArchiveError)
     expect((error as ProjectArchiveError).message.length).toBeGreaterThan(0)
+  })
+
+  it('uses the bundled archive worker and transfers the file bytes once', async () => {
+    vi.stubGlobal('Worker', BrowserFakeWorker)
+    const source = createFixture()
+    const archive = encodeProjectArchive(source)
+    const opened = await openProjectFile(
+      new File([archive.slice().buffer], 'Crate project.lowpoly'),
+    )
+
+    expect(opened.document.id).toBe(source.id)
+    expect(BrowserFakeWorker.instances).toHaveLength(1)
+    const worker = BrowserFakeWorker.instances[0]!
+    expect(String(worker.url)).toContain('projectArchive.worker')
+    expect(worker.options).toEqual({ type: 'module' })
+    expect(worker.requests).toHaveLength(1)
+    expect(worker.transfers[0]).toEqual([worker.requests[0]!.bytes.buffer])
+    expect(worker.terminated).toBe(1)
+  })
+
+  it('decodes bytes directly with a caller filename for desktop/MCP hosts', async () => {
+    vi.stubGlobal('Worker', BrowserFakeWorker)
+    const source = createFixture()
+    const bytes = encodeProjectArchive(source)
+    const opened = await openProjectFileBytes(bytes, 'Direct.lowpoly')
+    expect(opened.filename).toBe('Direct.lowpoly')
+    expect(opened.document.id).toBe(source.id)
+    expect(BrowserFakeWorker.instances[0]!.terminated).toBe(1)
+  })
+
+  it('propagates worker errors and cancellation while terminating the worker', async () => {
+    vi.stubGlobal('Worker', BrowserFakeWorker)
+    const bytes = encodeProjectArchive(createFixture())
+
+    BrowserFakeWorker.mode = 'error'
+    const workerError = await openProjectFile(
+      new File([bytes.slice().buffer], 'Crate project.lowpoly'),
+    ).catch((caught: unknown) => caught)
+    expect(workerError).toBeInstanceOf(ProjectArchiveWorkerError)
+    expect((workerError as ProjectArchiveWorkerError).kind).toBe('worker-error')
+    expect(BrowserFakeWorker.instances[0]!.terminated).toBe(1)
+
+    BrowserFakeWorker.mode = 'silent'
+    const controller = new AbortController()
+    const pending = openProjectFile(
+      new File([bytes.slice().buffer], 'Crate project.lowpoly'),
+      { signal: controller.signal },
+    )
+    // Let the File buffer read settle and the worker start before aborting.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(BrowserFakeWorker.instances).toHaveLength(2)
+    controller.abort()
+    const cancelled = await pending.catch((caught: unknown) => caught)
+    expect(cancelled).toBeInstanceOf(Error)
+    expect((cancelled as Error).name).toBe('AbortError')
+    expect(BrowserFakeWorker.instances[1]!.terminated).toBe(1)
+
+    BrowserFakeWorker.mode = 'reply'
+    const invalid = await openProjectFile(
+      new File([new Uint8Array([1, 2, 3])], 'broken.lowpoly'),
+    ).catch((caught: unknown) => caught)
+    expect(invalid).toBeInstanceOf(ProjectArchiveError)
+    expect((invalid as ProjectArchiveError).code).toBe('invalid-archive')
   })
 })

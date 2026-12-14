@@ -12,9 +12,10 @@ import { exportProjectGlb } from '../export/exportGlb'
 import type { ExportProjectGlbOptions } from '../export/sharedRigExport'
 import {
   encodeProjectFile,
-  openProjectFile,
+  openProjectFileBytes,
   type EncodedProjectFile,
   type OpenedProjectFile,
+  type OpenProjectFileOptions,
 } from '../ui/projectFile'
 import { glbFileName, type ExportedGlbFile } from '../ui/exportFile'
 import { spriteSheetFileName } from '../ui/spriteSheetFile'
@@ -35,7 +36,9 @@ function invokeError(cause: unknown, fallback: string): Error {
 }
 
 /** Show the native open dialog and decode the selected project. */
-export async function openProjectFileDesktop(): Promise<OpenedProjectFile | null> {
+export async function openProjectFileDesktop(
+  options: OpenProjectFileOptions = {},
+): Promise<OpenedProjectFile | null> {
   let picked: PickedProjectFile | null
   try {
     picked = await invoke<PickedProjectFile | null>('open_project_file')
@@ -47,10 +50,14 @@ export async function openProjectFileDesktop(): Promise<OpenedProjectFile | null
     return null
   }
 
-  const file = new File([new Uint8Array(picked.bytes)], picked.filename, {
-    type: 'application/zip',
-  })
-  return openProjectFile(file)
+  // The native command hands us only the bytes and display name; decode them
+  // directly (off the UI thread) instead of wrapping them in a File/Blob and
+  // copying through arrayBuffer() again.
+  return openProjectFileBytes(
+    Uint8Array.from(picked.bytes),
+    picked.filename,
+    options,
+  )
 }
 
 /** Encode the project and let the native save dialog write it. */

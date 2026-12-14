@@ -207,7 +207,12 @@ function decodeTexture(
 
   let pixels: Uint8Array
   if (decoded.channels === 4) {
-    pixels = new Uint8Array(decoded.data)
+    // fast-png returns a fresh 8-bit Uint8Array for RGBA inputs; keep its
+    // buffer instead of copying every texture's pixels a second time.
+    pixels =
+      decoded.data instanceof Uint8Array
+        ? decoded.data
+        : new Uint8Array(decoded.data)
   } else {
     // RGB inputs carry no alpha; store them as fully opaque RGBA.
     pixels = new Uint8Array(expectedLength)

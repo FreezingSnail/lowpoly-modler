@@ -1,9 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createProject } from '../editor/document'
 import {
   encodeProjectArchive,
   ProjectArchiveError,
 } from '../storage/projectArchive'
+import type { ProjectArchiveWorkerLike } from '../storage/projectArchiveWorker'
+import {
+  decodeProjectArchiveMessage,
+  type DecodeProjectArchiveRequest,
+} from '../storage/projectArchive.worker'
 import {
   clearActiveProjectFileDesktop,
   exportProjectGlbFileDesktop,
@@ -39,6 +44,55 @@ beforeEach(() => {
   exportMock.mockReset()
   exportMock.mockResolvedValue(new ArrayBuffer(8))
 })
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+class DesktopFakeWorker implements ProjectArchiveWorkerLike {
+  static instances: DesktopFakeWorker[] = []
+  terminated = 0
+  requests: DecodeProjectArchiveRequest[] = []
+  transfers: Array<readonly Transferable[]> = []
+  private listeners = new Map<string, Set<(event: never) => void>>()
+
+  constructor(
+    readonly url: URL | string,
+    readonly options?: { type?: string },
+  ) {
+    DesktopFakeWorker.instances.push(this)
+  }
+
+  addEventListener(type: 'message' | 'error', listener: (event: never) => void): void {
+    const set = this.listeners.get(type) ?? new Set()
+    set.add(listener)
+    this.listeners.set(type, set)
+  }
+
+  removeEventListener(type: 'message' | 'error', listener: (event: never) => void): void {
+    this.listeners.get(type)?.delete(listener)
+  }
+
+  terminate(): void {
+    this.terminated += 1
+  }
+
+  postMessage(message: unknown, transfer: readonly Transferable[] = []): void {
+    const request = message as DecodeProjectArchiveRequest
+    this.requests.push(request)
+    this.transfers.push([...(transfer ?? [])])
+    queueMicrotask(() => {
+      const { response, transfer: responseTransfer } =
+        decodeProjectArchiveMessage(request)
+      const data = structuredClone(response, {
+        transfer: responseTransfer as unknown as Transferable[],
+      })
+      for (const listener of this.listeners.get('message') ?? []) {
+        ;(listener as (value: unknown) => void)({ data })
+      }
+    })
+  }
+}
 
 describe('openProjectFileDesktop', () => {
   it('keeps the open document untouched when the dialog is cancelled', async () => {
@@ -78,6 +132,26 @@ describe('openProjectFileDesktop', () => {
     await expect(openProjectFileDesktop()).rejects.toThrow(
       'Could not read the selected project: denied',
     )
+  })
+
+  it('decodes picked bytes in the archive worker, transferring once without a File copy', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    const bytes = Array.from(encodeProjectArchive(project))
+    invokeMock.mockResolvedValue({
+      filename: 'Crate project.lowpoly',
+      bytes,
+    })
+
+    const opened = await openProjectFileDesktop()
+
+    expect(opened?.document.name).toBe('Crate project')
+    expect(DesktopFakeWorker.instances).toHaveLength(1)
+    const worker = DesktopFakeWorker.instances[0]!
+    expect(String(worker.url)).toContain('projectArchive.worker')
+    expect(worker.requests).toHaveLength(1)
+    expect(worker.requests[0]!.bytes.length).toBe(bytes.length)
+    expect(worker.transfers[0]).toEqual([worker.requests[0]!.bytes.buffer])
+    expect(worker.terminated).toBe(1)
   })
 })
 

@@ -607,6 +607,7 @@ import {
   decodeProjectArchive,
   encodeProjectArchive,
 } from '../storage/projectArchive'
+import { decodeProjectArchiveAsync } from '../storage/projectArchiveWorker'
 import {
   appendImportedModel,
   importModelFiles,
@@ -27350,7 +27351,9 @@ export function createLiveEditorApi(
       }
       pickerState = state
 
-      const settle = (pick: OpenProjectPick | null | 'error'): void => {
+      const settle = async (
+        pick: OpenProjectPick | null | 'error',
+      ): Promise<void> => {
         if (pickerState !== state) {
           return
         }
@@ -27387,9 +27390,24 @@ export function createLiveEditorApi(
         }
         let picked: ProjectDocument
         try {
-          picked = decodeProjectArchive(pick.bytes)
+          // Decode off the UI thread through the bundled archive worker; the
+          // same untrusted-archive validation runs there before the document
+          // returns here for the synchronous commit guards below.
+          picked = await decodeProjectArchiveAsync(pick.bytes)
         } catch {
-          finish('failed', true)
+          if (pickerState === state) {
+            finish('failed', true)
+          }
+          return
+        }
+        if (pickerState !== state) {
+          return
+        }
+        // The decode is asynchronous: recheck the captured generation before
+        // touching the replacement path so a project swap during decode can
+        // never commit the late pick over the new project.
+        if (currentGenerationToken(session.committedDocument) !== state.pinGeneration) {
+          finish('stale', true)
           return
         }
         if (session.isEditing) {
@@ -27424,8 +27442,8 @@ export function createLiveEditorApi(
         pickPromise = Promise.reject(new Error('picker failed'))
       }
       pickPromise.then(
-        (pick) => settle(pick),
-        () => settle('error'),
+        (pick) => settle(pick).catch(() => undefined),
+        () => settle('error').catch(() => undefined),
       )
       return resultFor('pending', requestId, document)
     },
