@@ -243,7 +243,7 @@
     ],
     "nativeProof": {
       "byteLength": 2116,
-      "sha256": "852a3422abfffea78337e3b3e6197335e86656b70418a62c75233cf1b77b55bf"
+      "sha256": "cede0fa82e0249439b0233d39cc1e69d00f34b96277dd5a9450d4f7f22264715"
     },
     "glbProof": {
       "byteLength": 9760,
