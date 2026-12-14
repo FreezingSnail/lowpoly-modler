@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { Triangle, Vector3 } from 'three'
 import { encodeProjectArchive, decodeProjectArchive } from '../storage/projectArchive'
@@ -17,7 +19,11 @@ import { createBoxMesh, createPlaneMesh } from './primitives'
 import { pullFace } from './pullFace'
 import { EditorSession } from './session'
 import { simplifyModel, simplifyPart, remapFaceSelection } from './simplifyModel'
-import { runSimplifyModelAction } from './simplifyModelAction'
+import {
+  applySimplifyModelPreview,
+  previewSimplifyModelAction,
+  runSimplifyModelAction,
+} from './simplifyModelAction'
 
 const NEUTRAL = [200, 200, 200, 255] as const
 const INK = [210, 40, 30, 255] as const
@@ -497,6 +503,7 @@ describe('runSimplifyModelAction', () => {
         hiddenPartIds: ['hidden'],
         lockedPartIds: ['locked'],
       }),
+      operation: 'pack',
     })
 
     expect(result.applied).toBe(true)
@@ -524,18 +531,183 @@ describe('runSimplifyModelAction', () => {
     session.cancel()
   })
 
-  it('packs a flat plane into one sheet instead of doing nothing', () => {
+  it('requires an intentional pack choice when nothing merges', () => {
     const start = documentWith(solidPlane('quad'))
     const session = new EditorSession(start)
-    const result = runSimplifyModelAction({
+    const preview = previewSimplifyModelAction({
       session,
       viewState: createPartViewState(),
     })
-    expect(result.applied).toBe(true)
-    expect(result.report?.solidIslands).toBe(1)
+
+    expect(preview.merge?.changed).toBe(false)
+    expect(preview.geometry.changed).toBe(false)
+    expect(preview.geometry.beforeFaces).toBe(1)
+    expect(preview.geometry.afterFaces).toBe(1)
+    expect(preview.geometry.removedTriangles).toBe(0)
+    expect(preview.packing?.ok).toBe(true)
+    expect(preview.packing?.sheet.width).toBe(64)
+    expect(preview.packing?.sheet.height).toBe(64)
+    expect(preview.packing?.sheet.rgbaBytes).toBe(64 * 64 * 4)
+    expect(preview.onlyTextureLayoutChanges).toBe(true)
+    expect(preview.canApplyGeometry).toBe(false)
+    expect(preview.canApplyPacking).toBe(true)
+    expect(preview.status).toContain('texture layout')
+
+    const noOp = runSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+    })
+    expect(noOp.applied).toBe(false)
+    expect(noOp.report).toBeNull()
+    expect(noOp.failure).toBeNull()
+    expect(noOp.onlyTextureLayoutChanges).toBe(false)
+    expect(noOp.status).toContain('texture layout')
+    expect(noOp.geometry.removedFaces).toBe(0)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    const geometryOnly = runSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+      operation: 'geometry',
+    })
+    expect(geometryOnly.applied).toBe(false)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+
+    const action = applySimplifyModelPreview({
+      session,
+      viewState: createPartViewState(),
+      preview,
+      operation: 'pack',
+    })
+    expect(action.applied).toBe(true)
+    expect(action.onlyTextureLayoutChanges).toBe(true)
+    expect(action.report?.solidIslands).toBe(1)
+    expect(action.status).toContain('No geometry changes')
+    expect(action.status).toContain('texture layout only')
+    expect(action.status).toContain('Cmd/Ctrl+Z to undo')
+    expect(action.geometry.beforeFaces).toBe(1)
+    expect(action.geometry.afterFaces).toBe(1)
+    expect(action.geometry.removedFaces).toBe(0)
+    expect(action.geometry.removedTriangles).toBe(0)
     expect(session.document).not.toBe(start)
+    expect(
+      findPart(session.document, 'quad').mesh.faces.map((face) => face.id),
+    ).toEqual(
+      findPart(start, 'quad').mesh.faces.map((face) => face.id),
+    )
     expect(session.undo()).toBe(true)
     expect(session.document).toBe(start)
+  })
+
+  it('exposes geometry savings separately when packing overflows', () => {
+    const start = documentWith(splitRectangle(false))
+    const session = new EditorSession(start)
+    const options = { maxAxis: 8, maxPixels: 64 }
+    const preview = previewSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+      options,
+    })
+
+    expect(preview.merge?.changed).toBe(true)
+    expect(preview.geometry).toMatchObject({
+      beforeFaces: 2,
+      afterFaces: 1,
+      beforeTriangles: 4,
+      afterTriangles: 2,
+      removedFaces: 1,
+      removedTriangles: 2,
+      mergedRegions: 1,
+      changed: true,
+    })
+    expect(preview.packing?.ok).toBe(false)
+    expect(preview.packing?.failure?.code).toBe('overflow')
+    expect(preview.canApplyGeometry).toBe(true)
+    expect(preview.canApplyPacking).toBe(false)
+    expect(preview.status).toContain('2 → 1 faces')
+    expect(preview.status).toContain('4 → 2 triangles')
+    expect(preview.status).toContain('geometry can be applied separately')
+
+    const overflow = runSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+      options,
+    })
+    expect(overflow.applied).toBe(false)
+    expect(overflow.failure?.code).toBe('overflow')
+    expect(overflow.report).toBeNull()
+    expect(overflow.geometry.removedFaces).toBe(1)
+    expect(overflow.geometry.removedTriangles).toBe(2)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    const geometry = applySimplifyModelPreview({
+      session,
+      viewState: createPartViewState(),
+      preview,
+      operation: 'geometry',
+    })
+    expect(geometry.applied).toBe(true)
+    expect(geometry.failure).toBeNull()
+    expect(geometry.report).toBeNull()
+    expect(geometry.onlyTextureLayoutChanges).toBe(false)
+    expect(geometry.geometry.removedFaces).toBe(1)
+    expect(geometry.status).toContain('geometry only')
+    expect(geometry.status).toContain('Cmd/Ctrl+Z to undo')
+    expect(findPart(session.document, 'rect').mesh.faces).toHaveLength(1)
+    expect(session.revision).toBe(1)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('invalidates a preview when the session or scope changes', () => {
+    const start = documentWith(splitRectangle(false))
+    const session = new EditorSession(start)
+    const preview = previewSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+    })
+    expect(preview.merge?.changed).toBe(true)
+
+    session.apply((document) => ({
+      ...document,
+      name: 'Changed elsewhere',
+    }))
+    const revisionAfterEdit = session.revision
+    const documentAfterEdit = session.document
+
+    const stale = applySimplifyModelPreview({
+      session,
+      viewState: createPartViewState(),
+      preview,
+      operation: 'geometry',
+    })
+    expect(stale.applied).toBe(false)
+    expect(stale.stale).toBe(true)
+    expect(stale.status).toContain('stale')
+    expect(stale.geometry.removedFaces).toBe(1)
+    expect(session.revision).toBe(revisionAfterEdit)
+    expect(session.document).toBe(documentAfterEdit)
+
+    const scopePreview = previewSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+    })
+    const scopedStale = applySimplifyModelPreview({
+      session,
+      viewState: createPartViewState({ hiddenPartIds: ['rect'] }),
+      preview: scopePreview,
+      operation: 'geometry',
+    })
+    expect(scopedStale.applied).toBe(false)
+    expect(scopedStale.stale).toBe(true)
+    expect(scopedStale.status).toContain('stale')
+    expect(session.revision).toBe(revisionAfterEdit)
+    expect(session.document).toBe(documentAfterEdit)
   })
 
   it('fails overflow before any pixels, textures or history change', () => {
@@ -548,6 +720,7 @@ describe('runSimplifyModelAction', () => {
       session,
       viewState: createPartViewState(),
       options: { maxAxis: 128, maxPixels: 4096 },
+      operation: 'pack',
     })
 
     expect(result.applied).toBe(false)
@@ -588,6 +761,7 @@ describe('runSimplifyModelAction', () => {
         session,
         viewState: createPartViewState(),
         options: { maxAxis: 128, maxPixels: 4096 },
+        operation: 'pack',
       })
       expect(overflow.applied).toBe(false)
       expect(session.revision).toBe(0)
@@ -596,6 +770,7 @@ describe('runSimplifyModelAction', () => {
         session,
         viewState: createPartViewState(),
         options: { solidIslandSize, maxAxis: 128, maxPixels: 4096 },
+        operation: 'pack',
       })
       expect(retried.applied).toBe(true)
       expect(retried.failure).toBeNull()
@@ -610,6 +785,78 @@ describe('runSimplifyModelAction', () => {
       expect(session.document).toBe(before)
     }
   })
+
+  it('shows Meridian zero geometry savings, 16 px overflow and a 2048×4096 8 px sheet', () => {
+    const colonyPath = fileURLToPath(
+      new URL(
+        '../../docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+        import.meta.url,
+      ),
+    )
+    const document = decodeProjectArchive(
+      new Uint8Array(readFileSync(colonyPath)),
+    )
+    const session = new EditorSession(document)
+
+    const preview = previewSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+      options: { solidIslandSize: 16 },
+    })
+
+    expect(preview.geometry.changed).toBe(false)
+    expect(preview.geometry).toMatchObject({
+      beforeFaces: 34_814,
+      afterFaces: 34_814,
+      beforeTriangles: 65_940,
+      afterTriangles: 65_940,
+      removedFaces: 0,
+      removedTriangles: 0,
+      mergedRegions: 0,
+    })
+    expect(preview.packing?.ok).toBe(false)
+    expect(preview.packing?.failure?.code).toBe('overflow')
+    expect(preview.packing?.retries.map((attempt) => attempt.solidIslandSize)).toEqual([
+      8,
+    ])
+    expect(preview.packing?.retries[0]).toMatchObject({
+      ok: true,
+      width: 2048,
+      height: 4096,
+      rgbaBytes: 2048 * 4096 * 4,
+    })
+    expect(preview.packing?.viableRetrySizes).toEqual([8])
+    expect(preview.status).toContain('2048x4096')
+
+    const defaultPreview = previewSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+    })
+    expect(defaultPreview.packing?.sheet.ok).toBe(false)
+    expect(defaultPreview.packing?.sheet.failure?.code).toBe('overflow')
+    expect(defaultPreview.packing?.retries.map((attempt) => attempt.solidIslandSize)).toEqual([
+      16,
+      8,
+    ])
+    expect(defaultPreview.packing?.retries[1]).toMatchObject({
+      ok: true,
+      width: 2048,
+      height: 4096,
+    })
+    expect(defaultPreview.packing?.viableRetrySizes).toEqual([8])
+
+    const noOp = runSimplifyModelAction({
+      session,
+      viewState: createPartViewState(),
+    })
+    expect(noOp.applied).toBe(false)
+    expect(noOp.stale).toBe(false)
+    expect(noOp.report).toBeNull()
+    expect(noOp.failure).toBeNull()
+    expect(noOp.geometry.removedFaces).toBe(0)
+    expect(session.revision).toBe(0)
+    expect(session.document).toBe(document)
+  }, 120_000)
 })
 
 const SIDE_TEXTURE_ID = 'tex-camper-side'

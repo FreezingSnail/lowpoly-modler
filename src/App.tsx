@@ -104,11 +104,19 @@ import {
 } from './editor/intersectionFeedback'
 import { runInsetFaceAction } from './editor/insetFaceAction'
 import {
+  applySimplifyModelPreview,
+  previewSimplifyModelAction,
   runSimplifyModelAction,
   type SimplifyModelActionResult,
+  type SimplifyModelPreview,
 } from './editor/simplifyModelAction'
 import { remapFaceSelection } from './editor/simplifyModel'
-import { simplifyModelControlState } from './ui/simplifyModelControl'
+import {
+  formatSimplifyGeometry,
+  formatSimplifyPacking,
+  simplifyModelControlState,
+  simplifyPreviewIsStale,
+} from './ui/simplifyModelControl'
 import {
   hidePartSubset,
   restorableSubsetCount,
@@ -739,6 +747,8 @@ export default function App() {
   const [simplifyOverflow, setSimplifyOverflow] = useState<
     SimplifyModelActionResult['failure']
   >(null)
+  const [simplifyPreview, setSimplifyPreview] =
+    useState<SimplifyModelPreview | null>(null)
   const [missingImportFiles, setMissingImportFiles] = useState<string[]>([])
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
@@ -2913,36 +2923,81 @@ export default function App() {
     })
   }
 
-  const handleSimplifyModel = (solidIslandSize?: number): void => {
+  const finishSimplifyAction = (action: SimplifyModelActionResult): void => {
+    if (action.applied && action.result !== null) {
+      const faceRemap = action.result.faceRemap
+      setSelectedFaceIds((current) =>
+        remapFaceSelection(current, faceRemap),
+      )
+
+      const vertexIds = new Set(
+        session.document.parts.flatMap((part) =>
+          part.mesh.vertices.map((vertex) => vertex.id),
+        ),
+      )
+      setSelectedCornerIds((current) =>
+        current.filter((id) => vertexIds.has(id)),
+      )
+    }
+
+    setSimplifyOverflow(
+      action.failure?.code === 'overflow' ? action.failure : null,
+    )
+    if (action.applied || action.stale) {
+      setSimplifyPreview(null)
+    }
+    setStatus(action.status)
+  }
+
+  const handleSimplifyModel = (): void => {
+    applyAction(() => {
+      const preview = previewSimplifyModelAction({
+        session,
+        viewState: partViewState,
+      })
+      setSimplifyPreview(preview)
+      setSimplifyOverflow(
+        preview.packing?.failure?.code === 'overflow'
+          ? preview.packing.failure
+          : null,
+      )
+      setStatus(preview.status)
+    })
+  }
+
+  const handleApplySimplifyPreview = (
+    operation: 'geometry' | 'pack',
+  ): void => {
+    applyAction(() => {
+      if (simplifyPreview === null) {
+        return
+      }
+      const action = applySimplifyModelPreview({
+        session,
+        viewState: partViewState,
+        preview: simplifyPreview,
+        operation,
+      })
+      finishSimplifyAction(action)
+    })
+  }
+
+  const handleRetrySimplifyModel = (solidIslandSize: number): void => {
     applyAction(() => {
       const action = runSimplifyModelAction({
         session,
         viewState: partViewState,
-        options:
-          solidIslandSize === undefined ? undefined : { solidIslandSize },
+        options: { solidIslandSize },
+        operation: 'pack',
       })
-
-      if (action.applied && action.result !== null) {
-        const faceRemap = action.result.faceRemap
-        setSelectedFaceIds((current) =>
-          remapFaceSelection(current, faceRemap),
-        )
-
-        const vertexIds = new Set(
-          session.document.parts.flatMap((part) =>
-            part.mesh.vertices.map((vertex) => vertex.id),
-          ),
-        )
-        setSelectedCornerIds((current) =>
-          current.filter((id) => vertexIds.has(id)),
-        )
-      }
-
-      setSimplifyOverflow(
-        action.failure?.code === 'overflow' ? action.failure : null,
-      )
-      setStatus(action.status)
+      finishSimplifyAction(action)
     })
+  }
+
+  const handleCancelSimplifyPreview = (): void => {
+    setSimplifyPreview(null)
+    setSimplifyOverflow(null)
+    setStatus('Simplify Model cancelled · nothing changed')
   }
 
   const handleCapScale = (factor: number): void => {
@@ -4488,6 +4543,7 @@ export default function App() {
     setDirtySaveBusy(false)
     setDirtySaveMessage(null)
     setSimplifyOverflow(null)
+    setSimplifyPreview(null)
     // Parts disclosure and search belong to the open project; a new document
     // must not inherit stale group ids from the previous one.
     setPartsSearch('')
@@ -7123,12 +7179,90 @@ export default function App() {
               type="button"
               data-simplify-model=""
               aria-label="Simplify Model"
-              title="Merge visible unlocked parts and pack them into one editable texture sheet"
+              title="Preview seam merges separately from the optional editable texture sheet pack"
               disabled={simplifyModelControl.disabled}
               onClick={() => handleSimplifyModel()}
             >
               Simplify Model
             </button>
+            {simplifyPreview !== null && (
+              <div
+                className="simplify-preview"
+                data-simplify-panel=""
+                role="group"
+                aria-label="Simplify Model preview"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span data-simplify-geometry="">
+                  {formatSimplifyGeometry(simplifyPreview.geometry)}
+                </span>
+                <span data-simplify-sheet="">
+                  {formatSimplifyPacking(simplifyPreview.packing)}
+                </span>
+                {simplifyPreviewIsStale(
+                  simplifyPreview,
+                  session.revision,
+                  session.generation,
+                ) ? (
+                  <span data-simplify-stale="">
+                    Preview stale · reopen Simplify Model
+                  </span>
+                ) : (
+                  <>
+                    {simplifyPreview.canApplyGeometry && (
+                      <button
+                        type="button"
+                        data-simplify-apply-geometry=""
+                        aria-label="Apply Simplify Model geometry changes only"
+                        title="Merge seams without changing texture layout"
+                        disabled={simplifyModelControl.disabled}
+                        onClick={() =>
+                          handleApplySimplifyPreview('geometry')
+                        }
+                      >
+                        Apply geometry only
+                      </button>
+                    )}
+                    {simplifyPreview.canApplyPacking && (
+                      <button
+                        type="button"
+                        data-simplify-apply-pack=""
+                        aria-label={
+                          simplifyPreview.geometry.changed
+                            ? 'Apply Simplify Model geometry and pack one sheet'
+                            : 'Pack visible unlocked parts into one editable texture sheet'
+                        }
+                        title={
+                          simplifyPreview.geometry.changed
+                            ? 'Merge seams and repack the scope into one editable sheet'
+                            : 'Geometry is unchanged; this only changes texture layout'
+                        }
+                        disabled={simplifyModelControl.disabled}
+                        onClick={() => handleApplySimplifyPreview('pack')}
+                      >
+                        {simplifyPreview.geometry.changed
+                          ? 'Apply geometry + pack sheet'
+                          : 'Pack texture sheet only'}
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  data-simplify-cancel=""
+                  aria-label="Cancel Simplify Model preview"
+                  title="Cancel without changing the document, selection, textures or links"
+                  onClick={handleCancelSimplifyPreview}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
             {pendingSimplifyImport !== null && (
               <>
                 <button
@@ -7171,7 +7305,7 @@ export default function App() {
                   aria-label="Retry Simplify Model with 16 pixel solid islands"
                   title="Retry with 16 px solid islands"
                   disabled={simplifyModelControl.disabled}
-                  onClick={() => handleSimplifyModel(16)}
+                  onClick={() => handleRetrySimplifyModel(16)}
                 >
                   Retry 16 px
                 </button>
@@ -7181,7 +7315,7 @@ export default function App() {
                   aria-label="Retry Simplify Model with 8 pixel solid islands"
                   title="Retry with 8 px solid islands"
                   disabled={simplifyModelControl.disabled}
-                  onClick={() => handleSimplifyModel(8)}
+                  onClick={() => handleRetrySimplifyModel(8)}
                 >
                   Retry 8 px
                 </button>
