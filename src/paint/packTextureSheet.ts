@@ -961,12 +961,15 @@ function buildPackPlan(
     reownedTextureIds.push(texture.id)
   }
 
+  const placementsByStableIndex = new Map<number, PlacedRegion>()
+  for (const placed of layout.placements) {
+    placementsByStableIndex.set(placed.region.stableIndex, placed)
+  }
+
   const regionsReport: PackedRegionReport[] = [...regions]
     .sort((a, b) => a.stableIndex - b.stableIndex)
     .map((region) => {
-      const placed = layout.placements.find(
-        (candidate) => candidate.region === region,
-      )
+      const placed = placementsByStableIndex.get(region.stableIndex)
       if (placed === undefined) {
         throw new Error('Packed region is missing from the layout')
       }

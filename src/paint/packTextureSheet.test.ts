@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it, vi } from 'vitest'
 import {
   assertValidProjectDocument,
   createPart,
@@ -15,7 +18,10 @@ import {
   decodeProjectArchive,
   encodeProjectArchive,
 } from '../storage/projectArchive'
-import { packTextureSheet } from './packTextureSheet'
+import {
+  packTextureSheet,
+  planPackTextureSheet,
+} from './packTextureSheet'
 
 const NEUTRAL = [200, 200, 200, 255] as const
 
@@ -673,6 +679,181 @@ describe('packTextureSheet layout and limits', () => {
     if (!result.ok) {
       expect(result.code).toBe('no-scope')
     }
+  })
+})
+
+describe('packTextureSheet placement lookup scaling', () => {
+  function manyRegionDocument(regionCount: number): {
+    document: ProjectDocument
+    scope: string[]
+  } {
+    const texture = importedTexture('tex-mixed', 'mixed', 8, 8, 'part-0')
+    const parts = Array.from({ length: regionCount }, (_, index) =>
+      quadPart(`part-${index}`, `face-${index}`, {
+        textureId: index % 16 === 0 ? texture.id : null,
+        baseColor: [index & 255, 20, 30, 255],
+        z: index,
+      }),
+    )
+    const document = createProject({
+      id: `project-many-${regionCount}`,
+      name: `Many ${regionCount}`,
+      parts,
+      textures: [texture],
+    })
+    return { document, scope: parts.map((part) => part.id) }
+  }
+
+  it('plans increasing region counts with zero placement scans per region', () => {
+    const findCallsByRegionCount: Array<[number, number]> = []
+    for (const regionCount of [120, 1200]) {
+      const { document, scope } = manyRegionDocument(regionCount)
+      const findSpy = vi.spyOn(Array.prototype, 'find')
+      let findCalls = 0
+      let result: ReturnType<typeof planPackTextureSheet>
+      try {
+        result = planPackTextureSheet(document, scope, {
+          solidIslandSize: 8,
+          maxAxis: 4096,
+          maxPixels: 8_388_608,
+        })
+        findCalls = findSpy.mock.calls.length
+      } finally {
+        findSpy.mockRestore()
+      }
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      const mappedFaces = Math.ceil(regionCount / 16)
+      expect(result.plan.sourceRegions).toBe(1)
+      expect(result.plan.solidIslands).toBe(regionCount - mappedFaces)
+      expect(result.plan.regions).toHaveLength(regionCount - mappedFaces + 1)
+      expect(findCalls).toBe(0)
+      findCallsByRegionCount.push([result.plan.regions.length, findCalls])
+      for (const region of result.plan.regions) {
+        expect(region.sheetRect.x).toBeGreaterThanOrEqual(1)
+        expect(region.sheetRect.y).toBeGreaterThanOrEqual(1)
+        expect(region.sheetRect.x + region.sheetRect.width).toBeLessThan(
+          result.plan.width,
+        )
+        expect(region.sheetRect.y + region.sheetRect.height).toBeLessThan(
+          result.plan.height,
+        )
+      }
+    }
+    console.log(
+      `a2y placement lookup probe: ${findCallsByRegionCount.map(([regions, calls]) => `${regions} regions -> ${calls} .find calls`).join(', ')}`,
+    )
+  })
+
+  it('keeps mixed solid and mapped baseline plan, report, UVs, texture bytes and failures exact', () => {
+    const base = camperDocument()
+    const outside = quadPart('outside-part', 'outside-face', {
+      textureId: 'tex-side',
+      z: 5,
+    })
+    const document = createProject({
+      id: base.document.id,
+      name: base.document.name,
+      parts: [...base.document.parts, outside],
+      textures: base.document.textures.map((texture) =>
+        texture.id === 'tex-side'
+          ? { ...texture, ownerPartId: 'outside-part' }
+          : texture,
+      ),
+    })
+    const scope = base.scope
+    const plan = planPackTextureSheet(document, scope)
+    const packed = packTextureSheet(document, scope)
+    const overflow = packTextureSheet(document, scope, {
+      maxAxis: 16,
+      maxPixels: 256,
+    })
+    expect(plan.ok).toBe(true)
+    expect(packed.ok).toBe(true)
+    if (!plan.ok || !packed.ok) return
+
+    const digest = (bytes: Uint8Array): string =>
+      createHash('sha256').update(bytes).digest('hex')
+    const signature = {
+      plan: plan.plan,
+      report: packed.report,
+      faces: packed.document.parts
+        .filter((part) => scope.includes(part.id))
+        .map((part) => ({
+          id: part.id,
+          faces: part.mesh.faces.map((face) => ({
+            id: face.id,
+            textureId: face.textureId,
+            slot: face.slot,
+            uvs: face.uvs,
+          })),
+        })),
+      textures: packed.document.textures.map((texture) => ({
+        id: texture.id,
+        ownerPartId: texture.ownerPartId,
+        width: texture.width,
+        height: texture.height,
+        pixels: digest(texture.pixels),
+      })),
+      overflow,
+    }
+    expect(digest(Buffer.from(JSON.stringify(signature)))).toBe(
+      '0f6c1141be3be41887145bbb7c2b6c0ca2d6bbc42008d1d72c1df6aa0b739bef',
+    )
+  })
+})
+
+describe('packTextureSheet Meridian plan probe', () => {
+  const COLONY_PATH = fileURLToPath(
+    new URL(
+      '../../docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+      import.meta.url,
+    ),
+  )
+  const COLONY_SHA256 =
+    '729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028'
+
+  it('plans the Meridian colony at 8 px with linear lookups (in-memory fixture)', () => {
+    const bytes = new Uint8Array(readFileSync(COLONY_PATH))
+    expect(
+      createHash('sha256').update(bytes).digest('hex'),
+    ).toBe(COLONY_SHA256)
+    const document = decodeProjectArchive(bytes)
+    const scope = document.parts.map((part) => part.id)
+
+    const findSpy = vi.spyOn(Array.prototype, 'find')
+    let findCalls = 0
+    const samples: number[] = []
+    let result: ReturnType<typeof planPackTextureSheet>
+    try {
+      const warm = performance.now()
+      result = planPackTextureSheet(document, scope, {
+        solidIslandSize: 8,
+      })
+      performance.now() - warm
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now()
+        result = planPackTextureSheet(document, scope, {
+          solidIslandSize: 8,
+        })
+        samples.push(performance.now() - started)
+      }
+      findCalls = findSpy.mock.calls.length
+    } finally {
+      findSpy.mockRestore()
+    }
+    samples.sort((a, b) => a - b)
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.plan.sourceRegions).toBe(118)
+    expect(result.plan.solidIslands).toBe(34696)
+    expect(result.plan.regions).toHaveLength(34814)
+    expect(findCalls).toBe(0)
+    console.log(
+      `a2y Meridian 8 px plan (${process.platform}/${process.arch}): ${result.plan.regions.length} regions, ${result.plan.width}x${result.plan.height}, median ${samples[1].toFixed(1)}ms (samples ${samples.map((sample) => sample.toFixed(1)).join('/')}ms), placement .find calls ${findCalls}`,
+    )
   })
 })
 
