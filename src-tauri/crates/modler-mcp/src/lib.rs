@@ -2533,6 +2533,13 @@ fn export_result(value: Value) -> CallToolResult {
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
         return tool_result(value, true);
     }
+    // An oversized desktop export is delivered through the editor-owned
+    // native save picker as a bounded pending/poll outcome. The bytes stay
+    // local: only the outcome, display name, media type and byte count cross
+    // the protocol, and no caller path is ever forwarded.
+    if let Some(outcome) = value.get("outcome").and_then(Value::as_str) {
+        return export_delivery_result(&value, outcome);
+    }
 
     let revision = value.get("revision").and_then(Value::as_u64);
     let filename = value.get("filename").and_then(Value::as_str);
@@ -2571,6 +2578,116 @@ fn export_result(value: Value) -> CallToolResult {
     )];
     result.is_error = Some(false);
     result
+}
+
+/// Whether `name` is a display filename only (no directory separators or
+/// drive prefix), so a native host answer can never smuggle a local path.
+fn is_display_filename(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains('/') && !name.contains('\\')
+}
+
+/// Shape one oversized-export delivery outcome. Clear outcomes pass through
+/// untouched (a failed save is a reported outcome, not a transport error);
+/// malformed shapes become a stable `incompatible` tool error.
+fn export_delivery_result(value: &Value, outcome: &str) -> CallToolResult {
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let generation = value.get("generation").and_then(Value::as_str);
+    let request_id = value.get("requestId").and_then(Value::as_str);
+    let (Some(revision), Some(generation), Some(request_id)) =
+        (revision, generation, request_id)
+    else {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected export delivery result.",
+        );
+    };
+    if request_id.is_empty() {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected export delivery result.",
+        );
+    }
+
+    if outcome == "busy" {
+        let kind = value.get("kind").and_then(Value::as_str);
+        if !matches!(kind, Some("open" | "import" | "component" | "export")) {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected export delivery result.",
+            );
+        }
+        return tool_result(
+            json!({
+                "ok": true,
+                "outcome": "busy",
+                "revision": revision,
+                "generation": generation,
+                "requestId": request_id,
+                "kind": kind,
+            }),
+            false,
+        );
+    }
+
+    if outcome == "unsupported-host" {
+        return tool_result(
+            json!({
+                "ok": true,
+                "outcome": "unsupported-host",
+                "revision": revision,
+                "generation": generation,
+                "requestId": request_id,
+            }),
+            false,
+        );
+    }
+
+    let filename = value.get("filename").and_then(Value::as_str);
+    let media_type = value.get("mediaType").and_then(Value::as_str);
+    let byte_length = value.get("byteLength").and_then(Value::as_u64);
+    let (Some(filename), Some(media_type), Some(byte_length)) =
+        (filename, media_type, byte_length)
+    else {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected export delivery result.",
+        );
+    };
+    if media_type != "model/gltf-binary"
+        || !is_display_filename(filename)
+        || !matches!(
+            outcome,
+            "pending" | "delivered" | "canceled" | "failed" | "stale"
+        )
+    {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected export delivery result.",
+        );
+    }
+
+    let mut sanitized = json!({
+        "ok": true,
+        "outcome": outcome,
+        "revision": revision,
+        "generation": generation,
+        "filename": filename,
+        "mediaType": media_type,
+        "byteLength": byte_length,
+        "requestId": request_id,
+    });
+    if outcome == "failed" {
+        // Host failure text is never forwarded verbatim: the API already
+        // supplies a fixed path-free message, and the shared IPC sanitizer
+        // collapses anything else.
+        let message = value
+            .get("error")
+            .and_then(Value::as_str)
+            .map(modler_scene_ipc::sanitize_error_message)
+            .unwrap_or_else(|| "The GLB could not be saved.".to_owned());
+        sanitized["error"] = Value::String(message);
+    }
+    tool_result(sanitized, false)
 }
 
 /// Shape one async component-insert outcome. Editor failures

@@ -564,8 +564,12 @@
           "editBatchPreflightQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "baseRevision", "commands"],
-            "description": "Read-only edit-batch preflight. baseRevision must equal the current revision (an older value returns stale-revision with the current revision and no issues). commands are validated exactly like an apply_edits request (1 to 64 commands, the same envelope and command issue paths) and then planned on a discarded working document. On success returns complete:true with commandCount, configured limits, before/planned counts (parts, groups, faces, vertices, clips, textures, materials, decoded RGBA texture bytes), generated parts/faces/vertices/work expansion, cumulative modifierWork and affected-id totals. A rejected batch returns complete:false and the exact apply issues; a busy editor returns editor-busy; worker-only weld-parts cannot be planned synchronously and returns complete:false with an unsupported list. Never mutates the document, revision, selection, caches, undo history or dirty state.",
+            "required": ["kind", "baseRevision"],
+            "oneOf": [
+              { "required": ["commands"], "not": { "required": ["chunks"] } },
+              { "required": ["chunks"], "not": { "required": ["commands"] } }
+            ],
+            "description": "Read-only edit-batch preflight. baseRevision must equal the current revision (an older value returns stale-revision with the current revision and no issues). Supply exactly one of commands (legacy single batch, 1 to 64) or chunks (bounded transaction, 1 to 4 chunks of 1 to 64 commands sharing one revision pin and one working document). Command shape stays deferred so a rejected envelope reports the same issue paths an apply would return: commands[i]... or chunks[c].commands[j]... with the global command index across chunks. The envelope is planned on a discarded working document with shared aggregate expansion and modifier-work accounting, so a later chunk can exceed a budget charged by an earlier chunk. On success returns complete:true with commandCount, chunkCount for a transaction, configured limits (including maxChunks), before/planned counts (parts, groups, faces, vertices, clips, textures, materials, decoded RGBA texture bytes), generated parts/faces/vertices/work expansion, cumulative modifierWork and affected-id totals. A rejected envelope returns complete:false and the exact apply issues; a busy editor returns editor-busy; worker-only weld-parts cannot be planned synchronously and returns complete:false with an unsupported list carrying the chunk path. Never mutates the document, revision, selection, caches, undo history or dirty state.",
             "properties": {
               "kind": { "const": "edit-batch-preflight" },
               "baseRevision": {
@@ -577,7 +581,26 @@
               "commands": {
                 "type": "array",
                 "items": { "type": "object" },
-                "description": "Ordered edit commands, validated and planned exactly like apply_edits (at most 64)."
+                "description": "Ordered edit commands, validated and planned exactly like apply_edits (at most 64). Mutually exclusive with chunks."
+              },
+              "chunks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["commands"],
+                  "properties": {
+                    "commands": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 64,
+                      "items": { "type": "object" }
+                    }
+                  }
+                },
+                "description": "Ordered transaction chunks sharing one baseRevision, working document and aggregate budgets. Mutually exclusive with commands."
               }
             }
           }
@@ -587,7 +610,7 @@
     {
       "name": "apply_edits",
       "title": "Apply a versioned edit batch",
-      "description": "Validate and apply one canonical EditBatchRequest to the project currently open in Modler. The request is forwarded unchanged so the TypeScript validator reports the same issue paths and codes as the editor. dslVersion must be 1; baseRevision must be a non-negative JavaScript-safe integer matching the revision from the latest inspection; the optional label is 1-120 characters and must contain a non-blank character; commands contains 1-64 commands (empty-batch and batch-too-large are rejected before commands are examined). Stable new ids are 1-128 characters and match /^[A-Za-z0-9][A-Za-z0-9._-]*$/. Command references accept an exact nonblank stored id from inspection without applying the new-id grammar. New display names are nonblank and at most 120 Unicode code points. Frames are JavaScript-safe integers; endFrame is positive and key frames are nonnegative. Vectors are exact {x,y,z} records of finite numbers; pose rotations are exact {x,y,z,w} records of finite numbers with a finite Math.hypot norm greater than 1e-8 (norm finiteness is semantic validation in TypeScript); colours are four integer RGBA channels, each 0-255. resize-part takes axis x|y|z and a factor from 0.001 through 1000. fill-face takes a faceId and colour. add-part takes primitive (box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid or car-body), a required parent-local position and optional rotation, positive scale, name, solid RGBA baseColor and parentGroupId (null or omitted means root). transform-part takes a partId plus at least one of position, rotation or scale. create-group takes a caller-supplied stable groupId, a name, optional parentGroupId (null or omitted means root) and optional position, rotation or scale. reparent-node takes a nodeId and a parentGroupId, with null detaching to the root; world placement is preserved. transform-group takes a groupId plus at least one of position, rotation or scale. set-pivot takes a partId and a finite node-local pivot; it preserves the resting world pose, rejects keyed parts and is a no-op for an identical pivot. delete-part takes a partId and removes only that mesh part; its keyed tracks are cleaned up and textures still used elsewhere keep a valid owner. duplicate-part takes a partId and a newPartId unique across parts and groups, plus optional name and mirrorAxis x|y|z; the copy gets fresh part, vertex, face and texture ids, transfers each atlas slot's pixels into an independent region with matching UVs and starts without animation tracks, while mirrorAxis reflects across the parent-origin plane with corrected winding. create-clip appends an empty clip and defaults endFrame to 24 and loop to false. update-clip supplies at least one of name, endFrame or loop. delete-clip removes a clip and its tracks. set-key upserts an absolute pose at frame 0..endFrame, with an optional finite local scale that defaults to the target node's rest scale. move-key moves an existing key; delete-key removes one key. make-face-paintable allocates the shared atlas slot. draw-face-shape rasterizes a line, one-texel rectangle outline, filled rectangle or filled ellipse; image-space endpoints are nonnegative safe-integer texels and face-space endpoints are finite 0..1, with space defaulting to image. Filled shapes paint texels whose centres fall inside both the shape and the face UV coverage, clipped to the atlas slot or page window; collapsed bounds paint a point or line. set-group-pivot takes a groupId and a finite node-local pivot and preserves the resting world pose; a keyed group rejects it and an identical pivot is a no-op. capture-shared-rig takes a top-level rootGroupId, an exportNamespace (lowercase ASCII letters, digits and underscores, starting with a letter) and an optional boolean replace; an identical recapture is a no-op and a differing declaration needs replace:true with a distinct namespace. clear-shared-rig takes no fields beyond type and removes only the declaration. close-loop takes the clipId of a looping clip and copies resolved frame-zero poses to the end frame of each open track; a one-shot clip is rejected. A successful result's affected object carries optional sharedRigChanged:true only when the committed batch changed or removed the Shared Rig declaration. The result is the original EditBatchResult JSON in structuredContent and as compact text: {ok:true,revision,affected,label} or {ok:false,code:stale-revision|invalid-batch,revision,issues}; a rejected batch sets isError. No revision is inferred, no edit is retried and no input is coerced. Transport failures use isError with a stable {code,message} object outside the EditBatchResult shape; codes include app-unavailable, access-denied, session-ended, busy, incompatible, scene-too-large, timeout and edit-outcome-unknown. A timeout after dispatching an apply has an unknown outcome. Host-visible errors never contain raw paths or credentials.",
+      "description": "Validate and apply one canonical EditBatchRequest to the project currently open in Modler. The request is forwarded unchanged so the TypeScript validator reports the same issue paths and codes as the editor. dslVersion must be 1; baseRevision must be a non-negative JavaScript-safe integer matching the revision from the latest inspection; the optional label is 1-120 characters and must contain a non-blank character; exactly one of commands (1-64 commands for a legacy single batch) or chunks (1-4 ordered chunks of 1-64 commands sharing one baseRevision, one working document and aggregate expansion/modifier budgets) must be present; chunk issues use chunks[c].commands[j] paths with the global command index and the whole transaction commits as one revision and one undo step (weld-parts is rejected before planning). Empty-batch and batch-too-large are rejected before commands are examined. Stable new ids are 1-128 characters and match /^[A-Za-z0-9][A-Za-z0-9._-]*$/. Command references accept an exact nonblank stored id from inspection without applying the new-id grammar. New display names are nonblank and at most 120 Unicode code points. Frames are JavaScript-safe integers; endFrame is positive and key frames are nonnegative. Vectors are exact {x,y,z} records of finite numbers; pose rotations are exact {x,y,z,w} records of finite numbers with a finite Math.hypot norm greater than 1e-8 (norm finiteness is semantic validation in TypeScript); colours are four integer RGBA channels, each 0-255. resize-part takes axis x|y|z and a factor from 0.001 through 1000. fill-face takes a faceId and colour. add-part takes primitive (box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid or car-body), a required parent-local position and optional rotation, positive scale, name, solid RGBA baseColor and parentGroupId (null or omitted means root). transform-part takes a partId plus at least one of position, rotation or scale. create-group takes a caller-supplied stable groupId, a name, optional parentGroupId (null or omitted means root) and optional position, rotation or scale. reparent-node takes a nodeId and a parentGroupId, with null detaching to the root; world placement is preserved. transform-group takes a groupId plus at least one of position, rotation or scale. set-pivot takes a partId and a finite node-local pivot; it preserves the resting world pose, rejects keyed parts and is a no-op for an identical pivot. delete-part takes a partId and removes only that mesh part; its keyed tracks are cleaned up and textures still used elsewhere keep a valid owner. duplicate-part takes a partId and a newPartId unique across parts and groups, plus optional name and mirrorAxis x|y|z; the copy gets fresh part, vertex, face and texture ids, transfers each atlas slot's pixels into an independent region with matching UVs and starts without animation tracks, while mirrorAxis reflects across the parent-origin plane with corrected winding. create-clip appends an empty clip and defaults endFrame to 24 and loop to false. update-clip supplies at least one of name, endFrame or loop. delete-clip removes a clip and its tracks. set-key upserts an absolute pose at frame 0..endFrame, with an optional finite local scale that defaults to the target node's rest scale. move-key moves an existing key; delete-key removes one key. make-face-paintable allocates the shared atlas slot. draw-face-shape rasterizes a line, one-texel rectangle outline, filled rectangle or filled ellipse; image-space endpoints are nonnegative safe-integer texels and face-space endpoints are finite 0..1, with space defaulting to image. Filled shapes paint texels whose centres fall inside both the shape and the face UV coverage, clipped to the atlas slot or page window; collapsed bounds paint a point or line. set-group-pivot takes a groupId and a finite node-local pivot and preserves the resting world pose; a keyed group rejects it and an identical pivot is a no-op. capture-shared-rig takes a top-level rootGroupId, an exportNamespace (lowercase ASCII letters, digits and underscores, starting with a letter) and an optional boolean replace; an identical recapture is a no-op and a differing declaration needs replace:true with a distinct namespace. clear-shared-rig takes no fields beyond type and removes only the declaration. close-loop takes the clipId of a looping clip and copies resolved frame-zero poses to the end frame of each open track; a one-shot clip is rejected. A successful result's affected object carries optional sharedRigChanged:true only when the committed batch changed or removed the Shared Rig declaration. The result is the original EditBatchResult JSON in structuredContent and as compact text: {ok:true,revision,affected,label} or {ok:false,code:stale-revision|invalid-batch,revision,issues}; a rejected batch sets isError. No revision is inferred, no edit is retried and no input is coerced. Transport failures use isError with a stable {code,message} object outside the EditBatchResult shape; codes include app-unavailable, access-denied, session-ended, busy, incompatible, scene-too-large, timeout and edit-outcome-unknown. A timeout after dispatching an apply has an unknown outcome. Host-visible errors never contain raw paths or credentials.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -598,13 +621,34 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/apply-edits.json",
         "title": "EditBatchRequest",
-        "description": "The canonical versioned edit batch consumed by src/scripting/editDsl.ts. Unknown fields are intentionally accepted by the native MCP layer and forwarded so the editor validator can reject them with issue paths.",
+        "description": "The canonical versioned edit batch consumed by src/scripting/editDsl.ts. Exactly one of `commands` (legacy single batch) or `chunks` (bounded multi-chunk transaction) must be present; one transaction commits as one revision and one undo step. Unknown fields are intentionally accepted by the native MCP layer and forwarded so the editor validator can reject them with issue paths.",
         "type": "object",
         "additionalProperties": false,
         "required": [
           "dslVersion",
-          "baseRevision",
-          "commands"
+          "baseRevision"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "commands"
+            ],
+            "not": {
+              "required": [
+                "chunks"
+              ]
+            }
+          },
+          {
+            "required": [
+              "chunks"
+            ],
+            "not": {
+              "required": [
+                "commands"
+              ]
+            }
+          }
         ],
         "properties": {
           "dslVersion": {
@@ -8506,7 +8550,7 @@
     {
       "name": "export_scene",
       "title": "Export a revision-pinned GLB",
-      "description": "Read-only export of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one self-contained binary glTF (.glb) asset as an MCP embedded blob resource with media type model/gltf-binary, plus structuredContent {ok:true,revision,filename,mediaType,byteLength}. The suggested filename comes from the committed project name and no filesystem destination is accepted. Static projects export their authored hierarchy, geometry, base colours and atlas textures; projects with committed nonempty clips also embed rigid animation clips. The optional mode is model-with-animations (the default legacy bundled model), model-only (rest model with shared binding paths when declared), or animation-library (the declared Shared Rig pivot hierarchy plus the requested clips, with no meshes or images and no visible geometry required). clipIds is accepted only in animation-library mode and must be a nonempty array of distinct exact stored clip ids. Optionally, rootGroupId scopes a model-only export (explicit mode 'model-only' required; omitted mode is the legacy bundled export and incompatible) to one group's descendant meshes with transform-only ancestors, used materials/textures, and preserved extras, rejecting unknown groups, part ids, empty scopes and Shared Rig intersections. Export does not change the revision, selection, viewport or Undo history. A stale baseRevision, empty scene, exporter failure or a GLB above the bounded embedded export limit returns a stable structured error; an encoded response above the scene IPC limit returns scene-too-large. An invalid library selection returns invalid-arguments for malformed or duplicate selections, unknown-clip for an unstored id, incompatible-clip for an empty or partly unregistered clip, and shared-rig-required or shared-rig-changed for layout failures.",
+      "description": "Read-only export of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one self-contained binary glTF (.glb) asset as an MCP embedded blob resource with media type model/gltf-binary, plus structuredContent {ok:true,revision,filename,mediaType,byteLength}. The suggested filename comes from the committed project name and no filesystem destination is accepted. Static projects export their authored hierarchy, geometry, base colours and atlas textures; projects with committed nonempty clips also embed rigid animation clips. The optional mode is model-with-animations (the default legacy bundled model), model-only (rest model with shared binding paths when declared), or animation-library (the declared Shared Rig pivot hierarchy plus the requested clips, with no meshes or images and no visible geometry required). clipIds is accepted only in animation-library mode and must be a nonempty array of distinct exact stored clip ids. Optionally, rootGroupId scopes a model-only export (explicit mode 'model-only' required; omitted mode is the legacy bundled export and incompatible) to one group's descendant meshes with transform-only ancestors, used materials/textures, and preserved extras, rejecting unknown groups, part ids, empty scopes and Shared Rig intersections. Export does not change the revision, selection, viewport, Undo history, active project save destination or dirty baseline. Small payloads up to 8,388,608 bytes return the legacy inline blob resource. A larger payload on the desktop uses the editor-owned native save picker and is delivered locally without crossing the protocol: the start returns {ok:true,outcome:'pending',revision,generation,filename,mediaType,byteLength,requestId}, and polling export_scene with {baseRevision,requestId} (any baseRevision) delivers exactly once an outcome of delivered, canceled, failed, stale or busy; busy also names the blocking picker kind and its requestId. The saved or suggested display name, media type and exact byte count are reported and no caller path is accepted or returned; a failed or canceled native write leaves no partial destination. Without a desktop host an oversized GLB keeps the legacy scene-too-large error. A stale baseRevision, empty scene, exporter failure or a requestId poll with no matching pending delivery returns a stable structured error; an encoded response above the scene IPC limit returns scene-too-large. An invalid library selection returns invalid-arguments for malformed or duplicate selections, unknown-clip for an unstored id, incompatible-clip for an empty or partly unregistered clip, and shared-rig-required or shared-rig-changed for layout failures.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -8517,7 +8561,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/export-scene.json",
         "title": "ExportSceneInput",
-        "description": "export_scene pins baseRevision and optionally selects mode (model-with-animations, model-only or animation-library) plus, for animation-library only, clipIds: a nonempty array of distinct stored clip ids. It accepts no filename or filesystem destination. The suggested .glb name is derived from the committed project name for the selected mode.",
+        "description": "export_scene pins baseRevision and optionally selects mode (model-with-animations, model-only or animation-library) plus, for animation-library only, clipIds: a nonempty array of distinct stored clip ids. To poll an oversized desktop delivery, send exactly {baseRevision, requestId} instead of any start fields. It accepts no filename or filesystem destination. The suggested .glb name is derived from the committed project name for the selected mode.",
         "type": "object",
         "additionalProperties": false,
         "required": ["baseRevision"],
@@ -8551,6 +8595,12 @@
             "minLength": 1,
             "pattern": "\\S",
             "description": "Scope a model-only export to this group's subtree (descendant meshes plus transform-only ancestors preserving world placement; only referenced materials/textures kept). Accepted only with explicit mode 'model-only'. Unknown ids return unknown-group, a part id returns invalid-root-group, an empty scope returns empty-scene, and a scope intersecting the declared Shared Rig returns incompatible-shared-rig."
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque poll token for an oversized desktop delivery, supplied as exactly {baseRevision, requestId} with no mode, clipIds or rootGroupId. The start result mints export-<n>; a poll delivers the terminal outcome once and a duplicate or unknown token returns invalid-arguments."
           }
         }
       }

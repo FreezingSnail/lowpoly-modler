@@ -300,6 +300,21 @@ rig does not block the export). The scoped document is a derived copy;
 the committed document, revision, selection and history are unchanged,
 and omitting `rootGroupId` keeps whole-scene bytes identical.
 
+### Oversized native delivery
+
+Payloads at or below the 8,388,608-byte inline cap keep the legacy
+`{ok:true, revision, filename, mediaType, byteLength, glb}` shape. With a
+host `exportGlbFile` hook, a larger payload returns
+`{ok:true, outcome:'pending', revision, generation, filename, mediaType,
+byteLength, requestId}`; poll with exactly `{baseRevision, requestId}` for
+one terminal `delivered`, `canceled`, `failed` or `stale` outcome. A start
+while any native picker holds the slot returns `{ok:true,outcome:'busy',
+requestId,kind}`. The hook receives `{filename, bytes}` and returns the
+saved display name or `null`; no path is accepted or returned. The active
+project destination, saved baseline, revision, selection and Undo history
+are never changed, and a failed or canceled write leaves no partial
+destination.
+
 ### extras
 
 Documents may carry bounded JSON source-contract extras (B3), preserved

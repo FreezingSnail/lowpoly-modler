@@ -179,6 +179,38 @@ export async function exportProjectGlbFileDesktop(
   return savedName === null ? null : { filename: savedName, bytes }
 }
 
+/**
+ * Write already-encoded GLB bytes through the native save dialog.
+ *
+ * Used by MCP `export_scene` delivery: the exporter already ran against a
+ * pinned committed snapshot, so this only picks a destination and performs
+ * the atomic native write. The returned `filename` is the saved display name
+ * only — the path never reaches the webview or an MCP caller. Cancelling the
+ * dialog returns `null`; write failures propagate so the caller can report a
+ * fixed, path-free `failed` outcome.
+ */
+export interface SavedGlbFile {
+  filename: string
+  bytes: Uint8Array
+}
+
+export async function saveGlbFileDesktop(
+  filename: string,
+  bytes: Uint8Array,
+): Promise<SavedGlbFile | null> {
+  let savedName: string | null
+  try {
+    savedName = await invoke<string | null>('save_glb_file', {
+      suggestedName: filename,
+      bytes: Array.from(bytes),
+    })
+  } catch (cause) {
+    throw invokeError(cause, 'Could not export GLB')
+  }
+
+  return savedName === null ? null : { filename: savedName, bytes }
+}
+
 export interface SavedSpriteSheetPngFile {
   filename: string
   bytes: Uint8Array

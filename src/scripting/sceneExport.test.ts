@@ -25,6 +25,7 @@ import {
   MAX_SCENE_EXPORT_BYTES,
   SCENE_EXPORT_MEDIA_TYPE,
   SceneExportError,
+  buildSceneGlb,
   exportSceneGlb,
   parseSceneExportRequest,
 } from './sceneExport'
@@ -302,6 +303,9 @@ describe('export_scene request parsing', () => {
       clipIds: ['clip-drive', 'clip-second'],
     })
     expect(library.clipIds).not.toBe(libraryIds)
+    expect(
+      parseSceneExportRequest({ baseRevision: 4, requestId: 'export-1' }),
+    ).toEqual({ baseRevision: 4, requestId: 'export-1' })
 
     for (const value of [
       {},
@@ -313,6 +317,12 @@ describe('export_scene request parsing', () => {
       { baseRevision: Number.MAX_SAFE_INTEGER + 1 },
       { baseRevision: 0, path: '/tmp/out.glb' },
       { baseRevision: 0, filename: 'out.glb' },
+      { baseRevision: 0, requestId: '' },
+      { baseRevision: 0, requestId: 'x'.repeat(129) },
+      { baseRevision: 0, requestId: 7 },
+      { requestId: 'export-1' },
+      { baseRevision: 0, mode: 'model-only', requestId: 'export-1' },
+      { baseRevision: 0, rootGroupId: 'g', requestId: 'export-1' },
       { baseRevision: 0, mode: 'library' },
       { baseRevision: 0, mode: 1 },
       { baseRevision: 0, mode: null },
@@ -361,6 +371,9 @@ describe('revision-pinned GLB export', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) {
       throw new Error(result.message)
+    }
+    if (!('glb' in result)) {
+      throw new Error('expected an inline GLB export')
     }
     expect(result.revision).toBe(0)
     expect(result.filename).toBe('Export fixture.glb')
@@ -421,6 +434,9 @@ describe('revision-pinned GLB export', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) {
       throw new Error(result.message)
+    }
+    if (!('glb' in result)) {
+      throw new Error('expected an inline GLB export')
     }
     const { json } = parseGlb(decodeBase64(result.glb))
     const animations = json.animations.map(
@@ -504,6 +520,295 @@ describe('revision-pinned GLB export', () => {
       ),
     ).rejects.toMatchObject({ code: 'scene-too-large' })
     expect(MAX_SCENE_EXPORT_BYTES).toBe(8 * 1024 * 1024)
+  })
+})
+
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (reason?: unknown) => void
+} {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('oversized GLB native delivery', () => {
+  it('keeps an at-limit payload inline and never opens the native picker', async () => {
+    const artifact = await buildSceneGlb(createStaticFixture(), 0, {
+      baseRevision: 0,
+    })
+    const session = new EditorSession(createStaticFixture())
+    const host = vi.fn(async ({ filename }: { filename: string }) => ({
+      filename,
+    }))
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: artifact.byteLength },
+      exportGlbFile: host,
+    })
+
+    const result = await api.exportScene({ baseRevision: 0 })
+
+    expect(result).toMatchObject({
+      ok: true,
+      revision: 0,
+      byteLength: artifact.byteLength,
+    })
+    expect(result).not.toHaveProperty('outcome')
+    expect(host).not.toHaveBeenCalled()
+    if (result.ok && 'glb' in result) {
+      expect(result.glb.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('delivers an above-limit GLB through the host and redacts every path', async () => {
+    const session = new EditorSession(createStaticFixture())
+    const baseline = { savedRevision: 0, dirty: false }
+    const host = vi.fn(
+      async ({ filename }: { filename: string; bytes: Uint8Array }) => ({
+        filename: `Saved ${filename}`,
+      }),
+    )
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+      exportGlbFile: host,
+      getSaveBaseline: () => baseline,
+    })
+    const before = {
+      revision: session.revision,
+      canUndo: session.canUndo,
+      canRedo: session.canRedo,
+      document: session.committedDocument,
+    }
+
+    const started = await api.exportScene({ baseRevision: 0 })
+    expect(started).toMatchObject({
+      ok: true,
+      outcome: 'pending',
+      revision: 0,
+      mediaType: SCENE_EXPORT_MEDIA_TYPE,
+      byteLength: expect.any(Number),
+    })
+    if (!started.ok || !('outcome' in started)) {
+      throw new Error('expected a pending delivery')
+    }
+    expect(started.byteLength).toBeGreaterThan(16)
+    expect(started.requestId).toMatch(/^export-\d+$/)
+    expect(started).not.toHaveProperty('glb')
+    expect(host).toHaveBeenCalledTimes(1)
+    const handed = host.mock.calls[0][0]
+    expect(handed.bytes.byteLength).toBe(started.byteLength)
+    expect(handed.filename.endsWith('.glb')).toBe(true)
+
+    await host.mock.results[0].value
+    const delivered = await api.exportScene({
+      baseRevision: 0,
+      requestId: started.requestId,
+    })
+    expect(delivered).toMatchObject({
+      ok: true,
+      outcome: 'delivered',
+      byteLength: started.byteLength,
+      filename: expect.stringMatching(/^Saved .+\.glb$/),
+    })
+    expect(JSON.stringify(delivered)).not.toMatch(
+      /(\/Users\/|\/home\/|\/private\/|\/tmp\/|\\\\|[A-Za-z]:\\\\)/,
+    )
+
+    // Exactly once: the same poll token is invalid after delivery.
+    await expect(
+      api.exportScene({ baseRevision: 0, requestId: started.requestId }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
+
+    // Reads never touch revision, history, document identity or baseline.
+    expect(session.revision).toBe(before.revision)
+    expect(session.canUndo).toBe(before.canUndo)
+    expect(session.canRedo).toBe(before.canRedo)
+    expect(session.committedDocument).toBe(before.document)
+    expect(baseline).toEqual({ savedRevision: 0, dirty: false })
+  })
+
+  it('delivers an over-limit animated textured model without localizing bytes', async () => {
+    const fixture = createAnimationFixture()
+    const document = {
+      ...fixture.document,
+      clips: commitAnimationClips(fixture.clips),
+    }
+    const session = new EditorSession(document)
+    const host = vi.fn(
+      async ({ filename }: { filename: string; bytes: Uint8Array }) => ({
+        filename,
+      }),
+    )
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+      exportGlbFile: host,
+    })
+
+    const started = await api.exportScene({ baseRevision: 0 })
+    if (!started.ok || !('outcome' in started)) {
+      throw new Error('expected a pending delivery')
+    }
+    await host.mock.results[0].value
+    const { json } = parseGlb(host.mock.calls[0][0].bytes)
+    expect(json.animations.map((a: any) => a.name)).toEqual([
+      ANIMATION_FIXTURE_CLIP_NAMES.loop,
+      ANIMATION_FIXTURE_CLIP_NAMES.swing,
+    ])
+    expect(json.textures.length).toBeGreaterThan(0)
+    expect(json.images[0].mimeType).toBe('image/png')
+
+    await expect(
+      api.exportScene({ baseRevision: 0, requestId: started.requestId }),
+    ).resolves.toMatchObject({ ok: true, outcome: 'delivered' })
+    // The protocol carries only metadata; the animated bytes stayed local.
+    expect(started).not.toHaveProperty('glb')
+    expect(host.mock.calls[0][0].bytes.byteLength).toBe(started.byteLength)
+  })
+
+  it('reports a canceled picker without claiming a saved file', async () => {
+    const session = new EditorSession(createStaticFixture())
+    const host = vi.fn(async () => null)
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+      exportGlbFile: host,
+    })
+
+    const started = await api.exportScene({ baseRevision: 0 })
+    if (!started.ok || !('outcome' in started)) {
+      throw new Error('expected a pending delivery')
+    }
+    await host.mock.results[0].value
+    await expect(
+      api.exportScene({ baseRevision: 0, requestId: started.requestId }),
+    ).resolves.toMatchObject({ ok: true, outcome: 'canceled' })
+  })
+
+  it('reports a write failure with fixed path-free text', async () => {
+    const session = new EditorSession(createStaticFixture())
+    const host = vi.fn(async () => {
+      throw new Error('Could not write /Users/secret/Colony.glb')
+    })
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+      exportGlbFile: host,
+    })
+
+    const started = await api.exportScene({ baseRevision: 0 })
+    if (!started.ok || !('outcome' in started)) {
+      throw new Error('expected a pending delivery')
+    }
+    await host.mock.results[0].value.catch(() => undefined)
+    const failed = await api.exportScene({
+      baseRevision: 0,
+      requestId: started.requestId,
+    })
+    expect(failed).toMatchObject({
+      ok: true,
+      outcome: 'failed',
+      error: 'The GLB could not be saved.',
+    })
+    expect(JSON.stringify(failed)).not.toMatch(
+      /(\/Users\/|\/home\/|\/private\/|\/tmp\/|\\\\|[A-Za-z]:\\\\)/,
+    )
+  })
+
+  it('reports stale when the project is replaced while the picker is open', async () => {
+    const session = new EditorSession(createStaticFixture())
+    const pending = deferred<{ filename: string } | null>()
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+      exportGlbFile: () => pending.promise,
+    })
+
+    const started = await api.exportScene({ baseRevision: 0 })
+    if (!started.ok || !('outcome' in started)) {
+      throw new Error('expected a pending delivery')
+    }
+    session.replaceDocument(createStaticFixture())
+    pending.resolve({ filename: 'Colony.glb' })
+    await pending.promise
+    await Promise.resolve()
+    await expect(
+      api.exportScene({ baseRevision: 0, requestId: started.requestId }),
+    ).resolves.toMatchObject({ ok: true, outcome: 'stale' })
+  })
+
+  it('reports busy while another native picker owns the slot', async () => {
+    const session = new EditorSession(createStaticFixture())
+    const pending = deferred<{ filename: string } | null>()
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+      exportGlbFile: () => pending.promise,
+    })
+
+    const started = await api.exportScene({ baseRevision: 0 })
+    if (!started.ok || !('outcome' in started)) {
+      throw new Error('expected a pending delivery')
+    }
+    await expect(api.exportScene({ baseRevision: 0 })).resolves.toMatchObject({
+      ok: true,
+      outcome: 'busy',
+      requestId: started.requestId,
+      kind: 'export',
+    })
+    await expect(
+      api.importModel({ baseRevision: 0 }),
+    ).resolves.toMatchObject({
+      ok: true,
+      outcome: 'busy',
+      requestId: started.requestId,
+      kind: 'export',
+    })
+    pending.resolve(null)
+    await pending.promise
+    await api.exportScene({ baseRevision: 0, requestId: started.requestId })
+  })
+
+  it('reports busy when another native picker is already open', async () => {
+    const session = new EditorSession(createStaticFixture())
+    const pending = deferred<Uint8Array | null>()
+    const api = createLiveEditorApi({
+      session,
+      exportOptions: { maxBytes: 16 },
+      insertComponentFile: () => pending.promise,
+    })
+
+    const started = await api.insertComponent({ baseRevision: 0 })
+    if (!started.ok || !('outcome' in started)) {
+      throw new Error('expected a pending component insert')
+    }
+    await expect(api.exportScene({ baseRevision: 0 })).resolves.toMatchObject({
+      ok: true,
+      outcome: 'busy',
+      requestId: started.requestId,
+      kind: 'component',
+    })
+    pending.resolve(null)
+    await pending.promise
+    await api.insertComponent({
+      baseRevision: 0,
+      requestId: started.requestId,
+    })
+  })
+
+  it('rejects a poll token with no live delivery', async () => {
+    const session = new EditorSession(createStaticFixture())
+    const api = createLiveEditorApi({ session })
+    await expect(
+      api.exportScene({ baseRevision: 0, requestId: 'export-404' }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
   })
 })
 
@@ -663,6 +968,9 @@ describe('export_scene modes', () => {
     if (!legacy.ok || !explicit.ok) {
       throw new Error('bundled exports must succeed')
     }
+    if (!('glb' in legacy) || !('glb' in explicit)) {
+      throw new Error('bundled exports must be inline')
+    }
     expect(legacy.filename).toBe('Rig fixture.glb')
     expect(explicit.filename).toBe('Rig fixture.glb')
     expect(explicit.glb).toBe(legacy.glb)
@@ -691,6 +999,9 @@ describe('export_scene modes', () => {
     if (!result.ok) {
       throw new Error(result.message)
     }
+    if (!('glb' in result)) {
+      throw new Error('expected an inline GLB export')
+    }
     expect(result.filename).toBe('Rig fixture-model.glb')
     expect(result.revision).toBe(0)
     const { json } = parseGlb(decodeBase64(result.glb))
@@ -717,6 +1028,9 @@ describe('export_scene modes', () => {
     if (!result.ok) {
       throw new Error(result.message)
     }
+    if (!('glb' in result)) {
+      throw new Error('expected an inline GLB export')
+    }
     expect(result.filename).toBe('Rig fixture-animations.glb')
     expect(result.revision).toBe(0)
     const { json } = parseGlb(decodeBase64(result.glb))
@@ -742,6 +1056,9 @@ describe('export_scene modes', () => {
     expect(library.ok).toBe(true)
     if (!library.ok) {
       throw new Error(library.message)
+    }
+    if (!('glb' in library)) {
+      throw new Error('expected an inline GLB export')
     }
     expect(library.filename).toBe('Rig fixture-animations.glb')
     const { json } = parseGlb(decodeBase64(library.glb))
@@ -908,6 +1225,7 @@ describe('emissive strength GLB mapping (M06)', () => {
     const result = await api.exportScene({ baseRevision: 0 })
     expect(result.ok).toBe(true)
     if (!result.ok) throw new Error(result.message)
+    if (!('glb' in result)) throw new Error('expected an inline GLB export')
     const bytes = decodeBase64(result.glb)
     const { json } = parseGlb(bytes)
     const material = json.materials.find(
@@ -979,7 +1297,7 @@ describe('double-sided state in GLB export (M04)', () => {
     const api = createLiveEditorApi({ session })
     const result = await api.exportScene({ baseRevision: 0 })
     expect(result.ok).toBe(true)
-    if (!result.ok) return
+    if (!result.ok || !('glb' in result)) return
     const { json } = parseGlb(decodeBase64(result.glb))
     const byName = (name: string) =>
       json.materials.find((m: Record<string, any>) => m.name === name)!

@@ -1878,6 +1878,7 @@ mod tests {
                 super::super::SceneReplyPayload::Error {
                     code: modler_scene_ipc::codes::INCOMPATIBLE.to_owned(),
                     message: "x".repeat(MAX_RESPONSE_BYTES + 128),
+                    details: None,
                 },
             )
             .unwrap();

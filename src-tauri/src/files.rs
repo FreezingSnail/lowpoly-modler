@@ -185,10 +185,12 @@ fn write_project_atomically(path: &Path, bytes: &[u8]) -> Result<String, String>
     write_staged_atomically(path, |staged_file| staged_file.write_all(bytes))
 }
 
-/// Project saves publish atomically; GLB and sprite-sheet exports keep their
-/// existing direct write.
+/// Project saves and GLB deliveries publish atomically through a sibling
+/// staging file and one rename, so a cancel or write failure never leaves a
+/// partial destination. Sprite-sheet and GIF exports keep their existing
+/// direct write.
 fn write_saved_file(extension: &str, path: &Path, bytes: &[u8]) -> Result<String, String> {
-    if extension == PROJECT_EXTENSION {
+    if extension == PROJECT_EXTENSION || extension == GLB_EXTENSION {
         write_project_atomically(path, bytes)
     } else {
         write_selected(path, bytes)
@@ -487,6 +489,49 @@ mod tests {
     }
 
     #[test]
+    fn glb_write_is_atomic_and_leaves_no_staging_file() {
+        let dir = TestDir::new("glb atomic");
+        let path = dir.0.join("model.glb");
+        std::fs::write(&path, b"old glb").unwrap();
+
+        assert_eq!(
+            write_saved_file(GLB_EXTENSION, &path, b"new glb bytes").unwrap(),
+            "model.glb"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new glb bytes");
+        assert_eq!(dir.entries(), vec!["model.glb".to_string()]);
+    }
+
+    #[test]
+    fn glb_delivery_preserves_the_active_project_destination() {
+        let _guard = ACTIVE_PATH_TEST_LOCK.lock().unwrap();
+        let dir = TestDir::new("glb destination");
+        let project = dir.0.join("model.lowpoly");
+        let glb = dir.0.join("model.glb");
+
+        clear_active_project_path();
+        remember_active_project_path(project.clone());
+        write_saved_file(GLB_EXTENSION, &glb, b"glb bytes").unwrap();
+
+        assert_eq!(current_active_project_path(), Some(project));
+        clear_active_project_path();
+    }
+
+    #[test]
+    fn failed_glb_write_creates_no_destination_or_staging() {
+        let dir = TestDir::new("glb failure");
+        let path = dir.0.join("missing").join("model.glb");
+
+        let result = write_saved_file(GLB_EXTENSION, &path, b"glb");
+        let message = result.unwrap_err();
+        assert!(
+            message.starts_with("Could not write the selected file:"),
+            "unexpected message: {message}"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn reports_the_selected_file_name() {
         assert_eq!(
             display_name(Path::new("/tmp/My Project.lowpoly")),
@@ -495,6 +540,9 @@ mod tests {
     }
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// Serializes tests that mutate the process-wide active destination.
+    static ACTIVE_PATH_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct TestDir(PathBuf);
 
@@ -619,6 +667,7 @@ mod tests {
 
     #[test]
     fn active_project_destination_saves_atomically_and_clears() {
+        let _guard = ACTIVE_PATH_TEST_LOCK.lock().unwrap();
         let dir = TestDir::new("active destination");
         let path = dir.0.join("model.lowpoly");
 

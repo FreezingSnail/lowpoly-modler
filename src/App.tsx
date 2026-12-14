@@ -259,6 +259,7 @@ import {
   saveActiveProjectFileDesktop,
   saveProjectFileDesktop,
   saveGifFileDesktop,
+  saveGlbFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './desktop/projectIo'
 import {
@@ -1018,6 +1019,15 @@ export default function App() {
                   })),
                 )
                 return { files: picked }
+              },
+              // MCP export_scene delivery for an asset above the inline cap:
+              // write the already-encoded bytes through the native save
+              // dialog. No project destination or saved baseline is touched;
+              // the Rust write is atomic so cancel/failure leaves no partial
+              // file. Only the saved display name crosses back.
+              exportGlbFile: async ({ filename, bytes }) => {
+                const saved = await saveGlbFileDesktop(filename, bytes)
+                return saved === null ? null : { filename: saved.filename }
               },
             }
           : {}),

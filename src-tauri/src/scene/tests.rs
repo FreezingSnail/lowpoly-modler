@@ -591,6 +591,7 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             SceneReplyPayload::Error {
                 code: codes::BUSY.to_owned(),
                 message: "busy".to_owned(),
+                details: None,
             },
         )
         .unwrap();

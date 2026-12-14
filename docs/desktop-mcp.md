@@ -9,7 +9,8 @@ stdio MCP helper. The helper exposes eleven scene tools:
 - `render_scene` — one read-only PNG of the committed rest pose or a sampled
   clip frame, pinned to an inspected revision.
 - `export_scene` — one read-only GLB of the committed model, pinned to an
-  inspected revision, in bundled, model-only or animation-library mode.
+  inspected revision, in bundled, model-only or animation-library mode; assets
+  above the inline cap are delivered locally through the native save picker.
 - `save_project` — write the pinned committed document to the active
   project's authorized destination (no dialog, no path returned), with a
   cleared outcome and dirty-baseline report.
@@ -1879,10 +1880,67 @@ The result carries one MCP embedded blob resource with media type
 ```
 
 The base64 GLB is only in the resource block, so a host can save it directly
-without duplicating a large payload in structured content. The embedded asset is
-bounded to 8 MiB before base64 encoding; a larger asset returns
-`scene-too-large` instead of a truncated file. A stale revision, empty scene or
-exporter failure also returns a stable structured error.
+without duplicating a large payload in structured content. The inline asset is
+bounded to 8,388,608 bytes (8 MiB) before base64 encoding. A payload exactly at
+the limit still uses this legacy inline shape.
+
+#### Native delivery above the limit
+
+On the desktop app, a larger GLB is delivered through the editor-owned native
+save picker instead of failing or crossing the protocol. The bytes stay local:
+export still runs against the pinned committed snapshot, then the start call
+returns a bounded pending outcome and the picker writes the file atomically.
+Poll with **exactly** `{baseRevision, requestId}` (any `baseRevision`; the pin
+guards only the start) until a terminal outcome is delivered; each token
+delivers exactly once and a duplicate or unknown token returns
+`invalid-arguments`.
+
+```json
+{ "baseRevision": 3 }
+```
+
+```json
+{
+  "ok": true,
+  "outcome": "pending",
+  "revision": 3,
+  "generation": "doc#1.2.4.0",
+  "filename": "Colony.glb",
+  "mediaType": "model/gltf-binary",
+  "byteLength": 8638260,
+  "requestId": "export-1"
+}
+```
+
+```json
+{ "baseRevision": 3, "requestId": "export-1" }
+```
+
+```json
+{
+  "ok": true,
+  "outcome": "delivered",
+  "revision": 3,
+  "generation": "doc#1.2.4.0",
+  "filename": "Colony final.glb",
+  "mediaType": "model/gltf-binary",
+  "byteLength": 8638260,
+  "requestId": "export-1"
+}
+```
+
+Terminal outcomes are `delivered` (saved display name), `canceled`, `failed`
+(fixed path-free `error`), and `stale` (the project was replaced while the
+picker was open; the new project is untouched). A start while another native
+picker (open, import, component or export) holds the single slot returns
+`{ok:true,outcome:"busy",requestId,kind}` and opens no second dialog. No
+filesystem path is accepted or returned; only a display filename may appear.
+A canceled or failed write leaves no partial destination, and the active
+project save destination and saved baseline are never changed. Without a
+desktop host, an oversized GLB keeps the legacy `scene-too-large` error.
+
+A stale revision, empty scene or exporter failure also returns a stable
+structured error.
 
 ### Save the active project
 
@@ -2195,14 +2253,14 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the eleven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end (or `frame` alone to sample every clip with per-clip clamping). For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the eleven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end (or `frame` alone to sample every clip with per-clip clamping). For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. To poll an oversized native delivery, send exactly `{baseRevision, requestId}` with no other fields; a duplicate or unknown token is invalid. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |
 | `shared-rig-changed` | The declared Shared Rig no longer matches the live hierarchy, so its stable export paths cannot be promised. | Recapture the rig under a new namespace, inspect again, then retry. |
 | `render-failed` | The offscreen renderer could not produce a PNG. | Retry; if it persists, inspect and restart the host. |
 | `export-failed` | The GLB exporter could not encode the committed document. | Retry; if it persists, inspect and restart the host. |
-| `scene-too-large` | The encoded result exceeds the scene response bound, or the GLB exceeds the 8 MiB embedded export limit. | Request a smaller render size or simplify the project. |
+| `scene-too-large` | The encoded result exceeds the scene response bound, or an oversized GLB was requested where no desktop native-delivery host is available. | Request a smaller render size, simplify the project, or run the desktop app to deliver a large GLB through the native save picker. |
 | `unknown-clip` | A detail keys query, or an animation-library `clipIds` entry, names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |

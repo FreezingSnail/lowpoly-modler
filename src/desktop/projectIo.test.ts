@@ -13,6 +13,7 @@ import {
   restoreActiveProjectFileDesktop,
   saveActiveProjectFileDesktop,
   saveGifFileDesktop,
+  saveGlbFileDesktop,
   saveProjectFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './projectIo'
@@ -359,5 +360,33 @@ describe('saveGifFileDesktop', () => {
     await expect(
       saveGifFileDesktop('Crate project-Walk.gif', gif),
     ).rejects.toThrow('Could not save GIF')
+  })
+})
+
+describe('saveGlbFileDesktop', () => {
+  const bytes = new Uint8Array([1, 2, 3, 4])
+
+  it('writes already-encoded GLB bytes through the native save command', async () => {
+    invokeMock.mockResolvedValue('Colony.glb')
+
+    const saved = await saveGlbFileDesktop('Colony.glb', bytes)
+
+    expect(invokeMock).toHaveBeenCalledWith('save_glb_file', {
+      suggestedName: 'Colony.glb',
+      bytes: [1, 2, 3, 4],
+    })
+    expect(saved).toEqual({ filename: 'Colony.glb', bytes })
+  })
+
+  it('returns null for a canceled picker and propagates write failures', async () => {
+    invokeMock.mockResolvedValueOnce(null)
+    await expect(saveGlbFileDesktop('Colony.glb', bytes)).resolves.toBeNull()
+
+    invokeMock.mockRejectedValueOnce(
+      'Could not write the selected file: denied',
+    )
+    await expect(saveGlbFileDesktop('Colony.glb', bytes)).rejects.toThrow(
+      'Could not write the selected file: denied',
+    )
   })
 })

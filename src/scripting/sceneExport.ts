@@ -16,8 +16,10 @@
  *
  * The suggested filename and media type are produced here so a host can save
  * the artifact without supplying any filesystem destination. The embedded GLB
- * is bounded well below the native scene IPC ceiling; an oversize asset is
- * reported as a stable `scene-too-large` failure instead of being truncated.
+ * is bounded well below the native scene IPC ceiling. The live API keeps the
+ * legacy `scene-too-large` failure when no desktop host is available, and
+ * otherwise hands the same encoded bytes to the editor-owned native save
+ * picker as a bounded pending/poll delivery (see `SceneExportDeliveryResult`).
  */
 
 import type { ProjectDocument } from '../editor/document'
@@ -56,6 +58,16 @@ export type SceneExportFailureCode =
   | 'export-failed'
   | 'scene-too-large'
 
+/** Delivery outcome kinds for an oversized desktop export. */
+export type SceneExportDeliveryOutcome =
+  | 'pending'
+  | 'delivered'
+  | 'canceled'
+  | 'failed'
+  | 'busy'
+  | 'stale'
+  | 'unsupported-host'
+
 /** The three revision-pinned GLB shapes accepted by `export_scene`. */
 export const SCENE_EXPORT_MODES: readonly GlbExportMode[] = [
   'model-with-animations',
@@ -83,6 +95,12 @@ export interface SceneExportRequest {
    * export and is incompatible.
    */
   rootGroupId?: string
+  /**
+   * Opaque poll token for an oversized desktop delivery. Present only on a
+   * `{baseRevision, requestId}` poll request; every start-only field is
+   * rejected alongside it.
+   */
+  requestId?: string
 }
 
 /** Successful export result carried over the scene IPC and MCP boundary. */
@@ -104,7 +122,36 @@ export interface SceneExportFailure {
   message: string
 }
 
-export type SceneExportResult = SceneExportSuccess | SceneExportFailure
+/**
+ * Bounded pending/poll result for an oversized GLB delivered through the
+ * editor-owned native save picker. The payload never crosses the protocol:
+ * only a fixed outcome, the suggested/saved display name, media type and
+ * exact byte count are reported. No filesystem path is ever included.
+ */
+export interface SceneExportDeliveryResult {
+  ok: true
+  outcome: SceneExportDeliveryOutcome
+  /** Current session revision when the outcome was decided. */
+  revision: number
+  /** Opaque project generation token; a replacement changes it. */
+  generation: string
+  /** Suggested name while pending, saved display name after delivery. */
+  filename?: string
+  mediaType?: typeof SCENE_EXPORT_MEDIA_TYPE
+  /** Exact exported GLB byte count, untouched by delivery. */
+  byteLength?: number
+  /** Minted token for `pending` and every terminal outcome. */
+  requestId?: string
+  /** Owning picker kind when another native picker blocks the start. */
+  kind?: 'open' | 'import' | 'component' | 'export'
+  /** Fixed, path-free text on `failed` only. */
+  error?: string
+}
+
+export type SceneExportResult =
+  | SceneExportSuccess
+  | SceneExportFailure
+  | SceneExportDeliveryResult
 
 /** Typed failure thrown by the export helper before it reaches the IPC. */
 export class SceneExportError extends Error {
@@ -122,7 +169,13 @@ export interface SceneExportOptions {
   maxBytes?: number
 }
 
-const REQUEST_FIELDS = new Set(['baseRevision', 'mode', 'clipIds', 'rootGroupId'])
+const REQUEST_FIELDS = new Set([
+  'baseRevision',
+  'mode',
+  'clipIds',
+  'rootGroupId',
+  'requestId',
+])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -161,6 +214,32 @@ export function parseSceneExportRequest(value: unknown): SceneExportRequest {
     throw invalidArguments(
       'export_scene.baseRevision must be a non-negative JavaScript-safe integer.',
     )
+  }
+
+  // Poll shape: exactly {baseRevision, requestId}. Every start-only field is
+  // rejected so a poll can never begin a second export or reroute its mode.
+  if (value.requestId !== undefined) {
+    const keys = Object.keys(value)
+    if (
+      keys.length !== 2 ||
+      !keys.includes('baseRevision') ||
+      !keys.includes('requestId')
+    ) {
+      throw invalidArguments(
+        'export_scene.requestId may only be supplied as exactly {baseRevision, requestId}.',
+      )
+    }
+    const requestId = value.requestId
+    if (
+      typeof requestId !== 'string' ||
+      requestId.length === 0 ||
+      requestId.length > 128
+    ) {
+      throw invalidArguments(
+        'export_scene.requestId must be a nonempty string of at most 128 characters.',
+      )
+    }
+    return { baseRevision, requestId }
   }
 
   let mode: GlbExportMode | undefined
@@ -368,18 +447,29 @@ function sceneExportErrorFrom(error: SharedRigExportError): SceneExportError {
   }
 }
 
+/** One encoded, unbounded GLB artifact shared by inline and native delivery. */
+export interface SceneExportArtifact {
+  revision: number
+  filename: string
+  mediaType: typeof SCENE_EXPORT_MEDIA_TYPE
+  byteLength: number
+  /** Exact GLB bytes; never serialized into a scene response here. */
+  bytes: Uint8Array
+}
+
 /**
- * Export one committed document as a bounded base64 GLB.
+ * Encode one committed document as a GLB without applying a size cap.
  *
  * The request revision must already match the editor revision; the live API
- * owns that check so an export cannot race with a committed edit.
+ * owns that check so an export cannot race with a committed edit. This is the
+ * shared encoder behind both the bounded inline response and the oversized
+ * native-delivery path, so the two always produce identical bytes.
  */
-export async function exportSceneGlb(
+export async function buildSceneGlb(
   document: ProjectDocument,
   revision: number,
   request: SceneExportRequest,
-  options: SceneExportOptions = {},
-): Promise<SceneExportSuccess> {
+): Promise<SceneExportArtifact> {
   const mode: GlbExportMode = request.mode ?? 'model-with-animations'
 
   // Scoped static-group export: derive the scoped document first (rig
@@ -405,8 +495,6 @@ export async function exportSceneGlb(
       'The committed project has no visible geometry to export.',
     )
   }
-
-  const maxBytes = options.maxBytes ?? MAX_SCENE_EXPORT_BYTES
 
   // The legacy baseRevision-only request calls the exporter exactly as
   // before, so its bytes stay identical to the pre-mode bundled export.
@@ -440,19 +528,43 @@ export async function exportSceneGlb(
     )
   }
 
-  if (bytes.byteLength > maxBytes) {
+  return {
+    revision,
+    filename: glbFileName(document.name, mode),
+    mediaType: SCENE_EXPORT_MEDIA_TYPE,
+    byteLength: bytes.byteLength,
+    bytes: new Uint8Array(bytes),
+  }
+}
+
+/**
+ * Export one committed document as a bounded base64 GLB.
+ *
+ * A payload above the inline cap returns the legacy `scene-too-large` failure.
+ * The live API calls {@link buildSceneGlb} directly so an oversized desktop
+ * export can instead be delivered through the editor-owned native picker.
+ */
+export async function exportSceneGlb(
+  document: ProjectDocument,
+  revision: number,
+  request: SceneExportRequest,
+  options: SceneExportOptions = {},
+): Promise<SceneExportSuccess> {
+  const artifact = await buildSceneGlb(document, revision, request)
+  const maxBytes = options.maxBytes ?? MAX_SCENE_EXPORT_BYTES
+  if (artifact.byteLength > maxBytes) {
     throw new SceneExportError(
       'scene-too-large',
-      `The encoded GLB is ${bytes.byteLength} bytes, above the ${maxBytes}-byte export limit.`,
+      `The encoded GLB is ${artifact.byteLength} bytes, above the ${maxBytes}-byte export limit.`,
     )
   }
 
   return {
     ok: true,
-    revision,
-    filename: glbFileName(document.name, mode),
-    mediaType: SCENE_EXPORT_MEDIA_TYPE,
-    byteLength: bytes.byteLength,
-    glb: bytesToBase64(new Uint8Array(bytes)),
+    revision: artifact.revision,
+    filename: artifact.filename,
+    mediaType: artifact.mediaType,
+    byteLength: artifact.byteLength,
+    glb: bytesToBase64(artifact.bytes),
   }
 }

@@ -297,7 +297,7 @@ describe('weld-parts through the live editor API', () => {
 
       const exported = await api.exportScene({ baseRevision: session.revision })
       expect(exported.ok).toBe(true)
-      if (!exported.ok) return
+      if (!exported.ok || !('glb' in exported)) return
       expect(exported.mediaType).toBe('model/gltf-binary')
       const bytes = Buffer.from(exported.glb, 'base64')
       expect(bytes.byteLength).toBe(exported.byteLength)
