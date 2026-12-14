@@ -3667,6 +3667,8 @@ function inspectNodeMetadata(
 export function inspectInstanceLinks(
   document: ProjectDocument,
 ): InstanceInspectionRow[] {
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.inspectionPasses += 1
+  const signatureCache = createSourceSignatureCache('inspection')
   const sorted = [...(document.instanceLinks ?? [])].sort((a, b) =>
     a.copyRootId < b.copyRootId ? -1 : a.copyRootId > b.copyRootId ? 1 : 0,
   )
@@ -3676,7 +3678,7 @@ export function inspectInstanceLinks(
   for (const part of document.parts) {
     for (const face of part.mesh.faces) faceIds.add(face.id)
   }
-  return sorted.map((link) => {
+  const rows = sorted.map((link) => {
     const sourceMissing = !groupIds.has(link.sourceGroupId)
     const copyMissing = !groupIds.has(link.copyRootId)
     const mappedMissing =
@@ -3686,7 +3688,11 @@ export function inspectInstanceLinks(
     if (sourceMissing || copyMissing || mappedMissing) {
       status = 'broken'
     } else {
-      const current = instanceSourceSignature(document, link.sourceGroupId)
+      const current = cachedInstanceSourceSignature(
+        document,
+        link.sourceGroupId,
+        signatureCache,
+      )
       status = current === link.signature ? 'current' : 'stale'
     }
     return {
@@ -3706,6 +3712,8 @@ export function inspectInstanceLinks(
         .sort(),
     }
   })
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.inspectionRows += rows.length
+  return rows
 }
 
 function inspectInstances(
@@ -5385,6 +5393,142 @@ type ChangeIdListKey = (typeof CHANGE_ID_LIST_KEYS)[number]
 
 type ChangeEvent = 'created' | 'modified' | 'removed'
 
+/**
+ * Process-local deterministic work counters for the Meridian load and
+ * lighting performance regressions (5az/7s9/p4t). Counters are test and
+ * probe seams only; they never change behavior.
+ */
+export interface LiveEditorPerformanceCounters {
+  sourceSignatureCalls: number
+  sourceSignatureComputations: number
+  sourceSignatureCacheHits: number
+  sourceSignatureMissing: number
+  inspectionPasses: number
+  inspectionRows: number
+  inspectionSourceSignatureComputations: number
+  inspectionSourceSignatureCacheHits: number
+  propagationCalls: number
+  propagationSkippedUnchanged: number
+  propagationRefreshes: number
+  propagationSourceSignatureComputations: number
+  propagationSourceSignatureCacheHits: number
+  refreshSourceSignatureComputations: number
+  refreshSourceSignatureCacheHits: number
+  changeEntryFastPaths: number
+  changeEntryFullPaths: number
+  changeEntryFaceMapBuilds: number
+  changeEntryRecordJsonComparisons: number
+  changeEntryTexturePixelScans: number
+}
+
+const OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS: LiveEditorPerformanceCounters = {
+  sourceSignatureCalls: 0,
+  sourceSignatureComputations: 0,
+  sourceSignatureCacheHits: 0,
+  sourceSignatureMissing: 0,
+  inspectionPasses: 0,
+  inspectionRows: 0,
+  inspectionSourceSignatureComputations: 0,
+  inspectionSourceSignatureCacheHits: 0,
+  propagationCalls: 0,
+  propagationSkippedUnchanged: 0,
+  propagationRefreshes: 0,
+  propagationSourceSignatureComputations: 0,
+  propagationSourceSignatureCacheHits: 0,
+  refreshSourceSignatureComputations: 0,
+  refreshSourceSignatureCacheHits: 0,
+  changeEntryFastPaths: 0,
+  changeEntryFullPaths: 0,
+  changeEntryFaceMapBuilds: 0,
+  changeEntryRecordJsonComparisons: 0,
+  changeEntryTexturePixelScans: 0,
+}
+
+function emptyPerformanceCounters(): LiveEditorPerformanceCounters {
+  return {
+    sourceSignatureCalls: 0,
+    sourceSignatureComputations: 0,
+    sourceSignatureCacheHits: 0,
+    sourceSignatureMissing: 0,
+    inspectionPasses: 0,
+    inspectionRows: 0,
+    inspectionSourceSignatureComputations: 0,
+    inspectionSourceSignatureCacheHits: 0,
+    propagationCalls: 0,
+    propagationSkippedUnchanged: 0,
+    propagationRefreshes: 0,
+    propagationSourceSignatureComputations: 0,
+    propagationSourceSignatureCacheHits: 0,
+    refreshSourceSignatureComputations: 0,
+    refreshSourceSignatureCacheHits: 0,
+    changeEntryFastPaths: 0,
+    changeEntryFullPaths: 0,
+    changeEntryFaceMapBuilds: 0,
+    changeEntryRecordJsonComparisons: 0,
+    changeEntryTexturePixelScans: 0,
+  }
+}
+
+/** Reset counters (tests/probes only); never affects live state. */
+export function resetLiveEditorPerformanceCounters(): void {
+  Object.assign(
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS,
+    emptyPerformanceCounters(),
+  )
+}
+
+/** Snapshot of deterministic work counters (tests/probes only). */
+export function readLiveEditorPerformanceCounters(): LiveEditorPerformanceCounters {
+  return { ...OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS }
+}
+
+type SourceSignatureScope = 'inspection' | 'propagation' | 'refresh'
+
+interface SourceSignatureSnapshot {
+  groups: readonly ProjectDocument['groups'][number][]
+  parts: readonly PartRecord[]
+  textures: ReadonlyArray<ProjectDocument['textures'][number] | undefined>
+}
+
+interface SourceSignatureCacheEntry extends SourceSignatureSnapshot {
+  document: ProjectDocument
+  signature: string | null
+}
+
+interface SourceSignatureCache {
+  scope: SourceSignatureScope
+  entries: Map<string, SourceSignatureCacheEntry[]>
+}
+
+function createSourceSignatureCache(
+  scope: SourceSignatureScope,
+): SourceSignatureCache {
+  return { scope, entries: new Map() }
+}
+
+function recordSourceSignatureCacheHit(cache: SourceSignatureCache): void {
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureCacheHits += 1
+  if (cache.scope === 'inspection') {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.inspectionSourceSignatureCacheHits += 1
+  } else if (cache.scope === 'propagation') {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.propagationSourceSignatureCacheHits += 1
+  } else {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.refreshSourceSignatureCacheHits += 1
+  }
+}
+
+function recordSourceSignatureComputation(cache: SourceSignatureCache): void {
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureCalls += 1
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureComputations += 1
+  if (cache.scope === 'inspection') {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.inspectionSourceSignatureComputations += 1
+  } else if (cache.scope === 'propagation') {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.propagationSourceSignatureComputations += 1
+  } else {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.refreshSourceSignatureComputations += 1
+  }
+}
+
 function jsonEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
@@ -5395,16 +5539,20 @@ type TextureRecordOf = ProjectDocument['textures'][number]
 function textureRecordChanged(
   before: TextureRecordOf,
   after: TextureRecordOf,
+  compareJson: (left: unknown, right: unknown) => boolean,
 ): boolean {
   if (
     before.ownerPartId !== after.ownerPartId ||
     before.width !== after.width ||
     before.height !== after.height ||
     before.kind !== after.kind ||
-    !jsonEqual(before.source, after.source) ||
+    !compareJson(before.source, after.source) ||
     before.pixels.length !== after.pixels.length
   ) {
     return true
+  }
+  if (before.pixels.length > 0) {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.changeEntryTexturePixelScans += 1
   }
   for (let index = 0; index < before.pixels.length; index += 1) {
     if (before.pixels[index] !== after.pixels[index]) {
@@ -5430,6 +5578,39 @@ function faceRecordsOf(document: ProjectDocument): Map<string, LocatedFaceRecord
 }
 
 /**
+ * Empty journal entry with the exact serialized byte accounting of a full
+ * diff that found no changes.
+ */
+function emptyChangeEntry(
+  fromRevision: number,
+  toRevision: number,
+): ChangeJournalEntry {
+  const entry: Omit<ChangeJournalEntry, 'bytes'> = {
+    fromRevision,
+    toRevision,
+    createdPartIds: [],
+    modifiedPartIds: [],
+    removedPartIds: [],
+    createdGroupIds: [],
+    modifiedGroupIds: [],
+    removedGroupIds: [],
+    createdClipIds: [],
+    modifiedClipIds: [],
+    removedClipIds: [],
+    createdFaceIds: [],
+    modifiedFaceIds: [],
+    removedFaceIds: [],
+    createdTextureIds: [],
+    modifiedTextureIds: [],
+    removedTextureIds: [],
+    paintChanges: [],
+    keyChanges: [],
+    sharedRigChanged: false,
+  }
+  return { ...entry, bytes: utf8ByteLength(JSON.stringify(entry)) }
+}
+
+/**
  * Diff two consecutive committed snapshots into one journal entry. Modified
  * means present on both sides with different JSON content (part/group/clip
  * records, face records plus owning part), with two content rules JSON
@@ -5438,6 +5619,11 @@ function faceRecordsOf(document: ProjectDocument): Map<string, LocatedFaceRecord
  * frames created, modified or deleted in this step. Over-reporting a
  * modification is safe (the caller refetches); under-reporting is not, so
  * comparisons err toward `modified`.
+ *
+ * Presentation-only commits keep the immutable parts, groups, clips,
+ * textures and sharedRig references identical. That fast path returns the
+ * empty entry directly without building face maps, comparing per-record
+ * JSON or scanning texture pixels.
  */
 function buildChangeEntry(
   before: ProjectDocument,
@@ -5445,6 +5631,23 @@ function buildChangeEntry(
   fromRevision: number,
   toRevision: number,
 ): ChangeJournalEntry {
+  if (
+    before.parts === after.parts &&
+    before.groups === after.groups &&
+    before.clips === after.clips &&
+    before.textures === after.textures &&
+    before.sharedRig === after.sharedRig
+  ) {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.changeEntryFastPaths += 1
+    return emptyChangeEntry(fromRevision, toRevision)
+  }
+
+  let recordJsonComparisons = 0
+  const compareJson = (left: unknown, right: unknown): boolean => {
+    recordJsonComparisons += 1
+    return jsonEqual(left, right)
+  }
+
   const modifiedIds = <T extends { id: string }>(
     beforeRecords: readonly T[],
     afterRecords: readonly T[],
@@ -5453,7 +5656,7 @@ function buildChangeEntry(
     const modified: string[] = []
     for (const record of afterRecords) {
       const previous = beforeById.get(record.id)
-      if (previous !== undefined && !jsonEqual(previous, record)) {
+      if (previous !== undefined && !compareJson(previous, record)) {
         modified.push(record.id)
       }
     }
@@ -5482,7 +5685,10 @@ function buildChangeEntry(
   const modifiedTextureIds: string[] = []
   for (const texture of after.textures) {
     const previous = beforeTextures.get(texture.id)
-    if (previous !== undefined && textureRecordChanged(previous, texture)) {
+    if (
+      previous !== undefined &&
+      textureRecordChanged(previous, texture, compareJson)
+    ) {
       modifiedTextureIds.push(texture.id)
     }
   }
@@ -5490,6 +5696,7 @@ function buildChangeEntry(
 
   const beforeFaces = faceRecordsOf(before)
   const afterFaces = faceRecordsOf(after)
+  const faceMapBuilds = 2
   const createdFaceIds: string[] = []
   const modifiedFaceIds: string[] = []
   const paintChanges: SceneInspectionPaintChange[] = []
@@ -5501,17 +5708,17 @@ function buildChangeEntry(
     }
     const faceChanged =
       previous.partId !== located.partId ||
-      !jsonEqual(previous.face, located.face) ||
+      !compareJson(previous.face, located.face) ||
       (located.face.textureId !== null &&
         changedTextureIds.has(located.face.textureId))
     if (faceChanged) {
       modifiedFaceIds.push(faceId)
     }
     const paintChanged =
-      !jsonEqual(previous.face.baseColor, located.face.baseColor) ||
+      !compareJson(previous.face.baseColor, located.face.baseColor) ||
       previous.face.textureId !== located.face.textureId ||
       previous.face.slot !== located.face.slot ||
-      !jsonEqual(previous.face.uvs, located.face.uvs) ||
+      !compareJson(previous.face.uvs, located.face.uvs) ||
       (located.face.textureId !== null &&
         changedTextureIds.has(located.face.textureId))
     if (paintChanged) {
@@ -5559,7 +5766,7 @@ function buildChangeEntry(
         if (
           previousKey === undefined ||
           nextKey === undefined ||
-          !jsonEqual(previousKey, nextKey)
+          !compareJson(previousKey, nextKey)
         ) {
           frames.push(frame)
         }
@@ -5593,6 +5800,10 @@ function buildChangeEntry(
     keyChanges,
     sharedRigChanged: sharedRigChangedBetween(before, after),
   }
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.changeEntryFullPaths += 1
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.changeEntryFaceMapBuilds += faceMapBuilds
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.changeEntryRecordJsonComparisons +=
+    recordJsonComparisons
   return { ...entry, bytes: utf8ByteLength(JSON.stringify(entry)) }
 }
 
@@ -13339,13 +13550,11 @@ function applyDuplicateGroup(
  * part meshes), computed in document order so equal sources always
  * sign equal and any source edit below the root changes the digest.
  */
-function instanceSourceSignature(
+function computeInstanceSourceSignature(
   document: ProjectDocument,
   sourceGroupId: string,
-): string | null {
-  const root = document.groups.find((group) => group.id === sourceGroupId)
-  if (root === undefined) return null
-  const subtree = collectGroupSubtree(document, root.id)
+  subtree: ReturnType<typeof collectGroupSubtree>,
+): string {
   return sha256HexDigest(canonicalJson({
     sourceGroupId,
     groups: subtree.groups,
@@ -13376,6 +13585,142 @@ function instanceSourceSignature(
       }
     }),
   }))
+}
+
+function instanceSourceSignature(
+  document: ProjectDocument,
+  sourceGroupId: string,
+): string | null {
+  const root = document.groups.find((group) => group.id === sourceGroupId)
+  if (root === undefined) {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureCalls += 1
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureMissing += 1
+    return null
+  }
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureCalls += 1
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureComputations += 1
+  return computeInstanceSourceSignature(
+    document,
+    sourceGroupId,
+    collectGroupSubtree(document, root.id),
+  )
+}
+
+function collectSourceSignatureSnapshot(
+  document: ProjectDocument,
+  subtree: ReturnType<typeof collectGroupSubtree>,
+): SourceSignatureSnapshot {
+  const textures: Array<ProjectDocument['textures'][number] | undefined> = []
+  for (const part of subtree.parts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId === null || face.slot === null) continue
+      textures.push(document.textures.find((t) => t.id === face.textureId))
+    }
+  }
+  return { groups: subtree.groups, parts: subtree.parts, textures }
+}
+
+function sameSourceSignatureSnapshot(
+  entry: SourceSignatureSnapshot,
+  snapshot: SourceSignatureSnapshot,
+): boolean {
+  if (
+    entry.groups.length !== snapshot.groups.length ||
+    entry.parts.length !== snapshot.parts.length ||
+    entry.textures.length !== snapshot.textures.length
+  ) {
+    return false
+  }
+  for (let index = 0; index < entry.groups.length; index += 1) {
+    if (entry.groups[index] !== snapshot.groups[index]) return false
+  }
+  for (let index = 0; index < entry.parts.length; index += 1) {
+    if (entry.parts[index] !== snapshot.parts[index]) return false
+  }
+  for (let index = 0; index < entry.textures.length; index += 1) {
+    if (entry.textures[index] !== snapshot.textures[index]) return false
+  }
+  return true
+}
+
+/**
+ * Per-pass shared signature cache (5az): one cache lives only for one
+ * inspection or propagation call, keyed by source group plus the immutable
+ * identity of every input the digest reads (subtree group/part records and
+ * the mapped textures whose pixels enter the canonical form). Old, candidate
+ * and refreshed document snapshots stay distinct because their source input
+ * references are compared, not just the source group id.
+ */
+function cachedInstanceSourceSignature(
+  document: ProjectDocument,
+  sourceGroupId: string,
+  cache: SourceSignatureCache,
+): string | null {
+  const entries = cache.entries.get(sourceGroupId)
+  if (entries !== undefined) {
+    for (const entry of entries) {
+      if (entry.document === document) {
+        recordSourceSignatureCacheHit(cache)
+        return entry.signature
+      }
+    }
+  }
+  const root = document.groups.find((group) => group.id === sourceGroupId)
+  if (root === undefined) {
+    if (entries !== undefined) {
+      for (const entry of entries) {
+        if (
+          entry.signature === null &&
+          entry.groups.length === 0 &&
+          entry.parts.length === 0 &&
+          entry.textures.length === 0
+        ) {
+          entry.document = document
+          recordSourceSignatureCacheHit(cache)
+          return null
+        }
+      }
+    }
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureCalls += 1
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.sourceSignatureMissing += 1
+    const entry: SourceSignatureCacheEntry = {
+      document,
+      groups: [],
+      parts: [],
+      textures: [],
+      signature: null,
+    }
+    if (entries === undefined) {
+      cache.entries.set(sourceGroupId, [entry])
+    } else {
+      entries.push(entry)
+    }
+    return null
+  }
+  const subtree = collectGroupSubtree(document, root.id)
+  const snapshot = collectSourceSignatureSnapshot(document, subtree)
+  if (entries !== undefined) {
+    for (const entry of entries) {
+      if (entry.signature !== null && sameSourceSignatureSnapshot(entry, snapshot)) {
+        entry.document = document
+        recordSourceSignatureCacheHit(cache)
+        return entry.signature
+      }
+    }
+  }
+  recordSourceSignatureComputation(cache)
+  const signature = computeInstanceSourceSignature(document, sourceGroupId, subtree)
+  const entry: SourceSignatureCacheEntry = {
+    document,
+    ...snapshot,
+    signature,
+  }
+  if (entries === undefined) {
+    cache.entries.set(sourceGroupId, [entry])
+  } else {
+    entries.push(entry)
+  }
+  return signature
 }
 
 /**
@@ -23829,6 +24174,7 @@ function applyRefreshInstances(
   index: number,
   viewState: PartViewState,
   affected: MutableAffected,
+  sourceSignatureCache?: SourceSignatureCache,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
   const links = working.instanceLinks ?? []
@@ -23856,6 +24202,8 @@ function applyRefreshInstances(
   if (selected.length === 0) {
     return working
   }
+  const signatureCache =
+    sourceSignatureCache ?? createSourceSignatureCache('refresh')
 
   const mismatch = (link: InstanceLinkRecord, detail: string): never =>
     fail(
@@ -24115,7 +24463,11 @@ function applyRefreshInstances(
     const removedDestGroupIds = removedSourceIds
       .map((sourceId) => link.nodeIds[sourceId])
       .filter((destId) => working.groups.some((group) => group.id === destId))
-    const signature = instanceSourceSignature(working, link.sourceGroupId)
+    const signature = cachedInstanceSourceSignature(
+      working,
+      link.sourceGroupId,
+      signatureCache,
+    )
     if (signature === null) {
       mismatch(link, `source group "${link.sourceGroupId}" is missing`)
     }
@@ -24535,11 +24887,30 @@ function propagateLinkedCopies(
 ): ProjectDocument {
   const links = before.instanceLinks
   if (links === undefined || links.length === 0) return after
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.propagationCalls += 1
+  if (
+    before.parts === after.parts &&
+    before.groups === after.groups &&
+    before.textures === after.textures &&
+    before.instanceLinks === after.instanceLinks
+  ) {
+    OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.propagationSkippedUnchanged += 1
+    return after
+  }
+  const signatureCache = createSourceSignatureCache('propagation')
   let result = after
   for (const link of links) {
-    const beforeSignature = instanceSourceSignature(before, link.sourceGroupId)
+    const beforeSignature = cachedInstanceSourceSignature(
+      before,
+      link.sourceGroupId,
+      signatureCache,
+    )
     if (beforeSignature === null || beforeSignature !== link.signature) continue
-    const afterSignature = instanceSourceSignature(result, link.sourceGroupId)
+    const afterSignature = cachedInstanceSourceSignature(
+      result,
+      link.sourceGroupId,
+      signatureCache,
+    )
     if (afterSignature === null || afterSignature === beforeSignature) continue
     try {
       result = applyRefreshInstances(
@@ -24548,7 +24919,9 @@ function propagateLinkedCopies(
         -1,
         viewState,
         newMutableAffected(),
+        signatureCache,
       )
+      OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.propagationRefreshes += 1
     } catch (error) {
       if (error instanceof EditPlanError) {
         throw new EditPlanError({

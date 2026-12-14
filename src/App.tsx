@@ -5870,12 +5870,21 @@ export default function App() {
   }
 
   const partsTreeIndex = useMemo(() => indexPartsTree(document), [document])
+  // p4t: status rows depend only on the immutable link/group/part/texture
+  // inputs; presentation-only revisions keep those references, so reuse the
+  // rows instead of rebuilding them (and recomputing source signatures).
   const instanceRowsByCopyRoot = useMemo(
     () =>
       new Map(
         inspectInstanceLinks(document).map((row) => [row.copyRootId, row] as const),
       ),
-    [document],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      document.instanceLinks,
+      document.groups,
+      document.parts,
+      document.textures,
+    ],
   )
   const instanceRolesByGroup = useMemo(
     () => instanceLinksByGroup(document),
