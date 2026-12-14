@@ -24,6 +24,7 @@ import type {
   CompactEditBatchResult,
   BulkEditPreviewResult,
   DeleteGroupPreviewResult,
+  SocketFitPreviewResult,
   EditBatchAffectedIds,
   EditBatchEnvelope,
   EditBatchPreflightQuery,
@@ -151,6 +152,7 @@ import type {
   GroupRecord,
   MappedFace,
   JsonRecord,
+  NodeRecord,
   PartRecord,
   PointLightRecord,
   ProjectDocument,
@@ -243,6 +245,7 @@ import {
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { planFitPartBetween } from '../scene/fitBetween'
+import { planSocketFit } from '../scene/socketFit'
 import {
   buildGeneratedPart,
   countGeneratedMeshInput,
@@ -1067,9 +1070,9 @@ export interface LiveEditorApi {
   inspect(): SceneInspection
   /**
    * Read one summary, scoped parts/faces, geometry budgets, simplify-preview,
-   * edit-batch-preflight, changes-since-revision, clip, key, lighting,
-   * face-paint, intersections, shared-rig or part-topology page at the committed
-   * revision. Invalid arguments and stale cursors throw a typed
+   * edit-batch-preflight, socket-fit, changes-since-revision, clip, key,
+   * lighting, face-paint, intersections, shared-rig or part-topology page at
+   * the committed revision. Invalid arguments and stale cursors throw a typed
    * `InspectionError`.
    */
   inspectDetails(value: unknown): SceneInspectionQueryResult
@@ -3673,6 +3676,14 @@ export function inspectInstanceLinks(
       signature: link.signature,
       nodeCount: Object.keys(link.nodeIds).length,
       faceCount: Object.keys(link.faceIds).length,
+      paintOverrideCount: Object.values(link.paintOverrides ?? {}).reduce(
+        (total, faceIds) => total + faceIds.length,
+        0,
+      ),
+      paintOverridePartIds: Object.entries(link.paintOverrides ?? {})
+        .filter(([, faceIds]) => faceIds.length > 0)
+        .map(([partId]) => partId)
+        .sort(),
     }
   })
 }
@@ -4299,6 +4310,71 @@ function inspectDeleteGroupPreview(
     lockedNodeCount: lockedNodeIds.length,
     blockers,
     deletable: blockers.length === 0,
+  }
+}
+
+/**
+ * Read-only socket-fit preview (2qk.1). Resolves both socket groups and
+ * the explicit moving assembly exactly like the snap-sockets command,
+ * then reports pre-fit distance/angle/span differences and the solved
+ * parent-local pose. Locked moving assemblies report a typed failure the
+ * command would also refuse. Nothing is mutated and no cursor is involved.
+ */
+function inspectSocketFit(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'socket-fit' }>,
+  partViewState: PartViewState,
+): SocketFitPreviewResult {
+  const rootNode = findNode(document, query.movingRootId)
+  if (rootNode !== undefined) {
+    const lockBlock = nodeLockedBlock(document, rootNode.id, partViewState)
+    if (lockBlock !== null) {
+      return {
+        kind: 'socket-fit',
+        revision,
+        ok: false,
+        code: 'part-locked',
+        field: 'movingRootId',
+        message: lockBlock.message,
+      }
+    }
+  }
+  const plan = planSocketFit(document, {
+    movingRootId: query.movingRootId,
+    movingSocketId: query.movingSocketId,
+    targetSocketId: query.targetSocketId,
+    ...(query.rollDegrees !== undefined
+      ? { rollDegrees: query.rollDegrees }
+      : {}),
+    ...(query.offset !== undefined ? { offset: query.offset } : {}),
+  })
+  if (!plan.ok) {
+    return {
+      kind: 'socket-fit',
+      revision,
+      ok: false,
+      code: plan.code,
+      field: plan.field,
+      message: plan.message,
+    }
+  }
+  return {
+    kind: 'socket-fit',
+    revision,
+    ok: true,
+    movingRootId: plan.movingRootId,
+    movingSocketId: plan.movingSocketId,
+    targetSocketId: plan.targetSocketId,
+    movingRole: plan.movingRole,
+    targetRole: plan.targetRole,
+    distanceM: plan.distanceM,
+    angleDegrees: plan.angleDegrees,
+    span: plan.span,
+    rollDegrees: plan.rollDegrees,
+    plan: plan.plan,
+    changed: plan.changed,
+    residual: plan.residual,
   }
 }
 
@@ -9391,6 +9467,124 @@ function applyFitBetween(
  * with reconstruction verification (relative 1e-6) before anything is
  * written, so rejected attachments leave the hierarchy unchanged.
  */
+/**
+ * Mate two authored sockets by moving one explicit assembly root (2qk.1
+ * snap-sockets). The shared pure planner resolves both socket frames,
+ * applies the documented mating axis/roll/offset convention, converts
+ * through the working parent frame and verifies the reconstruction at the
+ * authored scale before anything is written. `fitRevision` must equal the
+ * batch base revision, matching the `socket-fit` preview pin.
+ */
+function applySnapSockets(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'snap-sockets' }>,
+  index: number,
+  baseRevision: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  if (command.fitRevision > baseRevision) {
+    fail(
+      issue(
+        'invalid-preview-revision',
+        `${commandPath}.fitRevision`,
+        index,
+        'fitRevision',
+        `fitRevision ${command.fitRevision} is ahead of baseRevision ${baseRevision}; run socket-fit at the current revision first`,
+      ),
+    )
+  }
+  if (command.fitRevision < baseRevision) {
+    fail(
+      issue(
+        'stale-preview',
+        `${commandPath}.fitRevision`,
+        index,
+        'fitRevision',
+        `fitRevision ${command.fitRevision} is stale; the socket-fit preview was taken at an older revision than baseRevision ${baseRevision} — re-run socket-fit`,
+      ),
+    )
+  }
+
+  const rootPart = working.parts.find(
+    (part) => part.id === command.movingRootId,
+  )
+  const rootGroup = working.groups.find(
+    (group) => group.id === command.movingRootId,
+  )
+  if (rootPart === undefined && rootGroup === undefined) {
+    fail(
+      issue(
+        'unknown-moving-root',
+        `${commandPath}.movingRootId`,
+        index,
+        'movingRootId',
+        `unknown moving assembly root "${command.movingRootId}"`,
+      ),
+    )
+  }
+  const root: NodeRecord = rootPart ?? rootGroup!
+  requireUnlocked(
+    nodeLockedBlock(working, root.id, viewState),
+    commandPath,
+    index,
+    'movingRootId',
+  )
+
+  const result = planSocketFit(working, {
+    movingRootId: command.movingRootId,
+    movingSocketId: command.movingSocketId,
+    targetSocketId: command.targetSocketId,
+    ...(command.rollDegrees !== undefined
+      ? { rollDegrees: command.rollDegrees }
+      : {}),
+    ...(command.offset !== undefined ? { offset: command.offset } : {}),
+  })
+  if (!result.ok) {
+    fail(
+      issue(
+        result.code,
+        `${commandPath}.${result.field}`,
+        index,
+        result.field,
+        result.message,
+      ),
+    )
+  }
+  if (!result.changed) {
+    return working
+  }
+  recordAffected(affected, rootPart !== undefined ? 'part' : 'group', root.id)
+  return rootPart !== undefined
+    ? {
+        ...working,
+        parts: working.parts.map((part) =>
+          part.id === rootPart.id
+            ? {
+                ...part,
+                position: result.plan.position,
+                rotation: result.plan.rotation,
+                scale: result.plan.scale,
+              }
+            : part,
+        ),
+      }
+    : {
+        ...working,
+        groups: working.groups.map((group) =>
+          group.id === rootGroup!.id
+            ? {
+                ...group,
+                position: result.plan.position,
+                rotation: result.plan.rotation,
+                scale: result.plan.scale,
+              }
+            : group,
+        ),
+      }
+}
+
 function applyAttachToNode(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'attach-to-node' }>,
@@ -22662,6 +22856,18 @@ function linkedInstanceGuard(
       if (copyId !== link.copyRootId) descendantRoot.set(copyId, link.copyRootId)
     }
   }
+  // I09: mapped copy faces with a stored paint override are authored
+  // per-instance; their paint operations are allowed while every other
+  // linked descendant edit stays guarded.
+  const overriddenCopyFaceIds = new Set<string>()
+  for (const link of links) {
+    const overriddenSourceFaceIds = new Set(
+      Object.values(link.paintOverrides ?? {}).flat(),
+    )
+    for (const [sourceFaceId, copyFaceId] of Object.entries(link.faceIds)) {
+      if (overriddenSourceFaceIds.has(sourceFaceId)) overriddenCopyFaceIds.add(copyFaceId)
+    }
+  }
   const reject = (nodeId: string, field: string, rootId: string): never =>
     fail(
       issue(
@@ -22683,6 +22889,7 @@ function linkedInstanceGuard(
   }
   const checkFace = (faceId: string | undefined, field: string): void => {
     if (faceId === undefined) return
+    if (overriddenCopyFaceIds.has(faceId)) return
     const located = locateFace(working, faceId)
     if (located !== null) checkNode(working.parts[located.partIndex].id, field, false)
   }
@@ -22693,6 +22900,8 @@ function linkedInstanceGuard(
   const checkSelector = (selector: FaceSelector): void => {
     const matches = resolveFaceSelector(working, selector, commandPath, index)
     for (const match of matches) {
+      const faceId = working.parts[match.partIndex].mesh.faces[match.faceIndex]?.id
+      if (faceId !== undefined && overriddenCopyFaceIds.has(faceId)) continue
       checkNode(working.parts[match.partIndex].id, 'selector', false)
     }
   }
@@ -22706,6 +22915,8 @@ function linkedInstanceGuard(
     case 'make-unique':
     case 'assign-material':
     case 'detach-material':
+    case 'set-instance-paint-override':
+    case 'clear-instance-paint-override':
       return
     // Root placement family: the copy root itself is allowed.
     case 'transform-group':
@@ -22889,6 +23100,11 @@ function linkedInstanceGuard(
     case 'transform-uv':
       checkNode(command.partId, 'partId', false)
       return
+    case 'snap-sockets':
+      checkNode(command.movingRootId, 'movingRootId', true)
+      checkNode(command.movingSocketId, 'movingSocketId', true)
+      checkNode(command.targetSocketId, 'targetSocketId', true)
+      return
     case 'add-part':
     case 'create-group':
     case 'create-socket':
@@ -22979,6 +23195,219 @@ function linkedInstanceGuard(
     }
     default:
       return
+  }
+}
+
+/**
+ * Resolve one per-copy paint override target (I09): a mapped destination
+ * face of the selected link, keyed back to its source part and face
+ * identity. Returns null when the face is not a mapped copy face of that
+ * link (unknown, foreign or stale correspondence).
+ */
+function mappedInstanceFace(
+  document: ProjectDocument,
+  link: InstanceLinkRecord,
+  destFaceId: string,
+): {
+  sourcePartId: string
+  sourceFaceId: string
+  destPartId: string
+} | null {
+  const located = locateFace(document, destFaceId)
+  if (located === null) return null
+  const destPartId = document.parts[located.partIndex].id
+  const partEntry = Object.entries(link.nodeIds).find(
+    ([sourceId, copyId]) =>
+      copyId === destPartId && document.parts.some((part) => part.id === sourceId),
+  )
+  if (partEntry === undefined) return null
+  const sourceFaceId = Object.entries(link.faceIds).find(
+    ([, copyFaceId]) => copyFaceId === destFaceId,
+  )?.[0]
+  if (sourceFaceId === undefined) return null
+  const sourcePart = document.parts.find((part) => part.id === partEntry[0])
+  if (sourcePart === undefined) return null
+  if (!sourcePart.mesh.faces.some((face) => face.id === sourceFaceId)) return null
+  return { sourcePartId: sourcePart.id, sourceFaceId, destPartId }
+}
+
+/** Sort + dedupe one override face list (stable storage form). */
+function normalizedOverrideFaceIds(faceIds: readonly string[]): string[] {
+  return [...new Set(faceIds)].sort()
+}
+
+/** Rebuild one link with the given paint overrides; empty maps are omitted. */
+function linkWithPaintOverrides(
+  link: InstanceLinkRecord,
+  paintOverrides: Record<string, string[]>,
+): InstanceLinkRecord {
+  const entries = Object.entries(paintOverrides)
+    .map(([partId, faceIds]) => [partId, normalizedOverrideFaceIds(faceIds)] as const)
+    .filter(([, faceIds]) => faceIds.length > 0)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+  if (entries.length === 0) {
+    const { paintOverrides: _removed, ...rest } = link
+    void _removed
+    return rest
+  }
+  return { ...link, paintOverrides: Object.fromEntries(entries) }
+}
+
+/**
+ * `set-instance-paint-override` (I09): protect mapped copy faces from
+ * source paint propagation, storing source part/face identity in the link.
+ */
+function applySetInstancePaintOverride(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-instance-paint-override' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const links = working.instanceLinks ?? []
+  const linkIndex = links.findIndex(
+    (link) =>
+      link.copyRootId === command.copyRootId ||
+      Object.values(link.nodeIds).includes(command.copyRootId) ||
+      Object.values(link.faceIds).includes(command.copyRootId),
+  )
+  if (linkIndex < 0) {
+    fail(
+      issue(
+        'unknown-instance',
+        `${commandPath}.copyRootId`,
+        index,
+        'copyRootId',
+        `no linked instance contains "${command.copyRootId}"`,
+      ),
+    )
+  }
+  const link = links[linkIndex]
+  const nextOverrides: Record<string, string[]> = {}
+  for (const [partId, faceIds] of Object.entries(link.paintOverrides ?? {})) {
+    nextOverrides[partId] = [...faceIds]
+  }
+  command.faceIds.forEach((faceId, faceIndex) => {
+    const path = `${commandPath}.faceIds[${faceIndex}]`
+    const located = locateFace(working, faceId)
+    if (located === null) {
+      fail(issue('unknown-face', path, index, 'faceIds', `unknown face "${faceId}"`))
+    }
+    const face = located!.face
+    const identity = mappedInstanceFace(working, link, faceId)
+    if (identity === null) {
+      fail(
+        issue(
+          'foreign-face',
+          path,
+          index,
+          'faceIds',
+          `face "${faceId}" is not a mapped copy face of linked instance "${link.copyRootId}"`,
+        ),
+      )
+    }
+    if (face.textureId === null || face.slot === null) {
+      fail(
+        issue(
+          'unmapped-face',
+          path,
+          index,
+          'faceIds',
+          `face "${faceId}" is not mapped; per-copy paint requires an existing face region`,
+        ),
+      )
+    }
+    const list = nextOverrides[identity!.sourcePartId] ?? []
+    list.push(identity!.sourceFaceId)
+    nextOverrides[identity!.sourcePartId] = list
+    recordAffected(affected, 'face', faceId)
+    recordAffected(affected, 'part', identity!.destPartId)
+  })
+  const nextLink = linkWithPaintOverrides(link, nextOverrides)
+  if (JSON.stringify(nextLink.paintOverrides ?? {}) === JSON.stringify(link.paintOverrides ?? {})) {
+    return working
+  }
+  recordAffected(affected, 'group', link.copyRootId)
+  return {
+    ...working,
+    instanceLinks: links.map((candidate, candidateIndex) =>
+      candidateIndex === linkIndex ? nextLink : candidate,
+    ),
+  }
+}
+
+/**
+ * `clear-instance-paint-override` (I09): release paint protection without
+ * touching texels; omitted faceIds clears every override on the link.
+ */
+function applyClearInstancePaintOverride(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'clear-instance-paint-override' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const links = working.instanceLinks ?? []
+  const linkIndex = links.findIndex(
+    (link) =>
+      link.copyRootId === command.copyRootId ||
+      Object.values(link.nodeIds).includes(command.copyRootId) ||
+      Object.values(link.faceIds).includes(command.copyRootId),
+  )
+  if (linkIndex < 0) {
+    fail(
+      issue(
+        'unknown-instance',
+        `${commandPath}.copyRootId`,
+        index,
+        'copyRootId',
+        `no linked instance contains "${command.copyRootId}"`,
+      ),
+    )
+  }
+  const link = links[linkIndex]
+  const nextOverrides: Record<string, string[]> = {}
+  for (const [partId, faceIds] of Object.entries(link.paintOverrides ?? {})) {
+    nextOverrides[partId] = [...faceIds]
+  }
+  if (command.faceIds === undefined) {
+    for (const partId of Object.keys(nextOverrides)) delete nextOverrides[partId]
+    for (const destFaceId of Object.values(link.faceIds)) {
+      recordAffected(affected, 'face', destFaceId)
+    }
+  } else {
+    command.faceIds.forEach((faceId, faceIndex) => {
+      const path = `${commandPath}.faceIds[${faceIndex}]`
+      const identity = mappedInstanceFace(working, link, faceId)
+      const list = identity === null ? undefined : nextOverrides[identity.sourcePartId]
+      if (identity === null || list === undefined || !list.includes(identity.sourceFaceId)) {
+        fail(
+          issue(
+            'unknown-face',
+            path,
+            index,
+            'faceIds',
+            `face "${faceId}" has no paint override on linked instance "${link.copyRootId}"`,
+          ),
+        )
+      }
+      nextOverrides[identity!.sourcePartId] = list!.filter(
+        (candidate) => candidate !== identity!.sourceFaceId,
+      )
+      recordAffected(affected, 'face', faceId)
+      recordAffected(affected, 'part', identity!.destPartId)
+    })
+  }
+  const nextLink = linkWithPaintOverrides(link, nextOverrides)
+  if (JSON.stringify(nextLink.paintOverrides ?? {}) === JSON.stringify(link.paintOverrides ?? {})) {
+    return working
+  }
+  recordAffected(affected, 'group', link.copyRootId)
+  return {
+    ...working,
+    instanceLinks: links.map((candidate, candidateIndex) =>
+      candidateIndex === linkIndex ? nextLink : candidate,
+    ),
   }
 }
 
@@ -23087,6 +23516,8 @@ function applyRefreshInstances(
       destRect: { x: number; y: number; width: number; height: number }
       sourceTexture: ProjectDocument['textures'][number]
       sourceRect: { x: number; y: number; width: number; height: number }
+      sourcePartId: string
+      sourceFaceId: string
     }>
     addedGroups: Array<{ destId: string; source: GroupRecord }>
     addedParts: Array<{ destId: string; source: PartRecord }>
@@ -23134,6 +23565,48 @@ function applyRefreshInstances(
     const mappedParentOf = (sourceParentId: string | null): string | null => {
       if (sourceParentId === null) return null
       return link.nodeIds[sourceParentId] ?? addedDestIdBySourceId.get(sourceParentId) ?? null
+    }
+    // I09 paint overrides: every stored source part+face identity must still
+    // resolve to a live source face, a mapped destination face and a
+    // representable rect. Orphans reject explicitly instead of silently
+    // dropping authored paint.
+    const overrideKeys = new Set<string>()
+    const conflict = (detail: string): never =>
+      fail(
+        issue(
+          'paint-override-conflict',
+          `${commandPath}.copyRootId`,
+          index,
+          'copyRootId',
+          `linked instance "${link.copyRootId}" paint override cannot refresh: ${detail}`,
+        ),
+      )
+    for (const [sourcePartId, overrideFaceIds] of Object.entries(link.paintOverrides ?? {})) {
+      const sourcePart = subtree.parts.find((part) => part.id === sourcePartId)
+      if (sourcePart === undefined) {
+        conflict(`source part "${sourcePartId}" is missing`)
+      }
+      if (link.nodeIds[sourcePartId] === undefined) {
+        conflict(`source part "${sourcePartId}" has no destination mapping`)
+      }
+      for (const sourceFaceId of overrideFaceIds) {
+        const sourceFace = sourcePart!.mesh.faces.find((face) => face.id === sourceFaceId)
+        if (sourceFace === undefined) {
+          conflict(`source face "${sourceFaceId}" is missing`)
+        }
+        if (sourceFace!.textureId === null || sourceFace!.slot === null) {
+          conflict(`source face "${sourceFaceId}" is no longer mapped`)
+        }
+        const destFaceId = link.faceIds[sourceFaceId]
+        if (destFaceId === undefined) {
+          conflict(`source face "${sourceFaceId}" has no destination face`)
+        }
+        const destFace = locateFace(working, destFaceId!)?.face
+        if (destFace === undefined || destFace.textureId === null || destFace.slot === null) {
+          conflict(`copy face "${destFaceId}" is missing or unmapped`)
+        }
+        overrideKeys.add(`${sourcePartId}\u0000${sourceFaceId}`)
+      }
     }
     const groupUpdates: RefreshPlan['groupUpdates'] = []
     const partUpdates: RefreshPlan['partUpdates'] = []
@@ -23233,14 +23706,23 @@ function applyRefreshInstances(
             sourceRect.width !== destRect.width ||
             sourceRect.height !== destRect.height
           ) {
+            if (overrideKeys.has(`${source.id}\u0000${sourceFace.id}`)) {
+              conflict(
+                `face "${sourceFace.id}" paint rects are not representable after the UV change`,
+              )
+            }
             mismatch(link, `face "${sourceFace.id}" paint rects are unrepresentable (size mismatch)`)
           }
-          paintJobs.push({
-            destTextureId: destTexture!.id,
-            destRect: { ...destRect! },
-            sourceTexture: sourceTexture!,
-            sourceRect: { ...sourceRect! },
-          })
+          if (!overrideKeys.has(`${source.id}\u0000${sourceFace.id}`)) {
+            paintJobs.push({
+              destTextureId: destTexture!.id,
+              destRect: { ...destRect! },
+              sourceTexture: sourceTexture!,
+              sourceRect: { ...sourceRect! },
+              sourcePartId: source.id,
+              sourceFaceId: sourceFace.id,
+            })
+          }
         }
       }
       // Per-survivor face-set equality, both directions (repair): the
@@ -23473,16 +23955,22 @@ function applyRefreshInstances(
         survivingFaceIds[sourceFaceId] = destFaceId
       }
     }
-    refreshedLinks.set(plan.link.copyRootId, {
-      sourceGroupId: plan.link.sourceGroupId,
-      copyRootId: plan.link.copyRootId,
-      signature: plan.signature,
-      nodeIds: { ...survivingNodeIds, ...addedNodeIds },
-      faceIds: { ...survivingFaceIds, ...addedFaceIds },
-      ...(plan.link.materialOverrides === undefined
-        ? {}
-        : { materialOverrides: { ...plan.link.materialOverrides } }),
-    })
+    refreshedLinks.set(
+      plan.link.copyRootId,
+      linkWithPaintOverrides(
+        {
+          sourceGroupId: plan.link.sourceGroupId,
+          copyRootId: plan.link.copyRootId,
+          signature: plan.signature,
+          nodeIds: { ...survivingNodeIds, ...addedNodeIds },
+          faceIds: { ...survivingFaceIds, ...addedFaceIds },
+          ...(plan.link.materialOverrides === undefined
+            ? {}
+            : { materialOverrides: { ...plan.link.materialOverrides } }),
+        },
+        plan.link.paintOverrides ?? {},
+      ),
+    )
   }
 
   // I06 paint: copy mapped slot pixels source→destination into cloned
@@ -23730,6 +24218,8 @@ function applyPlannedCommand(
       return applyCreateGroup(working, command, index, affected)
     case 'create-socket':
       return applyCreateSocket(working, command, index, viewState, affected)
+    case 'snap-sockets':
+      return applySnapSockets(working, command, index, baseRevision, viewState, affected)
     case 'reparent-node':
       return applyReparentNode(working, command, index, viewState, affected)
     case 'transform-group':
@@ -23864,6 +24354,10 @@ function applyPlannedCommand(
       return applyRefreshInstances(working, command, index, viewState, affected)
     case 'set-instance-material-override':
       return applySetInstanceMaterialOverride(working, command, index, affected)
+    case 'set-instance-paint-override':
+      return applySetInstancePaintOverride(working, command, index, affected)
+    case 'clear-instance-paint-override':
+      return applyClearInstancePaintOverride(working, command, index, affected)
     case 'scatter-parts':
       return applyScatterParts(working, command, index, viewState, affected)
     case 'create-arc':
@@ -25543,6 +26037,14 @@ export function createLiveEditorApi(
         case 'delete-group-preview':
           // Inventory and lock state are read-only; nothing is applied.
           return inspectDeleteGroupPreview(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          )
+        case 'socket-fit':
+          // Same pure planner as snap-sockets; lock state is read-only.
+          return inspectSocketFit(
             document,
             revision,
             query,

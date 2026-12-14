@@ -1456,6 +1456,21 @@ payload, pass exactly one other `query` object:
 { "query": { "kind": "asset-check", "rootGroupId": "root-splitter", "limits": { "maxSpanM": 1.8 } } }
 ```
 
+```json
+{ "query": { "kind": "socket-fit", "movingRootId": "group-shuttle", "movingSocketId": "socket-shuttle-hitch", "targetSocketId": "socket-dock-mount", "rollDegrees": 90, "offset": { "x": 0, "y": 0.05, "z": 0 } } }
+```
+
+A socket-fit result resolves two validated socket groups and an explicit
+moving assembly and reports the current `distanceM` and `angleDegrees`
+correction, the authored `span` values (with a null difference when either
+`spanM` is missing), the solved parent-local `plan` (authored scale
+preserved) and the verified post-fit `residual`; failures carry a typed
+code such as `role-mismatch`, `target-in-moving-subtree`,
+`animated-target` or `part-locked`. Mating convention: socket local +Y is
+the mating axis, the frames mate anti-parallel, `rollDegrees` turns about
+that normal (0 aligns +X) and `offset` clears in target-socket axes. Echo
+the returned revision as `fitRevision` on `snap-sockets`.
+
 An asset-check result reports `pass` (true unless any check fails),
 the root profile's `assetId` (or null), bounded `checks`
 (`ground-contacts`, `named-descendants`, `unique-sockets`,

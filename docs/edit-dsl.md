@@ -3331,6 +3331,44 @@ One undo step; reports the new group and its parent.
 }
 ```
 
+### `snap-sockets`
+
+Mate two authored socket groups by moving one explicit assembly root.
+Resolve `movingRootId` (part or group), `movingSocketId` and
+`targetSocketId` against validated `extras.socket` groups, then place the
+moving root so its socket frame mates with the target. The documented
+convention: a socket's local **+Y is the mating axis**; the two socket
+frames mate anti-parallel (a proper 180° flip about the socket's local X);
+`rollDegrees` (finite, default 0) then turns about the moving socket's own
++Y with 0 aligning the moving +X to the target +X; `offset` (finite vec3,
+default zero) clears in the **target socket's local axes**. The moving root
+is translated and rotated rigidly in its parent frame, preserving its
+authored scale, pivot, descendants and unrelated keys. `fitRevision` must
+equal the batch `baseRevision` and comes from a `socket-fit` query.
+
+Refusals: `unknown-moving-root`, `unknown-socket`,
+`moving-socket-outside-root` (the moving socket must sit inside the moving
+root), `target-in-moving-subtree` (a target inside the moving subtree would
+move with the fit), `role-mismatch` (only `mount`/`hitch` pair, or
+same-role `placement`/`ground-contact`), `animated-target` (keyed moving
+root, socket or target frames), `transform-not-representable` (mirrored,
+sheared or singular frames, or a pose the authored scale cannot reproduce
+in the parent frame) and `part-locked` for locked moving assemblies.
+`fitRevision` older than `baseRevision` rejects `stale-preview`; ahead
+rejects `invalid-preview-revision`. One undo step; reports the moved root.
+
+```json
+{
+  "type": "snap-sockets",
+  "movingRootId": "group-shuttle",
+  "movingSocketId": "socket-shuttle-hitch",
+  "targetSocketId": "socket-dock-mount",
+  "fitRevision": 8,
+  "rollDegrees": 90,
+  "offset": { "x": 0, "y": 0.05, "z": 0 }
+}
+```
+
 ### `recolor-faces`
 
 Recolour many faces atomically through one reusable bounded

@@ -104,14 +104,17 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * and reject those fields explicitly. Version 24 adds opt-in procedural
  * recipe records (`recipes`, VUB.4) and the radial-assembly recipe kind
  * (VUB.5, same field); older versions omit and reject the field explicitly,
- * so ordinary projects stay byte-identical below it.
+ * so ordinary projects stay byte-identical below it. Version 25 adds
+ * per-instance paint overrides (`paintOverrides` inside link records, I09);
+ * older versions omit and reject the field explicitly, so projects without
+ * them stay byte-identical below it.
  */
-export const PROJECT_FORMAT_VERSION = 24
+export const PROJECT_FORMAT_VERSION = 25
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -169,9 +172,10 @@ export interface ProjectManifest {
    */
   presentation?: ProjectPresentation
   /**
-   * Source links for linked static copies (I03). Only version 18
+   * Source links for linked static copies (I03). Only version 18+
    * manifests written by this codec carry it; older versions reject
-   * the field explicitly.
+   * the field explicitly. Version 25 adds per-instance paint overrides
+   * inside link records.
    */
   instanceLinks?: InstanceLinkRecord[]
   /**
@@ -892,6 +896,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 21 ||
     formatVersion === 22 ||
     formatVersion === 23 ||
+    formatVersion === 24 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1036,6 +1041,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 21 ||
     formatVersion === 22 ||
     formatVersion === 23 ||
+    formatVersion === 24 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1543,6 +1549,37 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
             pushIssue(issues, `${path}.materialOverrides`, 'expected a record of replacement material ids')
           }
         }
+        if (link.paintOverrides !== undefined) {
+          if (knownFormatVersion && formatVersion < 25) {
+            pushIssue(
+              issues,
+              `${path}.paintOverrides`,
+              `paint overrides require formatVersion 25, received ${formatVersion}`,
+            )
+          }
+          if (!isRecord(link.paintOverrides)) {
+            pushIssue(issues, `${path}.paintOverrides`, 'expected a paintOverrides record')
+          } else {
+            for (const [sourcePartId, faceIds] of Object.entries(link.paintOverrides)) {
+              if (sourcePartId.length === 0) {
+                pushIssue(issues, `${path}.paintOverrides`, 'expected non-empty source part ids')
+                continue
+              }
+              if (
+                !Array.isArray(faceIds) ||
+                faceIds.some(
+                  (faceId: unknown) => typeof faceId !== 'string' || faceId.length === 0,
+                )
+              ) {
+                pushIssue(
+                  issues,
+                  `${path}.paintOverrides.${sourcePartId}`,
+                  'expected an array of source face ids',
+                )
+              }
+            }
+          }
+        }
       })
     }
   }
@@ -1832,6 +1869,12 @@ export function serializeProjectManifest(
     (link) => link.materialOverrides !== undefined && Object.keys(link.materialOverrides).length > 0,
   )
 
+  const hasPaintOverrides = (document.instanceLinks ?? []).some(
+    (link) =>
+      link.paintOverrides !== undefined &&
+      Object.values(link.paintOverrides).some((faceIds) => faceIds.length > 0),
+  )
+
   const hasPointLights = (document.presentation?.pointLights?.length ?? 0) > 0
 
   const hasStartupCamera = document.presentation?.defaultCameraId !== undefined
@@ -1844,7 +1887,9 @@ export function serializeProjectManifest(
 
   const hasRecipes = (document.recipes?.length ?? 0) > 0
 
-  const formatVersion: ProjectFormatVersion = hasRecipes
+  const formatVersion: ProjectFormatVersion = hasPaintOverrides
+    ? 25
+    : hasRecipes
     ? 24
     : hasShadingProfile
     ? 23

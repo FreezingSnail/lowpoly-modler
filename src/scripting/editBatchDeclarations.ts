@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 65 commands (migrated in
+ * command-field metadata of all 66 commands (migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -1516,6 +1516,64 @@ export const SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION: EditCommandDeclaration 
   ],
   description:
     'Sets or clears one per-instance named-material override on a linked copy (I07): faces of this copy whose source counterpart is bound to sourceMaterialId resolve to replacementMaterialId instead, applied immediately and re-applied last on refresh-instances. Persisted by source material id in the link record (manifest v19); other copies and the source keep their bindings. Missing source/replacement materials reject unknown-material before any write; unknown instances reject unknown-instance. One undo step.',
+}
+
+/**
+ * `set-instance-paint-override` (I09): protect mapped copy faces from
+ * source paint propagation so each linked copy can carry its own sign.
+ * Persisted by source part and face identity in the link record.
+ */
+export const SET_INSTANCE_PAINT_OVERRIDE_DECLARATION: EditCommandDeclaration = {
+  type: 'set-instance-paint-override',
+  schemaName: 'setInstancePaintOverride',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-instance-paint-override' },
+    {
+      name: 'copyRootId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Linked instance whose faces become locally painted (copy root id, or any mapped copy node/face id of that instance). Unknown/unlinked targets reject unknown-instance.',
+    },
+    {
+      name: 'faceIds',
+      required: true,
+      kind: 'faceIdList',
+      description:
+        'One to 64 distinct mapped copy face ids of this instance. Faces outside the instance reject foreign-face; already-solid faces reject unmapped-face; unmapped or unknown faces reject unknown-face.',
+    },
+  ],
+  description:
+    'Marks mapped copy faces as per-instance painted (I09): their destination slot pixels then survive refresh-instances while every other mapped face keeps following the source, all through the existing face regions and paint operations. The link stores the selection by source part and source face id (manifest v25), independent of any shared viewport texture cache. Texture paint outranks named-material overrides on those faces (mapped appearance precedence is unchanged). Overrides whose source identity disappears reject refresh with paint-override-conflict instead of silently dropping paint. Other copies and the source are untouched; one undo step restores the previous selection (an identical selection is a no-op).',
+}
+
+/**
+ * `clear-instance-paint-override` (I09): release per-instance paint
+ * protection. Pixels stay in place until the next refresh; omitted
+ * `faceIds` clears the whole instance.
+ */
+export const CLEAR_INSTANCE_PAINT_OVERRIDE_DECLARATION: EditCommandDeclaration = {
+  type: 'clear-instance-paint-override',
+  schemaName: 'clearInstancePaintOverride',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'clear-instance-paint-override' },
+    {
+      name: 'copyRootId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Linked instance to release (copy root id, or any mapped copy node/face id of that instance). Unknown/unlinked targets reject unknown-instance.',
+    },
+    {
+      name: 'faceIds',
+      required: false,
+      kind: 'faceIdList',
+      description:
+        'Optional 1..64 distinct mapped copy face ids to release; omitted clears every paint override on the instance. Faces outside the live override set reject unknown-face.',
+    },
+  ],
+  description:
+    'Clears per-instance paint protection on a linked copy (I09): listed faces follow the source again on the next refresh and omitted faceIds clears the whole instance. Pixels are not rewritten until refresh, so one undo restores the selection without losing texels; stale faces reject unknown-face before any write. Other copies and the source are untouched.',
 }
 
 /**
@@ -5398,6 +5456,47 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
     'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
 }
 
+/**
+ * `snap-sockets`: mate two authored socket groups by moving one explicit
+ * assembly root (2qk.1). The mating convention lives in
+ * `src/scene/socketFit.ts`; this declaration is the wire shape shared by
+ * the runtime validator and the generated schema.
+ */
+export const SNAP_SOCKETS_DECLARATION: EditCommandDeclaration = {
+  type: 'snap-sockets',
+  schemaName: 'snapSockets',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'snap-sockets' },
+    { name: 'movingRootId', required: true, kind: 'referenceId' },
+    { name: 'movingSocketId', required: true, kind: 'referenceId' },
+    { name: 'targetSocketId', required: true, kind: 'referenceId' },
+    {
+      name: 'fitRevision',
+      required: true,
+      kind: 'integer',
+      minimum: 0,
+      description:
+        'Revision returned by the matching socket-fit preview. Must equal the batch baseRevision (older rejects stale-preview; ahead rejects invalid-preview-revision).',
+    },
+    {
+      name: 'rollDegrees',
+      required: false,
+      kind: 'number',
+      description:
+        'Roll about the moving socket local +Y mating normal after the normal flip; finite, default 0 aligns the moving +X with the target +X.',
+    },
+    {
+      name: 'offset',
+      required: false,
+      kind: 'vec3',
+      description:
+        'Clearance translation in the target socket local axes (finite, default zero), applied before the moving assembly is placed.',
+    },
+  ],
+  description:
+    'Mates the moving assembly root to a target socket by aligning the two authored socket frames with the documented mating convention (socket local +Y is the mating axis, axes anti-parallel at roll 0, optional roll about that normal, optional offset in target-socket axes). The moving root is translated and rotated rigidly in its own parent space, preserving its authored scale, pivot, descendants and unrelated keys. Both ids must be validated socket groups (unknown-socket); the moving socket must sit inside movingRootId (moving-socket-outside-root); the target must not sit inside the moving subtree (target-in-moving-subtree); roles must mate under mount/hitch or same-role placement/ground-contact (role-mismatch); keyed moving/socket/target frames reject animated-target; mirrored, sheared or singular frames reject transform-not-representable. fitRevision must match the batch baseRevision. One undo step; reports the moved assembly root.',
+}
+
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_PART_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -5485,6 +5584,8 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   MAKE_UNIQUE_DECLARATION,
   REFRESH_INSTANCES_DECLARATION,
   SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION,
+  SET_INSTANCE_PAINT_OVERRIDE_DECLARATION,
+  CLEAR_INSTANCE_PAINT_OVERRIDE_DECLARATION,
   ALLOCATE_FACE_REGION_DECLARATION,
   RANDOMIZE_VERTICES_DECLARATION,
   TAPER_PART_DECLARATION,
@@ -5511,6 +5612,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   DELETE_GROUP_DECLARATION,
   BULK_EDIT_PARTS_DECLARATION,
   DETAIL_PRESET_DECLARATION,
+  SNAP_SOCKETS_DECLARATION,
 ]
 
 /**
@@ -5876,6 +5978,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     rule: 'groupId must be unused across parts and groups (duplicate-id); parentGroupId must name an existing group (unknown-group; a part id rejects with invalid-parent); the socket name must be unique among sockets in the same top-level root subtree (duplicate-socket-name); spanM, when present, must be finite and > 0 (invalid-span); locked parents (self, ancestors, locked descendants) reject with part-locked. The created group is empty with unit scale and zero pivot.',
   },
   {
+    command: 'snap-sockets',
+    rule: 'movingRootId must name an existing part or group (unknown-moving-root); both socket ids must name groups carrying valid extras.socket (unknown-socket); movingSocketId must sit inside movingRootId (moving-socket-outside-root); targetSocketId must not sit inside the moving subtree (target-in-moving-subtree); roles must mate under the mount/hitch pair or same-role placement/ground-contact (role-mismatch); keyed moving-root ancestors or socket ancestors reject animated-target; mirrored, sheared or singular socket/parent frames reject transform-not-representable at the authored scale; locked moving assemblies and locked descendants reject with part-locked. fitRevision must equal baseRevision (older rejects stale-preview; ahead rejects invalid-preview-revision). The moving root keeps its authored scale, pivot and descendants; one undo step.',
+  },
+  {
     command: 'project-uv',
     rule: 'partId must name an existing part (unknown-part; a group id reports it is a group, not a part); a locked part rejects with part-locked on partId. textureId must name an existing texture (missing-texture) that is not a shared atlas page (atlas-texture-target); rect is an exact integer {x,y,width,height} record with x,y >= 0 and width,height >= 1 (invalid-paint-region) lying fully inside the texture (invalid-paint-region on rect at planning). faceIds must hold 1-256 distinct ids (invalid-face-ids at shape validation), each naming a face on that part in the working document (unknown-face; a face owned by another part gets a distinct message) that is solid or already arbitrarily mapped onto the target sheet (mismatched-sheet otherwise, including atlas-slot faces). plane must be XY, XZ or ZY (invalid-plane); flips must be booleans (invalid-flip). A face whose projected extent on a plane axis is zero rejects with collapsed-face on faceIds[i]; a zero shared extent rejects with zero-extent. Mapping: one shared projected AABB; norm per axis (flipU mirrors normU); px = rect.x + normU*(rect.width-1) + 0.5; py = rect.y + (flipV ? normV : 1-normV)*(rect.height-1) + 0.5 (positive second axis up by default); uv = (px/texW, py/texH). Pixels are never touched; the texture id is reported only when a solid face newly references it. A linked texture\'s UV signature changes on commit, ending its live link through the coordinator\'s existing observe/invalidate protocol; a rejected batch leaves the signature (and link) untouched.',
   },
@@ -5916,8 +6022,16 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     rule: 'copyRootId must resolve to a live link (copy root or any mapped copy node/face id) or reject unknown-instance on copyRootId. sourceMaterialId and (when non-null) replacementMaterialId must name existing named materials or reject unknown-material on the offending field before any write; null replacement clears the override. The override is stored on the link by source material id, applied immediately to this copy\'s faces (re-resolved from current source bindings) and re-applied last on refresh-instances; other copies and the source keep their bindings. One undo step.',
   },
   {
+    command: 'set-instance-paint-override',
+    rule: 'copyRootId must resolve to a live link (copy root or any mapped copy node/face id) or reject unknown-instance on copyRootId. faceIds must hold 1-64 distinct mapped copy face ids of that instance: a face outside the link rejects foreign-face; a solid/unmapped face rejects unmapped-face; an unknown face rejects unknown-face, all before any write. The override is stored on the link as source part id -> source face ids (manifest v25) and makes refresh-instances skip exactly those mapped faces, so their independently painted texels survive; every other mapped face keeps following the source. Texture paint on an overridden face outranks named-material overrides (mapped appearance precedence unchanged) without changing stored material bindings. Other copies and the source are untouched; an identical selection is a no-op; one undo step restores the previous selection.',
+  },
+  {
+    command: 'clear-instance-paint-override',
+    rule: 'copyRootId must resolve to a live link (copy root or any mapped copy node/face id) or reject unknown-instance on copyRootId. faceIds, when supplied, must hold 1-64 distinct currently overridden copy face ids (unknown-face otherwise); omitted clears every paint override on that link. Clearing only drops the protection records: texels are not rewritten until the next refresh, so no paint is lost by undo and other links are untouched. One undo step; an empty result for an already-clear link is a no-op.',
+  },
+  {
     command: 'refresh-instances',
-    rule: 'copyRootId, when supplied, must resolve to a live link (copy root or any mapped copy node/face id) or reject unknown-instance on copyRootId; omitted refreshes every live link. Topology must be unchanged per link: the current source subtree node set must equal the correspondence keys, every mapped destination node must exist with matching kind, per-part vertex counts must match, the source face set must equal the face correspondence keys, and each mapped face loop must correspond by vertex index — any mismatch (including a missing source or destination) rejects topology-mismatch on copyRootId and preserves the whole pre-edit document. Refresh copies source-local transforms (all mapped nodes except the copy root, whose placement is kept) and vertex positions by index into the stable destination ids, propagates mapped slot pixels via face correspondence (rect sizes must match per mapped pair, destination UV placement preserved) and named-material bindings (unmapped pairs also take source baseColor), then advances the stored signature to the recomputed source signature (which also covers mapped paint). Locked destination nodes reject part-locked. Detached copies have no link and are never touched.',
+    rule: 'copyRootId, when supplied, must resolve to a live link (copy root or any mapped copy node/face id) or reject unknown-instance on copyRootId; omitted refreshes every live link. Topology must be unchanged per link: the current source subtree node set must equal the correspondence keys, every mapped destination node must exist with matching kind, per-part vertex counts must match, the source face set must equal the face correspondence keys, and each mapped face loop must correspond by vertex index — any mismatch (including a missing source or destination) rejects topology-mismatch on copyRootId and preserves the whole pre-edit document. Every stored paint override must still resolve to a live source part+face and mapped destination face with a representable rect or the whole command rejects paint-override-conflict naming the orphaned ids without dropping paint. Refresh copies source-local transforms (all mapped nodes except the copy root, whose placement is kept) and vertex positions by index into the stable destination ids, propagates mapped slot pixels via face correspondence (rect sizes must match per mapped pair, destination UV placement preserved) except for overridden faces whose authored pixels are preserved, and named-material bindings (unmapped pairs also take source baseColor), then advances the stored signature to the recomputed source signature (which also covers mapped paint). Locked destination nodes reject part-locked. Detached copies have no link and are never touched.',
   },
   {
     command: 'make-unique',

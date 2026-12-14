@@ -676,15 +676,15 @@ fn reference_category(name: &str) -> &'static str {
         | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
         | "transform-parts" | "weld-parts" | "bulk-edit-parts" => "part",
         "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "duplicate-group" | "instance-group" | "make-unique" | "refresh-instances" | "set-instance-material-override" | "set-group-pivot"
-        | "group-parts" | "mirror-group" | "create-socket" | "attach-to-node" | "delete-group" => "group",
+        | "group-parts" | "mirror-group" | "create-socket" | "snap-sockets" | "attach-to-node" | "delete-group" => "group",
         "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
         | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
         | "animate-oscillate" | "animate-pulse" => "animation",
         "fill-face" | "make-face-paintable" | "draw-face-shape" | "draw-face-shapes" | "paint-pattern" | "industrial-panels" | "allocate-face-region" | "recolor-faces"
-        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
+        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" | "set-instance-paint-override" | "clear-instance-paint-override" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "radial-group-array" | "scatter-parts" | "create-arc" | "lathe-profile"
-        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "update-radial-assembly" | "create-surface" | "save-camera" => "creation",
+        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "update-radial-assembly" | "create-surface" | "detail-preset" | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
@@ -3532,6 +3532,7 @@ mod tests {
                 "#/$defs/geometryQuery",
                 "#/$defs/simplifyPreviewQuery",
                 "#/$defs/deleteGroupPreviewQuery",
+                "#/$defs/socketFitQuery",
                 "#/$defs/primitiveSegmentsPreviewQuery",
                 "#/$defs/exportBudgetQuery",
                 "#/$defs/nodeMetadataQuery",
@@ -4159,6 +4160,8 @@ mod tests {
                 "make-unique",
                 "refresh-instances",
                 "set-instance-material-override",
+                "set-instance-paint-override",
+                "clear-instance-paint-override",
                 "allocate-face-region",
                 "randomize-vertices",
                 "taper-part",
@@ -4183,7 +4186,9 @@ mod tests {
                 "update-radial-assembly",
                 "create-surface",
                 "delete-group",
-                "bulk-edit-parts"
+                "bulk-edit-parts",
+                "detail-preset",
+                "snap-sockets"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -4199,13 +4204,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 111 commands (123 $defs entries).
+        // envelope and all 115 commands (127 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 123);
+        assert_eq!(generated_defs.len(), 127);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -4732,6 +4737,21 @@ mod tests {
         assert_eq!(
             create_socket["properties"]["role"]["enum"],
             json!(["mount", "ground-contact", "hitch", "placement"])
+        );
+        let snap_sockets = &generated_defs["snapSockets"];
+        assert_eq!(
+            snap_sockets["properties"]["type"]["const"],
+            json!("snap-sockets")
+        );
+        assert_eq!(
+            snap_sockets["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("movingRootId"),
+                json!("movingSocketId"),
+                json!("targetSocketId"),
+                json!("fitRevision")
+            ]
         );
         let weld_parts = &generated_defs["weldParts"];
         assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
@@ -6743,7 +6763,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 111);
+        assert_eq!(expected.len(), 115);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the

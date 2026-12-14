@@ -15,7 +15,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/inspect-scene.json",
         "title": "InspectSceneInput",
-        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. Prefer {query:{kind:\"summary\"}} first (revision, selection counts and totals, one bounded group-count page, no face rows). Parts and faces accept at most one of groupId/partId plus includeDescendants (group scope only) and an allowlisted fields list (omit=all, []=ids only; ids always returned, unknown fields rejected). The geometry query adds optional rankBy (default triangles) and returns ranked budgets with bounded duplicate-mesh, hidden-part and enclosed-part candidates; one cursor pages parts and groups in parallel. The simplify-preview query (at most 512 parts) returns read-only per-part before/after counts; echo its revision as previewRevision on simplify-parts. A delete-group-preview query returns part, group and affected-track counts with protected/locked blockers; echo its revision as previewRevision on a subtree delete-group. The primitive-segments-preview query requires segments (8, 16 or 32) and returns before/after counts with eligibility; echo previewRevision on set-primitive-segments. The export-budget query accepts exactly {kind:\"export-budget\"} (model-only counts without encoding; primitives are a cost proxy, not measured draw calls). The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns nodeKind, name and cloned extras (or null). The materials query accepts {kind:\"materials\"} plus an optional revision-pinned cursor. The changes query requires a nonnegative safe-integer sinceRevision, accepts an optional generation token and cursor, and returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists when the delta cannot be expressed. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean. The part-topology query requires an exact stored partId and an element (vertices, edges or faces). The lighting query accepts exactly {kind:\"lighting\"} and returns authored/effective lighting only, bounded by the light list. An edit-batch-preflight query reports costs or exact issues. bulk-edit-preview matches. Per-kind fields and worked examples: get_modeling_reference topic=query.",
+        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. Prefer {query:{kind:\"summary\"}} first (revision, selection counts and totals, one bounded group-count page, no face rows). Parts and faces accept at most one of groupId/partId plus includeDescendants (group scope only) and an allowlisted fields list (omit=all, []=ids only; ids always returned, unknown fields rejected). The geometry query adds optional rankBy (default triangles) and returns ranked budgets with bounded duplicate-mesh, hidden-part and enclosed-part candidates; one cursor pages parts and groups in parallel. The simplify-preview query (at most 512 parts) returns read-only per-part before/after counts; echo its revision as previewRevision on simplify-parts. A delete-group-preview query returns part, group and affected-track counts with protected/locked blockers; echo its revision as previewRevision on a subtree delete-group. The primitive-segments-preview query requires segments (8, 16 or 32) and returns before/after counts with eligibility; echo previewRevision on set-primitive-segments. The export-budget query accepts exactly {kind:\"export-budget\"} (model-only counts without encoding; primitives are a cost proxy, not measured draw calls). The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns nodeKind, name and cloned extras (or null). The materials query accepts {kind:\"materials\"} plus an optional revision-pinned cursor. The changes query requires a nonnegative safe-integer sinceRevision, accepts an optional generation token and cursor, and returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists when the delta cannot be expressed. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean. The part-topology query requires an exact stored partId and an element (vertices, edges or faces). The lighting query accepts exactly {kind:\"lighting\"} and returns authored/effective lighting only, bounded by the light list. socket-fit previews docking. edit-batch-preflight/bulk-edit-preview report costs. Per-kind fields and worked examples: get_modeling_reference topic=query.",
         "type": "object",
         "properties": {
           "query": {
@@ -35,6 +35,7 @@
               { "$ref": "#/$defs/geometryQuery" },
               { "$ref": "#/$defs/simplifyPreviewQuery" },
               { "$ref": "#/$defs/deleteGroupPreviewQuery" },
+              { "$ref": "#/$defs/socketFitQuery" },
               { "$ref": "#/$defs/primitiveSegmentsPreviewQuery" },
               { "$ref": "#/$defs/exportBudgetQuery" },
               { "$ref": "#/$defs/nodeMetadataQuery" },
@@ -452,7 +453,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["kind"],
-            "description": "Paged linked instances (I03) sorted by copy root id: source group, current/stale/broken status against the stored source signature, correspondence counts, with a revision-pinned cursor. Read-only.",
+            "description": "Paged linked instances (I03) sorted by copy root id: source group, current/stale/broken status against the stored source signature, correspondence counts, per-instance paint override counts and source part ids (I09), with a revision-pinned cursor. Read-only.",
             "properties": {
               "kind": { "const": "instances" },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
@@ -541,11 +542,37 @@
               }
             }
           },
+          "socketFitQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "movingRootId", "movingSocketId", "targetSocketId"],
+            "description": "Read-only socket-fit preview. Resolves two validated socket groups plus one explicit moving assembly (part or group id) and reports the current misalignment (distanceM the moving socket origin must travel, angleDegrees the assembly must rotate, and authored span moving/target/difference where difference is null when either spanM is absent) and the solved parent-local plan {position, rotation, scale} with the authored scale preserved and a verified post-fit residual. Mating convention: socket local +Y is the mating axis; the two frames mate anti-parallel; rollDegrees (finite, default 0) turns about that normal with 0 aligning the moving +X with the target +X; offset (finite vec3, default zero) clears in the target socket local axes. Both socket ids must resolve to groups carrying valid extras.socket; the moving socket must sit inside movingRootId; the target must not sit in the moving subtree; roles must mate (mount/hitch pair, or placement/ground-contact with the same role); keyed moving/socket/target frames fail animated-target; mirrored, sheared or singular frames fail transform-not-representable; a locked moving assembly fails part-locked. Echo the returned revision as fitRevision on snap-sockets. Never mutates the document, revision, selection or undo history.",
+            "properties": {
+              "kind": { "const": "socket-fit" },
+              "movingRootId": { "$ref": "#/$defs/referenceId" },
+              "movingSocketId": { "$ref": "#/$defs/referenceId" },
+              "targetSocketId": { "$ref": "#/$defs/referenceId" },
+              "rollDegrees": {
+                "type": "number",
+                "description": "Roll about the moving socket local +Y mating normal after the normal flip; finite, default 0 aligns the moving +X with the target +X."
+              },
+              "offset": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["x", "y", "z"],
+                "description": "Clearance translation in the target socket local axes; finite, default zero.",
+                "properties": {
+                  "x": { "type": "number" },
+                  "y": { "type": "number" },
+                  "z": { "type": "number" }
+                }
+              }
+            }
+          },
           "primitiveSegmentsPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
             "required": ["kind", "segments"],
-            "description": "Read-only primitive-segments preview for one scope (same scope rules as parts/faces/geometry/simplify-preview: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups; at most 512 scoped parts or the query fails with primitive-segments-scope-too-large). segments is required and must be 8, 16 or 32, the builder-supported set shared by cylinder, tube and sphere. Parts store no primitive descriptor, so eligibility is rebuild-recognition on copies: a mesh must deep-equal builder output for its current parameters (geometry, topology, shading flags) with uniform solid paint and one uniform material assignment. Returns per-part rows in document order (never ranked) with status eligible, skipped (with skipReason hidden, locked, mapped-paint, nonuniform-material, painted-mesh, unsupported-kind, edited-mesh or segments-out-of-range) or unchanged, the recognized primitiveKind and currentSegments when identified, before and after polygon, triangle and vertex counts (after absent for skipped parts) and savedTriangles per row (negative when increasing resolution); totals always cover the full non-skipped scope on every page (beforeTriangles, afterTriangles, savedTriangles, eligibleCount, skippedCount, unchangedCount). Rows page with a revision-pinned cursor at most 64 rows and 4000 UTF-8 bytes per page. Echo the returned revision as previewRevision on the matching set-primitive-segments command to apply. Never mutates the document, revision, selection or undo history, and never deletes a part.",
             "properties": {
               "kind": { "const": "primitive-segments-preview" },
               "groupId": { "$ref": "#/$defs/referenceId" },
@@ -940,6 +967,12 @@
                   "$ref": "#/$defs/setInstanceMaterialOverride"
                 },
                 {
+                  "$ref": "#/$defs/setInstancePaintOverride"
+                },
+                {
+                  "$ref": "#/$defs/clearInstancePaintOverride"
+                },
+                {
                   "$ref": "#/$defs/allocateFaceRegion"
                 },
                 {
@@ -1016,6 +1049,9 @@
                 },
                 {
                   "$ref": "#/$defs/detailPreset"
+                },
+                {
+                  "$ref": "#/$defs/snapSockets"
                 }
               ]
             },
@@ -1298,6 +1334,12 @@
                         "$ref": "#/$defs/setInstanceMaterialOverride"
                       },
                       {
+                        "$ref": "#/$defs/setInstancePaintOverride"
+                      },
+                      {
+                        "$ref": "#/$defs/clearInstancePaintOverride"
+                      },
+                      {
                         "$ref": "#/$defs/allocateFaceRegion"
                       },
                       {
@@ -1374,6 +1416,9 @@
                       },
                       {
                         "$ref": "#/$defs/detailPreset"
+                      },
+                      {
+                        "$ref": "#/$defs/snapSockets"
                       }
                     ]
                   },
@@ -6865,6 +6910,61 @@
             },
             "description": "Sets or clears one per-instance named-material override on a linked copy (I07): faces of this copy whose source counterpart is bound to sourceMaterialId resolve to replacementMaterialId instead, applied immediately and re-applied last on refresh-instances. Persisted by source material id in the link record (manifest v19); other copies and the source keep their bindings. Missing source/replacement materials reject unknown-material before any write; unknown instances reject unknown-instance. One undo step."
           },
+          "setInstancePaintOverride": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "copyRootId",
+              "faceIds"
+            ],
+            "properties": {
+              "type": {
+                "const": "set-instance-paint-override"
+              },
+              "copyRootId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Linked instance whose faces become locally painted (copy root id, or any mapped copy node/face id of that instance). Unknown/unlinked targets reject unknown-instance."
+              },
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "One to 64 distinct mapped copy face ids of this instance. Faces outside the instance reject foreign-face; already-solid faces reject unmapped-face; unmapped or unknown faces reject unknown-face."
+              }
+            },
+            "description": "Marks mapped copy faces as per-instance painted (I09): their destination slot pixels then survive refresh-instances while every other mapped face keeps following the source, all through the existing face regions and paint operations. The link stores the selection by source part and source face id (manifest v25), independent of any shared viewport texture cache. Texture paint outranks named-material overrides on those faces (mapped appearance precedence is unchanged). Overrides whose source identity disappears reject refresh with paint-override-conflict instead of silently dropping paint. Other copies and the source are untouched; one undo step restores the previous selection (an identical selection is a no-op)."
+          },
+          "clearInstancePaintOverride": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "copyRootId"
+            ],
+            "properties": {
+              "type": {
+                "const": "clear-instance-paint-override"
+              },
+              "copyRootId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Linked instance to release (copy root id, or any mapped copy node/face id of that instance). Unknown/unlinked targets reject unknown-instance."
+              },
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "Optional 1..64 distinct mapped copy face ids to release; omitted clears every paint override on the instance. Faces outside the live override set reject unknown-face."
+              }
+            },
+            "description": "Clears per-instance paint protection on a linked copy (I09): listed faces follow the source again on the next refresh and omitted faceIds clears the whole instance. Pixels are not rewritten until refresh, so one undo restores the selection without losing texels; stale faces reject unknown-face before any write. Other copies and the source are untouched."
+          },
           "allocateFaceRegion": {
             "type": "object",
             "additionalProperties": false,
@@ -8882,6 +8982,45 @@
               }
             ],
             "description": "Places seeded industrial detail presets on bounded surface selections (rei.1): the selected faces are triangulated in world space and sampled with probability proportional to area from a mulberry32 stream, so equal seed+input reproduces identical anchors and a different seed varies them. Each accepted anchor becomes a preset assembly under one new output group, with the preset +Y aligned to the sampled face normal through the shared shortest-arc helper and the assembly placed exactly on the surface; rotated or scaled parent groups are respected because world anchors and normals are converted through the parent transform. Clearance keeps presets off face boundary edges and apart from one another; world-space keep-out boxes reject protected areas such as windows; faces on hidden parts, faces with no measurable area and faces too tight for the preset footprint are reported as skipped instead of poisoning the district. The planned copy count is ceil(eligibleArea * density) clamped to maxCount, and every generated part, face and vertex is counted before creation and preflighted against the shared expansion budgets. Presets compose existing builders: panel plates use the panelize-quad plate mesh, conduit runs use the connect-points midpoint/rotation/scale pose, and sampling/clearance/budgets reuse the detail scatter conventions. Source parts are read-only; only the new group and fresh flat editable parts are appended. Locked scope parts reject part-locked (including locked ancestors); invalid ids, scopes, seed, density, clearance, scale, keep-out boxes and unsatisfiable placement reject atomically. One undo step; previewable."
+          },
+          "snapSockets": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "movingRootId",
+              "movingSocketId",
+              "targetSocketId",
+              "fitRevision"
+            ],
+            "properties": {
+              "type": {
+                "const": "snap-sockets"
+              },
+              "movingRootId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "movingSocketId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetSocketId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "fitRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Revision returned by the matching socket-fit preview. Must equal the batch baseRevision (older rejects stale-preview; ahead rejects invalid-preview-revision)."
+              },
+              "rollDegrees": {
+                "type": "number",
+                "description": "Roll about the moving socket local +Y mating normal after the normal flip; finite, default 0 aligns the moving +X with the target +X."
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3",
+                "description": "Clearance translation in the target socket local axes (finite, default zero), applied before the moving assembly is placed."
+              }
+            },
+            "description": "Mates the moving assembly root to a target socket by aligning the two authored socket frames with the documented mating convention (socket local +Y is the mating axis, axes anti-parallel at roll 0, optional roll about that normal, optional offset in target-socket axes). The moving root is translated and rotated rigidly in its own parent space, preserving its authored scale, pivot, descendants and unrelated keys. Both ids must be validated socket groups (unknown-socket); the moving socket must sit inside movingRootId (moving-socket-outside-root); the target must not sit inside the moving subtree (target-in-moving-subtree); roles must mate under mount/hitch or same-role placement/ground-contact (role-mismatch); keyed moving/socket/target frames reject animated-target; mirrored, sheared or singular frames reject transform-not-representable. fitRevision must match the batch baseRevision. One undo step; reports the moved assembly root."
           }
         }
       }

@@ -1213,6 +1213,14 @@ export interface InstanceLinkRecord {
    * Omitted/empty means source bindings copy verbatim.
    */
   materialOverrides?: Record<string, string>
+  /**
+   * Per-instance paint overrides (I09): source part id → sorted source
+   * face ids whose copy slot pixels are authored on this instance instead
+   * of following the source. Refresh skips exactly these mapped faces so
+   * local paint survives, while every other face keeps propagating.
+   * Omitted/empty means all mapped paint follows the source.
+   */
+  paintOverrides?: Record<string, string[]>
 }
 
 /** Deep-copy instance link records (maps cloned). */
@@ -1228,6 +1236,16 @@ export function cloneInstanceLinks(
     ...(link.materialOverrides === undefined
       ? {}
       : { materialOverrides: { ...link.materialOverrides } }),
+    ...(link.paintOverrides === undefined
+      ? {}
+      : {
+          paintOverrides: Object.fromEntries(
+            Object.entries(link.paintOverrides).map(([partId, faceIds]) => [
+              partId,
+              [...faceIds],
+            ]),
+          ),
+        }),
   }))
 }
 
@@ -1278,9 +1296,10 @@ export interface ProjectDocument {
   presentation?: ProjectPresentation
   /**
    * Source links for linked static copies (I03). Omitted in older
-   * projects and for purely static copies; only version 18 manifests
-   * carry it. Dangling references are loadable (broken status) and
-   * never delete the materialized copy geometry.
+   * projects and for purely static copies; only version 18+ manifests
+   * carry it (version 25 adds per-instance paint overrides). Dangling
+   * references are loadable (broken status) and never delete the
+   * materialized copy geometry.
    */
   instanceLinks?: InstanceLinkRecord[]
   /**
@@ -3579,6 +3598,31 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
             )
           ) {
             pushIssue(issues, `${path}.materialOverrides`, 'expected a record of replacement material ids')
+          }
+        }
+        if (link.paintOverrides !== undefined) {
+          const overrides = link.paintOverrides
+          if (!isRecord(overrides)) {
+            pushIssue(issues, `${path}.paintOverrides`, 'expected a paintOverrides record')
+          } else {
+            for (const [sourcePartId, faceIds] of Object.entries(overrides)) {
+              if (sourcePartId.length === 0) {
+                pushIssue(issues, `${path}.paintOverrides`, 'expected non-empty source part ids')
+                continue
+              }
+              if (
+                !Array.isArray(faceIds) ||
+                faceIds.some(
+                  (faceId) => typeof faceId !== 'string' || faceId.length === 0,
+                )
+              ) {
+                pushIssue(
+                  issues,
+                  `${path}.paintOverrides.${sourcePartId}`,
+                  'expected an array of source face ids',
+                )
+              }
+            }
           }
         }
       })

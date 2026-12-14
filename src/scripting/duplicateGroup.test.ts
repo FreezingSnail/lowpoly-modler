@@ -1958,3 +1958,377 @@ describe('linked assembly management flow (I09)', () => {
     expect(json.meshes.length).toBeGreaterThanOrEqual(6)
   })
 })
+
+describe('per-instance paint overrides (I09)', () => {
+  function paintedLinkedShip(lockedPartIds: string[] = []) {
+    const start = shipDoc()
+    const run = setup(start, lockedPartIds)
+    const keelFaceId = findPart(start, 'part-keel').mesh.faces[0].id
+    expect(run.api.execute(batch(0, [{
+      type: 'make-face-paintable',
+      faceId: keelFaceId,
+    }])).ok).toBe(true)
+    expect(run.api.execute(batch(1, [{
+      type: 'instance-group',
+      groupId: 'ship',
+      linked: true,
+      placements: [
+        { id: 'wing-a', position: { x: 10, y: 0, z: 0 } },
+        { id: 'wing-b', position: { x: 20, y: 0, z: 0 } },
+        { id: 'wing-c', position: { x: 30, y: 0, z: 0 } },
+      ],
+    }])).ok).toBe(true)
+    const faceOf = (copyRootId: string) =>
+      run.session.document.instanceLinks!.find(
+        (candidate) => candidate.copyRootId === copyRootId,
+      )!.faceIds[keelFaceId]
+    return {
+      ...run,
+      keelFaceId,
+      wingAFaceId: faceOf('wing-a-ship'),
+      wingBFaceId: faceOf('wing-b-ship'),
+      wingCFaceId: faceOf('wing-c-ship'),
+    }
+  }
+
+  function slotBytes(document: ProjectDocument, partId: string): number[] {
+    const face = findPart(document, partId).mesh.faces[0] as MappedFace
+    const texture = findTexture(document, face.textureId!)
+    const location = paintSlotLocation(face.slot!, texture.width, texture.height)
+    const bytes: number[] = []
+    for (let row = 0; row < PAINT_SLOT_SIZE; row += 1) {
+      const offset = ((location.y + row) * texture.width + location.x) * 4
+      bytes.push(...texture.pixels.slice(offset, offset + PAINT_SLOT_SIZE * 4))
+    }
+    return bytes
+  }
+
+  function instancesOf(session: EditorSession) {
+    const api = createLiveEditorApi({ session })
+    return api.inspectDetails({ kind: 'instances' }) as unknown as {
+      items: Array<{
+        copyRootId: string
+        status: string
+        paintOverrideCount: number
+        paintOverridePartIds: string[]
+      }>
+    }
+  }
+
+  it('two copies take different signs, source paint/geometry refresh keeps them', () => {
+    const { session, api, keelFaceId, wingAFaceId, wingBFaceId } = paintedLinkedShip()
+
+    expect(api.execute(batch(session.revision, [{
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [wingAFaceId],
+    }, {
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-b-ship',
+      faceIds: [wingBFaceId],
+    }])).ok).toBe(true)
+    expect(session.document.instanceLinks![0].paintOverrides)
+      .toEqual({ 'part-keel': [keelFaceId] })
+    expect(instancesOf(session).items.map((item) => ({
+      id: item.copyRootId,
+      count: item.paintOverrideCount,
+      parts: item.paintOverridePartIds,
+    }))).toEqual([
+      { id: 'wing-a-ship', count: 1, parts: ['part-keel'] },
+      { id: 'wing-b-ship', count: 1, parts: ['part-keel'] },
+      { id: 'wing-c-ship', count: 0, parts: [] },
+    ])
+
+    // Existing paint ops author each protected copy face independently.
+    const sourceBefore = slotBytes(session.document, 'part-keel')
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: wingAFaceId,
+      color: [220, 30, 30, 255],
+    }])).ok).toBe(true)
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: wingBFaceId,
+      color: [30, 200, 40, 255],
+    }])).ok).toBe(true)
+    const signA = slotBytes(session.document, 'wing-a-part-keel')
+    const signB = slotBytes(session.document, 'wing-b-part-keel')
+    expect(signA).not.toEqual(signB)
+    expect(slotBytes(session.document, 'part-keel')).toEqual(sourceBefore)
+
+    // Source paint auto-propagates to wing-c; A/B keep their own signs.
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: keelFaceId,
+      color: [20, 60, 220, 255],
+    }])).ok).toBe(true)
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(signA)
+    expect(slotBytes(session.document, 'wing-b-part-keel')).toEqual(signB)
+    expect(slotBytes(session.document, 'wing-c-part-keel'))
+      .toEqual(slotBytes(session.document, 'part-keel'))
+    expect(slotBytes(session.document, 'part-keel')).not.toEqual(signA)
+
+    // Source geometry update refreshes vertices but not the local paint.
+    expect(api.execute(batch(session.revision, [{
+      type: 'transform-part',
+      partId: 'part-keel',
+      position: { x: 7, y: 8, z: 9 },
+    }])).ok).toBe(true)
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(signA)
+    expect(slotBytes(session.document, 'wing-b-part-keel')).toEqual(signB)
+    for (const prefix of ['wing-a', 'wing-b', 'wing-c']) {
+      expect(findPart(session.document, `${prefix}-part-keel`).position)
+        .toEqual({ x: 7, y: 8, z: 9 })
+    }
+    expect(instancesOf(session).items.every((item) => item.status === 'current')).toBe(true)
+
+    // Explicit refresh after the geometry edit is also paint-safe.
+    expect(api.execute(batch(session.revision, [{ type: 'refresh-instances' }])).ok).toBe(true)
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(signA)
+    expect(slotBytes(session.document, 'wing-b-part-keel')).toEqual(signB)
+  })
+
+  it('clear restores source follow-through and undo restores the override', () => {
+    const { session, api, keelFaceId, wingAFaceId } = paintedLinkedShip()
+    expect(api.execute(batch(session.revision, [{
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [wingAFaceId],
+    }])).ok).toBe(true)
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: wingAFaceId,
+      color: [220, 30, 30, 255],
+    }])).ok).toBe(true)
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: keelFaceId,
+      color: [20, 60, 220, 255],
+    }])).ok).toBe(true)
+    const localSign = slotBytes(session.document, 'wing-a-part-keel')
+    const sourceSign = slotBytes(session.document, 'part-keel')
+    expect(localSign).not.toEqual(sourceSign)
+
+    expect(api.execute(batch(session.revision, [{
+      type: 'clear-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [wingAFaceId],
+    }])).ok).toBe(true)
+    expect(session.document.instanceLinks![0].paintOverrides).toBeUndefined()
+    // Pixels are untouched until refresh.
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(localSign)
+    expect(api.execute(batch(session.revision, [{ type: 'refresh-instances' }])).ok).toBe(true)
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(sourceSign)
+
+    // Undo the explicit refresh, then the clear: the override is restored
+    // with its authored pixels and later source paint no longer lands.
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document.instanceLinks![0].paintOverrides)
+      .toEqual({ 'part-keel': [keelFaceId] })
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(localSign)
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: keelFaceId,
+      color: [10, 200, 40, 255],
+    }])).ok).toBe(true)
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(localSign)
+  })
+
+  it('detach preserves local paint and drops the override record', () => {
+    const { session, api, wingAFaceId } = paintedLinkedShip()
+    expect(api.execute(batch(session.revision, [{
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [wingAFaceId],
+    }])).ok).toBe(true)
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: wingAFaceId,
+      color: [220, 30, 30, 255],
+    }])).ok).toBe(true)
+    const localSign = slotBytes(session.document, 'wing-a-part-keel')
+    expect(api.execute(batch(session.revision, [{
+      type: 'make-unique',
+      copyRootId: 'wing-a-ship',
+    }])).ok).toBe(true)
+    expect(session.document.instanceLinks).toHaveLength(2)
+    expect(session.document.instanceLinks![0].paintOverrides).toBeUndefined()
+    expect(api.execute(batch(session.revision, [{ type: 'refresh-instances' }])).ok).toBe(true)
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(localSign)
+
+    // Relinking after detach is a fresh stamp: new link, no paint override.
+    expect(api.execute(batch(session.revision, [{
+      type: 'instance-group',
+      groupId: 'ship',
+      linked: true,
+      placements: [{ id: 'wing-a-relinked', position: { x: 40, y: 0, z: 0 } }],
+    }])).ok).toBe(true)
+    expect(session.document.instanceLinks).toHaveLength(3)
+    const relinked = session.document.instanceLinks!.find(
+      (link) => link.copyRootId === 'wing-a-relinked-ship',
+    )!
+    expect(relinked.paintOverrides).toBeUndefined()
+    expect(relinked.sourceGroupId).toBe('ship')
+  })
+
+  it('target validation rejects foreign, unmapped and unknown faces atomically', () => {
+    const { session, api, wingAFaceId } = paintedLinkedShip()
+    const before = session.document
+    const foreign = api.execute(batch(session.revision, [{
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [findPart(session.document, 'part-outside').mesh.faces[0].id],
+    }]))
+    expect(foreign.ok).toBe(false)
+    if (!foreign.ok) {
+      expect(foreign.issues).toContainEqual(expect.objectContaining({ code: 'foreign-face' }))
+    }
+    expect(session.document).toBe(before)
+
+    const solidDoc: ProjectDocument = {
+      ...session.document,
+      parts: session.document.parts.map((part) =>
+        part.id === 'wing-a-part-keel'
+          ? {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) =>
+                  face.id === wingAFaceId ? { ...face, textureId: null, slot: null, uvs: null } : face,
+                ),
+              },
+            }
+          : part,
+      ),
+    }
+    const solidSession = new EditorSession(solidDoc)
+    const solidApi = createLiveEditorApi({ session: solidSession })
+    const unmapped = solidApi.execute(batch(0, [{
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [wingAFaceId],
+    }]))
+    expect(unmapped.ok).toBe(false)
+    if (!unmapped.ok) {
+      expect(unmapped.issues).toContainEqual(expect.objectContaining({ code: 'unmapped-face' }))
+    }
+    expect(solidSession.document).toBe(solidDoc)
+  })
+
+  it('orphaned or UV-incompatible overrides reject with paint-override-conflict and no paint loss', () => {
+    const { session, api, wingAFaceId } = paintedLinkedShip()
+    expect(api.execute(batch(session.revision, [{
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [wingAFaceId],
+    }])).ok).toBe(true)
+    const painted = session.document
+    const localSign = slotBytes(painted, 'wing-a-part-keel')
+
+    const orphaned: ProjectDocument = {
+      ...painted,
+      instanceLinks: painted.instanceLinks!.map((link) =>
+        link.copyRootId === 'wing-a-ship'
+          ? { ...link, paintOverrides: { 'part-keel': ['face-missing'] } }
+          : link,
+      ),
+    }
+    const orphanSession = new EditorSession(orphaned)
+    const orphanApi = createLiveEditorApi({ session: orphanSession })
+    const rejected = orphanApi.execute(batch(0, [{ type: 'refresh-instances' }]))
+    expect(rejected.ok).toBe(false)
+    if (!rejected.ok) {
+      expect(rejected.issues).toContainEqual(expect.objectContaining({
+        code: 'paint-override-conflict',
+        field: 'copyRootId',
+      }))
+    }
+    expect(orphanSession.document).toBe(orphaned)
+
+    const shrunk: ProjectDocument = {
+      ...painted,
+      parts: painted.parts.map((part) =>
+        part.id === 'wing-a-part-keel'
+          ? {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) =>
+                  face.id === wingAFaceId && face.uvs !== null
+                    ? { ...face, uvs: face.uvs.map((uv) => ({ u: uv.u * 0.5, v: uv.v * 0.5 })) }
+                    : face,
+                ),
+              },
+            }
+          : part,
+      ),
+    }
+    const shrunkSession = new EditorSession(shrunk)
+    const shrunkApi = createLiveEditorApi({ session: shrunkSession })
+    const uvRejected = shrunkApi.execute(batch(0, [{ type: 'refresh-instances' }]))
+    expect(uvRejected.ok).toBe(false)
+    if (!uvRejected.ok) {
+      expect(uvRejected.issues).toContainEqual(expect.objectContaining({
+        code: 'paint-override-conflict',
+      }))
+    }
+    expect(shrunkSession.document).toBe(shrunk)
+    expect(slotBytes(shrunk, 'wing-a-part-keel')).toEqual(localSign)
+  })
+
+  it('texture paint outranks a named-material override on the same face', () => {
+    const { session, api, keelFaceId, wingAFaceId } = paintedLinkedShip()
+    expect(api.execute(batch(session.revision, [{
+      type: 'create-material',
+      materialId: 'mat-source',
+      name: 'Source',
+      color: [90, 90, 90, 255],
+    }, {
+      type: 'create-material',
+      materialId: 'mat-teal',
+      name: 'Teal',
+      color: [0, 128, 128, 255],
+    }, {
+      type: 'assign-material',
+      materialId: 'mat-source',
+      selector: { faceIds: [keelFaceId] },
+    }])).ok).toBe(true)
+    expect(api.execute(batch(session.revision, [{
+      type: 'set-instance-paint-override',
+      copyRootId: 'wing-a-ship',
+      faceIds: [wingAFaceId],
+    }, {
+      type: 'set-instance-material-override',
+      copyRootId: 'wing-a-ship',
+      sourceMaterialId: 'mat-source',
+      replacementMaterialId: 'mat-teal',
+    }])).ok).toBe(true)
+    expect(api.execute(batch(session.revision, [{
+      type: 'fill-face',
+      faceId: wingAFaceId,
+      color: [220, 30, 30, 255],
+    }])).ok).toBe(true)
+    const localSign = slotBytes(session.document, 'wing-a-part-keel')
+    expect(findPart(session.document, 'wing-a-part-keel').mesh.faces[0].materialId)
+      .toBe('mat-teal')
+    expect(api.execute(batch(session.revision, [{ type: 'refresh-instances' }])).ok).toBe(true)
+    expect(findPart(session.document, 'wing-a-part-keel').mesh.faces[0].materialId)
+      .toBe('mat-teal')
+    expect(slotBytes(session.document, 'wing-a-part-keel')).toEqual(localSign)
+  })
+
+  it('locked copy parts reject refresh before any paint or geometry is written', () => {
+    const { session, api } = paintedLinkedShip(['wing-a-part-keel'])
+    const before = session.document
+    const rejected = api.execute(batch(session.revision, [{ type: 'refresh-instances' }]))
+    expect(rejected.ok).toBe(false)
+    if (!rejected.ok) {
+      expect(rejected.issues).toContainEqual(expect.objectContaining({
+        code: 'part-locked',
+        field: 'copyRootId',
+      }))
+    }
+    expect(session.document).toBe(before)
+  })
+})

@@ -200,6 +200,10 @@ import type {
   BulkPartScope,
 } from '../editor/bulkEditPlanner'
 import type {
+  SocketFitErrorCode,
+  SocketSpanReport,
+} from '../scene/socketFit'
+import type {
   PrimitiveKind,
   RoundPrimitiveSegments,
 } from '../editor/primitives'
@@ -378,6 +382,7 @@ import {
   MIN_LATHE_SEGMENTS,
   CREATE_GROUP_DECLARATION,
   CREATE_SOCKET_DECLARATION,
+  SNAP_SOCKETS_DECLARATION,
   SAVE_CAMERA_DECLARATION,
   SET_PRESENTATION_DECLARATION,
   DELETE_CLIP_DECLARATION,
@@ -409,6 +414,8 @@ import {
   MAKE_UNIQUE_DECLARATION,
   REFRESH_INSTANCES_DECLARATION,
   SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION,
+  SET_INSTANCE_PAINT_OVERRIDE_DECLARATION,
+  CLEAR_INSTANCE_PAINT_OVERRIDE_DECLARATION,
   MAX_INSTANCE_PLACEMENTS,
   SCATTER_PARTS_DECLARATION,
   MAX_BATCH_COMMANDS,
@@ -1215,6 +1222,34 @@ export interface CreateSocketCommand {
   rotation: Quaternion
   /** Optional guide span in meters; finite and > 0 when present. */
   spanM?: number
+}
+
+/**
+ * Mate two authored socket groups by moving one explicit assembly root
+ * (2qk.1). The socket frames follow the documented convention in
+ * `src/scene/socketFit.ts`: socket local +Y is the mating axis, the two
+ * frames mate anti-parallel, `rollDegrees` turns about that normal and
+ * `offset` clears in the target socket's local axes. Requires a
+ * `fitRevision` returned by the matching `socket-fit` preview.
+ */
+export interface SnapSocketsCommand {
+  type: 'snap-sockets'
+  /** Exact stored id of the moving assembly root (part or group). */
+  movingRootId: string
+  /** Exact stored id of a validated socket group inside the moving assembly. */
+  movingSocketId: string
+  /** Exact stored id of the target validated socket group. */
+  targetSocketId: string
+  /**
+   * Revision of the matching `socket-fit` query. Must equal `baseRevision`;
+   * an older value rejects `stale-preview`, a value ahead rejects
+   * `invalid-preview-revision`.
+   */
+  fitRevision: number
+  /** Roll about the moving socket local +Y after mating; default 0. */
+  rollDegrees?: number
+  /** Clearance translation in target-socket local axes; default zero. */
+  offset?: Vec3
 }
 
 /**
@@ -2968,6 +3003,33 @@ export interface RefreshInstancesCommand {
   copyRootId?: string
 }
 
+/**
+ * Mark mapped copy faces as locally painted (I09): their destination slot
+ * pixels stop following the source on refresh; every other mapped face
+ * keeps propagating. Persisted by source part and face identity in the
+ * link record.
+ */
+export interface SetInstancePaintOverrideCommand {
+  type: 'set-instance-paint-override'
+  /** Copy root id (or any mapped copy node/face id) of the instance. */
+  copyRootId: string
+  /** Mapped copy face ids to protect (1..64 distinct stored ids). */
+  faceIds: string[]
+}
+
+/**
+ * Clear per-instance paint protection (I09): listed copy faces follow the
+ * source again on refresh; omitting `faceIds` clears every override on the
+ * instance. Pixels are not touched until the next refresh.
+ */
+export interface ClearInstancePaintOverrideCommand {
+  type: 'clear-instance-paint-override'
+  /** Copy root id (or any mapped copy node/face id) of the instance. */
+  copyRootId: string
+  /** Mapped copy face ids to release; omitted clears every override. */
+  faceIds?: string[]
+}
+
 export interface MakeUniqueCommand {
   type: 'make-unique'
   /** Copy root group id (or any mapped copy node/face id) of the instance to detach. */
@@ -4290,6 +4352,7 @@ export type EditCommand =
   | SetMetadataCommand
   | SetAssetProfileCommand
   | CreateSocketCommand
+  | SnapSocketsCommand
   | SaveCameraCommand
   | SetPresentationCommand
   | SetPivotCommand
@@ -4328,6 +4391,8 @@ export type EditCommand =
   | MakeUniqueCommand
   | RefreshInstancesCommand
   | SetInstanceMaterialOverrideCommand
+  | SetInstancePaintOverrideCommand
+  | ClearInstancePaintOverrideCommand
   | ScatterPartsCommand
   | CreateArcCommand
   | CreateShapeCommand
@@ -5075,6 +5140,10 @@ export interface InstanceInspectionRow {
   nodeCount: number
   /** Correspondence size (source faces mapped to copy faces). */
   faceCount: number
+  /** Number of mapped copy faces protected from source paint refresh (I09). */
+  paintOverrideCount: number
+  /** Source part ids holding at least one paint override, sorted (I09). */
+  paintOverridePartIds: string[]
 }
 
 /** Result of an instances inspection query. */
@@ -5478,6 +5547,76 @@ export interface DeleteGroupPreviewResult {
 
 /** Maximum locked ids echoed by one delete-group-preview result. */
 export const MAX_DELETE_GROUP_PREVIEW_LOCKS = 64
+
+/**
+ * Read-only socket-fit preview (2qk.1). Resolves two validated socket
+ * groups and one explicit moving assembly, then reports the current
+ * misalignment (distance, angle and authored span difference) and the
+ * solved parent-local pose under the documented mating convention
+ * (socket local +Y is the mating axis, anti-parallel mate, optional roll
+ * about that normal and offset in target-socket axes). Nothing is
+ * mutated; echo the returned revision as `fitRevision` on a
+ * `snap-sockets` command.
+ */
+export interface SocketFitQuery {
+  kind: 'socket-fit'
+  /** Exact stored id of the moving assembly root (part or group). */
+  movingRootId: string
+  /** Exact stored id of a validated socket group inside the moving assembly. */
+  movingSocketId: string
+  /** Exact stored id of the target validated socket group. */
+  targetSocketId: string
+  /** Roll about the moving socket local +Y; finite, default 0. */
+  rollDegrees?: number
+  /** Clearance translation in target-socket local axes; default zero. */
+  offset?: Vec3
+}
+
+/** Solved pose echoed by a successful socket-fit preview. */
+export interface SocketFitPreviewPlan {
+  position: Vec3
+  rotation: Quaternion
+  scale: Vec3
+}
+
+/** Why a socket-fit preview cannot solve, with a display message. */
+export interface SocketFitPreviewFailure {
+  kind: 'socket-fit'
+  revision: ProjectRevision
+  ok: false
+  code: SocketFitErrorCode
+  field: string
+  message: string
+}
+
+/** Successful socket-fit preview with pre-fit differences and the plan. */
+export interface SocketFitPreviewSuccess {
+  kind: 'socket-fit'
+  revision: ProjectRevision
+  ok: true
+  movingRootId: string
+  movingSocketId: string
+  targetSocketId: string
+  movingRole: string
+  targetRole: string
+  /** World distance the moving socket origin must travel to mate. */
+  distanceM: number
+  /** Degrees the moving assembly must rotate to mate (0..180). */
+  angleDegrees: number
+  /** Authored socket spans; difference is moving minus target, null if absent. */
+  span: SocketSpanReport
+  rollDegrees: number
+  /** Parent-local pose of the moving root; authored scale preserved. */
+  plan: SocketFitPreviewPlan
+  changed: boolean
+  /** Verified post-fit world residual. */
+  residual: { distanceM: number; angleDegrees: number }
+}
+
+/** Result of a socket-fit query. */
+export type SocketFitPreviewResult =
+  | SocketFitPreviewSuccess
+  | SocketFitPreviewFailure
 
 /**
  * Read-only impact preview for one filtered bulk part scope (aff.4).
@@ -6033,6 +6172,7 @@ export type SceneInspectionQuery =
   | InstancesInspectionQuery
   | SimplifyPreviewQuery
   | DeleteGroupPreviewQuery
+  | SocketFitQuery
   | BulkEditPreviewQuery
   | EditBatchPreflightQuery
   | PrimitiveSegmentsPreviewQuery
@@ -6568,6 +6708,7 @@ export type SceneInspectionQueryResult =
   | InstancesInspectionResult
   | SimplifyPreviewResult
   | DeleteGroupPreviewResult
+  | SocketFitPreviewResult
   | BulkEditPreviewResult
   | EditBatchPreflightResult
   | PrimitiveSegmentsPreviewResult
@@ -6677,6 +6818,14 @@ export type EditDslIssueCode =
   | 'invalid-root-group'
   | 'invalid-span'
   | 'invalid-role'
+  | 'unknown-socket'
+  | 'unknown-moving-root'
+  | 'moving-socket-outside-root'
+  | 'target-in-moving-subtree'
+  | 'role-mismatch'
+  | 'animated-target'
+  | 'invalid-roll'
+  | 'invalid-offset'
   | 'duplicate-socket-name'
   | 'duplicate-id'
   | 'unknown-camera'
@@ -6704,6 +6853,7 @@ export type EditDslIssueCode =
   | 'unknown-part'
   | 'part-locked'
   | 'unknown-face'
+  | 'foreign-face'
   | 'unmapped-face'
   | 'missing-texture'
   | 'editor-busy'
@@ -6811,6 +6961,7 @@ export type EditDslIssueCode =
   | 'linked-instance'
   | 'unknown-instance'
   | 'topology-mismatch'
+  | 'paint-override-conflict'
   | 'invalid-seed'
   | 'invalid-bounds'
   | 'invalid-rotation-range'
@@ -6976,6 +7127,9 @@ const CREATE_GROUP_FIELDS = CREATE_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_SOCKET_FIELDS = CREATE_SOCKET_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SNAP_SOCKETS_FIELDS = SNAP_SOCKETS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SAVE_CAMERA_FIELDS = SAVE_CAMERA_DECLARATION.fields.map(
@@ -7235,6 +7389,10 @@ const MIRROR_GROUP_FIELDS = MIRROR_GROUP_DECLARATION.fields.map(
 )
 const SET_INSTANCE_MATERIAL_OVERRIDE_FIELDS =
   SET_INSTANCE_MATERIAL_OVERRIDE_DECLARATION.fields.map((field) => field.name)
+const SET_INSTANCE_PAINT_OVERRIDE_FIELDS =
+  SET_INSTANCE_PAINT_OVERRIDE_DECLARATION.fields.map((field) => field.name)
+const CLEAR_INSTANCE_PAINT_OVERRIDE_FIELDS =
+  CLEAR_INSTANCE_PAINT_OVERRIDE_DECLARATION.fields.map((field) => field.name)
 const REFRESH_INSTANCES_FIELDS = REFRESH_INSTANCES_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -9417,6 +9575,75 @@ function validateCreateSocket(
           commandIndex,
           'spanM',
           'spanM must be a finite number > 0',
+        ),
+      )
+    }
+  }
+}
+
+function validateSnapSockets(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SNAP_SOCKETS_FIELDS, path, commandIndex, issues)
+  for (const field of [
+    'movingRootId',
+    'movingSocketId',
+    'targetSocketId',
+  ] as const) {
+    validateRequiredReferenceId(command, path, commandIndex, field, issues)
+  }
+  if (!('fitRevision' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.fitRevision`,
+        commandIndex,
+        'fitRevision',
+        'missing fitRevision',
+      ),
+    )
+  } else if (!isRevision(command.fitRevision)) {
+    issues.push(
+      issue(
+        'invalid-preview-revision',
+        `${path}.fitRevision`,
+        commandIndex,
+        'fitRevision',
+        'expected a nonnegative safe integer fitRevision',
+      ),
+    )
+  }
+  if ('rollDegrees' in command) {
+    if (!isFiniteNumber(command.rollDegrees)) {
+      issues.push(
+        issue(
+          'invalid-roll',
+          `${path}.rollDegrees`,
+          commandIndex,
+          'rollDegrees',
+          'rollDegrees must be a finite number',
+        ),
+      )
+    }
+  }
+  if ('offset' in command) {
+    const offset = command.offset
+    if (
+      !isRecord(offset) ||
+      !isFiniteNumber(offset.x) ||
+      !isFiniteNumber(offset.y) ||
+      !isFiniteNumber(offset.z)
+    ) {
+      issues.push(
+        issue(
+          'invalid-offset',
+          `${path}.offset`,
+          commandIndex,
+          'offset',
+          'offset must be a finite { x, y, z } vector',
         ),
       )
     }
@@ -15665,6 +15892,86 @@ function validateRefreshInstances(
   }
 }
 
+/**
+ * Validate a bounded list of stored copy face ids: distinct, 1..64 entries.
+ * Runtime resolves each against the selected link; the schema bounds only
+ * enforce shape here.
+ */
+function validateCopyFaceIdList(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_DISTRIBUTE_FACES) {
+    issues.push(
+      issue(
+        'invalid-count',
+        path,
+        commandIndex,
+        field,
+        `expected between 1 and ${MAX_DISTRIBUTE_FACES} face ids`,
+      ),
+    )
+    return
+  }
+  const seen = new Set<string>()
+  value.forEach((faceId, faceIndex) => {
+    validateReferenceId(faceId, `${path}[${faceIndex}]`, commandIndex, field, issues)
+    if (typeof faceId === 'string') {
+      if (seen.has(faceId)) {
+        issues.push(
+          issue(
+            'duplicate-id',
+            `${path}[${faceIndex}]`,
+            commandIndex,
+            field,
+            `duplicate face id "${faceId}"`,
+          ),
+        )
+      }
+      seen.add(faceId)
+    }
+  })
+}
+
+function validateSetInstancePaintOverride(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_INSTANCE_PAINT_OVERRIDE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'copyRootId', issues)
+  if (!('faceIds' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.faceIds`,
+        commandIndex,
+        'faceIds',
+        'missing faceIds',
+      ),
+    )
+  } else {
+    validateCopyFaceIdList(command.faceIds, `${path}.faceIds`, commandIndex, 'faceIds', issues)
+  }
+}
+
+function validateClearInstancePaintOverride(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CLEAR_INSTANCE_PAINT_OVERRIDE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'copyRootId', issues)
+  if ('faceIds' in command) {
+    validateCopyFaceIdList(command.faceIds, `${path}.faceIds`, commandIndex, 'faceIds', issues)
+  }
+}
+
 function validateMakeUnique(
   command: Record<string, unknown>,
   path: string,
@@ -20534,6 +20841,9 @@ function validateCommand(
     case 'create-socket':
       validateCreateSocket(value, path, index, issues)
       return
+    case 'snap-sockets':
+      validateSnapSockets(value, path, index, issues)
+      return
     case 'save-camera':
       validateSaveCamera(value, path, index, issues)
       return
@@ -20752,6 +21062,12 @@ function validateCommand(
       return
     case 'set-instance-material-override':
       validateSetInstanceMaterialOverride(value, path, index, issues)
+      return
+    case 'set-instance-paint-override':
+      validateSetInstancePaintOverride(value, path, index, issues)
+      return
+    case 'clear-instance-paint-override':
+      validateClearInstancePaintOverride(value, path, index, issues)
       return
     case 'scatter-parts':
       validateScatterParts(value, path, index, issues)
@@ -21781,6 +22097,78 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'socket-fit': {
+      for (const field of Object.keys(value)) {
+        if (
+          ![
+            'kind',
+            'movingRootId',
+            'movingSocketId',
+            'targetSocketId',
+            'rollDegrees',
+            'offset',
+          ].includes(field)
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      for (const field of [
+        'movingRootId',
+        'movingSocketId',
+        'targetSocketId',
+      ] as const) {
+        if (!(field in value)) {
+          issues.push(
+            inspectionQueryIssue(field, field, `missing ${field}`),
+          )
+        } else {
+          validateInspectionReference(value[field], field, field, issues)
+        }
+      }
+      if (
+        'rollDegrees' in value &&
+        (typeof value.rollDegrees !== 'number' ||
+          !Number.isFinite(value.rollDegrees))
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'rollDegrees',
+            'rollDegrees',
+            'expected a finite rollDegrees number',
+          ),
+        )
+      }
+      if ('offset' in value) {
+        const offset = value.offset
+        if (
+          typeof offset !== 'object' ||
+          offset === null ||
+          Array.isArray(offset) ||
+          (offset as Record<string, unknown>).x === undefined ||
+          typeof (offset as Record<string, unknown>).x !== 'number' ||
+          !Number.isFinite((offset as Record<string, unknown>).x) ||
+          typeof (offset as Record<string, unknown>).y !== 'number' ||
+          !Number.isFinite((offset as Record<string, unknown>).y) ||
+          typeof (offset as Record<string, unknown>).z !== 'number' ||
+          !Number.isFinite((offset as Record<string, unknown>).z)
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'offset',
+              'offset',
+              'expected a finite { x, y, z } offset vector',
+            ),
+          )
+        }
+      }
+      return issues
+    }
     case 'bulk-edit-preview': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'scope'].includes(field)) {
@@ -22583,6 +22971,14 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   geometry: ['kind', 'groupId', 'partId', 'includeDescendants', 'rankBy', 'cursor'],
   'simplify-preview': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
   'delete-group-preview': ['kind', 'groupId', 'subtree'],
+  'socket-fit': [
+    'kind',
+    'movingRootId',
+    'movingSocketId',
+    'targetSocketId',
+    'rollDegrees',
+    'offset',
+  ],
   'edit-batch-preflight': ['kind', 'baseRevision', 'commands'],
   'bulk-edit-preview': ['kind', 'scope'],
   'primitive-segments-preview': [

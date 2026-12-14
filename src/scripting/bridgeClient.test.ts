@@ -347,6 +347,18 @@ describe('bridge request handling', () => {
       insertComponent: async () => {
         throw new Error('not used')
       },
+      createCheckpoint: () => {
+        throw new Error('not used')
+      },
+      listCheckpoints: () => {
+        throw new Error('not used')
+      },
+      restoreCheckpoint: () => {
+        throw new Error('not used')
+      },
+      removeCheckpoint: () => {
+        throw new Error('not used')
+      },
       executeAsync: async () => {
         throw new Error('not used')
       },
@@ -407,6 +419,18 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       insertComponent: async () => {
+        throw new Error('not used')
+      },
+      createCheckpoint: () => {
+        throw new Error('not used')
+      },
+      listCheckpoints: () => {
+        throw new Error('not used')
+      },
+      restoreCheckpoint: () => {
+        throw new Error('not used')
+      },
+      removeCheckpoint: () => {
         throw new Error('not used')
       },
       executeAsync: async () => {

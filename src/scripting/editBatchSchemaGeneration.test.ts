@@ -378,6 +378,8 @@ describe('generated MCP apply_edits schema', () => {
       'make-unique',
       'refresh-instances',
       'set-instance-material-override',
+      'set-instance-paint-override',
+      'clear-instance-paint-override',
       'allocate-face-region',
       'randomize-vertices',
       'taper-part',
@@ -404,6 +406,7 @@ describe('generated MCP apply_edits schema', () => {
       'delete-group',
       'bulk-edit-parts',
       'detail-preset',
+      'snap-sockets',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1620,6 +1623,16 @@ describe('generated MCP apply_edits schema', () => {
           replacementMaterialId: 'mat-wall',
         },
         {
+          type: 'set-instance-paint-override',
+          copyRootId: 'vehicle-root',
+          faceIds: ['face-wall-front'],
+        },
+        {
+          type: 'clear-instance-paint-override',
+          copyRootId: 'vehicle-root',
+          faceIds: ['face-wall-front'],
+        },
+        {
           type: 'allocate-face-region',
           textureId: 'sheet-strip-rep',
           name: 'Strip Rep',
@@ -1837,6 +1850,15 @@ describe('generated MCP apply_edits schema', () => {
         {
           type: 'delete-group',
           groupId: 'group-empty-socket',
+        },
+        {
+          type: 'snap-sockets',
+          movingRootId: 'group-shuttle',
+          movingSocketId: 'socket-moving',
+          targetSocketId: 'socket-target',
+          fitRevision: 1,
+          rollDegrees: 90,
+          offset: { x: 0, y: 0.05, z: 0 },
         },
       ],
     }

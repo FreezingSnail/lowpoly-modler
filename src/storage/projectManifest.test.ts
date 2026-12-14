@@ -1194,6 +1194,49 @@ describe('presentation lighting (M08)', () => {
     expect(() => parseProjectManifest(atV18, () => signPixels()))
       .toThrowError(/materialOverrides.*19|formatVersion 19/)
   })
+
+  it('round-trips paint overrides at version 25 and rejects them below it (I09)', () => {
+    const document = createRoundTripDocument()
+    document.instanceLinks = [{
+      sourceGroupId: 'group-wing',
+      copyRootId: 'wing-a-group-wing',
+      signature: 'd'.repeat(64),
+      nodeIds: { 'group-wing': 'wing-a-group-wing', 'part-keel': 'wing-a-part-keel' },
+      faceIds: { 'face-keel': 'wing-a-face-keel' },
+      materialOverrides: { 'mat-source': 'mat-teal' },
+      paintOverrides: { 'part-keel': ['face-keel', 'face-keel-top'] },
+    }]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(25)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.instanceLinks).toEqual(document.instanceLinks)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    const atV24 = JSON.parse(JSON.stringify(manifest))
+    atV24.formatVersion = 24
+    expect(() => parseProjectManifest(atV24, () => signPixels()))
+      .toThrowError(/paintOverrides.*25|formatVersion 25/)
+  })
+
+  it('legacy links without paint overrides stay byte-identical at version 18 (I09)', () => {
+    const document = createRoundTripDocument()
+    document.instanceLinks = [{
+      sourceGroupId: 'group-wing',
+      copyRootId: 'wing-a-group-wing',
+      signature: 'e'.repeat(64),
+      nodeIds: { 'group-wing': 'wing-a-group-wing' },
+      faceIds: {},
+    }]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(18)
+    expect(manifest.instanceLinks?.[0].paintOverrides).toBeUndefined()
+    expect(serializeProjectManifest(
+      parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels()),
+    )).toEqual(manifest)
+  })
 })
 
 describe('project presentation (R12)', () => {

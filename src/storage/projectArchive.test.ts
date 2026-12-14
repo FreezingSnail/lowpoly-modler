@@ -798,6 +798,25 @@ describe('shading profile archives (P02)', () => {
     expect(clearedManifest.presentation?.glow).toBe(true)
   })
 
+  it('round-trips linked per-instance paint overrides at v25 with pixels intact', () => {
+    const document = createFixtureDocument()
+    document.instanceLinks = [{
+      sourceGroupId: 'group-awning',
+      copyRootId: 'group-cutout',
+      signature: 'f'.repeat(64),
+      nodeIds: { 'group-awning': 'group-cutout' },
+      faceIds: { 'face-sign-front': 'face-sign-back' },
+      materialOverrides: { 'mat-source': 'mat-teal' },
+      paintOverrides: { 'part-sign': ['face-sign-front'] },
+    }]
+    const archive = encodeProjectArchive(document)
+    expect(manifestOf(archive).formatVersion).toBe(25)
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded.instanceLinks).toEqual(document.instanceLinks)
+    expect(decoded.textures[0].pixels).toEqual(fixturePixels())
+    expect(manifestOf(encodeProjectArchive(decoded))).toEqual(manifestOf(archive))
+  })
+
   it('old untouched archives retain their version (no migration on load/save)', () => {
     const plain = createFixtureDocument()
     const plainVersion = serializeProjectManifest(plain).formatVersion

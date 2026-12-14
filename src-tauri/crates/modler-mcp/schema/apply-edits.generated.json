@@ -87,6 +87,8 @@
     "make-unique",
     "refresh-instances",
     "set-instance-material-override",
+    "set-instance-paint-override",
+    "clear-instance-paint-override",
     "allocate-face-region",
     "randomize-vertices",
     "taper-part",
@@ -112,7 +114,8 @@
     "create-surface",
     "delete-group",
     "bulk-edit-parts",
-    "detail-preset"
+    "detail-preset",
+    "snap-sockets"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -437,6 +440,12 @@
               "$ref": "#/$defs/setInstanceMaterialOverride"
             },
             {
+              "$ref": "#/$defs/setInstancePaintOverride"
+            },
+            {
+              "$ref": "#/$defs/clearInstancePaintOverride"
+            },
+            {
               "$ref": "#/$defs/allocateFaceRegion"
             },
             {
@@ -513,6 +522,9 @@
             },
             {
               "$ref": "#/$defs/detailPreset"
+            },
+            {
+              "$ref": "#/$defs/snapSockets"
             }
           ]
         },
@@ -795,6 +807,12 @@
                     "$ref": "#/$defs/setInstanceMaterialOverride"
                   },
                   {
+                    "$ref": "#/$defs/setInstancePaintOverride"
+                  },
+                  {
+                    "$ref": "#/$defs/clearInstancePaintOverride"
+                  },
+                  {
                     "$ref": "#/$defs/allocateFaceRegion"
                   },
                   {
@@ -871,6 +889,9 @@
                   },
                   {
                     "$ref": "#/$defs/detailPreset"
+                  },
+                  {
+                    "$ref": "#/$defs/snapSockets"
                   }
                 ]
               },
@@ -6362,6 +6383,61 @@
         },
         "description": "Sets or clears one per-instance named-material override on a linked copy (I07): faces of this copy whose source counterpart is bound to sourceMaterialId resolve to replacementMaterialId instead, applied immediately and re-applied last on refresh-instances. Persisted by source material id in the link record (manifest v19); other copies and the source keep their bindings. Missing source/replacement materials reject unknown-material before any write; unknown instances reject unknown-instance. One undo step."
       },
+      "setInstancePaintOverride": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "copyRootId",
+          "faceIds"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-instance-paint-override"
+          },
+          "copyRootId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Linked instance whose faces become locally painted (copy root id, or any mapped copy node/face id of that instance). Unknown/unlinked targets reject unknown-instance."
+          },
+          "faceIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "One to 64 distinct mapped copy face ids of this instance. Faces outside the instance reject foreign-face; already-solid faces reject unmapped-face; unmapped or unknown faces reject unknown-face."
+          }
+        },
+        "description": "Marks mapped copy faces as per-instance painted (I09): their destination slot pixels then survive refresh-instances while every other mapped face keeps following the source, all through the existing face regions and paint operations. The link stores the selection by source part and source face id (manifest v25), independent of any shared viewport texture cache. Texture paint outranks named-material overrides on those faces (mapped appearance precedence is unchanged). Overrides whose source identity disappears reject refresh with paint-override-conflict instead of silently dropping paint. Other copies and the source are untouched; one undo step restores the previous selection (an identical selection is a no-op)."
+      },
+      "clearInstancePaintOverride": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "copyRootId"
+        ],
+        "properties": {
+          "type": {
+            "const": "clear-instance-paint-override"
+          },
+          "copyRootId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Linked instance to release (copy root id, or any mapped copy node/face id of that instance). Unknown/unlinked targets reject unknown-instance."
+          },
+          "faceIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            },
+            "description": "Optional 1..64 distinct mapped copy face ids to release; omitted clears every paint override on the instance. Faces outside the live override set reject unknown-face."
+          }
+        },
+        "description": "Clears per-instance paint protection on a linked copy (I09): listed faces follow the source again on the next refresh and omitted faceIds clears the whole instance. Pixels are not rewritten until refresh, so one undo restores the selection without losing texels; stale faces reject unknown-face before any write. Other copies and the source are untouched."
+      },
       "allocateFaceRegion": {
         "type": "object",
         "additionalProperties": false,
@@ -8379,6 +8455,45 @@
           }
         ],
         "description": "Places seeded industrial detail presets on bounded surface selections (rei.1): the selected faces are triangulated in world space and sampled with probability proportional to area from a mulberry32 stream, so equal seed+input reproduces identical anchors and a different seed varies them. Each accepted anchor becomes a preset assembly under one new output group, with the preset +Y aligned to the sampled face normal through the shared shortest-arc helper and the assembly placed exactly on the surface; rotated or scaled parent groups are respected because world anchors and normals are converted through the parent transform. Clearance keeps presets off face boundary edges and apart from one another; world-space keep-out boxes reject protected areas such as windows; faces on hidden parts, faces with no measurable area and faces too tight for the preset footprint are reported as skipped instead of poisoning the district. The planned copy count is ceil(eligibleArea * density) clamped to maxCount, and every generated part, face and vertex is counted before creation and preflighted against the shared expansion budgets. Presets compose existing builders: panel plates use the panelize-quad plate mesh, conduit runs use the connect-points midpoint/rotation/scale pose, and sampling/clearance/budgets reuse the detail scatter conventions. Source parts are read-only; only the new group and fresh flat editable parts are appended. Locked scope parts reject part-locked (including locked ancestors); invalid ids, scopes, seed, density, clearance, scale, keep-out boxes and unsatisfiable placement reject atomically. One undo step; previewable."
+      },
+      "snapSockets": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "movingRootId",
+          "movingSocketId",
+          "targetSocketId",
+          "fitRevision"
+        ],
+        "properties": {
+          "type": {
+            "const": "snap-sockets"
+          },
+          "movingRootId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "movingSocketId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "targetSocketId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "fitRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Revision returned by the matching socket-fit preview. Must equal the batch baseRevision (older rejects stale-preview; ahead rejects invalid-preview-revision)."
+          },
+          "rollDegrees": {
+            "type": "number",
+            "description": "Roll about the moving socket local +Y mating normal after the normal flip; finite, default 0 aligns the moving +X with the target +X."
+          },
+          "offset": {
+            "$ref": "#/$defs/vec3",
+            "description": "Clearance translation in the target socket local axes (finite, default zero), applied before the moving assembly is placed."
+          }
+        },
+        "description": "Mates the moving assembly root to a target socket by aligning the two authored socket frames with the documented mating convention (socket local +Y is the mating axis, axes anti-parallel at roll 0, optional roll about that normal, optional offset in target-socket axes). The moving root is translated and rotated rigidly in its own parent space, preserving its authored scale, pivot, descendants and unrelated keys. Both ids must be validated socket groups (unknown-socket); the moving socket must sit inside movingRootId (moving-socket-outside-root); the target must not sit inside the moving subtree (target-in-moving-subtree); roles must mate under mount/hitch or same-role placement/ground-contact (role-mismatch); keyed moving/socket/target frames reject animated-target; mirrored, sheared or singular frames reject transform-not-representable. fitRevision must match the batch baseRevision. One undo step; reports the moved assembly root."
       }
     }
   }

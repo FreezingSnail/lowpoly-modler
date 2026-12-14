@@ -590,6 +590,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/geometryQuery',
       '#/$defs/simplifyPreviewQuery',
       '#/$defs/deleteGroupPreviewQuery',
+      '#/$defs/socketFitQuery',
       '#/$defs/primitiveSegmentsPreviewQuery',
       '#/$defs/exportBudgetQuery',
       '#/$defs/nodeMetadataQuery',
@@ -1041,6 +1042,35 @@ describe('MCP scene tool schema', () => {
     expect(inspect.inputSchema.description).toContain(
       'delete-group-preview',
     )
+    const socketFitQuery = object(definitions.socketFitQuery)
+    expect(socketFitQuery.required).toEqual([
+      'kind',
+      'movingRootId',
+      'movingSocketId',
+      'targetSocketId',
+    ])
+    expect(socketFitQuery.additionalProperties).toBe(false)
+    expect(object(object(socketFitQuery.properties).kind).const).toBe(
+      'socket-fit',
+    )
+    expect(
+      object(object(socketFitQuery.properties).movingRootId).$ref,
+    ).toBe('#/$defs/referenceId')
+    expect(
+      object(object(socketFitQuery.properties).targetSocketId).$ref,
+    ).toBe('#/$defs/referenceId')
+    expect(
+      object(object(socketFitQuery.properties).rollDegrees).type,
+    ).toBe('number')
+    expect(Object.keys(object(socketFitQuery.properties))).toEqual([
+      'kind',
+      'movingRootId',
+      'movingSocketId',
+      'targetSocketId',
+      'rollDegrees',
+      'offset',
+    ])
+    expect(inspect.inputSchema.description).toContain('socket-fit')
     expect(MAX_BULK_EDIT_PARTS).toBe(256)
     expect(MAX_BULK_EDIT_PREVIEW_IDS).toBe(64)
     expect(MAX_BULK_EDIT_PARTS).toBe(PLANNER_MAX_BULK_EDIT_PARTS)
@@ -1253,6 +1283,8 @@ describe('MCP scene tool schema', () => {
       'makeUnique',
       'refreshInstances',
       'setInstanceMaterialOverride',
+      'setInstancePaintOverride',
+      'clearInstancePaintOverride',
       'allocateFaceRegion',
       'randomizeVertices',
       'taperPart',
@@ -1279,6 +1311,7 @@ describe('MCP scene tool schema', () => {
       'deleteGroup',
       'bulkEditParts',
       'detailPreset',
+      'snapSockets',
     ])
 
     const definitions = schemaDefinitions()
@@ -2242,6 +2275,7 @@ describe('MCP scene tool schema', () => {
       'set-primitive-segments',
       'set-sheet-layout',
       'simplify-parts',
+      'snap-sockets',
       'sweep-profile',
       'transform-group',
       'transform-part',
