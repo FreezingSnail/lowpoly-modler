@@ -497,42 +497,158 @@ export interface CreatePartObjectOptions {
 /**
  * Diagnostic counters for `TextureCache` (test/diagnostic only, mirroring
  * `outlineStats` / `partRenderKeyStats`): `created` counts new GPU texture
- * objects (additions and resizes), `inPlaceUpdates` counts same-size pixel
- * rewrites re-uploaded into the existing texture (no replacement), and
- * `disposed` counts GPU textures released by replacement, removal or
- * cache disposal.
+ * objects (one per distinct compatible payload), `deduplicated` counts ids
+ * that bound an existing compatible allocation instead of creating one,
+ * `inPlaceUpdates` counts same-size pixel rewrites uploaded into a unique
+ * (single-reference) texture, and `disposed` counts GPU textures released —
+ * exactly once — by replacement, removal or cache disposal.
  */
 export const textureCacheStats = {
   created: 0,
+  deduplicated: 0,
   inPlaceUpdates: 0,
   disposed: 0,
 }
 
 /**
- * GPU textures keyed by document texture id. Records are immutable, so a new
- * record reference means the pixels or dimensions changed and the old texture
- * is released.
+ * Sampling and format identity of document textures. Sharing is keyed on
+ * dimensions, this sampler state and the pixel fingerprint, so a texture
+ * requested with a different sampling state can never reuse the document
+ * storage entry.
+ */
+export const DOCUMENT_TEXTURE_SAMPLER_KEY =
+  'rgba8:nearest:nearest:no-mipmap:srgb:flipY=false'
+
+/**
+ * Content fingerprint of one texture record: width/height plus two 32-bit
+ * lanes over the RGBA bytes. A fingerprint match is only a bucket hint —
+ * callers must still compare bytes before sharing (`TextureCache.sync`).
+ * Computed for changed records only; same-dimension rewrites at Meridian's
+ * 10.9 MB total cost one pass per edit, not per sync.
+ */
+export function textureContentFingerprint(record: TextureRecord): string {
+  const { pixels } = record
+  const view = new DataView(
+    pixels.buffer,
+    pixels.byteOffset,
+    pixels.byteLength,
+  )
+  const words = Math.floor(pixels.byteLength / 4)
+  let laneA = 0x811c9dc5
+  let laneB = 0x9e3779b9
+  for (let word = 0; word < words; word += 1) {
+    const value = view.getUint32(word * 4, true)
+    laneA = Math.imul(laneA ^ value, 0x01000193)
+    laneB = (laneB + value) | 0
+    laneB = Math.imul(laneB ^ (laneB >>> 15), 0x85ebca6b)
+  }
+  for (let index = words * 4; index < pixels.byteLength; index += 1) {
+    const value = pixels[index]!
+    laneA = Math.imul(laneA ^ value, 0x01000193)
+    laneB = Math.imul(laneB ^ value, 0xc2b2ae35)
+  }
+  return `${record.width}x${record.height}:${(laneA >>> 0).toString(36)}:${(laneB >>> 0).toString(36)}`
+}
+
+/** Sharing key: dimensions + sampling/format state + content fingerprint. */
+export function textureStorageKey(
+  record: TextureRecord,
+  fingerprint: string = textureContentFingerprint(record),
+  sampler: string = DOCUMENT_TEXTURE_SAMPLER_KEY,
+): string {
+  return `${record.width}x${record.height}:${sampler}:${fingerprint}`
+}
+
+/**
+ * Allocation accounting for one cache state. `logicalBytes` is the
+ * estimated total if every id uploaded its own copy; `allocatedBytes` is
+ * what the shared allocations actually hold. `sharedIds` counts ids bound
+ * to an allocation with more than one reference.
+ */
+export interface TextureCacheAllocations {
+  logicalIds: number
+  distinctTextures: number
+  sharedIds: number
+  logicalBytes: number
+  allocatedBytes: number
+}
+
+export interface TextureCacheOptions {
+  /**
+   * Content fingerprint override (test/diagnostic seam). Injecting a
+   * constant forces every changed record into one bucket; byte equality
+   * still decides whether storage is actually shared.
+   */
+  fingerprint?: (record: TextureRecord) => string
+}
+
+/** One reference-counted GPU allocation shared by compatible texture ids. */
+interface TextureStorage {
+  texture: THREE.DataTexture
+  width: number
+  height: number
+  /** Document-order pixels last uploaded to `texture`. */
+  pixels: Uint8Array
+  /** Bucket key: `textureStorageKey` for the current pixels. */
+  key: string
+  references: number
+  disposed: boolean
+}
+
+interface TextureBinding {
+  record: TextureRecord
+  storage: TextureStorage
+}
+
+function pixelsEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) {
+    return false
+  }
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * GPU textures keyed by document texture id, backed by reference-counted
+ * storage shared between ids whose dimensions, sampling state and pixels are
+ * equal. Authored records stay independent: binding one id never changes
+ * another's pixels or owner, and an edit detaches a shared binding before
+ * touching a texture, while unique same-size edits rewrite in place so the
+ * binding object (and every dependent material) stays stable.
  */
 export class TextureCache {
-  private readonly entries = new Map<
-    string,
-    { record: TextureRecord; texture: THREE.DataTexture }
-  >()
+  private readonly bindings = new Map<string, TextureBinding>()
+  /** Fingerprint buckets holding every live allocation with that key. */
+  private readonly storages = new Map<string, Set<TextureStorage>>()
+  /** Live allocations, so disposal can release each exactly once. */
+  private readonly owned = new Set<TextureStorage>()
+  private readonly fingerprintOf: (record: TextureRecord) => string
   /**
-   * Ids whose GPU texture object was added, resized or removed since the
-   * last `clearChangedTextureIds()`. Same-size in-place updates keep the
-   * same texture object and are deliberately excluded: dependent
-   * materials keep their binding and need no rebuild.
+   * Ids whose effective texture object was added, re-bound or removed since
+   * the last `clearChangedTextureIds()`. Same-size in-place updates on a
+   * unique allocation keep the same texture object and are deliberately
+   * excluded: dependent materials keep their binding and need no rebuild.
    */
   private changedIds = new Set<string>()
 
+  constructor(options: TextureCacheOptions = {}) {
+    this.fingerprintOf = options.fingerprint ?? textureContentFingerprint
+  }
+
   /**
-   * Refresh the cache. Same-size pixel edits update the existing DataTexture
-   * in place, so a live brush stroke does not rebuild every part and material
-   * on each sample. Returns true only when a texture object was replaced
-   * (added, resized, or removed), which is when dependent materials must be
-   * rebuilt. The boolean contract is preserved for existing callers; use
-   * `changedTextureIds()` for the per-page detail (F03).
+   * Refresh the cache. Unchanged records are skipped by identity; changed
+   * records are hashed once and bound to byte-equal storage when one
+   * exists. Same-size pixel edits on a unique allocation update the
+   * existing DataTexture in place, so a live brush stroke does not rebuild
+   * every part and material on each sample. Returns true only when an
+   * effective texture object changed (added, re-bound, resized or removed),
+   * which is when dependent materials must be rebuilt. The boolean contract
+   * is preserved for existing callers; use `changedTextureIds()` for the
+   * per-page detail (F03).
    */
   sync(records: readonly TextureRecord[]): boolean {
     let replaced = false
@@ -540,43 +656,64 @@ export class TextureCache {
 
     for (const record of records) {
       seen.add(record.id)
-      const existing = this.entries.get(record.id)
-      if (existing !== undefined && existing.record === record) {
+      const binding = this.bindings.get(record.id)
+      if (binding !== undefined && binding.record === record) {
+        continue
+      }
+
+      const fingerprint = this.fingerprintOf(record)
+      const key = textureStorageKey(record, fingerprint)
+      const match = this.findStorage(record, fingerprint, binding)
+      if (match !== null) {
+        if (binding !== undefined && binding.storage === match) {
+          // Same pixels, possibly a rebuilt record object: keep the
+          // binding and the allocation, re-upload nothing.
+          binding.record = record
+          continue
+        }
+        this.bind(record, match)
+        if (binding !== undefined) {
+          this.release(binding.storage)
+        }
+        textureCacheStats.deduplicated += 1
+        this.changedIds.add(record.id)
+        replaced = true
         continue
       }
 
       if (
-        existing !== undefined &&
-        existing.record.width === record.width &&
-        existing.record.height === record.height
+        binding !== undefined &&
+        binding.storage.references === 1 &&
+        binding.storage.width === record.width &&
+        binding.storage.height === record.height
       ) {
-        writeDocumentTexture(existing.texture, record)
+        // Unique same-size allocation: copy-on-write is unnecessary, so
+        // rewrite in place and keep the binding object stable.
+        const storage = binding.storage
+        this.unindex(storage)
+        writeDocumentTexture(storage.texture, record)
+        storage.pixels = record.pixels
+        storage.key = key
+        this.index(storage)
+        binding.record = record
         textureCacheStats.inPlaceUpdates += 1
-        this.entries.set(record.id, {
-          record,
-          texture: existing.texture,
-        })
         continue
       }
 
-      if (existing !== undefined) {
-        existing.texture.dispose()
-        textureCacheStats.disposed += 1
+      const storage = this.createStorage(record, key)
+      if (binding !== undefined) {
+        this.release(binding.storage)
       }
-      this.entries.set(record.id, {
-        record,
-        texture: createDocumentTexture(record),
-      })
+      this.bind(record, storage)
       textureCacheStats.created += 1
       this.changedIds.add(record.id)
       replaced = true
     }
 
-    for (const [id, entry] of this.entries) {
+    for (const [id, binding] of [...this.bindings]) {
       if (!seen.has(id)) {
-        entry.texture.dispose()
-        textureCacheStats.disposed += 1
-        this.entries.delete(id)
+        this.bindings.delete(id)
+        this.release(binding.storage)
         this.changedIds.add(id)
         replaced = true
       }
@@ -586,7 +723,7 @@ export class TextureCache {
   }
 
   /**
-   * Copy of the ids added, resized or removed since the last
+   * Copy of the ids added, re-bound, resized or removed since the last
    * `clearChangedTextureIds()` (F03). `DocumentScene.sync` peeks at the
    * start of a sync and clears only after every part has settled, so a
    * throw mid-sync leaves the pending ids intact for the retry.
@@ -601,16 +738,131 @@ export class TextureCache {
   }
 
   get(textureId: string): THREE.DataTexture | null {
-    return this.entries.get(textureId)?.texture ?? null
+    return this.bindings.get(textureId)?.storage.texture ?? null
+  }
+
+  /** Actual allocations versus the estimated per-id upload total. */
+  allocations(): TextureCacheAllocations {
+    let logicalBytes = 0
+    let sharedIds = 0
+    for (const binding of this.bindings.values()) {
+      logicalBytes += binding.storage.width * binding.storage.height * 4
+      if (binding.storage.references > 1) {
+        sharedIds += 1
+      }
+    }
+    let allocatedBytes = 0
+    for (const storage of this.owned) {
+      allocatedBytes += storage.width * storage.height * 4
+    }
+    return {
+      logicalIds: this.bindings.size,
+      distinctTextures: this.owned.size,
+      sharedIds,
+      logicalBytes,
+      allocatedBytes,
+    }
   }
 
   dispose(): void {
-    for (const entry of this.entries.values()) {
-      entry.texture.dispose()
-      textureCacheStats.disposed += 1
+    for (const storage of [...this.owned]) {
+      this.disposeStorage(storage)
     }
-    this.entries.clear()
+    this.bindings.clear()
+    this.storages.clear()
     this.changedIds.clear()
+  }
+
+  /**
+   * Prefer the id's own allocation when it already holds these pixels, then
+   * scan the fingerprint bucket. Bucket hits are verified byte-for-byte, so
+   * forced or accidental fingerprint collisions never merge unequal
+   * payloads.
+   */
+  private findStorage(
+    record: TextureRecord,
+    fingerprint: string,
+    binding: TextureBinding | undefined,
+  ): TextureStorage | null {
+    if (
+      binding !== undefined &&
+      binding.storage.width === record.width &&
+      binding.storage.height === record.height &&
+      pixelsEqual(binding.storage.pixels, record.pixels)
+    ) {
+      return binding.storage
+    }
+    const bucket = this.storages.get(textureStorageKey(record, fingerprint))
+    if (bucket === undefined) {
+      return null
+    }
+    for (const storage of bucket) {
+      if (storage.width !== record.width || storage.height !== record.height) {
+        continue
+      }
+      if (pixelsEqual(storage.pixels, record.pixels)) {
+        return storage
+      }
+    }
+    return null
+  }
+
+  private createStorage(record: TextureRecord, key: string): TextureStorage {
+    const storage: TextureStorage = {
+      texture: createDocumentTexture(record),
+      width: record.width,
+      height: record.height,
+      pixels: record.pixels,
+      key,
+      references: 0,
+      disposed: false,
+    }
+    this.owned.add(storage)
+    this.index(storage)
+    return storage
+  }
+
+  private bind(record: TextureRecord, storage: TextureStorage): void {
+    storage.references += 1
+    this.bindings.set(record.id, { record, storage })
+  }
+
+  private release(storage: TextureStorage): void {
+    storage.references -= 1
+    if (storage.references <= 0) {
+      this.disposeStorage(storage)
+    }
+  }
+
+  private disposeStorage(storage: TextureStorage): void {
+    if (storage.disposed) {
+      return
+    }
+    storage.disposed = true
+    this.unindex(storage)
+    this.owned.delete(storage)
+    storage.texture.dispose()
+    textureCacheStats.disposed += 1
+  }
+
+  private index(storage: TextureStorage): void {
+    let bucket = this.storages.get(storage.key)
+    if (bucket === undefined) {
+      bucket = new Set<TextureStorage>()
+      this.storages.set(storage.key, bucket)
+    }
+    bucket.add(storage)
+  }
+
+  private unindex(storage: TextureStorage): void {
+    const bucket = this.storages.get(storage.key)
+    if (bucket === undefined) {
+      return
+    }
+    bucket.delete(storage)
+    if (bucket.size === 0) {
+      this.storages.delete(storage.key)
+    }
   }
 }
 
@@ -1494,6 +1746,15 @@ export class DocumentScene {
 
   getPartObject(partId: string): PartObject | undefined {
     return this.parts.get(partId)
+  }
+
+  /**
+   * Texture allocation accounting (l5j.3): logical ids versus the distinct
+   * shared GPU textures backing them, with estimated per-id bytes reported
+   * separately from resident allocation bytes. Diagnostic only.
+   */
+  textureAllocations(): TextureCacheAllocations {
+    return this.textures.allocations()
   }
 
   /**

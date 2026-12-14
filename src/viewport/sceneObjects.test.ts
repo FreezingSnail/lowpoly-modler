@@ -47,6 +47,8 @@ import {
   partRenderKey,
   partRenderKeyStats,
   textureCacheStats,
+  textureContentFingerprint,
+  textureStorageKey,
   type PartObject,
 } from './sceneObjects'
 import {
@@ -543,6 +545,290 @@ describe('TextureCache', () => {
     expect(cache.get('texture-test')).not.toBe(firstTexture)
 
     cache.dispose()
+  })
+})
+
+describe('TextureCache shared storage (l5j.3)', () => {
+  function pageTexture(
+    id: string,
+    options: {
+      width?: number
+      height?: number
+      seed?: number
+      ownerPartId?: string
+    } = {},
+  ): TextureRecord {
+    const {
+      width = 2,
+      height = 2,
+      seed = 1,
+      ownerPartId = 'part-a',
+    } = options
+    const pixels = new Uint8Array(width * height * 4)
+    for (let index = 0; index < pixels.length; index += 1) {
+      pixels[index] = index % 4 === 3 ? 255 : (seed * 41 + index * 17) % 256
+    }
+    return { id, ownerPartId, width, height, pixels }
+  }
+
+  /** Document rows flipped for upload, matching the cache convention. */
+  function flipped(record: TextureRecord): number[] {
+    const rowBytes = record.width * 4
+    const out: number[] = []
+    for (let row = record.height - 1; row >= 0; row -= 1) {
+      out.push(
+        ...record.pixels.subarray(row * rowBytes, (row + 1) * rowBytes),
+      )
+    }
+    return out
+  }
+
+  const dataOf = (texture: THREE.DataTexture): number[] => [
+    ...(texture.image.data as Uint8Array),
+  ]
+
+  it('binds identical pages to one shared GPU texture and counts allocations', () => {
+    const cache = new TextureCache()
+    const statsBefore = { ...textureCacheStats }
+    const a = pageTexture('page-a')
+    const b = pageTexture('page-b', { ownerPartId: 'part-b' })
+    try {
+      expect(cache.sync([a, b])).toBe(true)
+      expect(cache.get('page-a')).not.toBeNull()
+      // Same dimensions, sampling state and pixels: one allocation.
+      expect(cache.get('page-a')).toBe(cache.get('page-b'))
+      expect(dataOf(cache.get('page-a')!)).toEqual(flipped(a))
+      expect(textureCacheStats.created - statsBefore.created).toBe(1)
+      expect(new Set(cache.changedTextureIds())).toEqual(
+        new Set(['page-a', 'page-b']),
+      )
+      // Estimated per-id bytes stay separate from the actual allocation.
+      expect(cache.allocations()).toEqual({
+        logicalIds: 2,
+        distinctTextures: 1,
+        sharedIds: 2,
+        logicalBytes: 2 * a.width * a.height * 4,
+        allocatedBytes: a.width * a.height * 4,
+      })
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it('keeps unequal dimensions and sampling settings in separate storage', () => {
+    const cache = new TextureCache()
+    // Equal byte counts, different dimensions: never share.
+    const square = pageTexture('square', { width: 2, height: 2 })
+    const wide = pageTexture('wide', { width: 4, height: 1 })
+    try {
+      cache.sync([square, wide])
+      expect(cache.get('square')).not.toBe(cache.get('wide'))
+      expect(dataOf(cache.get('square')!)).toEqual(flipped(square))
+      expect(dataOf(cache.get('wide')!)).toEqual(flipped(wide))
+      expect(cache.allocations().distinctTextures).toBe(2)
+
+      // The sharing key carries the sampler identity, so a different
+      // sampling state can never reuse the document storage entry.
+      const fingerprint = textureContentFingerprint(square)
+      expect(textureContentFingerprint({ ...square })).toBe(fingerprint)
+      expect(textureContentFingerprint(wide)).not.toBe(fingerprint)
+      const documentKey = textureStorageKey(square, fingerprint)
+      expect(textureStorageKey(square, fingerprint, 'rgba8:linear')).not.toBe(
+        documentKey,
+      )
+      expect(textureStorageKey(square, fingerprint)).toBe(documentKey)
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it('never merges unequal payloads that collide on the fingerprint', () => {
+    // Forced collision: every page fingerprints identically, so only the
+    // byte comparison inside the bucket decides sharing.
+    const cache = new TextureCache({ fingerprint: () => 'forced-collision' })
+    const a = pageTexture('page-a', { seed: 1 })
+    const b = pageTexture('page-b', { seed: 2, ownerPartId: 'part-b' })
+    const twin = pageTexture('page-c', { seed: 1, ownerPartId: 'part-c' })
+    try {
+      cache.sync([a, b, twin])
+      expect(cache.get('page-a')).not.toBe(cache.get('page-b'))
+      expect(cache.get('page-a')).toBe(cache.get('page-c'))
+      expect(dataOf(cache.get('page-a')!)).toEqual(flipped(a))
+      expect(dataOf(cache.get('page-b')!)).toEqual(flipped(b))
+      expect(cache.allocations().distinctTextures).toBe(2)
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it('detaches an edited shared copy without bleeding into its sibling', () => {
+    const cache = new TextureCache()
+    const a = pageTexture('page-a')
+    const b = pageTexture('page-b', { ownerPartId: 'part-b' })
+    try {
+      cache.sync([a, b])
+      cache.clearChangedTextureIds()
+      const shared = cache.get('page-a')!
+      const dispose = vi.spyOn(shared, 'dispose')
+      const statsBefore = { ...textureCacheStats }
+
+      const painted: TextureRecord = {
+        ...a,
+        pixels: pageTexture('page-a', { seed: 9 }).pixels,
+      }
+      expect(cache.sync([painted, b])).toBe(true)
+
+      // The edited id owns a fresh allocation; the sibling keeps the old
+      // storage and its pixels (copy-on-write, no cross-copy bleed).
+      const detached = cache.get('page-a')!
+      expect(detached).not.toBe(shared)
+      expect(dataOf(detached)).toEqual(flipped(painted))
+      expect(cache.get('page-b')).toBe(shared)
+      expect(dataOf(shared)).toEqual(flipped(b))
+      expect(dispose).not.toHaveBeenCalled()
+      expect(new Set(cache.changedTextureIds())).toEqual(new Set(['page-a']))
+      expect(
+        textureCacheStats.inPlaceUpdates - statsBefore.inPlaceUpdates,
+      ).toBe(0)
+      expect(cache.allocations().distinctTextures).toBe(2)
+
+      // Undo (original record object): re-dedupes onto the sibling's
+      // surviving storage and reports the rebind.
+      cache.clearChangedTextureIds()
+      expect(cache.sync([a, b])).toBe(true)
+      expect(cache.get('page-a')).toBe(shared)
+      expect(cache.get('page-b')).toBe(shared)
+      expect(new Set(cache.changedTextureIds())).toEqual(new Set(['page-a']))
+      expect(cache.allocations().distinctTextures).toBe(1)
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it('updates a unique same-size page in place with a stable binding', () => {
+    const cache = new TextureCache()
+    const page = pageTexture('unique')
+    try {
+      cache.sync([page])
+      cache.clearChangedTextureIds()
+      const texture = cache.get('unique')!
+      const dispose = vi.spyOn(texture, 'dispose')
+      const statsBefore = { ...textureCacheStats }
+
+      const edit: TextureRecord = {
+        ...page,
+        pixels: pageTexture('unique', { seed: 4 }).pixels,
+      }
+      expect(cache.sync([edit])).toBe(false)
+      expect(cache.get('unique')).toBe(texture)
+      expect(dataOf(texture)).toEqual(flipped(edit))
+      expect(cache.changedTextureIds().size).toBe(0)
+      expect(dispose).not.toHaveBeenCalled()
+      expect(textureCacheStats.created - statsBefore.created).toBe(0)
+      expect(
+        textureCacheStats.inPlaceUpdates - statsBefore.inPlaceUpdates,
+      ).toBe(1)
+      expect(cache.allocations().distinctTextures).toBe(1)
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it('leaves unchanged and byte-identical resyncs without allocations or changes', () => {
+    const cache = new TextureCache()
+    const a = pageTexture('page-a')
+    const b = pageTexture('page-b', { seed: 2 })
+    try {
+      cache.sync([a, b])
+      cache.clearChangedTextureIds()
+      const shared = cache.get('page-a')
+      const statsBefore = { ...textureCacheStats }
+
+      // New record objects with identical bytes: no hash-driven rebuild.
+      expect(cache.sync([{ ...a }, { ...b }])).toBe(false)
+      expect(cache.get('page-a')).toBe(shared)
+      expect(cache.changedTextureIds().size).toBe(0)
+      expect(textureCacheStats.created).toBe(statsBefore.created)
+      expect(textureCacheStats.inPlaceUpdates).toBe(
+        statsBefore.inPlaceUpdates,
+      )
+      expect(textureCacheStats.disposed).toBe(statsBefore.disposed)
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it('refcounts shared storage and disposes it exactly once on final release', () => {
+    const cache = new TextureCache()
+    const a = pageTexture('page-a')
+    const b = pageTexture('page-b', { ownerPartId: 'part-b' })
+    try {
+      cache.sync([a, b])
+      const shared = cache.get('page-a')!
+      expect(cache.get('page-b')).toBe(shared)
+      const dispose = vi.spyOn(shared, 'dispose')
+
+      // One consumer leaves: storage survives, only the removed id is
+      // reported as a changed binding.
+      cache.clearChangedTextureIds()
+      expect(cache.sync([a])).toBe(true)
+      expect(dispose).not.toHaveBeenCalled()
+      expect(new Set(cache.changedTextureIds())).toEqual(new Set(['page-b']))
+      expect(cache.allocations()).toEqual({
+        logicalIds: 1,
+        distinctTextures: 1,
+        sharedIds: 0,
+        logicalBytes: a.width * a.height * 4,
+        allocatedBytes: a.width * a.height * 4,
+      })
+
+      // Re-adding the id reuses the live storage instead of reallocating.
+      const statsBefore = { ...textureCacheStats }
+      expect(cache.sync([a, b])).toBe(true)
+      expect(cache.get('page-b')).toBe(shared)
+      expect(textureCacheStats.created).toBe(statsBefore.created)
+
+      // Final release disposes once; cache disposal never double-releases.
+      expect(cache.sync([])).toBe(true)
+      expect(dispose).toHaveBeenCalledTimes(1)
+      cache.dispose()
+      cache.dispose()
+      expect(dispose).toHaveBeenCalledTimes(1)
+      expect(cache.get('page-a')).toBeNull()
+    } finally {
+      cache.dispose()
+    }
+  })
+
+  it('detaches its own binding on resize and re-dedupes when reverted', () => {
+    const cache = new TextureCache()
+    const a = pageTexture('page-a')
+    const b = pageTexture('page-b', { ownerPartId: 'part-b' })
+    try {
+      cache.sync([a, b])
+      const shared = cache.get('page-b')!
+      const dispose = vi.spyOn(shared, 'dispose')
+      const resized: TextureRecord = {
+        id: 'page-b',
+        ownerPartId: 'part-b',
+        width: 4,
+        height: 1,
+        pixels: pageTexture('resized', { width: 4, height: 1, seed: 6 })
+          .pixels,
+      }
+      expect(cache.sync([a, resized])).toBe(true)
+      expect(cache.get('page-b')).not.toBe(shared)
+      expect(dataOf(cache.get('page-b')!)).toEqual(flipped(resized))
+      expect(cache.get('page-a')).toBe(shared)
+      expect(dispose).not.toHaveBeenCalled()
+
+      // Reverting the resize restores the byte-equal shared allocation.
+      expect(cache.sync([a, b])).toBe(true)
+      expect(cache.get('page-b')).toBe(shared)
+      expect(cache.allocations().distinctTextures).toBe(1)
+    } finally {
+      cache.dispose()
+    }
   })
 })
 
@@ -2583,6 +2869,331 @@ describe('texture replacement and preview invalidation (F03)', () => {
       expect(cache.get('page-a')).toBeNull()
     } finally {
       cache.dispose()
+    }
+  })
+})
+
+describe('DocumentScene shared texture consumers (l5j.3)', () => {
+  function pageTexture(
+    id: string,
+    options: {
+      width?: number
+      height?: number
+      seed?: number
+      ownerPartId?: string
+    } = {},
+  ): TextureRecord {
+    const {
+      width = 2,
+      height = 2,
+      seed = 1,
+      ownerPartId = 'a-0',
+    } = options
+    const pixels = new Uint8Array(width * height * 4)
+    for (let index = 0; index < pixels.length; index += 1) {
+      pixels[index] = index % 4 === 3 ? 255 : (seed * 41 + index * 17) % 256
+    }
+    return { id, ownerPartId, width, height, pixels }
+  }
+
+  function mappedPlaneFor(id: string, textureId: string): PartRecord {
+    const plane = createPart({
+      id,
+      name: id,
+      mesh: createPlaneMesh({ idPrefix: id }),
+    })
+    const face = plane.mesh.faces[0]!
+    const mappedFace: MappedFace = {
+      id: face.id,
+      vertexIds: [...face.vertexIds],
+      baseColor: face.baseColor,
+      textureId,
+      slot: 0,
+      uvs: face.vertexIds.map((_, index) => ({
+        u: face.vertexIds.length > 1 ? index / (face.vertexIds.length - 1) : 0,
+        v: 0,
+      })),
+    }
+    return {
+      ...plane,
+      mesh: { vertices: plane.mesh.vertices, faces: [mappedFace] },
+    }
+  }
+
+  function previewTexture(seed: number): THREE.DataTexture {
+    const pixels = new Uint8Array(2 * 2 * 4)
+    for (let index = 0; index < pixels.length; index += 1) {
+      pixels[index] = index % 4 === 3 ? 255 : (seed * 53 + index * 7) % 256
+    }
+    const texture = new THREE.DataTexture(pixels, 2, 2, THREE.RGBAFormat)
+    texture.needsUpdate = true
+    return texture
+  }
+
+  const mapOf = (partObject: PartObject): THREE.Texture | null =>
+    ((partObject.materials[0] as THREE.ShaderMaterial).uniforms?.uMap
+      ?.value as THREE.Texture | undefined) ??
+    (partObject.materials[0] as THREE.MeshBasicMaterial).map ??
+    (partObject.materials[0] as THREE.MeshLambertMaterial).map ??
+    null
+
+  const dataOf = (texture: THREE.Texture): number[] => [
+    ...((texture as THREE.DataTexture).image.data as Uint8Array),
+  ]
+
+  function sharedFixture() {
+    // page-a and page-b carry identical bytes under different ids and
+    // owners: independent editable records, one compatible payload.
+    const pageA = pageTexture('page-a')
+    const pageB = pageTexture('page-b', { ownerPartId: 'b-0' })
+    const a = mappedPlaneFor('a-0', 'page-a')
+    const b = mappedPlaneFor('b-0', 'page-b')
+    const solid = boxPart('solid-0')
+    const doc = (
+      textures: TextureRecord[] = [pageA, pageB],
+      parts: PartRecord[] = [a, b, solid],
+    ) => createProject({ parts, textures })
+    return { pageA, pageB, a, b, solid, doc }
+  }
+
+  it('rebinds only preview consumers and restores the shared allocation on cancel', () => {
+    const fixture = sharedFixture()
+    const scene = new DocumentScene()
+    const preview1 = previewTexture(11)
+    const preview2 = previewTexture(12)
+    try {
+      scene.sync(fixture.doc())
+      const shared = mapOf(scene.getPartObject('a-0')!)!
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+      expect(scene.textureAllocations().distinctTextures).toBe(1)
+      const statsBefore = { ...textureCacheStats }
+      const a0 = scene.getPartObject('a-0')!
+      const b0 = scene.getPartObject('b-0')!
+
+      // Start: only the previewed page's consumer rebuilds, no document
+      // allocation is created or detached for the sibling.
+      scene.setPreviewOverrides(new Map([['page-a', preview1]]))
+      scene.sync(fixture.doc())
+      expect(scene.getPartObject('a-0')).not.toBe(a0)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview1)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+      expect(textureCacheStats.created).toBe(statsBefore.created)
+
+      // Replacement keeps the document storage untouched.
+      const a1 = scene.getPartObject('a-0')!
+      scene.setPreviewOverrides(new Map([['page-a', preview2]]))
+      scene.sync(fixture.doc())
+      expect(scene.getPartObject('a-0')).not.toBe(a1)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview2)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+
+      // Cancellation returns to the same shared instance and pixels.
+      scene.setPreviewOverrides(new Map())
+      scene.sync(fixture.doc())
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(shared)
+      expect(dataOf(shared)).not.toHaveLength(0)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(textureCacheStats.created).toBe(statsBefore.created)
+      expect(textureCacheStats.disposed).toBe(statsBefore.disposed)
+      expect(scene.textureAllocations().distinctTextures).toBe(1)
+    } finally {
+      scene.dispose()
+      preview1.dispose()
+      preview2.dispose()
+    }
+  })
+
+  it('adopts the current shared binding when a hidden consumer is revealed', () => {
+    const fixture = sharedFixture()
+    const scene = new DocumentScene()
+    try {
+      scene.sync(fixture.doc())
+      const shared = mapOf(scene.getPartObject('a-0')!)!
+      const a0 = scene.getPartObject('a-0')!
+
+      // Hide b-0, then edit page-b: copy-on-write detaches it from the
+      // shared allocation while the visible a-0 keeps the original.
+      scene.setHiddenPartIds(new Set(['b-0']))
+      scene.sync(fixture.doc())
+      expect(scene.getPartObject('b-0')).toBeUndefined()
+      const editedB: TextureRecord = {
+        ...fixture.pageB,
+        pixels: pageTexture('page-b', { seed: 6 }).pixels,
+      }
+      scene.sync(fixture.doc([fixture.pageA, editedB]))
+      expect(scene.getPartObject('a-0')).toBe(a0)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(shared)
+
+      // Reveal: the fresh object binds the edited page's own storage.
+      scene.setHiddenPartIds(new Set())
+      scene.sync(fixture.doc([fixture.pageA, editedB]))
+      const revealed = mapOf(scene.getPartObject('b-0')!)!
+      expect(revealed).not.toBe(shared)
+      expect(dataOf(revealed)).not.toEqual(dataOf(shared))
+      expect(dataOf(revealed)).toHaveLength(editedB.pixels.length)
+      expect(scene.getPartObject('a-0')).toBe(a0)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(shared)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('re-dedupes a painted shared page across undo and redo', () => {
+    const fixture = sharedFixture()
+    const scene = new DocumentScene()
+    try {
+      scene.sync(fixture.doc())
+      const shared = mapOf(scene.getPartObject('a-0')!)!
+      const a0 = scene.getPartObject('a-0')!
+      const b0 = scene.getPartObject('b-0')!
+
+      const painted: TextureRecord = {
+        ...fixture.pageA,
+        pixels: pageTexture('page-a', { seed: 9 }).pixels,
+      }
+      scene.sync(fixture.doc([painted, fixture.pageB]))
+      const afterPaint = scene.getPartObject('a-0')!
+      expect(afterPaint).not.toBe(a0)
+      expect(mapOf(afterPaint)).not.toBe(shared)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+
+      // Undo restores the original record object: the byte-equal storage
+      // is shared again without touching the sibling.
+      scene.sync(fixture.doc([fixture.pageA, fixture.pageB]))
+      expect(scene.getPartObject('a-0')).not.toBe(afterPaint)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(shared)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(scene.textureAllocations().distinctTextures).toBe(1)
+
+      // Redo detaches again, sibling still untouched.
+      const undone = scene.getPartObject('a-0')!
+      scene.sync(fixture.doc([painted, fixture.pageB]))
+      expect(scene.getPartObject('a-0')).not.toBe(undone)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('keeps pending binding changes through a failed sync and retries them', () => {
+    const fixture = sharedFixture()
+    const scene = new DocumentScene()
+    try {
+      scene.sync(fixture.doc())
+      const shared = mapOf(scene.getPartObject('a-0')!)!
+      const a0 = scene.getPartObject('a-0')!
+      const b0 = scene.getPartObject('b-0')!
+
+      // A part whose mesh getter throws exactly once, placed before the
+      // changed page's consumer so the sync aborts mid-scene.
+      const solid = boxPart('bomb-0')
+      let armed = true
+      const bomb: PartRecord = {
+        ...solid,
+        get mesh(): Mesh {
+          if (armed) {
+            armed = false
+            throw new Error('sync boom')
+          }
+          return solid.mesh
+        },
+      }
+      const painted: TextureRecord = {
+        ...fixture.pageA,
+        pixels: pageTexture('page-a', { seed: 9 }).pixels,
+      }
+      const failing = fixture.doc(
+        [painted, fixture.pageB],
+        [fixture.b, bomb, fixture.a, fixture.solid],
+      )
+      expect(() => scene.sync(failing)).toThrow('sync boom')
+      // The cache already detached page-a, but a-0 was never rebuilt.
+      expect(scene.getPartObject('a-0')).toBe(a0)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+
+      // Retry completes the pending rebind; the unchanged sibling stays.
+      scene.sync(failing)
+      expect(scene.getPartObject('a-0')).not.toBe(a0)
+      expect(mapOf(scene.getPartObject('a-0')!)).not.toBe(shared)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('masks a shared page edit under a preview, then binds it once on cancel', () => {
+    const fixture = sharedFixture()
+    const scene = new DocumentScene()
+    const preview = previewTexture(31)
+    try {
+      scene.sync(fixture.doc())
+      const shared = mapOf(scene.getPartObject('a-0')!)!
+      const b0 = scene.getPartObject('b-0')!
+      scene.setPreviewOverrides(new Map([['page-a', preview]]))
+      scene.sync(fixture.doc())
+      const previewedA0 = scene.getPartObject('a-0')!
+      expect(mapOf(previewedA0)).toBe(preview)
+
+      // Edit the previewed shared page: the document allocation detaches,
+      // but the preview masks it, so no consumer rebuilds and the sibling
+      // keeps the untouched original allocation.
+      const editedA: TextureRecord = {
+        ...fixture.pageA,
+        pixels: pageTexture('page-a', { seed: 7 }).pixels,
+      }
+      scene.sync(fixture.doc([editedA, fixture.pageB]))
+      expect(scene.getPartObject('a-0')).toBe(previewedA0)
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview)
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+
+      // Cancelling reveals the edited document allocation exactly once;
+      // the sibling binds the original allocation unchanged.
+      scene.setPreviewOverrides(new Map())
+      scene.sync(fixture.doc([editedA, fixture.pageB]))
+      const restored = mapOf(scene.getPartObject('a-0')!)!
+      expect(restored).not.toBe(preview)
+      expect(restored).not.toBe(shared)
+      expect(dataOf(restored)).not.toEqual(dataOf(shared))
+      expect(scene.getPartObject('b-0')).toBe(b0)
+      expect(mapOf(scene.getPartObject('b-0')!)).toBe(shared)
+      expect(scene.textureAllocations().distinctTextures).toBe(2)
+    } finally {
+      scene.dispose()
+      preview.dispose()
+    }
+  })
+
+  it('disposes owned storage once on scene disposal, never external previews', () => {
+    const fixture = sharedFixture()
+    const scene = new DocumentScene()
+    const preview = previewTexture(21)
+    try {
+      scene.sync(fixture.doc())
+      const shared = mapOf(scene.getPartObject('a-0')!)!
+      const sharedDispose = vi.spyOn(shared, 'dispose')
+      const previewDispose = vi.spyOn(preview, 'dispose')
+      scene.setPreviewOverrides(new Map([['page-a', preview]]))
+      scene.sync(fixture.doc())
+      expect(mapOf(scene.getPartObject('a-0')!)).toBe(preview)
+      expect(sharedDispose).not.toHaveBeenCalled()
+
+      scene.dispose()
+      expect(sharedDispose).toHaveBeenCalledTimes(1)
+      expect(previewDispose).not.toHaveBeenCalled()
+      expect(scene.textureAllocations()).toEqual({
+        logicalIds: 0,
+        distinctTextures: 0,
+        sharedIds: 0,
+        logicalBytes: 0,
+        allocatedBytes: 0,
+      })
+    } finally {
+      preview.dispose()
     }
   })
 })

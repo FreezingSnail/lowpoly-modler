@@ -27,6 +27,7 @@ import {
   boundsStats,
   collectOutlineSegments,
   partRenderKey,
+  textureCacheStats,
 } from './sceneObjects'
 
 /**
@@ -664,6 +665,53 @@ describe('Meridian colony draw runs (l5j.1)', () => {
     expect(triangles).toBe(COLONY_TRIANGLES)
     expect(drawRuns).toBeGreaterThan(0)
     expect(drawRuns).toBeLessThanOrEqual(MAX_DRAW_RUNS)
+  })
+})
+
+/**
+ * Meridian colony texture sharing (l5j.3): 118 authored texture IDs carry 13
+ * distinct compatible payloads. Distinct GPU allocations and their bytes are
+ * asserted separately from the estimated per-ID upload total.
+ */
+describe('Meridian colony shared textures (l5j.3)', () => {
+  const COLONY_PATH = fileURLToPath(
+    new URL(
+      '../../docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+      import.meta.url,
+    ),
+  )
+  const COLONY_SHA256 =
+    '729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028'
+  // Archived Meridian Colony totals from research/viewport.md.
+  const COLONY_TEXTURES = 118
+  const COLONY_DISTINCT_TEXTURES = 13
+  const COLONY_LOGICAL_BYTES = 10_918_400
+  const COLONY_ALLOCATED_BYTES = 1_589_024
+  // 116 ids sit in multi-consumer allocations; the other 2 are the sole
+  // consumers of their (necessarily unique) payload.
+  const COLONY_SHARED_IDS = 116
+
+  it('backs 118 logical ids with 13 distinct allocations at rest', () => {
+    const bytes = new Uint8Array(readFileSync(COLONY_PATH))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(COLONY_SHA256)
+
+    const document = decodeProjectArchive(bytes)
+    const createdBefore = textureCacheStats.created
+    const scene = new DocumentScene()
+    scene.sync(document)
+    const allocations = scene.textureAllocations()
+    const created = textureCacheStats.created - createdBefore
+    scene.dispose()
+
+    console.log(
+      `l5j.3 Meridian texture sharing (${process.platform}/${process.arch}): ${allocations.logicalIds} logical texture ids -> ${allocations.distinctTextures} distinct GPU textures (${created} created during sync), ${allocations.sharedIds} ids share storage; actual allocations ${allocations.allocatedBytes} bytes vs ${allocations.logicalBytes} bytes estimated if each id uploaded its own copy`,
+    )
+    expect(allocations.logicalIds).toBe(COLONY_TEXTURES)
+    expect(allocations.distinctTextures).toBe(COLONY_DISTINCT_TEXTURES)
+    expect(created).toBe(COLONY_DISTINCT_TEXTURES)
+    expect(allocations.sharedIds).toBe(COLONY_SHARED_IDS)
+    expect(allocations.allocatedBytes).toBe(COLONY_ALLOCATED_BYTES)
+    expect(allocations.logicalBytes).toBe(COLONY_LOGICAL_BYTES)
   })
 })
 
