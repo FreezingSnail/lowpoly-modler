@@ -197,6 +197,19 @@ subtree that already contains authored animation keys is `keyed-subtree`.
 Reattaching to the current parent is a no-op. The result lists the moved node,
 its old parent and its new parent as affected ids.
 
+| Field | Contract |
+| --- | --- |
+| `preserveMotion` | Optional boolean, default `false`. `true` converts the moved root's rest transform and its own keys across the static frame change, preserving world motion; `false`/omitted keeps the strict legacy move. Non-boolean is `invalid-preserve-motion`. |
+
+With `preserveMotion: true` the old and new ancestor chains must be static
+(no authored keys on any ancestor, otherwise `animated-parent`), the new parent
+invertible (`singular-parent`) and `inverse(newParentWorld) * oldParentWorld` a
+positive uniform scale without shear (`reparent-shear` for shear,
+`motion-conversion-unsupported` for non-uniform or mirroring scale and
+non-representable poses). Descendant-local tracks, pivots and every
+clip/track id stay untouched; interpolation stays exact under that conversion.
+A keyed subtree is accepted only through this opt-in.
+
 ### `transform-group`
 
 Replace explicitly supplied parent-local transform fields on an existing group.

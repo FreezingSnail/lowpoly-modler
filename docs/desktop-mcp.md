@@ -438,8 +438,10 @@ created earlier in the same batch. Reparenting preserves world placement, and
 A successful apply reports `groupIds` for created or edited groups and for old
 and new parents whose child links changed. Cycles, colliding ids, unknown or
 part parents, keyed subtrees, singular parents and shear are rejected with
-indexed issues and leave the scene untouched. Export retains the authored
-hierarchy.
+indexed issues and leave the scene untouched. `"preserveMotion": true` on
+`reparent-node` moves a keyed assembly across a static positive-uniform frame
+change instead of rejecting it (see [edit-dsl.md](./edit-dsl.md)). Export
+retains the authored hierarchy.
 
 ### Rig a leg or antenna pivot
 

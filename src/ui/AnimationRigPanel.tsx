@@ -18,6 +18,8 @@ export interface AnimationRigPanelProps {
   selectedNodeId: string | null
   setPivotEnabled: boolean
   attachPending: boolean
+  preserveMotionOnReparent: boolean
+  onPreserveMotionOnReparentChange: (value: boolean) => void
   onToggleSetPivot: () => void
   onAddPivot: () => void
   onBeginAttach: () => void
@@ -53,6 +55,8 @@ export default function AnimationRigPanel({
   selectedNodeId,
   setPivotEnabled,
   attachPending,
+  preserveMotionOnReparent,
+  onPreserveMotionOnReparentChange,
   onToggleSetPivot,
   onAddPivot,
   onBeginAttach,
@@ -158,6 +162,18 @@ export default function AnimationRigPanel({
           Detach
         </button>
       </div>
+
+      <label className="rig-preserve-motion">
+        <input
+          type="checkbox"
+          data-preserve-motion-on-reparent=""
+          checked={preserveMotionOnReparent}
+          onChange={(event) =>
+            onPreserveMotionOnReparentChange(event.target.checked)
+          }
+        />
+        <span>Preserve motion on attach/detach</span>
+      </label>
 
       <div
         className="rig-shared"

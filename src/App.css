@@ -2235,6 +2235,20 @@
   line-height: 1.4;
 }
 
+.rig-preserve-motion {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-soft);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.rig-preserve-motion input {
+  margin: 0;
+}
+
 .rig-parent {
   color: var(--ink-soft);
 }

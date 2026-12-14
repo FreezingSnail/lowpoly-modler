@@ -849,6 +849,10 @@
               }
             ],
             "description": "Target parent group id; null detaches to the scene root."
+          },
+          "preserveMotion": {
+            "type": "boolean",
+            "description": "Opt-in motion preservation: convert the moved root rest transform and its own keys across a static positive-uniform frame change; descendants keep their local tracks. Defaults to false (strict legacy move; keyed subtrees reject keyed-subtree)."
           }
         }
       },

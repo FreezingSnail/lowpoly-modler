@@ -1163,6 +1163,18 @@ Unknown nodes are `unknown-node`; unknown or wrong-kind parents are
 `unknown-group` or `invalid-parent`. Reattaching to the current parent is a
 no-op. The result lists the moved node and its old and new parent groups.
 
+`preserveMotion: true` opts into a keyed hierarchy move. The moved root's rest
+transform and every one of its own keys are rewritten from the old parent frame
+into the new one, so its world motion survives under a static frame change:
+old and new ancestor chains must carry no authored keys (`animated-parent`),
+the new parent must be invertible (`singular-parent`) and the frame conversion
+must be a static positive uniform scale without shear (`reparent-shear`) or
+non-uniform/mirroring scale (`motion-conversion-unsupported`). Descendant-local
+tracks, pivots and every clip/track id stay untouched; interpolation is exact
+under that conversion. `preserveMotion` must be a boolean
+(`invalid-preserve-motion`), and omitting it or sending `false` keeps the
+strict legacy behaviour byte-identical.
+
 ### `transform-group`
 
 Finds an existing group and replaces only the supplied local `position`,

@@ -7382,9 +7382,22 @@ function applyReparentNode(
 
   let next: ProjectDocument
   try {
-    next = reparentNode(working, command.nodeId, command.parentGroupId)
+    next = reparentNode(working, command.nodeId, command.parentGroupId, {
+      preserveMotion: command.preserveMotion === true,
+    })
   } catch (error) {
     const message = error instanceof Error ? error.message : ''
+    if (message.includes('time-varying')) {
+      fail(
+        issue(
+          'animated-parent',
+          `${commandPath}.nodeId`,
+          index,
+          'nodeId',
+          message,
+        ),
+      )
+    }
     if (message.includes('descendant')) {
       fail(
         issue(
@@ -7418,10 +7431,32 @@ function applyReparentNode(
         ),
       )
     }
+    if (message.includes('degenerate')) {
+      fail(
+        issue(
+          'singular-parent',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          message,
+        ),
+      )
+    }
     if (message.includes('shear')) {
       fail(
         issue(
           'reparent-shear',
+          `${commandPath}.parentGroupId`,
+          index,
+          'parentGroupId',
+          message,
+        ),
+      )
+    }
+    if (message.includes('preserving motion')) {
+      fail(
+        issue(
+          'motion-conversion-unsupported',
           `${commandPath}.parentGroupId`,
           index,
           'parentGroupId',

@@ -914,6 +914,13 @@ export interface ReparentNodeCommand {
   nodeId: string
   /** Exact stored parent group id, or null to detach to the scene root. */
   parentGroupId: string | null
+  /**
+   * Opt-in motion preservation: convert the moved root's rest transform and
+   * its own keys across the static frame change. Requires static old and new
+   * ancestor chains and a positive uniform-scale conversion; descendant-local
+   * tracks stay untouched. Defaults to the strict legacy move.
+   */
+  preserveMotion?: boolean
 }
 
 /**
@@ -6149,6 +6156,7 @@ export type EditDslIssueCode =
   | 'invalid-degrees'
   | 'invalid-target'
   | 'invalid-preserve-world'
+  | 'invalid-preserve-motion'
   | 'invalid-factor'
   | 'invalid-segments'
   | 'invalid-thickness'
@@ -6177,6 +6185,8 @@ export type EditDslIssueCode =
   | 'pivot-not-representable'
   | 'singular-parent'
   | 'reparent-shear'
+  | 'animated-parent'
+  | 'motion-conversion-unsupported'
   | 'invalid-shape'
   | 'invalid-draw-shapes'
   | 'paint-cost-exceeded'
@@ -7688,6 +7698,21 @@ function validateReparentNode(
       commandIndex,
       'parentGroupId',
       issues,
+    )
+  }
+
+  if (
+    'preserveMotion' in command &&
+    typeof command.preserveMotion !== 'boolean'
+  ) {
+    issues.push(
+      issue(
+        'invalid-preserve-motion',
+        `${path}.preserveMotion`,
+        commandIndex,
+        'preserveMotion',
+        'expected a boolean preserveMotion value',
+      ),
     )
   }
 }

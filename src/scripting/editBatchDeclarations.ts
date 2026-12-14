@@ -1435,6 +1435,13 @@ export const REPARENT_NODE_DECLARATION: EditCommandDeclaration = {
       kind: 'nullableReferenceId',
       description: 'Target parent group id; null detaches to the scene root.',
     },
+    {
+      name: 'preserveMotion',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Opt-in motion preservation: convert the moved root rest transform and its own keys across a static positive-uniform frame change; descendants keep their local tracks. Defaults to false (strict legacy move; keyed subtrees reject keyed-subtree).',
+    },
   ],
 }
 
@@ -5142,7 +5149,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'reparent-node',
-    rule: 'nodeId and non-null parentGroupId must exist, the parent must be a group, and the move must not create a cycle; world placement is preserved.',
+    rule: 'nodeId and non-null parentGroupId must exist, the parent must be a group, and the move must not create a cycle; world placement is preserved. preserveMotion, when present, must be a boolean (invalid-preserve-motion); true additionally converts the moved root rest transform and every one of its own keys across the static frame conversion, leaves descendant-local tracks and all ids untouched, and requires static old and new ancestor chains (animated-parent naming the time-varying ancestor), an invertible new parent (singular-parent) and a positive uniform-scale, shear-free frame conversion (reparent-shear for shear, motion-conversion-unsupported for non-uniform or mirroring scale and non-representable poses); false or omitted keeps the strict legacy behaviour, including keyed-subtree.',
   },
   {
     command: 'transform-group',

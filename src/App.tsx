@@ -584,6 +584,8 @@ export default function App() {
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
   const [setPivotEnabled, setSetPivotEnabled] = useState(false)
   const [attachPending, setAttachPending] = useState(false)
+  /** Rig opt-in: convert keyed motion across a static reparent frame change. */
+  const [preserveMotionOnReparent, setPreserveMotionOnReparent] = useState(false)
   const [sharedRigNamespace, setSharedRigNamespace] = useState('')
   const [selectedFaceIds, setSelectedFaceIds] = useState<string[]>([])
   const [hoveredFace, setHoveredFace] = useState<{
@@ -1805,7 +1807,9 @@ export default function App() {
 
     applyAction(() => {
       const applied = session.apply(
-        attachNodeEdit(selectedNodeId, groupId),
+        attachNodeEdit(selectedNodeId, groupId, {
+          preserveMotion: preserveMotionOnReparent,
+        }),
       )
       setAttachPending(false)
       setStatus(
@@ -2438,7 +2442,11 @@ export default function App() {
       return
     }
     applyAction(() => {
-      const applied = session.apply(detachNodeEdit(selectedNodeId))
+      const applied = session.apply(
+        detachNodeEdit(selectedNodeId, {
+          preserveMotion: preserveMotionOnReparent,
+        }),
+      )
       setStatus(
         applied
           ? `Detached ${selectedNode?.name ?? 'node'} to the scene root · Cmd/Ctrl+Z to undo`
@@ -7850,6 +7858,8 @@ export default function App() {
                 selectedNodeId={selectedNodeId}
                 setPivotEnabled={setPivotEnabled}
                 attachPending={attachPending}
+                preserveMotionOnReparent={preserveMotionOnReparent}
+                onPreserveMotionOnReparentChange={setPreserveMotionOnReparent}
                 onToggleSetPivot={toggleSetPivot}
                 onAddPivot={handleAddPivot}
                 onBeginAttach={handleBeginAttach}
