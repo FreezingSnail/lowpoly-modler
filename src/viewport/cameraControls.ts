@@ -58,7 +58,8 @@ interface PerspectivePose {
 }
 
 const ORBIT_SPEED = 0.008
-const ZOOM_SPEED = 0.0015
+/** Wheel log-step per delta unit; shared with pinch zoom (cameraGesture). */
+export const ZOOM_SPEED = 0.0015
 const PITCH_LIMIT = Math.PI / 2 - 0.001
 const MIN_DISTANCE = 0.2
 const MAX_DISTANCE = 200

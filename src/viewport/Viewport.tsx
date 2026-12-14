@@ -7,8 +7,11 @@
  * is retained across the recreation. The plain project document is
  * synchronised into a `DocumentScene`, while the camera rig owns orbit,
  * pan, zoom and the orthographic named views. Pointer gestures
- * distinguish a click from a drag so selecting a part never changes the
- * camera, and a background drag without movement only clears the selection.
+ * distinguish a click from a drag: a click selects (or clears, on the
+ * background) without moving the camera, while a drag moves it by the
+ * rules in `./cameraGesture` — left-drag anywhere past the drag threshold
+ * orbits in object mode, middle-drag orbits, right/Alt-drag pans, wheel
+ * (or a two-finger pinch) zooms.
  */
 
 import {
@@ -47,6 +50,12 @@ import {
   type ViewportCameraPoseInput,
   type ViewportCameraState,
 } from './cameraControls'
+import {
+  pinchStep,
+  resolveCameraDrag,
+  selectDragConvertsToOrbit,
+  type PinchPose,
+} from './cameraGesture'
 import {
   combinePartBounds,
   frameSelectionPartIds,
@@ -386,6 +395,11 @@ interface DragState {
   partId: string | null
   additive: boolean
   moved: boolean
+  pointerType: string
+  /** Object-mode select drag: becomes orbit past the drag threshold. */
+  convertibleToOrbit: boolean
+  /** Pressed button; only button 0 clicks select/clear on release. */
+  button: number
   /** Gesture token returned by onPaintStart; late callbacks present it. */
   gestureId?: number
 }
@@ -2820,6 +2834,89 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       drag = null
     }
 
+    // Two-finger pinch (8kv stretch): entered only from a touch orbit/pan
+    // drag when a second touch lands. Ending the pinch never resumes the
+    // single-pointer drag, so lifting a finger cannot jump the camera.
+    interface PinchState {
+      firstId: number
+      secondId: number
+      firstX: number
+      firstY: number
+      secondX: number
+      secondY: number
+      /** Pose at the previous move event; steps are measured from here. */
+      previous: PinchPose
+    }
+
+    let pinch: PinchState | null = null
+
+    const pinchPose = (
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+    ): PinchPose => ({
+      distance: Math.hypot(bx - ax, by - ay),
+      midpointX: (ax + bx) / 2,
+      midpointY: (ay + by) / 2,
+    })
+
+    const endPinch = (): void => {
+      if (pinch === null) {
+        return
+      }
+      for (const pointerId of [pinch.firstId, pinch.secondId]) {
+        if (renderer.domElement.hasPointerCapture(pointerId)) {
+          renderer.domElement.releasePointerCapture(pointerId)
+        }
+      }
+      window.removeEventListener('pointermove', onPinchMove)
+      window.removeEventListener('pointerup', onPinchEnd)
+      window.removeEventListener('pointercancel', onPinchEnd)
+      renderer.domElement.style.cursor = ''
+      pinch = null
+    }
+
+    const onPinchMove = (event: PointerEvent): void => {
+      if (pinch === null) {
+        return
+      }
+      if (event.pointerId === pinch.firstId) {
+        pinch.firstX = event.clientX
+        pinch.firstY = event.clientY
+      } else if (event.pointerId === pinch.secondId) {
+        pinch.secondX = event.clientX
+        pinch.secondY = event.clientY
+      } else {
+        return
+      }
+      const next = pinchPose(
+        pinch.firstX,
+        pinch.firstY,
+        pinch.secondX,
+        pinch.secondY,
+      )
+      const step = pinchStep(pinch.previous, next)
+      pinch.previous = next
+      if (step.zoomDeltaY !== 0) {
+        cameraRig.zoom(step.zoomDeltaY)
+      }
+      if (step.panDeltaX !== 0 || step.panDeltaY !== 0) {
+        cameraRig.pan(step.panDeltaX, step.panDeltaY)
+      }
+      requestRender()
+    }
+
+    const onPinchEnd = (event: PointerEvent): void => {
+      if (
+        pinch !== null &&
+        (event.pointerId === pinch.firstId ||
+          event.pointerId === pinch.secondId)
+      ) {
+        endPinch()
+      }
+    }
+
     const setHoveredShapeFace = (
       next: { partId: string; faceId: string } | null,
     ): void => {
@@ -2925,6 +3022,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      // Grabbing a part in object mode orbits the camera once the drag is
+      // confirmed (8kv); a sub-threshold release still counts as a click.
+      if (drag.mode === 'select' && drag.convertibleToOrbit) {
+        drag.mode = 'orbit'
+      }
+
       if (drag.mode === 'orbit') {
         cameraRig.orbit(deltaX, deltaY)
         notifyCameraView()
@@ -2972,6 +3075,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      // A middle/right-button camera drag that never moved is not a click:
+      // it must not clear or change the selection on release (8kv).
+      if (finished.button !== 0) {
+        return
+      }
+
       if (modeRef.current === 'shape') {
         if (finished.mode === 'select') {
           const hit = pickShapeFaceAt(finished.startX, finished.startY)
@@ -3009,9 +3118,43 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const onPointerDown = (event: PointerEvent): void => {
+      // Pinch entry (8kv): a second touch during a touch orbit/pan drag
+      // takes over as a pinch instead of being dropped. Tool and gizmo
+      // drags never convert — their pointer keeps the drag.
+      if (
+        pinch === null &&
+        drag !== null &&
+        (drag.mode === 'orbit' || drag.mode === 'pan') &&
+        drag.pointerType === 'touch' &&
+        event.pointerType === 'touch' &&
+        event.isPrimary === false
+      ) {
+        clearShapeHover()
+        const firstId = drag.pointerId
+        const firstX = drag.lastX
+        const firstY = drag.lastY
+        endDrag()
+        event.preventDefault()
+        renderer.domElement.setPointerCapture(event.pointerId)
+        renderer.domElement.style.cursor = 'grabbing'
+        pinch = {
+          firstId,
+          secondId: event.pointerId,
+          firstX,
+          firstY,
+          secondX: event.clientX,
+          secondY: event.clientY,
+          previous: pinchPose(firstX, firstY, event.clientX, event.clientY),
+        }
+        window.addEventListener('pointermove', onPinchMove)
+        window.addEventListener('pointerup', onPinchEnd)
+        window.addEventListener('pointercancel', onPinchEnd)
+        return
+      }
+
       if (
         drag !== null ||
-        event.button !== 0 ||
+        pinch !== null ||
         event.isPrimary === false ||
         transformControls.dragging ||
         pointControls.dragging
@@ -3020,10 +3163,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       clearShapeHover()
+      // Plain left click (no Alt): the only press that may select via the
+      // marker/socket shortcuts below. Camera buttons (middle/right/Alt)
+      // fall through to the gesture resolver and never select on press.
+      const clickButton = event.button === 0 && !event.altKey
       // L04: a marker click selects only the point (model selection is
       // preserved) and never starts orbit/pick. Gizmo handle hits were
       // already claimed above via pointControls.dragging.
-      if (modeRef.current === 'object') {
+      if (modeRef.current === 'object' && clickButton) {
         const pointLightId = pickPointMarkerAt(event.clientX, event.clientY)
         if (pointLightId !== null) {
           event.preventDefault()
@@ -3032,7 +3179,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
       }
       const partId = pickPartAt(event.clientX, event.clientY)
-      if (partId === null && onSelectSocketGroupRef.current !== undefined) {
+      if (
+        clickButton &&
+        partId === null &&
+        onSelectSocketGroupRef.current !== undefined
+      ) {
         const socketGroupId = pickSocketAt(event.clientX, event.clientY)
         if (socketGroupId !== null) {
           onSelectSocketGroupRef.current(socketGroupId)
@@ -3065,18 +3216,39 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const fillSample = fill
         ? paintSampleAt(event.clientX, event.clientY)
         : null
-      const mode: DragState['mode'] =
-        eyedropSample !== null
-          ? 'eyedropper'
-          : fillSample !== null
-            ? 'fill'
-            : paintSample !== null
-              ? 'paint'
-              : interactionModeRef.current === 'pan'
-                ? 'pan'
-                : partId === null
-                  ? 'orbit'
-                  : 'select'
+      // Camera buttons (middle/right/Alt) win over a tool sample under the
+      // pointer via the resolver; a claimed tool sample on a plain left
+      // press runs the tool drag as before (see cameraGesture.ts).
+      const cameraGesture = resolveCameraDrag({
+        button: event.button,
+        altKey: event.altKey,
+        pointerType: event.pointerType,
+        interactionMode: interactionModeRef.current,
+        editorMode: modeRef.current,
+        partHit: partId !== null,
+        toolClaimed:
+          eyedropSample !== null ||
+          fillSample !== null ||
+          paintSample !== null,
+        gizmoDragging: transformControls.dragging || pointControls.dragging,
+        // Both already excluded by the guard at the top of onPointerDown.
+        dragActive: false,
+        isPrimary: true,
+      })
+      const toolMode: DragState['mode'] | null =
+        event.button !== 0
+          ? null
+          : eyedropSample !== null
+            ? 'eyedropper'
+            : fillSample !== null
+              ? 'fill'
+              : paintSample !== null
+                ? 'paint'
+                : null
+      const mode: DragState['mode'] | null = cameraGesture ?? toolMode
+      if (mode === null) {
+        return
+      }
 
       drag = {
         pointerId: event.pointerId,
@@ -3088,6 +3260,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         partId,
         additive: event.shiftKey && !pointEditingRef.current,
         moved: false,
+        pointerType: event.pointerType,
+        convertibleToOrbit:
+          mode === 'select' && selectDragConvertsToOrbit(modeRef.current),
+        button: event.button,
       }
 
       if (mode === 'eyedropper') {
@@ -3114,6 +3290,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       window.addEventListener('pointercancel', onPointerCancel)
     }
 
+    // Right-drag pans (8kv): the context menu must never appear over the
+    // canvas, and middle-drag must not start browser autoscroll. The
+    // companion pointerdown still runs the camera drag.
+    const onContextMenu = (event: Event): void => {
+      event.preventDefault()
+    }
+
+    const onMouseDown = (event: MouseEvent): void => {
+      if (event.button === 1) {
+        event.preventDefault()
+      }
+    }
+
     const onWheel = (event: WheelEvent): void => {
       if (pointControls.dragging) return
       event.preventDefault()
@@ -3127,6 +3316,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     renderer.domElement.addEventListener('pointermove', onHoverPointerMove)
     renderer.domElement.addEventListener('pointerleave', onHoverPointerLeave)
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false })
+    renderer.domElement.addEventListener('contextmenu', onContextMenu)
+    renderer.domElement.addEventListener('mousedown', onMouseDown)
 
     runtimeRef.current = {
       renderer,
@@ -3161,6 +3352,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     return () => {
+      endPinch()
       endDrag()
       resizeObserver.disconnect()
       window.cancelAnimationFrame(rafHandle)
@@ -3175,6 +3367,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         onHoverPointerLeave,
       )
       renderer.domElement.removeEventListener('wheel', onWheel)
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu)
+      renderer.domElement.removeEventListener('mousedown', onMouseDown)
 
       transformControls.removeEventListener(
         'objectChange',
