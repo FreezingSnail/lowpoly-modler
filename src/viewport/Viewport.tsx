@@ -881,6 +881,30 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const cameraRig = cameraRigRef.current
     cameraRig.setViewportSize(host.clientWidth, host.clientHeight)
 
+    // l5j.1 evidence hook: read-only WebGL submission counts and camera pose
+    // for the headless viewport-performance flow. Harmless in production.
+    ;(
+      window as typeof window & {
+        __lowpolyL5j1ViewportDebug?: {
+          rendererInfo: () => {
+            calls: number
+            triangles: number
+            lines: number
+            points: number
+          }
+          camera: () => ViewportCameraState | null
+        }
+      }
+    ).__lowpolyL5j1ViewportDebug = {
+      rendererInfo: () => ({
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        lines: renderer.info.render.lines,
+        points: renderer.info.render.points,
+      }),
+      camera: () => cameraRig.getCameraState(),
+    }
+
     const notifyCameraView = (): void => {
       onCameraViewChangeRef.current?.(cameraRig.view)
     }
