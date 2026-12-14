@@ -1104,6 +1104,57 @@ All six are exposed over the scene socket/MCP transport as the
 `snapshot_project`/`new_project`/`open_project`/`import_model`/
 `insert_component` (see [desktop-mcp.md](./desktop-mcp.md)).
 
+## Session checkpoints
+
+Named checkpoints let a long build return to a construction stage without a
+save or archive round trip. They are **session-only** state owned by
+`EditorSession`: a checkpoint stores one committed document snapshot and the
+generation-scoped id, name and revision that captured it. Checkpoints never
+enter the project document, `.lowpoly` archive, GLB export or the saved
+baseline, and `replaceDocument`/Open/New clear the ring before publishing the
+new project.
+
+```ts
+createCheckpoint({ name })                  // { name }
+listCheckpoints()                           // no arguments
+restoreCheckpoint({ checkpointId, baseRevision })
+removeCheckpoint({ checkpointId })          // { checkpointId }
+```
+
+Each mutating result is either
+`{ok:true, revision, generation, checkpoint, capacity, applied?}` or
+`{ok:false, code, message, revision, generation, capacity}`. `capacity` is
+`{used, max}` with `max = 16`; listing returns `{ok:true, revision,
+generation, checkpoints, capacity}` in creation order. The installed live API
+exposes these methods directly; the editor's Checkpoints panel uses the same
+session methods.
+
+- **Bounded retention is explicit.** A full ring reports `capacity` with the
+  exact `used`/`max` counts. It never silently evicts an older checkpoint.
+- **Names are explicit.** Names are trimmed and unique per generation
+  (case-sensitive); a repeat reports `duplicate-name`, and a blank or
+  over-120-code-point name reports `invalid-name`.
+- **Ids are generation-scoped.** Restore or remove of an id captured before a
+  project replacement reports `stale-checkpoint`; ids never alias a reopened
+  project that reuses revision numbers. An id never issued in the current
+  generation reports `unknown-checkpoint`.
+- **Restores are revision-pinned.** `baseRevision` must equal the open
+  revision or the request reports `stale-revision` without mutation. A
+  repeated restore with the old pin is likewise stale and never applies
+  twice.
+- **Busy edits change nothing.** Creating or restoring while a gesture or
+  edit transaction is active reports `busy`; listing remains read-only.
+- **Restore is one ordinary edit.** A differing snapshot publishes normally:
+  revision advances once, the previous document becomes exactly one Undo
+  step, Redo is invalidated, and the usual edit guard/publish hooks run. The
+  active save baseline stays authoritative, so restoring the exact snapshot
+  that is currently saved is clean again, while any other restore is dirty.
+  A never-saved project works identically against its initial clean baseline.
+- **Removal is metadata-only.** Dropping a checkpoint never changes the
+  document, revision, Undo history or saved baseline. A repeated removal
+  reports `unknown-checkpoint`. Checkpoint retention is independent of
+  document Undo/Redo: undoing an ordinary edit does not discard checkpoints.
+
 ## Revision semantics
 
 `EditorSession` owns a monotonically increasing revision:

@@ -297,6 +297,7 @@ import type { ActiveCameraView } from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AgentAccessPanel from './ui/AgentAccessPanel'
 import AgentSessionPanel from './ui/AgentSessionPanel'
+import CheckpointPanel from './ui/CheckpointPanel'
 import TurntableDialog, {
   type TurntableDialogSnapshot,
 } from './ui/TurntableDialog'
@@ -8531,6 +8532,7 @@ export default function App() {
             <p className="panel-hint">
               Cmd/Ctrl-click rows to add to the selection.
             </p>
+            <CheckpointPanel session={session} />
           </div>
           </div>
 

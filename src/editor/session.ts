@@ -28,6 +28,61 @@ export type DocumentEdit = (document: ProjectDocument) => ProjectDocument
 export type SessionListener = (document: ProjectDocument) => void
 
 /**
+ * Bounded number of named checkpoints retained per project generation. The
+ * cap is explicit: creating past it reports {@link SessionCheckpointError}
+ * with code `capacity` instead of silently evicting an older snapshot.
+ */
+export const MAX_SESSION_CHECKPOINTS = 16
+
+/** Maximum checkpoint display name length in Unicode code points. */
+export const MAX_SESSION_CHECKPOINT_NAME_LENGTH = 120
+
+/** Stable, generation-scoped identity of one named session checkpoint. */
+export interface SessionCheckpoint {
+  /** Generation-scoped id; rejected after a project replacement. */
+  id: string
+  /** Trimmed display name, unique within the generation. */
+  name: string
+  /** Session project generation that captured the snapshot. */
+  generation: number
+  /** Committed session revision of the captured snapshot. */
+  revision: number
+}
+
+export type SessionCheckpointErrorCode =
+  | 'invalid-name'
+  | 'duplicate-name'
+  | 'capacity'
+  | 'busy'
+  | 'stale-revision'
+  | 'stale-checkpoint'
+  | 'unknown-checkpoint'
+
+/** Structured checkpoint failure; callers map `code` directly. */
+export class SessionCheckpointError extends Error {
+  readonly code: SessionCheckpointErrorCode
+
+  constructor(code: SessionCheckpointErrorCode, message: string) {
+    super(message)
+    this.name = 'SessionCheckpointError'
+    this.code = code
+  }
+}
+
+/** Outcome of restoring one checkpoint as a normal undoable edit. */
+export interface SessionCheckpointRestore {
+  checkpoint: SessionCheckpoint
+  /** False when the checkpoint snapshot already matched the open document. */
+  applied: boolean
+  revision: number
+  generation: number
+}
+
+interface StoredSessionCheckpoint extends SessionCheckpoint {
+  readonly document: ProjectDocument
+}
+
+/**
  * Optional commit-boundary guard (locked paint layouts): receives the
  * before/after snapshots of a discrete edit or a finished gesture and
  * returns an error message to reject the commit, or null to allow it.
@@ -78,6 +133,10 @@ export class EditorSession {
   private active: ActiveTransaction | null = null
   private editGuard: SessionEditGuard | null = null
   private beforePublishHook: SessionBeforePublishHook | null = null
+  /** Named snapshots for the current generation, in creation order. */
+  private readonly checkpoints = new Map<string, StoredSessionCheckpoint>()
+  /** Monotonic id suffix; reset with the checkpoint set on replacement. */
+  private checkpointCounter = 0
 
   constructor(document: ProjectDocument) {
     assertValidProjectDocument(document)
@@ -319,9 +378,132 @@ export class EditorSession {
   }
 
   /**
+   * Capture the current committed snapshot under a unique, generation-scoped
+   * name. Checkpoints are session-only and bounded by
+   * {@link MAX_SESSION_CHECKPOINTS}; duplicate names and a full ring report
+   * explicit errors. Active gestures report `busy` so the captured revision
+   * and document always pair.
+   */
+  createCheckpoint(name: unknown): SessionCheckpoint {
+    if (this.active !== null) {
+      throw new SessionCheckpointError(
+        'busy',
+        'Cannot create a checkpoint while an edit transaction is active',
+      )
+    }
+
+    const normalized = normalizeCheckpointName(name)
+    for (const checkpoint of this.checkpoints.values()) {
+      if (checkpoint.name === normalized) {
+        throw new SessionCheckpointError(
+          'duplicate-name',
+          `A checkpoint named "${normalized}" already exists in this session`,
+        )
+      }
+    }
+    if (this.checkpoints.size >= MAX_SESSION_CHECKPOINTS) {
+      throw new SessionCheckpointError(
+        'capacity',
+        `This session already holds ${MAX_SESSION_CHECKPOINTS} checkpoints; remove one first`,
+      )
+    }
+
+    this.checkpointCounter += 1
+    const checkpoint: StoredSessionCheckpoint = {
+      id: `checkpoint-g${this.generationCounter}-${this.checkpointCounter}`,
+      name: normalized,
+      generation: this.generationCounter,
+      revision: this.revisionCounter,
+      document: this.current,
+    }
+    this.checkpoints.set(checkpoint.id, checkpoint)
+    return checkpointSummary(checkpoint)
+  }
+
+  /** Current-generation checkpoints in creation order. */
+  listCheckpoints(): SessionCheckpoint[] {
+    return [...this.checkpoints.values()].map(checkpointSummary)
+  }
+
+  /** Maximum retained checkpoints for the current generation. */
+  get checkpointCapacity(): number {
+    return MAX_SESSION_CHECKPOINTS
+  }
+
+  /** Retained checkpoint count for the current generation. */
+  get checkpointCount(): number {
+    return this.checkpoints.size
+  }
+
+  /**
+   * Restore a checkpoint snapshot as exactly one ordinary edit: the current
+   * document becomes one Undo step, Redo is invalidated, revision advances,
+   * and the usual guard/publish hooks run. `baseRevision` must match the open
+   * revision, and an id from an earlier project generation reports
+   * `stale-checkpoint`.
+   */
+  restoreCheckpoint(
+    id: unknown,
+    baseRevision: number,
+  ): SessionCheckpointRestore {
+    if (this.active !== null) {
+      throw new SessionCheckpointError(
+        'busy',
+        'Cannot restore a checkpoint while an edit transaction is active',
+      )
+    }
+    const checkpointId = requireCheckpointId(id)
+    if (baseRevision !== this.revisionCounter) {
+      throw new SessionCheckpointError(
+        'stale-revision',
+        `Checkpoint restore is pinned to revision ${baseRevision}, but the open revision is ${this.revisionCounter}`,
+      )
+    }
+    const checkpoint = this.requireCheckpoint(checkpointId)
+    const applied = this.apply(() => checkpoint.document)
+    return {
+      checkpoint: checkpointSummary(checkpoint),
+      applied,
+      revision: this.revisionCounter,
+      generation: this.generationCounter,
+    }
+  }
+
+  /**
+   * Remove one current-generation checkpoint. The stored snapshot alone is
+   * dropped; document history, revision and the saved baseline are untouched.
+   * Repeating a removal or naming an id from an earlier generation reports a
+   * structured error.
+   */
+  removeCheckpoint(id: unknown): SessionCheckpoint {
+    const checkpoint = this.requireCheckpoint(requireCheckpointId(id))
+    this.checkpoints.delete(checkpoint.id)
+    return checkpointSummary(checkpoint)
+  }
+
+  private requireCheckpoint(id: string): StoredSessionCheckpoint {
+    const checkpoint = this.checkpoints.get(id)
+    if (checkpoint !== undefined) {
+      return checkpoint
+    }
+    const prefix = `checkpoint-g${this.generationCounter}-`
+    if (id.startsWith('checkpoint-g') && !id.startsWith(prefix)) {
+      throw new SessionCheckpointError(
+        'stale-checkpoint',
+        'The checkpoint belongs to a project that is no longer open',
+      )
+    }
+    throw new SessionCheckpointError(
+      'unknown-checkpoint',
+      'No checkpoint with that id exists in this session',
+    )
+  }
+
+  /**
    * Replace the open document with a validated snapshot and start a fresh
    * history. Used when opening a project; invalid documents leave the current
-   * session untouched.
+   * session untouched. Named checkpoints are scoped to the old project
+   * generation and are dropped here; their ids report `stale-checkpoint`.
    */
   replaceDocument(document: unknown): void {
     assertValidProjectDocument(document)
@@ -329,6 +511,8 @@ export class EditorSession {
     this.active = null
     this.history.length = 0
     this.redoHistory.length = 0
+    this.checkpoints.clear()
+    this.checkpointCounter = 0
     this.current = document
     this.revisionCounter += 1
     this.generationCounter += 1
@@ -418,6 +602,51 @@ export function startNewSession(
   const document = createDocument()
   session.replaceDocument(document)
   return document
+}
+
+function normalizeCheckpointName(name: unknown): string {
+  if (typeof name !== 'string') {
+    throw new SessionCheckpointError(
+      'invalid-name',
+      'A checkpoint name must be a nonblank string',
+    )
+  }
+  const trimmed = name.trim()
+  const length = [...trimmed].length
+  if (length === 0) {
+    throw new SessionCheckpointError(
+      'invalid-name',
+      'A checkpoint name must contain a nonblank character',
+    )
+  }
+  if (length > MAX_SESSION_CHECKPOINT_NAME_LENGTH) {
+    throw new SessionCheckpointError(
+      'invalid-name',
+      `A checkpoint name must be at most ${MAX_SESSION_CHECKPOINT_NAME_LENGTH} characters`,
+    )
+  }
+  return trimmed
+}
+
+function requireCheckpointId(id: unknown): string {
+  if (typeof id !== 'string' || id.trim().length === 0) {
+    throw new SessionCheckpointError(
+      'unknown-checkpoint',
+      'A checkpoint id must be a nonblank string',
+    )
+  }
+  return id
+}
+
+function checkpointSummary(
+  checkpoint: StoredSessionCheckpoint,
+): SessionCheckpoint {
+  return {
+    id: checkpoint.id,
+    name: checkpoint.name,
+    generation: checkpoint.generation,
+    revision: checkpoint.revision,
+  }
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

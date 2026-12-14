@@ -455,6 +455,10 @@ import {
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
+  SessionCheckpointError,
+  type SessionCheckpoint,
+} from '../editor/session'
+import {
   isProjectTemplateId,
   type ProjectTemplateId,
 } from '../editor/projectTemplates'
@@ -671,6 +675,59 @@ export type SnapshotProjectResult =
       ok: false
       code: 'invalid-arguments' | 'stale-revision' | 'snapshot-failed'
       message: string
+    }
+
+/** Explicit retention state for the current project generation. */
+export interface CheckpointCapacity {
+  used: number
+  max: number
+}
+
+export type CheckpointFailureCode =
+  | 'invalid-arguments'
+  | 'invalid-name'
+  | 'busy'
+  | 'stale-revision'
+  | 'stale-checkpoint'
+  | 'unknown-checkpoint'
+  | 'duplicate-name'
+  | 'capacity'
+  | 'restore-failed'
+
+export type CheckpointOperationResult =
+  | {
+      ok: true
+      revision: number
+      generation: string
+      checkpoint: SessionCheckpoint
+      capacity: CheckpointCapacity
+      /** Restore only: false when the snapshot already matched the document. */
+      applied?: boolean
+    }
+  | {
+      ok: false
+      code: CheckpointFailureCode
+      message: string
+      revision: number
+      generation: string
+      capacity: CheckpointCapacity
+    }
+
+export type CheckpointListResult =
+  | {
+      ok: true
+      revision: number
+      generation: string
+      checkpoints: SessionCheckpoint[]
+      capacity: CheckpointCapacity
+    }
+  | {
+      ok: false
+      code: 'invalid-arguments'
+      message: string
+      revision: number
+      generation: string
+      capacity: CheckpointCapacity
     }
 
 /** Built-in template names accepted by `newProject` (no file paths, no force). */
@@ -1068,6 +1125,36 @@ export interface LiveEditorApi {
    * with an in-flight save; it reads only its pinned immutable document.
    */
   snapshotProject(value: unknown): Promise<SnapshotProjectResult>
+  /**
+   * Capture the committed snapshot as a named, generation-scoped session
+   * checkpoint. Exactly `{name}` is accepted; names are trimmed, unique in
+   * the generation, and capped at 120 code points. Retention is bounded and
+   * explicit: a full ring reports `capacity` with the exact used/max counts,
+   * and a repeated name reports `duplicate-name`. Active gestures report
+   * `busy`. Checkpoints never enter the saved document, archive or export and
+   * are dropped when the project is replaced.
+   */
+  createCheckpoint(value: unknown): CheckpointOperationResult
+  /**
+   * List current-generation checkpoints in creation order with explicit
+   * capacity. Reads the committed identity only; never changes revision,
+   * selection, history or the saved baseline.
+   */
+  listCheckpoints(): CheckpointListResult
+  /**
+   * Restore a checkpoint as one ordinary undoable edit pinned to
+   * `{checkpointId, baseRevision}`. A stale revision, an id from an earlier
+   * project generation (`stale-checkpoint`), an unknown id, or an active
+   * gesture (`busy`) changes nothing. A restore that differs from the open
+   * document advances the revision, adds one Undo step and invalidates Redo.
+   */
+  restoreCheckpoint(value: unknown): CheckpointOperationResult
+  /**
+   * Remove one checkpoint by exactly `{checkpointId}`. Removing it drops the
+   * retained snapshot only — document, revision, Undo history and the saved
+   * baseline are untouched. A repeated removal reports `unknown-checkpoint`.
+   */
+  removeCheckpoint(value: unknown): CheckpointOperationResult
   /**
    * Replace the open project with a built-in template (`blank` or
    * `prop-starter`) through the host's guarded lifecycle replacement —
@@ -24816,6 +24903,77 @@ export function createLiveEditorApi(
       journal.replacementCount,
     )
 
+  const checkpointCapacityState = (): CheckpointCapacity => ({
+    used: session.checkpointCount,
+    max: session.checkpointCapacity,
+  })
+
+  const parseCheckpointRecordRequest = (
+    value: unknown,
+    keys: readonly string[],
+  ): Record<string, unknown> | null => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return null
+    }
+    const record = value as Record<string, unknown>
+    const actual = Object.keys(record).sort()
+    const expected = [...keys].sort()
+    if (actual.length !== expected.length) {
+      return null
+    }
+    for (let index = 0; index < expected.length; index += 1) {
+      if (actual[index] !== expected[index]) {
+        return null
+      }
+    }
+    return record
+  }
+
+  const checkpointFailure = (
+    code: CheckpointFailureCode,
+    message: string,
+  ): CheckpointOperationResult => ({
+    ok: false,
+    code,
+    message,
+    revision: session.revision,
+    generation: currentGenerationToken(session.committedDocument),
+    capacity: checkpointCapacityState(),
+  })
+
+  const checkpointSuccess = (
+    checkpoint: SessionCheckpoint,
+    applied?: boolean,
+  ): CheckpointOperationResult => ({
+    ok: true,
+    revision: session.revision,
+    generation: currentGenerationToken(session.committedDocument),
+    checkpoint,
+    capacity: checkpointCapacityState(),
+    ...(applied === undefined ? {} : { applied }),
+  })
+
+  const checkpointErrorResult = (
+    error: unknown,
+  ): CheckpointOperationResult => {
+    if (error instanceof SessionCheckpointError) {
+      switch (error.code) {
+        case 'invalid-name':
+        case 'duplicate-name':
+        case 'capacity':
+        case 'busy':
+        case 'stale-revision':
+        case 'stale-checkpoint':
+        case 'unknown-checkpoint':
+          return checkpointFailure(error.code, error.message)
+      }
+    }
+    return checkpointFailure(
+      'restore-failed',
+      'The checkpoint edit was rejected and nothing was restored.',
+    )
+  }
+
   const readSaveBaseline = (): SaveBaselineState | null => {
     try {
       return options.getSaveBaseline?.() ?? null
@@ -25972,6 +26130,81 @@ export function createLiveEditorApi(
         mediaType: 'application/zip',
         byteLength: bytes.length,
         bytes: bytesToBase64(bytes),
+      }
+    },
+
+    createCheckpoint(value: unknown): CheckpointOperationResult {
+      const request = parseCheckpointRecordRequest(value, ['name'])
+      if (request === null || typeof request.name !== 'string') {
+        return checkpointFailure(
+          'invalid-arguments',
+          'create_checkpoint accepts exactly { name } with a nonblank string.',
+        )
+      }
+      try {
+        return checkpointSuccess(session.createCheckpoint(request.name))
+      } catch (error) {
+        return checkpointErrorResult(error)
+      }
+    },
+
+    listCheckpoints(): CheckpointListResult {
+      const revision = session.revision
+      const document = session.committedDocument
+      return {
+        ok: true,
+        revision,
+        generation: currentGenerationToken(document),
+        checkpoints: session.listCheckpoints(),
+        capacity: checkpointCapacityState(),
+      }
+    },
+
+    restoreCheckpoint(value: unknown): CheckpointOperationResult {
+      const request = parseCheckpointRecordRequest(value, [
+        'baseRevision',
+        'checkpointId',
+      ])
+      if (
+        request === null ||
+        typeof request.checkpointId !== 'string' ||
+        request.checkpointId.trim().length === 0 ||
+        typeof request.baseRevision !== 'number' ||
+        !Number.isSafeInteger(request.baseRevision) ||
+        request.baseRevision < 0
+      ) {
+        return checkpointFailure(
+          'invalid-arguments',
+          'restore_checkpoint accepts exactly { checkpointId, baseRevision } with a nonblank id and a non-negative safe-integer revision.',
+        )
+      }
+      try {
+        const restored = session.restoreCheckpoint(
+          request.checkpointId,
+          request.baseRevision,
+        )
+        return checkpointSuccess(restored.checkpoint, restored.applied)
+      } catch (error) {
+        return checkpointErrorResult(error)
+      }
+    },
+
+    removeCheckpoint(value: unknown): CheckpointOperationResult {
+      const request = parseCheckpointRecordRequest(value, ['checkpointId'])
+      if (
+        request === null ||
+        typeof request.checkpointId !== 'string' ||
+        request.checkpointId.trim().length === 0
+      ) {
+        return checkpointFailure(
+          'invalid-arguments',
+          'remove_checkpoint accepts exactly { checkpointId } with a nonblank id.',
+        )
+      }
+      try {
+        return checkpointSuccess(session.removeCheckpoint(request.checkpointId))
+      } catch (error) {
+        return checkpointErrorResult(error)
       }
     },
 
