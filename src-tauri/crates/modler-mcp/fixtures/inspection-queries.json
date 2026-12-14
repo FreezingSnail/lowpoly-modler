@@ -93,6 +93,27 @@
       }
     },
     {
+      "name": "contact-graph-scoped-anchors",
+      "query": {
+        "kind": "contact-graph",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "anchorIds": ["part-sign"],
+        "tolerance": 0.001,
+        "nearGap": 0.05
+      }
+    },
+    {
+      "name": "contact-graph-sampled-frame",
+      "query": {
+        "kind": "contact-graph",
+        "partId": "part-sign",
+        "clipId": "clip-idle",
+        "frame": 12,
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
       "name": "part-topology-vertices",
       "query": { "kind": "part-topology", "partId": "part-wall", "element": "vertices" }
     },
@@ -240,6 +261,26 @@
       "query": { "kind": "delete-group-preview", "groupId": "group-building" }
     },
     {
+      "name": "socket-fit-roll-and-offset",
+      "query": {
+        "kind": "socket-fit",
+        "movingRootId": "group-shuttle",
+        "movingSocketId": "socket-shuttle-hitch",
+        "targetSocketId": "socket-dock-mount",
+        "rollDegrees": 90,
+        "offset": { "x": 0, "y": 0.05, "z": 0 }
+      }
+    },
+    {
+      "name": "socket-fit-default-roll-and-offset",
+      "query": {
+        "kind": "socket-fit",
+        "movingRootId": "group-shuttle",
+        "movingSocketId": "socket-shuttle-hitch",
+        "targetSocketId": "socket-dock-mount"
+      }
+    },
+    {
       "name": "primitive-segments-preview-whole-scene",
       "query": { "kind": "primitive-segments-preview", "segments": 8 }
     },
@@ -267,6 +308,16 @@
         "kind": "simplify-preview",
         "groupId": "group-building",
         "includeDescendants": true
+      }
+    },
+    {
+      "name": "pack-preview-group-descendants",
+      "query": {
+        "kind": "pack-preview",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "solidIslandSize": 16,
+        "gutter": 1
       }
     },
     {
@@ -419,6 +470,31 @@
       "name": "intersections-extra-field",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "intersections", "faceId": "face-a" }
+    },
+    {
+      "name": "contact-graph-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "contact-graph", "limit": 1 }
+    },
+    {
+      "name": "contact-graph-negative-tolerance",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "contact-graph", "tolerance": -1 }
+    },
+    {
+      "name": "contact-graph-neargap-below-tolerance",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "contact-graph", "tolerance": 0.05, "nearGap": 0.01 }
+    },
+    {
+      "name": "contact-graph-anchor-ids-not-array",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "contact-graph", "anchorIds": "part-sign" }
+    },
+    {
+      "name": "contact-graph-clip-without-frame",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "contact-graph", "clipId": "clip-idle" }
     },
     {
       "name": "clips-eligibility-not-boolean",
@@ -639,6 +715,21 @@
       "query": { "kind": "simplify-preview", "includeDescendants": true }
     },
     {
+      "name": "pack-preview-descendants-without-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "pack-preview", "includeDescendants": true }
+    },
+    {
+      "name": "pack-preview-invalid-island-size",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "pack-preview", "solidIslandSize": 1 }
+    },
+    {
+      "name": "pack-preview-invalid-gutter",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "pack-preview", "gutter": 9 }
+    },
+    {
       "name": "simplify-preview-blank-part",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "simplify-preview", "partId": "" }
@@ -655,6 +746,26 @@
         "kind": "delete-group-preview",
         "groupId": "group-building",
         "subtree": "yes"
+      }
+    },
+    {
+      "name": "socket-fit-missing-target",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "socket-fit",
+        "movingRootId": "group-shuttle",
+        "movingSocketId": "socket-shuttle-hitch"
+      }
+    },
+    {
+      "name": "socket-fit-nonfinite-roll",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "socket-fit",
+        "movingRootId": "group-shuttle",
+        "movingSocketId": "socket-shuttle-hitch",
+        "targetSocketId": "socket-dock-mount",
+        "rollDegrees": "ninety"
       }
     },
     {

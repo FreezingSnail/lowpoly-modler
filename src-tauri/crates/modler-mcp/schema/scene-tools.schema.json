@@ -4,7 +4,7 @@
     {
       "name": "inspect_scene",
       "title": "Inspect open scene",
-      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: {query:{kind:\"summary\"}} returns revision, selection counts and part/group/face/paintable/clip totals with one bounded group-count page and a cursor, without face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected rows in document order with allowlisted fields; ids are always returned. A geometry query returns ranked polygon/triangle/vertex budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates; it never deletes or simplifies anything. A simplify-preview query and a primitive-segments-preview query return read-only before/after counts per part (echo previewRevision to apply via simplify-parts or set-primitive-segments). A delete-group-preview query returns group, part and affected-track counts with protected/locked blockers (echo its revision as previewRevision on a subtree delete-group). An export-budget query returns decoded-GLB-equal model-only counts without encoding. A node-metadata query returns one node's cloned extras (or null). A materials query pages named materials with effective flags and usage counts. A changes query returns the bounded delta since sinceRevision with a revision-pinned cursor; when it cannot be expressed it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object: revision, selection, groups, parts and faces with stable ids, local transforms, bounds, base colours, texture ids and per-face paintable flags. Other {query} pages cover clips, keys, one face-paint mapping and paint bounds, intersections, the declared Shared Rig controls, and one part's vertices, canonical edges or ordered face loops (part-topology), and linked instance records with current/stale/broken status (instances). A lighting query accepts exactly {kind:\"lighting\"} and returns authored present-only and effective resolved lighting, including point-light ids, bounded by the light list with no geometry rows. An edit-batch-preflight query dry-runs a batch through the real planner and reports counts, limits, expansion and affected totals. bulk-edit-preview. Full per-kind fields and worked examples: get_modeling_reference topic=query. Initialize and tools/list work while Modler is closed; scene calls connect automatically to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
+      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: {query:{kind:\"summary\"}} returns revision, selection counts and part/group/face/paintable/clip totals with one bounded group-count page and a cursor, without face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected rows in document order with allowlisted fields; ids are always returned. A geometry query returns ranked polygon/triangle/vertex budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates; it never deletes or simplifies anything. contact-graph reports contacts/cost. A simplify-preview query and a primitive-segments-preview query return read-only before/after counts per part (echo previewRevision to apply via simplify-parts or set-primitive-segments). A delete-group-preview query returns group, part and affected-track counts with protected/locked blockers (echo its revision as previewRevision on a subtree delete-group). An export-budget query returns decoded-GLB-equal model-only counts without encoding. A node-metadata query returns one node's cloned extras (or null). A materials query pages named materials with effective flags and usage counts. A changes query returns the bounded delta since sinceRevision with a revision-pinned cursor; when it cannot be expressed it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object: revision, selection, groups, parts and faces with stable ids, local transforms, bounds, base colours, texture ids and per-face paintable flags. Other {query} pages cover clips, keys, one face-paint mapping and paint bounds, intersections, the declared Shared Rig controls, and one part's vertices, canonical edges or ordered face loops (part-topology), and linked instance records with current/stale/broken status (instances). A lighting query accepts exactly {kind:\"lighting\"} and returns authored present-only and effective resolved lighting, including point-light ids, bounded by the light list with no geometry rows. An edit-batch-preflight query dry-runs a batch through the real planner and reports counts, limits, expansion and affected totals. bulk-edit-preview. Full per-kind fields and worked examples: get_modeling_reference topic=query. Initialize and tools/list work while Modler is closed; scene calls connect automatically to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -27,6 +27,7 @@
               { "$ref": "#/$defs/sheetLayoutQuery" },
               { "$ref": "#/$defs/uvLayoutQuery" },
               { "$ref": "#/$defs/intersectionsQuery" },
+              { "$ref": "#/$defs/contactGraphQuery" },
               { "$ref": "#/$defs/sharedRigQuery" },
               { "$ref": "#/$defs/partTopologyQuery" },
               { "$ref": "#/$defs/partsQuery" },
@@ -34,6 +35,7 @@
               { "$ref": "#/$defs/changesQuery" },
               { "$ref": "#/$defs/geometryQuery" },
               { "$ref": "#/$defs/simplifyPreviewQuery" },
+              { "$ref": "#/$defs/packPreviewQuery" },
               { "$ref": "#/$defs/deleteGroupPreviewQuery" },
               { "$ref": "#/$defs/socketFitQuery" },
               { "$ref": "#/$defs/primitiveSegmentsPreviewQuery" },
@@ -249,6 +251,46 @@
               "nodeIds": {
                 "type": "array",
                 "items": { "$ref": "#/$defs/referenceId" }
+              },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+            }
+          },
+          "contactGraphQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Read-only bounded contact graph for one scope: transformed-bounds broad phase, triangle-level confirmation with explicit tolerance, contact/near-gap/clearance classification, optional anchor reachability, isolated and hidden part ids, revision-pinned paging, and per-assembly cost ranking with labeled geometry-derived submission estimates. Search truncation is explicit. Read-only.",
+            "properties": {
+              "kind": { "const": "contact-graph" },
+              "groupId": { "$ref": "#/$defs/referenceId" },
+              "partId": { "$ref": "#/$defs/referenceId" },
+              "includeDescendants": {
+                "type": "boolean",
+                "description": "With groupId only: true includes parts in descendant subgroups."
+              },
+              "anchorIds": {
+                "type": "array",
+                "maxItems": 64,
+                "items": { "$ref": "#/$defs/referenceId" },
+                "description": "Scoped part ids expected to stay connected; unanchored components and isolated parts are reported."
+              },
+              "tolerance": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0,
+                "description": "World-unit contact tolerance."
+              },
+              "nearGap": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0.05,
+                "description": "World-unit near-gap threshold; must be at least tolerance."
+              },
+              "clipId": { "$ref": "#/$defs/referenceId" },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
               },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
@@ -524,6 +566,34 @@
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
+              },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+            }
+          },
+          "packPreviewQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Read-only pack preview for one scope (same rules as simplify-preview: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups; at most 512 scoped parts or pack-scope-too-large). Runs the same hidden/locked/linked-instance/locked-layout classifier and sheet planner as a pack-parts apply without allocating sheet pixels. Returns revision, scope, effective options (solidIslandSize 2-256 default 32, gutter 0-8 default 1, maxAxis and maxPixels), status ready, blocked, overflow, unsupported-uv or no-scope, per-part rows in document order (eligible or skipped with skipReason), projected sheet dimensions and used area/gutters when ready, the required sheet size when overflow, sorted blocked locked-layout texture ids, affected part/face/texture/removed/retained ids with exact counts (each list capped at 512, truncated flag) and a revision-pinned rows cursor (at most 64 rows and 4000 UTF-8 bytes per page). Echo the returned revision as previewRevision on pack-parts. Never mutates the document, revision, selection or undo history; no pixel buffer is allocated.",
+            "properties": {
+              "kind": { "const": "pack-preview" },
+              "groupId": { "$ref": "#/$defs/referenceId" },
+              "partId": { "$ref": "#/$defs/referenceId" },
+              "includeDescendants": {
+                "type": "boolean",
+                "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
+              },
+              "solidIslandSize": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 256,
+                "description": "Square side in pixels for each independent solid-colour island; defaults to 32."
+              },
+              "gutter": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8,
+                "description": "Padding in pixels around every packed region and island; defaults to 1."
               },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
@@ -895,6 +965,9 @@
                   "$ref": "#/$defs/simplifyParts"
                 },
                 {
+                  "$ref": "#/$defs/packParts"
+                },
+                {
                   "$ref": "#/$defs/setPrimitiveSegments"
                 },
                 {
@@ -1260,6 +1333,9 @@
                       },
                       {
                         "$ref": "#/$defs/simplifyParts"
+                      },
+                      {
+                        "$ref": "#/$defs/packParts"
                       },
                       {
                         "$ref": "#/$defs/setPrimitiveSegments"
@@ -4858,6 +4934,50 @@
               }
             },
             "description": "Re-runs the editor Simplify Model seam merge (coplanar same-facing faces sharing one full clean edge, with equal solid colour, one shared affine UV map, or uniform legacy slot paint) over one scoped part set and replaces the simplified meshes in the working document, preserving part ids, names, parents, transforms, pivots and (uniform) material assignments; orphaned vertices are pruned and the earliest face in a merged region keeps its id. Scope mirrors the simplify-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, conflicting per-face material assignments that a merge would collapse, or unsupported mesh), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Unchanged parts are left untouched and never fail the command; an all-unchanged or empty scope is a successful no-op. Simplification never deletes a part (enclosed-part hints from the geometry query are separate and are not acted on). previewRevision must equal the batch baseRevision/current revision. One undo step."
+          },
+          "packParts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "previewRevision"
+            ],
+            "properties": {
+              "type": {
+                "const": "pack-parts"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Optional parent group id; direct-child parts unless includeDescendants is true. Mutually exclusive with partId."
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Optional exact stored part id scope. Mutually exclusive with groupId."
+              },
+              "includeDescendants": {
+                "type": "boolean",
+                "description": "With groupId only: true folds in descendant subgroup parts. Defaults to false; supplying it without groupId rejects."
+              },
+              "solidIslandSize": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 256,
+                "description": "Square side in pixels for each independent solid-colour island. Defaults to 32; retry at 16 or 8 when the sheet overflows."
+              },
+              "gutter": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8,
+                "description": "Padding in pixels around every copied region and solid island. Defaults to 1; the gutter is always replicated from region edge texels."
+              },
+              "previewRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Revision returned by the matching pack-preview inspection query. Must equal the batch baseRevision (an older value rejects with stale-preview; a value ahead of baseRevision rejects with invalid-preview-revision)."
+              }
+            },
+            "description": "Packs one scoped part set into one editable arbitrary-UV texture sheet without merging any geometry: part, vertex, face id and triangle order are preserved and only each face textureId/slot/UV loop changes. Mapped faces keep their exact sampled appearance (source footprint pixels are copied 1:1 with clamp-to-edge gutters and translated UVs, so touching source footprints stay shared and UV seams stay coincident); solid faces get independent projected islands with per-face slots so post-pack paint stays isolated. Textures still referenced by faces outside the scope keep exact bytes and a valid surviving owner; repacked-only records are removed. Scope mirrors pack-preview (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: any scoped part that is hidden, locked, belongs to a live linked instance, or references a texture with a locked paint layout rejects the whole batch untouched naming the first part and reason. An overflow rejects with the required sheet dimensions before any pixel buffer is allocated. previewRevision must equal the batch baseRevision/current revision. One undo step."
           },
           "setPrimitiveSegments": {
             "type": "object",

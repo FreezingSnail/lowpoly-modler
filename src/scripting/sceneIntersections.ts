@@ -51,7 +51,7 @@ interface Aabb {
   max: Vec3
 }
 
-interface WorldTriangle {
+export interface WorldTriangle {
   a: THREE.Vector3
   b: THREE.Vector3
   c: THREE.Vector3
@@ -401,7 +401,7 @@ function coplanarIntersectionPoint(
 }
 
 /** First world point shared by two triangles, or null when disjoint. */
-function triangleIntersectionPoint(
+export function triangleIntersectionPoint(
   first: WorldTriangle,
   second: WorldTriangle,
 ): THREE.Vector3 | null {

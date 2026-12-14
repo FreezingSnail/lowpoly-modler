@@ -4259,6 +4259,64 @@ export const SIMPLIFY_PARTS_DECLARATION: EditCommandDeclaration = {
     'Re-runs the editor Simplify Model seam merge (coplanar same-facing faces sharing one full clean edge, with equal solid colour, one shared affine UV map, or uniform legacy slot paint) over one scoped part set and replaces the simplified meshes in the working document, preserving part ids, names, parents, transforms, pivots and (uniform) material assignments; orphaned vertices are pruned and the earliest face in a merged region keeps its id. Scope mirrors the simplify-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, conflicting per-face material assignments that a merge would collapse, or unsupported mesh), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Unchanged parts are left untouched and never fail the command; an all-unchanged or empty scope is a successful no-op. Simplification never deletes a part (enclosed-part hints from the geometry query are separate and are not acted on). previewRevision must equal the batch baseRevision/current revision. One undo step.',
 }
 
+/** `pack-parts`: scope packing into one editable texture sheet pinned to a preview revision. */
+export const PACK_PARTS_DECLARATION: EditCommandDeclaration = {
+  type: 'pack-parts',
+  schemaName: 'packParts',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'pack-parts' },
+    {
+      name: 'groupId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Optional parent group id; direct-child parts unless includeDescendants is true. Mutually exclusive with partId.',
+    },
+    {
+      name: 'partId',
+      required: false,
+      kind: 'referenceId',
+      description: 'Optional exact stored part id scope. Mutually exclusive with groupId.',
+    },
+    {
+      name: 'includeDescendants',
+      required: false,
+      kind: 'boolean',
+      description:
+        'With groupId only: true folds in descendant subgroup parts. Defaults to false; supplying it without groupId rejects.',
+    },
+    {
+      name: 'solidIslandSize',
+      required: false,
+      kind: 'integer',
+      minimum: 2,
+      maximum: 256,
+      description:
+        'Square side in pixels for each independent solid-colour island. Defaults to 32; retry at 16 or 8 when the sheet overflows.',
+    },
+    {
+      name: 'gutter',
+      required: false,
+      kind: 'integer',
+      minimum: 0,
+      maximum: 8,
+      description:
+        'Padding in pixels around every copied region and solid island. Defaults to 1; the gutter is always replicated from region edge texels.',
+    },
+    {
+      name: 'previewRevision',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+      description:
+        'Revision returned by the matching pack-preview inspection query. Must equal the batch baseRevision (an older value rejects with stale-preview; a value ahead of baseRevision rejects with invalid-preview-revision).',
+    },
+  ],
+  description:
+    'Packs one scoped part set into one editable arbitrary-UV texture sheet without merging any geometry: part, vertex, face id and triangle order are preserved and only each face textureId/slot/UV loop changes. Mapped faces keep their exact sampled appearance (source footprint pixels are copied 1:1 with clamp-to-edge gutters and translated UVs, so touching source footprints stay shared and UV seams stay coincident); solid faces get independent projected islands with per-face slots so post-pack paint stays isolated. Textures still referenced by faces outside the scope keep exact bytes and a valid surviving owner; repacked-only records are removed. Scope mirrors pack-preview (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: any scoped part that is hidden, locked, belongs to a live linked instance, or references a texture with a locked paint layout rejects the whole batch untouched naming the first part and reason. An overflow rejects with the required sheet dimensions before any pixel buffer is allocated. previewRevision must equal the batch baseRevision/current revision. One undo step.',
+}
+
 /** `set-primitive-segments`: in-place round-primitive resolution change pinned to a preview revision. */
 export const SET_PRIMITIVE_SEGMENTS_DECLARATION: EditCommandDeclaration = {
   type: 'set-primitive-segments',
@@ -5560,6 +5618,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ANIMATE_OSCILLATE_DECLARATION,
   ANIMATE_PULSE_DECLARATION,
   SIMPLIFY_PARTS_DECLARATION,
+  PACK_PARTS_DECLARATION,
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   MOVE_VERTICES_DECLARATION,
   PULL_FACE_DECLARATION,
@@ -5920,6 +5979,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'simplify-parts',
     rule: 'groupId/partId scopes are mutually exclusive and includeDescendants requires a groupId (invalid-simplify-scope); unknown scopes reject with unknown-group/unknown-part on groupId/partId; more than 512 scoped parts reject with simplify-scope-too-large. previewRevision is required and must be a nonnegative safe integer (missing-field / invalid-preview-revision at shape validation); at planning it must equal the batch baseRevision/current revision — an older previewRevision rejects with stale-preview and one ahead of baseRevision with invalid-preview-revision, both on previewRevision. The command re-derives the simplify-preview classification against the working document deterministically; if any scoped part is skipped (hidden, locked, nonuniform-material, unsupported) the whole batch rejects with simplify-part-skipped naming the first skipped part and reason. Unchanged parts are untouched; all-unchanged and empty scopes are no-ops. Merges follow the editor simplifyModel rules (clean two-face coplanar seams only; equal solid colours, shared affine UV maps, or uniform legacy slot paint; nonmanifold seams, split shells without clean seams, holes and differing paint stay separate at component level). A uniform materialId across every face a merge consumes is restored onto the surviving face (the join helpers drop it); conflicting materialIds skip the part. Simplification never deletes a part.',
+  },
+  {
+    command: 'pack-parts',
+    rule: 'groupId/partId scopes are mutually exclusive and includeDescendants requires a groupId (invalid-pack-scope); unknown scopes reject with unknown-group/unknown-part on groupId/partId; more than 512 scoped parts reject with pack-scope-too-large. solidIslandSize, when present, must be an integer 2-256 (invalid-solid-island-size) and gutter an integer 0-8 (invalid-gutter); omitted values use 32 and 1. previewRevision is required and must be a nonnegative safe integer (missing-field / invalid-preview-revision at shape validation); at planning it must equal the batch baseRevision/current revision — an older previewRevision rejects with stale-preview and one ahead of baseRevision with invalid-preview-revision, both on previewRevision. The command re-derives the pack-preview classification: any scoped part that is hidden, locked, belongs to a live linked instance (source or materialized copy), or references a texture with a locked paint layout rejects the whole batch untouched with pack-part-skipped naming the first part and reason, before any plan or allocation. The shared sheet planner then rejects an unsupported UV loop (pack-unsupported-uv naming part/face), an empty face scope (pack-no-scope) or a layout above the sheet limits (pack-overflow reporting required dimensions, limits and retry options) with no pixel buffer allocated. Geometry is never merged: part/vertex/face ids, triangle order, transforms and named-material/emissive carriers survive; only face textureId/slot/UVs change. Textures referenced by faces outside the scope keep their exact bytes and owner (or hand ownership to a surviving referencing part); repacked-only records are removed. One undo step.',
   },
   {
     command: 'set-primitive-segments',

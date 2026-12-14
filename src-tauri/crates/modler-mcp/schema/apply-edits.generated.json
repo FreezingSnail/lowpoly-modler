@@ -63,6 +63,7 @@
     "animate-oscillate",
     "animate-pulse",
     "simplify-parts",
+    "pack-parts",
     "set-primitive-segments",
     "move-vertices",
     "pull-face",
@@ -366,6 +367,9 @@
             },
             {
               "$ref": "#/$defs/simplifyParts"
+            },
+            {
+              "$ref": "#/$defs/packParts"
             },
             {
               "$ref": "#/$defs/setPrimitiveSegments"
@@ -733,6 +737,9 @@
                   },
                   {
                     "$ref": "#/$defs/simplifyParts"
+                  },
+                  {
+                    "$ref": "#/$defs/packParts"
                   },
                   {
                     "$ref": "#/$defs/setPrimitiveSegments"
@@ -4331,6 +4338,50 @@
           }
         },
         "description": "Re-runs the editor Simplify Model seam merge (coplanar same-facing faces sharing one full clean edge, with equal solid colour, one shared affine UV map, or uniform legacy slot paint) over one scoped part set and replaces the simplified meshes in the working document, preserving part ids, names, parents, transforms, pivots and (uniform) material assignments; orphaned vertices are pruned and the earliest face in a merged region keeps its id. Scope mirrors the simplify-preview query (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: if any scoped part classifies as skipped in the re-derived preview (hidden, locked, conflicting per-face material assignments that a merge would collapse, or unsupported mesh), the whole batch rejects untouched naming the first skipped part and reason — narrow the scope first. Unchanged parts are left untouched and never fail the command; an all-unchanged or empty scope is a successful no-op. Simplification never deletes a part (enclosed-part hints from the geometry query are separate and are not acted on). previewRevision must equal the batch baseRevision/current revision. One undo step."
+      },
+      "packParts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "previewRevision"
+        ],
+        "properties": {
+          "type": {
+            "const": "pack-parts"
+          },
+          "groupId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Optional parent group id; direct-child parts unless includeDescendants is true. Mutually exclusive with partId."
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Optional exact stored part id scope. Mutually exclusive with groupId."
+          },
+          "includeDescendants": {
+            "type": "boolean",
+            "description": "With groupId only: true folds in descendant subgroup parts. Defaults to false; supplying it without groupId rejects."
+          },
+          "solidIslandSize": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 256,
+            "description": "Square side in pixels for each independent solid-colour island. Defaults to 32; retry at 16 or 8 when the sheet overflows."
+          },
+          "gutter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8,
+            "description": "Padding in pixels around every copied region and solid island. Defaults to 1; the gutter is always replicated from region edge texels."
+          },
+          "previewRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision returned by the matching pack-preview inspection query. Must equal the batch baseRevision (an older value rejects with stale-preview; a value ahead of baseRevision rejects with invalid-preview-revision)."
+          }
+        },
+        "description": "Packs one scoped part set into one editable arbitrary-UV texture sheet without merging any geometry: part, vertex, face id and triangle order are preserved and only each face textureId/slot/UV loop changes. Mapped faces keep their exact sampled appearance (source footprint pixels are copied 1:1 with clamp-to-edge gutters and translated UVs, so touching source footprints stay shared and UV seams stay coincident); solid faces get independent projected islands with per-face slots so post-pack paint stays isolated. Textures still referenced by faces outside the scope keep exact bytes and a valid surviving owner; repacked-only records are removed. Scope mirrors pack-preview (omit both ids for the whole scene, partId for one part, or groupId with optional includeDescendants), bounded at 512 scoped parts. STRICT: any scoped part that is hidden, locked, belongs to a live linked instance, or references a texture with a locked paint layout rejects the whole batch untouched naming the first part and reason. An overflow rejects with the required sheet dimensions before any pixel buffer is allocated. previewRevision must equal the batch baseRevision/current revision. One undo step."
       },
       "setPrimitiveSegments": {
         "type": "object",

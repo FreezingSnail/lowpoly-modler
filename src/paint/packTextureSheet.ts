@@ -102,6 +102,44 @@ export interface PackedTextureSheetReport {
   regions: PackedRegionReport[]
 }
 
+/**
+ * Read-only projection of one pack before any pixel buffer is allocated.
+ * `width`/`height` are the projected power-of-two sheet dimensions,
+ * `usedWidth`/`usedHeight` the farthest painted content extent including the
+ * one-pixel gutter, `usedArea` the sum of unpadded region areas and
+ * `sheetArea` the full sheet area. `affectedFaceIds` covers every in-scope
+ * face (all of them are remapped) and `affectedTextureIds` the created sheet
+ * plus removed and re-owned records.
+ */
+export interface PackTextureSheetPlan {
+  sheetTextureId: string
+  width: number
+  height: number
+  gutter: number
+  solidIslandSize: number
+  maxAxis: number
+  maxPixels: number
+  usedWidth: number
+  usedHeight: number
+  usedArea: number
+  sheetArea: number
+  sourceRegions: number
+  solidIslands: number
+  inScopeFaces: number
+  mappedFaces: number
+  solidFaces: number
+  regions: PackedRegionReport[]
+  removedTextureIds: string[]
+  retainedTextureIds: string[]
+  affectedPartIds: string[]
+  affectedFaceIds: string[]
+  affectedTextureIds: string[]
+}
+
+export type PackTextureSheetPlanResult =
+  | { ok: true; plan: PackTextureSheetPlan }
+  | PackTextureSheetFailure
+
 /** Replacement document plus the actionable pack report. */
 export interface PackTextureSheetSuccess {
   ok: true
@@ -792,16 +830,53 @@ function faceKey(partId: string, faceId: string): string {
 }
 
 /**
- * Plan and build one packed editable texture sheet for the explicit scope.
- *
- * The returned document is a new immutable snapshot on success. Failure
- * results never allocate the sheet pixels or replace any document record.
+ * Authored face settings this remap must carry verbatim. `authoredFaceFlags`
+ * deliberately omits the named-material binding and emissive carrier, so a
+ * pack would otherwise silently drop them; packing one face to one region
+ * never merges discoveries, so both stay exact.
  */
-export function packTextureSheet(
+function carriedFaceFields(face: Face): Pick<Face, 'materialId' | 'emissive'> {
+  return {
+    ...(face.materialId != null ? { materialId: face.materialId } : {}),
+    ...(face.emissive === undefined
+      ? {}
+      : { emissive: [...face.emissive] as [number, number, number] }),
+  }
+}
+
+/** Internal plan shared by the pure preview and the pixel-building apply. */
+interface PackPlanInternal {
+  resolved: ResolvedOptions
+  scopeParts: PartRecord[]
+  scopeSet: ReadonlySet<string>
+  inScopeFaces: number
+  regions: Region[]
+  layout: Layout
+  sheetTextureId: string
+  retainedTextures: TextureRecord[]
+  removedTextureIds: string[]
+  reownedTextureIds: string[]
+  usedWidth: number
+  usedHeight: number
+  usedArea: number
+  regionsReport: PackedRegionReport[]
+  mappedFaces: number
+  solidFaces: number
+  affectedPartIds: string[]
+  affectedFaceIds: string[]
+  affectedTextureIds: string[]
+}
+
+/**
+ * Resolve and lay out one pack without allocating sheet pixels. Every failure
+ * (no scope, unsupported UV, overflow, locked layout) is reported here, before
+ * any buffer or document record exists.
+ */
+function buildPackPlan(
   document: ProjectDocument,
   scopePartIds: readonly string[],
-  options: PackTextureSheetOptions = {},
-): PackTextureSheetResult {
+  options: PackTextureSheetOptions,
+): PackPlanInternal {
   const resolved = resolveOptions(options)
   const scopeSet = new Set(scopePartIds)
   const scopeParts = document.parts.filter((part) => scopeSet.has(part.id))
@@ -811,186 +886,79 @@ export function packTextureSheet(
     0,
   )
   if (inScopeFaces === 0) {
-    return {
+    throw new PackError({
       ok: false,
       code: 'no-scope',
       message: 'Simplify Model found no faces in the requested scope to pack',
-    }
+    })
   }
 
-  let regions: Region[]
-  let layout: Layout
-  try {
-    regions = buildRegions(document, scopeParts, resolved)
-    layout = planLayout(regions, resolved)
-  } catch (error) {
-    if (error instanceof PackError) {
-      return error.failure
-    }
-    throw error
-  }
+  const regions = buildRegions(document, scopeParts, resolved)
+  const layout = planLayout(regions, resolved)
 
-  const pixels = new Uint8Array(layout.width * layout.height * 4)
-  const placedByFace = new Map<string, PlacedRegion>()
+  let usedWidth = 0
+  let usedHeight = 0
+  let usedArea = 0
   for (const placed of layout.placements) {
-    if (placed.region.kind === 'source') {
-      fillSourceRegion(
-        pixels,
-        layout.width,
-        resolved.gutter,
-        placed as PlacedRegion & { region: SourceRegion },
-      )
-      for (const ref of placed.region.faces) {
-        placedByFace.set(faceKey(ref.partId, ref.face.id), placed)
-      }
-    } else {
-      fillSolidRegion(
-        pixels,
-        layout.width,
-        resolved.gutter,
-        placed as PlacedRegion & { region: SolidRegion },
-      )
-      placedByFace.set(
-        faceKey(placed.region.partId, placed.region.face.id),
-        placed,
-      )
-    }
+    const { region } = placed
+    usedArea += region.contentWidth * region.contentHeight
+    usedWidth = Math.max(
+      usedWidth,
+      placed.cellX + resolved.gutter + region.contentWidth,
+    )
+    usedHeight = Math.max(
+      usedHeight,
+      placed.cellY + resolved.gutter + region.contentHeight,
+    )
   }
 
   const sheetTextureId = chooseSheetTextureId(document)
-  let slot = 0
 
-  const parts = document.parts.map((part) => {
-    if (!scopeSet.has(part.id)) {
-      return part
-    }
-
-    return {
-      ...part,
-      mesh: {
-        ...part.mesh,
-        faces: part.mesh.faces.map((face): Face => {
-          const placed = placedByFace.get(faceKey(part.id, face.id))
-          if (placed === undefined) {
-            throw new Error(
-              `Packing skipped in-scope face "${face.id}" on part "${part.id}"`,
-            )
-          }
-
-          const faceSlot = slot
-          slot += 1
-
-          if (placed.region.kind === 'solid') {
-            const span = resolved.solidIslandSize - 1
-            const uvs: Uv[] = placed.region.projection.localUvs.map(
-              (local) => ({
-                u:
-                  (placed.cellX +
-                    resolved.gutter +
-                    0.5 +
-                    local.x * span) /
-                  layout.width,
-                v:
-                  (placed.cellY +
-                    resolved.gutter +
-                    0.5 +
-                    local.y * span) /
-                  layout.height,
-              }),
-            )
-            const mapped: MappedFace = {
-              id: face.id,
-              vertexIds: [...face.vertexIds],
-              baseColor: face.baseColor,
-              ...authoredFaceFlags(face),
-              textureId: sheetTextureId,
-              slot: faceSlot,
-              uvs,
-            }
-            return mapped
-          }
-
-          const region = placed.region
-          const mappedFace = face as MappedFace
-          const uvs: Uv[] = mappedFace.uvs.map((uv) => ({
-            u:
-              (placed.cellX +
-                resolved.gutter +
-                (uv.u * region.texture.width - region.sourceX)) /
-              layout.width,
-            v:
-              (placed.cellY +
-                resolved.gutter +
-                (uv.v * region.texture.height - region.sourceY)) /
-              layout.height,
-          }))
-          const mapped: MappedFace = {
-            id: face.id,
-            vertexIds: [...face.vertexIds],
-            baseColor: face.baseColor,
-            ...authoredFaceFlags(face),
-            textureId: sheetTextureId,
-            slot: faceSlot,
-            uvs,
-          }
-          return mapped
-        }),
-      },
-    }
-  })
-
-  const referenced = new Set<string>()
+  // Textures referenced by faces outside the scope keep their exact bytes and
+  // stay external consumers; every other old record is removed. An owner that
+  // is repacked hands ownership to the first surviving referencing part.
+  const outOfScopeReferenced = new Set<string>()
   const firstReferencingPart = new Map<string, string>()
-  for (const part of parts) {
+  for (const part of document.parts) {
+    if (scopeSet.has(part.id)) {
+      continue
+    }
     for (const face of part.mesh.faces) {
       if (face.textureId === null) {
         continue
       }
-      referenced.add(face.textureId)
+      outOfScopeReferenced.add(face.textureId)
       if (!firstReferencingPart.has(face.textureId)) {
         firstReferencingPart.set(face.textureId, part.id)
       }
     }
   }
 
-  const partById = new Map(parts.map((part) => [part.id, part]))
+  const partById = new Map(document.parts.map((part) => [part.id, part]))
   const retainedTextures: TextureRecord[] = []
   const removedTextureIds: string[] = []
+  const reownedTextureIds: string[] = []
   for (const texture of document.textures) {
-    if (!referenced.has(texture.id)) {
+    if (!outOfScopeReferenced.has(texture.id)) {
       removedTextureIds.push(texture.id)
       continue
     }
-
     const owner = partById.get(texture.ownerPartId)
     const ownerStillReferences =
-      owner?.mesh.faces.some((face) => face.textureId === texture.id) ?? false
+      owner !== undefined &&
+      !scopeSet.has(owner.id) &&
+      owner.mesh.faces.some((face) => face.textureId === texture.id)
     if (ownerStillReferences) {
       retainedTextures.push(texture)
       continue
     }
-
     const first = firstReferencingPart.get(texture.id)
-    retainedTextures.push(
-      first === undefined ? texture : { ...texture, ownerPartId: first },
-    )
-  }
-
-  const sheet: TextureRecord = {
-    id: sheetTextureId,
-    ownerPartId: scopeParts[0].id,
-    width: layout.width,
-    height: layout.height,
-    pixels,
-    kind: 'imported',
-    source: {
-      name: PACK_SHEET_SOURCE_NAME,
-      uri: null,
-      mimeType: 'image/png',
-      width: layout.width,
-      height: layout.height,
-      wrap: 'clamp',
-    },
+    if (first === undefined) {
+      retainedTextures.push(texture)
+      continue
+    }
+    retainedTextures.push({ ...texture, ownerPartId: first })
+    reownedTextureIds.push(texture.id)
   }
 
   const regionsReport: PackedRegionReport[] = [...regions]
@@ -1037,26 +1005,276 @@ export function packTextureSheet(
   )
   const solidFaces = inScopeFaces - mappedFaces
 
+  const affectedPartIds: string[] = []
+  const affectedFaceIds: string[] = []
+  for (const part of scopeParts) {
+    if (part.mesh.faces.length === 0) {
+      continue
+    }
+    affectedPartIds.push(part.id)
+    for (const face of part.mesh.faces) {
+      affectedFaceIds.push(face.id)
+    }
+  }
+
+  const affectedTextureIds = [
+    sheetTextureId,
+    ...removedTextureIds,
+    ...reownedTextureIds.filter((id) => !removedTextureIds.includes(id)),
+  ]
+
+  return {
+    resolved,
+    scopeParts,
+    scopeSet,
+    inScopeFaces,
+    regions,
+    layout,
+    sheetTextureId,
+    retainedTextures,
+    removedTextureIds,
+    reownedTextureIds,
+    usedWidth,
+    usedHeight,
+    usedArea,
+    regionsReport,
+    mappedFaces,
+    solidFaces,
+    affectedPartIds,
+    affectedFaceIds,
+    affectedTextureIds,
+  }
+}
+
+/** Build the caller-facing projection of one internal plan. */
+function planSummary(plan: PackPlanInternal): PackTextureSheetPlan {
+  return {
+    sheetTextureId: plan.sheetTextureId,
+    width: plan.layout.width,
+    height: plan.layout.height,
+    gutter: plan.resolved.gutter,
+    solidIslandSize: plan.resolved.solidIslandSize,
+    maxAxis: plan.resolved.maxAxis,
+    maxPixels: plan.resolved.maxPixels,
+    usedWidth: plan.usedWidth,
+    usedHeight: plan.usedHeight,
+    usedArea: plan.usedArea,
+    sheetArea: plan.layout.width * plan.layout.height,
+    sourceRegions: plan.regions.filter((region) => region.kind === 'source')
+      .length,
+    solidIslands: plan.regions.filter((region) => region.kind === 'solid')
+      .length,
+    inScopeFaces: plan.inScopeFaces,
+    mappedFaces: plan.mappedFaces,
+    solidFaces: plan.solidFaces,
+    regions: plan.regionsReport,
+    removedTextureIds: [...plan.removedTextureIds],
+    retainedTextureIds: plan.retainedTextures.map((texture) => texture.id),
+    affectedPartIds: [...plan.affectedPartIds],
+    affectedFaceIds: [...plan.affectedFaceIds],
+    affectedTextureIds: [...plan.affectedTextureIds],
+  }
+}
+
+/**
+ * Project one pack before anything is allocated: dimensions, used area,
+ * gutters, per-region rectangles and affected ids, or the same actionable
+ * failure `packTextureSheet` would return. Pure and side-effect free.
+ */
+export function planPackTextureSheet(
+  document: ProjectDocument,
+  scopePartIds: readonly string[],
+  options: PackTextureSheetOptions = {},
+): PackTextureSheetPlanResult {
+  try {
+    return { ok: true, plan: planSummary(buildPackPlan(document, scopePartIds, options)) }
+  } catch (error) {
+    if (error instanceof PackError) {
+      return error.failure
+    }
+    throw error
+  }
+}
+
+/** Fill sheet pixels from a layout and remap every in-scope face. */
+function applyPackPlan(
+  document: ProjectDocument,
+  plan: PackPlanInternal,
+): PackTextureSheetSuccess {
+  const { layout, resolved, scopeSet, scopeParts, sheetTextureId } = plan
+  const pixels = new Uint8Array(layout.width * layout.height * 4)
+  const placedByFace = new Map<string, PlacedRegion>()
+  for (const placed of layout.placements) {
+    if (placed.region.kind === 'source') {
+      fillSourceRegion(
+        pixels,
+        layout.width,
+        resolved.gutter,
+        placed as PlacedRegion & { region: SourceRegion },
+      )
+      for (const ref of placed.region.faces) {
+        placedByFace.set(faceKey(ref.partId, ref.face.id), placed)
+      }
+    } else {
+      fillSolidRegion(
+        pixels,
+        layout.width,
+        resolved.gutter,
+        placed as PlacedRegion & { region: SolidRegion },
+      )
+      placedByFace.set(
+        faceKey(placed.region.partId, placed.region.face.id),
+        placed,
+      )
+    }
+  }
+
+  let slot = 0
+
+  const parts = document.parts.map((part) => {
+    if (!scopeSet.has(part.id)) {
+      return part
+    }
+
+    return {
+      ...part,
+      mesh: {
+        ...part.mesh,
+        faces: part.mesh.faces.map((face): Face => {
+          const placed = placedByFace.get(faceKey(part.id, face.id))
+          if (placed === undefined) {
+            throw new Error(
+              `Packing skipped in-scope face "${face.id}" on part "${part.id}"`,
+            )
+          }
+
+          const faceSlot = slot
+          slot += 1
+
+          if (placed.region.kind === 'solid') {
+            const span = resolved.solidIslandSize - 1
+            const uvs: Uv[] = placed.region.projection.localUvs.map(
+              (local) => ({
+                u:
+                  (placed.cellX +
+                    resolved.gutter +
+                    0.5 +
+                    local.x * span) /
+                  layout.width,
+                v:
+                  (placed.cellY +
+                    resolved.gutter +
+                    0.5 +
+                    local.y * span) /
+                  layout.height,
+              }),
+            )
+            const mapped: MappedFace = {
+              id: face.id,
+              vertexIds: [...face.vertexIds],
+              baseColor: face.baseColor,
+              ...authoredFaceFlags(face),
+              ...carriedFaceFields(face),
+              textureId: sheetTextureId,
+              slot: faceSlot,
+              uvs,
+            }
+            return mapped
+          }
+
+          const region = placed.region
+          const mappedFace = face as MappedFace
+          const uvs: Uv[] = mappedFace.uvs.map((uv) => ({
+            u:
+              (placed.cellX +
+                resolved.gutter +
+                (uv.u * region.texture.width - region.sourceX)) /
+              layout.width,
+            v:
+              (placed.cellY +
+                resolved.gutter +
+                (uv.v * region.texture.height - region.sourceY)) /
+              layout.height,
+          }))
+          const mapped: MappedFace = {
+            id: face.id,
+            vertexIds: [...face.vertexIds],
+            baseColor: face.baseColor,
+            ...authoredFaceFlags(face),
+            ...carriedFaceFields(face),
+            textureId: sheetTextureId,
+            slot: faceSlot,
+            uvs,
+          }
+          return mapped
+        }),
+      },
+    }
+  })
+
+  const owner =
+    scopeParts.find((part) => part.mesh.faces.length > 0) ?? scopeParts[0]
+  const sheet: TextureRecord = {
+    id: sheetTextureId,
+    ownerPartId: owner.id,
+    width: layout.width,
+    height: layout.height,
+    pixels,
+    kind: 'imported',
+    source: {
+      name: PACK_SHEET_SOURCE_NAME,
+      uri: null,
+      mimeType: 'image/png',
+      width: layout.width,
+      height: layout.height,
+      wrap: 'clamp',
+    },
+  }
+
   return {
     ok: true,
     document: {
       ...document,
       parts,
-      textures: [...retainedTextures, sheet],
+      textures: [...plan.retainedTextures, sheet],
     },
     report: {
       sheetTextureId,
       width: layout.width,
       height: layout.height,
-      sourceRegions: regions.filter((region) => region.kind === 'source')
+      sourceRegions: plan.regions.filter((region) => region.kind === 'source')
         .length,
-      solidIslands: regions.filter((region) => region.kind === 'solid').length,
-      inScopeFaces,
-      mappedFaces,
-      solidFaces,
-      removedTextureIds,
-      retainedTextureIds: retainedTextures.map((texture) => texture.id),
-      regions: regionsReport,
+      solidIslands: plan.regions.filter((region) => region.kind === 'solid')
+        .length,
+      inScopeFaces: plan.inScopeFaces,
+      mappedFaces: plan.mappedFaces,
+      solidFaces: plan.solidFaces,
+      removedTextureIds: [...plan.removedTextureIds],
+      retainedTextureIds: plan.retainedTextures.map((texture) => texture.id),
+      regions: plan.regionsReport,
     },
   }
+}
+
+/**
+ * Plan and build one packed editable texture sheet for the explicit scope.
+ *
+ * The returned document is a new immutable snapshot on success. Failure
+ * results never allocate the sheet pixels or replace any document record.
+ */
+export function packTextureSheet(
+  document: ProjectDocument,
+  scopePartIds: readonly string[],
+  options: PackTextureSheetOptions = {},
+): PackTextureSheetResult {
+  let plan: PackPlanInternal
+  try {
+    plan = buildPackPlan(document, scopePartIds, options)
+  } catch (error) {
+    if (error instanceof PackError) {
+      return error.failure
+    }
+    throw error
+  }
+  return applyPackPlan(document, plan)
 }

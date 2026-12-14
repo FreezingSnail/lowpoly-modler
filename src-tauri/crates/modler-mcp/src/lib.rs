@@ -1574,6 +1574,28 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "searchTruncated",
             "nextCursor",
         ],
+        "contact-graph" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "pose",
+            "tolerance",
+            "nearGap",
+            "anchors",
+            "measurements",
+            "estimate",
+            "search",
+            "pairs",
+            "assemblies",
+            "components",
+            "totalComponentCount",
+            "componentsTruncated",
+            "isolatedPartIds",
+            "isolatedPartIdsTruncated",
+            "hiddenPartIds",
+            "hiddenPartIdsTruncated",
+            "nextCursor",
+        ],
         _ => Vec::new(),
     }
 }
@@ -1617,6 +1639,25 @@ fn reference_query_example(kind: &str) -> Value {
         }),
         "geometry" => json!({
             "query": { "kind": "geometry", "rankBy": "triangles" },
+        }),
+        "contact-graph" => json!({
+            "query": {
+                "kind": "contact-graph",
+                "groupId": "group-building",
+                "includeDescendants": true,
+                "anchorIds": ["part-sign"],
+                "tolerance": 0.001,
+                "nearGap": 0.05,
+            },
+            "paging": {
+                "note": "Reuse each returned nextCursor verbatim as cursor with the same scope, thresholds and sampled pose until nextCursor is null; cursors are pinned to the revision they were minted at. contact rows connect the graph, near-gap rows are candidates and clearance rows are intentional-looking gaps.",
+                "nextQuery": {
+                    "kind": "contact-graph",
+                    "groupId": "group-building",
+                    "includeDescendants": true,
+                    "cursor": { "revision": 3, "offset": 64 },
+                },
+            },
         }),
         other => json!({ "query": { "kind": other } }),
     }
@@ -1712,7 +1753,7 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
         .map(|field| json!(field))
         .collect();
 
-    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "lighting"]
+    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "contact-graph", "lighting"]
         .iter()
         .filter_map(|kind| {
             let variant = variant_of(kind)?;
@@ -3524,6 +3565,7 @@ mod tests {
                 "#/$defs/sheetLayoutQuery",
                 "#/$defs/uvLayoutQuery",
                 "#/$defs/intersectionsQuery",
+                "#/$defs/contactGraphQuery",
                 "#/$defs/sharedRigQuery",
                 "#/$defs/partTopologyQuery",
                 "#/$defs/partsQuery",
@@ -3531,6 +3573,7 @@ mod tests {
                 "#/$defs/changesQuery",
                 "#/$defs/geometryQuery",
                 "#/$defs/simplifyPreviewQuery",
+                "#/$defs/packPreviewQuery",
                 "#/$defs/deleteGroupPreviewQuery",
                 "#/$defs/socketFitQuery",
                 "#/$defs/primitiveSegmentsPreviewQuery",
@@ -7400,7 +7443,7 @@ mod tests {
             available.len() >= 6,
             "availableKinds must list catalog inspection variants: {available:?}"
         );
-        for expected in ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "lighting"] {
+        for expected in ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "contact-graph", "lighting"] {
             assert!(available.contains(&expected), "availableKinds contains {expected}");
         }
 
@@ -7411,7 +7454,7 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "lighting"]
+            ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "contact-graph", "lighting"]
         );
 
         for recipe in recipes {

@@ -354,6 +354,7 @@ describe('generated MCP apply_edits schema', () => {
       'animate-oscillate',
       'animate-pulse',
       'simplify-parts',
+      'pack-parts',
       'set-primitive-segments',
       'move-vertices',
       'pull-face',
@@ -1354,6 +1355,12 @@ describe('generated MCP apply_edits schema', () => {
         },
         {
           type: 'simplify-parts',
+          groupId: 'group-sign',
+          includeDescendants: true,
+          previewRevision: 7,
+        },
+        {
+          type: 'pack-parts',
           groupId: 'group-sign',
           includeDescendants: true,
           previewRevision: 7,

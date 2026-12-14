@@ -90,6 +90,8 @@ import type {
   SimplifyPreviewResult,
   SimplifyPreviewRow,
   SimplifySkipReason,
+  PackPreviewResult,
+  PackPreviewRow,
   PrimitiveSegmentsPreviewResult,
   PrimitiveSegmentsPreviewRow,
   PrimitiveSegmentsSkipReason,
@@ -131,6 +133,8 @@ import {
   MAX_SCATTER_ATTEMPTS_PER_COPY,
   MAX_SCATTER_ROTATION_DEGREES,
   MAX_SCATTER_SEED,
+  MAX_PACK_PREVIEW_IDS,
+  MAX_PACK_PREVIEW_PARTS,
   MAX_SIMPLIFY_PAGE_BYTES,
   MAX_SIMPLIFY_PREVIEW_PARTS,
   MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES,
@@ -541,6 +545,13 @@ import {
   transformUvDocument,
 } from '../paint/sheetOps'
 import { analyzeUvLayout } from '../paint/uvLayoutAnalysis'
+import { commitPackScope, previewPackScope } from '../paint/packScope'
+import {
+  DEFAULT_MAX_SHEET_AXIS,
+  DEFAULT_MAX_SHEET_PIXELS,
+  DEFAULT_SHEET_GUTTER,
+  DEFAULT_SOLID_ISLAND_SIZE,
+} from '../paint/packTextureSheet'
 import { AssetCheckError, analyzeAsset } from './assetCheck'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
@@ -584,6 +595,10 @@ import {
   type SceneExportResult,
 } from './sceneExport'
 import { inspectIntersections } from './sceneIntersections'
+import {
+  ContactGraphError,
+  inspectContactGraph,
+} from '../editor/contactGraph'
 import {
   decodeProjectArchive,
   encodeProjectArchive,
@@ -4615,6 +4630,133 @@ function inspectSimplifyPreview(
     rows: rows.slice(offset, nextOffset),
     totals,
     nextCursor: nextOffset < rows.length ? { revision, offset: nextOffset } : null,
+  }
+}
+
+/** Cap one affected id list for a pack preview, reporting truncation. */
+function capPackPreviewIds(ids: readonly string[]): {
+  ids: string[]
+  truncated: boolean
+} {
+  return ids.length > MAX_PACK_PREVIEW_IDS
+    ? { ids: ids.slice(0, MAX_PACK_PREVIEW_IDS), truncated: true }
+    : { ids: [...ids], truncated: false }
+}
+
+/**
+ * Read-only pack preview for one scope. Scope resolution reuses
+ * {@link resolveScopedParts} exactly; the shared classifier and sheet planner
+ * run without allocating pixels. Rows page in document order, while the
+ * projected sheet, affected ids and statuses always cover the full scope.
+ */
+function inspectPackPreview(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'pack-preview' }>,
+  partViewState: PartViewState,
+): PackPreviewResult {
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+  if (scoped.length > MAX_PACK_PREVIEW_PARTS) {
+    failInspection(
+      'pack-scope-too-large',
+      `pack preview scope has ${scoped.length} parts, exceeding the cap of ${MAX_PACK_PREVIEW_PARTS}`,
+    )
+  }
+
+  const options = {
+    ...(query.solidIslandSize === undefined
+      ? {}
+      : { solidIslandSize: query.solidIslandSize }),
+    ...(query.gutter === undefined ? {} : { gutter: query.gutter }),
+  }
+  const preview = previewPackScope(document, {
+    parts: scoped,
+    viewState: partViewState,
+    options,
+  })
+  const effectiveOptions = {
+    solidIslandSize:
+      query.solidIslandSize ?? DEFAULT_SOLID_ISLAND_SIZE,
+    gutter: query.gutter ?? DEFAULT_SHEET_GUTTER,
+    maxAxis: DEFAULT_MAX_SHEET_AXIS,
+    maxPixels: DEFAULT_MAX_SHEET_PIXELS,
+  }
+
+  let status: PackPreviewResult['status'] = 'ready'
+  let sheet: PackPreviewResult['sheet'] = null
+  let affected: PackPreviewResult['affected'] = null
+  let required: PackPreviewResult['required'] = null
+  let blockedTextureIds: string[] = []
+  let failurePartId: string | undefined
+  let failureFaceId: string | undefined
+  let message: string | null = null
+
+  if (preview.status === 'blocked') {
+    status = 'blocked'
+    blockedTextureIds = preview.blockedTextureIds
+    message = preview.message
+  } else if (preview.status === 'failed') {
+    const failure = preview.failure
+    if (failure.code === 'overflow') {
+      status = 'overflow'
+      required = { ...failure.required }
+    } else if (failure.code === 'unsupported-uv') {
+      status = 'unsupported-uv'
+      failurePartId = failure.partId
+      failureFaceId = failure.faceId
+    } else {
+      status = 'no-scope'
+    }
+    message = failure.message
+  } else {
+    const plan = preview.plan
+    sheet = {
+      width: plan.width,
+      height: plan.height,
+      usedWidth: plan.usedWidth,
+      usedHeight: plan.usedHeight,
+      usedArea: plan.usedArea,
+      sheetArea: plan.sheetArea,
+      sourceRegions: plan.sourceRegions,
+      solidIslands: plan.solidIslands,
+    }
+    const partIds = capPackPreviewIds(plan.affectedPartIds)
+    const faceIds = capPackPreviewIds(plan.affectedFaceIds)
+    const textureIds = capPackPreviewIds(plan.affectedTextureIds)
+    affected = {
+      partIds: partIds.ids,
+      faceIds: faceIds.ids,
+      textureIds: textureIds.ids,
+      removedTextureIds: [...plan.removedTextureIds],
+      retainedTextureIds: [...plan.retainedTextureIds],
+      partCount: plan.affectedPartIds.length,
+      faceCount: plan.affectedFaceIds.length,
+      textureCount: plan.affectedTextureIds.length,
+      truncated: partIds.truncated || faceIds.truncated || textureIds.truncated,
+    }
+  }
+
+  const rows: PackPreviewRow[] = preview.rows.map((row) => ({ ...row }))
+  const offset = pageOffset(query.cursor, rows.length)
+  const pageCount = geometryFittingCount(rows, offset, MAX_SIMPLIFY_PAGE_BYTES)
+  const nextOffset = offset + pageCount
+  return {
+    kind: 'pack-preview',
+    revision,
+    scope: scopedEcho(query),
+    options: effectiveOptions,
+    status,
+    sheet,
+    ...(failurePartId === undefined ? {} : { failurePartId }),
+    ...(failureFaceId === undefined ? {} : { failureFaceId }),
+    required,
+    blockedTextureIds,
+    affected,
+    rows: rows.slice(offset, nextOffset),
+    message,
+    nextCursor:
+      nextOffset < rows.length ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -22674,6 +22816,190 @@ function applySimplifyParts(
 }
 
 /**
+ * Resolve a `pack-parts` scope against the working document with planner
+ * issue codes. Mirrors the scoped-query semantics and cap of
+ * `simplify-parts`.
+ */
+function resolvePackScope(
+  document: ProjectDocument,
+  command: Extract<EditCommand, { type: 'pack-parts' }>,
+  commandPath: string,
+  index: number,
+): PartRecord[] {
+  let scoped: PartRecord[]
+  let scopeField = 'type'
+  if (command.partId !== undefined) {
+    scopeField = 'partId'
+    const part = document.parts.find((candidate) => candidate.id === command.partId)
+    if (part === undefined) {
+      fail(
+        issue(
+          'unknown-part',
+          `${commandPath}.partId`,
+          index,
+          'partId',
+          `unknown part "${command.partId}"`,
+        ),
+      )
+    }
+    scoped = [part]
+  } else if (command.groupId !== undefined) {
+    scopeField = 'groupId'
+    const group = document.groups.find((candidate) => candidate.id === command.groupId)
+    if (group === undefined) {
+      fail(
+        issue(
+          'unknown-group',
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          `unknown group "${command.groupId}"`,
+        ),
+      )
+    }
+    if (command.includeDescendants === true) {
+      const groupIds = descendantGroupIds(document, command.groupId)
+      scoped = document.parts.filter(
+        (part) => part.parentGroupId !== null && groupIds.has(part.parentGroupId),
+      )
+    } else {
+      scoped = document.parts.filter((part) => part.parentGroupId === command.groupId)
+    }
+  } else {
+    scoped = [...document.parts]
+  }
+  if (scoped.length > MAX_PACK_PREVIEW_PARTS) {
+    fail(
+      issue(
+        'pack-scope-too-large',
+        `${commandPath}.${scopeField}`,
+        index,
+        scopeField,
+        `pack-parts scope has ${scoped.length} parts, exceeding the cap of ${MAX_PACK_PREVIEW_PARTS}`,
+      ),
+    )
+  }
+  return scoped
+}
+
+/**
+ * Plan one `pack-parts` command: pin `previewRevision` to the batch revision,
+ * re-derive the pack classification in the working document and replace the
+ * scoped faces' texture/slot/UV records with one new editable sheet. STRICT:
+ * any hidden, locked, linked-instance or locked-layout scoped part rejects the
+ * whole batch untouched. Geometry is never merged; one undo step reverts it.
+ */
+function applyPackParts(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'pack-parts' }>,
+  index: number,
+  baseRevision: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+
+  if (command.previewRevision > baseRevision) {
+    fail(
+      issue(
+        'invalid-preview-revision',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is ahead of baseRevision ${baseRevision}; run a pack-preview at the current revision first`,
+      ),
+    )
+  }
+  if (command.previewRevision < baseRevision) {
+    fail(
+      issue(
+        'stale-preview',
+        `${commandPath}.previewRevision`,
+        index,
+        'previewRevision',
+        `previewRevision ${command.previewRevision} is stale; the preview was taken at an older revision than baseRevision ${baseRevision} — re-run pack-preview`,
+      ),
+    )
+  }
+
+  const scoped = resolvePackScope(working, command, commandPath, index)
+  const scopeField = command.partId !== undefined
+    ? 'partId'
+    : command.groupId !== undefined
+      ? 'groupId'
+      : 'type'
+
+  const result = commitPackScope(working, {
+    parts: scoped,
+    viewState,
+    options: {
+      ...(command.solidIslandSize === undefined
+        ? {}
+        : { solidIslandSize: command.solidIslandSize }),
+      ...(command.gutter === undefined ? {} : { gutter: command.gutter }),
+    },
+  })
+
+  if (result.status === 'blocked') {
+    fail(
+      issue(
+        'pack-part-skipped',
+        `${commandPath}.${scopeField}`,
+        index,
+        scopeField,
+        result.message,
+      ),
+    )
+  }
+  if (result.status === 'failed') {
+    const failure = result.failure
+    if (failure.code === 'overflow') {
+      fail(
+        issue(
+          'pack-overflow',
+          `${commandPath}.solidIslandSize`,
+          index,
+          'solidIslandSize',
+          `${failure.message} Required ${failure.required.width} x ${failure.required.height} px.`,
+        ),
+      )
+    }
+    if (failure.code === 'unsupported-uv') {
+      fail(
+        issue(
+          'pack-unsupported-uv',
+          `${commandPath}.${scopeField}`,
+          index,
+          scopeField,
+          failure.message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'pack-no-scope',
+        `${commandPath}.${scopeField}`,
+        index,
+        scopeField,
+        failure.message,
+      ),
+    )
+  }
+
+  for (const part of scoped) {
+    if (part.mesh.faces.length === 0) {
+      continue
+    }
+    recordAffected(affected, 'part', part.id)
+    for (const face of part.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+  }
+  recordTextureChanges(working, result.document, affected)
+  return result.document
+}
+
+/**
  * Resolve a `set-primitive-segments` scope against the working
  * document with planner issue codes. Mirrors the scoped-query
  * semantics and cap of `simplify-parts`.
@@ -23016,6 +23342,21 @@ function linkedInstanceGuard(
       // unlinked ancestor — check every scoped part, copy-root members
       // included (no root exemption for re-tessellation families).
       const scoped = resolveSimplifyScope(working, command, commandPath, index)
+      const scopeField = command.partId !== undefined
+        ? 'partId'
+        : command.groupId !== undefined
+          ? 'groupId'
+          : 'type'
+      for (const scopedPart of scoped) {
+        checkNode(scopedPart.id, scopeField, false)
+      }
+      return
+    }
+    case 'pack-parts': {
+      // Repacking rewrites UVs and texture ownership; linked copy nodes and
+      // roots must be detached first. Source parts are guarded by the pack
+      // classifier (`linked-instance` skip), so this guards the copy side.
+      const scoped = resolvePackScope(working, command, commandPath, index)
       const scopeField = command.partId !== undefined
         ? 'partId'
         : command.groupId !== undefined
@@ -24418,6 +24759,8 @@ function applyPlannedCommand(
       return applyDetachMaterial(working, command, index, viewState, affected)
     case 'simplify-parts':
       return applySimplifyParts(working, command, index, baseRevision, viewState, affected)
+    case 'pack-parts':
+      return applyPackParts(working, command, index, baseRevision, viewState, affected)
     case 'set-primitive-segments':
       return applySetPrimitiveSegments(working, command, index, baseRevision, viewState, affected)
     case 'move-vertices':
@@ -26067,6 +26410,15 @@ export function createLiveEditorApi(
             query,
             getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
           )
+        case 'pack-preview':
+          // The same classifier/planner the command re-derives, without
+          // allocating sheet pixels or touching the session.
+          return inspectPackPreview(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          )
         case 'changes':
           return inspectChanges(query, revision, document)
         case 'clips':
@@ -26087,6 +26439,21 @@ export function createLiveEditorApi(
           return inspectAssetCheck(document, revision, query)
         case 'intersections':
           return inspectIntersections(document, revision, query)
+        case 'contact-graph':
+          try {
+            return inspectContactGraph(
+              document,
+              revision,
+              query,
+              getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+              spatialPoseOverrides(document, query),
+            )
+          } catch (error) {
+            if (error instanceof ContactGraphError) {
+              failInspection(error.code, error.message)
+            }
+            throw error
+          }
         case 'shared-rig':
           return inspectSharedRig(document, revision, query)
         case 'part-topology':

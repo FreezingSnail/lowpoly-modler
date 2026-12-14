@@ -500,6 +500,7 @@ import {
   SET_PART_DECLARATION,
   SET_PIVOT_DECLARATION,
   SIMPLIFY_PARTS_DECLARATION,
+  PACK_PARTS_DECLARATION,
   SET_PRIMITIVE_SEGMENTS_DECLARATION,
   STABLE_ID_PATTERN_SOURCE,
   ALIGN_AXIS_DECLARATION,
@@ -715,6 +716,17 @@ export const MAX_SIMPLIFY_PREVIEW_PARTS = 512
  * one row. Totals are computed over the full scope on every page.
  */
 export const MAX_SIMPLIFY_PAGE_BYTES = 4000
+
+/**
+ * Maximum scoped parts one pack preview (or one `pack-parts` command) may
+ * classify. Over the cap the preview fails with the distinct typed
+ * `pack-scope-too-large` inspection error and the command rejects with the
+ * same code, so the per-scope planner pass stays bounded.
+ */
+export const MAX_PACK_PREVIEW_PARTS = 512
+
+/** Maximum ids echoed per affected list in one pack preview. */
+export const MAX_PACK_PREVIEW_IDS = 512
 
 /**
  * Maximum scoped parts one primitive-segments preview (or one
@@ -4274,6 +4286,40 @@ export interface SimplifyPartsCommand {
 }
 
 /**
+ * Pack one scoped set of parts into a single editable arbitrary-UV texture
+ * sheet without merging any geometry. Scope mirrors `simplify-parts`
+ * (omit both ids for the whole scene, `partId` for one part, or `groupId`
+ * with optional `includeDescendants`); at most
+ * {@link MAX_PACK_PREVIEW_PARTS} parts. Every mapped face keeps its sampled
+ * appearance (source footprint pixels are copied 1:1 with clamp-to-edge
+ * gutters and translated UVs, so shared footprints stay shared and UV seams
+ * stay coincident), every solid face gets an independent projected island,
+ * and each remapped face keeps its own slot for independent post-pack paint.
+ * Textures still referenced outside the scope keep their exact bytes and a
+ * valid owner. STRICT: any scoped part that is hidden, locked, part of a live
+ * linked instance, or references a texture with a locked paint layout rejects
+ * the whole batch untouched. `previewRevision` is the revision returned by
+ * the matching `pack-preview` query and must equal `baseRevision` (an older
+ * value rejects with `stale-preview`, one ahead with
+ * `invalid-preview-revision`). One undo step.
+ */
+export interface PackPartsCommand {
+  type: 'pack-parts'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Square side for each solid face island; defaults to 32. */
+  solidIslandSize?: number
+  /** Padding around every copied region and island; defaults to 1. */
+  gutter?: number
+  /** Revision of the pack preview this apply is pinned to; must equal `baseRevision`. */
+  previewRevision: number
+}
+
+/**
  * Change the tessellation resolution of eligible round primitives
  * (cylinder, tube, sphere) in place. Part ids, names, parents,
  * transforms, pivots, shading, keys and rig membership survive; the
@@ -4420,6 +4466,7 @@ export type EditCommand =
   | AnimateOscillateCommand
   | AnimatePulseCommand
   | SimplifyPartsCommand
+  | PackPartsCommand
   | SetPrimitiveSegmentsCommand
   | MoveVerticesCommand
   | RandomizeVerticesCommand
@@ -5483,6 +5530,113 @@ export interface SimplifyPreviewResult {
 }
 
 /**
+ * Read-only pack preview for one scope (same scope rules as parts/faces and
+ * `simplify-preview`; at most {@link MAX_PACK_PREVIEW_PARTS} scoped parts).
+ * Runs the same scope classifier and sheet planner as a `pack-parts` apply
+ * without allocating sheet pixels or touching the document, and reports the
+ * projected sheet dimensions, used area, gutters, per-part eligibility rows,
+ * blocked locked-layout textures and affected ids. `cursor` pages `rows`
+ * ({@link MAX_INSPECTION_PAGE_ROWS} rows / {@link MAX_SIMPLIFY_PAGE_BYTES}
+ * UTF-8 bytes) pinned to `revision`; `sheet`, `affected` and status always
+ * cover the full scope. Echo the returned revision as `previewRevision` on
+ * `pack-parts`.
+ */
+export interface PackPreviewQuery {
+  kind: 'pack-preview'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Square side for each solid face island; integer 2-256, default 32. */
+  solidIslandSize?: number
+  /** Padding around every packed region; integer 0-8, default 1. */
+  gutter?: number
+  cursor?: SceneInspectionCursor
+}
+
+/** Why one scoped part is skipped by a pack preview and strict `pack-parts`. */
+export type PackPreviewSkipReason =
+  | 'hidden'
+  | 'locked'
+  | 'linked-instance'
+  | 'layout-locked'
+
+/** One scoped part's eligibility row, in document order. */
+export interface PackPreviewRow {
+  partId: string
+  name: string
+  status: 'eligible' | 'skipped'
+  /** Present only when `status` is `'skipped'`. */
+  skipReason?: PackPreviewSkipReason
+  faceCount: number
+  mappedFaceCount: number
+  solidFaceCount: number
+}
+
+/** Effective planner options echoed by a pack preview. */
+export interface PackPreviewOptions {
+  solidIslandSize: number
+  gutter: number
+  maxAxis: number
+  maxPixels: number
+}
+
+/** Projected sheet accounting, present only when the scope is packable. */
+export interface PackPreviewSheet {
+  width: number
+  height: number
+  /** Farthest painted content extent including the gutter. */
+  usedWidth: number
+  usedHeight: number
+  /** Sum of unpadded region areas. */
+  usedArea: number
+  /** Full sheet area, `width * height`. */
+  sheetArea: number
+  sourceRegions: number
+  solidIslands: number
+}
+
+/** Ids one successful pack would create, rewrite or remove. */
+export interface PackPreviewAffected {
+  partIds: string[]
+  faceIds: string[]
+  textureIds: string[]
+  removedTextureIds: string[]
+  retainedTextureIds: string[]
+  /** Exact totals before the {@link MAX_PACK_PREVIEW_IDS} cap. */
+  partCount: number
+  faceCount: number
+  textureCount: number
+  /** True when any id list was capped. */
+  truncated: boolean
+}
+
+/** Result of a pack-preview query. Read-only. */
+export interface PackPreviewResult {
+  kind: 'pack-preview'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  options: PackPreviewOptions
+  status: 'ready' | 'blocked' | 'overflow' | 'unsupported-uv' | 'no-scope'
+  /** Present only when `status` is `'ready'`. */
+  sheet: PackPreviewSheet | null
+  /** Present only for a planning failure, with the same code semantics as the command. */
+  failurePartId?: string
+  failureFaceId?: string
+  /** Required sheet size for an overflow, else null. */
+  required: { width: number; height: number } | null
+  /** Sorted locked-layout texture ids that block the scope. */
+  blockedTextureIds: string[]
+  /** Present only when `status` is `'ready'`. */
+  affected: PackPreviewAffected | null
+  rows: PackPreviewRow[]
+  message: string | null
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
  * Read-only delete-group impact preview. Runs the same descendant inventory
  * as the editor impact prompt and the `delete-group` subtree command: the
  * target group, every nested group and part, the clips/tracks/keys that would
@@ -6158,6 +6312,46 @@ export interface IntersectionsInspectionQuery {
   cursor?: SceneInspectionCursor
 }
 
+/**
+ * Read-only contact graph and per-assembly cost ranking for one scope
+ * (2qk.3). Scope resolution is the scoped geometry semantics: omit both
+ * ids for the whole scene, `partId` for one part, or `groupId` for
+ * direct-child parts (`includeDescendants: true` folds in descendant
+ * subgroups). A transformed-bounds broad phase expanded by `nearGap`
+ * selects candidate pairs; a triangle-level narrow phase confirms exact
+ * contact within `tolerance`, near gaps within `nearGap`, and deliberate
+ * clearances where AABBs overlap but the meshes do not. Only contact
+ * pairs become graph edges. `anchorIds` names scoped parts expected to
+ * stay attached; unanchored components and isolated parts are reported
+ * for review. Pose sampling follows the spatial rules (`clipId` requires
+ * `frame`; a bare `frame` samples every committed clip with clamping).
+ * The search is bounded by pair and triangle budgets; truncation is
+ * explicit rather than silently complete. `cursor` pages the pair and
+ * ranked assembly lists together, pinned to this revision. Read-only:
+ * the committed document, revision, selection and undo history are
+ * never changed.
+ */
+export interface ContactGraphInspectionQuery {
+  kind: 'contact-graph'
+  /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Scoped part ids expected to stay connected; at most 64, default none. */
+  anchorIds?: string[]
+  /** World-unit contact tolerance, finite and nonnegative. Defaults 0. */
+  tolerance?: number
+  /** World-unit near-gap threshold, finite, nonnegative and at least `tolerance`. Defaults 0.05. */
+  nearGap?: number
+  /** Committed clip to sample; requires `frame`. */
+  clipId?: string
+  /** Exact frame to sample; with `clipId` it must lie within the clip. */
+  frame?: number
+  cursor?: SceneInspectionCursor
+}
+
 /** Discriminated union of every accepted inspection query. */
 export type SceneInspectionQuery =
   | SummaryInspectionQuery
@@ -6171,6 +6365,7 @@ export type SceneInspectionQuery =
   | MaterialsInspectionQuery
   | InstancesInspectionQuery
   | SimplifyPreviewQuery
+  | PackPreviewQuery
   | DeleteGroupPreviewQuery
   | SocketFitQuery
   | BulkEditPreviewQuery
@@ -6186,6 +6381,7 @@ export type SceneInspectionQuery =
   | UvLayoutInspectionQuery
   | AssetCheckInspectionQuery
   | IntersectionsInspectionQuery
+  | ContactGraphInspectionQuery
   | SharedRigInspectionQuery
   | PartTopologyInspectionQuery
 
@@ -6430,6 +6626,157 @@ export interface IntersectionsInspectionResult {
   kind: 'intersections'
   revision: ProjectRevision
   items: SceneInspectionIntersection[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Confirmed geometric relationship of one candidate part pair. */
+export type ContactRelation = 'contact' | 'near-gap' | 'clearance'
+
+/** One bounded candidate pair and its measured surface separation. */
+export interface ContactGraphPairRow {
+  /** Deterministic `partA::partB` key using scoped document order. */
+  pairId: string
+  /** The two scoped part ids in document order. */
+  partIds: [string, string]
+  relation: ContactRelation
+  /** True when the raw world AABBs overlap; false when only the near-gap expansion did. */
+  boundsOverlap: boolean
+  /** Minimum world surface gap; 0 when the meshes touch or intersect. */
+  gap: number
+  /** World-space midpoint of the closest surface features, or null if unknown. */
+  contactPoint: Vec3 | null
+  /** Scoped parts of this pair hidden in the host session view state. */
+  hiddenPartIds: string[]
+  /** False when the triangle budget stopped this pair's narrow phase early. */
+  complete: boolean
+}
+
+/** One bounded connected component over confirmed contact edges. */
+export interface ContactGraphComponentRow {
+  /** First scoped part id in document order, used as the stable component key. */
+  componentId: string
+  /** Bounded member part ids in document order. */
+  partIds: string[]
+  /** Exact member count before the id cap. */
+  partCount: number
+  /** Confirmed contact pairs fully inside this component. */
+  contactPairCount: number
+  /** True when any member is an anchor, or an anchor-connected member. */
+  anchored: boolean
+  /** True when `partIds` is shorter than `partCount`. */
+  partIdsTruncated: boolean
+}
+
+/** Exact measured geometry and search counts for one contact-graph page. */
+export interface ContactGraphMeasurements {
+  /** Always true: these counts are measured, not estimated. */
+  measured: true
+  scopedPartCount: number
+  hiddenPartCount: number
+  polygonCount: number
+  triangleCount: number
+  vertexCount: number
+  /** Candidate pairs actually classified (bounded by the pair budget). */
+  candidatePairCount: number
+  contactPairCount: number
+  nearGapPairCount: number
+  clearancePairCount: number
+  /** Scoped parts with no confirmed contact edge. */
+  isolatedPartCount: number
+  componentCount: number
+  anchoredPartCount: number
+  unanchoredPartCount: number
+}
+
+/** Explicitly labeled cost estimate, never presented as a measured call. */
+export interface ContactSubmissionEstimate {
+  label: 'estimated-submission'
+  /** Always false: derived from geometry counts, not measured submission work. */
+  measured: false
+  basis: 'geometry-counts'
+  partCount: number
+  faceCount: number
+  triangleCount: number
+  vertexCount: number
+}
+
+/** Search-budget accounting for a contact-graph query. */
+export interface ContactGraphSearch {
+  pairChecksPerformed: number
+  triangleChecksPerformed: number
+  pairCheckBudget: number
+  triangleCheckBudget: number
+  truncated: boolean
+  incompleteReason: 'pair-budget' | 'triangle-budget' | null
+}
+
+/** Anchor assumptions and unreachable-part evidence. */
+export interface ContactGraphAnchors {
+  provided: boolean
+  /** Echoed anchor part ids in request order. */
+  anchorIds: string[]
+  anchoredPartCount: number
+  unanchoredPartCount: number
+  /** Distinct components containing at least one unanchored part. */
+  unanchoredComponentCount: number
+  /** Bounded unanchored part ids in stable order. */
+  unanchoredPartIds: string[]
+  unanchoredPartIdsTruncated: boolean
+}
+
+/** One assembly (group) ranked by geometry cost and contact structure. */
+export interface ContactAssemblyRow {
+  groupId: string
+  name: string
+  parentGroupId: string | null
+  partCount: number
+  hiddenPartCount: number
+  polygonCount: number
+  triangleCount: number
+  vertexCount: number
+  /** Confirmed contact pairs with both parts inside this assembly. */
+  contactPairCount: number
+  /** Distinct contact components touching this assembly's parts. */
+  componentCount: number
+  /** Assembly parts with no confirmed contact edge. */
+  isolatedPartCount: number
+  /** True when every assembly part is anchor-reachable; false without anchors. */
+  anchored: boolean
+  /** Labeled geometry-derived submission estimate for this assembly. */
+  estimate: ContactSubmissionEstimate
+}
+
+/** Result of a contact-graph inspection query. */
+export interface ContactGraphInspectionResult {
+  kind: 'contact-graph'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  pose: {
+    clipId: string | null
+    frame: number | null
+  }
+  tolerance: number
+  nearGap: number
+  anchors: ContactGraphAnchors
+  /** Measured counts for this page's scoped document. */
+  measurements: ContactGraphMeasurements
+  /** Labeled geometry-derived estimate for the whole scope, separate from measurements. */
+  estimate: ContactSubmissionEstimate
+  search: ContactGraphSearch
+  /** Bounded pair page in scoped document order. */
+  pairs: ContactGraphPairRow[]
+  /** Ranked assembly page (triangle count descending, then document order). */
+  assemblies: ContactAssemblyRow[]
+  /** Bounded component rows on every page. */
+  components: ContactGraphComponentRow[]
+  totalComponentCount: number
+  componentsTruncated: boolean
+  /** Bounded actionable ids for parts with no confirmed contact edge. */
+  isolatedPartIds: string[]
+  isolatedPartIdsTruncated: boolean
+  /** Bounded actionable ids for hidden scoped parts. */
+  hiddenPartIds: string[]
+  hiddenPartIdsTruncated: boolean
   nextCursor: SceneInspectionCursor | null
 }
 
@@ -6707,6 +7054,7 @@ export type SceneInspectionQueryResult =
   | MaterialsInspectionResult
   | InstancesInspectionResult
   | SimplifyPreviewResult
+  | PackPreviewResult
   | DeleteGroupPreviewResult
   | SocketFitPreviewResult
   | BulkEditPreviewResult
@@ -6722,6 +7070,7 @@ export type SceneInspectionQueryResult =
   | UvLayoutInspectionResult
   | AssetCheckInspectionResult
   | IntersectionsInspectionResult
+  | ContactGraphInspectionResult
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
   | ScreenLayoutInspectionResult
@@ -6740,6 +7089,7 @@ export type InspectionErrorCode =
   | 'simplify-scope-too-large'
   | 'primitive-segments-scope-too-large'
   | 'part-scope-too-large'
+  | 'pack-scope-too-large'
 
 /** Machine-readable inspection failure payload. */
 export interface InspectionFailure {
@@ -7073,6 +7423,14 @@ export type EditDslIssueCode =
   | 'simplify-scope-too-large'
   | 'simplify-part-skipped'
   | 'invalid-simplify-scope'
+  | 'pack-scope-too-large'
+  | 'pack-part-skipped'
+  | 'invalid-pack-scope'
+  | 'invalid-solid-island-size'
+  | 'invalid-gutter'
+  | 'pack-overflow'
+  | 'pack-unsupported-uv'
+  | 'pack-no-scope'
   | 'primitive-segments-scope-too-large'
   | 'primitive-segments-part-skipped'
   | 'invalid-primitive-segments-scope'
@@ -7237,6 +7595,9 @@ const ANIMATE_PULSE_FIELDS = ANIMATE_PULSE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SIMPLIFY_PARTS_FIELDS = SIMPLIFY_PARTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PACK_PARTS_FIELDS = PACK_PARTS_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SET_PRIMITIVE_SEGMENTS_FIELDS =
@@ -11804,6 +12165,114 @@ function validateSimplifyParts(
           commandIndex,
           'includeDescendants',
           'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+
+  if (!('previewRevision' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'missing previewRevision',
+      ),
+    )
+  } else if (!isRevision(command.previewRevision)) {
+    issues.push(
+      issue(
+        'invalid-preview-revision',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'expected a nonnegative safe integer previewRevision',
+      ),
+    )
+  }
+}
+
+function validatePackParts(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PACK_PARTS_FIELDS, path, commandIndex, issues)
+
+  if ('groupId' in command) {
+    validateReferenceId(command.groupId, `${path}.groupId`, commandIndex, 'groupId', issues)
+  }
+  if ('partId' in command) {
+    validateReferenceId(command.partId, `${path}.partId`, commandIndex, 'partId', issues)
+  }
+  if ('groupId' in command && 'partId' in command) {
+    issues.push(
+      issue(
+        'invalid-pack-scope',
+        `${path}.partId`,
+        commandIndex,
+        'partId',
+        'groupId and partId scopes are mutually exclusive',
+      ),
+    )
+  }
+  if ('includeDescendants' in command) {
+    if (typeof command.includeDescendants !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-pack-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'expected a boolean includeDescendants value',
+        ),
+      )
+    } else if (!('groupId' in command)) {
+      issues.push(
+        issue(
+          'invalid-pack-scope',
+          `${path}.includeDescendants`,
+          commandIndex,
+          'includeDescendants',
+          'includeDescendants requires a groupId scope',
+        ),
+      )
+    }
+  }
+  if ('solidIslandSize' in command) {
+    if (
+      typeof command.solidIslandSize !== 'number' ||
+      !Number.isSafeInteger(command.solidIslandSize) ||
+      command.solidIslandSize < 2 ||
+      command.solidIslandSize > 256
+    ) {
+      issues.push(
+        issue(
+          'invalid-solid-island-size',
+          `${path}.solidIslandSize`,
+          commandIndex,
+          'solidIslandSize',
+          'expected an integer solidIslandSize from 2 to 256',
+        ),
+      )
+    }
+  }
+  if ('gutter' in command) {
+    if (
+      typeof command.gutter !== 'number' ||
+      !Number.isSafeInteger(command.gutter) ||
+      command.gutter < 0 ||
+      command.gutter > 8
+    ) {
+      issues.push(
+        issue(
+          'invalid-gutter',
+          `${path}.gutter`,
+          commandIndex,
+          'gutter',
+          'expected an integer gutter from 0 to 8',
         ),
       )
     }
@@ -20907,6 +21376,9 @@ function validateCommand(
     case 'simplify-parts':
       validateSimplifyParts(value, path, index, issues)
       return
+    case 'pack-parts':
+      validatePackParts(value, path, index, issues)
+      return
     case 'set-primitive-segments':
       validateSetPrimitiveSegments(value, path, index, issues)
       return
@@ -22260,6 +22732,45 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       validateScopedInspectionQuery(value, null, issues)
       return issues
     }
+    case 'pack-preview': {
+      validateScopedInspectionQuery(value, null, issues, [
+        'solidIslandSize',
+        'gutter',
+      ])
+      if ('solidIslandSize' in value) {
+        if (
+          typeof value.solidIslandSize !== 'number' ||
+          !Number.isSafeInteger(value.solidIslandSize) ||
+          value.solidIslandSize < 2 ||
+          value.solidIslandSize > 256
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'solidIslandSize',
+              'solidIslandSize',
+              'expected an integer solidIslandSize from 2 to 256',
+            ),
+          )
+        }
+      }
+      if ('gutter' in value) {
+        if (
+          typeof value.gutter !== 'number' ||
+          !Number.isSafeInteger(value.gutter) ||
+          value.gutter < 0 ||
+          value.gutter > 8
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'gutter',
+              'gutter',
+              'expected an integer gutter from 0 to 8',
+            ),
+          )
+        }
+      }
+      return issues
+    }
     case 'primitive-segments-preview': {
       validateScopedInspectionQuery(value, null, issues, ['segments'])
       if (!('segments' in value)) {
@@ -22897,6 +23408,107 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'contact-graph': {
+      validateScopedInspectionQuery(
+        value,
+        null,
+        issues,
+        ['anchorIds', 'tolerance', 'nearGap', 'clipId', 'frame'],
+      )
+      if ('anchorIds' in value) {
+        if (!Array.isArray(value.anchorIds)) {
+          issues.push(
+            inspectionQueryIssue(
+              'anchorIds',
+              'anchorIds',
+              'expected an array of stored part id strings',
+            ),
+          )
+        } else {
+          if (value.anchorIds.length > 64) {
+            issues.push(
+              inspectionQueryIssue(
+                'anchorIds',
+                'anchorIds',
+                'expected at most 64 anchor part ids',
+              ),
+            )
+          }
+          value.anchorIds.forEach((anchorId, index) => {
+            validateInspectionReference(
+              anchorId,
+              `anchorIds[${index}]`,
+              'anchorIds',
+              issues,
+            )
+          })
+        }
+      }
+      const tolerance = 'tolerance' in value ? value.tolerance : 0
+      if (
+        typeof tolerance !== 'number'
+        || !Number.isFinite(tolerance)
+        || tolerance < 0
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'tolerance',
+            'tolerance',
+            'expected a finite nonnegative tolerance',
+          ),
+        )
+      }
+      const nearGap = 'nearGap' in value ? value.nearGap : 0.05
+      if (
+        typeof nearGap !== 'number'
+        || !Number.isFinite(nearGap)
+        || nearGap < 0
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'nearGap',
+            'nearGap',
+            'expected a finite nonnegative nearGap',
+          ),
+        )
+      } else if (
+        typeof tolerance === 'number'
+        && Number.isFinite(tolerance)
+        && nearGap < tolerance
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'nearGap',
+            'nearGap',
+            'nearGap must be greater than or equal to tolerance',
+          ),
+        )
+      }
+      if ('clipId' in value) {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+        if (!('frame' in value)) {
+          issues.push(
+            inspectionQueryIssue('frame', 'frame', 'missing frame for clipId'),
+          )
+        }
+      }
+      if ('frame' in value) {
+        if (
+          typeof value.frame !== 'number'
+          || !Number.isSafeInteger(value.frame)
+          || value.frame < 0
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'frame',
+              'frame',
+              'expected a nonnegative safe integer frame',
+            ),
+          )
+        }
+      }
+      return issues
+    }
     case 'part-topology': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'partId', 'element', 'cursor'].includes(field)) {
@@ -22963,6 +23575,18 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   'sheet-layout': ['kind', 'textureId'],
   'uv-layout': ['kind', 'textureId', 'cursor'],
   intersections: ['kind', 'nodeIds', 'cursor'],
+  'contact-graph': [
+    'kind',
+    'groupId',
+    'partId',
+    'includeDescendants',
+    'anchorIds',
+    'tolerance',
+    'nearGap',
+    'clipId',
+    'frame',
+    'cursor',
+  ],
   'shared-rig': ['kind', 'cursor'],
   'part-topology': ['kind', 'partId', 'element', 'cursor'],
   parts: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
@@ -22970,6 +23594,15 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
   geometry: ['kind', 'groupId', 'partId', 'includeDescendants', 'rankBy', 'cursor'],
   'simplify-preview': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
+  'pack-preview': [
+    'kind',
+    'groupId',
+    'partId',
+    'includeDescendants',
+    'solidIslandSize',
+    'gutter',
+    'cursor',
+  ],
   'delete-group-preview': ['kind', 'groupId', 'subtree'],
   'socket-fit': [
     'kind',
