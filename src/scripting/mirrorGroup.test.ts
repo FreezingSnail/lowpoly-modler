@@ -1008,7 +1008,7 @@ describe('mirror-group demo: painted assembly, independent edit, GLB silhouettes
 
     const exported = await api.exportScene({ baseRevision: 6 })
     expect(exported.ok).toBe(true)
-    if (!exported.ok) return
+    if (!exported.ok || !('glb' in exported)) return
     const glb = parseGlb(decodeBase64(exported.glb))
     const names = (glb.json.nodes as Array<{ name?: unknown }>).map((n) => n.name)
     expect(names).toContain('Fin')

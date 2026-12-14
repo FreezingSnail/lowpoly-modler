@@ -315,6 +315,7 @@ describe('MCP scene tool schema', () => {
       'mode',
       'clipIds',
       'rootGroupId',
+      'requestId',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',
@@ -331,6 +332,14 @@ describe('MCP scene tool schema', () => {
       minItems: 1,
       items: { type: 'string', minLength: 1, pattern: '\\S' },
     })
+    expect(object(properties.requestId)).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+    })
+    expect(exported.description).toContain('pending')
+    expect(exported.description).toContain('native save picker')
+    expect(exported.description).toContain('no caller path')
     expect(MAX_SCENE_EXPORT_BYTES).toBe(8 * 1024 * 1024)
   })
 
@@ -1269,6 +1278,7 @@ describe('MCP scene tool schema', () => {
       'createSurface',
       'deleteGroup',
       'bulkEditParts',
+      'detailPreset',
     ])
 
     const definitions = schemaDefinitions()

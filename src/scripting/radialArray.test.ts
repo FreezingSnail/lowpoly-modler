@@ -868,7 +868,7 @@ describe('radial-array export', () => {
     expect(api.execute(batch(0, [radial({ axis: 'y', sweepDegrees: 360, count: 4 })])).ok).toBe(true)
     const exported = await api.exportScene({ baseRevision: 1 })
     expect(exported.ok).toBe(true)
-    if (!exported.ok) return
+    if (!exported.ok || !('glb' in exported)) return
     const names = glbNodeNames(decodeBase64(exported.glb))
     expect(names).toContain('Panel')
     expect(names).toContain('Panel 1')

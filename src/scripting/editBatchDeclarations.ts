@@ -1290,6 +1290,151 @@ export const DISTRIBUTE_DETAILS_DECLARATION: EditCommandDeclaration = {
     'Distributes copies of one detail part across selected faces (G08): faces are triangulated and sampled with probability proportional to world triangle area; each attempt draws a face, then barycentric coordinates from the scatter mulberry32 stream seeded by `seed`, placing the copy origin exactly on the sampled face. Optional minSeparation resamples too-close anchors within bounded attempts (100 per copy, 4096 per command); exhaustion rejects distribute-placement-failed leaving no copies. Copies follow duplicate-part semantics (fresh ids `${idPrefix}-${k}`, independent paint, no animation tracks) under the source parent, preflighted against the shared expansion budgets. Locked surface/source parts reject part-locked. One undo step.',
 }
 
+/** Seeded detail presets accepted by `detail-preset` (rei.1). */
+export const DETAIL_PRESET_VALUES = [
+  'vent',
+  'access-cover',
+  'machinery',
+  'conduit',
+] as const
+
+/** Most detail copies one `detail-preset` command may plan (rei.1). */
+export const MAX_DETAIL_PRESET_COPIES = 256
+
+/** Most keep-out boxes one `detail-preset` command may declare (rei.1). */
+export const MAX_DETAIL_KEEP_OUTS = 32
+
+/**
+ * Largest explicit `detail-preset` density, in expected placements per
+ * square world unit (rei.1). The copy cap and expansion ledger still
+ * bound the actual output.
+ */
+export const MAX_DETAIL_DENSITY = 4096
+
+/**
+ * `detail-preset` (rei.1): seeded industrial detail presets composed from
+ * the existing panel plate, connect-points pose, surface sampling and
+ * placement helpers. One output group owns every copy, so the assembly is
+ * removable and the whole command is one undo step.
+ */
+export const DETAIL_PRESET_DECLARATION: EditCommandDeclaration = {
+  type: 'detail-preset',
+  schemaName: 'detailPreset',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'detail-preset' },
+    {
+      name: 'preset',
+      required: true,
+      kind: 'enum',
+      values: DETAIL_PRESET_VALUES,
+      description:
+        'Industrial preset: "vent" (raised backplate plus three louvers), "access-cover" (raised plate plus handle), "machinery" (housing plus drum) or "conduit" (junction boxes joined by seeded cylinder runs).',
+    },
+    {
+      name: 'groupId',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Stable id of the new output group that owns every generated part. The group is created under parentGroupId; deleting it removes the whole removable assembly.',
+    },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Stable id base for generated parts. Copy k claims `${idPrefix}-${k}` plus deterministic suffixes (`-louver-1`, `-handle`, `-drum`, `-run-k`); every generated id is preflighted for collisions and the 128-character cap before anything is created.',
+    },
+    {
+      name: 'groupName',
+      required: false,
+      kind: 'clipName',
+      description: 'Optional output group display name, defaulting to "Industrial Details".',
+    },
+    {
+      name: 'parentGroupId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description:
+        'Optional parent group for the output assembly; null or omitted means the scene root. Anchors are sampled in world space and converted through this parent transform, so a rotated parent keeps every preset aligned to its surface.',
+    },
+    {
+      name: 'faceIds',
+      required: false,
+      kind: 'faceIdList',
+      description:
+        'Explicit surface faces to sample (1..64 stored ids, no duplicates), mutually exclusive with selector.',
+    },
+    {
+      name: 'selector',
+      required: false,
+      kind: 'faceSelector',
+      description:
+        'Bounded existing face selector, mutually exclusive with faceIds. At most 64 faces may resolve; locked scope parts reject part-locked.',
+    },
+    {
+      name: 'seed',
+      required: true,
+      kind: 'integer',
+      minimum: 0,
+      maximum: MAX_SCATTER_SEED,
+      description:
+        'Unsigned 32-bit mulberry32 seed (integer ops only; never Math.random). Equal seed and input reproduce identical placements; a different seed draws a different stream.',
+    },
+    {
+      name: 'density',
+      required: true,
+      kind: 'number',
+      minimum: 0.000001,
+      maximum: MAX_DETAIL_DENSITY,
+      description:
+        'Expected detail copies per square world unit of eligible surface (finite, 0.000001..4096). The planned count is ceil(eligibleArea * density), clamped to 1..maxCount; preview reporting returns that count with every skipped face.',
+    },
+    {
+      name: 'clearance',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Optional world-space clearance added around the preset footprint: anchors stay at least clearance + footprint from face boundary edges, and accepted anchors stay at least clearance + twice the footprint apart. Defaults to 0.',
+    },
+    {
+      name: 'maxCount',
+      required: false,
+      kind: 'integer',
+      minimum: 1,
+      maximum: MAX_DETAIL_PRESET_COPIES,
+      description:
+        'Optional upper bound on planned copies, 1..256, defaulting to 64. Density still decides the count below this cap.',
+    },
+    {
+      name: 'scale',
+      required: false,
+      kind: 'number',
+      minimum: 0.001,
+      maximum: 1000,
+      description:
+        'Optional uniform preset size multiplier, finite and > 0, defaulting to 1. Scales geometry and footprint together.',
+    },
+    {
+      name: 'keepOuts',
+      required: false,
+      kind: 'vec3BoxList',
+      description:
+        'Optional world-space keep-out boxes (at most 32), each an exact { min, max } vec3 box. An anchor inside any box (boundary inclusive) is rejected and resampled, so windows and protected fixtures stay clear.',
+    },
+    {
+      name: 'baseColor',
+      required: false,
+      kind: 'color',
+      description:
+        'Optional RGBA integer override applied to every generated face; omitted keeps the preset palette.',
+    },
+  ],
+  atLeastOneOf: [['faceIds'], ['selector']],
+  description:
+    'Places seeded industrial detail presets on bounded surface selections (rei.1): the selected faces are triangulated in world space and sampled with probability proportional to area from a mulberry32 stream, so equal seed+input reproduces identical anchors and a different seed varies them. Each accepted anchor becomes a preset assembly under one new output group, with the preset +Y aligned to the sampled face normal through the shared shortest-arc helper and the assembly placed exactly on the surface; rotated or scaled parent groups are respected because world anchors and normals are converted through the parent transform. Clearance keeps presets off face boundary edges and apart from one another; world-space keep-out boxes reject protected areas such as windows; faces on hidden parts, faces with no measurable area and faces too tight for the preset footprint are reported as skipped instead of poisoning the district. The planned copy count is ceil(eligibleArea * density) clamped to maxCount, and every generated part, face and vertex is counted before creation and preflighted against the shared expansion budgets. Presets compose existing builders: panel plates use the panelize-quad plate mesh, conduit runs use the connect-points midpoint/rotation/scale pose, and sampling/clearance/budgets reuse the detail scatter conventions. Source parts are read-only; only the new group and fresh flat editable parts are appended. Locked scope parts reject part-locked (including locked ancestors); invalid ids, scopes, seed, density, clearance, scale, keep-out boxes and unsatisfiable placement reject atomically. One undo step; previewable.',
+}
+
 /**
  * `make-unique` (I04): detach one linked instance by clearing only its
  * link record. Meshes, transforms and paint are untouched — the copy
@@ -5365,6 +5510,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   CREATE_SURFACE_DECLARATION,
   DELETE_GROUP_DECLARATION,
   BULK_EDIT_PARTS_DECLARATION,
+  DETAIL_PRESET_DECLARATION,
 ]
 
 /**
@@ -5848,6 +5994,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'extrude-profile',
     rule: 'outline is a simple 2D polygon of 3..32 finite points validated by the shared sweep-section rules: duplicate consecutive points, zero signed area (degenerate-sweep-section) and self-intersecting outlines including bow ties (self-intersecting-sweep-section on outline) reject before creation; signed-area sign defines facing exactly as sweep-profile (CCW outward/positive volume, CW flipped). offset is a strict finite vec3 and must be nonzero (invalid-extrusion-offset). sectionAxis, when present, is an exact finite nonzero {x, y, z} direction (invalid-section-axis on sectionAxis.<axis> for a non-finite component, on sectionAxis for shape/zero/parallel problems): it replaces only the initial normal (unit hint projected perpendicular to offset, normalized, binormal = normal x offset) while caps and winding stay unchanged, and a hint parallel to offset rejects; omitted keeps the legacy frame byte-identical. The mesh is the sweep builder over the two-station path [origin, offset] with caps on (one band per outline edge plus 2 cap ngons); generation preflights the shared expansion budgets (expansion-budget-exceeded on offset) and publishes nothing on failure. Position/rotation/scale follow add-part; the part id is the optional caller-supplied partId when present (stable id, unique across parts and groups in the working document, duplicate-id on partId, later commands in the batch may target it), otherwise deterministic (`part-extrude-r{baseRevision}-{index}`).',
+  },
+  {
+    command: 'detail-preset',
+    rule: 'preset must be one of vent/access-cover/machinery/conduit (invalid-preset); groupId and idPrefix must be stable ids (groupId unused and every generated part id unused across parts and groups: duplicate-id, with invalid-id when a generated id would exceed 128 characters); groupName, when present, is nonblank and at most 120 code points. Exactly one target mode: faceIds (1..64 distinct stored ids) XOR selector; both rejects invalid-face-reference at selector, neither is missing-field. Resolved faces over 64 reject face-selector-too-large; unknown faces reject unknown-face at their index; faces on locked parts or locked ancestors reject part-locked. parentGroupId must name an existing group (unknown-group / invalid-parent) and a locked ancestor rejects part-locked. seed is a safe integer 0..4294967295 (invalid-seed) feeding the mulberry32 stream: per attempt draws a face-by-world-area triangle, then two barycentric samples, so equal seed+input reproduces identical anchors. density is finite in (0, 4096] (invalid-density); clearance, when present, is finite >= 0 (invalid-separation); maxCount is an integer 1..256 defaulting to 64 (invalid-count); scale is finite > 0 (invalid-dimensions); keepOuts is at most 32 strict { min, max } world boxes (invalid-bounds). Faces on hidden parts, degenerate/unsupported faces and faces whose best measured inward distance is below clearance + preset footprint are skipped and reported by the planner preview rather than mutating the surrounding district; when no face can host a copy the command rejects no-detail-faces on the target field. Plans ceil(eligibleArea*density) copies capped by maxCount; anchors stay clearance + footprint from face boundary edges and clearance + 2*footprint apart, and anchors inside any keep-out box (boundary inclusive) resample within 100 attempts per copy and 4096 per command; exhaustion rejects distribute-placement-failed on density leaving no parts. Presets build through the shared panel-plate and primitive builders; paired conduit copies add one connect-points-pose cylinder run each. Source parts are read-only (geometry, textures and transforms preserved); only the new output group and fresh flat parts are appended. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and work summed with earlier commands: expansion-budget-exceeded on density). One undo step.',
   },
 ]
 

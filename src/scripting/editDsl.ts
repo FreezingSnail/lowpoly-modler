@@ -412,6 +412,7 @@ import {
   MAX_INSTANCE_PLACEMENTS,
   SCATTER_PARTS_DECLARATION,
   MAX_BATCH_COMMANDS,
+  MAX_BATCH_CHUNKS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_BULK_EDIT_PARTS,
   MAX_BULK_EDIT_PREVIEW_IDS,
@@ -466,7 +467,12 @@ import {
   BULK_EDIT_PARTS_DECLARATION,
   BULK_NAME_FILTER_KINDS,
   CONNECT_POINTS_DECLARATION,
+  DETAIL_PRESET_DECLARATION,
+  DETAIL_PRESET_VALUES,
   DISTRIBUTE_DETAILS_DECLARATION,
+  MAX_DETAIL_DENSITY,
+  MAX_DETAIL_KEEP_OUTS,
+  MAX_DETAIL_PRESET_COPIES,
   MAX_DISTRIBUTE_FACES,
   CONNECT_PRIMITIVE_VALUES,
   PULL_FACE_DECLARATION,
@@ -588,6 +594,7 @@ export {
   MAX_PROJECT_FACES,
   MAX_TRANSFORM_UV_SCALE,
   MAX_BATCH_COMMANDS,
+  MAX_BATCH_CHUNKS,
   MAX_BATCH_LABEL_LENGTH,
   MAX_BULK_EDIT_PARTS,
   MAX_BULK_EDIT_PREVIEW_IDS,
@@ -1964,6 +1971,60 @@ export interface DistributeDetailsCommand {
   alignToNormal?: boolean
   /** Uniform scale range sampled per accepted copy. */
   scaleRange?: ScatterScalarRange
+}
+
+/** Seeded industrial preset kinds accepted by `detail-preset` (rei.1). */
+export type DetailPresetKind = (typeof DETAIL_PRESET_VALUES)[number]
+
+/** World-space axis-aligned keep-out box for `detail-preset` (rei.1). */
+export interface DetailPresetKeepOut {
+  min: Vec3
+  max: Vec3
+}
+
+/**
+ * Place one seeded industrial detail preset across bounded surface faces
+ * (rei.1). Exactly one target mode (`faceIds` or `selector`, at most 64
+ * faces). The planned copy count is `ceil(eligibleArea * density)` capped
+ * by `maxCount`; `clearance` keeps presets off face edges and apart from
+ * one another; world `keepOuts` reject protected anchors. Faces on
+ * hidden parts, unsupported faces and faces too tight for the footprint
+ * are skipped and reported by the planner preview. Every generated part
+ * lives under one new removable `groupId` assembly and the whole command
+ * is one undo step. Anchors sample surface triangles in world space and
+ * placements are converted through `parentGroupId`, so a rotated parent
+ * preserves alignment.
+ */
+export interface DetailPresetCommand {
+  type: 'detail-preset'
+  /** Preset recipe (`vent`, `access-cover`, `machinery`, `conduit`). */
+  preset: DetailPresetKind
+  /** Stable id of the new output group that owns every generated part. */
+  groupId: string
+  /** Stable id base for generated parts. */
+  idPrefix: string
+  /** Optional output group display name; defaults to "Industrial Details". */
+  groupName?: string
+  /** Optional parent group for the output assembly; null/omitted = root. */
+  parentGroupId?: string | null
+  /** Explicit surface face ids, 1..64 distinct. Mutually exclusive with selector. */
+  faceIds?: string[]
+  /** Bounded existing face selector. Mutually exclusive with faceIds. */
+  selector?: FaceSelector
+  /** Unsigned 32-bit mulberry32 seed, 0..4294967295. */
+  seed: number
+  /** Expected copies per square world unit of eligible surface, finite > 0. */
+  density: number
+  /** Optional world-space clearance added around the preset footprint. */
+  clearance?: number
+  /** Optional planned-copy cap (1..256), defaulting to 64. */
+  maxCount?: number
+  /** Optional uniform preset size multiplier, finite > 0, defaulting to 1. */
+  scale?: number
+  /** Optional world-space keep-out boxes (at most 32). */
+  keepOuts?: DetailPresetKeepOut[]
+  /** Optional RGBA integer override for every generated face. */
+  baseColor?: Rgba
 }
 
 export interface ConnectPointsCommand {
@@ -4309,6 +4370,7 @@ export type EditCommand =
   | BridgeLoopsCommand
   | ConnectPointsCommand
   | DistributeDetailsCommand
+  | DetailPresetCommand
   | PullFaceCommand
   | InsetFaceCommand
   | AlignPartsCommand
@@ -4346,6 +4408,45 @@ export interface EditBatchRequest {
   /** Ordered commands; at least one and at most MAX_BATCH_COMMANDS. */
   commands: EditCommand[]
 }
+
+/**
+ * One ordered chunk of a bounded transaction envelope. Each chunk keeps the
+ * legacy batch bounds and semantics; the transaction shares one working
+ * document, revision pin and aggregate expansion/modifier accounting.
+ */
+export interface EditBatchChunk {
+  /** Commands of this chunk, 1 to MAX_BATCH_COMMANDS, in order. */
+  commands: EditCommand[]
+}
+
+/**
+ * A bounded multi-chunk construction committed as exactly one revision and
+ * one undo step. Chunks are planned in order on one detached working
+ * document, so ids created earlier are visible later and generated ids stay
+ * unique across chunk boundaries. Exactly one of `commands` (legacy batch)
+ * or `chunks` (this envelope) is accepted by an apply request.
+ */
+export interface EditBatchTransactionRequest {
+  dslVersion: EditDslVersion
+  /** Non-negative safe integer revision returned by inspection. */
+  baseRevision: number
+  /** Optional human-readable purpose for the transaction. */
+  label?: string
+  /** Opt-in compact result over the whole transaction diff. */
+  includeCompactResult?: boolean
+  /**
+   * Ordered chunks, 1 to MAX_BATCH_CHUNKS. Each chunk holds 1 to
+   * MAX_BATCH_COMMANDS commands; every chunk is planned on the shared
+   * working document and the whole transaction preflights against the
+   * same expansion and modifier-work budgets.
+   */
+  chunks: EditBatchChunk[]
+}
+
+/** Any accepted apply_edits envelope: legacy single batch or transaction. */
+export type EditBatchEnvelope =
+  | EditBatchRequest
+  | EditBatchTransactionRequest
 
 /** Non-negative integer identifying an in-memory project revision. */
 export type ProjectRevision = number
@@ -5438,13 +5539,24 @@ export interface EditBatchPreflightQuery {
   kind: 'edit-batch-preflight'
   /** Revision the batch intends to apply to. Must equal the current revision. */
   baseRevision: ProjectRevision
-  /** Ordered commands; validated exactly as an apply envelope. */
-  commands: EditCommand[]
+  /**
+   * Legacy single-batch commands; validated exactly as an apply envelope.
+   * Mutually exclusive with `chunks`.
+   */
+  commands?: EditCommand[]
+  /**
+   * Ordered transaction chunks planned on one discarded working document
+   * with shared aggregate accounting. Exactly one of `commands` or `chunks`
+   * must be present.
+   */
+  chunks?: EditBatchChunk[]
 }
 
 /** Configured per-batch limits reported by a preflight. */
 export interface EditBatchPreflightLimits {
   maxCommands: number
+  /** Maximum chunks in one transaction envelope. */
+  maxChunks: number
   maxExpansionFacesPerCommand: number
   maxGeneratedParts: number
   maxGeneratedFaces: number
@@ -5490,10 +5602,12 @@ export interface EditBatchPreflightAffectedCounts {
 
 /** A worker-only command the synchronous preflight cannot plan. */
 export interface EditBatchPreflightUnsupportedCommand {
-  /** Zero-based command index in the submitted batch. */
+  /** Zero-based command index; across chunks for a transaction. */
   index: number
   type: string
   reason: 'worker-only'
+  /** Exact envelope path, e.g. `commands[2]` or `chunks[1].commands[3]`. */
+  path?: string
 }
 
 /** Successful preflight with complete cost estimates. */
@@ -5505,6 +5619,8 @@ export interface EditBatchPreflightSuccess {
   /** True: every command was planned synchronously. */
   complete: true
   commandCount: number
+  /** Number of chunks; present only for a transaction preflight. */
+  chunkCount?: number
   limits: EditBatchPreflightLimits
   before: EditBatchPreflightCounts
   /** Counts after the planned batch; equal to apply's resulting totals. */
@@ -5525,6 +5641,8 @@ export interface EditBatchPreflightFailure {
   /** Current committed revision. */
   revision: ProjectRevision
   commandCount: number
+  /** Number of chunks; present only for a transaction preflight. */
+  chunkCount?: number
   limits: EditBatchPreflightLimits
   /** Schema or planner issues, empty only for `stale-revision`. */
   issues: EditDslIssue[]
@@ -6814,6 +6932,8 @@ export type EditDslIssueCode =
   | 'recipe-conflict'
   | 'invalid-recipe-update'
   | 'recipe-rebuild-failed'
+  | 'invalid-preset'
+  | 'no-detail-faces'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -6841,6 +6961,13 @@ export class EditBatchValidationError extends Error {
 }
 
 const BATCH_FIELDS = EDIT_BATCH_ENVELOPE_DECLARATION.fields
+
+/** Transaction envelope fields; `commands` is intentionally absent. */
+const TRANSACTION_BATCH_FIELDS =
+  EDIT_BATCH_ENVELOPE_DECLARATION.transactionFields
+
+/** One transaction chunk carries only its ordered commands. */
+const CHUNK_FIELDS = ['commands'] as const
 const ADD_PART_FIELDS = ADD_PART_DECLARATION.fields.map((field) => field.name)
 const TRANSFORM_PART_FIELDS = TRANSFORM_PART_DECLARATION.fields.map(
   (field) => field.name,
@@ -6961,6 +7088,9 @@ const SIMPLIFY_PARTS_FIELDS = SIMPLIFY_PARTS_DECLARATION.fields.map(
 const SET_PRIMITIVE_SEGMENTS_FIELDS =
   SET_PRIMITIVE_SEGMENTS_DECLARATION.fields.map((field) => field.name)
 const DISTRIBUTE_DETAILS_FIELDS = DISTRIBUTE_DETAILS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DETAIL_PRESET_FIELDS = DETAIL_PRESET_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CONNECT_POINTS_FIELDS = CONNECT_POINTS_DECLARATION.fields.map(
@@ -12724,6 +12854,264 @@ function validateDistributeDetails(
         min > 0 && min <= max ? null : 'expected 0 < min <= max',
       issues,
     )
+  }
+}
+
+function validateDetailPreset(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DETAIL_PRESET_FIELDS, path, commandIndex, issues)
+
+  if (!('preset' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.preset`, commandIndex, 'preset', 'missing preset'),
+    )
+  } else if (
+    typeof command.preset !== 'string' ||
+    !DETAIL_PRESET_VALUES.includes(command.preset as DetailPresetKind)
+  ) {
+    issues.push(
+      issue(
+        'invalid-preset',
+        `${path}.preset`,
+        commandIndex,
+        'preset',
+        `expected one of ${DETAIL_PRESET_VALUES.join(', ')}`,
+      ),
+    )
+  }
+
+  for (const field of ['groupId', 'idPrefix'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+    } else {
+      validateStableId(command[field], `${path}.${field}`, commandIndex, field, issues)
+    }
+  }
+
+  if ('groupName' in command) {
+    const groupName = command.groupName
+    if (
+      typeof groupName !== 'string' ||
+      groupName.trim().length === 0 ||
+      [...groupName].length > 120
+    ) {
+      issues.push(
+        issue(
+          'invalid-name',
+          `${path}.groupName`,
+          commandIndex,
+          'groupName',
+          'expected a nonblank groupName of at most 120 code points',
+        ),
+      )
+    }
+  }
+
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+
+  const hasFaceIds = 'faceIds' in command
+  const hasSelector = 'selector' in command
+  if (hasFaceIds && hasSelector) {
+    issues.push(
+      issue(
+        'invalid-face-reference',
+        `${path}.selector`,
+        commandIndex,
+        'selector',
+        'selector is mutually exclusive with faceIds; supply exactly one target mode',
+      ),
+    )
+  } else if (hasSelector) {
+    validateFaceSelector(command.selector, `${path}.selector`, commandIndex, issues)
+  } else if (hasFaceIds) {
+    const faceIds = command.faceIds
+    if (!Array.isArray(faceIds) || faceIds.length < 1 || faceIds.length > MAX_DISTRIBUTE_FACES) {
+      issues.push(
+        issue(
+          'invalid-count',
+          `${path}.faceIds`,
+          commandIndex,
+          'faceIds',
+          `expected between 1 and ${MAX_DISTRIBUTE_FACES} face ids`,
+        ),
+      )
+    } else {
+      const seen = new Set<string>()
+      faceIds.forEach((faceId, faceIndex) => {
+        validateReferenceId(faceId, `${path}.faceIds[${faceIndex}]`, commandIndex, 'faceIds', issues)
+        if (typeof faceId === 'string') {
+          if (seen.has(faceId)) {
+            issues.push(
+              issue(
+                'duplicate-id',
+                `${path}.faceIds[${faceIndex}]`,
+                commandIndex,
+                'faceIds',
+                `duplicate face id "${faceId}"`,
+              ),
+            )
+          }
+          seen.add(faceId)
+        }
+      })
+    }
+  } else {
+    issues.push(
+      issue('missing-field', `${path}.faceIds`, commandIndex, 'faceIds', 'missing faceIds'),
+    )
+  }
+
+  if (!('seed' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.seed`, commandIndex, 'seed', 'missing seed'),
+    )
+  } else if (
+    !Number.isSafeInteger(command.seed) ||
+    (command.seed as number) < 0 ||
+    (command.seed as number) > MAX_SCATTER_SEED
+  ) {
+    issues.push(
+      issue(
+        'invalid-seed',
+        `${path}.seed`,
+        commandIndex,
+        'seed',
+        `expected a safe integer seed in the 0-${MAX_SCATTER_SEED} range`,
+      ),
+    )
+  }
+
+  if (!('density' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.density`, commandIndex, 'density', 'missing density'),
+    )
+  } else if (
+    typeof command.density !== 'number' ||
+    !Number.isFinite(command.density) ||
+    command.density < 0.000001 ||
+    command.density > MAX_DETAIL_DENSITY
+  ) {
+    issues.push(
+      issue(
+        'invalid-density',
+        `${path}.density`,
+        commandIndex,
+        'density',
+        `expected a finite density in the [0.000001, ${MAX_DETAIL_DENSITY}] range`,
+      ),
+    )
+  }
+
+  if ('clearance' in command) {
+    const clearance = command.clearance
+    if (
+      typeof clearance !== 'number' ||
+      !Number.isFinite(clearance) ||
+      clearance < 0
+    ) {
+      issues.push(
+        issue(
+          'invalid-separation',
+          `${path}.clearance`,
+          commandIndex,
+          'clearance',
+          'expected a finite nonnegative clearance',
+        ),
+      )
+    }
+  }
+
+  if ('maxCount' in command) {
+    const maxCount = command.maxCount
+    if (
+      !Number.isSafeInteger(maxCount) ||
+      (maxCount as number) < 1 ||
+      (maxCount as number) > MAX_DETAIL_PRESET_COPIES
+    ) {
+      issues.push(
+        issue(
+          'invalid-count',
+          `${path}.maxCount`,
+          commandIndex,
+          'maxCount',
+          `expected a safe integer maxCount in the 1-${MAX_DETAIL_PRESET_COPIES} range`,
+        ),
+      )
+    }
+  }
+
+  if ('scale' in command) {
+    const scale = command.scale
+    if (
+      typeof scale !== 'number' ||
+      !Number.isFinite(scale) ||
+      scale < 0.001 ||
+      scale > 1000
+    ) {
+      issues.push(
+        issue(
+          'invalid-dimensions',
+          `${path}.scale`,
+          commandIndex,
+          'scale',
+          'expected a finite scale in the 0.001-1000 range',
+        ),
+      )
+    }
+  }
+
+  if ('keepOuts' in command) {
+    const keepOuts = command.keepOuts
+    if (!Array.isArray(keepOuts)) {
+      issues.push(
+        issue(
+          'invalid-bounds',
+          `${path}.keepOuts`,
+          commandIndex,
+          'keepOuts',
+          'expected a list of { min, max } keep-out boxes',
+        ),
+      )
+    } else {
+      if (keepOuts.length > MAX_DETAIL_KEEP_OUTS) {
+        issues.push(
+          issue(
+            'invalid-bounds',
+            `${path}.keepOuts`,
+            commandIndex,
+            'keepOuts',
+            `expected at most ${MAX_DETAIL_KEEP_OUTS} keep-out boxes, received ${keepOuts.length}`,
+          ),
+        )
+      }
+      keepOuts.forEach((keepOut, keepOutIndex) => {
+        validateScatterVec3Box(
+          keepOut,
+          `${path}.keepOuts[${keepOutIndex}]`,
+          commandIndex,
+          'keepOuts',
+          issues,
+        )
+      })
+    }
+  }
+
+  if ('baseColor' in command) {
+    validateColor(command.baseColor, `${path}.baseColor`, commandIndex, issues, 'baseColor')
   }
 }
 
@@ -20054,8 +20442,9 @@ function validateCommand(
   value: unknown,
   index: number,
   issues: EditDslIssue[],
+  commandPath = `commands[${index}]`,
 ): void {
-  const path = `commands[${index}]`
+  const path = commandPath
 
   if (!isRecord(value)) {
     issues.push(
@@ -20250,6 +20639,9 @@ function validateCommand(
     case 'distribute-details':
       validateDistributeDetails(value, path, index, issues)
       return
+    case 'detail-preset':
+      validateDetailPreset(value, path, index, issues)
+      return
     case 'move-vertices':
       validateMoveVertices(value, path, index, issues)
       return
@@ -20443,7 +20835,75 @@ export function validateEditBatch(value: unknown): EditDslIssue[] {
     return issues
   }
 
-  validateKnownFields(value, BATCH_FIELDS, '$', null, issues)
+  validateEditBatchHeader(value, BATCH_FIELDS, issues)
+
+  if (
+    'previewDigest' in value
+    && (typeof value.previewDigest !== 'string'
+      || !/^[0-9a-f]{64}$/.test(value.previewDigest))
+  ) {
+    issues.push(
+      issue(
+        'invalid-digest',
+        'previewDigest',
+        null,
+        'previewDigest',
+        'expected a lowercase hex SHA-256 preview digest',
+      ),
+    )
+  }
+
+  if (!('commands' in value)) {
+    issues.push(
+      issue('missing-field', 'commands', null, 'commands', 'missing commands'),
+    )
+    return issues
+  }
+
+  if (!Array.isArray(value.commands)) {
+    issues.push(
+      issue('invalid-envelope', 'commands', null, 'commands', 'expected a commands array'),
+    )
+    return issues
+  }
+
+  if (value.commands.length === 0) {
+    issues.push(
+      issue('empty-batch', 'commands', null, 'commands', 'expected at least one command'),
+    )
+    return issues
+  }
+
+  if (value.commands.length > MAX_BATCH_COMMANDS) {
+    issues.push(
+      issue(
+        'batch-too-large',
+        'commands',
+        null,
+        'commands',
+        `expected at most ${MAX_BATCH_COMMANDS} commands, received ${value.commands.length}`,
+      ),
+    )
+    return issues
+  }
+
+  value.commands.forEach((command, index) => {
+    validateCommand(command, index, issues)
+  })
+
+  return issues
+}
+
+/**
+ * Validate the version, revision, label and compact-result fields shared by
+ * both apply envelopes. Command or chunk shape is validated by the caller.
+ */
+function validateEditBatchHeader(
+  value: Record<string, unknown>,
+  fields: readonly string[],
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(value, fields, '$', null, issues)
 
   if (!('dslVersion' in value)) {
     issues.push(
@@ -20512,62 +20972,144 @@ export function validateEditBatch(value: unknown): EditDslIssue[] {
       ),
     )
   }
+}
 
-  if (
-    'previewDigest' in value
-    && (typeof value.previewDigest !== 'string'
-      || !/^[0-9a-f]{64}$/.test(value.previewDigest))
-  ) {
-    issues.push(
-      issue(
-        'invalid-digest',
-        'previewDigest',
-        null,
-        'previewDigest',
-        'expected a lowercase hex SHA-256 preview digest',
-      ),
-    )
-  }
+/**
+ * Validate a bounded transaction envelope: one revision pin and 1 to
+ * MAX_BATCH_CHUNKS ordered chunks of 1 to MAX_BATCH_COMMANDS commands.
+ * Chunk command issues use `chunks[i].commands[j]` paths with the global
+ * command index (chunk 0 commands first), so an apply and a preflight report
+ * the same address for the same command.
+ */
+export function validateEditBatchTransaction(value: unknown): EditDslIssue[] {
+  const issues: EditDslIssue[] = []
 
-  if (!('commands' in value)) {
+  if (!isRecord(value)) {
     issues.push(
-      issue('missing-field', 'commands', null, 'commands', 'missing commands'),
+      issue('invalid-envelope', '$', null, '$', 'expected an edit transaction object'),
     )
     return issues
   }
 
-  if (!Array.isArray(value.commands)) {
+  validateEditBatchHeader(value, TRANSACTION_BATCH_FIELDS, issues)
+
+  if (!('chunks' in value)) {
     issues.push(
-      issue('invalid-envelope', 'commands', null, 'commands', 'expected a commands array'),
+      issue('missing-field', 'chunks', null, 'chunks', 'missing chunks'),
     )
     return issues
   }
 
-  if (value.commands.length === 0) {
+  if (!Array.isArray(value.chunks)) {
     issues.push(
-      issue('empty-batch', 'commands', null, 'commands', 'expected at least one command'),
+      issue('invalid-envelope', 'chunks', null, 'chunks', 'expected a chunks array'),
     )
     return issues
   }
 
-  if (value.commands.length > MAX_BATCH_COMMANDS) {
+  if (value.chunks.length === 0) {
+    issues.push(
+      issue('empty-batch', 'chunks', null, 'chunks', 'expected at least one chunk'),
+    )
+    return issues
+  }
+
+  if (value.chunks.length > MAX_BATCH_CHUNKS) {
     issues.push(
       issue(
         'batch-too-large',
-        'commands',
+        'chunks',
         null,
-        'commands',
-        `expected at most ${MAX_BATCH_COMMANDS} commands, received ${value.commands.length}`,
+        'chunks',
+        `expected at most ${MAX_BATCH_CHUNKS} chunks, received ${value.chunks.length}`,
       ),
     )
     return issues
   }
 
-  value.commands.forEach((command, index) => {
-    validateCommand(command, index, issues)
+  let commandOffset = 0
+  value.chunks.forEach((chunkValue, chunkIndex) => {
+    const chunkPath = `chunks[${chunkIndex}]`
+    if (!isRecord(chunkValue)) {
+      issues.push(
+        issue('invalid-envelope', chunkPath, null, 'chunks', 'expected a chunk object'),
+      )
+      return
+    }
+    validateKnownFields(chunkValue, CHUNK_FIELDS, chunkPath, null, issues)
+    const chunkCommands = Array.isArray(chunkValue.commands)
+      ? chunkValue.commands
+      : null
+    const chunkOffset = commandOffset
+    if (chunkCommands !== null) {
+      commandOffset = chunkOffset + chunkCommands.length
+    }
+    if (!('commands' in chunkValue)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${chunkPath}.commands`,
+          null,
+          'commands',
+          'missing chunk commands',
+        ),
+      )
+      return
+    }
+    if (chunkCommands === null) {
+      issues.push(
+        issue(
+          'invalid-envelope',
+          `${chunkPath}.commands`,
+          null,
+          'commands',
+          'expected a commands array',
+        ),
+      )
+      return
+    }
+    if (chunkCommands.length === 0) {
+      issues.push(
+        issue(
+          'empty-batch',
+          `${chunkPath}.commands`,
+          null,
+          'commands',
+          'expected at least one command',
+        ),
+      )
+      return
+    }
+    if (chunkCommands.length > MAX_BATCH_COMMANDS) {
+      issues.push(
+        issue(
+          'batch-too-large',
+          `${chunkPath}.commands`,
+          null,
+          'commands',
+          `expected at most ${MAX_BATCH_COMMANDS} commands, received ${chunkCommands.length}`,
+        ),
+      )
+      return
+    }
+    chunkCommands.forEach((command, localIndex) => {
+      validateCommand(
+        command,
+        chunkOffset + localIndex,
+        issues,
+        `${chunkPath}.commands[${localIndex}]`,
+      )
+    })
   })
 
   return issues
+}
+
+/** True when the raw apply value carries a `chunks` field (any shape). */
+export function isEditBatchTransactionEnvelope(
+  value: unknown,
+): value is Record<string, unknown> {
+  return isRecord(value) && 'chunks' in value
 }
 
 /**
@@ -21260,7 +21802,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'edit-batch-preflight': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'baseRevision', 'commands'].includes(field)) {
+        if (!['kind', 'baseRevision', 'commands', 'chunks'].includes(field)) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -21287,18 +21829,40 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           ),
         )
       }
-      // Command shape stays deferred to the preflight itself so a rejected
-      // batch reports the same issue paths an apply would return.
-      if (!('commands' in value)) {
+      // Command and chunk shape stays deferred to the preflight itself so a
+      // rejected envelope reports the same issue paths an apply would return.
+      const hasCommands = 'commands' in value
+      const hasChunks = 'chunks' in value
+      if (hasCommands && hasChunks) {
         issues.push(
-          inspectionQueryIssue('commands', 'commands', 'missing commands'),
+          inspectionQueryIssue(
+            'chunks',
+            'chunks',
+            'expected exactly one of commands or chunks',
+          ),
         )
-      } else if (!Array.isArray(value.commands)) {
+      } else if (!hasCommands && !hasChunks) {
+        issues.push(
+          inspectionQueryIssue(
+            'commands',
+            'commands',
+            'missing commands or chunks',
+          ),
+        )
+      } else if (hasCommands && !Array.isArray(value.commands)) {
         issues.push(
           inspectionQueryIssue(
             'commands',
             'commands',
             'expected a commands array',
+          ),
+        )
+      } else if (hasChunks && !Array.isArray(value.chunks)) {
+        issues.push(
+          inspectionQueryIssue(
+            'chunks',
+            'chunks',
+            'expected a chunks array',
           ),
         )
       }

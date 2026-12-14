@@ -590,6 +590,7 @@ describe('set-primitive-segments apply', () => {
     const glbBeforeResult = await api.exportScene({ baseRevision: rev0 })
     expect(glbBeforeResult.ok).toBe(true)
     if (!glbBeforeResult.ok) throw new Error(glbBeforeResult.message)
+    if (!('glb' in glbBeforeResult)) throw new Error('expected an inline GLB export')
     const glbBefore = parseGlb(Buffer.from(glbBeforeResult.glb, 'base64'))
     const animBefore = glbAnimationOutputs(glbBefore).map((b) => [...b])
 
@@ -662,6 +663,7 @@ describe('set-primitive-segments apply', () => {
     const glbAfterResult = await api.exportScene({ baseRevision: rev1 })
     expect(glbAfterResult.ok).toBe(true)
     if (!glbAfterResult.ok) throw new Error(glbAfterResult.message)
+    if (!('glb' in glbAfterResult)) throw new Error('expected an inline GLB export')
     const glbAfter = parseGlb(Buffer.from(glbAfterResult.glb, 'base64'))
     expect(glbTriangleTotal(glbAfter)).toBe(glbTriangleTotal(glbBefore) - 192)
     // The edited cylinder's damaged side quad exports one triangle instead

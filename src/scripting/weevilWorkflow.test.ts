@@ -896,6 +896,7 @@ describe('weevil workflow through the live editor API', () => {
       mediaType: 'model/gltf-binary',
     })
     if (!exported.ok) throw new Error(exported.message)
+    if (!('glb' in exported)) throw new Error('expected an inline GLB export')
     const bytes = decodeBase64(exported.glb)
     expect(exported.byteLength).toBe(bytes.byteLength)
     const { json, bin } = parseGlb(bytes)
@@ -1054,6 +1055,7 @@ describe('weevil workflow through the live editor API', () => {
     const exported = await api.exportScene({ baseRevision: keyed.revision })
     expect(exported).toMatchObject({ ok: true, revision: keyed.revision })
     if (!exported.ok) throw new Error(exported.message)
+    if (!('glb' in exported)) throw new Error('expected an inline GLB export')
     const { json, bin } = parseGlb(decodeBase64(exported.glb))
 
     const animation = json.animations.find(

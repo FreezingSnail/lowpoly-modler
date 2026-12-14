@@ -174,6 +174,7 @@ import {
   type LiveEditorSelection,
 } from './scripting/liveEditorApi'
 import type {
+  EditCommand,
   IntersectionsInspectionResult,
   SceneInspectionIntersection,
 } from './scripting/editDsl'
@@ -5809,6 +5810,204 @@ export default function App() {
     [document],
   )
 
+  /**
+   * VUB.6 recipe panel target. Resolve against the committed snapshot (never
+   * the preview) so an ephemeral regeneration cannot reset the controlled
+   * fields mid-edit; the revision dependency refreshes after commit/undo.
+   */
+  const sessionRevision = session.revision
+  const recipePanelTarget = useMemo(
+    () =>
+      resolveRecipePanelTarget(session.committedDocument, {
+        partId: primaryPartId,
+        groupId: selectedGroupId,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session, primaryPartId, selectedGroupId, sessionRevision],
+  )
+  const recipePanelDraft = useMemo(
+    () =>
+      recipePanelTarget === null
+        ? null
+        : draftFromRecipeTarget(recipePanelTarget, session.committedDocument),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recipePanelTarget, session, sessionRevision],
+  )
+  const radialRecipeGroupIds = useMemo(
+    () =>
+      new Set(
+        (document.recipes ?? [])
+          .filter((recipe) => recipe.kind === 'radial-assembly')
+          .map((recipe) => recipe.sourceGroupId),
+      ),
+    [document],
+  )
+  const annularRecipePartIds = useMemo(
+    () =>
+      new Set(
+        (document.recipes ?? [])
+          .filter((recipe) => recipe.kind === 'annular-sector')
+          .map((recipe) => recipe.partId),
+      ),
+    [document],
+  )
+  const recipePreviewActiveRef = useRef(false)
+  const recipePreviewRevisionRef = useRef<number | null>(null)
+
+  const endRecipePreview = (): void => {
+    if (!recipePreviewActiveRef.current) return
+    recipePreviewActiveRef.current = false
+    recipePreviewRevisionRef.current = null
+    if (session.isEditing) {
+      session.cancel()
+    }
+  }
+
+  const handleRecipePreview = (draft: RecipePanelDraft): RecipePanelFeedback => {
+    const target = recipePanelTarget
+    if (target === null) {
+      return { ok: false, message: 'Select a recipe first' }
+    }
+    if (session.isEditing && !recipePreviewActiveRef.current) {
+      return {
+        ok: false,
+        code: 'busy',
+        message: 'Finish the current edit before previewing',
+      }
+    }
+    const planned = planRecipePreview(target, session.committedDocument, draft)
+    if (!planned.ok) {
+      endRecipePreview()
+      return {
+        ok: false,
+        code: planned.code,
+        field: planned.field,
+        message: planned.message,
+      }
+    }
+    if (!planned.changed) {
+      endRecipePreview()
+      return {
+        ok: true,
+        message: 'No change yet',
+        summary: planned.estimate.summary,
+      }
+    }
+    try {
+      if (!session.isEditing) {
+        session.begin()
+        recipePreviewRevisionRef.current = session.revision
+      }
+      recipePreviewActiveRef.current = true
+      session.preview(() => planned.document)
+    } catch (error) {
+      endRecipePreview()
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : 'Preview failed',
+      }
+    }
+    return {
+      ok: true,
+      message: 'Previewing · Apply to commit, Cancel to restore',
+      summary: planned.estimate.summary,
+    }
+  }
+
+  const handleRecipeCommit = (draft: RecipePanelDraft): RecipePanelFeedback => {
+    const target = recipePanelTarget
+    if (target === null) {
+      return { ok: false, message: 'Select a recipe first' }
+    }
+    const parsed = recipeCommitCommand(target, draft)
+    if (!parsed.ok) {
+      return { ok: false, code: 'invalid-input', field: parsed.field, message: parsed.message }
+    }
+    const pinnedRevision =
+      recipePreviewRevisionRef.current ?? session.revision
+    endRecipePreview()
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: pinnedRevision,
+      commands: [parsed.command as EditCommand],
+    })
+    if (!result.ok) {
+      const first = result.issues[0]
+      const message =
+        first?.message ??
+        (result.code === 'stale-revision'
+          ? 'Recipe changed since the preview · rebuild the preview and apply again'
+          : 'Recipe update failed')
+      setStatus(message)
+      return {
+        ok: false,
+        code: first?.code ?? result.code,
+        field: first?.path,
+        message,
+      }
+    }
+    const label =
+      target.kind === 'radial'
+        ? `${target.sourceName} radial assembly`
+        : `${target.partName} annular recipe`
+    setStatus(`Updated ${label} · Cmd/Ctrl+Z to undo`)
+    return { ok: true, message: 'Applied · Cmd/Ctrl+Z to undo' }
+  }
+
+  const handleRecipeCancel = (): void => {
+    if (!recipePreviewActiveRef.current) {
+      setStatus('Nothing to cancel')
+      return
+    }
+    endRecipePreview()
+    setStatus('Recipe preview cancelled · committed geometry restored')
+  }
+
+  const handleRecipeBake = (): RecipePanelFeedback => {
+    const target = recipePanelTarget
+    if (target === null) {
+      return { ok: false, message: 'Select a recipe first' }
+    }
+    endRecipePreview()
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [recipeBakeCommand(target)],
+    })
+    if (!result.ok) {
+      const first = result.issues[0]
+      const message =
+        first?.message ??
+        (result.code === 'stale-revision'
+          ? 'Project changed since the preview · rebuild the preview and bake again'
+          : 'Bake failed')
+      setStatus(message)
+      return {
+        ok: false,
+        code: first?.code ?? result.code,
+        field: first?.path,
+        message,
+      }
+    }
+    const label =
+      target.kind === 'radial' ? target.sourceName : target.partName
+    setStatus(`Baked ${label} to ordinary geometry · Cmd/Ctrl+Z to undo`)
+    return { ok: true, message: 'Baked · recipe ownership dropped' }
+  }
+
+  // A selection change unmounts the panel (and this effect) while a preview
+  // is open; restore the committed snapshot before the next recipe loads.
+  useEffect(
+    () => () => {
+      if (recipePreviewActiveRef.current) {
+        recipePreviewActiveRef.current = false
+        recipePreviewRevisionRef.current = null
+        if (session.isEditing) session.cancel()
+      }
+    },
+    [recipePanelTarget, session],
+  )
+
   const handleRefreshInstance = (copyRootId: string): void => {
     const result = liveApi.execute({
       dslVersion: 1,
@@ -6358,6 +6557,15 @@ export default function App() {
                     data-part-status="locked"
                   >
                     Locked
+                  </span>
+                )}
+                {annularRecipePartIds.has(part.id) && (
+                  <span
+                    className="part-badge part-badge--recipe"
+                    data-annular-recipe={part.id}
+                    title="Editable annular recipe · select to adjust dimensions and profile"
+                  >
+                    Recipe
                   </span>
                 )}
               </button>
@@ -6970,6 +7178,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={interactionMode === 'pan'}
+              title="Pan mode: drag to pan. Shortcuts: right-drag or Alt+drag to pan, middle-drag or drag to orbit, wheel or pinch to zoom."
               onClick={() =>
                 setInteractionMode((mode) =>
                   mode === 'pan' ? 'orbit' : 'pan',
@@ -7625,6 +7834,23 @@ export default function App() {
               {renderLevel(null, 0)}
             </ul>
           </div>
+
+          {recipePanelTarget !== null && recipePanelDraft !== null && (
+            <RadialAssemblyPanel
+              key={`${recipePanelTarget.kind}:${
+                recipePanelTarget.kind === 'radial'
+                  ? recipePanelTarget.sourceGroupId
+                  : recipePanelTarget.partId
+              }`}
+              target={recipePanelTarget}
+              recipeSignature={recipePanelTarget.recipe.signature}
+              initialDraft={recipePanelDraft}
+              preview={handleRecipePreview}
+              commit={handleRecipeCommit}
+              cancel={handleRecipeCancel}
+              bake={handleRecipeBake}
+            />
+          )}
 
           {editorMode === 'shape' && (
             <section

@@ -71,7 +71,7 @@ objects are:
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
 { kind: 'part-topology', partId: string, element: 'vertices' | 'edges' | 'faces', cursor?: { revision: number, offset: number } }
-{ kind: 'edit-batch-preflight', baseRevision: number, commands: EditCommand[] }
+{ kind: 'edit-batch-preflight', baseRevision: number, commands?: EditCommand[], chunks?: EditBatchChunk[] }
 ```
 
 `clipId`, `faceId`, `partId` and each `nodeIds` entry are exact nonblank
@@ -488,17 +488,28 @@ preview pages.
 { "query": { "kind": "edit-batch-preflight", "baseRevision": 7, "commands": [{ "type": "resize-part", "partId": "part-wall", "axis": "y", "factor": 1.5 }] } }
 ```
 
-Runs the same `validateEditBatch` envelope check and `planBatch` planner
-as `execute`, on a discarded working document. A rejected batch returns
-the exact apply issue objects and paths (`batch-too-large`,
-`expansion-budget-exceeded`, `invalid-loft-caps`, …); a stale
-`baseRevision` returns `stale-revision` with the current `revision`, a
-busy editor returns the `editor-busy` issue, and `weld-parts` (which
-needs the asynchronous worker) returns `complete: false` with an
-`unsupported` list. Success reports:
+```json
+{ "query": { "kind": "edit-batch-preflight", "baseRevision": 7, "chunks": [{ "commands": [{ "type": "create-group", "groupId": "relay-bank", "name": "Relay Bank" }] }, { "commands": [{ "type": "transform-group", "groupId": "relay-bank", "position": { "x": 2, "y": 0, "z": 0 } }] }] } }
+```
 
-- `commandCount` and the configured `limits` (commands, expansion and
-  modifier-work caps).
+Supply exactly one of `commands` (legacy single batch) or `chunks`
+(1–4 ordered chunks of 1–64 commands). Runs the same
+`validateEditBatch`/`validateEditBatchTransaction` envelope checks and
+`planBatch`/`planAddressedBatch` planner as `execute`, on a discarded
+working document. A rejected batch returns the exact apply issue
+objects and paths (`batch-too-large`, `expansion-budget-exceeded`,
+`invalid-loft-caps`, …); a transaction reports `chunks[c].commands[j]`
+paths with the global `commandIndex`. A stale `baseRevision` returns
+`stale-revision` with the current `revision`, a busy editor returns the
+`editor-busy` issue, and `weld-parts` (which needs the asynchronous
+worker) returns `complete: false` with an `unsupported` list.
+Chunks share one working document and the same aggregate expansion and
+modifier-work budgets, so earlier chunks charge later ones; a later
+chunk can reject a transaction that each chunk alone would pass.
+Success reports:
+
+- `commandCount`, the configured `limits` (commands, `maxChunks`,
+  expansion and modifier-work caps) and `chunkCount` for a transaction.
 - `before` and `planned` counts: parts, groups, faces, vertices, clips,
   textures, materials and decoded RGBA `textureBytes`.
 - `expansion` (`generatedParts`, `generatedFaces`, `generatedVertices`,
@@ -1139,6 +1150,20 @@ A successful batch is one undo step regardless of how many commands it
 contains. A successful no-op or fully reverted batch returns the same revision
 with empty `partIds`/`faceIds` and no optional affected arrays or
 `sharedRigChanged` flag.
+
+### Multi-chunk transactions
+
+A request carrying `chunks` instead of `commands` is a bounded transaction:
+`validateEditBatchTransaction` checks 1–4 chunks of 1–64 commands, then
+`planAddressedBatch` plans every chunk in order on one detached working
+document with one revision pin and the same aggregate expansion and
+modifier-work ledgers. Generated ids use the global command index and earlier
+ids are visible later, so cross-chunk references and deterministic ids both
+work. Issues keep `chunks[c].commands[j]` paths with the global
+`commandIndex`. `weld-parts` is rejected before planning with
+`weld-async-required`. On success the whole transaction publishes once through
+`session.apply`: one revision, one undo step, one compact diff when requested.
+A failure in any chunk leaves the session, revision and history untouched.
 
 ## Commands
 

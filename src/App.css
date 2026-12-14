@@ -4150,3 +4150,146 @@
   overflow-wrap: anywhere;
   user-select: all;
 }
+
+/* VUB.6 selected-recipe controls */
+.group-recipe-badge,
+.recipe-badge {
+  flex: none;
+  padding: 1px 3px;
+  border: 1px solid currentColor;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 8px;
+  letter-spacing: 0.05em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.group-recipe-badge {
+  margin-left: auto;
+  color: var(--putty-dark);
+}
+
+.part-badge--recipe {
+  color: var(--putty-dark);
+}
+
+.recipe-panel {
+  border-top: 1px solid var(--putty-3);
+  padding-top: 6px;
+}
+
+.recipe-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.recipe-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.recipe-field-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.recipe-field-grid input {
+  min-width: 0;
+  padding: 3px 4px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 11px;
+}
+
+.recipe-field-grid input:focus-visible {
+  border-color: var(--focus-ring);
+}
+
+.recipe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.recipe-actions button {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10px;
+}
+
+.recipe-feedback--error {
+  color: var(--putty-dark);
+  border-left: 2px solid var(--amber);
+  padding-left: 4px;
+}
+
+.recipe-estimate {
+  color: var(--ink-soft);
+}
+
+.recipe-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.recipe-profile-label {
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.recipe-profile-points {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recipe-profile-points li {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.recipe-profile-index {
+  width: 14px;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  text-align: right;
+}
+
+.recipe-profile-points input {
+  width: 52px;
+  padding: 2px 3px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.recipe-hint {
+  font-size: 9px;
+}

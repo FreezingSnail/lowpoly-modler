@@ -1064,7 +1064,7 @@ describe('linear-array export', () => {
 
     const exported = await api.exportScene({ baseRevision: 1 })
     expect(exported.ok).toBe(true)
-    if (!exported.ok) return
+    if (!exported.ok || !('glb' in exported)) return
     const names = glbNodeNames(decodeBase64(exported.glb))
     expect(names).toContain('Tile')
     expect(names).toContain('Tile 1')

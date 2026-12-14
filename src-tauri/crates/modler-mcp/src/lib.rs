@@ -1549,6 +1549,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "code",
             "revision",
             "commandCount",
+            "chunkCount",
             "limits",
             "before",
             "planned",
@@ -5641,6 +5642,91 @@ mod tests {
     }
 
     #[test]
+    fn export_result_passes_native_delivery_outcomes_without_bytes() {
+        let pending = export_result(json!({
+            "ok": true,
+            "outcome": "pending",
+            "revision": 7,
+            "generation": "doc#1.0.4.0",
+            "filename": "Colony.glb",
+            "mediaType": "model/gltf-binary",
+            "byteLength": 8_638_260,
+            "requestId": "export-1",
+        }));
+        assert_eq!(pending.is_error, Some(false));
+        assert_eq!(
+            structured(&pending),
+            &json!({
+                "ok": true,
+                "outcome": "pending",
+                "revision": 7,
+                "generation": "doc#1.0.4.0",
+                "filename": "Colony.glb",
+                "mediaType": "model/gltf-binary",
+                "byteLength": 8_638_260,
+                "requestId": "export-1",
+            })
+        );
+        assert!(matches!(&pending.content[0], ContentBlock::Text(_)));
+        assert!(structured(&pending).get("glb").is_none());
+
+        let delivered = export_result(json!({
+            "ok": true,
+            "outcome": "delivered",
+            "revision": 7,
+            "generation": "doc#1.0.4.0",
+            "filename": "Colony final.glb",
+            "mediaType": "model/gltf-binary",
+            "byteLength": 8_638_260,
+            "requestId": "export-1",
+        }));
+        assert_eq!(delivered.is_error, Some(false));
+        assert_eq!(structured(&delivered)["outcome"], "delivered");
+
+        let busy = export_result(json!({
+            "ok": true,
+            "outcome": "busy",
+            "revision": 7,
+            "generation": "doc#1.0.4.0",
+            "requestId": "open-2",
+            "kind": "open",
+        }));
+        assert_eq!(busy.is_error, Some(false));
+        assert_eq!(structured(&busy)["kind"], "open");
+
+        let failed = export_result(json!({
+            "ok": true,
+            "outcome": "failed",
+            "revision": 7,
+            "generation": "doc#1.0.4.0",
+            "filename": "Colony.glb",
+            "mediaType": "model/gltf-binary",
+            "byteLength": 8_638_260,
+            "requestId": "export-1",
+            "error": "Could not write /Users/secret/Colony.glb",
+        }));
+        assert_eq!(failed.is_error, Some(false));
+        assert_eq!(
+            structured(&failed)["error"],
+            "The editor rejected the request.",
+            "path-bearing host text must collapse to the shared fallback"
+        );
+
+        let path_name = export_result(json!({
+            "ok": true,
+            "outcome": "delivered",
+            "revision": 7,
+            "generation": "doc#1.0.4.0",
+            "filename": "/Users/secret/Colony.glb",
+            "mediaType": "model/gltf-binary",
+            "byteLength": 8_638_260,
+            "requestId": "export-1",
+        }));
+        assert_eq!(path_name.is_error, Some(true));
+        assert_eq!(structured(&path_name)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
     fn failed_or_malformed_export_is_a_stable_tool_error() {
         let failed = export_result(json!({
             "ok": false,
@@ -6240,7 +6326,16 @@ mod tests {
         keys.sort_unstable();
         // Key order depends on serde_json preserve_order feature
         // unification (workspace builds enable it), so compare sorted.
-        assert_eq!(keys, vec!["baseRevision", "clipIds", "mode", "rootGroupId"]);
+        assert_eq!(
+            keys,
+            vec![
+                "baseRevision",
+                "clipIds",
+                "mode",
+                "requestId",
+                "rootGroupId"
+            ]
+        );
         assert_eq!(
             schema["required"].as_array().unwrap(),
             &vec![json!("baseRevision")]
@@ -6262,6 +6357,13 @@ mod tests {
         assert_eq!(clip_ids["items"]["type"], "string");
         assert_eq!(clip_ids["items"]["minLength"], 1);
         assert_eq!(clip_ids["items"]["pattern"], "\\S");
+        assert_eq!(properties["requestId"]["type"], "string");
+        assert_eq!(properties["requestId"]["minLength"], 1);
+        assert_eq!(properties["requestId"]["maxLength"], 128);
+        assert!(exported["description"]
+            .as_str()
+            .unwrap()
+            .contains("native save picker"));
 
         // Tool discovery serves the same schema through tool_catalog().
         let (_, tools) = tool_catalog();

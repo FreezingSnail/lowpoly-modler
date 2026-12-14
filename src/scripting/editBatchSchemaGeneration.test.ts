@@ -403,6 +403,7 @@ describe('generated MCP apply_edits schema', () => {
       'create-surface',
       'delete-group',
       'bulk-edit-parts',
+      'detail-preset',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1734,6 +1735,21 @@ describe('generated MCP apply_edits schema', () => {
           faceIds: ['face-wall-front'],
           seed: 42,
           count: 4,
+        },
+        {
+          type: 'detail-preset',
+          preset: 'vent',
+          groupId: 'detail-group',
+          idPrefix: 'detail',
+          faceIds: ['face-wall-front'],
+          seed: 42,
+          density: 0.25,
+          clearance: 0.1,
+          maxCount: 8,
+          scale: 1,
+          keepOuts: [
+            { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } },
+          ],
         },
         {
           type: 'wrap-around',

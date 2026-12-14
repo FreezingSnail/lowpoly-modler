@@ -296,6 +296,17 @@
       }
     },
     {
+      "name": "edit-batch-preflight-transaction-chunks",
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "chunks": [
+          { "commands": [{ "type": "create-group", "groupId": "chunk-group", "name": "Chunk Group" }] },
+          { "commands": [{ "type": "transform-group", "groupId": "chunk-group", "position": { "x": 1, "y": 0, "z": 0 } }] }
+        ]
+      }
+    },
+    {
       "name": "bulk-edit-preview-explicit-ids",
       "query": {
         "kind": "bulk-edit-preview",
@@ -689,12 +700,31 @@
       "query": { "kind": "edit-batch-preflight", "baseRevision": 7 }
     },
     {
+      "name": "edit-batch-preflight-both-commands-and-chunks",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "commands": [{ "type": "create-group", "groupId": "g", "name": "G" }],
+        "chunks": [{ "commands": [{ "type": "create-group", "groupId": "h", "name": "H" }] }]
+      }
+    },
+    {
       "name": "edit-batch-preflight-nonarray-commands",
       "expectedCodes": ["invalid-arguments"],
       "query": {
         "kind": "edit-batch-preflight",
         "baseRevision": 7,
         "commands": {}
+      }
+    },
+    {
+      "name": "edit-batch-preflight-nonarray-chunks",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "chunks": {}
       }
     },
     {

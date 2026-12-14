@@ -1013,8 +1013,373 @@
                 },
                 {
                   "$ref": "#/$defs/bulkEditParts"
+                },
+                {
+                  "$ref": "#/$defs/detailPreset"
                 }
               ]
+            },
+            "description": "Legacy single-batch commands, 1 to 64. Mutually exclusive with `chunks`."
+          },
+          "chunks": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "description": "Ordered transaction chunks sharing one baseRevision, working document and aggregate expansion/modifier budgets. Every chunk keeps the legacy 1-to-64 command bound, and generated ids stay unique across chunks. Mutually exclusive with `commands`.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "commands"
+              ],
+              "properties": {
+                "commands": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/addPart"
+                      },
+                      {
+                        "$ref": "#/$defs/transformPart"
+                      },
+                      {
+                        "$ref": "#/$defs/createGroup"
+                      },
+                      {
+                        "$ref": "#/$defs/reparentNode"
+                      },
+                      {
+                        "$ref": "#/$defs/transformGroup"
+                      },
+                      {
+                        "$ref": "#/$defs/setWorldTransform"
+                      },
+                      {
+                        "$ref": "#/$defs/rotateGroup"
+                      },
+                      {
+                        "$ref": "#/$defs/rotateNode"
+                      },
+                      {
+                        "$ref": "#/$defs/lookAt"
+                      },
+                      {
+                        "$ref": "#/$defs/offsetAlongAxis"
+                      },
+                      {
+                        "$ref": "#/$defs/fitBetween"
+                      },
+                      {
+                        "$ref": "#/$defs/attachToNode"
+                      },
+                      {
+                        "$ref": "#/$defs/placeOnFace"
+                      },
+                      {
+                        "$ref": "#/$defs/distributeAlongAxis"
+                      },
+                      {
+                        "$ref": "#/$defs/rotateAroundPoint"
+                      },
+                      {
+                        "$ref": "#/$defs/alignAxis"
+                      },
+                      {
+                        "$ref": "#/$defs/resizePart"
+                      },
+                      {
+                        "$ref": "#/$defs/setPart"
+                      },
+                      {
+                        "$ref": "#/$defs/setPivot"
+                      },
+                      {
+                        "$ref": "#/$defs/deletePart"
+                      },
+                      {
+                        "$ref": "#/$defs/duplicatePart"
+                      },
+                      {
+                        "$ref": "#/$defs/fillFace"
+                      },
+                      {
+                        "$ref": "#/$defs/createClip"
+                      },
+                      {
+                        "$ref": "#/$defs/updateClip"
+                      },
+                      {
+                        "$ref": "#/$defs/deleteClip"
+                      },
+                      {
+                        "$ref": "#/$defs/setKey"
+                      },
+                      {
+                        "$ref": "#/$defs/moveKey"
+                      },
+                      {
+                        "$ref": "#/$defs/deleteKey"
+                      },
+                      {
+                        "$ref": "#/$defs/makeFacePaintable"
+                      },
+                      {
+                        "$ref": "#/$defs/drawFaceShape"
+                      },
+                      {
+                        "$ref": "#/$defs/setGroupPivot"
+                      },
+                      {
+                        "$ref": "#/$defs/captureSharedRig"
+                      },
+                      {
+                        "$ref": "#/$defs/clearSharedRig"
+                      },
+                      {
+                        "$ref": "#/$defs/closeLoop"
+                      },
+                      {
+                        "$ref": "#/$defs/setEdgeLength"
+                      },
+                      {
+                        "$ref": "#/$defs/setFaceShading"
+                      },
+                      {
+                        "$ref": "#/$defs/cutFace"
+                      },
+                      {
+                        "$ref": "#/$defs/bevelEdge"
+                      },
+                      {
+                        "$ref": "#/$defs/transformParts"
+                      },
+                      {
+                        "$ref": "#/$defs/groupParts"
+                      },
+                      {
+                        "$ref": "#/$defs/weldParts"
+                      },
+                      {
+                        "$ref": "#/$defs/linearArray"
+                      },
+                      {
+                        "$ref": "#/$defs/radialArray"
+                      },
+                      {
+                        "$ref": "#/$defs/radialGroupArray"
+                      },
+                      {
+                        "$ref": "#/$defs/mirrorGroup"
+                      },
+                      {
+                        "$ref": "#/$defs/scatterParts"
+                      },
+                      {
+                        "$ref": "#/$defs/createArc"
+                      },
+                      {
+                        "$ref": "#/$defs/latheProfile"
+                      },
+                      {
+                        "$ref": "#/$defs/sweepProfile"
+                      },
+                      {
+                        "$ref": "#/$defs/recolorFaces"
+                      },
+                      {
+                        "$ref": "#/$defs/paintGradient"
+                      },
+                      {
+                        "$ref": "#/$defs/paintStripes"
+                      },
+                      {
+                        "$ref": "#/$defs/createMaterial"
+                      },
+                      {
+                        "$ref": "#/$defs/updateMaterial"
+                      },
+                      {
+                        "$ref": "#/$defs/deleteMaterial"
+                      },
+                      {
+                        "$ref": "#/$defs/assignMaterial"
+                      },
+                      {
+                        "$ref": "#/$defs/detachMaterial"
+                      },
+                      {
+                        "$ref": "#/$defs/animateRotation"
+                      },
+                      {
+                        "$ref": "#/$defs/animateOrbit"
+                      },
+                      {
+                        "$ref": "#/$defs/animateOscillate"
+                      },
+                      {
+                        "$ref": "#/$defs/animatePulse"
+                      },
+                      {
+                        "$ref": "#/$defs/simplifyParts"
+                      },
+                      {
+                        "$ref": "#/$defs/setPrimitiveSegments"
+                      },
+                      {
+                        "$ref": "#/$defs/moveVertices"
+                      },
+                      {
+                        "$ref": "#/$defs/pullFace"
+                      },
+                      {
+                        "$ref": "#/$defs/insetFace"
+                      },
+                      {
+                        "$ref": "#/$defs/alignParts"
+                      },
+                      {
+                        "$ref": "#/$defs/setDimensions"
+                      },
+                      {
+                        "$ref": "#/$defs/loftProfile"
+                      },
+                      {
+                        "$ref": "#/$defs/createPaintSheet"
+                      },
+                      {
+                        "$ref": "#/$defs/setMetadata"
+                      },
+                      {
+                        "$ref": "#/$defs/projectUv"
+                      },
+                      {
+                        "$ref": "#/$defs/transformUv"
+                      },
+                      {
+                        "$ref": "#/$defs/setAssetProfile"
+                      },
+                      {
+                        "$ref": "#/$defs/setSheetLayout"
+                      },
+                      {
+                        "$ref": "#/$defs/createSocket"
+                      },
+                      {
+                        "$ref": "#/$defs/saveCamera"
+                      },
+                      {
+                        "$ref": "#/$defs/setPresentation"
+                      },
+                      {
+                        "$ref": "#/$defs/drawFaceShapes"
+                      },
+                      {
+                        "$ref": "#/$defs/paintPattern"
+                      },
+                      {
+                        "$ref": "#/$defs/industrialPanels"
+                      },
+                      {
+                        "$ref": "#/$defs/duplicateGroup"
+                      },
+                      {
+                        "$ref": "#/$defs/instanceGroup"
+                      },
+                      {
+                        "$ref": "#/$defs/makeUnique"
+                      },
+                      {
+                        "$ref": "#/$defs/refreshInstances"
+                      },
+                      {
+                        "$ref": "#/$defs/setInstanceMaterialOverride"
+                      },
+                      {
+                        "$ref": "#/$defs/allocateFaceRegion"
+                      },
+                      {
+                        "$ref": "#/$defs/randomizeVertices"
+                      },
+                      {
+                        "$ref": "#/$defs/taperPart"
+                      },
+                      {
+                        "$ref": "#/$defs/bendPart"
+                      },
+                      {
+                        "$ref": "#/$defs/twistPart"
+                      },
+                      {
+                        "$ref": "#/$defs/shearPart"
+                      },
+                      {
+                        "$ref": "#/$defs/smoothPart"
+                      },
+                      {
+                        "$ref": "#/$defs/displacePart"
+                      },
+                      {
+                        "$ref": "#/$defs/subdividePart"
+                      },
+                      {
+                        "$ref": "#/$defs/shellPart"
+                      },
+                      {
+                        "$ref": "#/$defs/conformPart"
+                      },
+                      {
+                        "$ref": "#/$defs/bridgeLoops"
+                      },
+                      {
+                        "$ref": "#/$defs/connectPoints"
+                      },
+                      {
+                        "$ref": "#/$defs/distributeDetails"
+                      },
+                      {
+                        "$ref": "#/$defs/extrudeProfile"
+                      },
+                      {
+                        "$ref": "#/$defs/panelizeQuad"
+                      },
+                      {
+                        "$ref": "#/$defs/wrapAround"
+                      },
+                      {
+                        "$ref": "#/$defs/addMesh"
+                      },
+                      {
+                        "$ref": "#/$defs/createShape"
+                      },
+                      {
+                        "$ref": "#/$defs/updateAnnularRecipe"
+                      },
+                      {
+                        "$ref": "#/$defs/bakeRecipe"
+                      },
+                      {
+                        "$ref": "#/$defs/updateRadialAssembly"
+                      },
+                      {
+                        "$ref": "#/$defs/createSurface"
+                      },
+                      {
+                        "$ref": "#/$defs/deleteGroup"
+                      },
+                      {
+                        "$ref": "#/$defs/bulkEditParts"
+                      },
+                      {
+                        "$ref": "#/$defs/detailPreset"
+                      }
+                    ]
+                  },
+                  "description": "Commands of this chunk, 1 to 64, planned in order on the transaction-wide working document."
+                }
+              }
             }
           }
         },
@@ -8326,6 +8691,197 @@
               }
             ],
             "description": "Applies one transactional property patch to every part matched by a filtered scope: set-part name/baseColor semantics (mapped faces keep their texture and baseColor), assign-material materialId semantics on every face of each matched part, and one transform-parts world delta about the resolved set centre. Scope resolves in document order; explicit partIds are reordered and unknown ids reject unknown-part. At most 256 matched parts (part-scope-too-large). Every matched part must be unlocked (part-locked) and, when a transform is requested, visible (part-hidden); linked-instance descendants reject linked-instance except a material-only patch. previewRevision must equal baseRevision. An empty match is a successful no-op. One undo step."
+          },
+          "detailPreset": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "preset",
+              "groupId",
+              "idPrefix",
+              "seed",
+              "density"
+            ],
+            "properties": {
+              "type": {
+                "const": "detail-preset"
+              },
+              "preset": {
+                "enum": [
+                  "vent",
+                  "access-cover",
+                  "machinery",
+                  "conduit"
+                ],
+                "description": "Industrial preset: \"vent\" (raised backplate plus three louvers), \"access-cover\" (raised plate plus handle), \"machinery\" (housing plus drum) or \"conduit\" (junction boxes joined by seeded cylinder runs)."
+              },
+              "groupId": {
+                "$ref": "#/$defs/stableId",
+                "description": "Stable id of the new output group that owns every generated part. The group is created under parentGroupId; deleting it removes the whole removable assembly."
+              },
+              "idPrefix": {
+                "$ref": "#/$defs/stableId",
+                "description": "Stable id base for generated parts. Copy k claims `${idPrefix}-${k}` plus deterministic suffixes (`-louver-1`, `-handle`, `-drum`, `-run-k`); every generated id is preflighted for collisions and the 128-character cap before anything is created."
+              },
+              "groupName": {
+                "$ref": "#/$defs/clipName",
+                "description": "Optional output group display name, defaulting to \"Industrial Details\"."
+              },
+              "parentGroupId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional parent group for the output assembly; null or omitted means the scene root. Anchors are sampled in world space and converted through this parent transform, so a rotated parent keeps every preset aligned to its surface."
+              },
+              "faceIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "Explicit surface faces to sample (1..64 stored ids, no duplicates), mutually exclusive with selector."
+              },
+              "selector": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "faceIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4096,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  },
+                  "groupId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "includeDescendants": {
+                    "type": "boolean"
+                  },
+                  "faceIndexRange": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "start"
+                    ],
+                    "properties": {
+                      "start": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "end": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  },
+                  "orientation": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "axis",
+                      "sign"
+                    ],
+                    "properties": {
+                      "axis": {
+                        "enum": [
+                          "x",
+                          "y",
+                          "z"
+                        ]
+                      },
+                      "sign": {
+                        "enum": [
+                          "positive",
+                          "negative"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "description": "Bounded existing face selector, mutually exclusive with faceIds. At most 64 faces may resolve; locked scope parts reject part-locked."
+              },
+              "seed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295,
+                "description": "Unsigned 32-bit mulberry32 seed (integer ops only; never Math.random). Equal seed and input reproduce identical placements; a different seed draws a different stream."
+              },
+              "density": {
+                "type": "number",
+                "minimum": 0.000001,
+                "maximum": 4096,
+                "description": "Expected detail copies per square world unit of eligible surface (finite, 0.000001..4096). The planned count is ceil(eligibleArea * density), clamped to 1..maxCount; preview reporting returns that count with every skipped face."
+              },
+              "clearance": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Optional world-space clearance added around the preset footprint: anchors stay at least clearance + footprint from face boundary edges, and accepted anchors stay at least clearance + twice the footprint apart. Defaults to 0."
+              },
+              "maxCount": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256,
+                "description": "Optional upper bound on planned copies, 1..256, defaulting to 64. Density still decides the count below this cap."
+              },
+              "scale": {
+                "type": "number",
+                "minimum": 0.001,
+                "maximum": 1000,
+                "description": "Optional uniform preset size multiplier, finite and > 0, defaulting to 1. Scales geometry and footprint together."
+              },
+              "keepOuts": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "properties": {
+                    "min": {
+                      "$ref": "#/$defs/vec3"
+                    },
+                    "max": {
+                      "$ref": "#/$defs/vec3"
+                    }
+                  }
+                },
+                "description": "Optional world-space keep-out boxes (at most 32), each an exact { min, max } vec3 box. An anchor inside any box (boundary inclusive) is rejected and resampled, so windows and protected fixtures stay clear."
+              },
+              "baseColor": {
+                "$ref": "#/$defs/color",
+                "description": "Optional RGBA integer override applied to every generated face; omitted keeps the preset palette."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "faceIds"
+                ]
+              },
+              {
+                "required": [
+                  "selector"
+                ]
+              }
+            ],
+            "description": "Places seeded industrial detail presets on bounded surface selections (rei.1): the selected faces are triangulated in world space and sampled with probability proportional to area from a mulberry32 stream, so equal seed+input reproduces identical anchors and a different seed varies them. Each accepted anchor becomes a preset assembly under one new output group, with the preset +Y aligned to the sampled face normal through the shared shortest-arc helper and the assembly placed exactly on the surface; rotated or scaled parent groups are respected because world anchors and normals are converted through the parent transform. Clearance keeps presets off face boundary edges and apart from one another; world-space keep-out boxes reject protected areas such as windows; faces on hidden parts, faces with no measurable area and faces too tight for the preset footprint are reported as skipped instead of poisoning the district. The planned copy count is ceil(eligibleArea * density) clamped to maxCount, and every generated part, face and vertex is counted before creation and preflighted against the shared expansion budgets. Presets compose existing builders: panel plates use the panelize-quad plate mesh, conduit runs use the connect-points midpoint/rotation/scale pose, and sampling/clearance/budgets reuse the detail scatter conventions. Source parts are read-only; only the new group and fresh flat editable parts are appended. Locked scope parts reject part-locked (including locked ancestors); invalid ids, scopes, seed, density, clearance, scale, keep-out boxes and unsatisfiable placement reject atomically. One undo step; previewable."
           }
         }
       }

@@ -404,12 +404,23 @@ import {
   countBridgeLoops,
   planBridgeLoops,
 } from '../editor/procedural/bridgeLoops'
+import {
+  createSeededDetailGroup,
+  materializeSeededDetailParts,
+  planSeededDetail,
+  type SeededDetailFaceRef,
+  type SeededDetailPlan,
+} from '../editor/procedural/seededDetail'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { planRadialGroupPlacements } from './radialGroupArray'
 import {
   EDIT_BATCH_PREFLIGHT_LIMITS,
+  addressEditBatchChunks,
+  addressEditBatchCommands,
   buildEditBatchPreflightCosts,
+  findEditBatchPreflightUnsupportedAddressedCommands,
   findEditBatchPreflightUnsupportedCommands,
+  type AddressedEditBatchCommand,
 } from './editPreflight'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
@@ -20086,6 +20097,265 @@ function applyDistributeDetails(
 }
 
 /**
+ * `detail-preset` (rei.1): plan one seeded industrial preset over bounded
+ * surface faces and publish the removable group assembly. Surface parts
+ * are read-only; only the output group and fresh flat parts are added.
+ * Locked scope parts (and locked ancestors) reject before planning, the
+ * planner reports hidden/unsupported/tight faces as skipped, and the
+ * expansion ledger preflights generated parts, faces and vertices before
+ * any part is materialized.
+ */
+function applyDetailPreset(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'detail-preset' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const takenNodeIds = new Set<string>([
+    ...working.parts.map((part) => part.id),
+    ...working.groups.map((group) => group.id),
+  ])
+  if (takenNodeIds.has(command.groupId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        `id "${command.groupId}" is already used by another node`,
+      ),
+    )
+  }
+  takenNodeIds.add(command.groupId)
+  const parentGroupId = resolveParentGroupId(
+    working,
+    command.parentGroupId,
+    commandPath,
+    index,
+  )
+  {
+    const ancestorSeen = new Set<string>()
+    let ancestor: string | null = parentGroupId
+    while (ancestor !== null && !ancestorSeen.has(ancestor)) {
+      ancestorSeen.add(ancestor)
+      if (viewState.lockedPartIds.has(ancestor)) {
+        fail(
+          issue(
+            'part-locked',
+            `${commandPath}.parentGroupId`,
+            index,
+            'parentGroupId',
+            `ancestor group "${ancestor}" is locked`,
+          ),
+        )
+      }
+      ancestor =
+        working.groups.find((group) => group.id === ancestor)?.parentGroupId ??
+        null
+    }
+  }
+
+  let faces: SeededDetailFaceRef[]
+  let targetPath: string
+  let targetField: 'faceIds' | 'selector'
+  if (command.selector !== undefined) {
+    targetPath = `${commandPath}.selector`
+    targetField = 'selector'
+    const matches = resolveFaceSelector(working, command.selector, commandPath, index)
+    if (matches.length > MAX_PAINT_PATTERN_FACES) {
+      fail(
+        issue(
+          'face-selector-too-large',
+          targetPath,
+          index,
+          'selector',
+          `selector matched ${matches.length} faces, exceeding the cap of ${MAX_PAINT_PATTERN_FACES}`,
+        ),
+      )
+    }
+    faces = matches.map((match) => ({
+      faceId: match.faceId,
+      partIndex: match.partIndex,
+      faceIndex: match.faceIndex,
+    }))
+  } else {
+    targetPath = `${commandPath}.faceIds`
+    targetField = 'faceIds'
+    faces = (command.faceIds ?? []).map((faceId, faceIndex) => {
+      const located = locateFace(working, faceId)
+      if (located === null) {
+        fail(
+          issue(
+            'unknown-face',
+            `${commandPath}.faceIds[${faceIndex}]`,
+            index,
+            'faceIds',
+            `unknown face "${faceId}"`,
+          ),
+        )
+      }
+      return {
+        faceId,
+        partIndex: located.partIndex,
+        faceIndex: working.parts[located.partIndex].mesh.faces.indexOf(located.face),
+      }
+    })
+  }
+
+  const checkedParts = new Set<number>()
+  for (const face of faces) {
+    if (checkedParts.has(face.partIndex)) continue
+    checkedParts.add(face.partIndex)
+    const owner = working.parts[face.partIndex]
+    requireUnlocked(
+      partLockedBlock(working, owner.id, viewState),
+      commandPath,
+      index,
+      targetField,
+    )
+    const ancestorSeen = new Set<string>()
+    let ancestorId = owner.parentGroupId
+    while (ancestorId !== null && !ancestorSeen.has(ancestorId)) {
+      ancestorSeen.add(ancestorId)
+      if (viewState.lockedPartIds.has(ancestorId)) {
+        fail(
+          issue(
+            'part-locked',
+            targetPath,
+            index,
+            targetField,
+            `ancestor group "${ancestorId}" is locked`,
+          ),
+        )
+      }
+      ancestorId =
+        working.groups.find((group) => group.id === ancestorId)?.parentGroupId ??
+        null
+    }
+  }
+
+  const plan: SeededDetailPlan = planSeededDetail({
+    document: working,
+    faces,
+    preset: command.preset,
+    seed: command.seed,
+    density: command.density,
+    clearance: command.clearance ?? 0,
+    maxCount: command.maxCount ?? 64,
+    scale: command.scale ?? 1,
+    keepOuts: command.keepOuts ?? [],
+    hiddenPartIds: viewState.hiddenPartIds,
+    parentGroupId,
+    groupId: command.groupId,
+    groupName: command.groupName ?? 'Industrial Details',
+    idPrefix: command.idPrefix,
+    baseColor: command.baseColor,
+  })
+  if (!plan.ok) {
+    const planField =
+      plan.code === 'no-detail-faces' && command.selector !== undefined
+        ? 'selector'
+        : plan.field
+    fail(
+      issue(
+        plan.code,
+        planField === 'density' ? `${commandPath}.density` : `${commandPath}.${planField}`,
+        index,
+        planField,
+        plan.message,
+      ),
+    )
+  }
+
+  for (const partSpec of plan.parts) {
+    if (partSpec.id.length > MAX_STABLE_ID_LENGTH) {
+      fail(
+        issue(
+          'invalid-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `generated id "${partSpec.id}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+    if (takenNodeIds.has(partSpec.id)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `id "${partSpec.id}" is already used by another node`,
+        ),
+      )
+    }
+    takenNodeIds.add(partSpec.id)
+  }
+
+  const budgetFail = (message: string): never =>
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.density`,
+        index,
+        'density',
+        message,
+      ),
+    )
+  if (plan.totals.faces > MAX_EXPANSION_FACES_PER_COMMAND) {
+    budgetFail(
+      `detail-preset would generate ${plan.totals.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+    )
+  }
+  const cumulativeParts = affected.expansion.generatedParts + plan.totals.parts
+  if (cumulativeParts > MAX_GENERATED_PARTS_PER_BATCH) {
+    budgetFail(
+      `batch would generate ${cumulativeParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`,
+    )
+  }
+  const cumulativeFaces = affected.expansion.generatedFaces + plan.totals.faces
+  if (cumulativeFaces > MAX_GENERATED_FACES_PER_BATCH) {
+    budgetFail(
+      `batch would generate ${cumulativeFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`,
+    )
+  }
+  const cumulativeWork =
+    affected.expansion.generatedParts +
+    affected.expansion.generatedFaces +
+    affected.expansion.generatedVertices +
+    plan.totals.parts +
+    plan.totals.faces +
+    plan.totals.vertices
+  if (cumulativeWork > MAX_EXPANSION_WORK_PER_BATCH) {
+    budgetFail(
+      `batch would generate ${cumulativeWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`,
+    )
+  }
+
+  const group = createSeededDetailGroup(
+    command.groupId,
+    command.groupName ?? 'Industrial Details',
+    parentGroupId,
+  )
+  const parts = materializeSeededDetailParts(plan, command.groupId)
+  recordAffected(affected, 'group', group.id)
+  for (const part of parts) {
+    recordAffected(affected, 'part', part.id)
+    for (const face of part.mesh.faces) {
+      recordAffected(affected, 'face', face.id)
+    }
+  }
+  return {
+    ...working,
+    groups: [...working.groups, group],
+    parts: [...working.parts, ...parts],
+  }
+}
+
+/**
  * Pull one face along its outward normal through the editor's
  * `pullFaceWithUvs` operation (explicit pull only, no auto-join). The cap
  * keeps its id, colour, texture, slot and UVs; each new side quad receives
@@ -22582,6 +22852,14 @@ function linkedInstanceGuard(
         for (const faceId of command.faceIds ?? []) checkFace(faceId, 'faceIds')
       }
       return
+    case 'detail-preset':
+      checkParent(command.parentGroupId)
+      if (command.selector !== undefined) {
+        checkSelector(command.selector)
+      } else {
+        for (const faceId of command.faceIds ?? []) checkFace(faceId, 'faceIds')
+      }
+      return
     case 'wrap-around':
       checkNode(command.detailPartId, 'detailPartId', false)
       checkNode(command.cylinderPartId, 'cylinderPartId', false)
@@ -23589,6 +23867,8 @@ function applyPlannedCommand(
       return applyConnectPoints(working, command, index, baseRevision, viewState, affected)
     case 'distribute-details':
       return applyDistributeDetails(working, command, index, viewState, affected)
+    case 'detail-preset':
+      return applyDetailPreset(working, command, index, viewState, affected)
     case 'pull-face':
       return applyPullFace(working, command, index, viewState, affected)
     case 'inset-face':
@@ -23708,6 +23988,8 @@ function accountGeneratedExpansion(
                   ? 'loopA'
                 : command.type === 'add-mesh'
                   ? 'faces'
+                : command.type === 'detail-preset'
+                  ? 'density'
           : command.type === 'mirror-group' || command.type === 'duplicate-group'
             ? 'groupId'
             : 'type'
@@ -24169,6 +24451,7 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'paint-pattern',
   'industrial-panels',
   'connect-points',
+  'detail-preset',
   'make-face-paintable',
   'allocate-face-region',
   'recolor-faces',
@@ -24229,7 +24512,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, paint and key commands only)`,
       )
     }
   }

@@ -599,7 +599,7 @@ describe('native hull + conduit fixture (S07)', () => {
     const reopenedApi = createLiveEditorApi({ session: reopenedSession })
     const exported = await reopenedApi.exportScene({ baseRevision: reopenedSession.revision })
     expect(exported.ok).toBe(true)
-    if (!exported.ok) return
+    if (!exported.ok || !('glb' in exported)) return
     const bytes = decodeBase64(exported.glb)
     expect(exported.byteLength).toBe(bytes.byteLength)
     const { json } = parseGlb(bytes)

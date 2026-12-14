@@ -522,6 +522,7 @@ describe('godot workflow car authored through the DSL / live API', () => {
     const bundled = await api.exportScene({ baseRevision: 1 })
     expect(bundled.ok).toBe(true)
     if (!bundled.ok) throw new Error(bundled.message)
+    if (!('glb' in bundled)) throw new Error('expected an inline GLB export')
     expect(bundled.filename).toBe('Car.glb')
     const modelOnly = await api.exportScene({ baseRevision: 1, mode: 'model-only' })
     expect(modelOnly.ok).toBe(true)
@@ -534,6 +535,7 @@ describe('godot workflow car authored through the DSL / live API', () => {
     })
     expect(library.ok).toBe(true)
     if (!library.ok) throw new Error(library.message)
+    if (!('glb' in library)) throw new Error('expected an inline GLB export')
     expect(library.filename).toBe('Car-animations.glb')
     expect(api.inspect().revision).toBe(1)
 
