@@ -228,6 +228,18 @@
       "query": { "kind": "simplify-preview" }
     },
     {
+      "name": "delete-group-preview-subtree",
+      "query": {
+        "kind": "delete-group-preview",
+        "groupId": "group-building",
+        "subtree": true
+      }
+    },
+    {
+      "name": "delete-group-preview-empty-only-default",
+      "query": { "kind": "delete-group-preview", "groupId": "group-building" }
+    },
+    {
       "name": "primitive-segments-preview-whole-scene",
       "query": { "kind": "primitive-segments-preview", "segments": 8 }
     },
@@ -583,6 +595,20 @@
       "name": "simplify-preview-blank-part",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "simplify-preview", "partId": "" }
+    },
+    {
+      "name": "delete-group-preview-missing-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "delete-group-preview" }
+    },
+    {
+      "name": "delete-group-preview-nonboolean-subtree",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "delete-group-preview",
+        "groupId": "group-building",
+        "subtree": "yes"
+      }
     },
     {
       "name": "simplify-preview-rankby-not-allowed",

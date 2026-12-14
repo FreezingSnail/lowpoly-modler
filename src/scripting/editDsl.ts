@@ -311,6 +311,8 @@ import {
   CUT_FACE_MIN_FRACTION,
   CREATE_ARC_DECLARATION,
   CREATE_SHAPE_DECLARATION,
+  UPDATE_ANNULAR_RECIPE_DECLARATION,
+  BAKE_RECIPE_DECLARATION,
   CREATE_SHAPE_VALUES,
   CREATE_SURFACE_DECLARATION,
   MAX_SURFACE_CONTROL_AXIS,
@@ -1296,16 +1298,27 @@ export interface DeletePartCommand {
 }
 
 /**
- * Remove one empty group (no direct child parts or groups).
+ * Remove one group, empty-only by default or with an explicit subtree.
  *
  * Empty-only by default: a group with direct children, authored animation
  * keys, Shared Rig membership or a linked-instance mapping is refused before
- * any change so references are never silently orphaned.
+ * any change so references are never silently orphaned. `subtree: true`
+ * removes nested groups and parts plus their tracks, but still refuses a
+ * subtree containing Shared Rig controls or linked-instance nodes and any
+ * locked descendant. Subtree mode requires `previewRevision` returned by a
+ * `delete-group-preview` query at the current revision.
  */
 export interface DeleteGroupCommand {
   type: 'delete-group'
   /** Exact stored id of an existing group. Parts are rejected. */
   groupId: string
+  /** Remove the whole subtree instead of enforcing the empty-only guard. */
+  subtree?: boolean
+  /**
+   * Revision of the matching `delete-group-preview` query. Required when
+   * `subtree` is true; must equal `baseRevision`.
+   */
+  previewRevision?: number
 }
 
 /**
@@ -3258,10 +3271,54 @@ export interface CreateShapeCommand {
    */
   contour?: Array<{ radial: number; axial: number }>
   /**
+   * Persist an annular recipe beside the resolved geometry
+   * (`annular-sector` only, VUB.4); defaults to false. When true the
+   * part id, generator dimensions, owned ids and geometry signature are
+   * stored so `update-annular-recipe` can regenerate it and `bake-recipe`
+   * can drop ownership. Other variants reject the field.
+   */
+  recipe?: boolean
+  /**
    * Smooth faces (every face; rounded-box/axial/airfoil/helix/
    * annular-sector sides and bands only, caps flat); defaults to flat.
    */
   smoothShading?: boolean
+}
+
+/**
+ * Regenerate one persisted annular recipe in place with changed dimensions
+ * (VUB.4). Omitted fields keep the stored recipe value. The part id,
+ * transform, parent, pivot, extras, authored keys and compatible face paint
+ * are preserved; a stale signature or a mapped face dropped by the new
+ * topology rejects before any rewrite.
+ */
+export interface UpdateAnnularRecipeCommand {
+  type: 'update-annular-recipe'
+  /** Exact stored id of a part that owns an annular recipe. */
+  partId: string
+  /** Replacement bore radius: finite, > 0 and < outerRadius. */
+  innerRadius?: number
+  /** Replacement outer radius: finite, > innerRadius. */
+  outerRadius?: number
+  /** Replacement full height along +Y: finite, > 0. */
+  height?: number
+  /** Replacement angular span in (0, 360] degrees. */
+  spanDegrees?: number
+  /** Replacement angular intervals: safe integer 1-256, each < 180 degrees. */
+  segments?: number
+  /** Replacement normalized radial/axial contour (canonicalized). */
+  contour?: Array<{ radial: number; axial: number }>
+}
+
+/**
+ * Drop one persisted recipe while keeping its resolved geometry exactly
+ * (VUB.4). The part id, every mesh element, appearance, transform and keyed
+ * track survive; only recipe ownership is removed. One undo restores it.
+ */
+export interface BakeRecipeCommand {
+  type: 'bake-recipe'
+  /** Exact stored id of a part that owns a recipe. */
+  partId: string
 }
 
 /**
@@ -4131,6 +4188,8 @@ export type EditCommand =
   | ScatterPartsCommand
   | CreateArcCommand
   | CreateShapeCommand
+  | UpdateAnnularRecipeCommand
+  | BakeRecipeCommand
   | CreateSurfaceCommand
   | LatheProfileCommand
   | SweepProfileCommand
@@ -4337,6 +4396,18 @@ export interface SceneInspectionNode {
   bounds?: {
     min: Vec3
     max: Vec3
+  }
+  /**
+   * Persisted procedural recipe summary when the part owns one (VUB.4).
+   * `stale` compares the stored signature with the resolved mesh, so an
+   * authored geometry edit is visible before an update is attempted.
+   */
+  recipe?: {
+    kind: string
+    version: number
+    partId: string
+    signature: string
+    stale: boolean
   }
 }
 
@@ -5159,6 +5230,72 @@ export interface SimplifyPreviewResult {
 }
 
 /**
+ * Read-only delete-group impact preview. Runs the same descendant inventory
+ * as the editor impact prompt and the `delete-group` subtree command: the
+ * target group, every nested group and part, the clips/tracks/keys that would
+ * be removed, and protected or locked nodes that make the removal invalid.
+ * `subtree` defaults to false, mirroring the command's empty-only default;
+ * with false a populated group reports `group-not-empty`. Read-only: the
+ * document, revision, selection and undo history never move. Echo the
+ * returned revision as `previewRevision` on a subtree `delete-group`.
+ */
+export interface DeleteGroupPreviewQuery {
+  kind: 'delete-group-preview'
+  /** Exact stored id of an existing group. */
+  groupId: string
+  /** Inventory the whole subtree; false or omitted mirrors empty-only. */
+  subtree?: boolean
+}
+
+/** Why a previewed deletion cannot be applied, with a display message. */
+export interface DeleteGroupPreviewBlocker {
+  code:
+    | 'group-not-empty'
+    | 'keyed-target'
+    | 'delete-group-rig-member'
+    | 'linked-instance'
+    | 'part-locked'
+  message: string
+}
+
+/**
+ * Result of a delete-group-preview query. Counts describe the requested
+ * scope even when a blocker refuses it, so an impact prompt can still show
+ * what a recursive removal would touch. `lockedNodeIds` is unique and
+ * bounded by {@link MAX_DELETE_GROUP_PREVIEW_LOCKS}; `lockedNodeCount` is
+ * always exact. `deletable` is true only with no blockers and no locks.
+ */
+export interface DeleteGroupPreviewResult {
+  kind: 'delete-group-preview'
+  revision: ProjectRevision
+  groupId: string
+  subtree: boolean
+  /** Target group plus every descendant group in document order. */
+  groupCount: number
+  /** Every direct and nested part in the requested subtree. */
+  partCount: number
+  /** Faces carried by the removed parts. */
+  faceCount: number
+  /** Texture records owned by removed parts (retained or removed). */
+  textureCount: number
+  /** Unique clips with at least one removed track. */
+  clipCount: number
+  /** Tracks removed from clips. */
+  trackCount: number
+  /** Authored keys on those removed tracks. */
+  keyCount: number
+  /** Unique ids of locked nodes in the requested subtree, bounded. */
+  lockedNodeIds: string[]
+  /** Exact locked-node total before the bounded list. */
+  lockedNodeCount: number
+  blockers: DeleteGroupPreviewBlocker[]
+  deletable: boolean
+}
+
+/** Maximum locked ids echoed by one delete-group-preview result. */
+export const MAX_DELETE_GROUP_PREVIEW_LOCKS = 64
+
+/**
  * Read-only primitive-segments preview for one scope. Scope and paging
  * mirror `simplify-preview` (at most
  * {@link MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS} scoped parts, else
@@ -5535,6 +5672,7 @@ export type SceneInspectionQuery =
   | MaterialsInspectionQuery
   | InstancesInspectionQuery
   | SimplifyPreviewQuery
+  | DeleteGroupPreviewQuery
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
@@ -6067,6 +6205,7 @@ export type SceneInspectionQueryResult =
   | MaterialsInspectionResult
   | InstancesInspectionResult
   | SimplifyPreviewResult
+  | DeleteGroupPreviewResult
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
   | ClipsInspectionResult
@@ -6411,6 +6550,7 @@ export type EditDslIssueCode =
   | 'invalid-align-rotation'
   | 'invalid-motion-conflict'
   | 'invalid-preview-revision'
+  | 'invalid-subtree'
   | 'stale-preview'
   | 'simplify-scope-too-large'
   | 'simplify-part-skipped'
@@ -6418,6 +6558,13 @@ export type EditDslIssueCode =
   | 'primitive-segments-scope-too-large'
   | 'primitive-segments-part-skipped'
   | 'invalid-primitive-segments-scope'
+  | 'invalid-recipe'
+  | 'unknown-recipe'
+  | 'recipe-malformed'
+  | 'recipe-stale'
+  | 'recipe-conflict'
+  | 'invalid-recipe-update'
+  | 'recipe-rebuild-failed'
 
 /** One validation problem, addressed by path and command index. */
 export interface EditDslIssue {
@@ -6723,6 +6870,12 @@ const LATHE_PROFILE_FIELDS = LATHE_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_SHAPE_FIELDS = CREATE_SHAPE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const UPDATE_ANNULAR_RECIPE_FIELDS = UPDATE_ANNULAR_RECIPE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BAKE_RECIPE_FIELDS = BAKE_RECIPE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const CREATE_SURFACE_FIELDS = CREATE_SURFACE_DECLARATION.fields.map(
@@ -9612,6 +9765,165 @@ function validateDeleteGroup(
 ): void {
   validateKnownFields(command, DELETE_GROUP_FIELDS, path, commandIndex, issues)
   validateRequiredReferenceId(command, path, commandIndex, 'groupId', issues)
+
+  if ('subtree' in command && typeof command.subtree !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-subtree',
+        `${path}.subtree`,
+        commandIndex,
+        'subtree',
+        'expected a boolean subtree value',
+      ),
+    )
+  }
+
+  if ('previewRevision' in command) {
+    if (!isRevision(command.previewRevision)) {
+      issues.push(
+        issue(
+          'invalid-preview-revision',
+          `${path}.previewRevision`,
+          commandIndex,
+          'previewRevision',
+          'expected a nonnegative safe integer previewRevision',
+        ),
+      )
+    }
+  } else if (command.subtree === true) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.previewRevision`,
+        commandIndex,
+        'previewRevision',
+        'subtree delete-group requires previewRevision from delete-group-preview',
+      ),
+    )
+  }
+}
+
+function validateUpdateAnnularRecipe(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, UPDATE_ANNULAR_RECIPE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  let hasOverride = false
+  for (const field of ['innerRadius', 'outerRadius', 'height'] as const) {
+    if (!(field in command)) {
+      continue
+    }
+    hasOverride = true
+    if (!isFiniteNumber(command[field]) || (command[field] as number) <= 0) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a finite number greater than 0`,
+        ),
+      )
+    }
+  }
+  if ('spanDegrees' in command) {
+    hasOverride = true
+    if (
+      !isFiniteNumber(command.spanDegrees) ||
+      (command.spanDegrees as number) <= 0 ||
+      (command.spanDegrees as number) > 360
+    ) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.spanDegrees`,
+          commandIndex,
+          'spanDegrees',
+          'expected spanDegrees to be a finite number in the (0, 360] range',
+        ),
+      )
+    }
+  }
+  if ('segments' in command) {
+    hasOverride = true
+    if (
+      typeof command.segments !== 'number' ||
+      !Number.isSafeInteger(command.segments) ||
+      command.segments < MIN_ANNULAR_SEGMENTS ||
+      command.segments > MAX_ANNULAR_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.segments`,
+          commandIndex,
+          'segments',
+          `expected segments to be a safe integer in the ${MIN_ANNULAR_SEGMENTS}-${MAX_ANNULAR_SEGMENTS} range`,
+        ),
+      )
+    }
+  }
+  if ('contour' in command) {
+    hasOverride = true
+    const contourIssue = validateAnnularContour(command.contour)
+    if (contourIssue !== null) {
+      const codeByReason = {
+        'invalid-contour': 'invalid-contour',
+        'invalid-radial': 'invalid-contour-radial',
+        'invalid-axial': 'invalid-contour-axial',
+        'degenerate-segment': 'degenerate-contour',
+        'degenerate-bore': 'degenerate-bore',
+        'degenerate-contour': 'degenerate-contour',
+        'self-intersecting': 'self-intersecting-contour',
+      } as const
+      let issuePath = `${path}.contour`
+      let issueField = 'contour'
+      if (contourIssue.pointIndex !== undefined) {
+        const coordinate =
+          contourIssue.reason === 'invalid-radial'
+            ? '.radial'
+            : contourIssue.reason === 'invalid-axial'
+              ? '.axial'
+              : ''
+        issuePath = `${path}.contour[${contourIssue.pointIndex}]${coordinate}`
+        issueField = `contour[${contourIssue.pointIndex}]${coordinate}`
+      }
+      issues.push(
+        issue(
+          codeByReason[contourIssue.reason],
+          issuePath,
+          commandIndex,
+          issueField,
+          contourIssue.message,
+        ),
+      )
+    }
+  }
+  if (!hasOverride) {
+    issues.push(
+      issue(
+        'invalid-recipe-update',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'expected at least one annular dimension override',
+      ),
+    )
+  }
+}
+
+function validateBakeRecipe(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BAKE_RECIPE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
 }
 
 function validateDuplicatePart(
@@ -15868,6 +16180,27 @@ function validateCreateShape(
         )
       }
     }
+    if ('recipe' in command && typeof command.recipe !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-recipe',
+          `${path}.recipe`,
+          commandIndex,
+          'recipe',
+          'expected a boolean recipe opt-in',
+        ),
+      )
+    }
+  } else if ('recipe' in command) {
+    issues.push(
+      issue(
+        'unknown-field',
+        `${path}.recipe`,
+        commandIndex,
+        'recipe',
+        'field recipe belongs to shape "annular-sector" only',
+      ),
+    )
   }
 
   if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
@@ -19016,6 +19349,12 @@ function validateCommand(
     case 'delete-group':
       validateDeleteGroup(value, path, index, issues)
       return
+    case 'update-annular-recipe':
+      validateUpdateAnnularRecipe(value, path, index, issues)
+      return
+    case 'bake-recipe':
+      validateBakeRecipe(value, path, index, issues)
+      return
     case 'duplicate-part':
       validateDuplicatePart(value, path, index, issues)
       return
@@ -19902,6 +20241,36 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'delete-group-preview': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'groupId', 'subtree'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('groupId' in value)) {
+        issues.push(
+          inspectionQueryIssue('groupId', 'groupId', 'missing groupId'),
+        )
+      } else {
+        validateInspectionReference(value.groupId, 'groupId', 'groupId', issues)
+      }
+      if ('subtree' in value && typeof value.subtree !== 'boolean') {
+        issues.push(
+          inspectionQueryIssue(
+            'subtree',
+            'subtree',
+            'expected a boolean subtree value',
+          ),
+        )
+      }
+      return issues
+    }
     case 'simplify-preview': {
       validateScopedInspectionQuery(value, null, issues)
       return issues
@@ -20616,6 +20985,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
   geometry: ['kind', 'groupId', 'partId', 'includeDescendants', 'rankBy', 'cursor'],
   'simplify-preview': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
+  'delete-group-preview': ['kind', 'groupId', 'subtree'],
   'primitive-segments-preview': [
     'kind',
     'groupId',

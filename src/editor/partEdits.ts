@@ -17,7 +17,10 @@
  *
  * `deleteEmptyGroup` is the safe default for hierarchy cleanup: it refuses
  * nonempty groups, authored keys, Shared Rig controls and linked-instance
- * nodes before routing the actual removal through `deleteNode`.
+ * nodes before routing the actual removal through `deleteNode`. Callers that
+ * deliberately remove a populated assembly opt in with `deleteGroup(..., {
+ * subtree: true })`; the shared inventory in `deleteGroupInventory` powers
+ * both the editor impact prompt and the MCP `delete-group-preview` query.
  */
 
 import {
@@ -149,71 +152,203 @@ export function directChildNodeIds(
   ]
 }
 
+/** Options for {@link deleteGroup}. */
+export interface DeleteGroupOptions {
+  /**
+   * Remove the whole subtree instead of enforcing the empty-only default.
+   * Omitted or `false` keeps the aff.1 behavior and rejects a populated
+   * group with `group-not-empty`.
+   */
+  subtree?: boolean
+}
+
+/** Shared descendant inventory used by impact previews and deletions. */
+export interface DeleteGroupInventory {
+  /** The target group id, followed by every descendant group id in document order. */
+  groupIds: string[]
+  /** Every part inside the target subtree, in document order. */
+  partIds: string[]
+  /** Number of faces carried by the removed parts. */
+  faceCount: number
+  /** Unique clips with at least one track targeting a removed node. */
+  clipIds: string[]
+  /** Number of tracks removed from clips. */
+  trackCount: number
+  /** Total authored keys on those removed tracks. */
+  keyCount: number
+  /**
+   * Texture records owned by removed parts. Each is either removed (no
+   * surviving face uses it) or re-owned by the first surviving referencing
+   * part, matching {@link deleteNode}.
+   */
+  textureIds: string[]
+}
+
 /**
- * Why an existing group cannot be deleted by {@link deleteEmptyGroup}, or
- * null when the empty-only delete is allowed. Identity and direct children
- * are resolved first, then authored keys, Shared Rig membership and linked
- * instance mappings are protected so no reference or animation is silently
- * orphaned. Unknown ids and parts are rejected by the caller-owned identity
- * check, mirroring the other group commands.
+ * Inventory the nodes and tracks a group deletion would remove. With
+ * `subtree` false this is just the group itself; with true it follows nested
+ * groups and their parts. Unknown ids return an inventory containing only
+ * the requested id with zero parts, so callers own the unknown-group
+ * rejection. Read-only and deterministic in document order.
  */
-export function emptyGroupDeletionBlock(
+export function deleteGroupInventory(
   document: ProjectDocument,
   groupId: string,
+  subtree = false,
+): DeleteGroupInventory {
+  const group = document.groups.find((candidate) => candidate.id === groupId)
+  if (group === undefined) {
+    return {
+      groupIds: [],
+      partIds: [],
+      faceCount: 0,
+      clipIds: [],
+      trackCount: 0,
+      keyCount: 0,
+      textureIds: [],
+    }
+  }
+
+  const subtreeIds = subtree ? collectGroupSubtree(document, groupId) : null
+  const groupIds =
+    subtreeIds === null
+      ? [groupId]
+      : document.groups
+          .filter((candidate) => subtreeIds.has(candidate.id))
+          .map((candidate) => candidate.id)
+  const groupIdSet = new Set(groupIds)
+  const parts = document.parts.filter(
+    (part) =>
+      part.parentGroupId !== null && groupIdSet.has(part.parentGroupId),
+  )
+  const removedNodeIds = new Set<string>([
+    ...groupIds,
+    ...parts.map((part) => part.id),
+  ])
+
+  const clipIds: string[] = []
+  let trackCount = 0
+  let keyCount = 0
+  for (const clip of document.clips) {
+    const removedTracks = clip.tracks.filter((track) =>
+      removedNodeIds.has(track.nodeId),
+    )
+    if (removedTracks.length === 0) {
+      continue
+    }
+    clipIds.push(clip.id)
+    trackCount += removedTracks.length
+    keyCount += removedTracks.reduce((sum, track) => sum + track.keys.length, 0)
+  }
+
+  return {
+    groupIds,
+    partIds: parts.map((part) => part.id),
+    faceCount: parts.reduce((sum, part) => sum + part.mesh.faces.length, 0),
+    clipIds,
+    trackCount,
+    keyCount,
+    textureIds: document.textures
+      .filter((texture) =>
+        parts.some((part) => part.id === texture.ownerPartId),
+      )
+      .map((texture) => texture.id),
+  }
+}
+
+/**
+ * Why an existing group cannot be deleted, or null when the requested mode
+ * is allowed. Empty-only resolves direct children and protects keys before
+ * the Shared Rig and linked-instance checks. Subtree mode deliberately
+ * removes descendant tracks but still refuses a group whose subtree contains
+ * a Shared Rig control or linked-instance node, because those external
+ * references cannot be preserved across the removal. Unknown ids and parts
+ * are rejected by the caller-owned identity check, mirroring the other group
+ * commands.
+ */
+export function deleteGroupDeletionBlock(
+  document: ProjectDocument,
+  groupId: string,
+  subtree = false,
 ): { code: Exclude<DeleteEmptyGroupFailureCode, 'unknown-group'>; message: string } | null {
   const group = document.groups.find((candidate) => candidate.id === groupId)
   if (group === undefined) {
     return null
   }
 
-  const children = directChildNodeIds(document, groupId)
-  if (children.length > 0) {
-    return {
-      code: 'group-not-empty',
-      message: `Cannot delete group "${group.name}": it still contains ${children.length} direct ${
-        children.length === 1 ? 'child' : 'children'
-      }`,
-    }
-  }
-
-  for (const clip of document.clips) {
-    const track = clip.tracks.find((candidate) => candidate.nodeId === groupId)
-    if (track !== undefined && track.keys.length > 0) {
+  if (!subtree) {
+    const children = directChildNodeIds(document, groupId)
+    if (children.length > 0) {
       return {
-        code: 'keyed-target',
-        message: `Cannot delete keyed group "${group.name}": remove its ${track.keys.length} animation ${
-          track.keys.length === 1 ? 'key' : 'keys'
-        } in clip "${clip.name}" first`,
+        code: 'group-not-empty',
+        message: `Cannot delete group "${group.name}": it still contains ${children.length} direct ${
+          children.length === 1 ? 'child' : 'children'
+        }`,
+      }
+    }
+
+    for (const clip of document.clips) {
+      const track = clip.tracks.find((candidate) => candidate.nodeId === groupId)
+      if (track !== undefined && track.keys.length > 0) {
+        return {
+          code: 'keyed-target',
+          message: `Cannot delete keyed group "${group.name}": remove its ${track.keys.length} animation ${
+            track.keys.length === 1 ? 'key' : 'keys'
+          } in clip "${clip.name}" first`,
+        }
       }
     }
   }
+
+  const inventory = deleteGroupInventory(document, groupId, subtree)
+  const removedNodeIds = new Set<string>([
+    ...inventory.groupIds,
+    ...inventory.partIds,
+  ])
+  const removedPartIds = new Set(inventory.partIds)
+  const removedFaceIds = new Set(
+    document.parts
+      .filter((part) => removedPartIds.has(part.id))
+      .flatMap((part) => part.mesh.faces.map((face) => face.id)),
+  )
 
   const rig = document.sharedRig
   if (rig !== undefined) {
     const control = rig.controls.find(
       (candidate) =>
-        candidate.groupId === groupId || rig.rootGroupId === groupId,
+        removedNodeIds.has(candidate.groupId) ||
+        removedNodeIds.has(rig.rootGroupId),
     )
     if (control !== undefined) {
       return {
         code: 'delete-group-rig-member',
-        message: `Cannot delete group "${group.name}": it is Shared Rig control "${control.bindingName}" of "${rig.exportNamespace}"`,
+        message: subtree
+          ? `Cannot delete group "${group.name}": its subtree contains Shared Rig control "${control.bindingName}" of "${rig.exportNamespace}"`
+          : `Cannot delete group "${group.name}": it is Shared Rig control "${control.bindingName}" of "${rig.exportNamespace}"`,
       }
     }
   }
 
   const link = document.instanceLinks?.find(
     (candidate) =>
-      candidate.sourceGroupId === groupId ||
-      candidate.copyRootId === groupId ||
-      Object.prototype.hasOwnProperty.call(candidate.nodeIds, groupId) ||
-      Object.values(candidate.nodeIds).includes(groupId),
+      removedNodeIds.has(candidate.sourceGroupId) ||
+      removedNodeIds.has(candidate.copyRootId) ||
+      Object.entries(candidate.nodeIds).some(
+        ([sourceId, copyId]) =>
+          removedNodeIds.has(sourceId) || removedNodeIds.has(copyId),
+      ) ||
+      Object.entries(candidate.faceIds).some(
+        ([sourceFaceId, copyFaceId]) =>
+          removedFaceIds.has(sourceFaceId) || removedFaceIds.has(copyFaceId),
+      ),
   )
   if (link !== undefined) {
     return {
       code: 'linked-instance',
-      message: `Cannot delete group "${group.name}": it is referenced by a linked instance${
-        link.sourceGroupId === groupId ? ' as its source' : ''
+      message: `Cannot delete group "${group.name}": ${
+        subtree ? 'its subtree is' : 'it is'
+      } referenced by a linked instance${
+        removedNodeIds.has(link.sourceGroupId) ? ' as its source' : ''
       }; detach it with make-unique first`,
     }
   }
@@ -222,16 +357,31 @@ export function emptyGroupDeletionBlock(
 }
 
 /**
- * Delete one empty group after the shared policy and protection checks.
- * The group itself must exist; parts are rejected by the caller. Refuses
- * nonempty groups, keyed groups, Shared Rig controls and linked-instance
- * nodes with a typed {@link DeleteEmptyGroupError} before any change, then
- * routes through {@link deleteNode} so animation-track cleanup and the
- * one-undo-step session contract stay identical.
+ * Empty-only wrapper kept for callers and tests from aff.1. Equivalent to
+ * {@link deleteGroupDeletionBlock} with the default mode.
  */
-export function deleteEmptyGroup(
+export function emptyGroupDeletionBlock(
   document: ProjectDocument,
   groupId: string,
+): { code: Exclude<DeleteEmptyGroupFailureCode, 'unknown-group'>; message: string } | null {
+  return deleteGroupDeletionBlock(document, groupId, false)
+}
+
+/**
+ * Delete one group after the shared protection checks. The group itself
+ * must exist; parts are rejected by the caller. The default refuses nonempty
+ * groups, keyed groups, Shared Rig controls and linked-instance nodes with a
+ * typed {@link DeleteEmptyGroupError} before any change. `subtree: true`
+ * removes nested groups/parts and their tracks instead, while still refusing
+ * locked targets (at the policy layer), broken external references, Shared
+ * Rig conflicts and linked dependencies. Both modes route through
+ * {@link deleteNode} so texture ownership, track cleanup and the
+ * one-undo-step session contract stay identical.
+ */
+export function deleteGroup(
+  document: ProjectDocument,
+  groupId: string,
+  options: DeleteGroupOptions = {},
 ): ProjectDocument {
   if (!document.groups.some((group) => group.id === groupId)) {
     throw new DeleteEmptyGroupError(
@@ -240,12 +390,24 @@ export function deleteEmptyGroup(
     )
   }
 
-  const block = emptyGroupDeletionBlock(document, groupId)
+  const block = deleteGroupDeletionBlock(
+    document,
+    groupId,
+    options.subtree === true,
+  )
   if (block !== null) {
     throw new DeleteEmptyGroupError(block.code, block.message)
   }
 
   return deleteNode(document, groupId)
+}
+
+/** Delete one empty group; equivalent to {@link deleteGroup} with the default. */
+export function deleteEmptyGroup(
+  document: ProjectDocument,
+  groupId: string,
+): ProjectDocument {
+  return deleteGroup(document, groupId, { subtree: false })
 }
 
 /**
@@ -328,7 +490,20 @@ export function deleteNode(
     return tracks.length === clip.tracks.length ? clip : { ...clip, tracks }
   })
 
-  return { ...document, groups, parts, textures, clips }
+  return {
+    ...document,
+    groups,
+    parts,
+    textures,
+    clips,
+    ...(document.recipes === undefined
+      ? {}
+      : {
+          recipes: document.recipes.filter(
+            (recipe) => !deletedPartIds.has(recipe.partId),
+          ),
+        }),
+  }
 }
 
 /**
@@ -417,6 +592,14 @@ export function renameNodeEdit(nodeId: string, name: string): DocumentEdit {
 /** Session-compatible edit for {@link deleteNode}. */
 export function deleteNodeEdit(nodeId: string): DocumentEdit {
   return (document) => deleteNode(document, nodeId)
+}
+
+/** Session-compatible edit for {@link deleteGroup} in the requested mode. */
+export function deleteGroupEdit(
+  groupId: string,
+  options: DeleteGroupOptions = {},
+): DocumentEdit {
+  return (document) => deleteGroup(document, groupId, options)
 }
 
 /** Session-compatible edit for {@link deleteEmptyGroup}. */

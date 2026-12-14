@@ -40,12 +40,14 @@ import {
   mirrorPart,
   type MirrorAxis,
 } from './editor/copyPart'
+import { confirmDeleteGroupImpact } from './editor/deleteGroupPrompt'
 import {
+  deleteGroupInventory,
   groupSiblingsEdit,
   renameNodeEdit,
 } from './editor/partEdits'
 import {
-  deleteEmptyGroupWithPolicy,
+  deleteGroupWithPolicy,
   deletePartsWithPolicy,
   nodeLockedBlock,
   type EditPolicyBlock,
@@ -5281,16 +5283,47 @@ export default function App() {
           return
         }
 
-        // Empty-only group deletion goes through the shared policy so a
-        // session lock blocks it with no history step; the helper refuses
-        // nonempty groups, keys, rig members and linked instances before
-        // any change and its message becomes the status line.
+        // The shared descendant inventory drives the impact prompt; the
+        // empty-only default keeps refusing a keyed, rigged or linked group,
+        // while a populated assembly requires an explicit subtree request.
+        const inventory = deleteGroupInventory(document, groupId, true)
+        const populated =
+          inventory.groupIds.length > 1 || inventory.partIds.length > 0
+        if (populated) {
+          const lockedNodeIds = [
+            ...inventory.groupIds,
+            ...inventory.partIds,
+          ].filter((nodeId) => isPartLocked(nodeId, partViewState))
+          if (lockedNodeIds.length > 0) {
+            setStatus(
+              lockedNodeIds.length === 1
+                ? 'Unlock the node inside the group before deleting it'
+                : `Unlock ${lockedNodeIds.length} nodes inside the group before deleting`,
+            )
+            return
+          }
+
+          const confirmed = confirmDeleteGroupImpact(
+            group.name,
+            inventory,
+            (message) => window.confirm(message),
+          )
+          if (!confirmed) {
+            setStatus('Delete cancelled')
+            return
+          }
+        }
+
+        // Group deletion goes through the shared policy so a session lock
+        // blocks it with no history step; the helper refuses protected
+        // references before any change and its message becomes the status.
         const outcome: { block: EditPolicyBlock | null } = { block: null }
         const applied = session.apply((current) => {
-          const result = deleteEmptyGroupWithPolicy(
+          const result = deleteGroupWithPolicy(
             current,
             groupId,
             partViewState,
+            { subtree: populated },
           )
           if (!result.ok) {
             outcome.block = result.block
@@ -5312,7 +5345,11 @@ export default function App() {
           setSelectedGroupId(null)
           setSelectedPartIds([])
           setSelectedFaceIds([])
-          setStatus(`Deleted group ${group.name} · Cmd/Ctrl+Z to undo`)
+          setStatus(
+            populated
+              ? `Deleted ${group.name} (${inventory.partIds.length} parts, ${inventory.trackCount} tracks) · Cmd/Ctrl+Z to undo`
+              : `Deleted group ${group.name} · Cmd/Ctrl+Z to undo`,
+          )
         }
         return
       }

@@ -30,7 +30,12 @@ import {
   type PartViewState,
 } from './editability'
 import { collectGroupPartIds, findNode } from './groupNodes'
-import { deleteEmptyGroup, deleteNode } from './partEdits'
+import {
+  deleteGroup,
+  deleteGroupInventory,
+  deleteNode,
+  type DeleteGroupOptions,
+} from './partEdits'
 
 /** A part (or parts) protected by a session lock from the requested edit. */
 export interface PartLockedBlock {
@@ -245,29 +250,65 @@ export function deletePartsWithPolicy(
 }
 
 /**
- * Delete one empty group through the shared policy. A session lock on the
- * group id itself blocks it, exactly as socket creation treats a locked
- * group; empty groups contain no parts, so descendant lock resolution adds
- * nothing. Protection of children, keys, rig membership and linked
- * mappings stays in `deleteEmptyGroup`, and the caller maps its typed
- * refusal to its own feedback.
+ * Delete one group through the shared policy. The default empty-only mode
+ * checks a session lock on the group id itself, exactly as socket creation
+ * treats a locked group. Subtree mode resolves the shared descendant
+ * inventory and refuses when any descendant part or group is locked, so a
+ * recursive removal can never delete protected work. Protection of direct
+ * children, keys, rig membership and linked mappings stays in `deleteGroup`,
+ * and the caller maps its typed refusal to its own feedback.
  */
+export function deleteGroupWithPolicy(
+  document: ProjectDocument,
+  groupId: string,
+  viewState: PartViewState,
+  options: DeleteGroupOptions = {},
+): EditPolicyResult<ProjectDocument> {
+  const group = document.groups.find((candidate) => candidate.id === groupId)
+  if (group !== undefined) {
+    if (options.subtree === true) {
+      const inventory = deleteGroupInventory(document, groupId, true)
+      const lockedNodeIds = [...inventory.groupIds, ...inventory.partIds].filter(
+        (nodeId) => isPartLocked(nodeId, viewState),
+      )
+      if (lockedNodeIds.length > 0) {
+        return {
+          ok: false,
+          block: {
+            kind: 'part-locked',
+            partIds: lockedNodeIds,
+            message:
+              lockedNodeIds.length === 1
+                ? `node "${lockedNodeIds[0]}" inside group "${group.id}" is locked`
+                : `${lockedNodeIds.length} nodes inside group "${group.id}" are locked`,
+          },
+        }
+      }
+    } else if (isPartLocked(group.id, viewState)) {
+      return {
+        ok: false,
+        block: {
+          kind: 'part-locked',
+          partIds: [group.id],
+          message: `group "${group.id}" is locked`,
+        },
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    value: deleteGroup(document, groupId, options),
+  }
+}
+
+/** Empty-only wrapper kept for editor call sites from aff.1. */
 export function deleteEmptyGroupWithPolicy(
   document: ProjectDocument,
   groupId: string,
   viewState: PartViewState,
 ): EditPolicyResult<ProjectDocument> {
-  const group = document.groups.find((candidate) => candidate.id === groupId)
-  if (group !== undefined && isPartLocked(group.id, viewState)) {
-    return {
-      ok: false,
-      block: {
-        kind: 'part-locked',
-        partIds: [group.id],
-        message: `group "${group.id}" is locked`,
-      },
-    }
-  }
-
-  return { ok: true, value: deleteEmptyGroup(document, groupId) }
+  return deleteGroupWithPolicy(document, groupId, viewState, {
+    subtree: false,
+  })
 }

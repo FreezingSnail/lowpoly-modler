@@ -397,6 +397,8 @@ describe('generated MCP apply_edits schema', () => {
       'wrap-around',
       'add-mesh',
       'create-shape',
+      'update-annular-recipe',
+      'bake-recipe',
       'create-surface',
       'delete-group',
     ])
@@ -1761,6 +1763,19 @@ describe('generated MCP apply_edits schema', () => {
           segments: 8,
           rings: 6,
           smoothShading: true,
+        },
+        {
+          type: 'update-annular-recipe',
+          partId: 'part-annular',
+          innerRadius: 1,
+          outerRadius: 3,
+          height: 1,
+          spanDegrees: 360,
+          segments: 8,
+        },
+        {
+          type: 'bake-recipe',
+          partId: 'part-annular',
         },
         {
           type: 'create-surface',

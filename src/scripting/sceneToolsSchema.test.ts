@@ -573,6 +573,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/changesQuery',
       '#/$defs/geometryQuery',
       '#/$defs/simplifyPreviewQuery',
+      '#/$defs/deleteGroupPreviewQuery',
       '#/$defs/primitiveSegmentsPreviewQuery',
       '#/$defs/exportBudgetQuery',
       '#/$defs/nodeMetadataQuery',
@@ -1000,6 +1001,28 @@ describe('MCP scene tool schema', () => {
     ])
     expect(inspect.description).toContain('simplify-preview')
     expect(inspect.inputSchema.description).toContain('simplify-preview')
+    const deleteGroupPreviewQuery = object(
+      definitions.deleteGroupPreviewQuery,
+    )
+    expect(deleteGroupPreviewQuery.required).toEqual(['kind', 'groupId'])
+    expect(deleteGroupPreviewQuery.additionalProperties).toBe(false)
+    expect(
+      object(object(deleteGroupPreviewQuery.properties).kind).const,
+    ).toBe('delete-group-preview')
+    expect(
+      object(object(deleteGroupPreviewQuery.properties).groupId).$ref,
+    ).toBe('#/$defs/referenceId')
+    expect(
+      object(object(deleteGroupPreviewQuery.properties).subtree).type,
+    ).toBe('boolean')
+    expect(Object.keys(object(deleteGroupPreviewQuery.properties))).toEqual([
+      'kind',
+      'groupId',
+      'subtree',
+    ])
+    expect(inspect.inputSchema.description).toContain(
+      'delete-group-preview',
+    )
     expect(MAX_SIMPLIFY_PREVIEW_PARTS).toBe(512)
     expect(MAX_SIMPLIFY_PAGE_BYTES).toBe(4000)
     expect(MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS).toBe(512)
@@ -1204,6 +1227,8 @@ describe('MCP scene tool schema', () => {
       'wrapAround',
       'addMesh',
       'createShape',
+      'updateAnnularRecipe',
+      'bakeRecipe',
       'createSurface',
       'deleteGroup',
     ])

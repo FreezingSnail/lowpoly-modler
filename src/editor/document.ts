@@ -584,6 +584,111 @@ export interface PartRecord extends NodeRecord {
   mesh: Mesh
 }
 
+/** Versioned generator families that may own editable geometry. */
+export const PROCEDURAL_RECIPE_KINDS = ['annular-sector'] as const
+export type ProceduralRecipeKind = (typeof PROCEDURAL_RECIPE_KINDS)[number]
+
+/** Supported recipe schema versions, per kind. */
+export const ANNULAR_RECIPE_VERSION = 1
+export const PROCEDURAL_RECIPE_VERSIONS = {
+  'annular-sector': ANNULAR_RECIPE_VERSION,
+} as const
+
+/**
+ * One normalized radial/axial annular cross-section point (VUB.4 recipe
+ * payload). Radial 0 = innerRadius and 1 = outerRadius; axial 0 =
+ * -height/2 and 1 = +height/2.
+ */
+export interface AnnularRecipeContourPoint {
+  radial: number
+  axial: number
+}
+
+/**
+ * Declarative annular-sector parameters owned by one recipe. Values are
+ * the normalized generator inputs, including a canonicalized contour;
+ * display material and transforms stay on the ordinary part record.
+ */
+export interface AnnularRecipeParams {
+  innerRadius: number
+  outerRadius: number
+  height: number
+  spanDegrees: number
+  segments: number
+  /** Bounded simple closed contour; absent keeps the rectangular section. */
+  contour?: AnnularRecipeContourPoint[]
+  /** Smooth-shading opt-in used for band faces when regenerating. */
+  smoothShading?: boolean
+}
+
+/**
+ * IDs a recipe owns. `vertexIds`/`faceIds` describe the generated mesh in
+ * document order; a change to either set is topology drift. Kept separate
+ * from `partId` so later families can own multiple parts.
+ */
+export interface RecipeOwnership {
+  partId: string
+  vertexIds: string[]
+  faceIds: string[]
+}
+
+/** One versioned, opt-in procedural generator record (VUB.4). */
+export interface AnnularRecipeRecord {
+  kind: 'annular-sector'
+  version: typeof ANNULAR_RECIPE_VERSION
+  /** Part whose resolved mesh this recipe regenerates. */
+  partId: string
+  params: AnnularRecipeParams
+  ownership: RecipeOwnership
+  /** FNV-1a 64-bit hexadecimal digest of the resolved geometry. */
+  signature: string
+}
+
+/** Any persisted recipe record; currently the annular family only. */
+export type ProceduralRecipeRecord = AnnularRecipeRecord
+
+/** Deep-copy one recipe record (contour and ownership arrays cloned). */
+export function cloneProceduralRecipe(
+  recipe: ProceduralRecipeRecord,
+): ProceduralRecipeRecord {
+  return {
+    kind: recipe.kind,
+    version: recipe.version,
+    partId: recipe.partId,
+    params: {
+      innerRadius: recipe.params.innerRadius,
+      outerRadius: recipe.params.outerRadius,
+      height: recipe.params.height,
+      spanDegrees: recipe.params.spanDegrees,
+      segments: recipe.params.segments,
+      ...(recipe.params.contour === undefined
+        ? {}
+        : {
+            contour: recipe.params.contour.map((point) => ({
+              radial: point.radial,
+              axial: point.axial,
+            })),
+          }),
+      ...(recipe.params.smoothShading === undefined
+        ? {}
+        : { smoothShading: recipe.params.smoothShading }),
+    },
+    ownership: {
+      partId: recipe.ownership.partId,
+      vertexIds: [...recipe.ownership.vertexIds],
+      faceIds: [...recipe.ownership.faceIds],
+    },
+    signature: recipe.signature,
+  }
+}
+
+/** Deep-copy every recipe record. */
+export function cloneProceduralRecipes(
+  recipes: readonly ProceduralRecipeRecord[],
+): ProceduralRecipeRecord[] {
+  return recipes.map(cloneProceduralRecipe)
+}
+
 /**
  * How a texture image participates in the document.
  *
@@ -1038,6 +1143,14 @@ export interface ProjectDocument {
    * never delete the materialized copy geometry.
    */
   instanceLinks?: InstanceLinkRecord[]
+  /**
+   * Opt-in procedural generator records (VUB.4). Omitted in older projects
+   * and for ordinary geometry; absence means no recipes. Only formatVersion
+   * 24 manifests carry it. A recipe's signature describes the geometry it
+   * last generated, so authored mesh edits make it stale without making the
+   * document invalid.
+   */
+  recipes?: ProceduralRecipeRecord[]
 }
 
 export interface CreateProjectOptions {
@@ -1055,6 +1168,7 @@ export interface CreateProjectOptions {
   assetExtras?: JsonRecord
   presentation?: ProjectPresentation
   instanceLinks?: InstanceLinkRecord[]
+  recipes?: ProceduralRecipeRecord[]
 }
 
 export interface CreateNodeOptions {
@@ -1134,6 +1248,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     ...(options.instanceLinks === undefined
       ? {}
       : { instanceLinks: cloneInstanceLinks(options.instanceLinks) }),
+    ...(options.recipes === undefined
+      ? {}
+      : { recipes: cloneProceduralRecipes(options.recipes) }),
   }
 }
 
@@ -2364,6 +2481,232 @@ function validateImportedImageSource(
   }
 }
 
+const RECIPE_SIGNATURE_PATTERN = /^[0-9a-f]{16}$/
+
+function validateAnnularRecipeParams(
+  params: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(params)) {
+    pushIssue(issues, path, 'expected an annular recipe params object')
+    return
+  }
+  for (const key of Object.keys(params)) {
+    if (
+      key !== 'innerRadius' &&
+      key !== 'outerRadius' &&
+      key !== 'height' &&
+      key !== 'spanDegrees' &&
+      key !== 'segments' &&
+      key !== 'contour' &&
+      key !== 'smoothShading'
+    ) {
+      pushIssue(issues, `${path}.${key}`, `unknown annular recipe field "${key}"`)
+    }
+  }
+  const positive = (field: 'innerRadius' | 'outerRadius' | 'height'): number | null => {
+    const fieldValue = params[field]
+    if (typeof fieldValue !== 'number' || !Number.isFinite(fieldValue) || fieldValue <= 0) {
+      pushIssue(issues, `${path}.${field}`, 'expected a finite number greater than 0')
+      return null
+    }
+    return fieldValue
+  }
+  const innerRadius = positive('innerRadius')
+  const outerRadius = positive('outerRadius')
+  positive('height')
+  if (innerRadius !== null && outerRadius !== null && !(outerRadius > innerRadius)) {
+    pushIssue(
+      issues,
+      `${path}.outerRadius`,
+      `expected outerRadius greater than innerRadius (${innerRadius})`,
+    )
+  }
+  const span = params.spanDegrees
+  if (
+    typeof span !== 'number' ||
+    !Number.isFinite(span) ||
+    span <= 0 ||
+    span > 360
+  ) {
+    pushIssue(issues, `${path}.spanDegrees`, 'expected a finite number in (0, 360]')
+  }
+  const segments = params.segments
+  if (
+    typeof segments !== 'number' ||
+    !Number.isSafeInteger(segments) ||
+    segments < 1 ||
+    segments > 256
+  ) {
+    pushIssue(issues, `${path}.segments`, 'expected a safe integer in 1-256')
+  } else if (
+    typeof span === 'number' &&
+    Number.isFinite(span) &&
+    span > 0 &&
+    !(span / segments < 180)
+  ) {
+    pushIssue(
+      issues,
+      `${path}.segments`,
+      'expected each angular interval strictly below 180 degrees',
+    )
+  }
+  if (params.smoothShading !== undefined && typeof params.smoothShading !== 'boolean') {
+    pushIssue(issues, `${path}.smoothShading`, 'expected a boolean')
+  }
+  const contour = params.contour
+  if (contour === undefined) {
+    return
+  }
+  if (!Array.isArray(contour)) {
+    pushIssue(issues, `${path}.contour`, 'expected an array of { radial, axial } points')
+    return
+  }
+  if (contour.length < 3 || contour.length > 32) {
+    pushIssue(issues, `${path}.contour`, 'expected 3-32 contour points')
+  }
+  contour.forEach((point, index) => {
+    const pointPath = `${path}.contour[${index}]`
+    if (!isRecord(point)) {
+      pushIssue(issues, pointPath, 'expected a { radial, axial } point')
+      return
+    }
+    for (const key of Object.keys(point)) {
+      if (key !== 'radial' && key !== 'axial') {
+        pushIssue(issues, `${pointPath}.${key}`, `unknown contour field "${key}"`)
+      }
+    }
+    for (const axis of ['radial', 'axial'] as const) {
+      const coordinate = point[axis]
+      if (
+        typeof coordinate !== 'number' ||
+        !Number.isFinite(coordinate) ||
+        coordinate < 0 ||
+        coordinate > 1
+      ) {
+        pushIssue(issues, `${pointPath}.${axis}`, 'expected a finite number in 0..1')
+      }
+    }
+  })
+}
+
+/**
+ * Validate the opt-in procedural recipe array without touching any part.
+ * Shared by the document validator and the manifest codec so malformed
+ * recipes fail before a document is constructed.
+ */
+export function validateProceduralRecipeRecords(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (value === undefined) {
+    return
+  }
+  if (!Array.isArray(value)) {
+    pushIssue(issues, path, 'expected an array of procedural recipes')
+    return
+  }
+  const recipePartIds = new Set<string>()
+  value.forEach((recipe, index) => {
+    const recipePath = `${path}[${index}]`
+    if (!isRecord(recipe)) {
+      pushIssue(issues, recipePath, 'expected a procedural recipe object')
+      return
+    }
+    for (const key of Object.keys(recipe)) {
+      if (
+        key !== 'kind' &&
+        key !== 'version' &&
+        key !== 'partId' &&
+        key !== 'params' &&
+        key !== 'ownership' &&
+        key !== 'signature'
+      ) {
+        pushIssue(issues, `${recipePath}.${key}`, `unknown procedural recipe field "${key}"`)
+      }
+    }
+    if (!PROCEDURAL_RECIPE_KINDS.includes(recipe.kind as ProceduralRecipeKind)) {
+      pushIssue(
+        issues,
+        `${recipePath}.kind`,
+        `expected a supported recipe kind (${PROCEDURAL_RECIPE_KINDS.join(', ')})`,
+      )
+    }
+    const kind = recipe.kind as ProceduralRecipeKind
+    if (kind === 'annular-sector') {
+      if (recipe.version !== ANNULAR_RECIPE_VERSION) {
+        pushIssue(
+          issues,
+          `${recipePath}.version`,
+          `expected annulus recipe version ${ANNULAR_RECIPE_VERSION}`,
+        )
+      }
+    }
+    if (!validateId(recipe.partId, `${recipePath}.partId`, issues)) {
+      return
+    }
+    if (recipePartIds.has(recipe.partId)) {
+      pushIssue(
+        issues,
+        `${recipePath}.partId`,
+        `duplicate recipe for part "${recipe.partId}"`,
+      )
+    }
+    recipePartIds.add(recipe.partId)
+    if (!isRecord(recipe.ownership)) {
+      pushIssue(issues, `${recipePath}.ownership`, 'expected an ownership object')
+    } else {
+      const ownership = recipe.ownership
+      for (const key of Object.keys(ownership)) {
+        if (key !== 'partId' && key !== 'vertexIds' && key !== 'faceIds') {
+          pushIssue(
+            issues,
+            `${recipePath}.ownership.${key}`,
+            `unknown ownership field "${key}"`,
+          )
+        }
+      }
+      if (ownership.partId !== recipe.partId) {
+        pushIssue(
+          issues,
+          `${recipePath}.ownership.partId`,
+          'expected the ownership partId to match the recipe partId',
+        )
+      }
+      for (const field of ['vertexIds', 'faceIds'] as const) {
+        const ids = ownership[field]
+        if (!Array.isArray(ids)) {
+          pushIssue(issues, `${recipePath}.ownership.${field}`, 'expected an array of ids')
+          continue
+        }
+        const seen = new Set<string>()
+        ids.forEach((id, idIndex) => {
+          const idPath = `${recipePath}.ownership.${field}[${idIndex}]`
+          if (!validateId(id, idPath, issues)) {
+            return
+          }
+          if (seen.has(id)) {
+            pushIssue(issues, idPath, `duplicate owned id "${id}"`)
+          }
+          seen.add(id)
+        })
+      }
+    }
+    if (typeof recipe.signature !== 'string' || !RECIPE_SIGNATURE_PATTERN.test(recipe.signature)) {
+      pushIssue(
+        issues,
+        `${recipePath}.signature`,
+        'expected a 16-character lowercase hexadecimal signature',
+      )
+    }
+    if (kind === 'annular-sector') {
+      validateAnnularRecipeParams(recipe.params, `${recipePath}.params`, issues)
+    }
+  })
+}
+
 /**
  * Validate a candidate document and return every problem found. An empty
  * array means the document is safe to use. Paths in issues point at the
@@ -3097,6 +3440,27 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       faceTextureRefs,
     )
   })
+
+  validateProceduralRecipeRecords(value.recipes, 'recipes', issues)
+  if (Array.isArray(value.recipes)) {
+    const recipePartIds = new Set<string>()
+    value.recipes.forEach((recipe, index) => {
+      if (!isRecord(recipe) || !isNonEmptyString(recipe.partId)) {
+        return
+      }
+      if (recipePartIds.has(recipe.partId)) {
+        return
+      }
+      recipePartIds.add(recipe.partId)
+      if (!partIds.has(recipe.partId)) {
+        pushIssue(
+          issues,
+          `recipes[${index}].partId`,
+          `references unknown part "${recipe.partId}"`,
+        )
+      }
+    })
+  }
 
   const textureIds = new Set<string>()
 

@@ -25,7 +25,10 @@ import {
   type MaterialRecord,
   cloneInstanceLinks,
   cloneProjectPresentation,
+  cloneProceduralRecipes,
+  validateProceduralRecipeRecords,
   type InstanceLinkRecord,
+  type ProceduralRecipeRecord,
   type ProjectPresentation,
   type Mesh,
   type NodeRecord,
@@ -98,14 +101,16 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * older versions omit and reject the field explicitly. Version 23 adds
  * the optional shading profile (`grain` record and camera
  * `directionSpace` inside `presentation`, P02); older versions omit
- * and reject those fields explicitly.
+ * and reject those fields explicitly. Version 24 adds opt-in procedural
+ * recipe records (`recipes`, VUB.4); older versions omit and reject the
+ * field explicitly, so ordinary projects stay byte-identical below it.
  */
-export const PROJECT_FORMAT_VERSION = 23
+export const PROJECT_FORMAT_VERSION = 24
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -168,6 +173,12 @@ export interface ProjectManifest {
    * the field explicitly.
    */
   instanceLinks?: InstanceLinkRecord[]
+  /**
+   * Opt-in procedural generator records (VUB.4). Only version 24
+   * manifests written by this codec carry it; older versions reject the
+   * field explicitly. Absence means ordinary editable geometry.
+   */
+  recipes?: ProceduralRecipeRecord[]
   /**
    * Imported glTF `asset.extras` source contract. Only version 7 manifests
    * written by this codec carry it; older versions reject the field.
@@ -879,6 +890,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 20 ||
     formatVersion === 21 ||
     formatVersion === 22 ||
+    formatVersion === 23 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1022,6 +1034,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 20 ||
     formatVersion === 21 ||
     formatVersion === 22 ||
+    formatVersion === 23 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1533,6 +1546,17 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     }
   }
 
+  if (value.recipes !== undefined) {
+    if (knownFormatVersion && formatVersion < 24) {
+      pushIssue(
+        issues,
+        'recipes',
+        `procedural recipes require formatVersion 24, received ${formatVersion}`,
+      )
+    }
+    validateProceduralRecipeRecords(value.recipes, 'recipes', issues)
+  }
+
   if (value.cameras !== undefined) {
     if (knownFormatVersion && formatVersion < 12) {
       pushIssue(
@@ -1817,7 +1841,11 @@ export function serializeProjectManifest(
     document.presentation?.grain !== undefined ||
     document.presentation?.directionSpace !== undefined
 
-  const formatVersion: ProjectFormatVersion = hasShadingProfile
+  const hasRecipes = (document.recipes?.length ?? 0) > 0
+
+  const formatVersion: ProjectFormatVersion = hasRecipes
+    ? 24
+    : hasShadingProfile
     ? 23
     : hasGlow
     ? 22
@@ -1971,6 +1999,9 @@ export function serializeProjectManifest(
     ...(formatVersion >= 18 && document.instanceLinks !== undefined
       ? { instanceLinks: cloneInstanceLinks(document.instanceLinks) }
       : {}),
+    ...(formatVersion >= 24 && document.recipes !== undefined
+      ? { recipes: cloneProceduralRecipes(document.recipes) }
+      : {}),
   }
 }
 
@@ -2098,6 +2129,9 @@ export function parseProjectManifest(
     ...(manifest.instanceLinks === undefined
       ? {}
       : { instanceLinks: cloneInstanceLinks(manifest.instanceLinks) }),
+    ...(manifest.recipes === undefined
+      ? {}
+      : { recipes: cloneProceduralRecipes(manifest.recipes) }),
   }
 
   const documentIssues = validateProjectDocument(document)

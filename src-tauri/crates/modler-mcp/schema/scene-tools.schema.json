@@ -4,7 +4,7 @@
     {
       "name": "inspect_scene",
       "title": "Inspect open scene",
-      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: {query:{kind:\"summary\"}} returns revision, selection counts and part/group/face/paintable/clip totals with one bounded group-count page and a cursor, without face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected rows in document order with allowlisted fields; ids are always returned. A geometry query returns ranked polygon/triangle/vertex budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates; it never deletes or simplifies anything. A simplify-preview query and a primitive-segments-preview query return read-only before/after counts per part (echo previewRevision to apply via simplify-parts or set-primitive-segments). An export-budget query returns decoded-GLB-equal model-only counts without encoding. A node-metadata query returns one node's cloned extras (or null). A materials query pages named materials with effective flags and usage counts. A changes query returns the bounded delta since sinceRevision with a revision-pinned cursor; when it cannot be expressed it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object: revision, selection, groups, parts and faces with stable ids, local transforms, bounds, base colours, texture ids and per-face paintable flags. Other {query} pages cover clips, keys, one face-paint mapping and paint bounds, intersections, the declared Shared Rig controls, and one part's vertices, canonical edges or ordered face loops (part-topology), and linked instance records with current/stale/broken status (instances). A lighting query accepts exactly {kind:\"lighting\"} and returns authored present-only and effective resolved lighting, including point-light ids, bounded by the light list with no geometry rows. Full per-kind fields and worked examples: get_modeling_reference topic=query. Initialize and tools/list work while Modler is closed; scene calls connect automatically to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
+      "description": "Read-only inspection of the project currently open in Modler. Prefer the compact summary first: {query:{kind:\"summary\"}} returns revision, selection counts and part/group/face/paintable/clip totals with one bounded group-count page and a cursor, without face rows. Scoped parts and faces queries ({query:{kind:\"parts\"|\"faces\", groupId|partId, includeDescendants, fields, cursor}}) page projected rows in document order with allowlisted fields; ids are always returned. A geometry query returns ranked polygon/triangle/vertex budgets plus bounded duplicate-mesh, hidden-part and enclosed-part candidates; it never deletes or simplifies anything. A simplify-preview query and a primitive-segments-preview query return read-only before/after counts per part (echo previewRevision to apply via simplify-parts or set-primitive-segments). A delete-group-preview query returns group, part and affected-track counts with protected/locked blockers (echo its revision as previewRevision on a subtree delete-group). An export-budget query returns decoded-GLB-equal model-only counts without encoding. A node-metadata query returns one node's cloned extras (or null). A materials query pages named materials with effective flags and usage counts. A changes query returns the bounded delta since sinceRevision with a revision-pinned cursor; when it cannot be expressed it returns resyncRequired:true with a reason and empty lists, never ids from another project. With no arguments it returns the complete SceneInspection object: revision, selection, groups, parts and faces with stable ids, local transforms, bounds, base colours, texture ids and per-face paintable flags. Other {query} pages cover clips, keys, one face-paint mapping and paint bounds, intersections, the declared Shared Rig controls, and one part's vertices, canonical edges or ordered face loops (part-topology), and linked instance records with current/stale/broken status (instances). A lighting query accepts exactly {kind:\"lighting\"} and returns authored present-only and effective resolved lighting, including point-light ids, bounded by the light list with no geometry rows. Full per-kind fields and worked examples: get_modeling_reference topic=query. Initialize and tools/list work while Modler is closed; scene calls connect automatically to the open project as the same local user. If a project is unavailable the call returns app-unavailable.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -15,7 +15,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/inspect-scene.json",
         "title": "InspectSceneInput",
-        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. Prefer {query:{kind:\"summary\"}} first (revision, selection counts and totals, one bounded group-count page, no face rows). Parts and faces accept at most one of groupId/partId plus includeDescendants (group scope only) and an allowlisted fields list (omit=all, []=ids only; ids always returned, unknown fields rejected). The geometry query adds optional rankBy (default triangles) and returns ranked budgets with bounded duplicate-mesh, hidden-part and enclosed-part candidates; one cursor pages parts and groups in parallel. The simplify-preview query (at most 512 parts) returns read-only per-part before/after counts; echo its revision as previewRevision on simplify-parts. The primitive-segments-preview query requires segments (8, 16 or 32) and returns before/after counts with eligibility; echo previewRevision on set-primitive-segments. The export-budget query accepts exactly {kind:\"export-budget\"} (model-only counts without encoding; primitives are a cost proxy, not measured draw calls). The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns nodeKind, name and cloned extras (or null). The materials query accepts {kind:\"materials\"} plus an optional revision-pinned cursor. The changes query requires a nonnegative safe-integer sinceRevision, accepts an optional generation token and cursor, and returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists when the delta cannot be expressed. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean. The part-topology query requires an exact stored partId and an element (vertices, edges or faces). The lighting query accepts exactly {kind:\"lighting\"} and returns authored/effective lighting only, bounded by the light list. Per-kind fields and worked examples: get_modeling_reference topic=query.",
+        "description": "inspect_scene accepts an empty object for the full snapshot or exactly {query:object} for one summary, scoped parts/faces, clip, key, face-paint, intersections, shared-rig or part-topology page. Prefer {query:{kind:\"summary\"}} first (revision, selection counts and totals, one bounded group-count page, no face rows). Parts and faces accept at most one of groupId/partId plus includeDescendants (group scope only) and an allowlisted fields list (omit=all, []=ids only; ids always returned, unknown fields rejected). The geometry query adds optional rankBy (default triangles) and returns ranked budgets with bounded duplicate-mesh, hidden-part and enclosed-part candidates; one cursor pages parts and groups in parallel. The simplify-preview query (at most 512 parts) returns read-only per-part before/after counts; echo its revision as previewRevision on simplify-parts. A delete-group-preview query returns part, group and affected-track counts with protected/locked blockers; echo its revision as previewRevision on a subtree delete-group. The primitive-segments-preview query requires segments (8, 16 or 32) and returns before/after counts with eligibility; echo previewRevision on set-primitive-segments. The export-budget query accepts exactly {kind:\"export-budget\"} (model-only counts without encoding; primitives are a cost proxy, not measured draw calls). The node-metadata query accepts exactly {kind:\"node-metadata\", nodeId} and returns nodeKind, name and cloned extras (or null). The materials query accepts {kind:\"materials\"} plus an optional revision-pinned cursor. The changes query requires a nonnegative safe-integer sinceRevision, accepts an optional generation token and cursor, and returns resyncRequired:true with a reason (project-replaced, evicted-history or unknown-revision) and empty lists when the delta cannot be expressed. A query cursor is exactly {revision,offset} with safe integers and a positive offset. The clips query accepts an optional includeLibraryEligibility boolean. The part-topology query requires an exact stored partId and an element (vertices, edges or faces). The lighting query accepts exactly {kind:\"lighting\"} and returns authored/effective lighting only, bounded by the light list. Per-kind fields and worked examples: get_modeling_reference topic=query.",
         "type": "object",
         "properties": {
           "query": {
@@ -34,6 +34,7 @@
               { "$ref": "#/$defs/changesQuery" },
               { "$ref": "#/$defs/geometryQuery" },
               { "$ref": "#/$defs/simplifyPreviewQuery" },
+              { "$ref": "#/$defs/deleteGroupPreviewQuery" },
               { "$ref": "#/$defs/primitiveSegmentsPreviewQuery" },
               { "$ref": "#/$defs/exportBudgetQuery" },
               { "$ref": "#/$defs/nodeMetadataQuery" },
@@ -487,6 +488,20 @@
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
           },
+          "deleteGroupPreviewQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "groupId"],
+            "description": "Read-only delete-group impact preview for one existing group. subtree false or omitted mirrors the empty-only delete-group default and reports group-not-empty for a populated group; subtree true uses the same descendant inventory as the editor impact prompt and the recursive delete. Returns revision, groupId, subtree, exact groupCount, partCount, faceCount, textureCount, clipCount, trackCount and keyCount for the requested scope, bounded lockedNodeIds with an exact lockedNodeCount, protected-reference/lock blockers with display messages, and deletable (true only with no blocker and no lock). Echo the returned revision as previewRevision on a subtree delete-group. Unknown group ids fail unknown-group. Never mutates the document, revision, selection or undo history.",
+            "properties": {
+              "kind": { "const": "delete-group-preview" },
+              "groupId": { "$ref": "#/$defs/referenceId" },
+              "subtree": {
+                "type": "boolean",
+                "description": "Inventory the whole group subtree; false or omitted mirrors the empty-only delete-group default."
+              }
+            }
+          },
           "primitiveSegmentsPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
@@ -877,6 +892,12 @@
                 },
                 {
                   "$ref": "#/$defs/createShape"
+                },
+                {
+                  "$ref": "#/$defs/updateAnnularRecipe"
+                },
+                {
+                  "$ref": "#/$defs/bakeRecipe"
                 },
                 {
                   "$ref": "#/$defs/createSurface"
@@ -7728,7 +7749,10 @@
                     }
                   }
                 },
-                "description": "Optional simple closed radial/axial cross-section for \"annular-sector\": 3 to 32 {radial, axial} points normalized to the existing radii and height (radial 0 = innerRadius, 1 = outerRadius; axial 0 = -height/2, 1 = +height/2), each finite and inside 0..1. Omitted keeps the rectangular cross-section byte-identical. The contour must be a simple polygon with nonzero radial extent and area: duplicate consecutive points and zero area reject with degenerate-contour, a zero radial extent with degenerate-bore, and self-intersection (including collinear overlap) with self-intersecting-contour; out-of-range or non-finite coordinates reject with invalid-contour-radial / invalid-contour-axial on contour[i]. Clockwise input is reversed to canonical counter-clockwise order so every face winds outward; each contour edge becomes one band per angular interval (edges changing both radial and axial split deterministically into two triangles), the full-turn seam stays welded and each partial end gets one flat contour ngon cap."
+                "description": "Optional 3-32 point simple closed {radial, axial} contour for \"annular-sector\", normalized to the radii and height and canonicalized counter-clockwise; omitted keeps the rectangular section. See docs/edit-dsl.md for the issue codes."
+              },
+              "recipe": {
+                "type": "boolean"
               },
               "smoothShading": {
                 "type": "boolean",
@@ -7736,6 +7760,118 @@
               }
             },
             "description": "Creates one editable parametric solid as a single part through the strict `shape` discriminator. Variants: \"superellipsoid\" — latitude phi in rings intervals from -90 to 90 degrees, longitude theta in segments intervals about +Y, with x = (width/2)*sp(cos phi, latitudeExponent)*sp(sin theta, longitudeExponent), z = (depth/2)*sp(cos phi, latitudeExponent)*sp(cos theta, longitudeExponent) and y = (height/2)*sp(sin phi, latitudeExponent) (sp = signed power over snapped trig; theta 0 at +Z; exponents 1 = ellipsoid); one shared vertex per pole, rings-1 rings, pole fans, quad bands, wrapped seam; counts vertices 2+(rings-1)*segments, faces rings*segments, corners segments*(4*rings-2). \"rounded-box\" — width x height XY outline, four cornerRadii CCW from bottom-left (radius 0 sharp; cornerSteps intervals per corner, tangent endpoints shared, overlapping radii reject), extruded along Z, centred; two contour rings, side quads, one ngon cap per end (loop ≤28); counts vertices 2*loopPoints, faces loopPoints+2, corners 6*loopPoints; zero radii = plain box. \"corner-wedge\" — width x depth footprint centred, rising cornerHeights (CCW in XZ from (-width/2,-depth/2)) above y=0 instead of height; planar trapezoid sides/bottom; top one quad if equal heights else two triangles (diagonal 0-2); counts vertices 8, faces 6 (equal) or 7 (unequal), corners 24 or 26. \"capsule\" — a +Y lathe solid centred on the origin (y in [-height/2, height/2]): hemispherical ends of independent bottomRadius/topRadius (each sampled in steps arc intervals) joined by their tangency points (residual body > 0; tangency samples emitted once); one pole per end, pole fans, quad bands, welded seam; counts follow countLatheGeometry on the compiled profile. \"dome\" — a half ellipse (r=radius*cos(a), y=-height/2+height*sin(a)) revolved about +Y and centred on the origin, sampled in steps intervals base-to-pole: one top pole vertex (never a zero-area closing ring) and one flat bottom cap fan with normal -Y. \"ogive\" — r(t)=radius*(1-t^2) at y=-height/2+t*height over steps intervals: one top pole and one flat bottom cap. \"frustum\" — the straight two-point lathe profile (bottomRadius,-height/2)->(topRadius,height/2): no poles, side quads and flat cap fans at both ends with distinct -Y/+Y normals (no steps field). \"airfoil\" — a chord x span section lofted through the shared capped loft core along +Z, span centred on the origin (root z=-span/2, tip z=+span/2): sampled in segments intervals (4..15) at x=t*chord with centre 4*camber*t*(1-t) and half-thickness 0.5*thickness*sin(pi*t); the lower and upper runs share exactly one leading-edge and one trailing-edge vertex, giving a CCW loop of 2*segments points (lower surface leading-to-trailing, upper back); tip ring scales root by tipScale about the chord midpoint; two rings, quad bands, one ngon cap per end; counts vertices 4*segments, faces 2*segments+2, corners 12*segments. \"helix\" — tube swept along [radius*cos a, pitch*a/(2*pi), radius*sin a]. Tori use create-arc. \"annular-sector\" — concentric stations about +Y, height centred, with an optional bounded simple 3..32 point {radial, axial} contour normalized to innerRadius..outerRadius and -height/2..height/2 (omitted keeps the rectangular cross-section; clockwise input is reversed; each planar contour edge sweeps a quad, an edge changing both radial and axial splits into two triangles deterministically; full spans weld the seam, partial spans close each radial end with one flat contour ngon); counts vertices P*stations and faces segments*sum(edge faces)+(full?0:2), where P is the contour point count (4 when omitted); axial/airfoil/helix/annular smoothShading tags bands only, caps flat; axial counts are the lathe-core counts. All variants wind faces outward. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-shape-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, names \"Superellipsoid\" / \"Rounded Box\" / \"Corner Wedge\" / \"Capsule\" / \"Dome\" / \"Ogive\" / \"Frustum\" / \"Airfoil\" / \"Helix\" / \"Annular Sector\" per variant). Generation is preflighted with arithmetic counts before anything is allocated: this command's faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on the variant resolution field (segments / cornerSteps / cornerHeights / steps) and leaves the document unchanged. The whole shape is one undo step."
+          },
+          "updateAnnularRecipe": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId"
+            ],
+            "properties": {
+              "type": {
+                "const": "update-annular-recipe"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "innerRadius": {
+                "type": "number",
+                "description": "Replacement bore radius: finite, > 0 and < outerRadius."
+              },
+              "outerRadius": {
+                "type": "number",
+                "description": "Replacement outer radius: finite, > innerRadius."
+              },
+              "height": {
+                "type": "number",
+                "description": "Replacement full height along +Y: finite, > 0."
+              },
+              "spanDegrees": {
+                "type": "number",
+                "description": "Replacement angular span in (0, 360] degrees."
+              },
+              "segments": {
+                "type": "number",
+                "description": "Replacement angular intervals: safe integer 1-256, each < 180 degrees."
+              },
+              "contour": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "radial",
+                    "axial"
+                  ],
+                  "properties": {
+                    "radial": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "axial": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  }
+                },
+                "description": "Replacement bounded simple radial/axial cross-section normalized to the (possibly updated) radii and height. Omitted keeps the stored contour (or the rectangular section)."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "innerRadius"
+                ]
+              },
+              {
+                "required": [
+                  "outerRadius"
+                ]
+              },
+              {
+                "required": [
+                  "height"
+                ]
+              },
+              {
+                "required": [
+                  "spanDegrees"
+                ]
+              },
+              {
+                "required": [
+                  "segments"
+                ]
+              },
+              {
+                "required": [
+                  "contour"
+                ]
+              }
+            ],
+            "description": "Regenerates one annular part that owns a persisted recipe, keeping the same part id, parent, transform, pivot, extras, authored animation keys and compatible face paint. The stored geometry signature and owned ids are verified first: an authored mesh edit or topology change rejects with recipe-stale before anything is rewritten, and a mapped/material face that the new topology would drop rejects with recipe-conflict. Contour input is canonicalized counter-clockwise. The resolved mesh remains the ordinary editable geometry; success advances the recipe signature. One undo step; a no-op update publishes nothing."
+          },
+          "bakeRecipe": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId"
+            ],
+            "properties": {
+              "type": {
+                "const": "bake-recipe"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              }
+            },
+            "description": "Bakes one part with a persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId must name a part that owns a recipe (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects)."
           },
           "createSurface": {
             "type": "object",
@@ -7849,9 +7985,19 @@
               },
               "groupId": {
                 "$ref": "#/$defs/referenceId"
+              },
+              "subtree": {
+                "type": "boolean",
+                "description": "Remove the whole group subtree (nested groups and parts plus their animation tracks) instead of enforcing the empty-only default. Omitted or false keeps the aff.1 empty-only guard. A subtree containing Shared Rig controls or linked-instance nodes still rejects; locked descendants reject with part-locked. Requires previewRevision. Non-boolean values reject invalid-subtree."
+              },
+              "previewRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Required with subtree: the revision returned by the matching delete-group-preview query. Must equal the batch baseRevision (an older value rejects stale-preview; a value ahead rejects invalid-preview-revision)."
               }
             },
-            "description": "Removes one empty group (no direct child parts or groups) and its own saved transform and extras, leaving every part, face, texture and other group untouched. groupId must name an existing group (unknown-group; a part id rejects with unknown-group and a distinct message). Empty-only by default: a group with any direct child part or group rejects with group-not-empty, a group with authored animation keys with keyed-target, a Shared Rig control with delete-group-rig-member, and a linked-instance source or copy node with linked-instance. Rejections leave the whole batch untouched. One undo step; the removed group id is reported."
+            "description": "Removes one group. Empty-only by default: only a group with no direct child parts or groups, no authored keys on the group, no Shared Rig control and no linked-instance mapping is removed, leaving every part, face, texture and other group untouched. groupId must name an existing group (unknown-group; a part id rejects with unknown-group and a distinct message). Empty-only refusals: group-not-empty, keyed-target, delete-group-rig-member, linked-instance. subtree:true removes the whole nested assembly and its tracks after a delete-group-preview pin; it refuses part-locked descendants, Shared Rig conflicts and linked dependencies that cannot be preserved, while shared textures keep a valid surviving owner and unrelated keys stay. Rejections leave the whole batch untouched. One undo step; removed group, part, texture and clip ids are reported."
           }
         }
       }

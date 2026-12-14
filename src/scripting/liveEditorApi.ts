@@ -22,6 +22,7 @@ import type {
   CamerasInspectionResult,
   ClipsInspectionResult,
   CompactEditBatchResult,
+  DeleteGroupPreviewResult,
   EditBatchAffectedIds,
   EditBatchRequest,
   EditBatchResult,
@@ -100,6 +101,7 @@ import {
   MAX_CHANGES_PAGE_BYTES,
   MAX_COMPACT_RESULT_BYTES,
   MAX_COMPACT_RESULT_IDS_PER_LIST,
+  MAX_DELETE_GROUP_PREVIEW_LOCKS,
   MAX_ANIMATE_KEYS_PER_COMMAND,
   MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
@@ -183,7 +185,12 @@ import {
   type PartViewState,
 } from '../editor/editability'
 import { simplifyModel } from '../editor/simplifyModel'
-import { DeleteEmptyGroupError, groupSiblings } from '../editor/partEdits'
+import {
+  DeleteEmptyGroupError,
+  deleteGroupDeletionBlock,
+  deleteGroupInventory,
+  groupSiblings,
+} from '../editor/partEdits'
 import { directlyKeyedPartIds } from '../editor/joinParts'
 import {
   prepareWeldPartsCandidate,
@@ -272,7 +279,15 @@ import {
   countAnnularSectorGeometry,
   createAnnularSectorPart,
   normalizeAnnularSectorSpec,
+  type NormalizedAnnularSectorSpec,
 } from '../editor/procedural/annularSector'
+import {
+  annularPartSignature,
+  createAnnularRecipeRecord,
+  planAnnularRecipeBake,
+  planAnnularRecipeUpdate,
+  type AnnularRecipePlanError,
+} from '../editor/procedural/annularRecipe'
 import {
   ControlSurfaceError,
   buildControlSurfaceIndexedMesh,
@@ -384,7 +399,7 @@ import {
   patchMaterialDocument,
 } from '../editor/materialOps'
 import {
-  deleteEmptyGroupWithPolicy,
+  deleteGroupWithPolicy,
   deletePartWithPolicy,
   faceLockedBlock,
   nodeLockedBlock,
@@ -1155,6 +1170,8 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'scatter-parts',
   'create-arc',
   'create-shape',
+  'update-annular-recipe',
+  'bake-recipe',
   'create-surface',
   'lathe-profile',
   'sweep-profile',
@@ -1427,7 +1444,10 @@ function partBounds(
   }
 }
 
-function inspectionNode(node: GroupRecord | PartRecord): SceneInspectionNode {
+function inspectionNode(
+  node: GroupRecord | PartRecord,
+  recipe?: NonNullable<ProjectDocument['recipes']>[number],
+): SceneInspectionNode {
   const result: SceneInspectionNode = {
     id: node.id,
     name: node.name,
@@ -1442,6 +1462,15 @@ function inspectionNode(node: GroupRecord | PartRecord): SceneInspectionNode {
     const bounds = partBounds(node)
     if (bounds !== null) {
       result.bounds = bounds
+    }
+    if (recipe !== undefined) {
+      result.recipe = {
+        kind: recipe.kind,
+        version: recipe.version,
+        partId: recipe.partId,
+        signature: recipe.signature,
+        stale: annularPartSignature(node) !== recipe.signature,
+      }
     }
   }
 
@@ -4035,6 +4064,68 @@ function classifySimplifyPart(
 }
 
 /**
+ * Read-only delete-group impact preview. The descendant inventory and
+ * protected-reference blockers come from the same editor helpers the
+ * `delete-group` planner uses, and locked nodes come from the host
+ * `PartViewState` captured at inspection. Counts describe the requested
+ * scope even when blockers refuse it, so an impact prompt can show what a
+ * recursive removal would touch. Nothing is mutated and no cursor is
+ * involved.
+ */
+function inspectDeleteGroupPreview(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'delete-group-preview' }>,
+  partViewState: PartViewState,
+): DeleteGroupPreviewResult {
+  const group = document.groups.find(
+    (candidate) => candidate.id === query.groupId,
+  )
+  if (group === undefined) {
+    failInspection('unknown-group', `unknown group "${query.groupId}"`)
+  }
+
+  const subtree = query.subtree === true
+  const inventory = deleteGroupInventory(document, group.id, subtree)
+  const removedNodeIds = [...inventory.groupIds, ...inventory.partIds]
+  const lockedNodeIds = removedNodeIds.filter((nodeId) =>
+    isPartLocked(nodeId, partViewState),
+  )
+  const blockers: DeleteGroupPreviewResult['blockers'] = []
+  const block = deleteGroupDeletionBlock(document, group.id, subtree)
+  if (block !== null) {
+    blockers.push({ code: block.code, message: block.message })
+  }
+  if (lockedNodeIds.length > 0) {
+    blockers.push({
+      code: 'part-locked',
+      message:
+        lockedNodeIds.length === 1
+          ? `node "${lockedNodeIds[0]}" in the deletion scope is locked`
+          : `${lockedNodeIds.length} nodes in the deletion scope are locked`,
+    })
+  }
+
+  return {
+    kind: 'delete-group-preview',
+    revision,
+    groupId: group.id,
+    subtree,
+    groupCount: inventory.groupIds.length,
+    partCount: inventory.partIds.length,
+    faceCount: inventory.faceCount,
+    textureCount: inventory.textureIds.length,
+    clipCount: inventory.clipIds.length,
+    trackCount: inventory.trackCount,
+    keyCount: inventory.keyCount,
+    lockedNodeIds: lockedNodeIds.slice(0, MAX_DELETE_GROUP_PREVIEW_LOCKS),
+    lockedNodeCount: lockedNodeIds.length,
+    blockers,
+    deletable: blockers.length === 0,
+  }
+}
+
+/**
  * Read-only simplify preview for one scope. Scope resolution reuses
  * {@link resolveScopedParts} exactly (unknown group/part codes included);
  * hidden/locked come from the host `PartViewState` captured by
@@ -5256,6 +5347,7 @@ function applyCreateShape(
   type ShapeCounts = { vertices: number; faces: number; corners: number }
   let counts: ShapeCounts
   let budgetField: string
+  let annularSpec: NormalizedAnnularSectorSpec | undefined
   let build: (occupiedIds: Set<string>) => ReturnType<typeof createSuperellipsoidPart>
   if (command.shape === 'rounded-box') {
     const spec = normalizeRoundedBoxSpec({
@@ -5468,6 +5560,7 @@ function applyCreateShape(
       segments: command.segments as number,
       contour: command.contour,
     })
+    annularSpec = spec
     counts = countAnnularSectorGeometry(spec)
     budgetField = spec.contour !== undefined ? 'contour' : 'segments'
     build = (occupiedIds) =>
@@ -5588,10 +5681,140 @@ function applyCreateShape(
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)
   }
+  const recipes =
+    command.shape === 'annular-sector' &&
+    command.recipe === true &&
+    annularSpec !== undefined
+      ? [
+          ...(working.recipes ?? []),
+          createAnnularRecipeRecord(part, annularSpec, command.smoothShading),
+        ]
+      : working.recipes
   return {
     ...working,
     parts: [...working.parts, part],
+    ...(recipes === undefined ? {} : { recipes }),
   }
+}
+
+/** Fail one recipe plan error through the batch issue envelope. */
+function failAnnularRecipePlan(
+  error: AnnularRecipePlanError,
+  commandPath: string,
+  index: number,
+): never {
+  fail(issue(error.code, `${commandPath}.${error.field}`, index, error.field, error.message))
+}
+
+/**
+ * Id namespace for regenerating `targetPartId` in place: every document id
+ * and every element id of the other parts. The target's own element ids are
+ * excluded so deterministic `${partId}-vN` / `${partId}-fN` prefixes remain
+ * available.
+ */
+function regenerationOccupiedIds(
+  working: ProjectDocument,
+  targetPartId: string,
+): Set<string> {
+  const occupied = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts
+      .filter((part) => part.id !== targetPartId)
+      .map((part) => part.id),
+    ...working.textures.map((texture) => texture.id),
+    ...(working.materials ?? []).map((material) => material.id),
+    ...working.clips.map((clip) => clip.id),
+  ])
+  for (const part of working.parts) {
+    if (part.id === targetPartId) {
+      continue
+    }
+    for (const vertex of part.mesh.vertices) occupied.add(vertex.id)
+    for (const face of part.mesh.faces) occupied.add(face.id)
+  }
+  return occupied
+}
+
+/**
+ * `update-annular-recipe` (VUB.4): verify the persisted signature and owned
+ * ids, then regenerate the resolved mesh with the same part id, transform,
+ * parent, pivot, extras, keys and compatible paint. The plan returns a fresh
+ * document or a structured recipe issue; failures leave the working document
+ * untouched, so one batch is one undo step.
+ */
+function applyUpdateAnnularRecipe(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'update-annular-recipe' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some((group) => group.id === command.partId)
+    fail(
+      issue(
+        'unknown-recipe',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part with a recipe`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+  const result = planAnnularRecipeUpdate(
+    working,
+    command.partId,
+    {
+      innerRadius: command.innerRadius,
+      outerRadius: command.outerRadius,
+      height: command.height,
+      spanDegrees: command.spanDegrees,
+      segments: command.segments,
+      ...(command.contour === undefined ? {} : { contour: command.contour }),
+    },
+    regenerationOccupiedIds(working, command.partId),
+  )
+  if (!result.ok) {
+    failAnnularRecipePlan(result, commandPath, index)
+  }
+  if (!result.changed) {
+    return working
+  }
+  recordAffected(affected, 'part', command.partId)
+  return result.document
+}
+
+/**
+ * `bake-recipe` (VUB.4): drop recipe ownership while the resolved geometry
+ * and appearance stay untouched. A missing recipe rejects with
+ * unknown-recipe; the whole batch stays unapplied on failure.
+ */
+function applyBakeRecipe(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bake-recipe' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const result = planAnnularRecipeBake(working, command.partId)
+  if (!result.ok) {
+    failAnnularRecipePlan(result, commandPath, index)
+  }
+  if (!result.changed) {
+    return working
+  }
+  recordAffected(affected, 'part', command.partId)
+  return result.document
 }
 
 /**
@@ -10584,20 +10807,24 @@ function applyDeletePart(
 }
 
 /**
- * Delete one empty group. Identity and the empty-only/direct-child
- * boundary are resolved against the working document first, then the same
- * session lock policy and document helper as the editor decide the edit.
- * Protected references (keys, Shared Rig membership, linked instances)
- * refuse the whole batch before any change.
+ * Delete one group. Identity is resolved against the working document first,
+ * then a subtree request must carry the delete-group-preview pin at the batch
+ * revision. The same session lock policy and document helper as the editor
+ * decide the edit. Empty-only protects direct children, keys, Shared Rig
+ * membership and linked instances; subtree mode removes nested nodes and
+ * tracks while refusing locked descendants, Shared Rig conflicts and linked
+ * dependencies. Both modes refuse the whole batch before any change.
  */
 function applyDeleteGroup(
   working: ProjectDocument,
   command: Extract<EditCommand, { type: 'delete-group' }>,
   index: number,
+  baseRevision: number,
   viewState: PartViewState,
   affected: MutableAffected,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
+  const subtree = command.subtree === true
   const group = working.groups.find((candidate) => candidate.id === command.groupId)
   if (group === undefined) {
     const wrongKind = working.parts.some(
@@ -10616,10 +10843,48 @@ function applyDeleteGroup(
     )
   }
 
+  if (subtree) {
+    if (command.previewRevision === undefined) {
+      fail(
+        issue(
+          'missing-field',
+          `${commandPath}.previewRevision`,
+          index,
+          'previewRevision',
+          'subtree delete-group requires previewRevision from delete-group-preview',
+        ),
+      )
+    }
+    if (command.previewRevision > baseRevision) {
+      fail(
+        issue(
+          'invalid-preview-revision',
+          `${commandPath}.previewRevision`,
+          index,
+          'previewRevision',
+          `previewRevision ${command.previewRevision} is ahead of baseRevision ${baseRevision}; run delete-group-preview at the current revision first`,
+        ),
+      )
+    }
+    if (command.previewRevision < baseRevision) {
+      fail(
+        issue(
+          'stale-preview',
+          `${commandPath}.previewRevision`,
+          index,
+          'previewRevision',
+          `previewRevision ${command.previewRevision} is stale; the delete-group preview was taken at an older revision than baseRevision ${baseRevision} — re-run delete-group-preview`,
+        ),
+      )
+    }
+  }
+
+  const inventory = deleteGroupInventory(working, group.id, subtree)
+
   let next: ProjectDocument
   let result: EditPolicyResult<ProjectDocument>
   try {
-    result = deleteEmptyGroupWithPolicy(working, group.id, viewState)
+    result = deleteGroupWithPolicy(working, group.id, viewState, { subtree })
   } catch (error) {
     if (error instanceof DeleteEmptyGroupError) {
       fail(
@@ -10648,10 +10913,24 @@ function applyDeleteGroup(
   }
   next = result.value
 
-  recordAffected(affected, 'group', group.id)
+  for (const removedGroupId of inventory.groupIds) {
+    recordAffected(affected, 'group', removedGroupId)
+  }
   if (group.parentGroupId !== null) {
     recordAffected(affected, 'group', group.parentGroupId)
   }
+  for (const removedPartId of inventory.partIds) {
+    recordAffected(affected, 'part', removedPartId)
+    const part = working.parts.find(
+      (candidate) => candidate.id === removedPartId,
+    )
+    if (part !== undefined) {
+      for (const face of part.mesh.faces) {
+        recordAffected(affected, 'face', face.id)
+      }
+    }
+  }
+  recordTextureChanges(working, next, affected)
   recordClipChanges(working, next, affected)
 
   return next
@@ -21672,6 +21951,10 @@ function linkedInstanceGuard(
       checkNode(command.partId, 'partId', false)
       checkFace(command.faceId, 'faceId')
       return
+    case 'update-annular-recipe':
+    case 'bake-recipe':
+      checkNode(command.partId, 'partId', false)
+      return
     case 'bevel-edge':
       checkNode(command.partId, 'partId', false)
       return
@@ -22545,7 +22828,14 @@ function applyPlannedCommand(
     case 'delete-part':
       return applyDeletePart(working, command, index, viewState, affected)
     case 'delete-group':
-      return applyDeleteGroup(working, command, index, viewState, affected)
+      return applyDeleteGroup(
+        working,
+        command,
+        index,
+        baseRevision,
+        viewState,
+        affected,
+      )
     case 'duplicate-part':
       return applyDuplicatePart(working, command, index, affected)
     case 'fill-face':
@@ -22634,6 +22924,10 @@ function applyPlannedCommand(
       return applyCreateArc(working, command, index, baseRevision, affected)
     case 'create-shape':
       return applyCreateShape(working, command, index, baseRevision, affected)
+    case 'update-annular-recipe':
+      return applyUpdateAnnularRecipe(working, command, index, viewState, affected)
+    case 'bake-recipe':
+      return applyBakeRecipe(working, command, index, affected)
     case 'create-surface':
       return applyCreateSurface(working, command, index, baseRevision, affected)
     case 'lathe-profile':
@@ -23804,6 +24098,9 @@ export function createLiveEditorApi(
       const document = session.committedDocument
       const selection = getSelection?.() ?? EMPTY_SELECTION
       const textureIds = new Set(document.textures.map((texture) => texture.id))
+      const recipeByPartId = new Map(
+        (document.recipes ?? []).map((recipe) => [recipe.partId, recipe]),
+      )
 
       return {
         revision,
@@ -23812,8 +24109,10 @@ export function createLiveEditorApi(
           groupIds: [...selection.groupIds],
           faceIds: [...selection.faceIds],
         },
-        groups: document.groups.map(inspectionNode),
-        parts: document.parts.map(inspectionNode),
+        groups: document.groups.map((group) => inspectionNode(group)),
+        parts: document.parts.map((part) =>
+          inspectionNode(part, recipeByPartId.get(part.id)),
+        ),
         faces: document.parts.flatMap((part) =>
           part.mesh.faces.map((face) =>
             inspectionFace(part.id, face, textureIds),
@@ -23871,6 +24170,14 @@ export function createLiveEditorApi(
           return inspectInstances(document, revision, query)
         case 'primitive-segments-preview':
           return inspectPrimitiveSegmentsPreview(
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          )
+        case 'delete-group-preview':
+          // Inventory and lock state are read-only; nothing is applied.
+          return inspectDeleteGroupPreview(
             document,
             revision,
             query,

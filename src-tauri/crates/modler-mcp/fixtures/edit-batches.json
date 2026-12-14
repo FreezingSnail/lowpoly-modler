@@ -1612,6 +1612,22 @@
           }
         ]
       }
+    },
+    {
+      "name": "delete-group-subtree-pinned",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "label": "Remove the district assembly",
+        "commands": [
+          {
+            "type": "delete-group",
+            "groupId": "group-district",
+            "subtree": true,
+            "previewRevision": 8
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2283,6 +2299,23 @@
         "commands": [
           {
             "type": "delete-group"
+          }
+        ]
+      }
+    },
+    {
+      "name": "delete-group-subtree-without-preview",
+      "expectedCodes": [
+        "missing-field"
+      ],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "delete-group",
+            "groupId": "group-district",
+            "subtree": true
           }
         ]
       }

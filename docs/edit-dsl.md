@@ -406,6 +406,50 @@ bytes keep a valid owner.
 The result reports the removed part, its faces, every texture that was removed
 or re-owned and every clip whose track list changed.
 
+### `update-annular-recipe`
+
+Regenerate a part that owns a persisted annular recipe (VUB.4). Omitted
+dimensions keep the stored recipe value; at least one override is required.
+The same part id, parent, transform, pivot, extras and authored animation keys
+are preserved, and the resolved mesh is replaced in place. The stored ownership
+and geometry signature are checked first: an authored vertex/topology edit
+rejects with `recipe-stale` before any rewrite. Faces whose corner vertex ids
+survive keep their paint/material/UV/colour appearance; a texture- or
+material-dependent face the new topology would drop rejects with
+`recipe-conflict`. One undo step.
+
+```json
+{
+  "type": "update-annular-recipe",
+  "partId": "ring-habitat",
+  "innerRadius": 4.5,
+  "outerRadius": 9,
+  "height": 2.5
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part that owns a recipe; otherwise `unknown-recipe`. |
+| `innerRadius` / `outerRadius` / `height` | Optional finite numbers > 0; `outerRadius` must stay greater than `innerRadius` after the merge (`invalid-recipe-update`), otherwise the update rejects and the document is unchanged. |
+| `spanDegrees` | Optional finite span in `(0, 360]`; `segments` optional safe integer 1–256 with each interval below 180°. |
+| `contour` | Optional replacement 3–32 point normalized `{radial, axial}` contour, validated and canonicalized counter-clockwise. Omitted keeps the stored contour or rectangular section. |
+
+### `bake-recipe`
+
+Drop one persisted recipe while keeping the current resolved geometry exactly.
+The part id, every vertex/face, paint, material bindings, transform and keyed
+tracks are untouched; only the recipe record and ownership are removed. One
+undo step restores the recipe.
+
+```json
+{ "type": "bake-recipe", "partId": "ring-habitat" }
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of a part that owns a recipe; otherwise `unknown-recipe`. |
+
 ### `duplicate-part`
 
 Duplicate one part with fresh ids, or mirror it across a parent-origin axis
@@ -2167,6 +2211,7 @@ through the generated-mesh builder (`${partId}-vN` / `${partId}-fN`).
 | `outerRadius` | Required for `annular-sector`: outer radius from the +Y axis, finite and > 0, otherwise `invalid-dimensions` on `outerRadius`; must exceed `innerRadius`. |
 | `spanDegrees` | Required for `annular-sector`: angular span in degrees, finite with `0 < spanDegrees ≤ 360`, otherwise `invalid-dimensions` on `spanDegrees`. Angle 0 is +X increasing toward +Z; `360` is a complete welded ring. |
 | `contour` | Optional for `annular-sector`: 3–32 `{radial, axial}` points of a simple closed radial/axial cross-section, normalized to the existing radii and height (`radial` 0 = `innerRadius`, 1 = `outerRadius`; `axial` 0 = `−height/2`, 1 = `+height/2`), each finite and in 0–1. Omitted keeps the rectangular cross-section byte-identical. Wrong shape/count/keys are `invalid-contour` on `contour`; non-finite or out-of-range coordinates are `invalid-contour-radial` / `invalid-contour-axial` on `contour[i].radial` / `contour[i].axial`; duplicate consecutive points or zero signed area are `degenerate-contour`, zero radial extent is `degenerate-bore`, and self-intersection (including collinear overlap) is `self-intersecting-contour`. Clockwise input is reversed to canonical counter-clockwise order. |
+| `recipe` | Optional opt-in for `annular-sector` only (VUB.4): when `true`, the generated part is recorded as a version-24 project recipe with its generator dimensions, owned vertex/face ids and resolved geometry signature. Defaults to `false`, so ordinary geometry stays byte-identical below format version 24. A non-boolean is `invalid-recipe`; any other variant rejects the field as `unknown-field`. Regenerate with `update-annular-recipe`, drop ownership with `bake-recipe`. |
 | `smoothShading` | Optional: when true, every face is tagged smooth for `superellipsoid` and `corner-wedge`; for `rounded-box`, the axial variants, `airfoil`, `helix` and `annular-sector` only the side/band faces (including lathe pole fans; caps stay flat — for `annular-sector` the top/bottom/walls only, radial caps flat). Defaults to flat. Non-boolean is `invalid-smooth-shading`. |
 
 **Geometry (superellipsoid).** Latitude φ runs over `rings` intervals
@@ -2462,6 +2507,22 @@ and is previewable via `previewBatch` on the same terms as the profile
 creators. Its faces are ordinary editable faces: allocate paint with
 `make-face-paintable` and paint with `fill-face` / `draw-face-shape`
 in later commands, exactly like primitive faces.
+
+**Recipes (annular-sector, VUB.4).** `"recipe": true` stores a versioned
+declarative record beside the ordinary resolved mesh: normalized
+dimensions, a canonical contour when present, owned vertex/face ids and
+an FNV-1a 64-bit geometry signature. The resolved mesh remains the only
+source for display, paint, render and export. `update-annular-recipe`
+merges dimension overrides, verifies the stored ownership and signature
+first (an authored mesh edit or topology change rejects `recipe-stale`
+without rewriting), then regenerates the same part id, parent,
+transform, pivot, extras and authored keys. Faces whose corner vertex
+ids survive keep their texture/material/UV/colour appearance; a mapped
+or material-bearing face the new topology would drop rejects
+`recipe-conflict`. `bake-recipe` removes only the recipe ownership and
+leaves the resolved geometry and appearance exact. Both commands are one
+undo step; a failed update publishes nothing. Archive manifests write
+`formatVersion: 24` only when at least one recipe exists.
 
 **Primitive gallery (D09).** Every variant above — and the existing
 torus — is published as a named offline modeling example, fetchable with

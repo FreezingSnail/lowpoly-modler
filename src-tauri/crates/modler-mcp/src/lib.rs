@@ -684,7 +684,7 @@ fn reference_category(name: &str) -> &'static str {
         | "paint-gradient" | "paint-stripes" | "create-paint-sheet" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "radial-group-array" | "scatter-parts" | "create-arc" | "lathe-profile"
-        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "create-surface" | "save-camera" => "creation",
+        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "create-surface" | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
@@ -3397,6 +3397,7 @@ mod tests {
                 "#/$defs/changesQuery",
                 "#/$defs/geometryQuery",
                 "#/$defs/simplifyPreviewQuery",
+                "#/$defs/deleteGroupPreviewQuery",
                 "#/$defs/primitiveSegmentsPreviewQuery",
                 "#/$defs/exportBudgetQuery",
                 "#/$defs/nodeMetadataQuery",
@@ -4041,6 +4042,8 @@ mod tests {
                 "wrap-around",
                 "add-mesh",
                 "create-shape",
+                "update-annular-recipe",
+                "bake-recipe",
                 "create-surface",
                 "delete-group"
             ])
@@ -4058,13 +4061,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 107 commands (119 $defs entries).
+        // envelope and all 109 commands (121 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 119);
+        assert_eq!(generated_defs.len(), 121);
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -6501,7 +6504,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 107);
+        assert_eq!(expected.len(), 109);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -6810,7 +6813,11 @@ mod tests {
         .await;
         assert_eq!(result.is_error, Some(false));
         let value = structured(&result).clone();
-        assert!(compact_json(&value).len() <= 16 * 1024, "create-shape detail bounded");
+        assert!(
+            compact_json(&value).len() <= 16 * 1024,
+            "create-shape detail {} bytes exceeds the 16 KiB bound",
+            compact_json(&value).len()
+        );
         let text = compact_json(&value);
         // Nested variants are discoverable from the command reference alone.
         for variant in [
