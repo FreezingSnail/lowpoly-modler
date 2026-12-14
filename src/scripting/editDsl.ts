@@ -91,6 +91,10 @@
  *   explicit pivot with the same ids, copy semantics and budgets; its
  *   endpoint rule is seam-free for a complete circle and inclusive for a
  *   partial arc.
+ * - `radial-group-array` applies the same radial seam/include-source rules
+ *   to a whole group subtree, stamping instance-group copies (optional
+ *   source links, copied paint) with nested parts and budgets planned
+ *   together before the first copy.
  * - `mirror-group` duplicates a whole group subtree as an editable mirrored
  *   hierarchy across the axis plane through the source root's parent origin,
  *   with remapped descendant ids and the shared budgets; locked nodes,
@@ -450,6 +454,7 @@ import {
   INSET_FACE_DECLARATION,
   PRIMITIVE_KIND_VALUES,
   RADIAL_ARRAY_DECLARATION,
+  RADIAL_GROUP_ARRAY_DECLARATION,
   REPARENT_NODE_DECLARATION,
   RESIZE_PART_DECLARATION,
   ROUND_PRIMITIVE_KIND_VALUES,
@@ -730,7 +735,8 @@ export const MAX_CHANGE_JOURNAL_BYTES = 256 * 1024
  * {@link MAX_EXPANSION_WORK_PER_BATCH}), declared in
  * `editBatchDeclarations.ts` beside the other envelope limits and
  * re-exported above. `linear-array` established them; the radial-array,
- * mirror-group and scatter expansion commands reuse the same constants
+ * radial-group-array, mirror-group and scatter expansion commands reuse the
+ * same constants
  * and preflight path. See the rationale on the declarations companion.
  */
 
@@ -2546,6 +2552,104 @@ export interface RadialArrayCommand {
 }
 
 /**
+ * Repeat one group subtree around a parent-local axis through an explicit
+ * pivot as independent editable copies, reusing the `radial-array` seam and
+ * include-source rules plus the `instance-group` copy and link core.
+ *
+ * Steps are numbered from the source exactly as in `radial-array`: with
+ * `includeSource` true (the default) step 0 is the existing source group —
+ * it keeps its id, is not recreated and is never moved (not even by
+ * `phaseDegrees`) — and steps `1..count-1` are new copies, so `count: 1`
+ * creates nothing. With `includeSource: false` the source is not counted
+ * and steps `1..count` are new copies. The endpoint divisor uses the total
+ * step count: `count` when the source is included, `count + 1` when it is
+ * not (its slot still occupies the circle).
+ *
+ * Copy-root step `k` sits at
+ * `pivot + R(phase + k * stepAngle) * (source root position - pivot)`
+ * (parent-local, since copies keep the source root parent), where `R` is
+ * the right-handed rotation about `axis` and `stepAngle` is:
+ *
+ * - `sweepDegrees / totalSteps` for a complete circle
+ *   (`|sweepDegrees| == 360`): the last copy stops one step short of the
+ *   seam, so no two copies share a position (16 districts at 22.5deg
+ *   steps).
+ * - `sweepDegrees / (totalSteps - 1)` for a partial arc
+ *   (`|sweepDegrees| < 360`): both endpoints are inclusive, the last copy
+ *   landing exactly on the sweep angle.
+ *
+ * Each step gets the placement id `${idPrefix}-${k}`, and every copied node
+ * (root included) remaps to `${idPrefix}-${k}-${sourceId}` exactly as in
+ * `instance-group`; collisions reject with `duplicate-id` on `idPrefix`.
+ * Copy semantics match `duplicate-group`
+ * exactly (fresh part, vertex, face and texture ids, independent atlas
+ * regions with copied paint, no animation tracks), with the copy root
+ * parented under the source root parent and named
+ * `${source root name} ${k}`; descendants keep their source parent-local
+ * transforms and are named `${source name} copy`. With `alignRotation` true
+ * (the default) a copy-root rotation is `axisRotation(stepAngle_k) *
+ * sourceRotation`; with it false the source rotation is kept verbatim.
+ * With `linked` true each copy additionally records a source link exactly
+ * as `instance-group` does.
+ *
+ * Source guards and the shared expansion ledger match `instance-group`:
+ * locked subtree nodes or a locked ancestor, authored keys anywhere in the
+ * subtree and Shared Rig controls reject before any copy, and nested parts,
+ * textures and expanded work are planned together against the per-command
+ * and per-batch budgets. Over-budget input rejects with
+ * `expansion-budget-exceeded` on `count`, reporting the exact copy count and
+ * per-copy part/face/vertex totals, and publishes nothing. The whole array
+ * commits as one undo step.
+ */
+export interface RadialGroupArrayCommand {
+  type: 'radial-group-array'
+  /** Exact stored id of an existing group (or one created earlier in the batch). */
+  groupId: string
+  /** Parent-local rotation axis. */
+  axis: EditAxis
+  /** Parent-local centre of rotation. */
+  pivot: Vec3
+  /**
+   * Signed total sweep in degrees, finite with |sweep| <= 360. Negative
+   * mirrors the angles; ±360 is a seam-free complete circle.
+   */
+  sweepDegrees: number
+  /**
+   * Total ring slots including the source slot when `includeSource` is
+   * true: a safe integer in the inclusive range
+   * MIN_EXPANSION_STEPS..MAX_EXPANSION_STEPS_PER_COMMAND (1..256).
+   */
+  count: number
+  /**
+   * Stable id base for generated copies: step `k` uses placement id
+   * `${idPrefix}-${k}` and every copied node (root included) is
+   * `${idPrefix}-${k}-${sourceId}`. Every generated id must fit the
+   * 128-character stable-id limit.
+   */
+  idPrefix: string
+  /**
+   * Initial angle offset in degrees added to every copy step angle;
+   * finite when present, defaults to 0. Never moves the included source.
+   */
+  phaseDegrees?: number
+  /**
+   * Whether copy-root rotations compose the axis rotation with the source
+   * rotation. Defaults to true; false keeps the source rotation verbatim.
+   */
+  alignRotation?: boolean
+  /**
+   * Whether step 0 is the existing source group. Defaults to true; false
+   * copies start at step 1 and `count` counts only the new copies.
+   */
+  includeSource?: boolean
+  /**
+   * Whether each copy also records a source link (instance-group I03
+   * semantics). Defaults to false.
+   */
+  linked?: boolean
+}
+
+/**
  * Mirror a whole group subtree as an editable mirrored hierarchy.
  *
  * The mirror plane is the named axis plane through the origin of the source
@@ -3962,6 +4066,7 @@ export type EditCommand =
   | WeldPartsCommand
   | LinearArrayCommand
   | RadialArrayCommand
+  | RadialGroupArrayCommand
   | MirrorGroupCommand
   | DuplicateGroupCommand
   | InstanceGroupCommand
@@ -6515,6 +6620,9 @@ const LINEAR_ARRAY_FIELDS = LINEAR_ARRAY_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RADIAL_ARRAY_FIELDS = RADIAL_ARRAY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const RADIAL_GROUP_ARRAY_FIELDS = RADIAL_GROUP_ARRAY_DECLARATION.fields.map(
   (field) => field.name,
 )
 const MIRROR_GROUP_FIELDS = MIRROR_GROUP_DECLARATION.fields.map(
@@ -13651,6 +13759,210 @@ function validateRadialArray(
   }
 }
 
+function validateRadialGroupArray(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, RADIAL_GROUP_ARRAY_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'groupId', issues)
+
+  if (!('axis' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.axis`, commandIndex, 'axis', 'missing axis'),
+    )
+  } else if (
+    typeof command.axis !== 'string' ||
+    !EDIT_AXES.includes(command.axis as EditAxis)
+  ) {
+    issues.push(
+      issue(
+        'invalid-axis',
+        `${path}.axis`,
+        commandIndex,
+        'axis',
+        'expected one of "x", "y", "z"',
+      ),
+    )
+  }
+
+  if (!('pivot' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.pivot`,
+        commandIndex,
+        'pivot',
+        'missing pivot',
+      ),
+    )
+  } else {
+    validateStrictVec3(
+      command.pivot,
+      `${path}.pivot`,
+      commandIndex,
+      'pivot',
+      issues,
+    )
+  }
+
+  if (!('sweepDegrees' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.sweepDegrees`,
+        commandIndex,
+        'sweepDegrees',
+        'missing sweepDegrees',
+      ),
+    )
+  } else if (
+    !isFiniteNumber(command.sweepDegrees) ||
+    Math.abs(command.sweepDegrees) > MAX_RADIAL_SWEEP_DEGREES
+  ) {
+    issues.push(
+      issue(
+        'invalid-sweep',
+        `${path}.sweepDegrees`,
+        commandIndex,
+        'sweepDegrees',
+        `expected a finite sweepDegrees in the -${MAX_RADIAL_SWEEP_DEGREES}-${MAX_RADIAL_SWEEP_DEGREES} range`,
+      ),
+    )
+  }
+
+  let validCount: number | null = null
+  if (!('count' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.count`, commandIndex, 'count', 'missing count'),
+    )
+  } else if (
+    typeof command.count !== 'number' ||
+    !Number.isSafeInteger(command.count) ||
+    command.count < MIN_EXPANSION_STEPS ||
+    command.count > MAX_EXPANSION_STEPS_PER_COMMAND
+  ) {
+    issues.push(
+      issue(
+        'invalid-count',
+        `${path}.count`,
+        commandIndex,
+        'count',
+        `expected a safe integer count in the ${MIN_EXPANSION_STEPS}-${MAX_EXPANSION_STEPS_PER_COMMAND} range`,
+      ),
+    )
+  } else {
+    validCount = command.count
+  }
+
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.idPrefix`,
+        commandIndex,
+        'idPrefix',
+        'missing idPrefix',
+      ),
+    )
+  } else {
+    validateStableId(
+      command.idPrefix,
+      `${path}.idPrefix`,
+      commandIndex,
+      'idPrefix',
+      issues,
+    )
+  }
+
+  if (
+    'phaseDegrees' in command &&
+    !isFiniteNumber(command.phaseDegrees)
+  ) {
+    issues.push(
+      issue(
+        'invalid-phase',
+        `${path}.phaseDegrees`,
+        commandIndex,
+        'phaseDegrees',
+        'expected a finite phaseDegrees',
+      ),
+    )
+  }
+
+  if (
+    'alignRotation' in command &&
+    typeof command.alignRotation !== 'boolean'
+  ) {
+    issues.push(
+      issue(
+        'invalid-rotation-alignment',
+        `${path}.alignRotation`,
+        commandIndex,
+        'alignRotation',
+        'expected a boolean alignRotation',
+      ),
+    )
+  }
+
+  if ('linked' in command && typeof command.linked !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-link-mode',
+        `${path}.linked`,
+        commandIndex,
+        'linked',
+        'expected a boolean linked flag',
+      ),
+    )
+  }
+
+  let includeSource: boolean | null = null
+  if ('includeSource' in command) {
+    if (typeof command.includeSource !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-source-inclusion',
+          `${path}.includeSource`,
+          commandIndex,
+          'includeSource',
+          'expected a boolean includeSource',
+        ),
+      )
+    } else {
+      includeSource = command.includeSource
+    }
+  }
+
+  // Copy-root ids are `${idPrefix}-${step}`, capped at the stable-id length.
+  // Descendant ids add `-${sourceId}` and are length-checked at planning time
+  // against the working document.
+  const prefix = command.idPrefix
+  if (
+    validCount !== null &&
+    typeof prefix === 'string' &&
+    prefix.length <= MAX_STABLE_ID_LENGTH &&
+    (!('includeSource' in command) || typeof command.includeSource === 'boolean')
+  ) {
+    const maxStep = includeSource === false ? validCount : validCount - 1
+    if (
+      maxStep >= 1 &&
+      prefix.length + 1 + String(maxStep).length > MAX_STABLE_ID_LENGTH
+    ) {
+      issues.push(
+        issue(
+          'invalid-id',
+          `${path}.idPrefix`,
+          commandIndex,
+          'idPrefix',
+          `generated ids such as "${prefix}-${maxStep}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
+        ),
+      )
+    }
+  }
+}
+
 function validateMirrorGroup(
   command: Record<string, unknown>,
   path: string,
@@ -18588,6 +18900,9 @@ function validateCommand(
       return
     case 'radial-array':
       validateRadialArray(value, path, index, issues)
+      return
+    case 'radial-group-array':
+      validateRadialGroupArray(value, path, index, issues)
       return
     case 'mirror-group':
       validateMirrorGroup(value, path, index, issues)

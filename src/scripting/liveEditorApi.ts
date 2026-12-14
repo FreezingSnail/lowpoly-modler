@@ -79,6 +79,7 @@ import type {
   SceneInspectionPartRow,
   SceneSummaryTotals,
   SharedRigInspectionResult,
+  InstancePlacement,
   SimplifyPreviewResult,
   SimplifyPreviewRow,
   SimplifySkipReason,
@@ -367,6 +368,7 @@ import {
   planBridgeLoops,
 } from '../editor/procedural/bridgeLoops'
 import { collectGroupPartIds } from '../editor/groupNodes'
+import { planRadialGroupPlacements } from './radialGroupArray'
 import { alignPartsToAnchor } from '../viewport/alignParts'
 import { resizeEdgeLength, translateVertices } from '../editor/editCorners'
 import { pullFaceWithUvs } from '../editor/pullFaceUv'
@@ -1143,6 +1145,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'weld-parts',
   'linear-array',
   'radial-array',
+  'radial-group-array',
   'mirror-group',
   'duplicate-group',
   'scatter-parts',
@@ -12258,10 +12261,9 @@ function instanceSourceSignature(
 /**
  * Stamp several static copies of one group at explicit poses (I02):
  * `linked: true` additionally records a source link per copy (I03).
- * Every
- * placement preflights against the working document before the first
- * copy exists — duplicate placement ids, generated-id collisions and
- * lengths per placement, locks, authored keys, Shared Rig controls,
+ * Every placement preflights against the working document before the
+ * first copy exists — duplicate placement ids, generated-id collisions
+ * and lengths per placement, locks, authored keys, Shared Rig controls,
  * finite transforms, and expansion budgets summed over **all**
  * placements — then each placement copies through the shared
  * `duplicateGroup` core with ids `${placementId}-${sourceId}` and its
@@ -12289,25 +12291,77 @@ function applyInstanceGroup(
       ),
     )
   }
-  const root = working.groups.find((candidate) => candidate.id === command.groupId)
+  return applyGroupStampPlan(
+    working,
+    {
+      commandLabel: 'instance-group',
+      groupId: command.groupId,
+      linked: command.linked === true,
+      placements: command.placements,
+      groupPath: `${commandPath}.groupId`,
+      placementIdPath: (placementIndex) =>
+        `${commandPath}.placements[${placementIndex}].id`,
+      placementField: 'id',
+      budgetPath: `${commandPath}.groupId`,
+      budgetField: 'groupId',
+      budgetDetail: '',
+    },
+    index,
+    viewState,
+    affected,
+  )
+}
+
+/** Shared preflight and stamp core for instance-group and radial-group-array. */
+interface GroupStampPlan {
+  /** Command name used in copy and budget messages. */
+  readonly commandLabel: string
+  /** Exact stored source root group id. */
+  readonly groupId: string
+  /** Whether each copy records a source link. */
+  readonly linked: boolean
+  /** Ordered explicit placements; ids are copy-root id prefixes. */
+  readonly placements: readonly InstancePlacement[]
+  /** Path for source-level failures (always the command's groupId). */
+  readonly groupPath: string
+  /** Path for per-placement generated-id failures. */
+  readonly placementIdPath: (placementIndex: number) => string
+  /** Field name reported for per-placement generated-id failures. */
+  readonly placementField: string
+  /** Path for shared expansion-budget failures. */
+  readonly budgetPath: string
+  /** Field name reported for shared expansion-budget failures. */
+  readonly budgetField: string
+  /** Extra exact-detail suffix appended to budget messages. */
+  readonly budgetDetail: string
+}
+
+function applyGroupStampPlan(
+  working: ProjectDocument,
+  plan: GroupStampPlan,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const root = working.groups.find((candidate) => candidate.id === plan.groupId)
   if (root === undefined) {
-    const wrongKind = working.parts.some((part) => part.id === command.groupId)
+    const wrongKind = working.parts.some((part) => part.id === plan.groupId)
     fail(
       issue(
         'unknown-group',
-        `${commandPath}.groupId`,
+        plan.groupPath,
         index,
         'groupId',
         wrongKind
-          ? `"${command.groupId}" is a part, not a group`
-          : `unknown group "${command.groupId}"`,
+          ? `"${plan.groupId}" is a part, not a group`
+          : `unknown group "${plan.groupId}"`,
       ),
     )
   }
 
   const subtree = collectGroupSubtree(working, root.id)
   const lockedFail = (message: string): never =>
-    fail(issue('part-locked', `${commandPath}.groupId`, index, 'groupId', message))
+    fail(issue('part-locked', plan.groupPath, index, 'groupId', message))
 
   const ancestorSeen = new Set<string>([root.id])
   let ancestorId = root.parentGroupId
@@ -12343,10 +12397,10 @@ function applyInstanceGroup(
         fail(
           issue(
             'keyed-subtree',
-            `${commandPath}.groupId`,
+            plan.groupPath,
             index,
             'groupId',
-            `${kind} "${track.nodeId}" has authored keys in clip "${clip.id}"; instance-group does not copy animation`,
+            `${kind} "${track.nodeId}" has authored keys in clip "${clip.id}"; ${plan.commandLabel} does not copy animation`,
           ),
         )
       }
@@ -12364,10 +12418,10 @@ function applyInstanceGroup(
         fail(
           issue(
             'duplicate-group-rig-member',
-            `${commandPath}.groupId`,
+            plan.groupPath,
             index,
             'groupId',
-            `group "${group.id}" is a Shared Rig control ("${control.bindingName}") of "${rig.exportNamespace}"; instance-group does not copy Shared Rig membership`,
+            `group "${group.id}" is a Shared Rig control ("${control.bindingName}") of "${rig.exportNamespace}"; ${plan.commandLabel} does not copy Shared Rig membership`,
           ),
         )
       }
@@ -12385,7 +12439,7 @@ function applyInstanceGroup(
       fail(
         issue(
           'invalid-transform',
-          `${commandPath}.groupId`,
+          plan.groupPath,
           index,
           'groupId',
           `node "${node.id}" has a non-finite transform component`,
@@ -12401,15 +12455,15 @@ function applyInstanceGroup(
   ])
   const seenPlacementIds = new Set<string>()
   const idMapsByPlacement: Array<Map<string, string>> = []
-  command.placements.forEach((placement, placementIndex) => {
-    const placementPath = `${commandPath}.placements[${placementIndex}].id`
+  plan.placements.forEach((placement, placementIndex) => {
+    const placementPath = plan.placementIdPath(placementIndex)
     if (seenPlacementIds.has(placement.id)) {
       fail(
         issue(
           'duplicate-id',
           placementPath,
           index,
-          'id',
+          plan.placementField,
           `duplicate placement id "${placement.id}"`,
         ),
       )
@@ -12450,7 +12504,7 @@ function applyInstanceGroup(
             'invalid-id',
             placementPath,
             index,
-            'id',
+            plan.placementField,
             `generated id "${generatedId}" would exceed ${MAX_STABLE_ID_LENGTH} characters`,
           ),
         )
@@ -12461,7 +12515,7 @@ function applyInstanceGroup(
             'duplicate-id',
             placementPath,
             index,
-            'id',
+            plan.placementField,
             `id "${generatedId}" is already used by another node`,
           ),
         )
@@ -12476,13 +12530,13 @@ function applyInstanceGroup(
     fail(
       issue(
         'expansion-budget-exceeded',
-        `${commandPath}.groupId`,
+        plan.budgetPath,
         index,
-        'groupId',
-        message,
+        plan.budgetField,
+        `${message}${plan.budgetDetail}`,
       ),
     )
-  const placementCount = command.placements.length
+  const placementCount = plan.placements.length
   const generatedParts = subtree.parts.length * placementCount
   if (generatedParts > 0) {
     const facesPerCopy = subtree.parts.reduce(
@@ -12498,7 +12552,7 @@ function applyInstanceGroup(
     const generatedWork = generatedParts + generatedFaces + generatedVertices
     if (generatedFaces > MAX_EXPANSION_FACES_PER_COMMAND) {
       budgetFail(
-        `instance-group would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
+        `${plan.commandLabel} would generate ${generatedFaces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`,
       )
     }
     const cumulativeParts = affected.expansion.generatedParts + generatedParts
@@ -12526,13 +12580,13 @@ function applyInstanceGroup(
   }
 
   const initialWorking = working
-  const linkedSignature = command.linked === true
+  const linkedSignature = plan.linked
     ? instanceSourceSignature(working, root.id)
     : null
   const newLinks: InstanceLinkRecord[] = []
   let current = working
-  command.placements.forEach((placement, placementIndex) => {
-    const placementPath = `${commandPath}.placements[${placementIndex}].id`
+  plan.placements.forEach((placement, placementIndex) => {
+    const placementPath = plan.placementIdPath(placementIndex)
     const nameBySourceId = new Map<string, string>()
     for (const node of [...subtree.groups, ...subtree.parts]) {
       nameBySourceId.set(
@@ -12556,14 +12610,14 @@ function applyInstanceGroup(
             placementPath,
             index,
             'id',
-            `could not allocate a paint region for a stamped copy of group "${command.groupId}"`,
+            `could not allocate a paint region for a stamped copy of group "${plan.groupId}"`,
           ),
         )
       }
       const message = error instanceof Error ? error.message : ''
       if (message.includes('already exists') || message.includes('duplicate generated id')) {
         fail(
-          issue('duplicate-id', placementPath, index, 'id', message),
+          issue('duplicate-id', placementPath, index, plan.placementField, message),
         )
       }
       fail(
@@ -12571,8 +12625,8 @@ function applyInstanceGroup(
           'copy-failed',
           placementPath,
           index,
-          'id',
-          message || 'failed to stamp the group',
+          plan.placementField,
+          message || `failed to stamp the group with ${plan.commandLabel}`,
         ),
       )
     }
@@ -12664,6 +12718,143 @@ function applyInstanceGroup(
   recordTextureChanges(initialWorking, current, affected)
   recordClipChanges(initialWorking, current, affected)
   return current
+}
+
+/**
+ * Repeat one group subtree around a parent-local axis through an explicit
+ * pivot as editable copies, reusing the `radial-array` seam and
+ * include-source rules and the `instance-group` preflight/stamp core.
+ *
+ * Copy-root step `k` sits at
+ * `pivot + axisRotation(phase + k*stepAngle) * (source root position - pivot)`
+ * in the source parent space. A complete circle divides by the total step
+ * count (last copy one step short of the seam), a partial arc by total
+ * steps minus one (endpoints inclusive); total steps is `count` with the
+ * source included or `count + 1` without it. The included source group is
+ * never moved. Step `k` uses placement id `${idPrefix}-${k}` and every
+ * copied node (root included) is `${idPrefix}-${k}-${sourceId}`, with copied
+ * paint, no animation tracks and, when `linked`, a source link exactly as
+ * `instance-group`.
+ *
+ * Source existence, locks, authored keys, Shared Rig membership, generated
+ * ids and all copies' expansion budgets are preflighted by the shared
+ * stamp core before the first copy exists, so any failure preserves the
+ * pre-edit document. Budget messages carry the exact copy count and
+ * per-copy part/face/vertex totals for the detailed source.
+ */
+function applyRadialGroupArray(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'radial-group-array' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  if (command.linked !== undefined && typeof command.linked !== 'boolean') {
+    fail(
+      issue(
+        'invalid-link-mode',
+        `${commandPath}.linked`,
+        index,
+        'linked',
+        'expected a boolean linked flag',
+      ),
+    )
+  }
+
+  const root = working.groups.find((candidate) => candidate.id === command.groupId)
+  if (root === undefined) {
+    const wrongKind = working.parts.some((part) => part.id === command.groupId)
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+
+  const placements = planRadialGroupPlacements({
+    position: root.position,
+    rotation: root.rotation,
+    axis: command.axis,
+    pivot: command.pivot,
+    sweepDegrees: command.sweepDegrees,
+    count: command.count,
+    phaseDegrees: command.phaseDegrees ?? 0,
+    alignRotation: command.alignRotation !== false,
+    includeSource: command.includeSource !== false,
+    idPrefix: command.idPrefix,
+  })
+
+  for (const placement of placements) {
+    const values = [
+      placement.position.x,
+      placement.position.y,
+      placement.position.z,
+      placement.rotation.x,
+      placement.rotation.y,
+      placement.rotation.z,
+      placement.rotation.w,
+    ]
+    if (values.some((value) => !Number.isFinite(value))) {
+      fail(
+        issue(
+          'invalid-transform',
+          `${commandPath}.pivot`,
+          index,
+          'pivot',
+          `computed transform for step ${placement.step} is not finite`,
+        ),
+      )
+    }
+  }
+
+  let budgetDetail = ''
+  if (placements.length > 0) {
+    const subtree = collectGroupSubtree(working, root.id)
+    const facesPerCopy = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.faces.length,
+      0,
+    )
+    const verticesPerCopy = subtree.parts.reduce(
+      (sum, part) => sum + part.mesh.vertices.length,
+      0,
+    )
+    budgetDetail =
+      ` (${placements.length} copies of ${subtree.parts.length} nested parts = ` +
+      `${placements.length * subtree.parts.length} parts, ` +
+      `${placements.length * facesPerCopy} faces, ` +
+      `${placements.length * verticesPerCopy} vertices)`
+  }
+
+  return applyGroupStampPlan(
+    working,
+    {
+      commandLabel: 'radial-group-array',
+      groupId: command.groupId,
+      linked: command.linked === true,
+      placements: placements.map((placement) => ({
+        id: placement.id,
+        position: placement.position,
+        rotation: placement.rotation,
+        name: `${root.name} ${placement.step}`,
+      })),
+      groupPath: `${commandPath}.groupId`,
+      placementIdPath: () => `${commandPath}.idPrefix`,
+      placementField: 'idPrefix',
+      budgetPath: `${commandPath}.count`,
+      budgetField: 'count',
+      budgetDetail,
+    },
+    index,
+    viewState,
+    affected,
+  )
 }
 
 interface LocatedFace {
@@ -21281,6 +21472,7 @@ function linkedInstanceGuard(
     case 'duplicate-group':
     case 'mirror-group':
     case 'instance-group':
+    case 'radial-group-array':
       checkNode(command.groupId, 'groupId', false)
       return
     case 'capture-shared-rig':
@@ -22238,6 +22430,8 @@ function applyPlannedCommand(
       return applyLinearArray(working, command, index, viewState, affected)
     case 'radial-array':
       return applyRadialArray(working, command, index, viewState, affected)
+    case 'radial-group-array':
+      return applyRadialGroupArray(working, command, index, viewState, affected)
     case 'mirror-group':
       return applyMirrorGroup(working, command, index, viewState, affected)
     case 'duplicate-group':
@@ -22416,6 +22610,7 @@ function accountGeneratedExpansion(
     const field =
       command.type === 'linear-array' ||
       command.type === 'radial-array' ||
+      command.type === 'radial-group-array' ||
       command.type === 'scatter-parts'
         ? 'count'
         : command.type === 'create-arc'

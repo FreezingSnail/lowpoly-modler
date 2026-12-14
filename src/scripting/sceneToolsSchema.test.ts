@@ -1097,7 +1097,7 @@ describe('MCP scene tool schema', () => {
     expect(commands.maxItems).toBe(MAX_BATCH_COMMANDS)
   })
 
-  it('documents all sixty-three commands with canonical kinds and limits', () => {
+  it('documents every command with canonical kinds and limits', () => {
     expect(commandTypes()).toEqual([
       'addPart',
       'transformPart',
@@ -1142,6 +1142,7 @@ describe('MCP scene tool schema', () => {
       'weldParts',
       'linearArray',
       'radialArray',
+      'radialGroupArray',
       'mirrorGroup',
       'scatterParts',
       'createArc',
@@ -1746,6 +1747,55 @@ describe('MCP scene tool schema', () => {
     )
     expect(radialArray.description).toContain('expansion-budget-exceeded')
     expect(radialArray.description).toContain('seam')
+
+    const radialGroupArray = object(definitions.radialGroupArray)
+    expect(radialGroupArray.required).toEqual([
+      'type',
+      'groupId',
+      'axis',
+      'pivot',
+      'sweepDegrees',
+      'count',
+      'idPrefix',
+    ])
+    expect(object(object(radialGroupArray.properties).type).const).toBe(
+      'radial-group-array',
+    )
+    expect(object(object(radialGroupArray.properties).groupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(radialGroupArray.properties).pivot).$ref).toBe(
+      '#/$defs/vec3',
+    )
+    expect(object(object(radialGroupArray.properties).idPrefix).$ref).toBe(
+      '#/$defs/stableId',
+    )
+    expect(object(object(radialGroupArray.properties).axis).enum).toEqual([
+      'x',
+      'y',
+      'z',
+    ])
+    expect(object(object(radialGroupArray.properties).sweepDegrees)).toMatchObject({
+      type: 'number',
+      minimum: -360,
+      maximum: 360,
+    })
+    expect(object(object(radialGroupArray.properties).count)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+    })
+    expect(object(object(radialGroupArray.properties).alignRotation).type).toBe(
+      'boolean',
+    )
+    expect(object(object(radialGroupArray.properties).includeSource).type).toBe(
+      'boolean',
+    )
+    expect(object(object(radialGroupArray.properties).linked).type).toBe(
+      'boolean',
+    )
+    expect(radialGroupArray.description).toContain('expansion-budget-exceeded')
+    expect(radialGroupArray.description).toContain('seam')
 
     const mirrorGroup = object(definitions.mirrorGroup)
     expect(mirrorGroup.required).toEqual(['type', 'groupId', 'axis', 'idPrefix'])

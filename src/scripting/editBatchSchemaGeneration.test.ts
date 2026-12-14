@@ -248,7 +248,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 117 defs', () => {
+  it('is the full published apply schema, envelope and all 118 defs', () => {
     const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
@@ -272,7 +272,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 105 command defs, in declaration order after the shared set.
+    // 12 shared defs + 106 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -335,6 +335,7 @@ describe('generated MCP apply_edits schema', () => {
       'weld-parts',
       'linear-array',
       'radial-array',
+      'radial-group-array',
       'mirror-group',
       'scatter-parts',
       'create-arc',
@@ -1212,6 +1213,15 @@ describe('generated MCP apply_edits schema', () => {
           sweepDegrees: 360,
           count: 16,
           idPrefix: 'panel-ring',
+        },
+        {
+          type: 'radial-group-array',
+          groupId: 'group-sign',
+          axis: 'y',
+          pivot: { x: 0, y: 0, z: 0 },
+          sweepDegrees: 360,
+          count: 4,
+          idPrefix: 'ring-cluster',
         },
         {
           type: 'mirror-group',

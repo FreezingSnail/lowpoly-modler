@@ -44,6 +44,7 @@
     "weld-parts",
     "linear-array",
     "radial-array",
+    "radial-group-array",
     "mirror-group",
     "scatter-parts",
     "create-arc",
@@ -278,6 +279,9 @@
             },
             {
               "$ref": "#/$defs/radialArray"
+            },
+            {
+              "$ref": "#/$defs/radialGroupArray"
             },
             {
               "$ref": "#/$defs/mirrorGroup"
@@ -2258,6 +2262,71 @@
           }
         },
         "description": "Creates a bounded circular arrangement of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) around a parent-local pivot and axis, parented exactly like the source and named `${source name} ${k}`. Step k position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot), where stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free: the last copy never duplicates the first position) or by total steps minus one for a partial arc (endpoints inclusive); total steps is count with includeSource (default) or count + 1 without it. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step."
+      },
+      "radialGroupArray": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "groupId",
+          "axis",
+          "pivot",
+          "sweepDegrees",
+          "count",
+          "idPrefix"
+        ],
+        "properties": {
+          "type": {
+            "const": "radial-group-array"
+          },
+          "groupId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "axis": {
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ]
+          },
+          "pivot": {
+            "$ref": "#/$defs/vec3",
+            "description": "Parent-local { x, y, z } centre of rotation. Each copy-root position is the pivot plus the source group root position relative to the pivot, rotated about the axis by its step angle. A source root at the pivot (radius zero) stacks copies at the pivot."
+          },
+          "sweepDegrees": {
+            "type": "number",
+            "minimum": -360,
+            "maximum": 360,
+            "description": "Signed total sweep in degrees, from -360 to 360; negative sweeps mirror the angles. A complete circle (|sweep| = 360) divides the sweep by the total step count so the last copy stops one step short of the seam and never duplicates the first position; a partial arc divides by total steps minus one so both endpoints are inclusive. Beyond ±360 is invalid-sweep."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256,
+            "description": "Total ring slots, at most 256. With includeSource true (the default) step 0 is the existing source group and steps 1..count-1 are new copies, so count 1 is a no-op. With includeSource false, steps 1..count are new copies and the source slot is not counted (the divisor uses count+1 total slots including the uncounted source slot)."
+          },
+          "idPrefix": {
+            "$ref": "#/$defs/stableId",
+            "description": "Caller-supplied stable id base. Step k uses placement id `${idPrefix}-${k}` and every copied node (copy root included) remaps to `${idPrefix}-${k}-${sourceId}`. The prefix itself is not created; any generated-id collision or over-length generated id rejects the batch."
+          },
+          "phaseDegrees": {
+            "type": "number",
+            "description": "Initial angle offset in degrees, added to every copy step angle: step k sits at phaseDegrees + k * stepAngle. Defaults to 0. The included source (step 0) is never moved, so phase shifts only the copies. A zero sweep stacks every copy at the phase angle."
+          },
+          "alignRotation": {
+            "type": "boolean",
+            "description": "Whether each copy-root rotation is the step axis rotation composed with the source root rotation (axisRotation(stepAngle) * sourceRotation, so copies face along the circle). Defaults to true. False keeps the source root rotation verbatim on every copy; descendants keep their source parent-local transforms either way."
+          },
+          "includeSource": {
+            "type": "boolean",
+            "description": "Whether step 0 is the existing source group. Defaults to true: the source keeps its id and is not recreated or moved, and steps 1..count-1 are new copies. False creates steps 1..count as new copies and leaves the source uncounted."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "Link mode, exactly as instance-group: false (default) stamps independent static copies with no link records; true additionally records a source link per copy (correspondence + signature) inspectable via kind=instances. Non-boolean values reject invalid-link-mode."
+          }
+        },
+        "description": "Creates a bounded circular arrangement of independent editable copies of one group subtree around a parent-local pivot and axis (duplicate-group copy semantics: fresh part/vertex/face/texture ids and independent atlas regions, copied paint, no animation tracks), with the radial-array seam rules: step k copy-root position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source root position - pivot), stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free) or by total steps minus one for a partial arc (endpoints inclusive), and total steps is count with includeSource (default) or count + 1 without it. Copy roots are parented under the source root parent and named `${source root name} ${k}`; descendant nodes are named `${source name} copy`. With alignRotation (default) a copy-root rotation is axisRotation(stepAngle) composed with the source rotation; otherwise the source rotation is kept verbatim. With linked:true each copy records a source link as instance-group does. Nested parts, textures and expanded work are planned together against the shared expansion budgets before the first copy; duplicate placement or generated ids, locked nodes, authored keys, Shared Rig membership and over-budget input reject with expansion-budget-exceeded (or the matching guard code) and the document unchanged, with the exact overrun reported (including copy and per-copy part/face/vertex counts) on `count`. The whole array is one undo step."
       },
       "mirrorGroup": {
         "type": "object",

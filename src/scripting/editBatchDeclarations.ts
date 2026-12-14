@@ -2599,6 +2599,84 @@ export const RADIAL_ARRAY_DECLARATION: EditCommandDeclaration = {
     'Creates a bounded circular arrangement of independent editable copies of one part (duplicate-part semantics: fresh part/vertex/face/texture ids, fresh atlas regions, no animation tracks) around a parent-local pivot and axis, parented exactly like the source and named `${source name} ${k}`. Step k position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot), where stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free: the last copy never duplicates the first position) or by total steps minus one for a partial arc (endpoints inclusive); total steps is count with includeSource (default) or count + 1 without it. Generation is preflighted against the shared expansion budgets (steps and faces per command; generated parts, faces and parts+faces+vertices work per batch, summed with ordinary commands) before anything is created; over-budget input rejects with expansion-budget-exceeded and leaves the document unchanged. The whole array is one undo step.',
 }
 
+/**
+ * `radial-group-array`: bounded declarative repetition of one group subtree
+ * around a parent-local axis through an explicit pivot, reusing the
+ * `radial-array` seam and include-source rules plus the `instance-group`
+ * copy/link core.
+ */
+export const RADIAL_GROUP_ARRAY_DECLARATION: EditCommandDeclaration = {
+  type: 'radial-group-array',
+  schemaName: 'radialGroupArray',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'radial-group-array' },
+    { name: 'groupId', required: true, kind: 'referenceId' },
+    { name: 'axis', required: true, kind: 'enum', values: EDIT_AXIS_VALUES },
+    {
+      name: 'pivot',
+      required: true,
+      kind: 'vec3',
+      description:
+        'Parent-local { x, y, z } centre of rotation. Each copy-root position is the pivot plus the source group root position relative to the pivot, rotated about the axis by its step angle. A source root at the pivot (radius zero) stacks copies at the pivot.',
+    },
+    {
+      name: 'sweepDegrees',
+      required: true,
+      kind: 'number',
+      minimum: -MAX_RADIAL_SWEEP_DEGREES,
+      maximum: MAX_RADIAL_SWEEP_DEGREES,
+      description:
+        'Signed total sweep in degrees, from -360 to 360; negative sweeps mirror the angles. A complete circle (|sweep| = 360) divides the sweep by the total step count so the last copy stops one step short of the seam and never duplicates the first position; a partial arc divides by total steps minus one so both endpoints are inclusive. Beyond ±360 is invalid-sweep.',
+    },
+    {
+      name: 'count',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_EXPANSION_STEPS,
+      maximum: MAX_EXPANSION_STEPS_PER_COMMAND,
+      description:
+        'Total ring slots, at most 256. With includeSource true (the default) step 0 is the existing source group and steps 1..count-1 are new copies, so count 1 is a no-op. With includeSource false, steps 1..count are new copies and the source slot is not counted (the divisor uses count+1 total slots including the uncounted source slot).',
+    },
+    {
+      name: 'idPrefix',
+      required: true,
+      kind: 'stableId',
+      description:
+        'Caller-supplied stable id base. Step k uses placement id `${idPrefix}-${k}` and every copied node (copy root included) remaps to `${idPrefix}-${k}-${sourceId}`. The prefix itself is not created; any generated-id collision or over-length generated id rejects the batch.',
+    },
+    {
+      name: 'phaseDegrees',
+      required: false,
+      kind: 'number',
+      description:
+        'Initial angle offset in degrees, added to every copy step angle: step k sits at phaseDegrees + k * stepAngle. Defaults to 0. The included source (step 0) is never moved, so phase shifts only the copies. A zero sweep stacks every copy at the phase angle.',
+    },
+    {
+      name: 'alignRotation',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Whether each copy-root rotation is the step axis rotation composed with the source root rotation (axisRotation(stepAngle) * sourceRotation, so copies face along the circle). Defaults to true. False keeps the source root rotation verbatim on every copy; descendants keep their source parent-local transforms either way.',
+    },
+    {
+      name: 'includeSource',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Whether step 0 is the existing source group. Defaults to true: the source keeps its id and is not recreated or moved, and steps 1..count-1 are new copies. False creates steps 1..count as new copies and leaves the source uncounted.',
+    },
+    {
+      name: 'linked',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Link mode, exactly as instance-group: false (default) stamps independent static copies with no link records; true additionally records a source link per copy (correspondence + signature) inspectable via kind=instances. Non-boolean values reject invalid-link-mode.',
+    },
+  ],
+  description:
+    'Creates a bounded circular arrangement of independent editable copies of one group subtree around a parent-local pivot and axis (duplicate-group copy semantics: fresh part/vertex/face/texture ids and independent atlas regions, copied paint, no animation tracks), with the radial-array seam rules: step k copy-root position is pivot + axisRotation(phaseDegrees + k*stepAngle) * (source root position - pivot), stepAngle is sweepDegrees divided by the total step count for a complete circle (|sweep| = 360, seam-free) or by total steps minus one for a partial arc (endpoints inclusive), and total steps is count with includeSource (default) or count + 1 without it. Copy roots are parented under the source root parent and named `${source root name} ${k}`; descendant nodes are named `${source name} copy`. With alignRotation (default) a copy-root rotation is axisRotation(stepAngle) composed with the source rotation; otherwise the source rotation is kept verbatim. With linked:true each copy records a source link as instance-group does. Nested parts, textures and expanded work are planned together against the shared expansion budgets before the first copy; duplicate placement or generated ids, locked nodes, authored keys, Shared Rig membership and over-budget input reject with expansion-budget-exceeded (or the matching guard code) and the document unchanged, with the exact overrun reported (including copy and per-copy part/face/vertex counts) on `count`. The whole array is one undo step.',
+}
+
 /** `mirror-group`: duplicate a group subtree as an editable mirrored hierarchy. */
 export const MIRROR_GROUP_DECLARATION: EditCommandDeclaration = {
   type: 'mirror-group',
@@ -4905,6 +4983,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   WELD_PARTS_DECLARATION,
   LINEAR_ARRAY_DECLARATION,
   RADIAL_ARRAY_DECLARATION,
+  RADIAL_GROUP_ARRAY_DECLARATION,
   MIRROR_GROUP_DECLARATION,
   SCATTER_PARTS_DECLARATION,
   CREATE_ARC_DECLARATION,
@@ -5186,6 +5265,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'radial-array',
     rule: 'partId must name an existing part in the working document (unknown-part; sequential semantics as for linear-array). A locked source or locked ancestor group rejects with part-locked on partId. axis must be x, y or z (invalid-axis); pivot is a strict finite vec3 (invalid-transform) and a computed position or rotation that overflows to non-finite rejects with invalid-transform on pivot. sweepDegrees must be finite with |sweepDegrees| <= 360 (invalid-sweep); phaseDegrees, when present, must be finite (invalid-phase) and alignRotation, when present, a boolean (invalid-rotation-alignment) defaulting to true; count must be a safe integer in 1..256 (invalid-count) and includeSource, when present, a boolean (invalid-source-inclusion). Endpoint rule: total steps is count (includeSource, the default) or count+1 (source uncounted); a complete circle (|sweepDegrees| = 360) divides the sweep by total steps so the last copy stops one step short of the seam and never duplicates the first position, while a partial arc divides by total steps - 1 so both endpoints are inclusive; step k sits at pivot + axisRotation(phaseDegrees + k*stepAngle) * (source position - pivot) in the source parent space, the included source itself is never moved, and a source at the pivot (radius zero) stacks copies at the pivot with alignment still rotating them. Generated ids `${idPrefix}-${step}` must be unused across parts and groups (duplicate-id on idPrefix) and at most 128 characters (invalid-id on idPrefix); the prefix itself is never created. Copies follow duplicate-part semantics (fresh ids, independent paint, no animation tracks), keep the source parent, scale and pivot, are named `${source name} ${step}`, and take rotation axisRotation(stepAngle) * sourceRotation when alignRotation is true or the source rotation verbatim when false. Before any copy is created the command preflights the shared expansion budgets exactly as linear-array does; over-budget rejects with expansion-budget-exceeded on count and publishes nothing. Count 1 with includeSource true creates no copies and is a no-op.',
+  },
+  {
+    command: 'radial-group-array',
+    rule: 'groupId must name an existing group in the working document (unknown-group; a part id is the wrong kind; sequential semantics: a group created earlier in the batch counts). The source subtree follows the instance-group guards: any locked node or locked ancestor rejects part-locked on groupId, authored keys anywhere in the subtree reject keyed-subtree on groupId, Shared Rig controls reject duplicate-group-rig-member on groupId, and non-finite node transforms reject invalid-transform on groupId. axis must be x, y or z (invalid-axis); pivot is a strict finite vec3 (invalid-transform) and a computed copy position or rotation that overflows to non-finite rejects with invalid-transform on pivot. sweepDegrees must be finite with |sweepDegrees| <= 360 (invalid-sweep); phaseDegrees, when present, must be finite (invalid-phase) and alignRotation, when present, a boolean (invalid-rotation-alignment) defaulting to true; count must be a safe integer in 1..256 (invalid-count), includeSource, when present, a boolean (invalid-source-inclusion) and linked, when present, a boolean (invalid-link-mode). Endpoint rule mirrors radial-array exactly: total steps is count (includeSource, the default) or count+1 (source uncounted); a complete circle (|sweepDegrees| = 360) divides the sweep by total steps so the last copy stops one step short of the seam and never duplicates the first position, while a partial arc divides by total steps - 1 so both endpoints are inclusive; copy-root step k sits at pivot + axisRotation(phaseDegrees + k*stepAngle) * (source root position - pivot) in the source parent space, the included source group is never moved, and a source root at the pivot (radius zero) stacks copies at the pivot with alignment still rotating them. Generated node ids `${idPrefix}-${step}-${sourceId}` (copy root included) from placement ids `${idPrefix}-${step}` must be unused across parts and groups (duplicate-id on idPrefix) and at most 128 characters (invalid-id on idPrefix); the prefix itself is never created. Copies follow duplicate-group semantics (fresh part/vertex/face/texture ids, independent atlas regions with copied paint, no animation tracks); copy roots are parented under the source root parent and named `${source root name} ${step}`, descendants `${source name} copy`, and copy-root rotation is axisRotation(stepAngle) * sourceRotation when alignRotation is true or the source rotation verbatim when false (descendants keep their source parent-local transforms). With linked:true each copy additionally records a source link exactly as instance-group. Before any copy is created the command preflights the shared expansion budgets over all copies together (faces against MAX_EXPANSION_FACES_PER_COMMAND; generated parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH); over-budget rejects with expansion-budget-exceeded on count, naming the copy count and per-copy part/face/vertex totals, and publishes nothing. Count 1 with includeSource true creates no copies and is a no-op.',
   },
   {
     command: 'mirror-group',
