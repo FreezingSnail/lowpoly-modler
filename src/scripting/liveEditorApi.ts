@@ -183,7 +183,7 @@ import {
   type PartViewState,
 } from '../editor/editability'
 import { simplifyModel } from '../editor/simplifyModel'
-import { groupSiblings } from '../editor/partEdits'
+import { DeleteEmptyGroupError, groupSiblings } from '../editor/partEdits'
 import { directlyKeyedPartIds } from '../editor/joinParts'
 import {
   prepareWeldPartsCandidate,
@@ -384,11 +384,13 @@ import {
   patchMaterialDocument,
 } from '../editor/materialOps'
 import {
+  deleteEmptyGroupWithPolicy,
   deletePartWithPolicy,
   faceLockedBlock,
   nodeLockedBlock,
   partLockedBlock,
   type EditPolicyBlock,
+  type EditPolicyResult,
 } from '../editor/editPolicy'
 import {
   collectGroupSubtree,
@@ -1122,6 +1124,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'set-part',
   'set-pivot',
   'delete-part',
+  'delete-group',
   'duplicate-part',
   'allocate-face-region',
   'create-clip',
@@ -10490,6 +10493,80 @@ function applyDeletePart(
     recordAffected(affected, 'face', face.id)
   }
   recordTextureChanges(working, next, affected)
+  recordClipChanges(working, next, affected)
+
+  return next
+}
+
+/**
+ * Delete one empty group. Identity and the empty-only/direct-child
+ * boundary are resolved against the working document first, then the same
+ * session lock policy and document helper as the editor decide the edit.
+ * Protected references (keys, Shared Rig membership, linked instances)
+ * refuse the whole batch before any change.
+ */
+function applyDeleteGroup(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-group' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const group = working.groups.find((candidate) => candidate.id === command.groupId)
+  if (group === undefined) {
+    const wrongKind = working.parts.some(
+      (part) => part.id === command.groupId,
+    )
+    fail(
+      issue(
+        'unknown-group',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        wrongKind
+          ? `"${command.groupId}" is a part, not a group`
+          : `unknown group "${command.groupId}"`,
+      ),
+    )
+  }
+
+  let next: ProjectDocument
+  let result: EditPolicyResult<ProjectDocument>
+  try {
+    result = deleteEmptyGroupWithPolicy(working, group.id, viewState)
+  } catch (error) {
+    if (error instanceof DeleteEmptyGroupError) {
+      fail(
+        issue(
+          error.code,
+          `${commandPath}.groupId`,
+          index,
+          'groupId',
+          error.message,
+        ),
+      )
+    }
+    throw error
+  }
+
+  if (!result.ok) {
+    fail(
+      issue(
+        'part-locked',
+        `${commandPath}.groupId`,
+        index,
+        'groupId',
+        result.block.message,
+      ),
+    )
+  }
+  next = result.value
+
+  recordAffected(affected, 'group', group.id)
+  if (group.parentGroupId !== null) {
+    recordAffected(affected, 'group', group.parentGroupId)
+  }
   recordClipChanges(working, next, affected)
 
   return next
@@ -21411,6 +21488,26 @@ function linkedInstanceGuard(
       }
       return
     }
+    case 'delete-group': {
+      const rootId = descendantRoot.get(command.groupId)
+      if (rootId !== undefined) reject(command.groupId, 'groupId', rootId)
+      const source = sourceRoot.get(command.groupId)
+      if (source !== undefined) {
+        fail(
+          issue(
+            'linked-instance',
+            `${commandPath}.groupId`,
+            index,
+            'groupId',
+            `"${command.groupId}" is the source of linked instance "${source}"; detach it with make-unique before deleting`,
+          ),
+        )
+      }
+      if (roots.has(command.groupId)) {
+        reject(command.groupId, 'groupId', command.groupId)
+      }
+      return
+    }
     case 'transform-part':
     case 'set-part':
     case 'set-pivot':
@@ -22362,6 +22459,8 @@ function applyPlannedCommand(
       return applySetPivot(working, command, index, viewState, affected)
     case 'delete-part':
       return applyDeletePart(working, command, index, viewState, affected)
+    case 'delete-group':
+      return applyDeleteGroup(working, command, index, viewState, affected)
     case 'duplicate-part':
       return applyDuplicatePart(working, command, index, affected)
     case 'fill-face':

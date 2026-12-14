@@ -45,6 +45,7 @@ import {
   renameNodeEdit,
 } from './editor/partEdits'
 import {
+  deleteEmptyGroupWithPolicy,
   deletePartsWithPolicy,
   nodeLockedBlock,
   type EditPolicyBlock,
@@ -5262,6 +5263,52 @@ export default function App() {
 
   const handleDelete = (): void => {
     applyAction(() => {
+      if (selectedGroupId !== null) {
+        const groupId = selectedGroupId
+        const group = document.groups.find(
+          (candidate) => candidate.id === groupId,
+        )
+        if (group === undefined) {
+          setStatus('Selected group is no longer available')
+          return
+        }
+
+        // Empty-only group deletion goes through the shared policy so a
+        // session lock blocks it with no history step; the helper refuses
+        // nonempty groups, keys, rig members and linked instances before
+        // any change and its message becomes the status line.
+        const outcome: { block: EditPolicyBlock | null } = { block: null }
+        const applied = session.apply((current) => {
+          const result = deleteEmptyGroupWithPolicy(
+            current,
+            groupId,
+            partViewState,
+          )
+          if (!result.ok) {
+            outcome.block = result.block
+            return current
+          }
+          return result.value
+        })
+
+        if (outcome.block !== null) {
+          setStatus(
+            outcome.block.partIds.length === 1
+              ? 'Unlock the group before deleting it'
+              : `Unlock ${outcome.block.partIds.length} locked nodes before deleting`,
+          )
+          return
+        }
+
+        if (applied) {
+          setSelectedGroupId(null)
+          setSelectedPartIds([])
+          setSelectedFaceIds([])
+          setStatus(`Deleted group ${group.name} · Cmd/Ctrl+Z to undo`)
+        }
+        return
+      }
+
       const partIds = selectedPartIds.filter((partId) =>
         document.parts.some((part) => part.id === partId),
       )
@@ -7915,7 +7962,9 @@ export default function App() {
               </button>
               <button
                 type="button"
-                disabled={selectedPartIds.length === 0}
+                disabled={
+                  selectedPartIds.length === 0 && selectedGroupId === null
+                }
                 onClick={handleDelete}
               >
                 Delete

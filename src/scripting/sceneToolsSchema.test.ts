@@ -1205,6 +1205,7 @@ describe('MCP scene tool schema', () => {
       'addMesh',
       'createShape',
       'createSurface',
+      'deleteGroup',
     ])
 
     const definitions = schemaDefinitions()
@@ -2129,6 +2130,7 @@ describe('MCP scene tool schema', () => {
       'create-socket',
       'cut-face',
       'delete-clip',
+      'delete-group',
       'delete-key',
       'delete-material',
       'delete-part',

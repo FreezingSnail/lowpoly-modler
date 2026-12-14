@@ -14,6 +14,10 @@
  * Deleting a group removes its whole subtree. A texture owned by a deleted
  * part is removed only when no surviving face uses it; otherwise ownership
  * moves to the first surviving part that references the texture.
+ *
+ * `deleteEmptyGroup` is the safe default for hierarchy cleanup: it refuses
+ * nonempty groups, authored keys, Shared Rig controls and linked-instance
+ * nodes before routing the actual removal through `deleteNode`.
  */
 
 import {
@@ -105,6 +109,143 @@ function collectGroupSubtree(
   }
 
   return subtree
+}
+
+/** Stable reasons an empty-group deletion is refused before any change. */
+export type DeleteEmptyGroupFailureCode =
+  | 'unknown-group'
+  | 'group-not-empty'
+  | 'keyed-target'
+  | 'delete-group-rig-member'
+  | 'linked-instance'
+
+/** Typed refusal from {@link deleteEmptyGroup}. */
+export class DeleteEmptyGroupError extends Error {
+  readonly code: DeleteEmptyGroupFailureCode
+
+  constructor(code: DeleteEmptyGroupFailureCode, message: string) {
+    super(message)
+    this.name = 'DeleteEmptyGroupError'
+    this.code = code
+  }
+}
+
+/**
+ * Direct child node ids of one group: parts and nested groups only. This is
+ * the empty-only boundary for {@link deleteEmptyGroup}; descendants below a
+ * direct child never make a group nonempty by themselves.
+ */
+export function directChildNodeIds(
+  document: ProjectDocument,
+  groupId: string,
+): string[] {
+  return [
+    ...document.groups
+      .filter((group) => group.parentGroupId === groupId)
+      .map((group) => group.id),
+    ...document.parts
+      .filter((part) => part.parentGroupId === groupId)
+      .map((part) => part.id),
+  ]
+}
+
+/**
+ * Why an existing group cannot be deleted by {@link deleteEmptyGroup}, or
+ * null when the empty-only delete is allowed. Identity and direct children
+ * are resolved first, then authored keys, Shared Rig membership and linked
+ * instance mappings are protected so no reference or animation is silently
+ * orphaned. Unknown ids and parts are rejected by the caller-owned identity
+ * check, mirroring the other group commands.
+ */
+export function emptyGroupDeletionBlock(
+  document: ProjectDocument,
+  groupId: string,
+): { code: Exclude<DeleteEmptyGroupFailureCode, 'unknown-group'>; message: string } | null {
+  const group = document.groups.find((candidate) => candidate.id === groupId)
+  if (group === undefined) {
+    return null
+  }
+
+  const children = directChildNodeIds(document, groupId)
+  if (children.length > 0) {
+    return {
+      code: 'group-not-empty',
+      message: `Cannot delete group "${group.name}": it still contains ${children.length} direct ${
+        children.length === 1 ? 'child' : 'children'
+      }`,
+    }
+  }
+
+  for (const clip of document.clips) {
+    const track = clip.tracks.find((candidate) => candidate.nodeId === groupId)
+    if (track !== undefined && track.keys.length > 0) {
+      return {
+        code: 'keyed-target',
+        message: `Cannot delete keyed group "${group.name}": remove its ${track.keys.length} animation ${
+          track.keys.length === 1 ? 'key' : 'keys'
+        } in clip "${clip.name}" first`,
+      }
+    }
+  }
+
+  const rig = document.sharedRig
+  if (rig !== undefined) {
+    const control = rig.controls.find(
+      (candidate) =>
+        candidate.groupId === groupId || rig.rootGroupId === groupId,
+    )
+    if (control !== undefined) {
+      return {
+        code: 'delete-group-rig-member',
+        message: `Cannot delete group "${group.name}": it is Shared Rig control "${control.bindingName}" of "${rig.exportNamespace}"`,
+      }
+    }
+  }
+
+  const link = document.instanceLinks?.find(
+    (candidate) =>
+      candidate.sourceGroupId === groupId ||
+      candidate.copyRootId === groupId ||
+      Object.prototype.hasOwnProperty.call(candidate.nodeIds, groupId) ||
+      Object.values(candidate.nodeIds).includes(groupId),
+  )
+  if (link !== undefined) {
+    return {
+      code: 'linked-instance',
+      message: `Cannot delete group "${group.name}": it is referenced by a linked instance${
+        link.sourceGroupId === groupId ? ' as its source' : ''
+      }; detach it with make-unique first`,
+    }
+  }
+
+  return null
+}
+
+/**
+ * Delete one empty group after the shared policy and protection checks.
+ * The group itself must exist; parts are rejected by the caller. Refuses
+ * nonempty groups, keyed groups, Shared Rig controls and linked-instance
+ * nodes with a typed {@link DeleteEmptyGroupError} before any change, then
+ * routes through {@link deleteNode} so animation-track cleanup and the
+ * one-undo-step session contract stay identical.
+ */
+export function deleteEmptyGroup(
+  document: ProjectDocument,
+  groupId: string,
+): ProjectDocument {
+  if (!document.groups.some((group) => group.id === groupId)) {
+    throw new DeleteEmptyGroupError(
+      'unknown-group',
+      `Cannot delete unknown group "${groupId}"`,
+    )
+  }
+
+  const block = emptyGroupDeletionBlock(document, groupId)
+  if (block !== null) {
+    throw new DeleteEmptyGroupError(block.code, block.message)
+  }
+
+  return deleteNode(document, groupId)
 }
 
 /**
@@ -276,6 +417,11 @@ export function renameNodeEdit(nodeId: string, name: string): DocumentEdit {
 /** Session-compatible edit for {@link deleteNode}. */
 export function deleteNodeEdit(nodeId: string): DocumentEdit {
   return (document) => deleteNode(document, nodeId)
+}
+
+/** Session-compatible edit for {@link deleteEmptyGroup}. */
+export function deleteEmptyGroupEdit(groupId: string): DocumentEdit {
+  return (document) => deleteEmptyGroup(document, groupId)
 }
 
 /** Session-compatible edit for {@link groupSiblings}. */

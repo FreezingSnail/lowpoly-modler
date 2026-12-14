@@ -106,7 +106,8 @@
     "wrap-around",
     "add-mesh",
     "create-shape",
-    "create-surface"
+    "create-surface",
+    "delete-group"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -468,6 +469,9 @@
             },
             {
               "$ref": "#/$defs/createSurface"
+            },
+            {
+              "$ref": "#/$defs/deleteGroup"
             }
           ]
         }
@@ -7382,6 +7386,23 @@
           }
         },
         "description": "Creates one editable parametric surface part by sampling a rectangular control net points[u][v] (2-32 finite triples per axis) rows then columns with the D02 profile helpers: \"linear\" is piecewise bilinear, \"catmull-rom\" is tensor-product cubic Hermite. Open axes include both endpoints (segments+1 samples, both boundary rows/columns retained); wrapped axes (wrapU/wrapV, each needing at least 3 controls and 3 samples) omit the repeated endpoint and join by index modulo the sample counts, so a wrapped sleeve has exactly one seam and no duplicated seam ring. Cells wind in increasing U then V order; planar cells stay native quads and nonplanar cells split deterministically along the first-to-third diagonal into two triangles. Counts are charged worst-case before any interpolation: samples (wrapU ? uSegments : uSegments+1) * (wrapV ? vSegments : vSegments+1), cells uSegments*vSegments, faces 2*cells, corners 6*cells. Collapsed cells (zero-length edge or near-zero area) reject as collapsed-surface-cell and reversed bow-tie cells as reversed-surface-cell on points. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-surface-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, name \"Surface\"). Generation is preflighted with worst-case arithmetic counts before anything is allocated: this command's worst-case faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on uSegments and leaves the document unchanged. The whole surface is one undo step."
+      },
+      "deleteGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "groupId"
+        ],
+        "properties": {
+          "type": {
+            "const": "delete-group"
+          },
+          "groupId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        },
+        "description": "Removes one empty group (no direct child parts or groups) and its own saved transform and extras, leaving every part, face, texture and other group untouched. groupId must name an existing group (unknown-group; a part id rejects with unknown-group and a distinct message). Empty-only by default: a group with any direct child part or group rejects with group-not-empty, a group with authored animation keys with keyed-target, a Shared Rig control with delete-group-rig-member, and a linked-instance source or copy node with linked-instance. Rejections leave the whole batch untouched. One undo step; the removed group id is reported."
       }
     }
   }

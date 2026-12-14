@@ -369,6 +369,7 @@ import {
   DELETE_CLIP_DECLARATION,
   DELETE_KEY_DECLARATION,
   DELETE_PART_DECLARATION,
+  DELETE_GROUP_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
   DRAW_FACE_SHAPES_DECLARATION,
   DRAW_FACE_SHAPE_KIND_VALUES,
@@ -1277,6 +1278,19 @@ export interface DeletePartCommand {
   type: 'delete-part'
   /** Exact stored id of an existing part. Groups are rejected. */
   partId: string
+}
+
+/**
+ * Remove one empty group (no direct child parts or groups).
+ *
+ * Empty-only by default: a group with direct children, authored animation
+ * keys, Shared Rig membership or a linked-instance mapping is refused before
+ * any change so references are never silently orphaned.
+ */
+export interface DeleteGroupCommand {
+  type: 'delete-group'
+  /** Exact stored id of an existing group. Parts are rejected. */
+  groupId: string
 }
 
 /**
@@ -4040,6 +4054,7 @@ export type EditCommand =
   | SetPresentationCommand
   | SetPivotCommand
   | DeletePartCommand
+  | DeleteGroupCommand
   | DuplicatePartCommand
   | FillFaceCommand
   | CreateClipCommand
@@ -6121,6 +6136,7 @@ export type EditDslIssueCode =
   | 'duplicate-id'
   | 'unknown-camera'
   | 'unknown-group'
+  | 'group-not-empty'
   | 'invalid-parent'
   | 'reparent-cycle'
   | 'keyed-subtree'
@@ -6243,6 +6259,7 @@ export type EditDslIssueCode =
   | 'expansion-budget-exceeded'
   | 'mirror-group-rig-member'
   | 'duplicate-group-rig-member'
+  | 'delete-group-rig-member'
   | 'invalid-link-mode'
   | 'linked-instance'
   | 'unknown-instance'
@@ -6444,6 +6461,9 @@ const SET_PIVOT_FIELDS = SET_PIVOT_DECLARATION.fields.map(
   (field) => field.name,
 )
 const DELETE_PART_FIELDS = DELETE_PART_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_GROUP_FIELDS = DELETE_GROUP_DECLARATION.fields.map(
   (field) => field.name,
 )
 const DUPLICATE_PART_FIELDS = DUPLICATE_PART_DECLARATION.fields.map(
@@ -9517,6 +9537,16 @@ function validateDeletePart(
 ): void {
   validateKnownFields(command, DELETE_PART_FIELDS, path, commandIndex, issues)
   validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+}
+
+function validateDeleteGroup(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_GROUP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'groupId', issues)
 }
 
 function validateDuplicatePart(
@@ -18729,6 +18759,9 @@ function validateCommand(
       return
     case 'delete-part':
       validateDeletePart(value, path, index, issues)
+      return
+    case 'delete-group':
+      validateDeleteGroup(value, path, index, issues)
       return
     case 'duplicate-part':
       validateDuplicatePart(value, path, index, issues)

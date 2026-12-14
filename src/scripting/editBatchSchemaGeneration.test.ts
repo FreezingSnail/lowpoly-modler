@@ -398,6 +398,7 @@ describe('generated MCP apply_edits schema', () => {
       'add-mesh',
       'create-shape',
       'create-surface',
+      'delete-group',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1781,6 +1782,10 @@ describe('generated MCP apply_edits schema', () => {
           wrapV: false,
           interpolation: 'catmull-rom',
           smoothShading: true,
+        },
+        {
+          type: 'delete-group',
+          groupId: 'group-empty-socket',
         },
       ],
     }

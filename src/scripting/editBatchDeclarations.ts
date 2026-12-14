@@ -1837,6 +1837,22 @@ export const DELETE_PART_DECLARATION: EditCommandDeclaration = {
     'Removes one part and its keyed tracks. Textures still referenced by surviving parts keep a valid owner; unreferenced owned textures are removed.',
 }
 
+/**
+ * `delete-group`: empty-only group removal with protected references.
+ * Appended last so the published declaration order and generated schema
+ * only gain one entry.
+ */
+export const DELETE_GROUP_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-group',
+  schemaName: 'deleteGroup',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-group' },
+    { name: 'groupId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Removes one empty group (no direct child parts or groups) and its own saved transform and extras, leaving every part, face, texture and other group untouched. groupId must name an existing group (unknown-group; a part id rejects with unknown-group and a distinct message). Empty-only by default: a group with any direct child part or group rejects with group-not-empty, a group with authored animation keys with keyed-target, a Shared Rig control with delete-group-rig-member, and a linked-instance source or copy node with linked-instance. Rejections leave the whole batch untouched. One undo step; the removed group id is reported.',
+}
+
 /** `duplicate-part`: existing part plus a fresh stable id. */
 export const DUPLICATE_PART_DECLARATION: EditCommandDeclaration = {
   type: 'duplicate-part',
@@ -5046,6 +5062,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_MESH_DECLARATION,
   CREATE_SHAPE_DECLARATION,
   CREATE_SURFACE_DECLARATION,
+  DELETE_GROUP_DECLARATION,
 ]
 
 /**
@@ -5157,6 +5174,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'delete-part',
     rule: 'partId must exist; locked parts reject with part-locked; deleting cleans up keyed tracks and texture ownership.',
+  },
+  {
+    command: 'delete-group',
+    rule: 'groupId must name an existing group (unknown-group; a part id rejects with a distinct message); locked group ids reject with part-locked; a group with any direct child part or group rejects with group-not-empty; a group with authored keys rejects with keyed-target; a Shared Rig control rejects with delete-group-rig-member; a linked-instance source, copy root or mapped node rejects with linked-instance. Refusals leave the whole batch untouched; success removes only that group and its empty tracks.',
   },
   {
     command: 'duplicate-part',

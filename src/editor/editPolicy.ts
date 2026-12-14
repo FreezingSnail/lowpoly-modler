@@ -30,7 +30,7 @@ import {
   type PartViewState,
 } from './editability'
 import { collectGroupPartIds, findNode } from './groupNodes'
-import { deleteNode } from './partEdits'
+import { deleteEmptyGroup, deleteNode } from './partEdits'
 
 /** A part (or parts) protected by a session lock from the requested edit. */
 export interface PartLockedBlock {
@@ -242,4 +242,32 @@ export function deletePartsWithPolicy(
       document,
     ),
   }
+}
+
+/**
+ * Delete one empty group through the shared policy. A session lock on the
+ * group id itself blocks it, exactly as socket creation treats a locked
+ * group; empty groups contain no parts, so descendant lock resolution adds
+ * nothing. Protection of children, keys, rig membership and linked
+ * mappings stays in `deleteEmptyGroup`, and the caller maps its typed
+ * refusal to its own feedback.
+ */
+export function deleteEmptyGroupWithPolicy(
+  document: ProjectDocument,
+  groupId: string,
+  viewState: PartViewState,
+): EditPolicyResult<ProjectDocument> {
+  const group = document.groups.find((candidate) => candidate.id === groupId)
+  if (group !== undefined && isPartLocked(group.id, viewState)) {
+    return {
+      ok: false,
+      block: {
+        kind: 'part-locked',
+        partIds: [group.id],
+        message: `group "${group.id}" is locked`,
+      },
+    }
+  }
+
+  return { ok: true, value: deleteEmptyGroup(document, groupId) }
 }

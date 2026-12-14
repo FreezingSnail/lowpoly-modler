@@ -1598,6 +1598,20 @@
           }
         ]
       }
+    },
+    {
+      "name": "delete-empty-group",
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 8,
+        "label": "Remove the approach socket",
+        "commands": [
+          {
+            "type": "delete-group",
+            "groupId": "socket-dock-approach"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2254,6 +2268,21 @@
         "commands": [
           {
             "type": "delete-part"
+          }
+        ]
+      }
+    },
+    {
+      "name": "delete-group-missing-id",
+      "expectedCodes": [
+        "missing-field"
+      ],
+      "batch": {
+        "dslVersion": 1,
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "delete-group"
           }
         ]
       }
