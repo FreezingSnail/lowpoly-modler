@@ -744,6 +744,16 @@ export const MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS = 512
 export const MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES = 4000
 
 /**
+ * Maximum parts one batched simplify-preview or primitive-segments-preview
+ * call may classify. Batched traversal (`batched: true`) walks any scope
+ * in document order without the 512-part apply cap: each call classifies
+ * at most this many parts starting at the cursor offset, returns at most
+ * this many rows and fits them to the shared page byte budget. The apply
+ * commands keep their own 512-part bounds.
+ */
+export const MAX_PREVIEW_BATCH_PARTS = 64
+
+/**
  * Maximum rows in each created/removed id list of an opt-in compact edit
  * result ({@link CompactEditBatchResult}). Counts stay exact when a list is
  * capped; {@link CompactEditBatchResult.truncated} flags the cap.
@@ -4829,6 +4839,12 @@ export interface SceneInspectionCursor {
   revision: ProjectRevision
   /** Positive row offset in the current result set. */
   offset: number
+  /**
+   * Opaque continuation token for batched preview traversal, pinning the
+   * issuing query identity and project identity. Absent on ordinary cursors;
+   * required on a batched preview cursor.
+   */
+  token?: string
 }
 
 /** Where one face's texture lives. */
@@ -5421,15 +5437,19 @@ export interface GeometryInspectionResult {
  * scoped parts/faces/geometry semantics ({@link PartsInspectionQuery}):
  * omit both ids for the whole scene, `partId` for one part, or `groupId`
  * for direct-child parts (`includeDescendants: true` folds in descendant
- * subgroups). At most {@link MAX_SIMPLIFY_PREVIEW_PARTS} scoped parts are
- * classified; over the cap the query fails with `simplify-scope-too-large`.
- * The preview runs the editor `simplifyModel` seam merge on copies of the
- * scoped parts only and reports, per part in document order, the counts
- * before and after. `cursor` pages `rows` ({@link MAX_INSPECTION_PAGE_ROWS}
- * rows / {@link MAX_SIMPLIFY_PAGE_BYTES} UTF-8 bytes) pinned to `revision`;
- * `totals` always cover the full scope on every page. A matching
+ * subgroups). By default at most {@link MAX_SIMPLIFY_PREVIEW_PARTS} scoped
+ * parts are classified; over the cap the query fails with
+ * `simplify-scope-too-large`. With `batched: true` the same analysis
+ * traverses any scope size in deterministic batches in document order:
+ * each call classifies at most {@link MAX_PREVIEW_BATCH_PARTS} parts, returns
+ * at most {@link MAX_INSPECTION_PAGE_ROWS} rows / {@link MAX_SIMPLIFY_PAGE_BYTES}
+ * UTF-8 bytes, and returns a `nextCursor` carrying an opaque token pinning
+ * revision, query identity and project identity. Batched `totals` cover only
+ * the returned page rows (aggregate numeric totals and `skipReasonCounts`
+ * across pages; `scopePartCount` is exact for the full scope); default
+ * non-batched `totals` cover the full scope on every page. A matching
  * `simplify-parts` apply re-derives this classification, so it never
- * consumes preview pages.
+ * consumes preview pages and keeps its own 512-part bound.
  */
 export interface SimplifyPreviewQuery {
   kind: 'simplify-preview'
@@ -5439,6 +5459,12 @@ export interface SimplifyPreviewQuery {
   partId?: string
   /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
   includeDescendants?: boolean
+  /**
+   * Opt into bounded batched traversal for deterministic whole-scope
+   * analysis beyond the default 512-part preview cap. Page `totals` are
+   * page-local; continuation is pinned through `cursor.token`.
+   */
+  batched?: boolean
   cursor?: SceneInspectionCursor
 }
 
@@ -5505,12 +5531,17 @@ export interface SimplifyPreviewRow {
 }
 
 /**
- * Full-scope simplify totals, identical on every page. Triangle sums cover
- * the non-skipped parts only (a skipped part has no `after`): `beforeTriangles`
- * sums `before.triangles` over simplifiable + unchanged rows, `afterTriangles`
- * sums their `after.triangles`, and `savedTriangles` is the difference. When
- * no scoped part is skipped (the only case an apply accepts), `afterTriangles`
- * equals the scoped geometry query's `triangleCount` after the apply.
+ * Simplify totals for the preview scope (default mode) or the returned page
+ * rows (batched mode). Triangle sums cover the non-skipped parts only (a
+ * skipped part has no `after`): `beforeTriangles` sums `before.triangles`
+ * over simplifiable + unchanged rows, `afterTriangles` sums their
+ * `after.triangles`, and `savedTriangles` is the difference. Skipped parts
+ * are geometry that was not analysed (never predicted savings); when
+ * `skippedCount > 0`, `skipReasonCounts` aggregates them by reason so
+ * zero-savings results separately explain skipped geometry and
+ * `unchangedCount`. When no scoped part is skipped (the only case an apply
+ * accepts), `afterTriangles` equals the scoped geometry query's
+ * `triangleCount` after the apply.
  */
 export interface SimplifyPreviewTotals {
   beforeTriangles: number
@@ -5519,18 +5550,31 @@ export interface SimplifyPreviewTotals {
   simplifiableCount: number
   skippedCount: number
   unchangedCount: number
+  /**
+   * Skipped-part counts by reason in canonical reason order, present only
+   * when `skippedCount > 0`. Sum with `unchangedCount` to explain zero
+   * predicted savings (`savedTriangles === 0`).
+   */
+  skipReasonCounts?: Partial<Record<SimplifySkipReason, number>>
 }
 
 /**
  * Result of a simplify-preview query. `rows` is one page in document order
  * (never ranked); following `nextCursor` walks the full scope without
- * skipping or repeating a row, while `totals` always cover the full scope.
+ * skipping or repeating a row, while default-mode `totals` cover the full
+ * scope. `batched: true` marks batched traversal: `scopePartCount` is the
+ * exact scoped part total, `totals` cover only this page's rows, and the
+ * continuation cursor carries a `token` pinning revision, query and project.
  * Read-only: nothing in the document, revision, selection or history moves.
  */
 export interface SimplifyPreviewResult {
   kind: 'simplify-preview'
   revision: ProjectRevision
   scope: ScopedInspectionScope
+  /** Present only for batched traversal (`batched: true`). */
+  batched?: true
+  /** Exact full-scope part count; present only for batched traversal. */
+  scopePartCount?: number
   rows: SimplifyPreviewRow[]
   totals: SimplifyPreviewTotals
   nextCursor: SceneInspectionCursor | null
@@ -5956,13 +6000,15 @@ export type EditBatchPreflightResult =
   | EditBatchPreflightFailure
 
 /**
- * Read-only primitive-segments preview for one scope. Scope and paging
- * mirror `simplify-preview` (at most
+ * Read-only primitive-segments preview for one scope. Scope, paging and
+ * batched traversal mirror `simplify-preview`: by default at most
  * {@link MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS} scoped parts, else
- * `primitive-segments-scope-too-large`; 64 rows /
- * {@link MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES} bytes per page, totals
- * full-scope on every page). `segments` is REQUIRED and must be 8, 16
- * or 32 — the builder's supported set, identical for cylinder, tube
+ * `primitive-segments-scope-too-large`; with `batched: true` any scope
+ * size pages deterministically with at most {@link MAX_PREVIEW_BATCH_PARTS}
+ * classifications, 64 rows / {@link MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES}
+ * bytes per call, page-local `totals` and a continuation token pinning
+ * revision, query and project identity. `segments` is REQUIRED and must be
+ * 8, 16 or 32 — the builder's supported set, identical for cylinder, tube
  * and sphere, so the per-part `segments-out-of-range` skip is
  * unreachable through validated queries and exists only to keep the
  * reason enum closed if builder ranges ever diverge. Classification
@@ -5978,6 +6024,12 @@ export interface PrimitiveSegmentsPreviewQuery {
   includeDescendants?: boolean
   /** Target radial segments: 8, 16 or 32. */
   segments: RoundPrimitiveSegments
+  /**
+   * Opt into bounded batched traversal for deterministic whole-scope
+   * analysis beyond the default 512-part preview cap. Page `totals` are
+   * page-local; continuation is pinned through `cursor.token`.
+   */
+  batched?: boolean
   cursor?: SceneInspectionCursor
 }
 
@@ -6055,8 +6107,11 @@ export interface PrimitiveSegmentsPreviewRow {
 }
 
 /**
- * Full-scope primitive-segments totals, identical on every page.
- * Triangle sums cover the non-skipped parts only.
+ * Primitive-segments totals for the preview scope (default mode) or the
+ * returned page rows (batched mode). Triangle sums cover the non-skipped
+ * parts only; skipped geometry is never predicted savings. When
+ * `skippedCount > 0`, `skipReasonCounts` aggregates skipped parts by reason
+ * so zero-savings results separate skipped geometry from `unchangedCount`.
  */
 export interface PrimitiveSegmentsPreviewTotals {
   beforeTriangles: number
@@ -6066,13 +6121,28 @@ export interface PrimitiveSegmentsPreviewTotals {
   eligibleCount: number
   skippedCount: number
   unchangedCount: number
+  /**
+   * Skipped-part counts by reason in canonical reason order, present only
+   * when `skippedCount > 0`. Sum with `unchangedCount` to explain zero
+   * predicted savings (`savedTriangles === 0`).
+   */
+  skipReasonCounts?: Partial<Record<PrimitiveSegmentsSkipReason, number>>
 }
 
-/** Result of a primitive-segments-preview query. Read-only. */
+/**
+ * Result of a primitive-segments-preview query. Read-only. `batched: true`
+ * marks batched traversal: `scopePartCount` is the exact full-scope part
+ * count, `totals` cover only this page's rows, and the continuation cursor
+ * carries a `token` pinning revision, query and project identity.
+ */
 export interface PrimitiveSegmentsPreviewResult {
   kind: 'primitive-segments-preview'
   revision: ProjectRevision
   scope: ScopedInspectionScope
+  /** Present only for batched traversal (`batched: true`). */
+  batched?: true
+  /** Exact full-scope part count; present only for batched traversal. */
+  scopePartCount?: number
   rows: PrimitiveSegmentsPreviewRow[]
   totals: PrimitiveSegmentsPreviewTotals
   nextCursor: SceneInspectionCursor | null
@@ -21951,7 +22021,7 @@ function validateInspectionCursor(
   }
 
   for (const field of Object.keys(value)) {
-    if (!['revision', 'offset'].includes(field)) {
+    if (!['revision', 'offset', 'token'].includes(field)) {
       issues.push(
         inspectionQueryIssue(
           `${path}.${field}`,
@@ -21985,6 +22055,58 @@ function validateInspectionCursor(
         'expected a positive safe integer offset',
       ),
     )
+  }
+
+  if ('token' in value) {
+    if (
+      typeof value.token !== 'string' ||
+      value.token.trim().length === 0 ||
+      value.token.length > 256
+    ) {
+      issues.push(
+        inspectionQueryIssue(
+          `${path}.token`,
+          'cursor',
+          'expected a nonblank token string of at most 256 characters',
+        ),
+      )
+    }
+  }
+}
+
+/**
+ * Validate the batched-preview options shared by simplify-preview and
+ * primitive-segments-preview: `batched` is boolean, a batched continuation
+ * cursor requires an opaque `token`, and ordinary cursors reject one.
+ */
+function validatePreviewBatchQuery(
+  value: Record<string, unknown>,
+  issues: InspectionQueryIssue[],
+): void {
+  if ('batched' in value && typeof value.batched !== 'boolean') {
+    issues.push(
+      inspectionQueryIssue('batched', 'batched', 'expected a boolean'),
+    )
+  }
+  const batched = value.batched === true
+  if ('cursor' in value && isRecord(value.cursor)) {
+    if (batched && !('token' in value.cursor)) {
+      issues.push(
+        inspectionQueryIssue(
+          'cursor.token',
+          'cursor',
+          'batched continuation requires a cursor token',
+        ),
+      )
+    } else if (!batched && 'token' in value.cursor) {
+      issues.push(
+        inspectionQueryIssue(
+          'cursor.token',
+          'cursor',
+          'cursor token is valid only with batched: true',
+        ),
+      )
+    }
   }
 }
 
@@ -22742,7 +22864,8 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'simplify-preview': {
-      validateScopedInspectionQuery(value, null, issues)
+      validateScopedInspectionQuery(value, null, issues, ['batched'])
+      validatePreviewBatchQuery(value, issues)
       return issues
     }
     case 'pack-preview': {
@@ -22785,7 +22908,8 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'primitive-segments-preview': {
-      validateScopedInspectionQuery(value, null, issues, ['segments'])
+      validateScopedInspectionQuery(value, null, issues, ['segments', 'batched'])
+      validatePreviewBatchQuery(value, issues)
       if (!('segments' in value)) {
         issues.push(
           inspectionQueryIssue('segments', 'segments', 'missing segments'),
@@ -23606,7 +23730,14 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   faces: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
   changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
   geometry: ['kind', 'groupId', 'partId', 'includeDescendants', 'rankBy', 'cursor'],
-  'simplify-preview': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
+  'simplify-preview': [
+    'kind',
+    'groupId',
+    'partId',
+    'includeDescendants',
+    'batched',
+    'cursor',
+  ],
   'pack-preview': [
     'kind',
     'groupId',
@@ -23633,6 +23764,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'partId',
     'includeDescendants',
     'segments',
+    'batched',
     'cursor',
   ],
   'export-budget': ['kind'],
@@ -23649,6 +23781,7 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   // path may be shown verbatim (`limit` is a known safe spelling).
   'revision',
   'offset',
+  'token',
   'name',
   'maxSpanM',
   'maxMeshes',

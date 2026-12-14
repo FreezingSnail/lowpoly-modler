@@ -62,8 +62,8 @@ objects are:
 { kind: 'export-budget' }
 { kind: 'node-metadata', nodeId: string }
 { kind: 'materials', cursor?: { revision: number, offset: number } }
-{ kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
-{ kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, cursor?: { revision: number, offset: number } }
+{ kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, batched?: boolean, cursor?: { revision: number, offset: number, token?: string } }
+{ kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, batched?: boolean, cursor?: { revision: number, offset: number, token?: string } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
@@ -463,14 +463,37 @@ Semantics are pinned by `simplifyPreview.test.ts`:
 - `totals` cover the full scope on every page and sum triangles over
   the non-skipped parts only: `beforeTriangles`, `afterTriangles`,
   `savedTriangles` (their difference), `simplifiableCount`,
-  `skippedCount`, `unchangedCount`. When nothing is skipped — the only
-  case a `simplify-parts` apply accepts — `totals.afterTriangles`
-  equals the scoped geometry query's `triangleCount` after the apply.
+  `skippedCount`, `unchangedCount`. When `skippedCount > 0`,
+  `skipReasonCounts` aggregates skipped geometry by reason in canonical
+  reason order; skipped parts are never counted as predicted savings.
+  When nothing is skipped — the only case a `simplify-parts` apply
+  accepts — `totals.afterTriangles` equals the scoped geometry query's
+  `triangleCount` after the apply.
 - Rows page in document order (64 rows / 4,000 UTF-8 bytes,
   `MAX_SIMPLIFY_PAGE_BYTES`) with a revision-pinned cursor, like the
   other paged queries; totals stay full-scope on every page. A cursor
   from another revision is `stale-revision`; an out-of-range offset is
   `invalid-arguments`.
+- With `batched: true` the same query traverses scopes of any size in
+  deterministic batches: each call classifies at most
+  `MAX_PREVIEW_BATCH_PARTS` (64) parts starting at the cursor offset and
+  returns at most 64 rows / 4,000 UTF-8 bytes. `batched` is echoed as
+  `true`, `scopePartCount` is the exact full-scope part count, and
+  `totals` cover only the returned page rows (aggregate numbers and
+  `skipReasonCounts` across pages; see
+  [Batched preview traversal](#batched-preview-traversal)). The
+  continuation cursor is `{ revision, offset, token }`; `token` pins
+  query identity (kind, normalized scope, segments) and project identity,
+  and revision pins the committed revision. A mismatched query token is
+  `invalid-arguments`; a foreign project or stale revision is
+  `stale-revision`. Batched previews never raise the `simplify-parts`
+  apply cap (512 scoped parts): narrow to a group or part scope of at
+  most 512 parts before applying.
+- To explain a zero-savings result, `skipReasonCounts` accounts for
+  skipped geometry separately from `unchangedCount` (analysed parts with
+  no merge); the two sum to the scoped part count when no part is
+  simplifiable. Narrow actionable scopes by inspecting rows or group
+  scopes with the same rules.
 - Enclosure is separate: `enclosed-part` candidates from the geometry
   query are hints only. A preview (and the matching apply) never deletes
   a part, enclosed or not; simplification only merges redundant
@@ -582,11 +605,26 @@ cylinder, tube and sphere (missing/invalid values are
   validator enforces that set globally).
 - `totals` cover the full scope on every page over the non-skipped
   parts: `beforeTriangles`, `afterTriangles`, `savedTriangles`,
-  `eligibleCount`, `skippedCount`, `unchangedCount`. Rows page in
-  document order (64 rows / 4,000 UTF-8 bytes,
+  `eligibleCount`, `skippedCount`, `unchangedCount`; when
+  `skippedCount > 0`, `skipReasonCounts` aggregates skipped geometry by
+  reason (canonical reason order) separately from predicted savings.
+  Rows page in document order (64 rows / 4,000 UTF-8 bytes,
   `MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES`) with a revision-pinned cursor;
   stale cursors are `stale-revision`, out-of-range offsets
   `invalid-arguments`.
+- `batched: true` traverses any scope size with the same bounded page,
+  page-local totals, `scopePartCount` and continuation-token contract as
+  `simplify-preview` (`MAX_PREVIEW_BATCH_PARTS` = 64 parts classified per
+  call; `skipReasonCounts` aggregates skipped geometry such as
+  `unsupported-kind`, `edited-mesh` and `mapped-paint` so zero savings is
+  explained by reasons plus `unchangedCount`). Aggregate numeric totals
+  and `skipReasonCounts` across pages, and narrow to group/part scopes of
+  at most 512 parts for `set-primitive-segments` (its apply cap is
+  unchanged).
+- On the 1,592-part Meridian fixture in memory at 8 segments, batched
+  traversal totals 1,341 `unsupported-kind`, 31 `edited-mesh`, 118
+  `mapped-paint`, 102 `unchanged`, zero eligible and zero predicted
+  savings; batched `simplify-preview` reports all 1,592 unchanged.
 
 The intended route is geometry (find the budget) → simplify-preview
 (seam-merge savings) → primitive-segments-preview (resolution
@@ -597,6 +635,39 @@ part ids, names, parents, transforms, pivots, shading, animation keys
 (same node id) and shared-rig membership, and regenerates
 face/vertex ids from the part id — node identity is preserved,
 mesh-element identity is not. One undo step.
+
+### Batched preview traversal
+
+Both `simplify-preview` and `primitive-segments-preview` accept
+`"batched": true` for bounded read-only traversal of scopes larger than
+the 512-part apply cap (including 512, 513 and 1,592-part scopes):
+
+- **Bounds:** each call classifies at most `MAX_PREVIEW_BATCH_PARTS` (64)
+  scoped parts in document order starting at the cursor offset and
+  returns at most 64 rows / 4,000 UTF-8 bytes. Pages never reclassify
+  the whole scene; every scoped part appears in exactly one page row.
+- **Continuation:** `nextCursor` is `{ revision, offset, token }` (null
+  on the final page). `token` is an opaque deterministic digest of the
+  query identity (kind, normalized scope and `segments` when applicable)
+  and project identity; `revision` pins the committed revision. Reusing
+  a cursor from another revision or project is `stale-revision`; a
+  changed query or malformed token is `invalid-arguments`; an
+  out-of-range offset is `invalid-arguments`. Previewing never mutates
+  the document, revision, selection or undo history.
+- **Aggregation:** in batched mode `scopePartCount` is exact and each
+  page's `totals` cover only that page's rows. Sum `beforeTriangles`,
+  `afterTriangles`, `savedTriangles`, the status counts and per-reason
+  `skipReasonCounts` across pages to get full-scope totals identical to
+  individual part inspection. Follow `nextCursor` until null.
+- **Zero-savings reasons:** skipped geometry is excluded from triangle
+  sums and reported under `skipReasonCounts`; `unchangedCount` reports
+  analysed parts with no predicted saving. Together they explain
+  `savedTriangles === 0` without confusing skipped geometry with
+  predicted savings.
+- **Applying:** batched previews do not change apply bounds. Use the
+  returned revision as `previewRevision`, narrow to a group or part
+  scope of at most 512 parts, and apply with `simplify-parts` or
+  `set-primitive-segments` (which re-derive classification).
 
 ### changes
 

@@ -31,6 +31,7 @@ import {
   MAX_GEOMETRY_PAGE_BYTES,
   MAX_GEOMETRY_PAIR_CHECKS,
   MAX_INSPECTION_PAGE_ROWS,
+  MAX_PREVIEW_BATCH_PARTS,
   MAX_RESIZE_FACTOR,
   MAX_SIMPLIFY_PAGE_BYTES,
   MAX_SIMPLIFY_PREVIEW_PARTS,
@@ -1013,11 +1014,17 @@ describe('MCP scene tool schema', () => {
     expect(object(object(simplifyPreviewQuery.properties).cursor).$ref).toBe(
       '#/$defs/inspectionCursor',
     )
+    expect(object(object(simplifyPreviewQuery.properties).batched).type).toBe(
+      'boolean',
+    )
+    expect(simplifyPreviewQuery.description).toContain('batched:true')
+    expect(simplifyPreviewQuery.description).toContain('skipReasonCounts')
     expect(Object.keys(object(simplifyPreviewQuery.properties))).toEqual([
       'kind',
       'groupId',
       'partId',
       'includeDescendants',
+      'batched',
       'cursor',
     ])
     expect(inspect.description).toContain('simplify-preview')
@@ -1102,6 +1109,7 @@ describe('MCP scene tool schema', () => {
     expect(inspect.inputSchema.description).toContain('bulk-edit-preview')
     expect(MAX_SIMPLIFY_PREVIEW_PARTS).toBe(512)
     expect(MAX_SIMPLIFY_PAGE_BYTES).toBe(4000)
+    expect(MAX_PREVIEW_BATCH_PARTS).toBe(64)
     expect(MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS).toBe(512)
     expect(MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES).toBe(4000)
     const primitiveSegmentsPreviewQuery = object(
@@ -1128,12 +1136,18 @@ describe('MCP scene tool schema', () => {
     expect(
       object(object(primitiveSegmentsPreviewQuery.properties).cursor).$ref,
     ).toBe('#/$defs/inspectionCursor')
+    expect(
+      object(object(primitiveSegmentsPreviewQuery.properties).batched).type,
+    ).toBe('boolean')
+    expect(primitiveSegmentsPreviewQuery.description).toContain('batched:true')
+    expect(primitiveSegmentsPreviewQuery.description).toContain('skipReasonCounts')
     expect(Object.keys(object(primitiveSegmentsPreviewQuery.properties))).toEqual([
       'kind',
       'groupId',
       'partId',
       'includeDescendants',
       'segments',
+      'batched',
       'cursor',
     ])
     expect(inspect.description).toContain('primitive-segments-preview')
@@ -1159,6 +1173,11 @@ describe('MCP scene tool schema', () => {
       type: 'integer',
       minimum: 1,
       maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(cursor.properties).token).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 256,
     })
     const referenceId = object(definitions.referenceId)
     expect(referenceId.minLength).toBe(1)

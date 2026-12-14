@@ -128,6 +128,7 @@ import {
   MAX_GEOMETRY_PAIR_CHECKS,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
+  MAX_PREVIEW_BATCH_PARTS,
   MAX_RECOLORED_FACES_PER_COMMAND,
   MAX_SCATTER_ATTEMPTS_PER_COMMAND,
   MAX_SCATTER_ATTEMPTS_PER_COPY,
@@ -4197,6 +4198,7 @@ function classifySimplifyPart(
   part: PartRecord,
   viewState: PartViewState,
 ): SimplifyClassification {
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.simplifyPartClassifications += 1
   const before = simplifyPartCounts(part)
   if (isPartHidden(part.id, viewState)) {
     return skippedClassification(part, before, 'hidden')
@@ -4597,30 +4599,18 @@ function inspectBulkEditPreview(
   }
 }
 
-/**
- * Read-only simplify preview for one scope. Scope resolution reuses
- * {@link resolveScopedParts} exactly (unknown group/part codes included);
- * hidden/locked come from the host `PartViewState` captured by
- * `inspectDetails`. Each scoped part is classified on a copy, so the
- * document, revision, selection and undo history never move. Rows page in
- * document order; totals always cover the full non-skipped scope.
- */
-function inspectSimplifyPreview(
-  document: ProjectDocument,
-  revision: number,
-  query: Extract<SceneInspectionQuery, { kind: 'simplify-preview' }>,
-  partViewState: PartViewState,
-): SimplifyPreviewResult {
-  requireCursorRevision(query.cursor, revision)
-  const scoped = resolveScopedParts(document, query)
-  if (scoped.length > MAX_SIMPLIFY_PREVIEW_PARTS) {
-    failInspection(
-      'simplify-scope-too-large',
-      `simplify preview scope has ${scoped.length} parts, exceeding the cap of ${MAX_SIMPLIFY_PREVIEW_PARTS}`,
-    )
-  }
+const SIMPLIFY_SKIP_REASON_ORDER: readonly SimplifySkipReason[] = [
+  'locked',
+  'hidden',
+  'nonuniform-material',
+  'nonuniform-appearance',
+  'unsupported',
+]
 
-  const rows = scoped.map((part) => classifySimplifyPart(document, part, partViewState).row)
+/** Summarize simplify rows; `skipReasonCounts` appears only when skipped > 0. */
+function summarizeSimplifyRows(
+  rows: readonly SimplifyPreviewRow[],
+): SimplifyPreviewResult['totals'] {
   const totals: SimplifyPreviewResult['totals'] = {
     beforeTriangles: 0,
     afterTriangles: 0,
@@ -4629,9 +4619,16 @@ function inspectSimplifyPreview(
     skippedCount: 0,
     unchangedCount: 0,
   }
+  const reasonCounts = new Map<SimplifySkipReason, number>()
   for (const row of rows) {
     if (row.status === 'skipped') {
       totals.skippedCount += 1
+      if (row.skipReason !== undefined) {
+        reasonCounts.set(
+          row.skipReason,
+          (reasonCounts.get(row.skipReason) ?? 0) + 1,
+        )
+      }
       continue
     }
     totals.beforeTriangles += row.before.triangles
@@ -4643,6 +4640,182 @@ function inspectSimplifyPreview(
     }
   }
   totals.savedTriangles = totals.beforeTriangles - totals.afterTriangles
+  if (totals.skippedCount > 0) {
+    const counts: Partial<Record<SimplifySkipReason, number>> = {}
+    for (const reason of SIMPLIFY_SKIP_REASON_ORDER) {
+      const count = reasonCounts.get(reason)
+      if (count !== undefined && count > 0) {
+        counts[reason] = count
+      }
+    }
+    totals.skipReasonCounts = counts
+  }
+  return totals
+}
+
+const PREVIEW_SCAN_TOKEN_VERSION = 'v1'
+
+interface PreviewBatchQueryIdentity {
+  kind: 'simplify-preview' | 'primitive-segments-preview'
+  groupId?: string
+  partId?: string
+  includeDescendants?: boolean
+  segments?: RoundPrimitiveSegments
+}
+
+/** Deterministic hash of the query identity (kind, normalized scope, segments). */
+function previewQueryIdentityHash(query: PreviewBatchQueryIdentity): string {
+  return sha256HexDigest(
+    canonicalJson({
+      kind: query.kind,
+      scope: scopedEcho(query),
+      ...(query.kind === 'primitive-segments-preview'
+        ? { segments: query.segments }
+        : {}),
+    }),
+  )
+}
+
+/** Opaque continuation token pinning project identity and query identity. */
+function previewBatchToken(
+  projectToken: string,
+  query: PreviewBatchQueryIdentity,
+): string {
+  return `${PREVIEW_SCAN_TOKEN_VERSION}.${sha256HexDigest(projectToken)}.${previewQueryIdentityHash(query)}`
+}
+
+/**
+ * Validate a batched continuation cursor: revision must match the committed
+ * revision (`stale-revision`), token must parse and match both the issuing
+ * query (`invalid-arguments`) and project identity (`stale-revision`).
+ */
+function requirePreviewBatchCursor(
+  cursor: SceneInspectionCursor | undefined,
+  revision: number,
+  projectToken: string,
+  query: PreviewBatchQueryIdentity,
+): void {
+  requireCursorRevision(cursor, revision)
+  if (cursor === undefined) {
+    return
+  }
+  const token = cursor.token
+  if (typeof token !== 'string' || token.trim().length === 0) {
+    failInspection(
+      'invalid-arguments',
+      'batched continuation requires a cursor token',
+    )
+  }
+  const parts = token.split('.')
+  if (parts.length !== 3 || parts[0] !== PREVIEW_SCAN_TOKEN_VERSION) {
+    failInspection('invalid-arguments', 'batched continuation token is invalid')
+  }
+  if (parts[2] !== previewQueryIdentityHash(query)) {
+    failInspection(
+      'invalid-arguments',
+      'continuation cursor does not match this query',
+    )
+  }
+  if (parts[1] !== sha256HexDigest(projectToken)) {
+    failInspection(
+      'stale-revision',
+      'continuation cursor belongs to another project',
+    )
+  }
+}
+
+/**
+ * Classify one bounded batch page starting at `offset`: at most
+ * {@link MAX_PREVIEW_BATCH_PARTS} classifier calls (also the shared row cap)
+ * and serialized rows fitting `pageBytes` (always at least one row when the
+ * scope is non-empty). Returns the rows and the next part offset.
+ */
+function fitPreviewBatchRows<T>(
+  scoped: readonly PartRecord[],
+  offset: number,
+  pageBytes: number,
+  classify: (part: PartRecord) => T,
+): { rows: T[]; nextOffset: number } {
+  const rows: T[] = []
+  // JSON array brackets count against the page byte budget too.
+  let bytes = 2
+  let index = offset
+  const end = Math.min(
+    scoped.length,
+    offset + MAX_PREVIEW_BATCH_PARTS,
+    offset + MAX_INSPECTION_PAGE_ROWS,
+  )
+  while (index < end) {
+    const row = classify(scoped[index]!)
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    const addedBytes = rowBytes + (rows.length > 0 ? 1 : 0)
+    if (rows.length > 0 && bytes + addedBytes > pageBytes) {
+      break
+    }
+    rows.push(row)
+    bytes += addedBytes
+    index += 1
+  }
+  return { rows, nextOffset: index }
+}
+
+/**
+ * Read-only simplify preview for one scope. Scope resolution reuses
+ * {@link resolveScopedParts} exactly (unknown group/part codes included);
+ * hidden/locked come from the host `PartViewState` captured by
+ * `inspectDetails`. Each scoped part is classified on a copy, so the
+ * document, revision, selection and undo history never move. Default mode
+ * classifies the whole scope once (at most 512 parts) and reports full-scope
+ * totals on every row page. `batched: true` traverses any scope size in
+ * bounded pages, classifying only the returned batch from the cursor offset.
+ */
+function inspectSimplifyPreview(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'simplify-preview' }>,
+  partViewState: PartViewState,
+  projectToken: string,
+): SimplifyPreviewResult {
+  if (query.batched === true) {
+    requirePreviewBatchCursor(query.cursor, revision, projectToken, query)
+    const scoped = resolveScopedParts(document, query)
+    const offset = pageOffset(query.cursor, scoped.length)
+    const { rows, nextOffset } = fitPreviewBatchRows(
+      scoped,
+      offset,
+      MAX_SIMPLIFY_PAGE_BYTES,
+      (part) => classifySimplifyPart(document, part, partViewState).row,
+    )
+    return {
+      kind: 'simplify-preview',
+      revision,
+      scope: scopedEcho(query),
+      batched: true,
+      scopePartCount: scoped.length,
+      rows,
+      totals: summarizeSimplifyRows(rows),
+      nextCursor:
+        nextOffset < scoped.length
+          ? {
+              revision,
+              offset: nextOffset,
+              token: previewBatchToken(projectToken, query),
+            }
+          : null,
+    }
+  }
+
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+  if (scoped.length > MAX_SIMPLIFY_PREVIEW_PARTS) {
+    failInspection(
+      'simplify-scope-too-large',
+      `simplify preview scope has ${scoped.length} parts, exceeding the cap of ${MAX_SIMPLIFY_PREVIEW_PARTS}`,
+    )
+  }
+
+  const rows = scoped.map((part) => classifySimplifyPart(document, part, partViewState).row)
+  const totals = summarizeSimplifyRows(rows)
 
   const offset = pageOffset(query.cursor, rows.length)
   const pageCount = geometryFittingCount(rows, offset, MAX_SIMPLIFY_PAGE_BYTES)
@@ -4978,6 +5151,7 @@ function classifyPrimitiveSegmentsPart(
   targetSegments: RoundPrimitiveSegments,
   viewState: PartViewState,
 ): PrimitiveSegmentsClassification {
+  OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.primitiveSegmentsPartClassifications += 1
   const before = primitiveSegmentsPartCounts(part)
   const recognition = recognizePrimitivePart(part)
 
@@ -5055,17 +5229,106 @@ function classifyPrimitiveSegmentsPart(
   }
 }
 
+const PRIMITIVE_SEGMENTS_SKIP_REASON_ORDER: readonly PrimitiveSegmentsSkipReason[] = [
+  'hidden',
+  'locked',
+  'mapped-paint',
+  'nonuniform-material',
+  'painted-mesh',
+  'nonuniform-appearance',
+  'unsupported-kind',
+  'edited-mesh',
+  'segments-out-of-range',
+]
+
+/** Summarize primitive-segments rows; `skipReasonCounts` appears only when skipped > 0. */
+function summarizePrimitiveSegmentsRows(
+  rows: readonly PrimitiveSegmentsPreviewRow[],
+): PrimitiveSegmentsPreviewResult['totals'] {
+  const totals: PrimitiveSegmentsPreviewResult['totals'] = {
+    beforeTriangles: 0,
+    afterTriangles: 0,
+    savedTriangles: 0,
+    eligibleCount: 0,
+    skippedCount: 0,
+    unchangedCount: 0,
+  }
+  const reasonCounts = new Map<PrimitiveSegmentsSkipReason, number>()
+  for (const row of rows) {
+    if (row.status === 'skipped') {
+      totals.skippedCount += 1
+      if (row.skipReason !== undefined) {
+        reasonCounts.set(
+          row.skipReason,
+          (reasonCounts.get(row.skipReason) ?? 0) + 1,
+        )
+      }
+      continue
+    }
+    totals.beforeTriangles += row.before.triangles
+    totals.afterTriangles += row.after!.triangles
+    if (row.status === 'eligible') {
+      totals.eligibleCount += 1
+    } else {
+      totals.unchangedCount += 1
+    }
+  }
+  totals.savedTriangles = totals.beforeTriangles - totals.afterTriangles
+  if (totals.skippedCount > 0) {
+    const counts: Partial<Record<PrimitiveSegmentsSkipReason, number>> = {}
+    for (const reason of PRIMITIVE_SEGMENTS_SKIP_REASON_ORDER) {
+      const count = reasonCounts.get(reason)
+      if (count !== undefined && count > 0) {
+        counts[reason] = count
+      }
+    }
+    totals.skipReasonCounts = counts
+  }
+  return totals
+}
+
 /**
- * Read-only primitive-segments preview. Scope, paging and totals
- * mirror `simplify-preview`; classification is rebuild-recognition on
- * copies, so nothing mutates.
+ * Read-only primitive-segments preview. Scope, paging, batched traversal
+ * and totals mirror `simplify-preview`; classification is rebuild-recognition
+ * on copies, so nothing mutates.
  */
 function inspectPrimitiveSegmentsPreview(
   document: ProjectDocument,
   revision: number,
   query: Extract<SceneInspectionQuery, { kind: 'primitive-segments-preview' }>,
   partViewState: PartViewState,
+  projectToken: string,
 ): PrimitiveSegmentsPreviewResult {
+  if (query.batched === true) {
+    requirePreviewBatchCursor(query.cursor, revision, projectToken, query)
+    const scoped = resolveScopedParts(document, query)
+    const offset = pageOffset(query.cursor, scoped.length)
+    const { rows, nextOffset } = fitPreviewBatchRows(
+      scoped,
+      offset,
+      MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES,
+      (part) =>
+        classifyPrimitiveSegmentsPart(part, query.segments, partViewState).row,
+    )
+    return {
+      kind: 'primitive-segments-preview',
+      revision,
+      scope: scopedEcho(query),
+      batched: true,
+      scopePartCount: scoped.length,
+      rows,
+      totals: summarizePrimitiveSegmentsRows(rows),
+      nextCursor:
+        nextOffset < scoped.length
+          ? {
+              revision,
+              offset: nextOffset,
+              token: previewBatchToken(projectToken, query),
+            }
+          : null,
+    }
+  }
+
   requireCursorRevision(query.cursor, revision)
   const scoped = resolveScopedParts(document, query)
   if (scoped.length > MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS) {
@@ -5078,28 +5341,7 @@ function inspectPrimitiveSegmentsPreview(
   const rows = scoped.map(
     (part) => classifyPrimitiveSegmentsPart(part, query.segments, partViewState).row,
   )
-  const totals: PrimitiveSegmentsPreviewResult['totals'] = {
-    beforeTriangles: 0,
-    afterTriangles: 0,
-    savedTriangles: 0,
-    eligibleCount: 0,
-    skippedCount: 0,
-    unchangedCount: 0,
-  }
-  for (const row of rows) {
-    if (row.status === 'skipped') {
-      totals.skippedCount += 1
-      continue
-    }
-    totals.beforeTriangles += row.before.triangles
-    totals.afterTriangles += row.after!.triangles
-    if (row.status === 'eligible') {
-      totals.eligibleCount += 1
-    } else {
-      totals.unchangedCount += 1
-    }
-  }
-  totals.savedTriangles = totals.beforeTriangles - totals.afterTriangles
+  const totals = summarizePrimitiveSegmentsRows(rows)
 
   const offset = pageOffset(query.cursor, rows.length)
   const pageCount = geometryFittingCount(rows, offset, MAX_PRIMITIVE_SEGMENTS_PAGE_BYTES)
@@ -5419,6 +5661,8 @@ export interface LiveEditorPerformanceCounters {
   changeEntryFaceMapBuilds: number
   changeEntryRecordJsonComparisons: number
   changeEntryTexturePixelScans: number
+  simplifyPartClassifications: number
+  primitiveSegmentsPartClassifications: number
 }
 
 const OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS: LiveEditorPerformanceCounters = {
@@ -5442,6 +5686,8 @@ const OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS: LiveEditorPerformanceCounters = {
   changeEntryFaceMapBuilds: 0,
   changeEntryRecordJsonComparisons: 0,
   changeEntryTexturePixelScans: 0,
+  simplifyPartClassifications: 0,
+  primitiveSegmentsPartClassifications: 0,
 }
 
 function emptyPerformanceCounters(): LiveEditorPerformanceCounters {
@@ -5466,6 +5712,8 @@ function emptyPerformanceCounters(): LiveEditorPerformanceCounters {
     changeEntryFaceMapBuilds: 0,
     changeEntryRecordJsonComparisons: 0,
     changeEntryTexturePixelScans: 0,
+    simplifyPartClassifications: 0,
+    primitiveSegmentsPartClassifications: 0,
   }
 }
 
@@ -26761,6 +27009,7 @@ export function createLiveEditorApi(
             revision,
             query,
             getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+            currentGenerationToken(document),
           )
         case 'edit-batch-preflight':
           // Validation and planning run on a discarded working document;
@@ -26804,6 +27053,7 @@ export function createLiveEditorApi(
             revision,
             query,
             getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+            currentGenerationToken(document),
           )
         case 'pack-preview':
           // The same classifier/planner the command re-derives, without

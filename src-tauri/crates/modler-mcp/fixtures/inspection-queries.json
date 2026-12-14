@@ -249,6 +249,18 @@
       "query": { "kind": "simplify-preview" }
     },
     {
+      "name": "simplify-preview-batched-next-page",
+      "query": {
+        "kind": "simplify-preview",
+        "batched": true,
+        "cursor": {
+          "revision": 7,
+          "offset": 64,
+          "token": "v1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      }
+    },
+    {
       "name": "delete-group-preview-subtree",
       "query": {
         "kind": "delete-group-preview",
@@ -283,6 +295,21 @@
     {
       "name": "primitive-segments-preview-whole-scene",
       "query": { "kind": "primitive-segments-preview", "segments": 8 }
+    },
+    {
+      "name": "primitive-segments-preview-batched-next-page",
+      "query": {
+        "kind": "primitive-segments-preview",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "segments": 8,
+        "batched": true,
+        "cursor": {
+          "revision": 7,
+          "offset": 128,
+          "token": "v1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        }
+      }
     },
     {
       "name": "primitive-segments-preview-group-descendants",
@@ -779,6 +806,39 @@
       "query": {
         "kind": "simplify-preview",
         "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "simplify-preview-batched-nonboolean",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "simplify-preview", "batched": "yes" }
+    },
+    {
+      "name": "simplify-preview-batched-cursor-missing-token",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "simplify-preview",
+        "batched": true,
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "primitive-segments-preview-cursor-token-without-batched",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "primitive-segments-preview",
+        "segments": 8,
+        "cursor": { "revision": 7, "offset": 64, "token": "v1.a.b" }
+      }
+    },
+    {
+      "name": "primitive-segments-preview-cursor-blank-token",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "primitive-segments-preview",
+        "segments": 8,
+        "batched": true,
+        "cursor": { "revision": 7, "offset": 64, "token": " " }
       }
     },
     {

@@ -1234,15 +1234,24 @@ apply it in a second call pinned to the preview revision:
 ```
 
 The preview uses the same scope rules as `geometry` (at most 512 scoped
-parts, else the typed `simplify-scope-too-large` error) and returns
-`{ kind: 'simplify-preview', revision, scope, rows, totals, nextCursor }`:
-one row per scoped part in document order with `status`
+parts by default, else the typed `simplify-scope-too-large` error) and
+returns `{ kind: 'simplify-preview', revision, scope, rows, totals,
+nextCursor }`: one row per scoped part in document order with `status`
 (`simplifiable` / `skipped` / `unchanged`), a `skipReason` for skipped
-parts (`locked`, `hidden`, `nonuniform-material`, `unsupported`),
-before/after `{ polygons, triangles, vertices, uniqueEdges }` counts
-(`after` absent for skipped parts) and `savedTriangles`, plus
-full-scope `totals` (triangle sums over the non-skipped parts) on every
-64-row / 4,000-byte page. It runs the editor Simplify Model coplanar
+parts (`locked`, `hidden`, `nonuniform-material`, `nonuniform-appearance`,
+`unsupported`), before/after `{ polygons, triangles, vertices,
+uniqueEdges }` counts (`after` absent for skipped parts) and
+`savedTriangles`, plus full-scope `totals` (triangle sums over the
+non-skipped parts; `skipReasonCounts` separates skipped geometry from
+predicted savings when any part skips) on every 64-row / 4,000-byte
+page. Add `"batched": true` to traverse any scope in deterministic
+bounded pages: each call classifies at most 64 parts starting at the
+cursor offset, returns page-local `totals` and exact `scopePartCount`,
+and continues with a cursor `{ revision, offset, token }` whose token
+pins query and project identity (stale or mismatched continuations
+reject). Aggregate page totals and `skipReasonCounts` across pages, and
+narrow to scopes of at most 512 parts for `simplify-parts` (the apply
+cap is unchanged). It runs the editor Simplify Model coplanar
 seam merge on copies of the scoped parts only — document, revision,
 selection and undo history are unchanged, and nothing is deleted:
 enclosed-part candidates above are separate hints that simplification
@@ -1273,19 +1282,25 @@ a resolution change the same way with a read-only
 
 The route is geometry → export-budget → simplify-preview →
 primitive-segments-preview → apply. The preview uses the same scope rules (at most 512 scoped
-parts, else the typed `primitive-segments-scope-too-large` error) and
-returns `{ kind: 'primitive-segments-preview', revision, scope, rows,
-totals, nextCursor }`: one row per scoped part in document order with
-`status` (`eligible` / `skipped` / `unchanged`), a `skipReason` for
-skipped parts (`hidden`, `locked`, `mapped-paint`,
-`nonuniform-material`, `painted-mesh`, `unsupported-kind`,
-`edited-mesh`, `segments-out-of-range`), the recognized
-`primitiveKind`/`currentSegments`, before/after
+parts by default, else the typed `primitive-segments-scope-too-large`
+error) and returns `{ kind: 'primitive-segments-preview', revision,
+scope, rows, totals, nextCursor }`: one row per scoped part in document
+order with `status` (`eligible` / `skipped` / `unchanged`), a
+`skipReason` for skipped parts (`hidden`, `locked`, `mapped-paint`,
+`nonuniform-material`, `painted-mesh`, `nonuniform-appearance`,
+`unsupported-kind`, `edited-mesh`, `segments-out-of-range`), the
+recognized `primitiveKind`/`currentSegments`, before/after
 `{ polygons, triangles, vertices }` counts (`after` absent for
 skipped parts) and `savedTriangles` (negative when increasing
 resolution), plus full-scope `totals` (`beforeTriangles`,
 `afterTriangles`, `savedTriangles`, `eligibleCount`, `skippedCount`,
-`unchangedCount`) on every 64-row / 4,000-byte page. Parts store no
+`unchangedCount`, and `skipReasonCounts` when any part skips) on every
+64-row / 4,000-byte page. `"batched": true` traverses any scope,
+including 1,592-part scenes, in the same bounded pages with page-local
+totals, exact `scopePartCount` and a continuation token pinned to
+revision, query and project identity; aggregate total fields and
+`skipReasonCounts` across pages and narrow to scopes of at most 512
+parts to apply (`set-primitive-segments` keeps its apply cap). Parts store no
 primitive descriptor, so eligibility is rebuild-recognition: only
 meshes deep-equal to builder output for their current parameters
 (cylinder, tube or sphere at 8/16/32 segments), with uniform solid
