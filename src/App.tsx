@@ -276,6 +276,7 @@ import {
   exportProjectGlbFileDesktop,
   hasActiveProjectFileDesktop,
   openProjectFileDesktop,
+  pickNormalMapPngDesktop,
   pickProjectFileBytesDesktop,
   restoreActiveProjectFileDesktop,
   saveActiveProjectFileDesktop,
@@ -1162,6 +1163,10 @@ export default function App() {
                 const picked = await pickProjectFileBytesDesktop()
                 return picked === null ? null : picked.bytes
               },
+              // MCP assign_normal_map: native PNG picker, display name
+              // and raw bytes only (the picked file never becomes the
+              // active project destination).
+              assignNormalMapFile: async () => pickNormalMapPngDesktop(),
               importModelFile: async () => {
                 const files = await new Promise<File[]>((resolve) => {
                   mcpImportPickRef.current = resolve
