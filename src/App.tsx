@@ -7232,37 +7232,65 @@ export default function App() {
             >
               Save
             </button>
-            <button
-              ref={exportGlbButtonRef}
-              type="button"
-              data-project-export=""
-              aria-haspopup="dialog"
-              title="Choose Model + Animations, Model Only, or an Animation Library"
-              onClick={handleOpenGlbExport}
-              disabled={exporting}
+            <details
+              className="toolbar-disclosure toolbar-disclosure--export"
+              data-export-menu=""
             >
-              Export GLB
-            </button>
-            <button
-              ref={exportSpriteButtonRef}
-              type="button"
-              data-project-export-sprites=""
-              aria-haspopup="dialog"
-              title="Render a transparent turntable sprite sheet"
-              onClick={handleOpenTurntable}
-            >
-              Export Sprite Sheet
-            </button>
-            <button
-              ref={exportGifButtonRef}
-              type="button"
-              data-project-export-gif=""
-              aria-haspopup="dialog"
-              title="Export the active animation clip as an animated GIF"
-              onClick={handleOpenGifExport}
-            >
-              Export GIF
-            </button>
+              <summary
+                className="toolbar-disclosure-summary"
+                data-export-menu-toggle=""
+                aria-label="Export formats"
+                title="Export formats"
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    const details = event.currentTarget.closest('details')
+                    if (details !== null) {
+                      details.open = !details.open
+                    }
+                  }
+                }}
+              >
+                Export
+              </summary>
+              <div
+                className="toolbar-disclosure-panel toolbar-disclosure-panel--left"
+                role="group"
+                aria-label="Export formats"
+              >
+                <button
+                  ref={exportGlbButtonRef}
+                  type="button"
+                  data-project-export=""
+                  aria-haspopup="dialog"
+                  title="Choose Model + Animations, Model Only, or an Animation Library"
+                  onClick={handleOpenGlbExport}
+                  disabled={exporting}
+                >
+                  Export GLB
+                </button>
+                <button
+                  ref={exportSpriteButtonRef}
+                  type="button"
+                  data-project-export-sprites=""
+                  aria-haspopup="dialog"
+                  title="Render a transparent turntable sprite sheet"
+                  onClick={handleOpenTurntable}
+                >
+                  Export Sprite Sheet
+                </button>
+                <button
+                  ref={exportGifButtonRef}
+                  type="button"
+                  data-project-export-gif=""
+                  aria-haspopup="dialog"
+                  title="Export the active animation clip as an animated GIF"
+                  onClick={handleOpenGifExport}
+                >
+                  Export GIF
+                </button>
+              </div>
+            </details>
             <button
               type="button"
               data-simplify-model=""
@@ -7501,36 +7529,74 @@ export default function App() {
             className="toolbar-group toolbar-group--modes"
             aria-label="Edit modes"
           >
-            <button
-              type="button"
-              aria-pressed={editorMode === 'shape'}
-              aria-keyshortcuts="4"
-              title="Shape (4)"
-              data-tool="shape"
-              onClick={toggleShapeMode}
-            >
-              Shape
-            </button>
-            <button
-              type="button"
-              aria-pressed={editorMode === 'paint'}
-              aria-keyshortcuts="5"
-              title="Paint (5)"
-              data-tool="paint"
-              onClick={togglePaintMode}
-            >
-              Paint
-            </button>
-            <button
-              type="button"
-              aria-pressed={editorMode === 'animate'}
-              aria-keyshortcuts="6"
-              title="Animate (6)"
-              data-tool="animate"
-              onClick={toggleAnimateMode}
-            >
-              Animate
-            </button>
+            <span className="mode-control">
+              <button
+                type="button"
+                aria-pressed={editorMode === 'object'}
+                title="Object mode"
+                data-tool="object"
+                data-mode="object"
+                onClick={() => {
+                  if (editorMode === 'shape') {
+                    toggleShapeMode()
+                  } else if (editorMode === 'paint') {
+                    togglePaintMode()
+                  } else if (editorMode === 'animate') {
+                    toggleAnimateMode()
+                  }
+                }}
+              >
+                Object
+              </button>
+            </span>
+            <span className="mode-control">
+              <button
+                type="button"
+                aria-pressed={editorMode === 'shape'}
+                aria-keyshortcuts="4"
+                title="Shape (4)"
+                data-tool="shape"
+                data-mode="shape"
+                onClick={toggleShapeMode}
+              >
+                Shape
+              </button>
+              <kbd className="mode-shortcut" aria-hidden="true">
+                4
+              </kbd>
+            </span>
+            <span className="mode-control">
+              <button
+                type="button"
+                aria-pressed={editorMode === 'paint'}
+                aria-keyshortcuts="5"
+                title="Paint (5)"
+                data-tool="paint"
+                data-mode="paint"
+                onClick={togglePaintMode}
+              >
+                Paint
+              </button>
+              <kbd className="mode-shortcut" aria-hidden="true">
+                5
+              </kbd>
+            </span>
+            <span className="mode-control">
+              <button
+                type="button"
+                aria-pressed={editorMode === 'animate'}
+                aria-keyshortcuts="6"
+                title="Animate (6)"
+                data-tool="animate"
+                data-mode="animate"
+                onClick={toggleAnimateMode}
+              >
+                Animate
+              </button>
+              <kbd className="mode-shortcut" aria-hidden="true">
+                6
+              </kbd>
+            </span>
           </div>
 
           <div
@@ -7698,64 +7764,94 @@ export default function App() {
                   </option>
                 ))}
               </select>
-              <input
-                className="named-camera-name"
-                aria-label="Named camera name"
-                placeholder="Camera name"
-                value={namedCameraName}
-                onChange={(event) => setNamedCameraName(event.target.value)}
-              />
-              <button
-                type="button"
-                data-named-camera-capture=""
-                onClick={() => handleCaptureNamedCamera(false)}
+              <details
+                className="toolbar-disclosure toolbar-disclosure--camera"
+                data-camera-manage=""
               >
-                Capture
-              </button>
-              <button
-                type="button"
-                data-named-camera-replace=""
-                disabled={
-                  selectedNamedCameraId === null ||
-                  !namedCameras(document).some(
-                    (c) => c.id === selectedNamedCameraId,
-                  )
-                }
-                onClick={() => handleCaptureNamedCamera(true)}
-              >
-                Replace
-              </button>
-              <button
-                type="button"
-                data-named-camera-remove=""
-                disabled={
-                  selectedNamedCameraId === null ||
-                  !namedCameras(document).some(
-                    (c) => c.id === selectedNamedCameraId,
-                  )
-                }
-                onClick={handleRemoveNamedCamera}
-              >
-                Remove
-              </button>
-              <button
-                type="button"
-                data-named-camera-startup=""
-                aria-pressed={
-                  selectedNamedCameraId !== null &&
-                  document.presentation?.defaultCameraId ===
-                    selectedNamedCameraId
-                }
-                disabled={
-                  selectedNamedCameraId === null ||
-                  !namedCameras(document).some(
-                    (c) => c.id === selectedNamedCameraId,
-                  )
-                }
-                onClick={handleToggleStartupCamera}
-              >
-                Startup
-              </button>
+                <summary
+                  className="toolbar-disclosure-summary"
+                  data-camera-manage-toggle=""
+                  aria-label="Manage saved cameras"
+                  title="Manage saved cameras"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      const details = event.currentTarget.closest('details')
+                      if (details !== null) {
+                        details.open = !details.open
+                      }
+                    }
+                  }}
+                >
+                  Manage
+                </summary>
+                <div
+                  className="toolbar-disclosure-panel toolbar-disclosure-panel--right"
+                  role="group"
+                  aria-label="Saved camera management"
+                >
+                  <input
+                    className="named-camera-name"
+                    aria-label="Named camera name"
+                    placeholder="Camera name"
+                    value={namedCameraName}
+                    onChange={(event) =>
+                      setNamedCameraName(event.target.value)
+                    }
+                  />
+                  <button
+                    type="button"
+                    data-named-camera-capture=""
+                    onClick={() => handleCaptureNamedCamera(false)}
+                  >
+                    Capture
+                  </button>
+                  <button
+                    type="button"
+                    data-named-camera-replace=""
+                    disabled={
+                      selectedNamedCameraId === null ||
+                      !namedCameras(document).some(
+                        (c) => c.id === selectedNamedCameraId,
+                      )
+                    }
+                    onClick={() => handleCaptureNamedCamera(true)}
+                  >
+                    Replace
+                  </button>
+                  <button
+                    type="button"
+                    data-named-camera-remove=""
+                    disabled={
+                      selectedNamedCameraId === null ||
+                      !namedCameras(document).some(
+                        (c) => c.id === selectedNamedCameraId,
+                      )
+                    }
+                    onClick={handleRemoveNamedCamera}
+                  >
+                    Remove
+                  </button>
+                  <button
+                    type="button"
+                    data-named-camera-startup=""
+                    aria-pressed={
+                      selectedNamedCameraId !== null &&
+                      document.presentation?.defaultCameraId ===
+                        selectedNamedCameraId
+                    }
+                    disabled={
+                      selectedNamedCameraId === null ||
+                      !namedCameras(document).some(
+                        (c) => c.id === selectedNamedCameraId,
+                      )
+                    }
+                    onClick={handleToggleStartupCamera}
+                  >
+                    Startup
+                  </button>
+                </div>
+              </details>
             </div>
             <button
               type="button"

@@ -62,13 +62,21 @@ async function appState() {
 }
 
 async function clickButton(label) {
-  const buttons = await $$('button')
-  for (const button of buttons) {
-    if (!(await button.isDisplayed())) continue
-    if ((await button.getText()).trim() !== label) continue
-    if (!(await button.isEnabled())) continue
-    await button.click()
-    return
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const buttons = await $('button')
+    for (const button of buttons) {
+      if (!(await button.isDisplayed())) continue
+      if ((await button.getText()).trim() !== label) continue
+      if (!(await button.isEnabled())) continue
+      await button.click()
+      return
+    }
+    // Export formats live behind the Export disclosure (aoz); open it once.
+    if (!label.startsWith('Export ') || attempt === 1) break
+    const toggle = await $('[data-export-menu-toggle]')
+    if (!(await toggle.isExisting())) break
+    await toggle.click()
+    await sleep(100)
   }
   throw new Error(`enabled button not found: ${label}`)
 }

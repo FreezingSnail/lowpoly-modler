@@ -160,6 +160,7 @@
   flex-wrap: wrap;
   gap: 8px;
   row-gap: 4px;
+  max-width: 100%;
   min-height: 42px;
   padding: 5px 10px;
   background-color: var(--putty-1);
@@ -173,10 +174,125 @@
 .toolbar-group {
   display: flex;
   align-items: center;
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+}
+
+/* Explicit mode buttons keep their shortcut hint beside the label without
+   changing the button text (aoz). */
+.mode-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mode-shortcut {
+  padding: 0 4px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+/* Export formats and saved-camera management live behind disclosures so
+   quick camera actions, framing and Undo stay in the row (aoz). Panels are
+   viewport-capped and anchored to their toggle. */
+.toolbar-disclosure {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.toolbar-disclosure-summary {
+  padding: 4px 7px;
+  border: 1px solid var(--putty-dark);
+  background: var(--putty-1);
+  color: var(--ink);
+  font-family: Verdana, Tahoma, 'MS Sans Serif', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  list-style: none;
+  box-shadow:
+    inset 1px 1px 0 var(--putty-0),
+    inset -1px -1px 0 var(--putty-3);
+}
+
+.toolbar-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.toolbar-disclosure-summary::after {
+  content: ' ▾';
+  font-size: 9px;
+}
+
+.toolbar-disclosure[open] .toolbar-disclosure-summary::after {
+  content: ' ▴';
+}
+
+.toolbar-disclosure-summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px var(--amber);
+}
+
+.toolbar-disclosure:not([open]) .toolbar-disclosure-panel {
+  display: none;
+}
+
+.toolbar-disclosure-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  z-index: 50;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: max-content;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: 8px;
+  border: 1px solid var(--putty-dark);
+  background: var(--putty-1);
+  box-shadow:
+    inset 1px 1px 0 var(--putty-0),
+    0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.toolbar-disclosure-panel--left {
+  left: 0;
+}
+
+.toolbar-disclosure-panel--right {
+  right: 0;
+}
+
+.toolbar-disclosure--export .toolbar-disclosure-panel {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.toolbar-disclosure--export .toolbar-disclosure-panel button {
+  text-align: left;
+  white-space: nowrap;
+}
+
+.toolbar-disclosure-panel .named-camera-name {
+  flex: 1 1 120px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .toolbar-group--paint {
@@ -302,8 +418,15 @@
   font-size: 10px;
 }
 
+.named-camera-select {
+  max-width: 150px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
 .named-camera-name {
   width: 84px;
+  max-width: 100%;
 }
 
 .lighting-group {
