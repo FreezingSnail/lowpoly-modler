@@ -1,0 +1,959 @@
+/**
+ * Deterministic geometry-to-normal bake kernel (8ya.1).
+ *
+ * Worker-safe pure kernel: no THREE, no document types. The caller packs
+ * world-space source triangles and world-space receiver triangles (with
+ * document image-space UVs; the single flip to renderer lower-left UVs
+ * happens once in `derivePartGeometry`, and this kernel works in document
+ * image space like the GLB exporter) into flat arrays; this module
+ * rasterizes receiver UV triangles at page resolution,
+ * projects each sample onto the nearest source triangle within an explicit
+ * distance through a uniform spatial grid, and expresses accepted hit
+ * normals in the receiver tangent frame.
+ *
+ * Tangent frame contract (shared with the viewport shader and the GLB
+ * exporter): `T` is the world +u gradient orthogonalized against the
+ * interpolated receiver corner normal; the effective bitangent is
+ * `cross(N, T) * w` where `w` is the sign of `cross(N, T) · rawB` against
+ * the raw +v gradient (`computeExportTangents` in `exportNormals.ts`).
+ * Stored texels are canonical OpenGL tangent-space normals (+X right,
+ * +Y along +v, +Z out), top-row-first RGBA, neutral (128,128,255) outside
+ * mapped coverage. Degenerate UV triangles fall back to neutral and are
+ * counted; nothing here allocates before the budget preflight passes.
+ */
+
+export type NormalBakeErrorCode =
+  | 'invalid-input'
+  | 'budget-exceeded'
+  | 'conflict'
+  | 'cancelled'
+  | 'worker-error'
+  | 'timeout'
+
+export interface NormalBakeLimits {
+  /** Max source triangles accepted before any raster allocation. */
+  maxSourceTriangles: number
+  /** Max receiver triangles (summed over pages) before allocation. */
+  maxReceiverTriangles: number
+  /** Max total output texels (sum of page areas) before allocation. */
+  maxOutputTexels: number
+  /** Max supersampled raster samples (upper-bound estimate). */
+  maxSamples: number
+  /** Max output pages per job. */
+  maxPages: number
+}
+
+export const NORMAL_BAKE_DEFAULT_LIMITS: NormalBakeLimits = Object.freeze({
+  maxSourceTriangles: 300_000,
+  maxReceiverTriangles: 200_000,
+  maxOutputTexels: 4_194_304,
+  maxSamples: 32_000_000,
+  maxPages: 16,
+})
+
+export function resolveNormalBakeLimits(
+  overrides?: Partial<NormalBakeLimits>,
+): NormalBakeLimits {
+  const merged = { ...NORMAL_BAKE_DEFAULT_LIMITS, ...(overrides ?? {}) }
+  for (const key of Object.keys(NORMAL_BAKE_DEFAULT_LIMITS) as Array<
+    keyof NormalBakeLimits
+  >) {
+    const value = merged[key]
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new Error(
+        `Normal bake limit "${key}" must be a positive safe integer, received ${value}.`,
+      )
+    }
+  }
+  return merged
+}
+
+/** Floats per packed receiver triangle: pos9 + normal9 + uv6 + faceOrdinal1. */
+export const NORMAL_BAKE_RECEIVER_STRIDE = 25
+
+export interface NormalBakePageRequest {
+  textureId: string
+  width: number
+  height: number
+  /** Packed receiver triangles, stride {@link NORMAL_BAKE_RECEIVER_STRIDE}. */
+  triangles: Float32Array
+}
+
+export interface NormalBakeKernelRequest {
+  type: 'geometry-normal-bake'
+  requestId: number
+  /** World-space projection search radius; finite and > 0. */
+  projectionDistance: number
+  /** Sub-samples per axis per texel (1..4); shallow bevels average cleanly. */
+  supersample: number
+  /** Gutter texels to extend island edge hits into (0..16). */
+  gutter: number
+  /** World positions, 9 floats per source triangle. */
+  sourcePositions: Float32Array
+  /** World corner normals (interpolated at hits), 9 floats per triangle. */
+  sourceNormals: Float32Array
+  pages: NormalBakePageRequest[]
+}
+
+export interface NormalBakePageStats {
+  textureId: string
+  width: number
+  height: number
+  receiverTriangles: number
+  degenerateReceiverTriangles: number
+  mappedTexels: number
+  hitTexels: number
+  missTexels: number
+  gutterTexels: number
+  conflictTexels: number
+  ambiguousSamples: number
+  samples: number
+}
+
+export type NormalBakeKernelResult =
+  | {
+      ok: true
+      pages: Array<{
+        textureId: string
+        width: number
+        height: number
+        /** Top-row-first RGBA tangent-space normals, alpha opaque. */
+        pixels: Uint8ClampedArray
+        stats: NormalBakePageStats
+      }>
+      sourceTriangles: number
+      sourceTrianglesUsed: number
+      degenerateSourceTriangles: number
+      ambiguousSamples: number
+    }
+  | {
+      ok: false
+      code: NormalBakeErrorCode
+      message: string
+      pages?: NormalBakePageStats[]
+    }
+
+const NEUTRAL_R = 128
+const NEUTRAL_G = 128
+const NEUTRAL_B = 255
+
+function encodeComponent(component: number): number {
+  const clamped = Math.max(-1, Math.min(1, component))
+  return Math.round((clamped * 0.5 + 0.5) * 255)
+}
+
+function failure(
+  code: NormalBakeErrorCode,
+  message: string,
+  pages?: NormalBakePageStats[],
+): NormalBakeKernelResult {
+  return pages === undefined
+    ? { ok: false, code, message }
+    : { ok: false, code, message, pages }
+}
+
+/**
+ * Validate a bake request and estimate raster work WITHOUT allocating any
+ * output buffer: triangle counts, output texels and the supersampled
+ * sample upper bound (summed receiver UV bounding boxes). Returns an error
+ * message, or null when the request fits the limits.
+ */
+export function estimateNormalBakeWork(
+  request: NormalBakeKernelRequest,
+  limits: NormalBakeLimits,
+): string | null {
+  if (request === null || typeof request !== 'object') {
+    return 'Normal bake request is malformed'
+  }
+  if (!Number.isFinite(request.projectionDistance) || request.projectionDistance <= 0) {
+    return `Normal bake projection distance must be finite and positive, received ${request.projectionDistance}`
+  }
+  if (
+    !Number.isSafeInteger(request.supersample) ||
+    request.supersample < 1 ||
+    request.supersample > 4
+  ) {
+    return `Normal bake supersample must be an integer in [1, 4], received ${request.supersample}`
+  }
+  if (
+    !Number.isSafeInteger(request.gutter) ||
+    request.gutter < 0 ||
+    request.gutter > 16
+  ) {
+    return `Normal bake gutter must be an integer in [0, 16], received ${request.gutter}`
+  }
+  if (!(request.sourcePositions instanceof Float32Array) || !(request.sourceNormals instanceof Float32Array)) {
+    return 'Normal bake source arrays must be Float32Array'
+  }
+  if (request.sourcePositions.length % 9 !== 0) {
+    return 'Normal bake source positions length must be a multiple of 9'
+  }
+  if (request.sourceNormals.length !== request.sourcePositions.length) {
+    return 'Normal bake source normals must match source positions length'
+  }
+  const sourceTriangles = request.sourcePositions.length / 9
+  if (sourceTriangles > limits.maxSourceTriangles) {
+    return `Normal bake source has ${sourceTriangles} triangles; the limit is ${limits.maxSourceTriangles}. Split the bake into smaller runs`
+  }
+  if (!Array.isArray(request.pages) || request.pages.length === 0) {
+    return 'Normal bake needs at least one receiver page'
+  }
+  if (request.pages.length > limits.maxPages) {
+    return `Normal bake spans ${request.pages.length} pages; the limit is ${limits.maxPages}`
+  }
+  let outputTexels = 0
+  let receiverTriangles = 0
+  let samples = 0
+  const super2 = request.supersample * request.supersample
+  for (const page of request.pages) {
+    if (typeof page.textureId !== 'string' || page.textureId === '') {
+      return 'Normal bake page is missing its texture id'
+    }
+    if (!Number.isSafeInteger(page.width) || page.width < 1 || !Number.isSafeInteger(page.height) || page.height < 1) {
+      return `Normal bake page "${page.textureId}" has invalid dimensions ${page.width}x${page.height}`
+    }
+    if (!(page.triangles instanceof Float32Array) || page.triangles.length % NORMAL_BAKE_RECEIVER_STRIDE !== 0) {
+      return `Normal bake page "${page.textureId}" receiver triangles are malformed`
+    }
+    outputTexels += page.width * page.height
+    if (outputTexels > limits.maxOutputTexels) {
+      return `Normal bake output is ${outputTexels} texels; the limit is ${limits.maxOutputTexels}. Split the bake into smaller runs`
+    }
+    const count = page.triangles.length / NORMAL_BAKE_RECEIVER_STRIDE
+    receiverTriangles += count
+    if (receiverTriangles > limits.maxReceiverTriangles) {
+      return `Normal bake has ${receiverTriangles} receiver triangles; the limit is ${limits.maxReceiverTriangles}`
+    }
+    for (let t = 0; t < count; t += 1) {
+      const base = t * NORMAL_BAKE_RECEIVER_STRIDE + 18
+      const minU = Math.min(page.triangles[base]!, page.triangles[base + 2]!, page.triangles[base + 4]!)
+      const maxU = Math.max(page.triangles[base]!, page.triangles[base + 2]!, page.triangles[base + 4]!)
+      const minV = Math.min(page.triangles[base + 1]!, page.triangles[base + 3]!, page.triangles[base + 5]!)
+      const maxV = Math.max(page.triangles[base + 1]!, page.triangles[base + 3]!, page.triangles[base + 5]!)
+      if (!Number.isFinite(minU) || !Number.isFinite(maxU) || !Number.isFinite(minV) || !Number.isFinite(maxV)) {
+        return `Normal bake page "${page.textureId}" receiver triangle ${t} has non-finite UVs`
+      }
+      const boxW = Math.max(0, Math.min(page.width, Math.floor(maxU * page.width) + 1) - Math.max(0, Math.floor(minU * page.width)))
+      const boxH = Math.max(0, Math.min(page.height, Math.floor(maxV * page.height) + 1) - Math.max(0, Math.floor(minV * page.height)))
+      samples += boxW * boxH * super2
+      if (samples > limits.maxSamples) {
+        return `Normal bake needs at least ${samples} raster samples; the limit is ${limits.maxSamples}. Split the bake into smaller runs`
+      }
+    }
+  }
+  return null
+}
+
+function allFinite(values: Float32Array): boolean {
+  for (let i = 0; i < values.length; i += 1) {
+    if (!Number.isFinite(values[i])) return false
+  }
+  return true
+}
+
+interface ClosestHit {
+  distanceSq: number
+  /** Barycentric weights for corners 0,1,2 of the hit triangle. */
+  w0: number
+  w1: number
+  w2: number
+}
+
+/** Closest point on a triangle (Ericson, Real-Time Collision Detection). */
+function closestPointOnTriangle(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  out: ClosestHit,
+): void {
+  const abx = bx - ax, aby = by - ay, abz = bz - az
+  const acx = cx - ax, acy = cy - ay, acz = cz - az
+  const apx = px - ax, apy = py - ay, apz = pz - az
+  const d1 = abx * apx + aby * apy + abz * apz
+  const d2 = acx * apx + acy * apy + acz * apz
+  let w0: number, w1: number, w2: number
+  if (d1 <= 0 && d2 <= 0) {
+    w0 = 1; w1 = 0; w2 = 0
+  } else {
+    const bpx = px - bx, bpy = py - by, bpz = pz - bz
+    const d3 = abx * bpx + aby * bpy + abz * bpz
+    const d4 = acx * bpx + acy * bpy + acz * bpz
+    if (d3 >= 0 && d4 <= d3) {
+      w0 = 0; w1 = 1; w2 = 0
+    } else {
+      const vc = d1 * d4 - d3 * d2
+      if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        const v = d1 / (d1 - d3)
+        w0 = 1 - v; w1 = v; w2 = 0
+      } else {
+        const cpx = px - cx, cpy = py - cy, cpz = pz - cz
+        const d5 = abx * cpx + aby * cpy + abz * cpz
+        const d6 = acx * cpx + acy * cpy + acz * cpz
+        if (d6 >= 0 && d5 <= d6) {
+          w0 = 0; w1 = 0; w2 = 1
+        } else {
+          const vb = d5 * d2 - d1 * d6
+          if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+            const w = d2 / (d2 - d6)
+            w0 = 1 - w; w1 = 0; w2 = w
+          } else {
+            const va = d3 * d6 - d5 * d4
+            if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+              const w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+              w0 = 0; w1 = 1 - w; w2 = w
+            } else {
+              const denom = 1 / (va + vb + vc)
+              const v = vb * denom
+              const w = vc * denom
+              w0 = 1 - v - w; w1 = v; w2 = w
+            }
+          }
+        }
+      }
+    }
+  }
+  const qx = w0 * ax + w1 * bx + w2 * cx
+  const qy = w0 * ay + w1 * by + w2 * cy
+  const qz = w0 * az + w1 * bz + w2 * cz
+  const dx = px - qx, dy = py - qy, dz = pz - qz
+  out.distanceSq = dx * dx + dy * dy + dz * dz
+  out.w0 = w0; out.w1 = w1; out.w2 = w2
+}
+
+interface SourceIndex {
+  grid: Map<string, number[]>
+  large: number[]
+  cellSize: number
+  degenerate: number
+  count: number
+}
+
+function buildSourceIndex(
+  positions: Float32Array,
+  distance: number,
+): SourceIndex {
+  const cellSize = distance
+  const grid = new Map<string, number[]>()
+  const large: number[] = []
+  let degenerate = 0
+  const count = positions.length / 9
+  for (let i = 0; i < count; i += 1) {
+    const b = i * 9
+    const ax = positions[b]!, ay = positions[b + 1]!, az = positions[b + 2]!
+    const bx = positions[b + 3]!, by = positions[b + 4]!, bz = positions[b + 5]!
+    const cx = positions[b + 6]!, cy = positions[b + 7]!, cz = positions[b + 8]!
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az
+    const nx = e1y * e2z - e1z * e2y
+    const ny = e1z * e2x - e1x * e2z
+    const nz = e1x * e2y - e1y * e2x
+    if (!(Math.hypot(nx, ny, nz) > 1e-12)) {
+      degenerate += 1
+      continue
+    }
+    const minCx = Math.floor((Math.min(ax, bx, cx) - distance) / cellSize)
+    const maxCx = Math.floor((Math.max(ax, bx, cx) + distance) / cellSize)
+    const minCy = Math.floor((Math.min(ay, by, cy) - distance) / cellSize)
+    const maxCy = Math.floor((Math.max(ay, by, cy) + distance) / cellSize)
+    const minCz = Math.floor((Math.min(az, bz, cz) - distance) / cellSize)
+    const maxCz = Math.floor((Math.max(az, bz, cz) + distance) / cellSize)
+    const cells = (maxCx - minCx + 1) * (maxCy - minCy + 1) * (maxCz - minCz + 1)
+    if (!Number.isFinite(cells) || cells > 512) {
+      large.push(i)
+      continue
+    }
+    for (let gx = minCx; gx <= maxCx; gx += 1) {
+      for (let gy = minCy; gy <= maxCy; gy += 1) {
+        for (let gz = minCz; gz <= maxCz; gz += 1) {
+          const key = `${gx},${gy},${gz}`
+          let bucket = grid.get(key)
+          if (bucket === undefined) {
+            bucket = []
+            grid.set(key, bucket)
+          }
+          bucket.push(i)
+        }
+      }
+    }
+  }
+  return { grid, large, cellSize, degenerate, count }
+}
+
+interface NearestHit {
+  index: number
+  distance: number
+  w0: number
+  w1: number
+  w2: number
+  ambiguous: boolean
+}
+
+function nearestSourceHit(
+  index: SourceIndex,
+  positions: Float32Array,
+  normals: Float32Array,
+  px: number, py: number, pz: number,
+  maxDistance: number,
+  scratch: ClosestHit,
+  visited: Int32Array,
+  stamp: number,
+  out: NearestHit,
+): boolean {
+  const maxSq = maxDistance * maxDistance
+  let bestIndex = -1
+  let bestSq = Number.POSITIVE_INFINITY
+  let bestW0 = 0, bestW1 = 0, bestW2 = 0
+  let secondIndex = -1
+  let secondSq = Number.POSITIVE_INFINITY
+  let secondW0 = 0, secondW1 = 0, secondW2 = 0
+
+  const consider = (i: number): void => {
+    if (visited[i] === stamp) return
+    visited[i] = stamp
+    const b = i * 9
+    closestPointOnTriangle(
+      px, py, pz,
+      positions[b]!, positions[b + 1]!, positions[b + 2]!,
+      positions[b + 3]!, positions[b + 4]!, positions[b + 5]!,
+      positions[b + 6]!, positions[b + 7]!, positions[b + 8]!,
+      scratch,
+    )
+    if (scratch.distanceSq > maxSq) return
+    if (
+      scratch.distanceSq < bestSq - 1e-12 ||
+      (Math.abs(scratch.distanceSq - bestSq) <= 1e-12 && (bestIndex < 0 || i < bestIndex))
+    ) {
+      secondIndex = bestIndex; secondSq = bestSq
+      secondW0 = bestW0; secondW1 = bestW1; secondW2 = bestW2
+      bestIndex = i; bestSq = scratch.distanceSq
+      bestW0 = scratch.w0; bestW1 = scratch.w1; bestW2 = scratch.w2
+    } else if (scratch.distanceSq < secondSq) {
+      secondIndex = i; secondSq = scratch.distanceSq
+      secondW0 = scratch.w0; secondW1 = scratch.w1; secondW2 = scratch.w2
+    }
+  }
+
+  const cellSize = index.cellSize
+  const minGx = Math.floor((px - maxDistance) / cellSize)
+  const maxGx = Math.floor((px + maxDistance) / cellSize)
+  const minGy = Math.floor((py - maxDistance) / cellSize)
+  const maxGy = Math.floor((py + maxDistance) / cellSize)
+  const minGz = Math.floor((pz - maxDistance) / cellSize)
+  const maxGz = Math.floor((pz + maxDistance) / cellSize)
+  for (let gx = minGx; gx <= maxGx; gx += 1) {
+    for (let gy = minGy; gy <= maxGy; gy += 1) {
+      for (let gz = minGz; gz <= maxGz; gz += 1) {
+        const bucket = index.grid.get(`${gx},${gy},${gz}`)
+        if (bucket !== undefined) {
+          for (const i of bucket) consider(i)
+        }
+      }
+    }
+  }
+  for (const i of index.large) consider(i)
+
+  if (bestIndex < 0) return false
+  out.index = bestIndex
+  out.distance = Math.sqrt(bestSq)
+  out.w0 = bestW0; out.w1 = bestW1; out.w2 = bestW2
+  out.ambiguous = false
+  if (secondIndex >= 0 && Math.sqrt(secondSq) <= out.distance + 1e-6) {
+    const bb = bestIndex * 9
+    const sb = secondIndex * 9
+    const bnx = bestW0 * normals[bb]! + bestW1 * normals[bb + 3]! + bestW2 * normals[bb + 6]!
+    const bny = bestW0 * normals[bb + 1]! + bestW1 * normals[bb + 4]! + bestW2 * normals[bb + 7]!
+    const bnz = bestW0 * normals[bb + 2]! + bestW1 * normals[bb + 5]! + bestW2 * normals[bb + 8]!
+    const snx = secondW0 * normals[sb]! + secondW1 * normals[sb + 3]! + secondW2 * normals[sb + 6]!
+    const sny = secondW0 * normals[sb + 1]! + secondW1 * normals[sb + 4]! + secondW2 * normals[sb + 7]!
+    const snz = secondW0 * normals[sb + 2]! + secondW1 * normals[sb + 5]! + secondW2 * normals[sb + 8]!
+    const bl = Math.hypot(bnx, bny, bnz)
+    const sl = Math.hypot(snx, sny, snz)
+    if (bl > 1e-12 && sl > 1e-12) {
+      const dot = (bnx * snx + bny * sny + bnz * snz) / (bl * sl)
+      out.ambiguous = dot < 0.996
+    }
+  }
+  return true
+}
+
+/** Fallback perpendicular tangent (mirrors exportNormals fallbackTangent). */
+function fallbackTangent(
+  nx: number, ny: number, nz: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz)
+  let ux = 0, uy = 0, uz = 0
+  if (ax <= ay && ax <= az) ux = 1
+  else if (ay <= az) uy = 1
+  else uz = 1
+  let tx = ny * uz - nz * uy
+  let ty = nz * ux - nx * uz
+  let tz = nx * uy - ny * ux
+  const length = Math.hypot(tx, ty, tz)
+  if (!(length > 1e-12)) {
+    tx = 1; ty = 0; tz = 0
+  } else {
+    tx /= length; ty /= length; tz /= length
+  }
+  out.x = tx; out.y = ty; out.z = tz
+}
+
+interface PageAccum {
+  sumX: Float32Array
+  sumY: Float32Array
+  sumZ: Float32Array
+  inside: Uint8Array
+  hit: Uint8Array
+  owner: Int32Array
+  conflict: Uint8Array
+}
+
+/**
+ * Run the bake kernel synchronously. Pure and deterministic: identical
+ * requests produce byte-identical pages. `signal` aborts between texel
+ * rows with a typed 'cancelled' failure.
+ */
+export function bakeNormalsKernel(
+  request: NormalBakeKernelRequest,
+  options?: { limits?: NormalBakeLimits; signal?: AbortSignal },
+): NormalBakeKernelResult {
+  const limits = options?.limits ?? NORMAL_BAKE_DEFAULT_LIMITS
+  const estimateError = estimateNormalBakeWork(request, limits)
+  if (estimateError !== null) {
+    const code: NormalBakeErrorCode =
+      estimateError.includes('limit is') || estimateError.includes('limit')
+        ? 'budget-exceeded'
+        : 'invalid-input'
+    return failure(code, estimateError)
+  }
+  if (!allFinite(request.sourcePositions) || !allFinite(request.sourceNormals)) {
+    return failure('invalid-input', 'Normal bake source geometry contains non-finite values')
+  }
+  for (const page of request.pages) {
+    if (!allFinite(page.triangles)) {
+      return failure('invalid-input', `Normal bake page "${page.textureId}" receiver geometry contains non-finite values`)
+    }
+  }
+  if (options?.signal?.aborted) {
+    return failure('cancelled', 'Normal bake was cancelled')
+  }
+
+  const distance = request.projectionDistance
+  const supersample = request.supersample
+  const index = buildSourceIndex(request.sourcePositions, distance)
+  const visited = new Int32Array(Math.max(1, index.count))
+  let stamp = 0
+  const scratch: ClosestHit = { distanceSq: 0, w0: 0, w1: 0, w2: 0 }
+  const hit: NearestHit = { index: -1, distance: 0, w0: 0, w1: 0, w2: 0, ambiguous: false }
+  const usedSource = new Uint8Array(Math.max(1, index.count))
+  let ambiguousTotal = 0
+
+  const outPages: NormalBakeKERNELPage[] = []
+
+  for (const page of request.pages) {
+    const { width, height } = page
+    const texelCount = width * height
+    const pixels = new Uint8ClampedArray(texelCount * 4)
+    for (let i = 0; i < texelCount; i += 1) {
+      pixels[i * 4] = NEUTRAL_R
+      pixels[i * 4 + 1] = NEUTRAL_G
+      pixels[i * 4 + 2] = NEUTRAL_B
+      pixels[i * 4 + 3] = 255
+    }
+    const accum: PageAccum = {
+      sumX: new Float32Array(texelCount),
+      sumY: new Float32Array(texelCount),
+      sumZ: new Float32Array(texelCount),
+      inside: new Uint8Array(texelCount),
+      hit: new Uint8Array(texelCount),
+      owner: new Int32Array(texelCount),
+      conflict: new Uint8Array(texelCount),
+    }
+    const stats: NormalBakePageStats = {
+      textureId: page.textureId,
+      width,
+      height,
+      receiverTriangles: page.triangles.length / NORMAL_BAKE_RECEIVER_STRIDE,
+      degenerateReceiverTriangles: 0,
+      mappedTexels: 0,
+      hitTexels: 0,
+      missTexels: 0,
+      gutterTexels: 0,
+      conflictTexels: 0,
+      ambiguousSamples: 0,
+      samples: 0,
+    }
+
+    const triCount = stats.receiverTriangles
+    for (let t = 0; t < triCount; t += 1) {
+      if (options?.signal?.aborted) {
+        return failure('cancelled', 'Normal bake was cancelled')
+      }
+      const b = t * NORMAL_BAKE_RECEIVER_STRIDE
+      const tr = page.triangles
+      const p0x = tr[b]!, p0y = tr[b + 1]!, p0z = tr[b + 2]!
+      const p1x = tr[b + 3]!, p1y = tr[b + 4]!, p1z = tr[b + 5]!
+      const p2x = tr[b + 6]!, p2y = tr[b + 7]!, p2z = tr[b + 8]!
+      const n0x = tr[b + 9]!, n0y = tr[b + 10]!, n0z = tr[b + 11]!
+      const n1x = tr[b + 12]!, n1y = tr[b + 13]!, n1z = tr[b + 14]!
+      const n2x = tr[b + 15]!, n2y = tr[b + 16]!, n2z = tr[b + 17]!
+      const u0 = tr[b + 18]!, v0 = tr[b + 19]!
+      const u1 = tr[b + 20]!, v1 = tr[b + 21]!
+      const u2 = tr[b + 22]!, v2 = tr[b + 23]!
+      const faceOrdinal = tr[b + 24]!
+
+      const e1x = p1x - p0x, e1y = p1y - p0y, e1z = p1z - p0z
+      const e2x = p2x - p0x, e2y = p2y - p0y, e2z = p2z - p0z
+      const du1 = u1 - u0, dv1 = v1 - v0
+      const du2 = u2 - u0, dv2 = v2 - v0
+      const det = du1 * dv2 - du2 * dv1
+      if (!Number.isFinite(det) || Math.abs(det) <= 1e-12) {
+        stats.degenerateReceiverTriangles += 1
+        continue
+      }
+      const invDet = 1 / det
+      const rawTx = (e1x * dv2 - e2x * dv1) * invDet
+      const rawTy = (e1y * dv2 - e2y * dv1) * invDet
+      const rawTz = (e1z * dv2 - e2z * dv1) * invDet
+      const rawBx = (e2x * du1 - e1x * du2) * invDet
+      const rawBy = (e2y * du1 - e1y * du2) * invDet
+      const rawBz = (e2z * du1 - e1z * du2) * invDet
+      // Geometric face normal fallback for zero interpolated normals.
+      let gnx = e1y * e2z - e1z * e2y
+      let gny = e1z * e2x - e1x * e2z
+      let gnz = e1x * e2y - e1y * e2x
+      const gl = Math.hypot(gnx, gny, gnz)
+      if (gl > 1e-12) { gnx /= gl; gny /= gl; gnz /= gl } else { gnx = 0; gny = 0; gnz = 1 }
+
+      const xMin = Math.max(0, Math.floor(Math.min(u0, u1, u2) * width))
+      const xMax = Math.min(width - 1, Math.floor(Math.max(u0, u1, u2) * width))
+      const yMin = Math.max(0, Math.floor(Math.min(v0, v1, v2) * height))
+      const yMax = Math.min(height - 1, Math.floor(Math.max(v0, v1, v2) * height))
+
+      for (let y = yMin; y <= yMax; y += 1) {
+        for (let x = xMin; x <= xMax; x += 1) {
+          const texel = y * width + x
+          for (let sy = 0; sy < supersample; sy += 1) {
+            for (let sx = 0; sx < supersample; sx += 1) {
+              const su = (x + (sx + 0.5) / supersample) / width
+              const sv = (y + (sy + 0.5) / supersample) / height
+              // Barycentric in UV space (winding-independent).
+              const bw0 = ((v1 - v2) * (su - u2) + (u2 - u1) * (sv - v2)) / det
+              const bw1 = ((v2 - v0) * (su - u2) + (u0 - u2) * (sv - v2)) / det
+              const bw2 = 1 - bw0 - bw1
+              if (bw0 < -1e-9 || bw1 < -1e-9 || bw2 < -1e-9) continue
+              stats.samples += 1
+              const ownerMark = faceOrdinal + 1
+              if (accum.owner[texel] === 0) {
+                accum.owner[texel] = ownerMark
+              } else if (accum.owner[texel] !== ownerMark) {
+                accum.conflict[texel] = 1
+                continue
+              }
+              accum.inside[texel] = 1
+              const wx = bw0 * p0x + bw1 * p1x + bw2 * p2x
+              const wy = bw0 * p0y + bw1 * p1y + bw2 * p2y
+              const wz = bw0 * p0z + bw1 * p1z + bw2 * p2z
+              stamp += 1
+              if (stamp >= 2_000_000_000) {
+                visited.fill(0)
+                stamp = 1
+              }
+              const found = nearestSourceHit(
+                index, request.sourcePositions, request.sourceNormals,
+                wx, wy, wz, distance, scratch, visited, stamp, hit,
+              )
+              if (!found) continue
+              usedSource[hit.index] = 1
+              if (hit.ambiguous) {
+                stats.ambiguousSamples += 1
+                ambiguousTotal += 1
+              }
+              const sb = hit.index * 9
+              let snx = hit.w0 * request.sourceNormals[sb]! + hit.w1 * request.sourceNormals[sb + 3]! + hit.w2 * request.sourceNormals[sb + 6]!
+              let sny = hit.w0 * request.sourceNormals[sb + 1]! + hit.w1 * request.sourceNormals[sb + 4]! + hit.w2 * request.sourceNormals[sb + 7]!
+              let snz = hit.w0 * request.sourceNormals[sb + 2]! + hit.w1 * request.sourceNormals[sb + 5]! + hit.w2 * request.sourceNormals[sb + 8]!
+              const sl = Math.hypot(snx, sny, snz)
+              if (!(sl > 1e-12)) continue
+              snx /= sl; sny /= sl; snz /= sl
+
+              let rnx = bw0 * n0x + bw1 * n1x + bw2 * n2x
+              let rny = bw0 * n0y + bw1 * n1y + bw2 * n2y
+              let rnz = bw0 * n0z + bw1 * n1z + bw2 * n2z
+              const rl = Math.hypot(rnx, rny, rnz)
+              if (rl > 1e-12) { rnx /= rl; rny /= rl; rnz /= rl } else { rnx = gnx; rny = gny; rnz = gnz }
+
+              const dotNT = rnx * rawTx + rny * rawTy + rnz * rawTz
+              let tx = rawTx - rnx * dotNT
+              let ty = rawTy - rny * dotNT
+              let tz = rawTz - rnz * dotNT
+              const tl = Math.hypot(tx, ty, tz)
+              if (!(tl > 1e-12)) {
+                const fb = { x: 0, y: 0, z: 0 }
+                fallbackTangent(rnx, rny, rnz, fb)
+                tx = fb.x; ty = fb.y; tz = fb.z
+              } else {
+                tx /= tl; ty /= tl; tz /= tl
+              }
+              const cx = rny * tz - rnz * ty
+              const cy = rnz * tx - rnx * tz
+              const cz = rnx * ty - rny * tx
+              const handedness = cx * rawBx + cy * rawBy + cz * rawBz
+              const w = handedness < 0 ? -1 : 1
+              const bxv = cx * w, byv = cy * w, bzv = cz * w
+              accum.sumX[texel] = accum.sumX[texel]! + (snx * tx + sny * ty + snz * tz)
+              accum.sumY[texel] = accum.sumY[texel]! + (snx * bxv + sny * byv + snz * bzv)
+              accum.sumZ[texel] = accum.sumZ[texel]! + (snx * rnx + sny * rny + snz * rnz)
+              accum.hit[texel] = 1
+            }
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < texelCount; i += 1) {
+      if (accum.inside[i] === 1) stats.mappedTexels += 1
+      if (accum.conflict[i] === 1) stats.conflictTexels += 1
+      if (accum.hit[i] === 1) {
+        stats.hitTexels += 1
+        const sx = accum.sumX[i]!, sy = accum.sumY[i]!, sz = accum.sumZ[i]!
+        const len = Math.hypot(sx, sy, sz)
+        const o = i * 4
+        if (len > 1e-12) {
+          pixels[o] = encodeComponent(sx / len)
+          pixels[o + 1] = encodeComponent(sy / len)
+          pixels[o + 2] = encodeComponent(sz / len)
+        }
+        pixels[o + 3] = 255
+      }
+    }
+    stats.missTexels = stats.mappedTexels - stats.hitTexels
+
+    // Gutter extension: deterministic multi-source BFS into unmapped
+    // texels only; mapped misses stay neutral (they carry coverage info).
+    if (request.gutter > 0 && stats.hitTexels > 0) {
+      const dist = new Int32Array(texelCount).fill(-1)
+      const queue = new Int32Array(texelCount)
+      let qHead = 0
+      let qTail = 0
+      for (let i = 0; i < texelCount; i += 1) {
+        if (accum.hit[i] === 1) {
+          dist[i] = 0
+          queue[qTail++] = i
+        }
+      }
+      const neighbours = [-1, 0, 0, -1, 1, 0, 0, 1]
+      while (qHead < qTail) {
+        const current = queue[qHead++]!
+        const d = dist[current]!
+        if (d >= request.gutter) continue
+        const cx = current % width
+        const cy = Math.floor(current / width)
+        for (let n = 0; n < neighbours.length; n += 2) {
+          const nx = cx + neighbours[n]!
+          const ny = cy + neighbours[n + 1]!
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+          const ni = ny * width + nx
+          if (dist[ni] !== -1 || accum.inside[ni] === 1) continue
+          dist[ni] = d + 1
+          const so = current * 4
+          const to = ni * 4
+          pixels[to] = pixels[so]!
+          pixels[to + 1] = pixels[so + 1]!
+          pixels[to + 2] = pixels[so + 2]!
+          pixels[to + 3] = 255
+          stats.gutterTexels += 1
+          queue[qTail++] = ni
+        }
+      }
+    }
+
+    outPages.push({ textureId: page.textureId, width, height, pixels, stats })
+  }
+
+  const pageStats = outPages.map((p) => p.stats)
+  const conflicted = pageStats.find((s) => s.conflictTexels > 0)
+  if (conflicted !== undefined) {
+    return failure(
+      'conflict',
+      `Normal bake receiver UVs overlap on page "${conflicted.textureId}" (${conflicted.conflictTexels} conflicting texels from different faces). Bake one isolated set of faces per page`,
+      pageStats,
+    )
+  }
+
+  let used = 0
+  for (let i = 0; i < index.count; i += 1) {
+    if (usedSource[i] === 1) used += 1
+  }
+  return {
+    ok: true,
+    pages: outPages,
+    sourceTriangles: index.count,
+    sourceTrianglesUsed: used,
+    degenerateSourceTriangles: index.degenerate,
+    ambiguousSamples: ambiguousTotal,
+  }
+}
+
+type NormalBakeKERNELPage = {
+  textureId: string
+  width: number
+  height: number
+  pixels: Uint8ClampedArray
+  stats: NormalBakePageStats
+}
+
+export type NormalBakeWorkerResponse =
+  | { type: 'geometry-normal-bake-result'; requestId: number; result: NormalBakeKernelResult }
+  | { type: 'geometry-normal-bake-result'; requestId: number; result: { ok: false; code: 'worker-error'; message: string } }
+
+export interface NormalBakeWorkerLike {
+  postMessage(message: unknown, transfer?: readonly Transferable[]): void
+  terminate(): void
+  addEventListener(
+    type: 'message' | 'error',
+    listener: (event: { data?: unknown; message?: string }) => void,
+  ): void
+  removeEventListener(
+    type: 'message' | 'error',
+    listener: (event: { data?: unknown; message?: string }) => void,
+  ): void
+}
+
+export interface RunNormalBakeOptions {
+  workerFactory?: () => NormalBakeWorkerLike
+  signal?: AbortSignal
+  timeoutMs?: number
+  limits?: NormalBakeLimits
+}
+
+export interface NormalBakeHandle {
+  promise: Promise<NormalBakeKernelResult>
+  cancel: () => void
+}
+
+function defaultWorkerFactory(): NormalBakeWorkerLike {
+  return new Worker(new URL('./normalBakeKernel.worker.ts', import.meta.url), {
+    type: 'module',
+  }) as unknown as NormalBakeWorkerLike
+}
+
+function isKernelResult(value: unknown): value is NormalBakeKernelResult {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as { ok?: unknown }
+  return candidate.ok === true || candidate.ok === false
+}
+
+/**
+ * Run the bake in a fresh local worker. Limits are enforced BEFORE the
+ * worker starts (no output allocation happens for over-budget requests);
+ * the worker is terminated exactly once on success, failure, error,
+ * timeout, or cancellation. Operational failures resolve as typed
+ * failures; they never reject.
+ */
+export function runNormalBake(
+  request: NormalBakeKernelRequest,
+  options: RunNormalBakeOptions = {},
+): NormalBakeHandle {
+  let resolvePromise: (result: NormalBakeKernelResult) => void = () => {}
+  const promise = new Promise<NormalBakeKernelResult>((resolve) => {
+    resolvePromise = resolve
+  })
+
+  const limits = options.limits ?? NORMAL_BAKE_DEFAULT_LIMITS
+  const estimateError = estimateNormalBakeWork(request, limits)
+  if (estimateError !== null) {
+    const code: NormalBakeErrorCode =
+      estimateError.includes('limit is') || estimateError.includes('limit')
+        ? 'budget-exceeded'
+        : 'invalid-input'
+    resolvePromise(failure(code, estimateError))
+    return { promise, cancel: () => {} }
+  }
+  if (options.signal?.aborted) {
+    resolvePromise(failure('cancelled', 'Normal bake was cancelled before it started'))
+    return { promise, cancel: () => {} }
+  }
+
+  let worker: NormalBakeWorkerLike | null = null
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const settle = (result: NormalBakeKernelResult): void => {
+    if (settled) return
+    settled = true
+    if (timer !== null) clearTimeout(timer)
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onAbort)
+    }
+    if (worker !== null) {
+      worker.removeEventListener('message', onMessage)
+      worker.removeEventListener('error', onError)
+      worker.terminate()
+      worker = null
+    }
+    resolvePromise(result)
+  }
+  const onAbort = (): void => {
+    settle(failure('cancelled', 'Normal bake was cancelled'))
+  }
+  const onMessage = (event: { data?: unknown }): void => {
+    const data = event.data as NormalBakeWorkerResponse | null
+    if (
+      data === null ||
+      typeof data !== 'object' ||
+      data.type !== 'geometry-normal-bake-result' ||
+      !isKernelResult(data.result)
+    ) {
+      settle(failure('worker-error', 'Normal bake worker returned a malformed response'))
+      return
+    }
+    settle(data.result)
+  }
+  const onError = (event: { message?: string }): void => {
+    settle(
+      failure(
+        'worker-error',
+        `Normal bake worker failed: ${event.message ?? 'unknown worker error'}`,
+      ),
+    )
+  }
+
+  try {
+    worker = (options.workerFactory ?? defaultWorkerFactory)()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    settle(failure('worker-error', `Could not start the Normal bake worker: ${message}`))
+    return { promise, cancel: () => {} }
+  }
+
+  worker.addEventListener('message', onMessage)
+  worker.addEventListener('error', onError)
+  if (options.signal) {
+    options.signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const timeoutMs =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 120_000
+  timer = setTimeout(() => {
+    settle(failure('timeout', 'Normal bake timed out in the worker'))
+  }, timeoutMs)
+
+  const transfer: Transferable[] = [
+    request.sourcePositions.buffer,
+    request.sourceNormals.buffer,
+  ]
+  for (const page of request.pages) {
+    transfer.push(page.triangles.buffer)
+  }
+  try {
+    worker.postMessage(request, transfer)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    settle(failure('worker-error', `Could not dispatch the Normal bake: ${message}`))
+  }
+
+  return { promise, cancel: onAbort }
+}
