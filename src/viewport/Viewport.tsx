@@ -355,6 +355,15 @@ export interface ViewportProps {
    */
   continuousLighting?: boolean
   /**
+   * w7v: true while the temporary lit comparison preview is active. The
+   * viewport renders an unmistakable "Lighting preview" banner with an
+   * exit control so the preview never persists invisibly after Paint
+   * unmounts. Session-only; never persisted.
+   */
+  lightingPreviewActive?: boolean
+  /** Exit the temporary lighting preview, restoring the saved rig. */
+  onExitLightingPreview?: () => void
+  /**
    * Saved presentation (R13): clear colour (`transparent` = legacy
    * transparent clear). Omitted = transparent.
    */
@@ -3924,10 +3933,37 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-bevel-preview-part-id={props.bevelPreview?.partId ?? ''}
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
       data-continuous-lighting={props.continuousLighting ? 'true' : 'false'}
+      data-lighting-preview={props.lightingPreviewActive ? 'true' : 'false'}
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
       data-selected-point-light-id={props.selectedPointLightId ?? ''}
       data-point-light-gizmo="false"
     >
+      {props.lightingPreviewActive ? (
+        <div
+          className="viewport-lighting-preview-banner"
+          data-lighting-preview-banner=""
+          role="status"
+        >
+          <span
+            className="viewport-lighting-preview-label"
+            data-lighting-preview-label=""
+          >
+            Lighting preview
+          </span>
+          <span className="viewport-lighting-preview-note">
+            Temporary comparison — not saved
+          </span>
+          <button
+            type="button"
+            className="viewport-lighting-preview-exit"
+            data-lighting-preview-exit=""
+            title="Exit the temporary lighting preview and restore the saved lighting (Escape)"
+            onClick={() => props.onExitLightingPreview?.()}
+          >
+            Exit lighting preview
+          </button>
+        </div>
+      ) : null}
       {props.sunOverlay ? (
         <div className="viewport-sun-overlay" data-sun-overlay="">
           {props.sunOverlay}

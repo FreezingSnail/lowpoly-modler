@@ -829,6 +829,63 @@
   pointer-events: none;
 }
 
+/* w7v: temporary lit-comparison banner. Always visible while the preview
+   is active, in every editor mode, so the saved rig can be restored from
+   the viewport even after Paint unmounts. */
+.viewport-lighting-preview-banner {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 140px);
+  padding: 6px 8px;
+  border: 2px solid var(--amber);
+  background: var(--navy-deep);
+  color: var(--cream);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 12px;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.12),
+    2px 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.viewport-lighting-preview-label {
+  color: var(--amber-strong);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.viewport-lighting-preview-note {
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.viewport-lighting-preview-exit {
+  padding: 3px 8px;
+  border: 1px solid var(--amber);
+  background: var(--amber);
+  color: var(--navy-deep);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.viewport-lighting-preview-exit:hover {
+  background: var(--amber-strong);
+}
+
+.viewport-lighting-preview-exit:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 .sun-control {
   display: inline-flex;
   align-items: center;

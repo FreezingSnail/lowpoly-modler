@@ -450,5 +450,10 @@ describe('lighting panel (P01)', () => {
     expect(tag(shown, 'data-lighting-helpers-toggle')).toContain(
       'aria-pressed="true"',
     )
+    // w7v: display helpers are distinguished from project settings.
+    expect(shown).toContain('data-lighting-helpers-note')
+    expect(shown).toContain('Display helper only')
+    expect(shown).toContain('data-lighting-panel-scope-note')
+    expect(shown).toContain('saved with the')
   })
 })

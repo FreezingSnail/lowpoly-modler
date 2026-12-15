@@ -48,7 +48,9 @@
     "sidebar:layout": "node test/desktop/dom/sidebar-resize-layout.mjs",
     "desktop:test:viewport-performance": "node test/desktop/dom/viewport-performance-flow.mjs",
     "desktop:test:viewport-lighting-performance": "LOWPOLY_FLOW_MODE=lighting node test/desktop/dom/viewport-performance-flow.mjs",
-    "desktop:test:point-light-placement": "node test/desktop/dom/point-light-placement-flow.mjs"
+    "desktop:test:point-light-placement": "node test/desktop/dom/point-light-placement-flow.mjs",
+    "desktop:test:lighting-preview-exit": "node test/desktop/dom/lighting-preview-exit-flow.mjs",
+    "desktop:test:lighting-preview-exit:packaged": "LOWPOLY_LIGHTING_PREVIEW_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/lighting-preview-exit.e2e.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

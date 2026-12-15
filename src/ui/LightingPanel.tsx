@@ -575,6 +575,11 @@ export default function LightingPanel({
           aria-label="Lighting"
           data-lighting-panel=""
         >
+          <span data-lighting-panel-scope-note="">
+            Shading, sun, ambient and point settings are saved with the
+            project. Helpers below is a display-only session toggle, and
+            the Paint lit comparison is temporary — neither is saved.
+          </span>
           <fieldset className="lighting-panel-section">
             <legend>Shading</legend>
             <button
@@ -771,6 +776,9 @@ export default function LightingPanel({
             >
               Helpers
             </button>
+            <span data-lighting-helpers-note="">
+              Display helper only — session-only, not saved in the project.
+            </span>
           </fieldset>
 
           <fieldset className="lighting-panel-section">

@@ -1976,8 +1976,9 @@ export default function TextureCanvas({
                       </>
                     )}
                     <span data-normal-lit-note="">
-                      Temporary lit comparison only — the ordinary
-                      viewport keeps its saved lighting.
+                      Temporary lit comparison only — not saved. Exit via
+                      the viewport Lighting preview banner, Escape, or
+                      leaving Paint; the saved lighting is then restored.
                     </span>
                   </span>
                 )}

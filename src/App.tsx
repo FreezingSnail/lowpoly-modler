@@ -888,6 +888,23 @@ export default function App() {
       },
     })
   }, [normalLitPreview, normalLitLight, document.presentation])
+  // w7v: exiting the temporary lit comparison only flips session-only
+  // preview state; the effect above then restores the committed rig
+  // through the uniform-only preview path. Never touches the document,
+  // so project revision and dirty state are untouched.
+  const exitLightingPreview = useCallback((): void => {
+    setNormalLitPreview(false)
+    setStatus('Lighting preview off · saved lighting restored')
+  }, [])
+  // w7v: the preview is scoped to Paint. Leaving Paint by any path
+  // (mode buttons, Digit shortcuts, transform tools, import, project
+  // replacement) restores the saved rig instead of leaving temporary
+  // lighting active with its controls unmounted.
+  useEffect(() => {
+    if (editorMode !== 'paint' && normalLitPreview) {
+      setNormalLitPreview(false)
+    }
+  }, [editorMode, normalLitPreview])
   const exportSpriteButtonRef = useRef<HTMLButtonElement>(null)
   const exportGifButtonRef = useRef<HTMLButtonElement>(null)
   const gifOpenIdRef = useRef(0)
@@ -1844,6 +1861,81 @@ export default function App() {
     },
     [lightGesture],
   )
+
+  // w7v: Escape exits the temporary lighting preview only when no more
+  // specific editor action owns Escape: an open dialog/menu, an in-flight
+  // session or paint gesture, an active light-gesture drag, a text-like
+  // field (rename, search, numeric drafts), the Light panel itself, or a
+  // staged 2D shape preview each keep their existing Escape behaviour.
+  // Range sliders and buttons do not own Escape, so pressing it there
+  // (including on the Paint Lit toggle) exits the preview. Exiting only
+  // flips session-only state; revision and dirty state are untouched.
+  useEffect(() => {
+    if (!normalLitPreview) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+      if (
+        turntableOpen ||
+        gifOpen ||
+        glbExportSnapshot !== null ||
+        addOpen ||
+        dirtyReplacement !== null ||
+        simplifyPreview !== null ||
+        cutFacePreview !== null ||
+        bevelPreview !== null ||
+        renamingId !== null ||
+        session.isEditing ||
+        paintStrokeRef.current !== null ||
+        sidebarDragRef.current !== null ||
+        lightGesture.activeOwner !== null
+      ) {
+        return
+      }
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        if (target.closest('[data-lighting-panel]') !== null) {
+          return
+        }
+        const tag = target.tagName
+        if (
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          (tag === 'INPUT' &&
+            !['range', 'checkbox', 'radio', 'button', 'submit'].includes(
+              (target.getAttribute('type') ?? '').toLowerCase(),
+            ))
+        ) {
+          return
+        }
+      }
+      if (window.document.querySelector('[data-shape-preview]') !== null) {
+        return
+      }
+      event.preventDefault()
+      exitLightingPreview()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    normalLitPreview,
+    exitLightingPreview,
+    turntableOpen,
+    gifOpen,
+    glbExportSnapshot,
+    addOpen,
+    dirtyReplacement,
+    simplifyPreview,
+    cutFacePreview,
+    bevelPreview,
+    renamingId,
+    session,
+    lightGesture,
+  ])
 
   const handleAdd = (kind: PrimitiveKind, label: string): void => {
     applyAction(() => {
@@ -4631,6 +4723,9 @@ export default function App() {
     pendingRevealRef.current = null
     importFrameRef.current = null
     setEditorMode('object')
+    // w7v: project replacement ends any temporary lighting preview; the
+    // new project's saved rig applies instead.
+    setNormalLitPreview(false)
     setAddOpen(false)
     setRenamingId(null)
     setRenameValue('')
@@ -7134,6 +7229,7 @@ export default function App() {
       data-paint-brush-size={paintBrushSize}
       data-texture-size={`${currentTextureSize.width}x${currentTextureSize.height}`}
       data-dithered-lighting={ditheredLighting ? 'true' : 'false'}
+      data-lighting-preview={normalLitPreview ? 'true' : 'false'}
       data-antialias={presentationAntialias ? 'true' : 'false'}
       data-outlines={presentationOutlines ? 'true' : 'false'}
       data-presentation-background={presentationBackgroundValue}
@@ -8117,6 +8213,8 @@ export default function App() {
             onCameraViewChange={setCameraView}
             ditheredLighting={ditheredLighting}
             continuousLighting={normalLitPreview}
+            lightingPreviewActive={normalLitPreview}
+            onExitLightingPreview={exitLightingPreview}
             background={presentationBackground}
             antialias={presentationAntialias}
             outlines={presentationOutlines}
