@@ -624,6 +624,96 @@ const MAX_ELIGIBILITY_COMPONENTS_LISTED = 16
 const ELIGIBILITY_MIN_COVERAGE = 0.95
 const ELIGIBILITY_MAX_AMBIGUOUS_RATIO = 0.05
 
+/** Squared distance from a point to a triangle (Ericson closest point). */
+function distanceSqToTriangle(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): number {
+  const abx = bx - ax, aby = by - ay, abz = bz - az
+  const acx = cx - ax, acy = cy - ay, acz = cz - az
+  const apx = px - ax, apy = py - ay, apz = pz - az
+  const d1 = abx * apx + aby * apy + abz * apz
+  const d2 = acx * apx + acy * apy + acz * apz
+  let qx: number, qy: number, qz: number
+  if (d1 <= 0 && d2 <= 0) {
+    qx = ax; qy = ay; qz = az
+  } else {
+    const bpx = px - bx, bpy = py - by, bpz = pz - bz
+    const d3 = abx * bpx + aby * bpy + abz * bpz
+    const d4 = acx * bpx + acy * bpy + acz * bpz
+    if (d3 >= 0 && d4 <= d3) {
+      qx = bx; qy = by; qz = bz
+    } else {
+      const vc = d1 * d4 - d3 * d2
+      if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        const v = d1 / (d1 - d3)
+        qx = ax + v * abx; qy = ay + v * aby; qz = az + v * abz
+      } else {
+        const cpx = px - cx, cpy = py - cy, cpz = pz - cz
+        const d5 = abx * cpx + aby * cpy + abz * cpz
+        const d6 = acx * cpx + acy * cpy + acz * cpz
+        if (d6 >= 0 && d5 <= d6) {
+          qx = cx; qy = cy; qz = cz
+        } else {
+          const vb = d5 * d2 - d1 * d6
+          if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+            const w = d2 / (d2 - d6)
+            qx = ax + w * acx; qy = ay + w * acy; qz = az + w * acz
+          } else {
+            const va = d3 * d6 - d5 * d4
+            if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+              const w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+              qx = bx + w * (cx - bx); qy = by + w * (cy - by); qz = bz + w * (cz - bz)
+            } else {
+              const denom = 1 / (va + vb + vc)
+              const v = vb * denom
+              const w = vc * denom
+              qx = ax + abx * v + acx * w; qy = ay + aby * v + acy * w; qz = az + abz * v + acz * w
+            }
+          }
+        }
+      }
+    }
+  }
+  const dx = px - qx, dy = py - qy, dz = pz - qz
+  return dx * dx + dy * dy + dz * dz
+}
+
+/**
+ * Minimum distance from a world point to any receiver triangle in the
+ * packed kernel pages (stride 25: positions, normals, UVs, ordinal).
+ * Triangle AABBs short-circuit far pairs; results are memoised by the
+ * caller for repeated source corners.
+ */
+function receiverSurfaceDistanceSq(
+  receiverTriangles: readonly number[],
+  triBounds: readonly number[],
+  px: number, py: number, pz: number,
+): number {
+  let best = Number.POSITIVE_INFINITY
+  const triCount = Math.floor(receiverTriangles.length / 25)
+  for (let t = 0; t < triCount; t += 1) {
+    const bb = t * 6
+    const ddx = Math.max(triBounds[bb]! - px, 0, px - triBounds[bb + 3]!)
+    if (ddx * ddx >= best) continue
+    const ddy = Math.max(triBounds[bb + 1]! - py, 0, py - triBounds[bb + 4]!)
+    if (ddx * ddx + ddy * ddy >= best) continue
+    const ddz = Math.max(triBounds[bb + 2]! - pz, 0, pz - triBounds[bb + 5]!)
+    if (ddx * ddx + ddy * ddy + ddz * ddz >= best) continue
+    const b = t * 25
+    const d = distanceSqToTriangle(
+      px, py, pz,
+      receiverTriangles[b]!, receiverTriangles[b + 1]!, receiverTriangles[b + 2]!,
+      receiverTriangles[b + 3]!, receiverTriangles[b + 4]!, receiverTriangles[b + 5]!,
+      receiverTriangles[b + 6]!, receiverTriangles[b + 7]!, receiverTriangles[b + 8]!,
+    )
+    if (d < best) best = d
+  }
+  return best
+}
+
 /**
  * Per-source-part removal eligibility from kernel coverage (8ya.3).
  * A component is eligible only when (almost) every meaningful triangle
@@ -643,6 +733,8 @@ function evaluateEligibility(args: {
   used: ReadonlySet<number> | null
   ambiguous: ReadonlySet<number> | null
   receiver: ReceiverSurfaceStats
+  /** Packed kernel receiver triangles (stride 25) for surface-distance height. */
+  receiverTriangles: readonly number[]
   mappedTexels: number
   projectionDistance: number
   viewState?: PartViewState
@@ -657,6 +749,43 @@ function evaluateEligibility(args: {
   const dominantAxis = Math.abs(normal.x) >= Math.abs(normal.y) && Math.abs(normal.x) >= Math.abs(normal.z)
     ? 'x'
     : Math.abs(normal.y) >= Math.abs(normal.z) ? 'y' : 'z'
+  // Height above the receiver *surface* (hdf): the signed distance to
+  // the centroid plane mis-flags shallow detail on curved receivers
+  // (a flush ridge on the crown of an arched hull reads as tall). Use
+  // the minimum distance to any receiver triangle instead; the plane
+  // value remains only as a no-triangle fallback.
+  const receiverTriBounds: number[] = []
+  {
+    const triCount = Math.floor(args.receiverTriangles.length / 25)
+    for (let t = 0; t < triCount; t += 1) {
+      const b = t * 25
+      receiverTriBounds.push(
+        Math.min(args.receiverTriangles[b]!, args.receiverTriangles[b + 3]!, args.receiverTriangles[b + 6]!),
+        Math.min(args.receiverTriangles[b + 1]!, args.receiverTriangles[b + 4]!, args.receiverTriangles[b + 7]!),
+        Math.min(args.receiverTriangles[b + 2]!, args.receiverTriangles[b + 5]!, args.receiverTriangles[b + 8]!),
+        Math.max(args.receiverTriangles[b]!, args.receiverTriangles[b + 3]!, args.receiverTriangles[b + 6]!),
+        Math.max(args.receiverTriangles[b + 1]!, args.receiverTriangles[b + 4]!, args.receiverTriangles[b + 7]!),
+        Math.max(args.receiverTriangles[b + 2]!, args.receiverTriangles[b + 5]!, args.receiverTriangles[b + 8]!),
+      )
+    }
+  }
+  const surfaceDistSqCache = new Map<string, number>()
+  const surfaceHeight = (x: number, y: number, z: number): number => {
+    if (receiverTriBounds.length === 0) {
+      return Math.abs(
+        (x - receiver.centroid.x) * normal.x
+        + (y - receiver.centroid.y) * normal.y
+        + (z - receiver.centroid.z) * normal.z,
+      )
+    }
+    const key = `${x}|${y}|${z}`
+    let cached = surfaceDistSqCache.get(key)
+    if (cached === undefined) {
+      cached = receiverSurfaceDistanceSq(args.receiverTriangles, receiverTriBounds, x, y, z)
+      surfaceDistSqCache.set(key, cached)
+    }
+    return Math.sqrt(cached)
+  }
   const linked = linkedNodeIds(args.document)
   const isBlockedLineage = (partId: string, set: ReadonlySet<string>): boolean => {
     if (set.has(partId)) return true
@@ -722,9 +851,7 @@ function evaluateEligibility(args: {
           if (x > maxX) maxX = x
           if (y > maxY) maxY = y
           if (z > maxZ) maxZ = z
-          const h = (x - receiver.centroid.x) * normal.x
-            + (y - receiver.centroid.y) * normal.y
-            + (z - receiver.centroid.z) * normal.z
+          const h = surfaceHeight(x, y, z)
           if (h > maxHeight) maxHeight = h
         }
       }
@@ -1370,6 +1497,7 @@ export async function prepareNormalBakeCandidate(
       ? new Set(result.ambiguousSourceTriangleIndices)
       : null,
     receiver: receiverSurfaceStats(finalPages),
+    receiverTriangles: finalPages.flatMap((page) => [...page.triangles]),
     mappedTexels: mappedTexelsTotal,
     projectionDistance: input.projectionDistance,
     viewState: input.viewState,

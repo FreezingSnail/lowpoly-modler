@@ -371,6 +371,60 @@ describe('source coverage + removal eligibility', () => {
     expect(floater.reasons).toContain('missing-projection')
   })
 
+  it('measures height from the curved receiver surface, not its centroid plane (hdf)', async () => {
+    // Arched (∩) receiver: flat crown quad at z=2 flanked by slopes to
+    // z=0. A shallow ridge flush on the crown is ~0.1 above the surface
+    // but ~1 above the centroid plane (avg normal +Z, centroid z≈1.1),
+    // so the old plane measure falsely reported substantial-height.
+    const station = (name: string, x: number, z: number) => ({
+      id: `arched-${name}`,
+      position: { x, y: -1, z } satisfies Vec3,
+    })
+    const stations = [
+      station('w0', -3, 0), station('w1', -1, 2),
+      station('e0', 1, 2), station('e1', 3, 0),
+    ]
+    const top = stations.map((s) => ({ id: `${s.id}-top`, position: { ...s.position, y: 1 } }))
+    const vertices = [...stations, ...top]
+    const quad = (id: string, a: number, b: number, uv: [number, number, number, number]): Face => ({
+      id,
+      vertexIds: [stations[a]!.id, stations[b]!.id, top[b]!.id, top[a]!.id],
+      baseColor: [180, 180, 180, 255],
+      textureId: 'page',
+      slot: 0,
+      uvs: [
+        { u: uv[0], v: uv[1] }, { u: uv[2], v: uv[1] },
+        { u: uv[2], v: uv[3] }, { u: uv[0], v: uv[3] },
+      ],
+    })
+    const receiver = createPart({
+      id: 'arched', name: 'arched',
+      transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
+      mesh: {
+        vertices,
+        faces: [
+          quad('arched-west', 0, 1, [0, 0, 0.33, 1]),
+          quad('arched-crown', 1, 2, [0.33, 0, 0.66, 1]),
+          quad('arched-east', 2, 3, [0.66, 0, 1, 1]),
+        ],
+      },
+    })
+    const doc = buildDocument([receiver, ridgePart('crown-ridge', 0.08, 2.02)])
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['crown-ridge'],
+      receiverPartIds: ['arched'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.reasons).not.toContain('substantial-height')
+    expect(row.eligible).toBe(true)
+    expect(result.candidate.summary.eligibility.eligibleRemovalPartIds).toEqual(['crown-ridge'])
+  })
+
   it('a fully covered packed part (no floater) is eligible', async () => {
     const doc = buildDocument([quadPart('receiver'), packedPart('packed', false)])
     const result = await prepareNormalBakeCandidate({
