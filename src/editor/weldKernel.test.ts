@@ -357,6 +357,21 @@ describe('runWeldUnion worker client cleanup', () => {
     expect(fake.terminated).toBe(true)
   })
 
+  it('reports a worker factory throw (forced WASM/worker init failure) as worker-error without rejecting (su8)', async () => {
+    const prepared = prepareCamper()
+    const result = await runWeldUnion(prepared.operands, {
+      workerFactory: () => {
+        throw new Error('Aborted(NetworkError: A network error occurred.)')
+      },
+      tolerance: prepared.tolerance,
+    }).promise
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.kind).toBe('worker-error')
+    expect(result.message).toContain('Could not start the Weld worker')
+    expect(result.message).toContain('NetworkError')
+  })
+
   it('honours an AbortSignal and never spawns a worker for invalid input', async () => {
     const prepared = prepareCamper()
     const fake = new FakeWorker()

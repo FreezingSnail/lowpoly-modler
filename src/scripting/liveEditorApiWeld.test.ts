@@ -79,6 +79,9 @@ interface ApiOverrides {
   getViewState?: () => PartViewState
   getProjectGeneration?: () => number
   now?: () => number
+  getSelection?: () => { partIds: string[]; groupIds: string[]; faceIds: string[] }
+  getSaveBaseline?: () => { savedRevision?: number; dirty: boolean } | null
+  saveActiveProject?: () => Promise<{ outcome: 'saved' }>
 }
 
 function makeApi(
@@ -90,6 +93,9 @@ function makeApi(
     getPartViewState:
       overrides.getViewState ?? (() => createPartViewState()),
     getProjectGeneration: overrides.getProjectGeneration,
+    getSelection: overrides.getSelection,
+    getSaveBaseline: overrides.getSaveBaseline,
+    saveActiveProject: overrides.saveActiveProject,
     now: overrides.now,
     weld: {
       runUnion: overrides.runUnion ?? syncRunUnion(),
@@ -643,6 +649,59 @@ describe('weld-parts cancellation, timeout and late failure', () => {
     }
     expect(session.document).toBe(start)
     expect(session.canUndo).toBe(false)
+  })
+
+  it('forced worker WASM-init failure returns weld-failed and preserves dirty document, revision, generation, history, selection, and save baseline (su8)', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    // A committed pre-weld edit makes the session dirty with live history:
+    // the preservation assertions below are only meaningful against it.
+    session.apply((doc) => ({ ...doc, name: 'Dirty before weld' }))
+    const dirtyDocument = session.document
+    const dirtyRevision = session.revision
+    const dirtyGeneration = session.generation
+    expect(session.canUndo).toBe(true)
+
+    // Simulates the worker's Module({locateFile}) WASM load aborting
+    // (NetworkError in the incident): the runner rejects before any union.
+    const wasmFailure: RunUnion = () => ({
+      promise: Promise.reject(
+        new Error('Weld worker failed: Aborted(NetworkError: A network error occurred.)'),
+      ),
+      cancel: () => {},
+    })
+    const selection = { partIds: [...BOTH], groupIds: [], faceIds: [] }
+    const saveBaseline = { savedRevision: 0, dirty: true }
+    let projectGeneration = 7
+    const saveActiveProject = vi.fn(async () => ({ outcome: 'saved' as const }))
+    const api = makeApi(session, {
+      runUnion: wasmFailure,
+      getSelection: () => selection,
+      getSaveBaseline: () => saveBaseline,
+      getProjectGeneration: () => projectGeneration,
+      saveActiveProject,
+    })
+
+    const result = await api.executeAsync(weldBatch(dirtyRevision))
+
+    expectFailure(result, 'weld-failed', 'commands[0]', 'type')
+    if (!result.ok) {
+      expect(result.issues[0].message).toContain('NetworkError')
+      expect(result.revision).toBe(dirtyRevision)
+    }
+    // Dirty document, revision, generation and history untouched.
+    expect(session.document).toBe(dirtyDocument)
+    expect(session.revision).toBe(dirtyRevision)
+    expect(session.generation).toBe(dirtyGeneration)
+    expect(projectGeneration).toBe(7)
+    expect(session.canUndo).toBe(true)
+    // Selection and save destination/baseline untouched; no save attempted.
+    expect(api.inspect().selection).toEqual(selection)
+    expect(saveBaseline).toEqual({ savedRevision: 0, dirty: true })
+    expect(saveActiveProject).not.toHaveBeenCalled()
+    // History is genuinely intact: undo returns to the pre-edit document.
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
   })
 
   it('reports a resolved worker-error union as weld-failed and publishes nothing', async () => {

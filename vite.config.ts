@@ -8,6 +8,17 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url))
 
 export default defineConfig({
   plugins: [react()],
+  // su8: prebundle the Weld worker's only bare dependency up front. The
+  // worker is imported lazily at the first weld, so without this a cold
+  // dev cache discovers `manifold-3d/manifold` only during that first
+  // worker transform — Vite then rewrites every optimized dep hash and
+  // emits a full-reload, resetting the renderer (empty revision-zero
+  // session) mid-WASM-load. Prebundling at startup makes the first weld
+  // transform a no-op for the optimizer. Production packaging is
+  // unaffected (optimizeDeps is dev-only).
+  optimizeDeps: {
+    include: ['manifold-3d/manifold'],
+  },
   // Keep the committed GLB and painted project fixtures available to `?inline`
   // imports in tests.
   assetsInclude: ['**/*.glb', '**/*.lowpoly'],
