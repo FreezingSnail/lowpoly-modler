@@ -4208,12 +4208,17 @@ mod tests {
             spatial_query["properties"]["cursor"]["$ref"],
             "#/$defs/spatialPageCursor"
         );
+        let mut spatial_property_keys: Vec<_> = spatial_query["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        spatial_property_keys.sort_unstable();
+        // Key order depends on serde_json preserve_order feature
+        // unification (workspace builds enable it), so compare sorted.
         assert_eq!(
-            spatial_query["properties"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .collect::<Vec<_>>(),
+            spatial_property_keys,
             vec![
                 "clipId",
                 "cursor",
@@ -4242,12 +4247,15 @@ mod tests {
             spatial_cursor["required"].as_array().unwrap(),
             &vec![json!("revision"), json!("offset")]
         );
+        let mut spatial_cursor_property_keys: Vec<_> = spatial_cursor["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        spatial_cursor_property_keys.sort_unstable();
         assert_eq!(
-            spatial_cursor["properties"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .collect::<Vec<_>>(),
+            spatial_cursor_property_keys,
             vec!["clipId", "frame", "offset", "revision"]
         );
         assert_eq!(
@@ -4281,14 +4289,14 @@ mod tests {
             cameras_query["properties"]["cursor"]["$ref"],
             "#/$defs/inspectionCursor"
         );
-        assert_eq!(
-            cameras_query["properties"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .collect::<Vec<_>>(),
-            vec!["cursor", "kind"]
-        );
+        let mut cameras_property_keys: Vec<_> = cameras_query["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        cameras_property_keys.sort_unstable();
+        assert_eq!(cameras_property_keys, vec!["cursor", "kind"]);
         let lighting_query = &defs["lightingQuery"];
         assert_eq!(lighting_query["properties"]["kind"]["const"], "lighting");
         assert_eq!(lighting_query["additionalProperties"], false);
@@ -4428,10 +4436,20 @@ mod tests {
             simplify_preview["properties"]["cursor"]["$ref"],
             "#/$defs/inspectionCursor"
         );
-        assert!(inspect["description"]
+        // Input schema names each preview query; tool description names
+        // both previews jointly ("... return read-only per-part counts").
+        assert!(schema["description"]
             .as_str()
             .unwrap()
             .contains("simplify-preview query"));
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("simplify-preview"));
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("return read-only per-part counts"));
         let primitive_segments_preview = &defs["primitiveSegmentsPreviewQuery"];
         assert_eq!(
             primitive_segments_preview["properties"]["kind"]["const"],
@@ -4462,10 +4480,18 @@ mod tests {
             primitive_segments_preview["properties"]["cursor"]["$ref"],
             "#/$defs/inspectionCursor"
         );
-        assert!(inspect["description"]
+        assert!(schema["description"]
             .as_str()
             .unwrap()
             .contains("primitive-segments-preview query"));
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("primitive-segments-preview"));
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("predicted savings"));
 
         // Tool discovery serves the same schema through tool_catalog().
         let (_, tools) = tool_catalog();
