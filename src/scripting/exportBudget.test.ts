@@ -243,9 +243,20 @@ describe('export-budget inspection query (E4)', () => {
       materials: 1,
       textures: 0,
       textureBytes: 0,
+      // 7t3.6: structural GLB counts ride the same budget (plain box:
+      // POSITION/NORMAL/TEXCOORD_0 + one index accessor, no images).
+      images: 0,
+      normalTextures: 0,
+      normalImages: 0,
+      normalTextureBytes: 0,
+      tangentAccessors: 0,
+      tangentBufferViews: 0,
+      accessors: 4,
+      bufferViews: 4,
+      bufferBytes: 1224,
     })
     expect(Object.keys(result).sort()).toEqual(
-      ['kind', 'materialCount' in result ? 'x' : 'materials', 'meshes', 'mode', 'primitives', 'revision', 'textureBytes', 'textures', 'triangles'].sort(),
+      ['accessors', 'bufferBytes', 'bufferViews', 'images', 'kind', 'materialCount' in result ? 'x' : 'materials', 'meshes', 'mode', 'normalImages', 'normalTextureBytes', 'normalTextures', 'primitives', 'revision', 'tangentAccessors', 'tangentBufferViews', 'textureBytes', 'textures', 'triangles'].sort(),
     )
   })
 

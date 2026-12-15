@@ -15,6 +15,11 @@
  * `flipY` is off, which makes the embedded PNG top-row-first with matching
  * `v` values.
  *
+ * Optional per-page relief (7t3.6) exports as a linear `normalTexture`
+ * (strength once, as `normalTextureInfo.scale`) on lit material only, with
+ * an explicit UV-gradient `TANGENT` attribute on normal-bearing meshes;
+ * height sources carry their resolved directions, never the height bytes.
+ *
  * One document unit is one metre, matching the glTF unit convention. No root
  * scale is applied.
  */
@@ -38,6 +43,13 @@ import {
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
 } from '../viewport/meshGeometry'
+import {
+  computeExportTangents,
+  createExportNormalResolver,
+  exportNormalBindingKey,
+  type ExportNormalDescriptor,
+  type ExportNormalResolver,
+} from './exportNormals'
 import { createAnimatedClips } from './projectAnimationExport'
 import { glbAssetExtrasForDocument } from './lightingLimitations'
 import {
@@ -150,9 +162,16 @@ function createExportTexture(record: TextureRecord): THREE.DataTexture {
   return texture
 }
 
+/** One resolved normal binding: linear texture + strength applied once. */
+export interface ExportNormalBinding {
+  texture: THREE.Texture
+  strength: number
+}
+
 function createExportMaterial(
   info: DerivedMaterialInfo,
   textureFor: (textureId: string) => THREE.Texture | null,
+  normal: ExportNormalBinding | null = null,
 ): THREE.MeshBasicMaterial | THREE.MeshStandardMaterial {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
@@ -185,6 +204,15 @@ function createExportMaterial(
     : new THREE.MeshStandardMaterial({
         color,
         map: texture,
+        // 7t3.6: resolved normals bind only on lit surfaces; strength
+        // rides `normalScale.x`, which GLTFExporter emits as the glTF
+        // normalTexture scale exactly once (pixels stay verbatim).
+        ...(normal === null
+          ? {}
+          : {
+              normalMap: normal.texture,
+              normalScale: new THREE.Vector2(normal.strength, normal.strength),
+            }),
         roughness: info.roughness,
         metalness: info.metallic,
         flatShading: false,
@@ -250,6 +278,7 @@ export interface ExportMaterialCache {
     info: DerivedMaterialInfo,
     binding: string,
     textureFor: (textureId: string) => THREE.Texture | null,
+    normal?: ExportNormalBinding | null,
   ): THREE.MeshBasicMaterial | THREE.MeshStandardMaterial
   /** Cache-created materials, in creation order (disposed once by `dispose`). */
   readonly materials: readonly (THREE.MeshBasicMaterial | THREE.MeshStandardMaterial)[]
@@ -285,12 +314,12 @@ export function createExportMaterialCache(
     get materials(): readonly (THREE.MeshBasicMaterial | THREE.MeshStandardMaterial)[] {
       return owned
     },
-    getOrCreate(key, info, binding, textureFor) {
+    getOrCreate(key, info, binding, textureFor, normal?) {
       const existing = byKey.get(key)
       if (existing !== undefined) {
         return existing
       }
-      const material = createExportMaterial(info, textureFor)
+      const material = createExportMaterial(info, textureFor, normal ?? null)
       // Match the viewport per material: effective two-sided faces (explicit
       // flag or the legacy one-face card rule) stay visible from either side.
       if (info.twoSided) {
@@ -365,6 +394,11 @@ interface CreatePartMeshOptions {
    * in `resources` for disposal instead.
    */
   materialCache?: ExportMaterialCache
+  /**
+   * Per-build normal resolver (7t3.6). Builders pass one shared instance
+   * so each page resolves once; omitted leaves every bucket flat.
+   */
+  normalResolver?: ExportNormalResolver
 }
 
 interface ExportBucket {
@@ -372,6 +406,8 @@ interface ExportBucket {
   info: DerivedMaterialInfo
   binding: string
   triangleIndices: number[]
+  /** Resolved normal descriptor for this bucket, or null (flat/unlit). */
+  normal: ExportNormalDescriptor | null
 }
 
 /**
@@ -387,6 +423,7 @@ function deriveExportBuckets(
   part: PartRecord,
   derived: DerivedPartGeometry,
   materials?: readonly import('../editor/document').MaterialRecord[],
+  normals?: ExportNormalResolver,
 ): ExportBucket[] {
   const infoByKey = new Map(derived.materials.map((info) => [info.key, info]))
   const facesById = new Map(part.mesh.faces.map((face) => [face.id, face]))
@@ -407,10 +444,14 @@ function deriveExportBuckets(
       continue
     }
     const binding = bindingForSpan(span)
-    const bucketKey = exportMaterialKey(span.materialKey, span.twoSided, binding)
+    // 7t3.6: the normal binding joins the bucket key so shared colour with
+    // divergent relief (or divergent strength) stays a distinct material,
+    // while the same resolved page + strength reuses one material.
+    const normal = normals?.descriptorForInfo(info) ?? null
+    const bucketKey = `${exportMaterialKey(span.materialKey, span.twoSided, binding)}|${exportNormalBindingKey(normal)}`
     let bucket = bucketByKey.get(bucketKey)
     if (bucket === undefined) {
-      bucket = { key: bucketKey, info, binding, triangleIndices: [] }
+      bucket = { key: bucketKey, info, binding, triangleIndices: [], normal }
       bucketByKey.set(bucketKey, bucket)
       buckets.push(bucket)
     }
@@ -427,46 +468,100 @@ export interface ModelExportCounts {
   primitives: number
   triangles: number
   materials: number
+  /** Distinct glTF textures: colour pages + resolved normal pages. */
   textures: number
+  /** Decoded bytes (w*h*4) over every distinct texture above. */
   textureBytes: number
+  /** Distinct glTF images (one per texture in this exporter). */
+  images: number
+  /** Distinct resolved normal textures (lit, enabled, strength > 0). */
+  normalTextures: number
+  /** Distinct images backing the normal textures. */
+  normalImages: number
+  /** Decoded bytes (w*h*4) over the distinct normal textures. */
+  normalTextureBytes: number
+  /** Meshes emitting an explicit TANGENT accessor (any normal bucket). */
+  tangentAccessors: number
+  /** BufferViews backing the tangent accessors (one per accessor). */
+  tangentBufferViews: number
+  /**
+   * Total model-only accessors: per mesh POSITION/NORMAL/TEXCOORD_0
+   * (+ TANGENT when present), shared across its primitives, plus one
+   * index accessor per primitive.
+   */
+  accessors: number
+  /** Total bufferViews: one per accessor plus one per image. */
+  bufferViews: number
+  /**
+   * Accessor bufferView bytes (as emitted, 4-byte padded) plus decoded
+   * texture bytes (`textureBytes` convention). Encoded PNG lengths depend
+   * on the canvas encoder and are deliberately not predicted.
+   */
+  bufferBytes: number
 }
 
 /**
  * Count the model-only export of `document` without building THREE
  * meshes/materials or encoding images/GLB: the same derivation and
  * bucketing `createPartMesh` uses, with xrj.3 cache-key material
- * identity. Mirrors decoded model-only GLB exactly: a part emits a mesh
- * only when it has at least one bucket (the exporter skips group-less
- * multi-material meshes), textures count only referenced texture ids
- * with a document record, and `textureBytes` sums unencoded
- * width*height*4 per used texture. Animation clips are ignored, as in
- * model-only mode. Read-only over the document.
+ * identity plus the 7t3.6 normal binding. Mirrors decoded model-only GLB
+ * exactly: a part emits a mesh only when it has at least one bucket (the
+ * exporter skips group-less multi-material meshes), textures count only
+ * referenced texture ids with a document record (colour and resolved
+ * normal pages alike), and `textureBytes` sums unencoded
+ * width*height*4 per used texture. Accessor/bufferView counts follow the
+ * exporter's sharing (vertex attributes shared across a mesh's
+ * primitives, one index accessor per primitive, one bufferView per
+ * accessor and per image); `bufferBytes` sums the emitted accessor
+ * bufferView lengths plus decoded texture bytes. Animation clips are
+ * ignored, as in model-only mode. Read-only over the document.
  */
 export function countModelExport(document: ProjectDocument): ModelExportCounts {
   const texturesById = new Map(document.textures.map((texture) => [texture.id, texture]))
+  const normals = createExportNormalResolver(document)
   const materialKeys = new Set<string>()
   const usedTextureIds = new Set<string>()
+  const usedNormalTextureIds = new Set<string>()
   let meshes = 0
   let primitives = 0
   let triangles = 0
+  let tangentAccessors = 0
+  let accessors = 0
+  let geometryBufferBytes = 0
+  const padded4 = (bytes: number): number => Math.ceil(bytes / 4) * 4
 
   for (const part of document.parts) {
     const derived = derivePartGeometry(part, document.materials)
-    const buckets = deriveExportBuckets(part, derived, document.materials)
+    const buckets = deriveExportBuckets(part, derived, document.materials, normals)
+    const vertexCount = derived.triangles.length * 3
     derived.geometry.dispose()
     if (buckets.length === 0) {
       continue
     }
     meshes += 1
     primitives += buckets.length
+    const hasTangent = buckets.some((bucket) => bucket.normal !== null)
+    if (hasTangent) {
+      tangentAccessors += 1
+    }
+    // POSITION/NORMAL/TEXCOORD_0 float accessors shared by the mesh's
+    // primitives, plus TANGENT (float VEC4) for normal-bearing meshes.
+    accessors += 3 + (hasTangent ? 1 : 0) + buckets.length
+    geometryBufferBytes += vertexCount * (12 + 12 + 8 + (hasTangent ? 16 : 0))
+    // Index component width follows the non-indexed vertex count.
+    const indexBytes = vertexCount - 1 >= 65535 ? 4 : 2
     for (const bucket of buckets) {
       triangles += bucket.triangleIndices.length
       materialKeys.add(bucket.key)
+      geometryBufferBytes += padded4(bucket.triangleIndices.length * 3 * indexBytes)
       if (
         bucket.info.textureId !== null &&
         texturesById.has(bucket.info.textureId)
       ) {
         usedTextureIds.add(bucket.info.textureId)
+      }
+      if (bucket.normal !== null) {
+        usedNormalTextureIds.add(bucket.normal.textureId)
       }
     }
   }
@@ -476,14 +571,31 @@ export function countModelExport(document: ProjectDocument): ModelExportCounts {
     const record = texturesById.get(textureId)!
     textureBytes += record.width * record.height * 4
   }
+  let normalTextureBytes = 0
+  for (const textureId of usedNormalTextureIds) {
+    const record = texturesById.get(textureId)!
+    normalTextureBytes += record.width * record.height * 4
+  }
+  // Colour and normal pages are distinct exporter textures even when they
+  // share one paint-page record, so both sets count toward images.
+  const images = usedTextureIds.size + usedNormalTextureIds.size
 
   return {
     meshes,
     primitives,
     triangles,
     materials: materialKeys.size,
-    textures: usedTextureIds.size,
-    textureBytes,
+    textures: images,
+    textureBytes: textureBytes + normalTextureBytes,
+    images,
+    normalTextures: usedNormalTextureIds.size,
+    normalImages: usedNormalTextureIds.size,
+    normalTextureBytes,
+    tangentAccessors,
+    tangentBufferViews: tangentAccessors,
+    accessors,
+    bufferViews: accessors + images,
+    bufferBytes: geometryBufferBytes + textureBytes + normalTextureBytes,
   }
 }
 
@@ -504,7 +616,33 @@ function createPartMesh(
 
   // One index buffer holds bucket-contiguous ranges; GLTFExporter emits
   // one primitive per group.
-  const buckets = deriveExportBuckets(part, derived, options.materials)
+  const buckets = deriveExportBuckets(
+    part,
+    derived,
+    options.materials,
+    options.normalResolver,
+  )
+
+  // 7t3.6: meshes with any normal-bearing bucket carry an explicit
+  // TANGENT attribute — the UV-gradient basis over the exported document
+  // UVs (shared with the viewport derivative basis), handedness in `w`.
+  if (buckets.some((bucket) => bucket.normal !== null)) {
+    const position = derived.geometry.getAttribute('position')
+    const normal = derived.geometry.getAttribute('normal')
+    const uv = derived.geometry.getAttribute('uv')
+    derived.geometry.setAttribute(
+      'tangent',
+      new THREE.Float32BufferAttribute(
+        computeExportTangents(
+          position.array as ArrayLike<number>,
+          normal.array as ArrayLike<number>,
+          uv.array as ArrayLike<number>,
+          position.count,
+        ),
+        4,
+      ),
+    )
+  }
 
   // xrj.3: resolve bucket materials through the per-build cache so equal
   // keys share one THREE.Material (→ one GLTF material) across parts.
@@ -517,8 +655,20 @@ function createPartMesh(
   } else {
     const indices: number[] = []
     buckets.forEach((bucket, bucketIndex) => {
+      const normalTexture =
+        bucket.normal === null
+          ? null
+          : options.normalResolver?.textureFor(bucket.normal.textureId)
       materials.push(
-        materialCache.getOrCreate(bucket.key, bucket.info, bucket.binding, textureFor),
+        materialCache.getOrCreate(
+          bucket.key,
+          bucket.info,
+          bucket.binding,
+          textureFor,
+          normalTexture == null || bucket.normal === null
+            ? null
+            : { texture: normalTexture, strength: bucket.normal.strength },
+        ),
       )
 
       const start = indices.length
@@ -589,6 +739,7 @@ export function createExportScene(document: ProjectDocument): ExportScene {
     textures: [] as THREE.DataTexture[],
   }
   const materialCache = createExportMaterialCache(document.materials ?? [])
+  const normalResolver = createExportNormalResolver(document)
   const texturesById = new Map<string, THREE.DataTexture>()
 
   const textureFor = (textureId: string): THREE.Texture | null => {
@@ -622,6 +773,7 @@ export function createExportScene(document: ProjectDocument): ExportScene {
       createPartMesh(part, textureFor, resources, {
         materials: document.materials,
         materialCache,
+        normalResolver,
       }),
     )
   }
@@ -669,6 +821,7 @@ export function createExportScene(document: ProjectDocument): ExportScene {
         material.dispose()
       }
       materialCache.dispose()
+      normalResolver.dispose()
       for (const texture of resources.textures) {
         texture.dispose()
       }
@@ -1086,6 +1239,7 @@ function makeDispose(
     textures: THREE.DataTexture[]
   },
   materialCache?: ExportMaterialCache,
+  normalResolver?: ExportNormalResolver,
 ): () => void {
   let disposed = false
   return (): void => {
@@ -1100,6 +1254,7 @@ function makeDispose(
       material.dispose()
     }
     materialCache?.dispose()
+    normalResolver?.dispose()
     for (const texture of resources.textures) {
       texture.dispose()
     }
@@ -1132,6 +1287,7 @@ export function createAnimatedExportScene(
     textures: [] as THREE.DataTexture[],
   }
   const materialCache = createExportMaterialCache(document.materials ?? [])
+  const normalResolver = createExportNormalResolver(document)
   const texturesById = new Map<string, THREE.DataTexture>()
 
   const textureFor = (textureId: string): THREE.Texture | null => {
@@ -1194,6 +1350,7 @@ export function createAnimatedExportScene(
       pivotOffset: part.pivot,
       materials: document.materials,
       materialCache,
+      normalResolver,
     })
     carrier.add(body)
 
@@ -1235,7 +1392,7 @@ export function createAnimatedExportScene(
     scene,
     carriers,
     animations,
-    dispose: makeDispose(resources, materialCache),
+    dispose: makeDispose(resources, materialCache, normalResolver),
   }
 }
 
@@ -1284,6 +1441,7 @@ export function createSharedRigExportScene(
     textures: [] as THREE.DataTexture[],
   }
   const materialCache = createExportMaterialCache(document.materials ?? [])
+  const normalResolver = createExportNormalResolver(document)
   const texturesById = new Map<string, THREE.DataTexture>()
   const textureFor = (textureId: string): THREE.Texture | null => {
     const existing = texturesById.get(textureId)
@@ -1403,6 +1561,7 @@ export function createSharedRigExportScene(
         pivotOffset: part.pivot,
         materials: document.materials,
         materialCache,
+        normalResolver,
       })
       carrier.add(body)
 
@@ -1438,7 +1597,7 @@ export function createSharedRigExportScene(
     scene,
     carriers,
     animations,
-    dispose: makeDispose(resources, materialCache),
+    dispose: makeDispose(resources, materialCache, normalResolver),
   }
 }
 
