@@ -342,6 +342,13 @@ import {
   type SidebarTab,
 } from './ui/sidebarTabs'
 import {
+  activeOperationLabel,
+  describeJoinWeldPanel,
+  describeProjectChrome,
+  operationFeedback,
+  type OperationTone,
+} from './ui/operationStatus'
+import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_KEYBOARD_STEP,
   clampSidebarWidth,
@@ -631,6 +638,24 @@ export default function App() {
     null,
   )
   const [weldBusy, setWeldBusy] = useState(false)
+  /**
+   * 15i: last Join/Weld outcome pinned to the selection+destination it ran
+   * against, so its error/cancellation stays beside its action (not only in
+   * the global status line) and disappears once the operator picks a new
+   * selection or destination. Success outcomes are also mirrored to the
+   * shared status line; failures leave the selection untouched, so they
+   * remain visible at the button that produced them.
+   */
+  const [joinOutcome, setJoinOutcome] = useState<{
+    signature: string
+    tone: OperationTone
+    message: string
+  } | null>(null)
+  const [weldOutcome, setWeldOutcome] = useState<{
+    signature: string
+    tone: OperationTone
+    message: string
+  } | null>(null)
   /** Session-only view flags; never written into the project or export. */
   const [hiddenPartIds, setHiddenPartIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
@@ -1619,6 +1644,48 @@ export default function App() {
             destinationId: weldDestinationPart?.id ?? null,
             viewState: partViewState,
           })
+  // 15i: persistent chrome + combined Join/Weld copy. The project chip and
+  // operation feedback render in the titlebar and the sticky sidebar footer
+  // (both outside the tab bodies), so unsaved/busy/failure/cancelled states
+  // stay visible with Parts scrolled or Agent active.
+  const projectChrome = describeProjectChrome({
+    projectName: document.name,
+    isDirty: projectIsDirty,
+    savingProject,
+  })
+  const currentOperation = operationFeedback({
+    status,
+    fileError,
+    exportError,
+    importError,
+    savingProject,
+    importing,
+    exporting,
+    weldBusy,
+  })
+  const currentActiveOperation = activeOperationLabel({
+    savingProject,
+    importing,
+    exporting,
+    weldBusy,
+  })
+  const joinWeldCopy = describeJoinWeldPanel({
+    selectedCount: selectedPartIds.length,
+    joinDestinationName: joinDestinationPart?.name ?? null,
+    weldDestinationName: weldDestinationPart?.name ?? null,
+  })
+  const visibleJoinOutcome =
+    joinOutcome !== null &&
+    joinOutcome.signature ===
+      `${selectedPartIds.join('\u0000')}|${joinDestinationPart?.id ?? ''}`
+      ? joinOutcome
+      : null
+  const visibleWeldOutcome =
+    weldOutcome !== null &&
+    weldOutcome.signature ===
+      `${selectedPartIds.join('\u0000')}|${weldDestinationPart?.id ?? ''}`
+      ? weldOutcome
+      : null
   const alignAnchorId = resolveAlignAnchorId(document, selectedPartIds)
   const alignAnchor =
     alignAnchorId === null
@@ -5564,6 +5631,15 @@ export default function App() {
       viewState: partViewState,
     })
 
+    // 15i: pin the outcome to this selection+destination so a rejection
+    // stays beside Join Parts; a success changes the selection, which
+    // retires the pinned outcome and leaves the shared status line.
+    setJoinOutcome({
+      signature: `${selectedPartIds.join('\u0000')}|${joinDestinationPart?.id ?? ''}`,
+      tone: result.applied ? 'success' : 'error',
+      message: result.status,
+    })
+
     if (result.applied && result.destinationId !== null) {
       const destinationId = result.destinationId
       setSelectedGroupId(null)
@@ -5600,13 +5676,20 @@ export default function App() {
    * cancellation discards the prepared result without touching the document.
    */
   const handleWeldParts = async (): Promise<void> => {
+    // 15i: outcomes pin to the selection+destination they ran against so a
+    // failure/cancellation stays beside Weld (see joinOutcome).
+    const weldSignature = `${selectedPartIds.join('\u0000')}|${weldDestinationPart?.id ?? ''}`
     if (weldHandleRef.current !== null) {
-      setStatus('Weld already running · Cancel Weld to stop it')
+      const message = 'Weld already running · Cancel Weld to stop it'
+      setWeldOutcome({ signature: weldSignature, tone: 'error', message })
+      setStatus(message)
       return
     }
     const destinationId = weldDestinationPart?.id ?? null
     if (destinationId === null) {
-      setStatus(weldPartsBlockReason ?? 'Choose a destination part')
+      const message = weldPartsBlockReason ?? 'Choose a destination part'
+      setWeldOutcome({ signature: weldSignature, tone: 'error', message })
+      setStatus(message)
       return
     }
 
@@ -5636,11 +5719,11 @@ export default function App() {
     })
     weldHandleRef.current = handle
     setWeldBusy(true)
-    setStatus(
-      `Welding ${selectionAtStart.length} parts into ${
-        weldDestinationPart?.name ?? 'the destination'
-      }…`,
-    )
+    const busyMessage = `Welding ${selectionAtStart.length} parts into ${
+      weldDestinationPart?.name ?? 'the destination'
+    }…`
+    setWeldOutcome({ signature: weldSignature, tone: 'busy', message: busyMessage })
+    setStatus(busyMessage)
 
     const result = await handle.promise
     if (weldHandleRef.current === handle) {
@@ -5681,6 +5764,16 @@ export default function App() {
       setRevealRequest((current) => current + 1)
     }
 
+    setWeldOutcome({
+      signature: weldSignature,
+      tone:
+        result.kind === 'applied'
+          ? 'success'
+          : result.kind === 'cancelled'
+            ? 'cancelled'
+            : 'error',
+      message: result.status,
+    })
     setStatus(result.status)
   }
 
@@ -7541,6 +7634,56 @@ export default function App() {
             {APP_NAME}
           </span>
           <span className="titlebar-note">Low-poly workstation</span>
+          {/* 15i: project + save state + active job live in the titlebar,
+              outside both sidebar tab bodies, so they stay visible with
+              Parts scrolled or Agent open. */}
+          <span
+            className="titlebar-project"
+            data-project-chrome=""
+            title={projectChrome.label}
+          >
+            <span
+              className="titlebar-project-name"
+              data-project-name=""
+              title={projectChrome.name}
+            >
+              {projectChrome.name}
+            </span>
+            <span
+              className={`titlebar-save-state titlebar-save-state--${projectChrome.tone}`}
+              data-project-save-state={projectChrome.tone}
+            >
+              {projectChrome.tone === 'unsaved' ? '● Unsaved' : projectChrome.stateLabel}
+            </span>
+            {currentActiveOperation !== null && (
+              <span
+                className="titlebar-active-operation"
+                data-active-operation=""
+                aria-busy="true"
+              >
+                {currentActiveOperation}
+              </span>
+            )}
+            {currentActiveOperation === null &&
+              currentOperation.tone === 'error' && (
+                <span
+                  className="titlebar-active-operation titlebar-active-operation--error"
+                  data-active-operation-error=""
+                  role="alert"
+                >
+                  Error
+                </span>
+              )}
+            {currentActiveOperation === null &&
+              currentOperation.tone === 'cancelled' && (
+                <span
+                  className="titlebar-active-operation titlebar-active-operation--cancelled"
+                  data-active-operation-cancelled=""
+                >
+                  Cancelled
+                </span>
+              )}
+          </span>
           <span className="titlebar-status">
             <span className="status-led" aria-hidden="true" />
             {desktopRuntime ? 'Desktop' : 'WebGL'}
@@ -7592,6 +7735,17 @@ export default function App() {
               />
               Simplify on Import
             </label>
+            {/* 15i: import failures stay beside Import Model, not only in
+                the sidebar status block at the end of the Parts scroll. */}
+            {importError !== null && (
+              <span
+                className="toolbar-operation-error"
+                role="alert"
+                data-import-error-inline=""
+              >
+                {importError}
+              </span>
+            )}
             <button
               type="button"
               data-project-save=""
@@ -7609,6 +7763,16 @@ export default function App() {
             >
               Save
             </button>
+            {/* 15i: save/open failures stay beside the file actions. */}
+            {fileError !== null && (
+              <span
+                className="toolbar-operation-error"
+                role="alert"
+                data-file-error-inline=""
+              >
+                {fileError}
+              </span>
+            )}
             <details
               className="toolbar-disclosure toolbar-disclosure--export"
               data-export-menu=""
@@ -7678,6 +7842,17 @@ export default function App() {
             >
               Simplify Model
             </button>
+            {/* 15i: export failures stay beside Export, even with the
+                Export disclosure closed. */}
+            {exportError !== null && (
+              <span
+                className="toolbar-operation-error"
+                role="alert"
+                data-export-error-inline=""
+              >
+                {exportError}
+              </span>
+            )}
             {simplifyPreview !== null && (
               <div
                 className="simplify-preview"
@@ -8970,55 +9145,165 @@ export default function App() {
                   {groupBlockReason}
                 </span>
               )}
-              <span className="join-parts-label" data-weld-destination-label="">
-                Weld into
-              </span>
-              <select
-                data-weld-destination=""
-                className="weld-destination-select"
-                aria-label="Weld destination part"
-                value={weldDestinationPart?.id ?? ''}
-                disabled={selectedParts.length < 2 || weldBusy}
-                onChange={(event) =>
-                  setWeldDestinationId(event.target.value || null)
-                }
+              {/* 15i: Join and Weld together with scope, destination and
+                  effects before either runs, plus each attempt's outcome
+                  beside its own action. Guards/buttons unchanged. */}
+              <div
+                className="join-weld-panel"
+                role="group"
+                aria-label="Join and weld parts"
+                data-join-weld-panel=""
+                data-join-parts-panel=""
               >
-                {selectedParts.map((part) => (
-                  <option key={part.id} value={part.id}>
-                    {part.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                data-weld-parts=""
-                aria-label="Weld Parts"
-                title={
-                  weldPartsBlockReason ??
-                  `Weld selected parts into ${
-                    weldDestinationPart?.name ?? 'the destination'
-                  }`
-                }
-                disabled={weldPartsBlockReason !== null}
-                onClick={handleWeldParts}
-              >
-                Weld
-              </button>
-              {weldBusy && (
-                <button
-                  type="button"
-                  data-weld-cancel=""
-                  aria-label="Cancel Weld"
-                  onClick={handleCancelWeld}
-                >
-                  Cancel Weld
-                </button>
-              )}
-              {weldPartsBlockReason !== null && !weldBusy && (
-                <span className="panel-hint" data-weld-block-reason="">
-                  {weldPartsBlockReason}
+                <span className="join-weld-scope" data-join-weld-scope="">
+                  {joinWeldCopy.scopeLabel}
                 </span>
-              )}
+                <span className="join-weld-effects" data-join-effects="">
+                  {joinWeldCopy.joinEffects}
+                </span>
+                <span className="join-weld-effects" data-weld-effects="">
+                  {joinWeldCopy.weldEffects}
+                </span>
+                <div className="join-weld-row">
+                  <span
+                    className="join-parts-label"
+                    data-weld-destination-label=""
+                  >
+                    Weld into
+                  </span>
+                  <select
+                    data-weld-destination=""
+                    className="weld-destination-select"
+                    aria-label="Weld destination part"
+                    value={weldDestinationPart?.id ?? ''}
+                    disabled={selectedParts.length < 2 || weldBusy}
+                    onChange={(event) =>
+                      setWeldDestinationId(event.target.value || null)
+                    }
+                  >
+                    {selectedParts.map((part) => (
+                      <option key={part.id} value={part.id}>
+                        {part.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span
+                    className="join-weld-destination"
+                    data-weld-destination-summary=""
+                  >
+                    {joinWeldCopy.weldDestinationLabel}
+                  </span>
+                  <button
+                    type="button"
+                    data-weld-parts=""
+                    aria-label="Weld Parts"
+                    title={
+                      weldPartsBlockReason ??
+                      `Weld selected parts into ${
+                        weldDestinationPart?.name ?? 'the destination'
+                      }`
+                    }
+                    disabled={weldPartsBlockReason !== null}
+                    onClick={handleWeldParts}
+                  >
+                    Weld
+                  </button>
+                  {weldBusy && (
+                    <button
+                      type="button"
+                      data-weld-cancel=""
+                      aria-label="Cancel Weld"
+                      onClick={handleCancelWeld}
+                    >
+                      Cancel Weld
+                    </button>
+                  )}
+                </div>
+                {weldPartsBlockReason !== null && !weldBusy && (
+                  <span className="panel-hint" data-weld-block-reason="">
+                    {weldPartsBlockReason}
+                  </span>
+                )}
+                {visibleWeldOutcome !== null && (
+                  <span
+                    className={`join-weld-outcome join-weld-outcome--${visibleWeldOutcome.tone}`}
+                    role={
+                      visibleWeldOutcome.tone === 'error' ||
+                      visibleWeldOutcome.tone === 'cancelled'
+                        ? 'alert'
+                        : 'status'
+                    }
+                    data-weld-outcome=""
+                    data-weld-outcome-tone={visibleWeldOutcome.tone}
+                  >
+                    {visibleWeldOutcome.message}
+                  </span>
+                )}
+                <div className="join-weld-row">
+                  <span
+                    className="join-parts-label"
+                    data-join-destination-label=""
+                  >
+                    Join into
+                  </span>
+                  <select
+                    data-join-destination=""
+                    aria-label="Join destination part"
+                    value={joinDestinationPart?.id ?? ''}
+                    disabled={selectedParts.length < 2}
+                    onChange={(event) =>
+                      setJoinDestinationId(event.target.value || null)
+                    }
+                  >
+                    {selectedParts.map((part) => (
+                      <option key={part.id} value={part.id}>
+                        {part.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span
+                    className="join-weld-destination"
+                    data-join-destination-summary=""
+                  >
+                    {joinWeldCopy.joinDestinationLabel}
+                  </span>
+                  <button
+                    type="button"
+                    data-join-parts=""
+                    aria-label="Join Parts"
+                    title={
+                      joinPartsBlockReason ??
+                      `Join selected parts into ${
+                        joinDestinationPart?.name ?? 'the destination'
+                      }`
+                    }
+                    disabled={joinPartsBlockReason !== null}
+                    onClick={handleJoinParts}
+                  >
+                    Join Parts
+                  </button>
+                </div>
+                {joinPartsBlockReason !== null && (
+                  <span className="panel-hint" data-join-block-reason="">
+                    {joinPartsBlockReason}
+                  </span>
+                )}
+                {visibleJoinOutcome !== null && (
+                  <span
+                    className={`join-weld-outcome join-weld-outcome--${visibleJoinOutcome.tone}`}
+                    role={
+                      visibleJoinOutcome.tone === 'error' ||
+                      visibleJoinOutcome.tone === 'cancelled'
+                        ? 'alert'
+                        : 'status'
+                    }
+                    data-join-outcome=""
+                    data-join-outcome-tone={visibleJoinOutcome.tone}
+                  >
+                    {visibleJoinOutcome.message}
+                  </span>
+                )}
+              </div>
             </div>
           )}
 
@@ -9586,52 +9871,8 @@ export default function App() {
                 Delete
               </button>
             </div>
-            {editorMode === 'object' && (
-              <div
-                className="join-parts-actions"
-                role="group"
-                aria-label="Join parts"
-                data-join-parts-panel=""
-              >
-                <span className="join-parts-label" data-join-destination-label="">
-                  Join into
-                </span>
-                <select
-                  data-join-destination=""
-                  aria-label="Join destination part"
-                  value={joinDestinationPart?.id ?? ''}
-                  disabled={selectedParts.length < 2}
-                  onChange={(event) =>
-                    setJoinDestinationId(event.target.value || null)
-                  }
-                >
-                  {selectedParts.length === 0 ? (
-                    <option value="">Select parts</option>
-                  ) : (
-                    selectedParts.map((part) => (
-                      <option key={part.id} value={part.id}>
-                        {part.name}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <button
-                  type="button"
-                  data-join-parts=""
-                  aria-label="Join Parts"
-                  title={
-                    joinPartsBlockReason ??
-                    `Join selected parts into ${
-                      joinDestinationPart?.name ?? 'the destination'
-                    }`
-                  }
-                  disabled={joinPartsBlockReason !== null}
-                  onClick={handleJoinParts}
-                >
-                  Join Parts
-                </button>
-              </div>
-            )}
+            {/* 15i: Join Parts moved beside Weld in the selection-actions
+                panel above the Parts list (data-join-weld-panel). */}
             <div
               className="intersection-actions"
               role="group"
@@ -9857,15 +10098,39 @@ export default function App() {
             </div>
           )}
 
+          {/* 15i: the sticky footer is outside both tab bodies, so the
+              current operation (busy / error / cancelled / last status)
+              and the project save state stay visible with Parts scrolled
+              or Agent active, instead of the footer always saying Ready. */}
           <div
             className="panel-footer"
             role="status"
             aria-live="polite"
             data-panel-footer=""
+            data-operation-tone={currentOperation.tone}
           >
-            <span className="panel-footer-state">
+            {currentOperation.message !== null && (
+              <span
+                className={`panel-footer-operation panel-footer-operation--${currentOperation.tone}`}
+                data-operation-chrome=""
+                data-operation-tone={currentOperation.tone}
+                role={
+                  currentOperation.tone === 'error' ||
+                  currentOperation.tone === 'cancelled'
+                    ? 'alert'
+                    : undefined
+                }
+                title={currentOperation.message}
+              >
+                {currentOperation.message}
+              </span>
+            )}
+            <span
+              className={`panel-footer-state panel-footer-state--${currentOperation.tone}`}
+              data-footer-operation-state=""
+            >
               <span className="status-led" aria-hidden="true" />
-              Ready
+              {currentOperation.shortLabel}
             </span>{' '}
             <span>
               {document.parts.length}{' '}
@@ -9873,6 +10138,13 @@ export default function App() {
               {selectedGroupId !== null
                 ? 'group selected'
                 : `${selectedPartIds.length} selected`}
+            </span>{' '}
+            <span
+              className="panel-footer-project"
+              data-footer-project-save-state={projectChrome.tone}
+              title={projectChrome.label}
+            >
+              {projectChrome.stateLabel}
             </span>
           </div>
         </aside>

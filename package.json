@@ -50,6 +50,7 @@
     "desktop:test:viewport-lighting-performance": "LOWPOLY_FLOW_MODE=lighting node test/desktop/dom/viewport-performance-flow.mjs",
     "desktop:test:point-light-placement": "node test/desktop/dom/point-light-placement-flow.mjs",
     "desktop:test:lighting-preview-exit": "node test/desktop/dom/lighting-preview-exit-flow.mjs",
+    "desktop:test:operation-chrome": "node test/desktop/dom/operation-chrome-flow.mjs",
     "desktop:test:lighting-preview-exit:packaged": "LOWPOLY_LIGHTING_PREVIEW_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/lighting-preview-exit.e2e.mjs"
   },
   "dependencies": {

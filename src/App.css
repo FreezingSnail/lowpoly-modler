@@ -144,6 +144,85 @@
   white-space: nowrap;
 }
 
+/* 15i: persistent project chip in the titlebar (outside both sidebar tab
+   bodies): project name, save state and the active job stay visible at
+   every width, with Parts scrolled or Agent open. */
+.titlebar-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 1px solid #4b5668;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.titlebar-project-name {
+  min-width: 0;
+  max-width: 34vw;
+  overflow: hidden;
+  color: var(--cream);
+  font-weight: 700;
+  text-overflow: ellipsis;
+}
+
+.titlebar-save-state {
+  flex: none;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.titlebar-save-state--unsaved {
+  color: var(--amber-strong);
+  font-weight: 700;
+}
+
+.titlebar-save-state--saved {
+  color: #a8d96b;
+}
+
+.titlebar-save-state--saving {
+  color: var(--hover-blue);
+}
+
+.titlebar-active-operation {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--amber);
+  color: var(--amber-strong);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.titlebar-active-operation--error {
+  border-color: #7a2f2f;
+  background: #7a2f2f;
+  color: #ffe3d8;
+}
+
+.titlebar-active-operation--cancelled {
+  border-color: #4b5668;
+  color: #b9c4d2;
+}
+
+/* 15i: operation failures beside the toolbar file actions that own them. */
+.toolbar-operation-error {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid #4a1d1d;
+  background: #7a2f2f;
+  color: #ffe3d8;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .status-led {
   width: 7px;
   height: 7px;
@@ -3288,6 +3367,95 @@
   min-width: 0;
 }
 
+/* 15i: combined Join/Weld panel in the selection-actions bar above the
+   scrolling Parts list: shared scope, both destinations and effects are
+   visible before either action runs. */
+.join-weld-panel {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 4px 5px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  box-shadow: inset 1px 1px 0 rgba(0, 0, 0, 0.18);
+}
+
+.join-weld-scope {
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.join-weld-effects {
+  color: var(--ink-soft);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.join-weld-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+}
+
+.join-weld-row select {
+  min-width: 0;
+  max-width: 120px;
+  padding: 2px 3px;
+  border: 1px solid var(--putty-dark);
+  background: #fffaf0;
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  box-shadow:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.45),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.75);
+}
+
+.join-weld-destination {
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.join-weld-outcome {
+  padding: 3px 5px;
+  border: 1px solid var(--putty-3);
+  background: #fffaf0;
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.join-weld-outcome--error {
+  border-color: #4a1d1d;
+  background: #7a2f2f;
+  color: #ffe3d8;
+}
+
+.join-weld-outcome--cancelled {
+  border-color: var(--putty-dark);
+  background: var(--putty-2);
+  color: var(--ink);
+}
+
+.join-weld-outcome--busy {
+  border-color: var(--amber);
+  background: var(--navy);
+  color: var(--amber-strong);
+}
+
 .join-parts-label {
   color: var(--putty-dark);
   font-family: 'Lucida Console', 'Courier New', monospace;
@@ -3939,6 +4107,65 @@
   box-shadow:
     0 0 0 1px rgba(255, 181, 71, 0.25),
     inset 1px 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+/* 15i: live operation line inside the sticky footer (outside the tab
+   bodies): busy, failure, cancellation and the last status stay visible
+   with Parts scrolled or Agent open. Capped so long errors cannot push
+   the sidebar counts off screen. */
+.panel-footer-operation {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-height: 52px;
+  padding: 3px 6px;
+  overflow-y: auto;
+  border: 1px solid var(--putty-3);
+  background: #fffaf0;
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.panel-footer-operation--error {
+  border-color: #4a1d1d;
+  background: #7a2f2f;
+  color: #ffe3d8;
+}
+
+.panel-footer-operation--cancelled {
+  border-color: var(--putty-dark);
+  background: var(--putty-2);
+}
+
+.panel-footer-operation--busy {
+  border-color: var(--amber);
+  background: var(--navy);
+  color: var(--amber-strong);
+}
+
+.panel-footer-state--error {
+  color: #7a2f2f;
+}
+
+.panel-footer-state--error .status-led,
+.panel-footer-state--cancelled .status-led {
+  background: #b3432b;
+}
+
+.panel-footer-state--busy .status-led {
+  background: var(--hover-blue);
+}
+
+.panel-footer-state--success .status-led {
+  background: #a8d96b;
+}
+
+.panel-footer-project {
+  color: var(--ink-soft);
+  font-weight: 700;
 }
 
 

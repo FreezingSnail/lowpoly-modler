@@ -440,11 +440,24 @@ await setWeldDestination(saddle)
 await sleep(150)
 await click('[data-weld-parts]')
 await openFixture()
+// Either race outcome ends at the fresh fixture (see checks below): the
+// replacement cancels the in-flight weld, or the weld commits first and
+// the now-dirty project pauses on the confirmation dialog, which we
+// discard through. (15i: the weld started beating the file decode.)
 await waitFor(
-  `document.querySelector('.panel-status:not(.panel-status--error)')?.textContent?.includes('fresh edit history') === true`,
-  'project replaced during weld',
+  `document.querySelector('.panel-status:not(.panel-status--error)')?.textContent?.includes('fresh edit history') === true
+   || document.querySelector('[data-dirty-project-dialog]') !== null`,
+  'project replaced during weld (or dirty confirmation)',
   90000,
 )
+if ((await evaluate(`document.querySelector('[data-dirty-project-dialog]') !== null`)) === true) {
+  await click('[data-dirty-project-discard]')
+  await waitFor(
+    `document.querySelector('.panel-status:not(.panel-status--error)')?.textContent?.includes('fresh edit history') === true`,
+    'fresh fixture after discarding raced weld',
+    90000,
+  )
+}
 await sleep(300)
 report.staleAttempt = {
   app: await appState(),
