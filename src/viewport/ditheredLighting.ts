@@ -1206,6 +1206,10 @@ uniform float uDirectionalIntensity;
 uniform float uBandCount;
 uniform float uMetallic;
 uniform float uRoughness;
+// 7t3.1 optional tangent-space normal layer (linear data, never sRGB).
+// uNormalStrength is the authored strength applied exactly once to the
+// tangent-space XY components; 0 (or no USE_NORMAL_MAP) is the flat path.
+uniform float uNormalStrength;
 // M09 bounded world-space point lights; uPointParams[i] = (intensity, range).
 uniform vec3 uPointColors[${MAX_POINT_LIGHTS}];
 uniform vec3 uPointPositions[${MAX_POINT_LIGHTS}];
@@ -1213,6 +1217,9 @@ uniform vec2 uPointParams[${MAX_POINT_LIGHTS}];
 
 #ifdef USE_MAP
 uniform sampler2D uMap;
+#endif
+#ifdef USE_NORMAL_MAP
+uniform sampler2D uNormalMap;
 #endif
 
 varying vec2 vUv;
@@ -1290,6 +1297,52 @@ void main() {
   if (!gl_FrontFacing) {
     surfaceNormal = -surfaceNormal;
   }
+  // 7t3.1 tangent-space normal perturbation (derivative basis): the
+  // frame is built from screen-space derivatives of view position and
+  // UVs, so the V flip applied once in geometry derivation is honoured
+  // exactly once and mirrored islands keep their authored orientation
+  // (raw Jacobian bitangent, not cross(N,T)). Degenerate UVs (det ~ 0)
+  // and non-positive tangent Z fall back to the geometric normal.
+  // Only the lighting normal changes: silhouettes, geometric-normal
+  // grain/outlines and picking are untouched.
+  #ifdef USE_NORMAL_MAP
+  if (uNormalStrength > 0.0) {
+    vec3 tangentNormal = texture2D(uNormalMap, vUv).rgb * 2.0 - 1.0;
+    if (length(tangentNormal) > 0.0001 && tangentNormal.z > 0.0) {
+      vec3 sigmaX = dFdx(vViewPosition);
+      vec3 sigmaY = dFdy(vViewPosition);
+      vec2 uvGradX = dFdx(vUv);
+      vec2 uvGradY = dFdy(vUv);
+      float frameDet = uvGradX.x * uvGradY.y - uvGradY.x * uvGradX.y;
+      float frameScale = abs(frameDet) > 1e-12 ? 1.0 / frameDet : 0.0;
+      if (frameScale != 0.0) {
+        vec3 rawTangent = (sigmaX * uvGradY.y - sigmaY * uvGradX.y) * frameScale;
+        vec3 rawBitangent = (sigmaY * uvGradX.x - sigmaX * uvGradY.x) * frameScale;
+        vec3 tangent = rawTangent - surfaceNormal * dot(surfaceNormal, rawTangent);
+        float tangentLength = length(tangent);
+        if (tangentLength > 1e-6) {
+          tangent /= tangentLength;
+          vec3 bitangent = rawBitangent
+            - surfaceNormal * dot(surfaceNormal, rawBitangent)
+            - tangent * dot(tangent, rawBitangent);
+          float bitangentLength = length(bitangent);
+          if (bitangentLength > 1e-6) {
+            bitangent /= bitangentLength;
+            vec3 scaledNormal = vec3(
+              tangentNormal.xy * uNormalStrength, tangentNormal.z);
+            vec3 perturbed = tangent * scaledNormal.x
+              + bitangent * scaledNormal.y
+              + surfaceNormal * scaledNormal.z;
+            float perturbedLength = length(perturbed);
+            if (perturbedLength > 1e-6) {
+              surfaceNormal = perturbed / perturbedLength;
+            }
+          }
+        }
+      }
+    }
+  }
+  #endif
   float lambert = clamp(dot(surfaceNormal, viewLightDirection), 0.0, 1.0);
 
   // D03: derivatives of the CONTINUOUS rest position, computed unconditionally
@@ -1486,6 +1539,13 @@ export interface DitheredLightingMaterialOptions {
   opacity: number
   transparent: boolean
   texture: THREE.Texture | null
+  /**
+   * Optional linear tangent-space normal texture (7t3.1). Sampled as raw
+   * data — never sRGB-decoded. Null keeps the flat geometric path.
+   */
+  normalTexture?: THREE.Texture | null
+  /** Authored normal strength in [0, 4]; applied once in the shader. */
+  normalStrength?: number
   lighting: DitheredLightingState
   /** Shared preview state; defaults to a private disabled state. */
   vertexSnap?: VertexSnapState
@@ -1530,6 +1590,13 @@ export function createDitheredLightingMaterial(
     uPointColors: options.lighting.uPointColors,
     uPointPositions: options.lighting.uPointPositions,
     uPointParams: options.lighting.uPointParams,
+    uNormalStrength: {
+      value:
+        typeof options.normalStrength === 'number' &&
+        Number.isFinite(options.normalStrength)
+          ? Math.min(4, Math.max(0, options.normalStrength))
+          : 0,
+    },
     uBandCount: { value: DITHER_BAND_COUNT },
     uMetallic: {
       value:
@@ -1565,6 +1632,10 @@ export function createDitheredLightingMaterial(
   if (options.texture !== null) {
     uniforms.uMap = { value: options.texture }
     defines.USE_MAP = ''
+  }
+  if (options.normalTexture !== null && options.normalTexture !== undefined) {
+    uniforms.uNormalMap = { value: options.normalTexture }
+    defines.USE_NORMAL_MAP = ''
   }
 
   const material = new THREE.ShaderMaterial({

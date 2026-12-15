@@ -210,6 +210,7 @@ import {
   type AsepriteCoordinatorPauseReason,
 } from './paint/asepriteCoordinator'
 import { allocateUv } from './paint/allocateUv'
+import { assignNormalMap, removeNormalMap } from './paint/normalMap'
 import { resizeProjectTexture } from './paint/resizeTexture'
 import {
   TEXTURE_SIZE_PRESETS,
@@ -7992,6 +7993,30 @@ export default function App() {
               uvSelectionFaceIds={selectedFaceIds}
               uvSelectionPartIds={selectedPartIds}
               onApplyUvDocument={(next) => session.apply(() => next)}
+              onAssignNormalMap={(textureId, bytes) => {
+                try {
+                  session.apply((current) =>
+                    assignNormalMap(current, textureId, bytes),
+                  )
+                  return null
+                } catch (error) {
+                  return error instanceof Error
+                    ? error.message
+                    : String(error)
+                }
+              }}
+              onRemoveNormalMap={(textureId) => {
+                try {
+                  session.apply((current) =>
+                    removeNormalMap(current, textureId),
+                  )
+                  return null
+                } catch (error) {
+                  return error instanceof Error
+                    ? error.message
+                    : String(error)
+                }
+              }}
               sheetPreviewGeneration={session.generation}
               sheetPreviewLinkTextureId={
                 asepritePinnedTarget?.textureId ?? null

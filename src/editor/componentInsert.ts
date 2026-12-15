@@ -195,6 +195,14 @@ export function remapComponentDocument(
     id: textureIdBySource.get(texture.id)!,
     ownerPartId: partIdBySource.get(texture.ownerPartId) ?? texture.ownerPartId,
     pixels: new Uint8Array(texture.pixels),
+    ...(texture.normalMap === undefined
+      ? {}
+      : {
+          normalMap: {
+            ...texture.normalMap,
+            sourceBytes: texture.normalMap.sourceBytes.slice(),
+          },
+        }),
   }))
 
   const materials: MaterialRecord[] = (source.materials ?? []).map((material) => ({

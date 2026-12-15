@@ -6,6 +6,7 @@
  * ```text
  * project.json
  * textures/<texture-id>.png
+ * surfaces/<texture-id>-normal.png   (only when a normal layer exists)
  * ```
  *
  * The manifest is the versioned JSON document produced by
@@ -77,6 +78,18 @@ export function encodeProjectArchive(document: ProjectDocument): Uint8Array {
       channels: 4,
       depth: 8,
     })
+    if (texture.normalMap !== undefined) {
+      const normalEntry = manifest.textures.find(
+        (entry) => entry.id === texture.id,
+      )?.normalMap
+      if (normalEntry === undefined) {
+        throw new Error(
+          `normal map for texture "${texture.id}" is missing from the manifest`,
+        )
+      }
+      // Immutable authored source bytes, stored verbatim (RGB/RGBA kept).
+      entries[normalEntry.image] = new Uint8Array(texture.normalMap.sourceBytes)
+    }
   }
 
   return zipSync(entries)
@@ -272,6 +285,9 @@ export function decodeProjectArchive(bytes: Uint8Array): ProjectDocument {
   const expected = new Set<string>([
     PROJECT_MANIFEST_ENTRY,
     ...manifest.textures.map((texture) => texture.image),
+    ...manifest.textures.flatMap((texture) =>
+      texture.normalMap === undefined ? [] : [texture.normalMap.image],
+    ),
   ])
   const actual = Object.keys(entries).filter(
     (path) => !path.endsWith('/'),
@@ -313,15 +329,89 @@ export function decodeProjectArchive(bytes: Uint8Array): ProjectDocument {
     pixelsByPath.set(decoded.path, decoded.pixels)
   })
 
+  const normalBytesByPath = new Map<string, Uint8Array>()
+  manifest.textures.forEach((texture, index) => {
+    if (texture.normalMap === undefined) {
+      return
+    }
+    const image = entries[texture.normalMap.image]
+    const issuePath = `textures[${index}].normalMap.image`
+    if (image === undefined) {
+      throw new ProjectArchiveError(
+        'missing-texture',
+        `Project archive is missing normal map image "${texture.normalMap.image}" declared by the manifest for texture "${texture.id}".`,
+        [
+          {
+            path: issuePath,
+            message: `archive entry "${texture.normalMap.image}" is missing`,
+          },
+        ],
+      )
+    }
+    let decoded: ReturnType<typeof decodePng>
+    try {
+      decoded = decodePng(image)
+    } catch (error) {
+      throw new ProjectArchiveError(
+        'invalid-texture',
+        `Normal map "${texture.normalMap.image}" is not a readable PNG: ${describeError(error)}`,
+        [{ path: issuePath, message: 'expected a readable PNG normal map' }],
+        { cause: error },
+      )
+    }
+    if (decoded.depth !== 8) {
+      throw new ProjectArchiveError(
+        'invalid-texture',
+        `Normal map "${texture.normalMap.image}" uses ${decoded.depth}-bit channels; expected an 8-bit PNG.`,
+        [{ path: issuePath, message: 'expected an 8-bit PNG normal map' }],
+      )
+    }
+    if (decoded.channels !== 3 && decoded.channels !== 4) {
+      throw new ProjectArchiveError(
+        'invalid-texture',
+        `Normal map "${texture.normalMap.image}" uses ${decoded.channels} colour channels; expected RGB or RGBA.`,
+        [{ path: issuePath, message: 'expected an RGB or RGBA PNG normal map' }],
+      )
+    }
+    if (
+      decoded.width !== texture.normalMap.width ||
+      decoded.height !== texture.normalMap.height
+    ) {
+      throw new ProjectArchiveError(
+        'dimension-mismatch',
+        `Normal map "${texture.normalMap.image}" is ${decoded.width}x${decoded.height} but the manifest declares ${texture.normalMap.width}x${texture.normalMap.height}.`,
+        [
+          {
+            path: issuePath,
+            message: `expected ${texture.normalMap.width}x${texture.normalMap.height}, received ${decoded.width}x${decoded.height}`,
+          },
+        ],
+      )
+    }
+    // Keep the declared source bytes verbatim (alpha, if any, is ignored
+    // later at decode-for-render time; the archive never rewrites them).
+    normalBytesByPath.set(texture.normalMap.image, new Uint8Array(image))
+  })
+
   let document: ProjectDocument
   try {
-    document = parseProjectManifest(value, (imagePath) => {
-      const pixels = pixelsByPath.get(imagePath)
-      if (pixels === undefined) {
-        throw new Error(`archive entry "${imagePath}" is missing`)
-      }
-      return pixels
-    })
+    document = parseProjectManifest(
+      value,
+      (imagePath) => {
+        const pixels = pixelsByPath.get(imagePath)
+        if (pixels === undefined) {
+          throw new Error(`archive entry "${imagePath}" is missing`)
+        }
+        return pixels
+      },
+      (imagePath) => {
+        const bytes = normalBytesByPath.get(imagePath)
+        if (bytes === undefined) {
+          throw new Error(`archive entry "${imagePath}" is missing`)
+        }
+        return bytes
+      },
+    )
   } catch (error) {
     if (error instanceof ProjectManifestValidationError) {
       throw new ProjectArchiveError(

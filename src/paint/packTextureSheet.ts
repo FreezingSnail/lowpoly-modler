@@ -893,6 +893,57 @@ function buildPackPlan(
     })
   }
 
+  // 7t3.1 guard: packing remaps UVs onto a plain sheet (and removes
+  // unretained pages), which would silently drop or misalign a normal
+  // layer. Refuse before any region is built; preservation through
+  // packing lands with 7t3.5.
+  const outOfScopeRefsForGuard = new Set<string>()
+  for (const part of document.parts) {
+    if (!scopeSet.has(part.id)) {
+      for (const face of part.mesh.faces) {
+        if (face.textureId !== null) {
+          outOfScopeRefsForGuard.add(face.textureId)
+        }
+      }
+    }
+  }
+  const normalMappedTextureIds = new Set<string>()
+  for (const texture of document.textures) {
+    if (texture.normalMap !== undefined) {
+      normalMappedTextureIds.add(texture.id)
+    }
+  }
+  for (const part of scopeParts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId === null) continue
+      if (normalMappedTextureIds.has(face.textureId)) {
+        throw new PackError({
+          ok: false,
+          code: 'unsupported-uv',
+          message: `Packing face "${face.id}" would misalign the normal map on page "${face.textureId}"; remove the normal map before packing (preservation arrives in a later release).`,
+          partId: part.id,
+          faceId: face.id,
+          retry: [],
+        })
+      }
+    }
+  }
+  for (const texture of document.textures) {
+    if (
+      texture.normalMap !== undefined &&
+      !outOfScopeRefsForGuard.has(texture.id)
+    ) {
+      throw new PackError({
+        ok: false,
+        code: 'unsupported-uv',
+        message: `Packing would discard the normal map on page "${texture.id}"; remove the normal map before packing (preservation arrives in a later release).`,
+        partId: scopeParts[0]?.id ?? '',
+        faceId: scopeParts[0]?.mesh.faces[0]?.id ?? '',
+        retry: [],
+      })
+    }
+  }
+
   const regions = buildRegions(document, scopeParts, resolved)
   const layout = planLayout(regions, resolved)
 

@@ -317,6 +317,17 @@ export function resizeProjectTexture(
     return document
   }
 
+  // 7t3.1 guard: reflow rebuilds plain pages at the new size, which
+  // would silently drop/misalign a normal layer. Refuse before any
+  // rebuild; carrying normal bytes through resize lands with 7t3.5.
+  for (const page of pages) {
+    if (page.normalMap !== undefined) {
+      throw new Error(
+        `Cannot resize the project texture: atlas page "${page.id}" has a normal map. Resizing would misalign its relief; remove the normal map before resizing (preservation through resize arrives in a later release).`,
+      )
+    }
+  }
+
   for (const page of pages) {
     requireAtlasGrid(page)
   }

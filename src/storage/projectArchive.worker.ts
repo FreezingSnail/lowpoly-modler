@@ -106,6 +106,11 @@ export function decodeProjectArchiveMessage(
         seen.add(buffer)
         transfer.push(buffer)
       }
+      const normalBuffer = texture.normalMap?.sourceBytes.buffer
+      if (normalBuffer instanceof ArrayBuffer && !seen.has(normalBuffer)) {
+        seen.add(normalBuffer)
+        transfer.push(normalBuffer)
+      }
     }
     return {
       response: {

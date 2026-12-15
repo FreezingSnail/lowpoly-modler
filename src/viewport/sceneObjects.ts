@@ -9,6 +9,8 @@
  */
 
 import * as THREE from 'three'
+import { decode as decodePngBytes } from 'fast-png'
+import { effectiveTextureNormalMap } from '../editor/document'
 import type {
   GroupRecord,
   MaterialRecord,
@@ -106,6 +108,13 @@ export interface PartObject {
    * page only.
    */
   textureBindings?: ReadonlyMap<string, THREE.Texture | null>
+  /**
+   * Normal-binding snapshot captured at build time (7t3.1): each derived
+   * texture id mapped to the effective normal texture+strength its lit
+   * materials bound. `DocumentScene` rebuilds a consumer when the current
+   * binding differs (texture identity or strength).
+   */
+  normalBindings?: ReadonlyMap<string, TextureNormalBinding | null>
   /**
    * Committed rest world matrix (D02): the part's world matrix composed
    * from the document WITHOUT pose overrides (shared group lookup), so
@@ -499,6 +508,8 @@ export interface CreatePartObjectOptions {
   restMatrix?: THREE.Matrix4
   /** Look up a texture by document id. Missing textures fall back to colour. */
   textureFor?: (textureId: string) => THREE.Texture | null
+  /** Effective normal binding lookup (7t3.1); omitted = flat path. */
+  normalFor?: (textureId: string) => TextureNormalBinding | null
   /** Shared viewport lighting toggle. */
   lighting?: DitheredLightingState
   /** Shared vertex-snap uniforms; all model materials may point at one state. */
@@ -645,6 +656,8 @@ export class TextureCache {
    * excluded: dependent materials keep their binding and need no rebuild.
    */
   private changedIds = new Set<string>()
+  /** Per-id normal-layer bindings (7t3.1); keyed by id, never shared. */
+  private readonly normals = new Map<string, NormalBindingState>()
 
   constructor(options: TextureCacheOptions = {}) {
     this.fingerprintOf = options.fingerprint ?? textureContentFingerprint
@@ -730,7 +743,172 @@ export class TextureCache {
       }
     }
 
+    if (this.syncNormals(records, seen)) {
+      replaced = true
+    }
+
     return replaced
+  }
+
+  /**
+   * Refresh per-id normal bindings (7t3.1). Plain/disabled/zero-strength
+   * pages allocate nothing. Byte-identical sources keep their GPU texture
+   * (in-place rewrite for same-size replacements); strength-only changes
+   * keep the texture object but mark the id changed so materials rebuild
+   * their uniform. Returns true when any effective binding changed.
+   */
+  private syncNormals(
+    records: readonly TextureRecord[],
+    seen: ReadonlySet<string>,
+  ): boolean {
+    let changed = false
+    for (const record of records) {
+      const effective = effectiveTextureNormalMap(record)
+      const existing = this.normals.get(record.id)
+      if (effective === null) {
+        if (existing !== undefined) {
+          this.disposeNormal(existing)
+          this.normals.delete(record.id)
+          this.changedIds.add(record.id)
+          changed = true
+        }
+        continue
+      }
+      if (
+        existing !== undefined &&
+        existing.sourceBytes === effective.sourceBytes &&
+        existing.strength === effective.strength
+      ) {
+        continue
+      }
+      const decoded = decodeNormalMapPixels(
+        effective.sourceBytes,
+        record.width,
+        record.height,
+      )
+      const strengthChanged =
+        existing !== undefined && existing.strength !== effective.strength
+      if (decoded === null) {
+        // Corrupt declared bytes never fail a sync: render flat, remember
+        // the exact bytes so the failure is not re-decoded every sync.
+        if (
+          existing === undefined ||
+          existing.sourceBytes !== effective.sourceBytes ||
+          existing.texture !== null
+        ) {
+          if (existing !== undefined) {
+            this.disposeNormal(existing)
+          }
+          this.normals.set(record.id, {
+            sourceBytes: effective.sourceBytes,
+            strength: effective.strength,
+            texture: null,
+            pixels: null,
+          })
+          this.changedIds.add(record.id)
+          changed = true
+        }
+        continue
+      }
+      if (
+        existing !== undefined &&
+        existing.texture !== null &&
+        existing.pixels !== null &&
+        pixelsEqual(existing.pixels, decoded)
+      ) {
+        // Same direction field under a fresh record/bytes object.
+        existing.sourceBytes = effective.sourceBytes
+        if (strengthChanged) {
+          existing.strength = effective.strength
+          this.changedIds.add(record.id)
+          changed = true
+        }
+        continue
+      }
+      if (
+        existing !== undefined &&
+        existing.texture !== null &&
+        existing.texture.image.width === record.width &&
+        (existing.texture.image as { height?: number }).height === record.height
+      ) {
+        const image = existing.texture.image as { data: Uint8Array }
+        image.data = flipRgbaRows(decoded, record.width, record.height)
+        existing.texture.needsUpdate = true
+        existing.sourceBytes = effective.sourceBytes
+        existing.pixels = decoded
+        normalTextureCacheStats.inPlaceUpdates += 1
+        if (strengthChanged) {
+          existing.strength = effective.strength
+          this.changedIds.add(record.id)
+          changed = true
+        }
+        continue
+      }
+      if (existing !== undefined) {
+        this.disposeNormal(existing)
+      }
+      const texture = createNormalMapTexture(
+        decoded,
+        record.width,
+        record.height,
+        `${record.id}-normal`,
+      )
+      this.normals.set(record.id, {
+        sourceBytes: effective.sourceBytes,
+        strength: effective.strength,
+        texture,
+        pixels: decoded,
+      })
+      normalTextureCacheStats.created += 1
+      this.changedIds.add(record.id)
+      changed = true
+    }
+    for (const [id, state] of [...this.normals]) {
+      if (!seen.has(id)) {
+        this.disposeNormal(state)
+        this.normals.delete(id)
+        this.changedIds.add(id)
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  private disposeNormal(state: NormalBindingState): void {
+    if (state.texture !== null) {
+      state.texture.dispose()
+      state.texture = null
+      normalTextureCacheStats.disposed += 1
+    }
+  }
+
+  /** Effective normal binding for one page, or null for the flat path. */
+  getNormal(textureId: string): TextureNormalBinding | null {
+    const state = this.normals.get(textureId)
+    if (state === undefined || state.texture === null || state.strength <= 0) {
+      return null
+    }
+    return { texture: state.texture, strength: state.strength }
+  }
+
+  /** Normal-layer allocation accounting (plain pages report zero). */
+  normalAllocations(): TextureCacheAllocations {
+    let logicalBytes = 0
+    let allocatedBytes = 0
+    let distinctTextures = 0
+    for (const state of this.normals.values()) {
+      if (state.texture === null || state.pixels === null) continue
+      logicalBytes += state.pixels.length
+      allocatedBytes += state.pixels.length
+      distinctTextures += 1
+    }
+    return {
+      logicalIds: distinctTextures,
+      distinctTextures,
+      sharedIds: 0,
+      logicalBytes,
+      allocatedBytes,
+    }
   }
 
   /**
@@ -779,6 +957,10 @@ export class TextureCache {
     for (const storage of [...this.owned]) {
       this.disposeStorage(storage)
     }
+    for (const state of this.normals.values()) {
+      this.disposeNormal(state)
+    }
+    this.normals.clear()
     this.bindings.clear()
     this.storages.clear()
     this.changedIds.clear()
@@ -894,6 +1076,120 @@ function flipDocumentRows(record: TextureRecord): Uint8Array {
   return flipped
 }
 
+/**
+ * Decode immutable normal-map PNG source bytes to top-row-first RGBA
+ * (alpha ignored/forced opaque, RGB verbatim). Returns null for corrupt
+ * bytes, non-8-bit/non-RGB(A) sources or dimension mismatches — callers
+ * fall back to the flat geometric path rather than failing the sync.
+ */
+export function decodeNormalMapPixels(
+  sourceBytes: Uint8Array,
+  width: number,
+  height: number,
+): Uint8Array | null {
+  let decoded: ReturnType<typeof decodePngBytes>
+  try {
+    decoded = decodePngBytes(sourceBytes)
+  } catch {
+    return null
+  }
+  if (
+    decoded.depth !== 8 ||
+    (decoded.channels !== 3 && decoded.channels !== 4) ||
+    decoded.width !== width ||
+    decoded.height !== height
+  ) {
+    return null
+  }
+  if (decoded.data.length !== width * height * decoded.channels) {
+    return null
+  }
+  const pixels = new Uint8Array(width * height * 4)
+  if (decoded.channels === 4) {
+    for (let index = 0; index < pixels.length; index += 4) {
+      pixels[index] = decoded.data[index]!
+      pixels[index + 1] = decoded.data[index + 1]!
+      pixels[index + 2] = decoded.data[index + 2]!
+      pixels[index + 3] = 255
+    }
+  } else {
+    for (let source = 0, target = 0; target < pixels.length; ) {
+      pixels[target++] = decoded.data[source++]!
+      pixels[target++] = decoded.data[source++]!
+      pixels[target++] = decoded.data[source++]!
+      pixels[target++] = 255
+    }
+  }
+  return pixels
+}
+
+/** Flip RGBA rows once (top-first source -> lower-left UV sampling). */
+export function flipRgbaRows(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+): Uint8Array {
+  const rowBytes = width * 4
+  const flipped = new Uint8Array(pixels.length)
+  for (let row = 0; row < height; row += 1) {
+    const source = row * rowBytes
+    flipped.set(
+      pixels.subarray(source, source + rowBytes),
+      (height - 1 - row) * rowBytes,
+    )
+  }
+  return flipped
+}
+
+/**
+ * Create the linear-data GPU texture for one normal layer: row-flipped
+ * exactly once, `NoColorSpace` (sRGB decoding would corrupt the vector
+ * data), nearest sampling, no mipmaps. Independent per texture id —
+ * equal paint never implies equal normals.
+ */
+export function createNormalMapTexture(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  name: string,
+): THREE.DataTexture {
+  const texture = new THREE.DataTexture(
+    flipRgbaRows(pixels, width, height),
+    width,
+    height,
+    THREE.RGBAFormat,
+  )
+  texture.name = name
+  texture.colorSpace = THREE.NoColorSpace
+  texture.magFilter = THREE.NearestFilter
+  texture.minFilter = THREE.NearestFilter
+  texture.generateMipmaps = false
+  texture.flipY = false
+  texture.needsUpdate = true
+  return texture
+}
+
+/** Diagnostic counters for normal-layer GPU allocations (7t3.1). */
+export const normalTextureCacheStats = {
+  created: 0,
+  inPlaceUpdates: 0,
+  disposed: 0,
+}
+
+/** Effective normal binding resolved for one texture id at material build. */
+export interface TextureNormalBinding {
+  texture: THREE.DataTexture
+  strength: number
+}
+
+interface NormalBindingState {
+  sourceBytes: Uint8Array
+  strength: number
+  texture: THREE.DataTexture | null
+  /** Decoded top-row-first RGBA last uploaded, or null when undecodable. */
+  pixels: Uint8Array | null
+}
+
 function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
   const texture = new THREE.DataTexture(
     flipDocumentRows(record),
@@ -947,6 +1243,7 @@ function createMaterial(
   lighting: DitheredLightingState,
   vertexSnap: VertexSnapState,
   restTransform: RestTransformUniforms,
+  normalFor?: (textureId: string) => TextureNormalBinding | null,
 ): THREE.Material {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
@@ -999,6 +1296,11 @@ function createMaterial(
           ? { alphaMode: 1 as const, alphaCutoff: undefined, transparent: false, depthWrite: undefined }
           : { alphaMode: 0 as const, alphaCutoff: undefined, transparent: alpha < 1, depthWrite: undefined }
 
+  const normalBinding =
+    info.textureId === null || normalFor === undefined
+      ? null
+      : normalFor(info.textureId)
+
   return createDitheredLightingMaterial({
     name: info.key,
     color,
@@ -1025,6 +1327,9 @@ function createMaterial(
     transparent: litAlpha.transparent,
     depthWrite: litAlpha.depthWrite,
     texture,
+    // 7t3.1: lit path only — unlit materials returned above stay flat.
+    normalTexture: normalBinding?.texture ?? null,
+    normalStrength: normalBinding?.strength ?? 0,
     lighting,
     vertexSnap,
     restTransform,
@@ -1493,6 +1798,17 @@ export function createPartObject(
     }
     return texture
   }
+  const normalBindings = new Map<string, TextureNormalBinding | null>()
+  const recordingNormalFor =
+    options.normalFor === undefined
+      ? undefined
+      : (textureId: string): TextureNormalBinding | null => {
+          const binding = options.normalFor!(textureId)
+          if (!normalBindings.has(textureId)) {
+            normalBindings.set(textureId, binding)
+          }
+          return binding
+        }
   const lighting = options.lighting ?? createDitheredLightingState()
   const vertexSnap = options.vertexSnap ?? createVertexSnapState(false)
   // D02 rest matrix: committed world placement with pose overrides
@@ -1516,6 +1832,7 @@ export function createPartObject(
       lighting,
       vertexSnap,
       restTransform,
+      recordingNormalFor,
     )
     if (info.twoSided) {
       material.side = THREE.DoubleSide
@@ -1564,6 +1881,7 @@ export function createPartObject(
     transformKey: worldMatrix.elements.join(','),
     renderKey: partRenderKey(part, options.document?.materials),
     textureBindings,
+    normalBindings,
     restMatrix: restMatrix.clone(),
     restTransform,
     dispose(): void {
@@ -2608,6 +2926,8 @@ export class DocumentScene {
     }
     const textureFor = (textureId: string): THREE.Texture | null =>
       this.previewOverrides.get(textureId) ?? this.textures.get(textureId)
+    const normalFor = (textureId: string): TextureNormalBinding | null =>
+      this.textures.getNormal(textureId)
     const nextPartIds = new Set<string>()
     // Parts whose world box must be recomputed after this sync (F09):
     // rebuilt geometry or a changed world matrix. Removals below delete
@@ -2652,6 +2972,7 @@ export class DocumentScene {
           existing,
           bindingChangedIds,
           textureFor,
+          normalFor,
         )
       ) {
         // Transform/rename/pivot/reparent only (or a texture change
@@ -2673,6 +2994,7 @@ export class DocumentScene {
         worldMatrix,
         restMatrix,
         textureFor,
+        normalFor,
         lighting: this.lighting,
         vertexSnap: this.vertexSnap,
       })
@@ -2743,6 +3065,7 @@ export class DocumentScene {
     existing: PartObject,
     bindingChangedIds: ReadonlySet<string>,
     textureFor: (textureId: string) => THREE.Texture | null,
+    normalFor?: (textureId: string) => TextureNormalBinding | null,
   ): boolean {
     if (bindingChangedIds.size === 0) {
       return false
@@ -2768,6 +3091,30 @@ export class DocumentScene {
         textureFor(textureId) !== bound
       ) {
         return true
+      }
+    }
+    // 7t3.1: colour identity alone cannot see a normal-only change
+    // (assign/remove/strength). Compare the recorded normal snapshot.
+    if (normalFor !== undefined) {
+      const normalBindings = existing.normalBindings
+      if (normalBindings === undefined) {
+        for (const textureId of bindingChangedIds) {
+          if (meshTextureIds.has(textureId)) return true
+        }
+      } else {
+        for (const [textureId, bound] of normalBindings) {
+          if (!bindingChangedIds.has(textureId)) continue
+          const current = normalFor(textureId)
+          if (
+            (current === null) !== (bound === null) ||
+            (current !== null &&
+              bound !== null &&
+              (current.texture !== bound.texture ||
+                current.strength !== bound.strength))
+          ) {
+            return true
+          }
+        }
       }
     }
     return false

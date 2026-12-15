@@ -859,6 +859,78 @@ export interface ImportedImageMetadata {
   wrap: 'clamp'
 }
 
+/**
+ * Optional tangent-space normal layer for one paint page (7t3.1).
+ *
+ * `png` stores the immutable source PNG bytes verbatim (8-bit RGB or RGBA,
+ * canonical OpenGL orientation: green points along +V). Alpha in an RGBA
+ * source is disregarded at decode. The decoded dimensions must match the
+ * page exactly. `strength` is finite in [0, 4] (default 1) and is applied
+ * once in the lighting shader; zero (or `enabled: false`) renders exactly
+ * like a page with no layer while the authored bytes are retained.
+ */
+export interface TextureNormalMap {
+  kind: 'png'
+  enabled: boolean
+  /** Finite strength in [0, 4]; omitted strength is never stored. */
+  strength: number
+  /** Immutable encoded PNG source bytes (8-bit RGB/RGBA). */
+  readonly sourceBytes: Uint8Array
+  /** Decoded source width in pixels; must match the texture width. */
+  width: number
+  /** Decoded source height in pixels; must match the texture height. */
+  height: number
+}
+
+/** Minimum normal-map strength (0 renders the flat geometric path). */
+export const TEXTURE_NORMAL_MAP_MIN_STRENGTH = 0
+/** Maximum normal-map strength. */
+export const TEXTURE_NORMAL_MAP_MAX_STRENGTH = 4
+/** Default normal-map strength for a newly assigned layer. */
+export const TEXTURE_NORMAL_MAP_DEFAULT_STRENGTH = 1
+
+/** PNG file signature every normal-map source must start with. */
+export const PNG_SIGNATURE: readonly number[] = [
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]
+
+/** Whether bytes start with the PNG signature. */
+export function hasPngSignature(bytes: Uint8Array): boolean {
+  if (bytes.length < PNG_SIGNATURE.length) {
+    return false
+  }
+  return PNG_SIGNATURE.every((byte, index) => bytes[index] === byte)
+}
+
+/** Deep-copy one normal-map layer (bytes copied; metadata verbatim). */
+export function cloneTextureNormalMap(
+  normalMap: TextureNormalMap,
+): TextureNormalMap {
+  return {
+    kind: normalMap.kind,
+    enabled: normalMap.enabled,
+    strength: normalMap.strength,
+    sourceBytes: normalMap.sourceBytes.slice(),
+    width: normalMap.width,
+    height: normalMap.height,
+  }
+}
+
+/** Effective normal layer of a texture, or null when absent/disabled/zero. */
+export function effectiveTextureNormalMap(texture: {
+  normalMap?: TextureNormalMap
+}): TextureNormalMap | null {
+  const normalMap = texture.normalMap
+  if (
+    normalMap === undefined ||
+    normalMap.enabled !== true ||
+    !(normalMap.strength > 0)
+  ) {
+    return null
+  }
+  return normalMap
+}
+
 export interface TextureRecord {
   id: string
   /** Part that owns this texture; faces on other parts may still reference it. */
@@ -883,6 +955,12 @@ export interface TextureRecord {
    * {@link findLayoutViolations}.
    */
   layout?: TextureLayout
+  /**
+   * Optional tangent-space normal layer sharing this page's UVs and
+   * dimensions (7t3.1, archive format version 26). Absent means the
+   * plain legacy path: no allocation, no warning, no dirty state.
+   */
+  normalMap?: TextureNormalMap
 }
 
 /** One named integer pixel rectangle inside a texture's paint layout. */
@@ -4138,6 +4216,86 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         }
         if (typeof texture.layout.locked !== 'boolean') {
           pushIssue(issues, `${layoutPath}.locked`, 'expected a boolean locked flag')
+        }
+      }
+    }
+
+    if (texture.normalMap !== undefined) {
+      const normalPath = `${path}.normalMap`
+      const normalMap = texture.normalMap
+      if (!isRecord(normalMap)) {
+        pushIssue(issues, normalPath, 'expected a normal map object')
+      } else {
+        if (normalMap.kind !== 'png') {
+          pushIssue(
+            issues,
+            `${normalPath}.kind`,
+            'expected "png" for a normal map layer',
+          )
+        }
+        if (typeof normalMap.enabled !== 'boolean') {
+          pushIssue(
+            issues,
+            `${normalPath}.enabled`,
+            'expected a boolean enabled flag',
+          )
+        }
+        if (
+          typeof normalMap.strength !== 'number' ||
+          !Number.isFinite(normalMap.strength) ||
+          normalMap.strength < TEXTURE_NORMAL_MAP_MIN_STRENGTH ||
+          normalMap.strength > TEXTURE_NORMAL_MAP_MAX_STRENGTH
+        ) {
+          pushIssue(
+            issues,
+            `${normalPath}.strength`,
+            `expected a finite normal map strength in [${TEXTURE_NORMAL_MAP_MIN_STRENGTH}, ${TEXTURE_NORMAL_MAP_MAX_STRENGTH}]`,
+          )
+        }
+        if (!(normalMap.sourceBytes instanceof Uint8Array)) {
+          pushIssue(
+            issues,
+            `${normalPath}.sourceBytes`,
+            'expected normal map PNG bytes as a Uint8Array',
+          )
+        } else if (!hasPngSignature(normalMap.sourceBytes)) {
+          pushIssue(
+            issues,
+            `${normalPath}.sourceBytes`,
+            'expected normal map source bytes to be a PNG image',
+          )
+        }
+        if (!isPositiveInteger(normalMap.width)) {
+          pushIssue(
+            issues,
+            `${normalPath}.width`,
+            'expected a positive integer normal map width',
+          )
+        } else if (
+          isPositiveInteger(texture.width) &&
+          normalMap.width !== texture.width
+        ) {
+          pushIssue(
+            issues,
+            `${normalPath}.width`,
+            `expected normal map width ${texture.width}, received ${normalMap.width}`,
+          )
+        }
+        if (!isPositiveInteger(normalMap.height)) {
+          pushIssue(
+            issues,
+            `${normalPath}.height`,
+            'expected a positive integer normal map height',
+          )
+        } else if (
+          isPositiveInteger(texture.height) &&
+          normalMap.height !== texture.height
+        ) {
+          pushIssue(
+            issues,
+            `${normalPath}.height`,
+            `expected normal map height ${texture.height}, received ${normalMap.height}`,
+          )
         }
       }
     }

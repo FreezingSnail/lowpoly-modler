@@ -51,6 +51,7 @@ export type SheetOpErrorCode =
   | 'collapsed-face'
   | 'zero-extent'
   | 'uv-out-of-bounds'
+  | 'normal-map-remap'
 
 export type SheetOpSubject =
   | 'partId'
@@ -446,6 +447,15 @@ export function projectUvDocument(
       `texture "${params.textureId}" has a locked paint layout; unlock it before projecting UVs`,
     )
   }
+  // 7t3.1 guard: (re)projecting UVs would misalign the page's normal
+  // layer. Refuse pre-publication; reorientation lands with 7t3.5.
+  if (texture.normalMap !== undefined) {
+    throw new SheetOpError(
+      'normal-map-remap',
+      'textureId',
+      `texture "${params.textureId}" has a normal map; projecting UVs would misalign its relief. Remove the normal map first (preservation through UV edits arrives in a later release).`,
+    )
+  }
 
   const { rect } = params
   if (rect.x + rect.width > texture.width || rect.y + rect.height > texture.height) {
@@ -644,6 +654,17 @@ export function transformUvDocument(
       'layout-locked',
       'faceIds',
       `texture "${targetSheet.id}" has a locked paint layout; unlock it before transforming UVs`,
+      0,
+    )
+  }
+  // 7t3.1 guard: transforming UVs rotates/scales the sampling frame,
+  // which would misalign (and for turns, wrongly orient) the normal
+  // layer. Refuse pre-publication; reorientation lands with 7t3.5.
+  if (targetSheet.normalMap !== undefined) {
+    throw new SheetOpError(
+      'normal-map-remap',
+      'faceIds',
+      `texture "${targetSheet.id}" has a normal map; transforming UVs would misalign its relief. Remove the normal map first (preservation through UV edits arrives in a later release).`,
       0,
     )
   }

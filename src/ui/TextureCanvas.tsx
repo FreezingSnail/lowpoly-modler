@@ -119,6 +119,14 @@ export interface TextureCanvasProps {
       height: number
     } | null,
   ) => void
+  /**
+   * Minimal normal-map actions (7t3.1): import a page-sized RGB/RGBA PNG
+   * onto the active page, or remove its layer. Handlers apply one
+   * undoable session edit and return an error message (kept intact) or
+   * null on success. Omitted = controls hidden.
+   */
+  onAssignNormalMap?: (textureId: string, bytes: Uint8Array) => string | null
+  onRemoveNormalMap?: (textureId: string) => string | null
 }
 
 export default function TextureCanvas({
@@ -147,6 +155,8 @@ export default function TextureCanvas({
   onSheetPreviewChange,
   sheetPreviewGeneration,
   sheetPreviewLinkTextureId = null,
+  onAssignNormalMap,
+  onRemoveNormalMap,
 }: TextureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -192,6 +202,8 @@ export default function TextureCanvas({
     x: number
     y: number
   } | null>(null)
+  const [normalMapError, setNormalMapError] = useState<string | null>(null)
+  const normalFileRef = useRef<HTMLInputElement | null>(null)
   const shapePreviewRef = useRef<ShapePreview | null>(shapePreview)
   shapePreviewRef.current = shapePreview
 
@@ -1155,6 +1167,73 @@ export default function TextureCanvas({
             >
               Guides
             </button>
+            {onAssignNormalMap !== undefined && activeTexture !== null && (
+              <span className="texture-canvas-normal" data-normal-map-controls="">
+                <span data-normal-map-state="">
+                  {activeTexture.normalMap === undefined
+                    ? 'No normal map'
+                    : `Normal ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`}
+                </span>
+                <input
+                  ref={normalFileRef}
+                  type="file"
+                  accept=".png,image/png"
+                  data-normal-map-input=""
+                  aria-label="Import normal map PNG"
+                  hidden
+                  onChange={(event) => {
+                    const file = event.target.files?.[0] ?? null
+                    event.target.value = ''
+                    if (file === null) return
+                    const textureId = activeTexture.id
+                    void file
+                      .arrayBuffer()
+                      .then((buffer) => {
+                        const error = onAssignNormalMap(
+                          textureId,
+                          new Uint8Array(buffer),
+                        )
+                        setNormalMapError(error)
+                      })
+                      .catch((error: unknown) => {
+                        setNormalMapError(
+                          error instanceof Error
+                            ? error.message
+                            : 'Normal map import failed',
+                        )
+                      })
+                  }}
+                />
+                <button
+                  type="button"
+                  data-normal-map-import=""
+                  onClick={() => normalFileRef.current?.click()}
+                >
+                  {activeTexture.normalMap === undefined
+                    ? 'Import normal PNG'
+                    : 'Replace normal PNG'}
+                </button>
+                {activeTexture.normalMap !== undefined &&
+                  onRemoveNormalMap !== undefined && (
+                    <button
+                      type="button"
+                      data-normal-map-remove=""
+                      onClick={() =>
+                        setNormalMapError(
+                          onRemoveNormalMap(activeTexture.id),
+                        )
+                      }
+                    >
+                      Remove normal
+                    </button>
+                  )}
+                {normalMapError !== null && (
+                  <span data-normal-map-error="" role="alert">
+                    {normalMapError}
+                  </span>
+                )}
+              </span>
+            )}
             <span className="texture-canvas-hint">
               {paintJobActive
                 ? 'PREVIEW — alternate paint job · painting disabled until preview ends'

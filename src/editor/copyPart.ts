@@ -487,6 +487,18 @@ function copyReferencedTextures(
       width: texture.width,
       height: texture.height,
       pixels: texture.pixels.slice(),
+      ...(texture.normalMap === undefined
+        ? {}
+        : {
+            normalMap: {
+              kind: texture.normalMap.kind,
+              enabled: texture.normalMap.enabled,
+              strength: texture.normalMap.strength,
+              sourceBytes: texture.normalMap.sourceBytes.slice(),
+              width: texture.normalMap.width,
+              height: texture.normalMap.height,
+            },
+          }),
       ...(texture.kind === undefined ? {} : { kind: texture.kind }),
       ...(texture.source === undefined
         ? {}
@@ -790,6 +802,26 @@ function copyPartStructure(
       )
       .map((texture) => texture.id),
   )
+
+  // 7t3.1 guard: atlas copies get fresh regions on plain pages, which
+  // would silently misalign any normal layer. Refuse before any record
+  // is built (owned/imported pages copy their layer verbatim above).
+  // Preservation through atlas remaps lands with 7t3.5.
+  for (const face of source.mesh.faces) {
+    if (
+      face.textureId !== null &&
+      atlasTextureIds.has(face.textureId)
+    ) {
+      const texture = document.textures.find(
+        (candidate) => candidate.id === face.textureId,
+      )
+      if (texture?.normalMap !== undefined) {
+        throw new Error(
+          `Cannot copy part "${source.id}": face "${face.id}" uses atlas page "${texture.id}" with a normal map. Copying into a fresh atlas region would misalign its relief; remove the normal map first (preservation through atlas copies arrives in a later release).`,
+        )
+      }
+    }
+  }
 
   const initialPivot = mirrorAxis === null
     ? source.pivot

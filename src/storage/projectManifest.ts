@@ -107,14 +107,33 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * so ordinary projects stay byte-identical below it. Version 25 adds
  * per-instance paint overrides (`paintOverrides` inside link records, I09);
  * older versions omit and reject the field explicitly, so projects without
- * them stay byte-identical below it.
+ * them stay byte-identical below it. Version 26 adds the optional
+ * per-texture normal-map layer (`normalMap` on a texture record, source
+ * PNG under `surfaces/`; 7t3.1); older versions omit and reject the field
+ * explicitly, so projects without a layer stay byte-identical below it.
+ * Version 26 emission also closes the >= gates for layouts (11+),
+ * materials (6+) and cameras (12+) so combined-feature projects no
+ * longer drop those fields at higher versions.
  */
-export const PROJECT_FORMAT_VERSION = 25
+export const PROJECT_FORMAT_VERSION = 26
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26
+
+/** Manifest normal-map layer; source bytes live in the surfaces/ payload. */
+export interface ManifestNormalMapRecord {
+  kind: 'png'
+  enabled: boolean
+  strength: number
+  /** Canonical in-package path, always `surfaces/<texture-id>-normal.png`. */
+  image: string
+  /** Decoded source width; must match the texture width. */
+  width: number
+  /** Decoded source height; must match the texture height. */
+  height: number
+}
 
 /** Texture metadata stored in the manifest; pixels live in the PNG payload. */
 export interface ManifestTextureRecord {
@@ -130,6 +149,8 @@ export interface ManifestTextureRecord {
   source?: ImportedImageMetadata
   /** Present only in formatVersion 11 manifests (named paint layout). */
   layout?: TextureLayout
+  /** Present only in formatVersion 26 manifests (normal-map layer, 7t3.1). */
+  normalMap?: ManifestNormalMapRecord
 }
 
 export interface ProjectManifest {
@@ -612,6 +633,10 @@ function textureImagePath(id: string): string {
   return `textures/${id}.png`
 }
 
+function textureNormalMapPath(id: string): string {
+  return `surfaces/${id}-normal.png`
+}
+
 function validateImportedSourceShape(
   value: unknown,
   path: string,
@@ -833,6 +858,85 @@ function validateTextureShape(
     }
   }
 
+  if (value.normalMap !== undefined) {
+    const normalPath = `${path}.normalMap`
+    const normalMap = value.normalMap
+    if (!isRecord(normalMap)) {
+      pushIssue(issues, normalPath, 'expected a normal map object')
+    } else {
+      if (normalMap.kind !== 'png') {
+        pushIssue(
+          issues,
+          `${normalPath}.kind`,
+          'expected "png" for a normal map layer',
+        )
+      }
+      if (typeof normalMap.enabled !== 'boolean') {
+        pushIssue(
+          issues,
+          `${normalPath}.enabled`,
+          'expected a boolean enabled flag',
+        )
+      }
+      if (
+        typeof normalMap.strength !== 'number' ||
+        !Number.isFinite(normalMap.strength) ||
+        normalMap.strength < 0 ||
+        normalMap.strength > 4
+      ) {
+        pushIssue(
+          issues,
+          `${normalPath}.strength`,
+          'expected a finite normal map strength in [0, 4]',
+        )
+      }
+      if (!isPositiveInteger(normalMap.width)) {
+        pushIssue(
+          issues,
+          `${normalPath}.width`,
+          'expected a positive integer normal map width',
+        )
+      } else if (
+        isPositiveInteger(value.width) &&
+        normalMap.width !== value.width
+      ) {
+        pushIssue(
+          issues,
+          `${normalPath}.width`,
+          `expected normal map width ${value.width}, received ${normalMap.width}`,
+        )
+      }
+      if (!isPositiveInteger(normalMap.height)) {
+        pushIssue(
+          issues,
+          `${normalPath}.height`,
+          'expected a positive integer normal map height',
+        )
+      } else if (
+        isPositiveInteger(value.height) &&
+        normalMap.height !== value.height
+      ) {
+        pushIssue(
+          issues,
+          `${normalPath}.height`,
+          `expected normal map height ${value.height}, received ${normalMap.height}`,
+        )
+      }
+      if (!isNonEmptyString(normalMap.image)) {
+        pushIssue(issues, `${normalPath}.image`, 'expected a normal map image path')
+      } else if (idIsSafe && isNonEmptyString(value.id)) {
+        const canonical = textureNormalMapPath(value.id)
+        if (normalMap.image !== canonical) {
+          pushIssue(
+            issues,
+            `${normalPath}.image`,
+            `expected canonical in-package path "${canonical}", received "${normalMap.image}"`,
+          )
+        }
+      }
+    }
+  }
+
   if (!isNonEmptyString(value.image)) {
     pushIssue(issues, `${path}.image`, 'expected a texture image path')
     return
@@ -897,6 +1001,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 22 ||
     formatVersion === 23 ||
     formatVersion === 24 ||
+    formatVersion === 25 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1006,6 +1111,18 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         `paint layout requires formatVersion 11, received ${formatVersion}`,
       )
     }
+    if (
+      knownFormatVersion &&
+      formatVersion < 26 &&
+      isRecord(texture) &&
+      texture.normalMap !== undefined
+    ) {
+      pushIssue(
+        issues,
+        `textures[${index}].normalMap`,
+        `normal map layer requires formatVersion 26, received ${formatVersion}`,
+      )
+    }
   })
 
   if (formatVersion === PROJECT_FORMAT_VERSION_MIN) {
@@ -1042,6 +1159,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 22 ||
     formatVersion === 23 ||
     formatVersion === 24 ||
+    formatVersion === 25 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1887,7 +2005,13 @@ export function serializeProjectManifest(
 
   const hasRecipes = (document.recipes?.length ?? 0) > 0
 
-  const formatVersion: ProjectFormatVersion = hasPaintOverrides
+  const hasNormalMap = document.textures.some(
+    (texture) => texture.normalMap !== undefined,
+  )
+
+  const formatVersion: ProjectFormatVersion = hasNormalMap
+    ? 26
+    : hasPaintOverrides
     ? 25
     : hasRecipes
     ? 24
@@ -1968,11 +2092,23 @@ export function serializeProjectManifest(
         width: texture.width,
         height: texture.height,
         image: textureImagePath(texture.id),
-        ...(formatVersion === 11 && texture.layout !== undefined
+        ...(formatVersion >= 11 && texture.layout !== undefined
           ? {
               layout: {
                 regions: texture.layout.regions.map((region) => ({ ...region })),
                 locked: texture.layout.locked,
+              },
+            }
+          : {}),
+        ...(formatVersion >= 26 && texture.normalMap !== undefined
+          ? {
+              normalMap: {
+                kind: 'png' as const,
+                enabled: texture.normalMap.enabled,
+                strength: texture.normalMap.strength,
+                image: textureNormalMapPath(texture.id),
+                width: texture.normalMap.width,
+                height: texture.normalMap.height,
               },
             }
           : {}),
@@ -2009,7 +2145,7 @@ export function serializeProjectManifest(
     ...(document.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(document.sharedRig) }),
-    ...(formatVersion === 6 || formatVersion === 7 || formatVersion === 8 || formatVersion === 9 || formatVersion === 10 || formatVersion === 11 || formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22 || formatVersion === 23
+    ...(formatVersion >= 6
       ? {
           materials: (document.materials ?? []).map((material) => ({
             id: material.id,
@@ -2036,7 +2172,7 @@ export function serializeProjectManifest(
     ...(formatVersion >= 7 && document.assetExtras !== undefined
       ? { assetExtras: cloneJsonRecord(document.assetExtras) }
       : {}),
-    ...(formatVersion === 12 || formatVersion === 13 || formatVersion === 14 || formatVersion === 15 || formatVersion === 16 || formatVersion === 17 || formatVersion === 18 || formatVersion === 19 || formatVersion === 20 || formatVersion === 21 || formatVersion === 22 || formatVersion === 23
+    ...(formatVersion >= 12
       ? { cameras: (document.cameras ?? []).map(cloneNamedCameraRecord) }
       : {}),
     ...(formatVersion >= 14 && document.presentation !== undefined
@@ -2063,6 +2199,7 @@ function describeError(error: unknown): string {
 export function parseProjectManifest(
   value: unknown,
   readTexturePixels: (imagePath: string) => Uint8Array,
+  readNormalMapBytes?: (imagePath: string) => Uint8Array,
 ): ProjectDocument {
   const issues = validateProjectManifest(value)
   if (issues.length > 0) {
@@ -2094,12 +2231,53 @@ export function parseProjectManifest(
       return
     }
 
+    let normalMap: TextureRecord['normalMap']
+    if (texture.normalMap !== undefined) {
+      const normalPath = `textures[${index}].normalMap.image`
+      if (readNormalMapBytes === undefined) {
+        pushIssue(
+          issues,
+          normalPath,
+          `normal map image "${texture.normalMap.image}" cannot be read: no normal map reader was provided`,
+        )
+        return
+      }
+      let sourceBytes: Uint8Array
+      try {
+        sourceBytes = readNormalMapBytes(texture.normalMap.image)
+      } catch (error) {
+        pushIssue(
+          issues,
+          normalPath,
+          `failed to read normal map bytes from "${texture.normalMap.image}": ${describeError(error)}`,
+        )
+        return
+      }
+      if (!(sourceBytes instanceof Uint8Array)) {
+        pushIssue(
+          issues,
+          normalPath,
+          `normal map reader did not return bytes for "${texture.normalMap.image}"`,
+        )
+        return
+      }
+      normalMap = {
+        kind: 'png',
+        enabled: texture.normalMap.enabled,
+        strength: texture.normalMap.strength,
+        sourceBytes: sourceBytes.slice(),
+        width: texture.normalMap.width,
+        height: texture.normalMap.height,
+      }
+    }
+
     textures.push({
       id: texture.id,
       ownerPartId: texture.ownerPartId,
       width: texture.width,
       height: texture.height,
       pixels,
+      ...(normalMap === undefined ? {} : { normalMap }),
       ...(texture.kind === undefined ? {} : { kind: texture.kind }),
       ...(texture.layout !== undefined
         ? {
