@@ -214,14 +214,51 @@ describe('bakeNormalsKernel', () => {
     expect(result.code).toBe('cancelled')
   })
 
-  it('rejects overlapping receivers from different faces as a conflict', () => {
+  it('rejects incompatible overlapping receivers from different faces as a conflict', () => {
     const request = makeRequest()
-    const extra = quadReceiver([0.25, 0.25, 0.75, 0.75], 1)
+    // Overlapping UV rect whose world samples land on the opposite ridge
+    // slope: resulting tangent normals disagree at shared texels.
+    const extra = quadReceiver([0.5, 0.25, 0.75, 0.75], 1)
     const merged = new Float32Array(
       request.pages[0]!.triangles.length + extra.length,
     )
     merged.set(request.pages[0]!.triangles, 0)
     merged.set(extra, request.pages[0]!.triangles.length)
+    request.pages = [{ ...request.pages[0]!, triangles: merged }]
+    const result = bakeNormalsKernel(request)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.code).toBe('conflict')
+  })
+
+  it('allows equivalent overlap from coincident duplicate receivers (8ya.3)', () => {
+    const request = makeRequest()
+    const extra = quadReceiver([0.25, 0.25, 0.75, 0.75], 1)
+    // The extra quad above maps a sub-rectangle at different world samples
+    // (incompatible). An exact duplicate — same UV rect, same geometry,
+    // different face ordinal — shares surface samples and normals.
+    const duplicate = quadReceiver([0.25, 0.25, 0.75, 0.75], 1)
+    const base = quadReceiver([0.25, 0.25, 0.75, 0.75], 0)
+    void extra
+    const merged = new Float32Array(base.length + duplicate.length)
+    merged.set(base, 0)
+    merged.set(duplicate, base.length)
+    request.pages = [{ ...request.pages[0]!, triangles: merged }]
+    const result = bakeNormalsKernel(request)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.pages[0]!.stats.conflictTexels).toBe(0)
+    expect(result.pages[0]!.stats.equivalentOverlapTexels).toBeGreaterThan(0)
+    expect(result.pages[0]!.stats.hitTexels).toBeGreaterThan(0)
+  })
+
+  it('rejects overlap whose resulting tangent normals disagree (mirrored UVs)', () => {
+    const request = makeRequest()
+    const base = quadReceiver([0.25, 0.25, 0.75, 0.75], 0)
+    const mirrored = quadReceiver([0.25, 0.25, 0.75, 0.75], 1, true)
+    const merged = new Float32Array(base.length + mirrored.length)
+    merged.set(base, 0)
+    merged.set(mirrored, base.length)
     request.pages = [{ ...request.pages[0]!, triangles: merged }]
     const result = bakeNormalsKernel(request)
     expect(result.ok).toBe(false)

@@ -348,13 +348,32 @@ describe('prepareNormalBakeCandidate rejections', () => {
     expect(result.code).toBe('unlit')
   })
 
-  it('rejects shared pages with faces outside the selection', async () => {
+  it('copies shared pages and remaps only the selected receivers (8ya.3)', async () => {
     const sharer = quadPart('sharer', 'page')
     const doc = buildDocument({ extraParts: [sharer] })
     const result = await prepareNormalBakeCandidate({ document: doc, ...baseInput, ...SYNC_RUN })
-    expect(result.ok).toBe(false)
-    if (result.ok) return
-    expect(result.code).toBe('shared-page')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const { candidate } = result
+    const pageSummary = candidate.summary.pages[0]!
+    expect(pageSummary.strategy).toBe('copy-page')
+    expect(pageSummary.sourceTextureId).toBe('page')
+    expect(pageSummary.textureId).not.toBe('page')
+    expect(pageSummary.sharedWithPartIds).toEqual(['sharer'])
+    // Original page (sharer's livery) byte-identical and relief-free;
+    // the copy carries the bake with cloned colour bytes.
+    const original = candidate.document.textures.find((t) => t.id === 'page')!
+    expect(original.normalMap).toBeUndefined()
+    expect([...original.pixels]).toEqual([...doc.textures[0]!.pixels])
+    const copy = candidate.document.textures.find((t) => t.id === pageSummary.textureId)!
+    expect([...copy.pixels]).toEqual([...doc.textures[0]!.pixels])
+    expect(copy.normalMap).toBeDefined()
+    const receiverFace = candidate.document.parts.find((p) => p.id === 'receiver')!.mesh.faces[0]!
+    const sharerFace = candidate.document.parts.find((p) => p.id === 'sharer')!.mesh.faces[0]!
+    expect(receiverFace.textureId).toBe(pageSummary.textureId)
+    expect(sharerFace.textureId).toBe('page')
+    // Receiver geometry unchanged.
+    expect(receiverFace.vertexIds).toEqual(doc.parts.find((p) => p.id === 'receiver')!.mesh.faces[0]!.vertexIds)
   })
 
   it('rejects an existing normal layer unless replacement is explicit', async () => {

@@ -27668,6 +27668,7 @@ export function createLiveEditorApi(
       let bakeEcho: {
         bakeCandidateId: string
         hiddenPartIds?: string[]
+        removedPartIds?: string[]
         lightDirection?: { x: number; y: number; z: number }
       } | undefined
 
@@ -27689,9 +27690,28 @@ export function createLiveEditorApi(
           }
         }
         let candidateDoc: ProjectDocument = candidateDocument
-        if (request.hidePartIds !== undefined && request.hidePartIds.length > 0) {
+        // Proposed-removal hide set (8ya.3): `removePartIds` hides only
+        // parts the candidate reports eligible for removal; `hidePartIds`
+        // remains the generic hide set. Both union for the after view.
+        if (request.removePartIds !== undefined && request.removePartIds.length > 0) {
+          const eligible = new Set(
+            getBakeRegistry().getCandidateSummary(candidateId)?.eligibility.eligibleRemovalPartIds ?? [],
+          )
+          const ineligible = request.removePartIds.filter((partId) => !eligible.has(partId))
+          if (ineligible.length > 0) {
+            return {
+              ok: false,
+              code: 'invalid-arguments',
+              message: 'render_scene.removePartIds names a part that is not an eligible proposed removal for this bake candidate.',
+            }
+          }
+        }
+        const effectiveHidePartIds = [
+          ...new Set([...(request.hidePartIds ?? []), ...(request.removePartIds ?? [])]),
+        ]
+        if (effectiveHidePartIds.length > 0) {
           const known = new Set(candidateDoc.parts.map((part) => part.id))
-          const unknown = request.hidePartIds.filter((partId) => !known.has(partId))
+          const unknown = effectiveHidePartIds.filter((partId) => !known.has(partId))
           if (unknown.length > 0) {
             return {
               ok: false,
@@ -27699,7 +27719,7 @@ export function createLiveEditorApi(
               message: 'render_scene.hidePartIds names a part that is not in the candidate scene.',
             }
           }
-          const hidden = new Set(request.hidePartIds)
+          const hidden = new Set(effectiveHidePartIds)
           candidateDoc = {
             ...candidateDoc,
             parts: candidateDoc.parts.filter((part) => !hidden.has(part.id)),
@@ -27727,13 +27747,17 @@ export function createLiveEditorApi(
           ...request,
           bakeCandidateId: undefined,
           hidePartIds: undefined,
+          removePartIds: undefined,
           lightDirection: undefined,
         }
         bakeEcho = {
           bakeCandidateId: candidateId,
-          ...(request.hidePartIds === undefined
+          ...(request.hidePartIds === undefined && request.removePartIds === undefined
             ? {}
-            : { hiddenPartIds: [...request.hidePartIds] }),
+            : { hiddenPartIds: [...effectiveHidePartIds] }),
+          ...(request.removePartIds === undefined
+            ? {}
+            : { removedPartIds: [...request.removePartIds] }),
           ...(request.lightDirection === undefined
             ? {}
             : { lightDirection: { ...request.lightDirection } }),

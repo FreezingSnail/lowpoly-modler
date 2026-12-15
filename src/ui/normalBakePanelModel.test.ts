@@ -35,7 +35,7 @@ describe('normal bake panel model (8ya.2)', () => {
     expect(ready).toContain('900 texture bytes')
     expect(describeBakeStatus({
       status: 'failed',
-      error: { code: 'shared-page', message: 'page shared' },
+      error: { code: 'ineligible-removal', message: 'page shared' },
     })).toContain('page shared')
   })
 

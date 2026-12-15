@@ -504,6 +504,14 @@ export interface SceneRenderRequest {
    */
   hidePartIds?: string[]
   /**
+   * Proposed eligible removals to hide for this candidate comparison
+   * render (8ya.3): alias of the hide set for the after-removal view.
+   * The live API hides only parts the candidate reports eligible for
+   * removal and unions this with `hidePartIds`. Requires
+   * `bakeCandidateId`; never mutates the committed document.
+   */
+  removePartIds?: string[]
+  /**
    * Directional light direction override for comparison renders
    * (8ya.2): replaces the authored directional direction (world space)
    * for this render only, so before/after can swap under two lights.
@@ -667,6 +675,7 @@ export interface SceneRenderSuccess {
    */
   bakeCandidateId?: string
   hiddenPartIds?: string[]
+  removedPartIds?: string[]
   lightDirection?: Vec3
   /** Effective dithered lighting actually applied (R10; default true). */
   ditheredLighting: boolean
@@ -791,6 +800,7 @@ const REQUEST_FIELDS = new Set([
   'previewBatch',
   'bakeCandidateId',
   'hidePartIds',
+  'removePartIds',
   'lightDirection',
   'isolateNodeIds',
   'views',
@@ -962,7 +972,7 @@ export function requireContactFrames(value: unknown): number[] | undefined {
 /** Validate an optional id list; entries are deduped preserving order. */
 export function requireIdList(
   value: unknown,
-  field: 'targetPartIds' | 'targetGroupIds' | 'isolateNodeIds' | 'hidePartIds',
+  field: 'targetPartIds' | 'targetGroupIds' | 'isolateNodeIds' | 'hidePartIds' | 'removePartIds',
 ): string[] | undefined {
   if (value === undefined) {
     return undefined
@@ -1755,6 +1765,19 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       'render_scene.hidePartIds requires bakeCandidateId.',
     )
   }
+  const removePartIds = requireIdList(value.removePartIds, 'removePartIds')
+  if (removePartIds !== undefined && removePartIds.length > 1024) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.removePartIds names too many parts (limit 1024).',
+    )
+  }
+  if (removePartIds !== undefined && bakeCandidateId === undefined) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.removePartIds requires bakeCandidateId.',
+    )
+  }
   if (bakeCandidateId !== undefined && previewBatch !== undefined) {
     throw new SceneRenderError(
       'invalid-arguments',
@@ -1816,6 +1839,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(previewBatch === undefined ? {} : { previewBatch }),
     ...(bakeCandidateId === undefined ? {} : { bakeCandidateId }),
     ...(hidePartIds === undefined ? {} : { hidePartIds }),
+    ...(removePartIds === undefined ? {} : { removePartIds }),
     ...(lightDirection === undefined ? {} : { lightDirection }),
     ...(isolateNodeIds === undefined ? {} : { isolateNodeIds }),
     ...(background === undefined ? {} : { background }),

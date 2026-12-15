@@ -2592,6 +2592,18 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    let removed_part_ids = value.get("removedPartIds").cloned();
+    if let Some(removed) = &removed_part_ids {
+        let valid = removed
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(Value::is_string));
+        if !valid {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     let bake_light_direction = value.get("lightDirection").cloned();
     if let Some(direction) = &bake_light_direction {
         let valid = direction.is_object()
@@ -2711,6 +2723,9 @@ fn render_result(value: Value) -> CallToolResult {
     }
     if let Some(hidden) = hidden_part_ids {
         structured["hiddenPartIds"] = hidden;
+    }
+    if let Some(removed) = removed_part_ids {
+        structured["removedPartIds"] = removed;
     }
     if let Some(direction) = bake_light_direction {
         structured["lightDirection"] = direction;
@@ -3495,7 +3510,12 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == RENDER_SCENE)
             .expect("render_scene advertised");
-        for field in ["bakeCandidateId", "hidePartIds", "lightDirection"] {
+        for field in [
+            "bakeCandidateId",
+            "hidePartIds",
+            "removePartIds",
+            "lightDirection",
+        ] {
             assert!(
                 render["inputSchema"]["properties"][field].is_object(),
                 "render_scene missing {field}"
@@ -3559,11 +3579,11 @@ mod tests {
     fn bake_result_marks_typed_failures_and_rejects_malformed_outcomes() {
         let failed = bake_result(json!({
             "ok": false,
-            "code": "removal-unsupported",
+            "code": "ineligible-removal",
             "message": "maps alone",
         }));
         assert_eq!(failed.is_error, Some(true));
-        assert_eq!(structured(&failed)["code"], json!("removal-unsupported"));
+        assert_eq!(structured(&failed)["code"], json!("ineligible-removal"));
         let malformed = bake_result(json!({ "status": "ready" }));
         assert_eq!(malformed.is_error, Some(true));
         assert_eq!(structured(&malformed)["code"], json!("incompatible"));

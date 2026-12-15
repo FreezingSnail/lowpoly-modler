@@ -11,13 +11,20 @@
  * bake therefore leaves the document, history and paint exactly as they
  * are.
  *
- * Scope of this slice: receivers must be lit and UV-mapped, and every
- * affected paint page must be isolated (referenced only by the selected
- * receiver faces). An existing normal layer on an affected page rejects
- * unless `replaceExistingNormalLayer` is set, in which case the summary
- * carries a replacement notice. Colour pixels, materials, roughness and
- * all geometry pass through untouched: the candidate document differs
- * from the snapshot only in those pages' `normalMap` layers.
+ * Receivers must be lit and UV-mapped. A page referenced only by the
+ * selected receivers is reused in place. A page shared with other faces
+ * is copied (colour bytes cloned verbatim) and only the selected
+ * bindings are remapped onto the copy, preserving the sharers' paint,
+ * material and any existing relief exactly. Receivers whose UVs overlap
+ * incompatibly (disagreeing surface samples or resulting tangent
+ * normals at shared texels; equivalent overlap is allowed) are isolated
+ * onto padded UV islands on a fresh sheet with 1:1 colour reprojection
+ * and texel-density checks. An existing normal layer on an affected
+ * page rejects unless `replaceExistingNormalLayer` is set. Source
+ * coverage is measured per connected component (8ya.3): only explicitly
+ * named, eligible parts may be removed, in the same single undoable
+ * commit as the maps; ineligible, detached, silhouette-forming or
+ * substantial-height detail is reported and retained.
  */
 
 import * as THREE from 'three'
@@ -26,12 +33,15 @@ import {
   TEXTURE_NORMAL_MAP_DEFAULT_STRENGTH,
   TEXTURE_NORMAL_MAP_MAX_STRENGTH,
   TEXTURE_NORMAL_MAP_MIN_STRENGTH,
+  cloneTextureNormalMap,
   resolveUnlit,
   type Face,
   type PartRecord,
   type ProjectDocument,
   type TextureRecord,
 } from './document'
+import { deleteNode } from './partEdits'
+import { planShelfPackLayout } from '../paint/packTextureSheet'
 import { editableBlockReason, type PartViewState } from './editability'
 import { directlyKeyedPartIds } from './joinParts'
 import type { EditorSession } from './session'
@@ -46,6 +56,7 @@ import {
   type NormalBakeErrorCode,
   type NormalBakeHandle,
   type NormalBakeKernelRequest,
+  type NormalBakeKernelResult,
   type NormalBakeLimits,
   type RunNormalBakeOptions,
 } from '../paint/normalBakeKernel'
@@ -67,10 +78,17 @@ export type NormalBakeRejectCode =
   | 'unlit'
   | 'unsupported'
   | 'existing-normal-layer'
-  | 'shared-page'
+
+export type NormalBakePageStrategy = 'reuse' | 'copy-page' | 'isolated-islands'
 
 export interface NormalBakePageSummary {
+  /** Page carrying the baked layer in the candidate document. */
   textureId: string
+  /** Original receiver page this target was reused/copied/isolated from. */
+  sourceTextureId: string
+  strategy: NormalBakePageStrategy
+  /** Parts (other than receivers) sharing the source page, preserved untouched. */
+  sharedWithPartIds: string[]
   width: number
   height: number
   receiverTriangles: number
@@ -79,6 +97,7 @@ export interface NormalBakePageSummary {
   missTexels: number
   gutterTexels: number
   conflictTexels: number
+  equivalentOverlapTexels: number
   ambiguousSamples: number
   /** Encoded PNG bytes stored for this page's new normal layer. */
   textureBytes: number
@@ -86,6 +105,52 @@ export interface NormalBakePageSummary {
   gpuBytes: number
   /** True when this bake replaces an existing normal layer on the page. */
   replacesExistingNormalLayer: boolean
+  /** Isolated-island texel density ratio (baked/source); 1 = preserved. */
+  texelDensityRatio: number | null
+}
+
+export type NormalBakeRemovalReason =
+  | 'locked'
+  | 'hidden'
+  | 'keyed'
+  | 'linked'
+  | 'missing-projection'
+  | 'ambiguous-projection'
+  | 'sub-texel-projection'
+  | 'out-of-range'
+  | 'silhouette-forming'
+  | 'substantial-height'
+
+export interface NormalBakeComponentEligibility {
+  componentIndex: number
+  triangles: number
+  coveredTriangles: number
+  coverageRatio: number
+  ambiguousTriangles: number
+  subTexelTriangles: number
+  eligible: boolean
+  reasons: NormalBakeRemovalReason[]
+}
+
+export interface NormalBakePartEligibility {
+  partId: string
+  eligible: boolean
+  reasons: NormalBakeRemovalReason[]
+  triangles: number
+  coveredTriangles: number
+  coverageRatio: number
+  /** Meaningful (non-degenerate) connected components in this part. */
+  componentCount: number
+  ineligibleComponentCount: number
+  /** First components (bounded); counts above are exact over all. */
+  components: NormalBakeComponentEligibility[]
+  componentsTruncated: boolean
+}
+
+export interface NormalBakeEligibilityReport {
+  parts: NormalBakePartEligibility[]
+  eligibleRemovalPartIds: string[]
+  retainedPartIds: string[]
 }
 
 export interface NormalBakeSummary {
@@ -100,6 +165,25 @@ export interface NormalBakeSummary {
   strength: number
   totalTextureBytes: number
   totalGpuBytes: number
+  /** Receiver coverage totals (mapped/hit/miss/conflict/gutter texels). */
+  receiverCoverage: {
+    mappedTexels: number
+    hitTexels: number
+    missTexels: number
+    conflictTexels: number
+    equivalentOverlapTexels: number
+    gutterTexels: number
+    ambiguousSamples: number
+  }
+  /** Source coverage measured from kernel hits/ambiguity per triangle. */
+  sourceCoverage: {
+    triangles: number
+    usedTriangles: number
+    degenerateTriangles: number
+    ambiguousTriangles: number
+  }
+  /** Per-part removal eligibility (8ya.3): only eligible parts may be named in a removal commit. */
+  eligibility: NormalBakeEligibilityReport
 }
 
 export interface NormalBakeCandidateInput {
@@ -115,8 +199,15 @@ export interface NormalBakeCandidateInput {
   strength?: number
   supersample?: number
   gutter?: number
-  /** Explicitly replace an existing normal layer on isolated pages. */
+  /** Explicitly replace an existing normal layer on affected pages. */
   replaceExistingNormalLayer?: boolean
+  /**
+   * Explicit source parts to remove in the commit of this candidate
+   * (8ya.3; prepare itself never removes). Validated against the
+   * eligibility report at commit: any ineligible id rejects the whole
+   * transaction with the part retained.
+   */
+  removePartIds?: readonly string[]
   viewState?: PartViewState
   limits?: Partial<NormalBakeLimits>
   signal?: AbortSignal
@@ -164,6 +255,24 @@ interface PreparedSelection {
   receiverFaces: Array<{ part: PartRecord; face: Face }>
   pages: Map<string, TextureRecord>
   keyed: Set<string>
+  /** Non-receiver part ids sharing each affected page (8ya.3 copy-page). */
+  sharersByPage: Map<string, string[]>
+}
+
+interface SourceTriangleMeta {
+  partId: string
+  faceId: string
+  componentIndex: number
+  degenerate: boolean
+  area: number
+}
+
+interface ReceiverSurfaceStats {
+  min: { x: number; y: number; z: number }
+  max: { x: number; y: number; z: number }
+  centroid: { x: number; y: number; z: number }
+  normal: { x: number; y: number; z: number }
+  worldArea: number
 }
 
 function reject(code: NormalBakeRejectCode, message: string): NormalBakeCandidateResult {
@@ -366,18 +475,20 @@ function resolveSelection(
     pages.set(texture.id, texture)
   }
 
-  // Isolation: every face referencing an affected page must be selected.
+  // Shared pages (8ya.3): record the non-receiver sharers per page. The
+  // bake copies the page and remaps only the selected bindings, so the
+  // sharers keep their exact paint/material/relief on the original page.
+  const sharersByPage = new Map<string, string[]>()
   for (const pageId of pages.keys()) {
+    const sharers: string[] = []
     for (const part of document.parts) {
-      for (const face of part.mesh.faces) {
-        if (face.textureId === pageId && !receiverFaceIdSet.has(face.id)) {
-          return reject(
-            'shared-page',
-            `Normal bake page "${pageId}" is shared with "${part.name}", which is not a selected receiver. Select every face on the page or use a dedicated page`,
-          )
-        }
+      if (part.mesh.faces.some(
+        (face) => face.textureId === pageId && !receiverFaceIdSet.has(face.id),
+      )) {
+        sharers.push(part.id)
       }
     }
+    sharersByPage.set(pageId, sharers)
   }
 
   let outputTexels = 0
@@ -402,7 +513,295 @@ function resolveSelection(
     }
   }
 
-  return { sourceParts, receiverFaces, pages, keyed }
+  return { sourceParts, receiverFaces, pages, keyed, sharersByPage }
+}
+
+/** Deterministic fresh texture id (`base`, then `base-2`, …) unused in doc. */
+function claimTextureId(document: ProjectDocument, base: string): string {
+  const taken = new Set(document.textures.map((t) => t.id))
+  if (!taken.has(base)) return base
+  let suffix = 2
+  while (taken.has(`${base}-${suffix}`)) suffix += 1
+  return `${base}-${suffix}`
+}
+
+/** Connected-component index per face of one part (faces sharing a vertex). */
+function faceComponentIndexes(part: PartRecord): Map<string, number> {
+  const parent = part.mesh.faces.map((_, index) => index)
+  const find = (index: number): number => {
+    let current = index
+    while (parent[current] !== current) {
+      parent[current] = parent[parent[current]!]
+      current = parent[current]!
+    }
+    return current
+  }
+  const firstFaceByVertex = new Map<string, number>()
+  part.mesh.faces.forEach((face, faceIndex) => {
+    for (const vertexId of face.vertexIds) {
+      const first = firstFaceByVertex.get(vertexId)
+      if (first === undefined) {
+        firstFaceByVertex.set(vertexId, faceIndex)
+      } else {
+        const a = find(first)
+        const b = find(faceIndex)
+        if (a !== b) parent[b] = a
+      }
+    }
+  })
+  const indexes = new Map<string, number>()
+  const rootIndex = new Map<number, number>()
+  part.mesh.faces.forEach((face, faceIndex) => {
+    const root = find(faceIndex)
+    let component = rootIndex.get(root)
+    if (component === undefined) {
+      component = rootIndex.size
+      rootIndex.set(root, component)
+    }
+    indexes.set(face.id, component)
+  })
+  return indexes
+}
+
+function triangleAreaXZ(
+  positions: Float32Array,
+  base: number,
+): number {
+  const ax = positions[base]!, ay = positions[base + 1]!, az = positions[base + 2]!
+  const bx = positions[base + 3]!, by = positions[base + 4]!, bz = positions[base + 5]!
+  const cx = positions[base + 6]!, cy = positions[base + 7]!, cz = positions[base + 8]!
+  const ux = bx - ax, uy = by - ay, uz = bz - az
+  const vx = cx - ax, vy = cy - ay, vz = cz - az
+  return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2
+}
+
+/** Receiver surface summary from packed kernel triangles (stride 25). */
+function receiverSurfaceStats(pages: NormalBakeKernelRequest['pages']): ReceiverSurfaceStats {
+  let minX = Infinity, minY = Infinity, minZ = Infinity
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+  let sumX = 0, sumY = 0, sumZ = 0, corners = 0
+  let sumNx = 0, sumNy = 0, sumNz = 0
+  let worldArea = 0
+  for (const page of pages) {
+    const tr = page.triangles
+    for (let b = 0; b < tr.length; b += 25) {
+      worldArea += triangleAreaXZ(tr, b)
+      for (let corner = 0; corner < 3; corner += 1) {
+        const o = b + corner * 3
+        const x = tr[o]!, y = tr[o + 1]!, z = tr[o + 2]!
+        sumX += x; sumY += y; sumZ += z; corners += 1
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (z < minZ) minZ = z
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+        if (z > maxZ) maxZ = z
+        sumNx += tr[b + 9 + corner * 3]!
+        sumNy += tr[b + 10 + corner * 3]!
+        sumNz += tr[b + 11 + corner * 3]!
+      }
+    }
+  }
+  if (corners === 0) {
+    return {
+      min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 },
+      centroid: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 1 }, worldArea,
+    }
+  }
+  const nl = Math.hypot(sumNx, sumNy, sumNz)
+  return {
+    min: { x: minX, y: minY, z: minZ },
+    max: { x: maxX, y: maxY, z: maxZ },
+    centroid: { x: sumX / corners, y: sumY / corners, z: sumZ / corners },
+    normal: nl > 1e-12
+      ? { x: sumNx / nl, y: sumNy / nl, z: sumNz / nl }
+      : { x: 0, y: 0, z: 1 },
+    worldArea,
+  }
+}
+
+const MAX_ELIGIBILITY_COMPONENTS_LISTED = 16
+const ELIGIBILITY_MIN_COVERAGE = 0.95
+const ELIGIBILITY_MAX_AMBIGUOUS_RATIO = 0.05
+
+/**
+ * Per-source-part removal eligibility from kernel coverage (8ya.3).
+ * A component is eligible only when (almost) every meaningful triangle
+ * was hit by receiver samples, ambiguity is rare, the component lies
+ * within the receiver bounds expanded by the projection distance, it
+ * does not form silhouette beyond the receiver, and its height above
+ * the receiver surface is shallow relative to the projection distance.
+ * Anything unestablished retains the part. Locked/hidden/keyed/linked
+ * lineage always retains.
+ */
+function evaluateEligibility(args: {
+  document: ProjectDocument
+  keyed: ReadonlySet<string>
+  sourcePartIds: readonly string[]
+  sourceMeta: readonly SourceTriangleMeta[]
+  sourcePositions: Float32Array
+  used: ReadonlySet<number> | null
+  ambiguous: ReadonlySet<number> | null
+  receiver: ReceiverSurfaceStats
+  mappedTexels: number
+  projectionDistance: number
+  viewState?: PartViewState
+}): NormalBakeEligibilityReport {
+  const { receiver } = args
+  const avgTexelArea = args.mappedTexels > 0 && receiver.worldArea > 0
+    ? receiver.worldArea / args.mappedTexels
+    : Number.POSITIVE_INFINITY
+  const texelSize = Number.isFinite(avgTexelArea) ? Math.sqrt(avgTexelArea) : 0
+  const heightLimit = Math.max(0.5 * args.projectionDistance, 4 * texelSize)
+  const normal = receiver.normal
+  const dominantAxis = Math.abs(normal.x) >= Math.abs(normal.y) && Math.abs(normal.x) >= Math.abs(normal.z)
+    ? 'x'
+    : Math.abs(normal.y) >= Math.abs(normal.z) ? 'y' : 'z'
+  const linked = linkedNodeIds(args.document)
+  const isBlockedLineage = (partId: string, set: ReadonlySet<string>): boolean => {
+    if (set.has(partId)) return true
+    const part = args.document.parts.find((p) => p.id === partId)
+    return part !== undefined && ancestorGroupIds(args.document, part).some((id) => set.has(id))
+  }
+
+  const parts: NormalBakePartEligibility[] = []
+  for (const partId of args.sourcePartIds) {
+    const partReasons: NormalBakeRemovalReason[] = []
+    if (args.viewState !== undefined) {
+      if (args.viewState.lockedPartIds.has(partId)) partReasons.push('locked')
+      if (args.viewState.hiddenPartIds.has(partId)) partReasons.push('hidden')
+    }
+    if (isBlockedLineage(partId, args.keyed)) partReasons.push('keyed')
+    if (isBlockedLineage(partId, linked)) partReasons.push('linked')
+
+    const byComponent = new Map<number, Array<{ index: number; meta: SourceTriangleMeta }>>()
+    args.sourceMeta.forEach((meta, index) => {
+      if (meta.partId !== partId) return
+      const list = byComponent.get(meta.componentIndex) ?? []
+      list.push({ index, meta })
+      byComponent.set(meta.componentIndex, list)
+    })
+
+    let triangles = 0
+    let coveredTriangles = 0
+    let ineligibleComponentCount = 0
+    const allComponentReasons = new Set<NormalBakeRemovalReason>()
+    const components: NormalBakeComponentEligibility[] = []
+    let meaningfulComponents = 0
+
+    for (const [componentIndex, entries] of [...byComponent.entries()].sort((a, b) => a[0] - b[0])) {
+      const usable = entries.filter((entry) => !entry.meta.degenerate)
+      if (usable.length === 0) continue
+      meaningfulComponents += 1
+      const covered = args.used === null
+        ? 0
+        : usable.filter((entry) => args.used!.has(entry.index)).length
+      const ambiguous = args.ambiguous === null
+        ? 0
+        : usable.filter((entry) => args.ambiguous!.has(entry.index)).length
+      const coverageRatio = usable.length === 0 ? 0 : covered / usable.length
+      triangles += usable.length
+      coveredTriangles += covered
+
+      // Component world bounds, area and height above the receiver plane.
+      let minX = Infinity, minY = Infinity, minZ = Infinity
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+      let area = 0
+      let subTexelTriangles = 0
+      let maxHeight = -Infinity
+      for (const entry of usable) {
+        area += entry.meta.area
+        if (entry.meta.area < 0.25 * avgTexelArea) subTexelTriangles += 1
+        const base = entry.index * 9
+        for (let corner = 0; corner < 3; corner += 1) {
+          const o = base + corner * 3
+          const x = args.sourcePositions[o]!, y = args.sourcePositions[o + 1]!, z = args.sourcePositions[o + 2]!
+          if (x < minX) minX = x
+          if (y < minY) minY = y
+          if (z < minZ) minZ = z
+          if (x > maxX) maxX = x
+          if (y > maxY) maxY = y
+          if (z > maxZ) maxZ = z
+          const h = (x - receiver.centroid.x) * normal.x
+            + (y - receiver.centroid.y) * normal.y
+            + (z - receiver.centroid.z) * normal.z
+          if (h > maxHeight) maxHeight = h
+        }
+      }
+
+      const reasons: NormalBakeRemovalReason[] = []
+      if (args.used === null || coverageRatio < ELIGIBILITY_MIN_COVERAGE) {
+        reasons.push('missing-projection')
+      }
+      if (ambiguous / usable.length > ELIGIBILITY_MAX_AMBIGUOUS_RATIO) {
+        reasons.push('ambiguous-projection')
+      }
+      if (area < 0.5 * avgTexelArea && coverageRatio < ELIGIBILITY_MIN_COVERAGE) {
+        reasons.push('sub-texel-projection')
+      }
+      const d = args.projectionDistance
+      const disjoint =
+        maxX < receiver.min.x - d || minX > receiver.max.x + d ||
+        maxY < receiver.min.y - d || minY > receiver.max.y + d ||
+        maxZ < receiver.min.z - d || minZ > receiver.max.z + d
+      if (disjoint) {
+        reasons.push('out-of-range')
+      } else {
+        const lo = { x: minX, y: minY, z: minZ }
+        const hi = { x: maxX, y: maxY, z: maxZ }
+        let silhouette = false
+        for (const axis of ['x', 'y', 'z'] as const) {
+          if (axis === dominantAxis) continue
+          if (lo[axis] < receiver.min[axis] - 0.25 * d || hi[axis] > receiver.max[axis] + 0.25 * d) {
+            silhouette = true
+          }
+        }
+        if (silhouette && maxHeight > 2 * texelSize) {
+          reasons.push('silhouette-forming')
+        }
+      }
+      if (maxHeight > heightLimit) {
+        reasons.push('substantial-height')
+      }
+
+      if (reasons.length > 0) ineligibleComponentCount += 1
+      for (const reason of reasons) allComponentReasons.add(reason)
+      if (components.length < MAX_ELIGIBILITY_COMPONENTS_LISTED) {
+        components.push({
+          componentIndex,
+          triangles: usable.length,
+          coveredTriangles: covered,
+          coverageRatio,
+          ambiguousTriangles: ambiguous,
+          subTexelTriangles,
+          eligible: reasons.length === 0,
+          reasons,
+        })
+      }
+    }
+
+    if (meaningfulComponents === 0) partReasons.push('missing-projection')
+    const allReasons = [...new Set([...partReasons, ...allComponentReasons])]
+    const eligible = partReasons.length === 0 && ineligibleComponentCount === 0
+    parts.push({
+      partId,
+      eligible,
+      reasons: eligible ? [] : allReasons.length > 0 ? allReasons : ['missing-projection'],
+      triangles,
+      coveredTriangles,
+      coverageRatio: triangles === 0 ? 0 : coveredTriangles / triangles,
+      componentCount: meaningfulComponents,
+      ineligibleComponentCount,
+      components,
+      componentsTruncated: meaningfulComponents > components.length,
+    })
+  }
+
+  return {
+    parts,
+    eligibleRemovalPartIds: parts.filter((p) => p.eligible).map((p) => p.partId),
+    retainedPartIds: parts.filter((p) => !p.eligible).map((p) => p.partId),
+  }
 }
 
 function worldTrianglesForPart(
@@ -466,6 +865,171 @@ function receiverTrianglesForPage(
   return new Float32Array(packed)
 }
 
+interface FaceRemap {
+  textureId: string
+  uvs?: Array<{ u: number; v: number }>
+  slot?: number
+}
+
+/** Remap receiver face bindings/UVs only; geometry and all other fields stay. */
+function remapReceiverFaces(
+  document: ProjectDocument,
+  remaps: ReadonlyMap<string, FaceRemap>,
+): ProjectDocument {
+  let changed = false
+  const parts = document.parts.map((part) => {
+    let partChanged = false
+    const faces = part.mesh.faces.map((face) => {
+      const remap = remaps.get(face.id)
+      if (remap === undefined) return face
+      partChanged = true
+      return {
+        ...face,
+        textureId: remap.textureId,
+        ...(remap.uvs === undefined ? {} : { uvs: remap.uvs }),
+        ...(remap.slot === undefined ? {} : { slot: remap.slot }),
+      } as Face
+    })
+    if (!partChanged) return part
+    changed = true
+    return { ...part, mesh: { ...part.mesh, faces } }
+  })
+  return changed ? { ...document, parts } : document
+}
+
+function uvPolygonAreaPx(
+  uvs: ReadonlyArray<{ u: number; v: number }>,
+  width: number,
+  height: number,
+): number {
+  let sum = 0
+  for (let i = 0; i < uvs.length; i += 1) {
+    const a = uvs[i]!
+    const b = uvs[(i + 1) % uvs.length]!
+    sum += a.u * width * (b.v * height) - b.u * width * (a.v * height)
+  }
+  return Math.abs(sum) / 2
+}
+
+interface IsolatedSheetResult {
+  texture: TextureRecord
+  remaps: Map<string, FaceRemap>
+  texelDensityRatio: number
+}
+
+/**
+ * Isolated padded islands (8ya.3) for incompatible receivers: every face
+ * gets its own shelf-packed island on one fresh sheet. Colour is
+ * reprojected 1:1 from the source page (edge replication into the
+ * gutter), so each face keeps its exact sampled pixels and texel
+ * density; the caller rejects density ratios outside [0.5, 2].
+ */
+function buildIsolatedSheet(args: {
+  document: ProjectDocument
+  sourceTexture: TextureRecord
+  faces: Array<{ part: PartRecord; face: Face }>
+  gutter: number
+  maxPixels: number
+}): IsolatedSheetResult | { error: string } {
+  const { sourceTexture } = args
+  const sheetGutter = Math.max(2, args.gutter)
+  interface Island {
+    faceId: string
+    partId: string
+    rect: { x: number; y: number; width: number; height: number }
+    paddedWidth: number
+    paddedHeight: number
+    stableIndex: number
+  }
+  const islands: Island[] = []
+  for (const { part, face } of args.faces) {
+    if (face.textureId === null || face.uvs === null) {
+      return { error: `Normal bake isolated island face "${face.id}" on "${part.name}" is not UV-mapped` }
+    }
+    let minU = Infinity, minV = Infinity, maxU = -Infinity, maxV = -Infinity
+    for (const uv of face.uvs) {
+      minU = Math.min(minU, uv.u); maxU = Math.max(maxU, uv.u)
+      minV = Math.min(minV, uv.v); maxV = Math.max(maxV, uv.v)
+    }
+    const x0 = Math.max(0, Math.floor(minU * sourceTexture.width))
+    const y0 = Math.max(0, Math.floor(minV * sourceTexture.height))
+    const x1 = Math.min(sourceTexture.width, Math.ceil(maxU * sourceTexture.width))
+    const y1 = Math.min(sourceTexture.height, Math.ceil(maxV * sourceTexture.height))
+    if (!(x1 > x0) || !(y1 > y0)) {
+      return { error: `Normal bake isolated island for face "${face.id}" on "${part.name}" has an empty UV footprint on page "${sourceTexture.id}"` }
+    }
+    islands.push({
+      faceId: face.id,
+      partId: part.id,
+      rect: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+      paddedWidth: (x1 - x0) + sheetGutter * 2,
+      paddedHeight: (y1 - y0) + sheetGutter * 2,
+      stableIndex: islands.length,
+    })
+  }
+  const layout = planShelfPackLayout(islands, {
+    maxAxis: 4096,
+    maxPixels: args.maxPixels,
+  })
+  if (layout === null) {
+    return { error: `Normal bake isolated islands for page "${sourceTexture.id}" exceed the sheet budget (${args.maxPixels} texels). Split the bake into smaller runs` }
+  }
+  const pixels = new Uint8Array(layout.width * layout.height * 4)
+  const remaps = new Map<string, FaceRemap>()
+  let areaBefore = 0
+  let areaAfter = 0
+  const placementByFace = new Map(layout.placements.map((p) => [p.region.faceId, p] as const))
+  islands.forEach((island, islandIndex) => {
+    const placed = placementByFace.get(island.faceId)!
+    const { rect } = island
+    for (let ly = -sheetGutter; ly < rect.height + sheetGutter; ly += 1) {
+      const relY = Math.max(0, Math.min(rect.height - 1, ly))
+      const srcY = Math.max(0, Math.min(sourceTexture.height - 1, rect.y + relY))
+      const dstY = placed.y + sheetGutter + ly
+      for (let lx = -sheetGutter; lx < rect.width + sheetGutter; lx += 1) {
+        const relX = Math.max(0, Math.min(rect.width - 1, lx))
+        const srcX = Math.max(0, Math.min(sourceTexture.width - 1, rect.x + relX))
+        const so = (srcY * sourceTexture.width + srcX) * 4
+        const doff = (dstY * layout.width + placed.x + sheetGutter + lx) * 4
+        pixels[doff] = sourceTexture.pixels[so]!
+        pixels[doff + 1] = sourceTexture.pixels[so + 1]!
+        pixels[doff + 2] = sourceTexture.pixels[so + 2]!
+        pixels[doff + 3] = sourceTexture.pixels[so + 3]!
+      }
+    }
+    const entry = args.faces.find((f) => f.face.id === island.faceId)!
+    const uvs = (entry.face as { uvs: Array<{ u: number; v: number }> }).uvs.map((uv) => ({
+      u: (placed.x + sheetGutter + (uv.u * sourceTexture.width - rect.x)) / layout.width,
+      v: (placed.y + sheetGutter + (uv.v * sourceTexture.height - rect.y)) / layout.height,
+    }))
+    remaps.set(island.faceId, { textureId: '', uvs, slot: islandIndex })
+    areaBefore += uvPolygonAreaPx((entry.face as { uvs: Array<{ u: number; v: number }> }).uvs, sourceTexture.width, sourceTexture.height)
+    areaAfter += uvPolygonAreaPx(uvs, layout.width, layout.height)
+  })
+  const sheetId = claimTextureId(args.document, `${sourceTexture.id}-bake-islands`)
+  for (const remap of remaps.values()) remap.textureId = sheetId
+  return {
+    texture: {
+      id: sheetId,
+      ownerPartId: islands[0]!.partId,
+      width: layout.width,
+      height: layout.height,
+      pixels,
+      kind: 'imported',
+      source: {
+        name: 'Normal bake isolated islands',
+        uri: null,
+        mimeType: 'image/png',
+        width: layout.width,
+        height: layout.height,
+        wrap: 'clamp',
+      },
+    },
+    remaps,
+    texelDensityRatio: areaBefore > 0 ? Math.sqrt(areaAfter / areaBefore) : 1,
+  }
+}
+
 function encodeNormalPng(pixels: Uint8ClampedArray, width: number, height: number): Uint8Array {
   const data = new Uint8Array(width * height * 3)
   for (let s = 0, t = 0; t < data.length; ) {
@@ -524,9 +1088,20 @@ export async function prepareNormalBakeCandidate(
       `Normal bake source upper bound is ${sourceTriangleUpper} triangles; the limit is ${limits.maxSourceTriangles}. Split the bake into smaller runs`,
     )
   }
+  const sourceMetaDraft: Array<{ partId: string; faceId: string; componentIndex: number }> = []
   for (const part of selection.sourceParts) {
     const world = worldTrianglesForPart(document, part)
-    if (world !== null) sourceChunks.push(world)
+    if (world !== null) {
+      sourceChunks.push(world)
+      const components = faceComponentIndexes(part)
+      for (const triangle of derivePartGeometry(part, document.materials).triangles) {
+        sourceMetaDraft.push({
+          partId: part.id,
+          faceId: triangle.faceId,
+          componentIndex: components.get(triangle.faceId) ?? 0,
+        })
+      }
+    }
   }
   const sourceTriangles = sourceChunks.reduce((sum, chunk) => sum + chunk.positions.length / 9, 0)
   if (sourceTriangles === 0) {
@@ -541,69 +1116,207 @@ export async function prepareNormalBakeCandidate(
     offset += chunk.positions.length
   }
 
-  // Receiver world triangles per page.
-  const worldByPart = new Map<string, THREE.Matrix4>()
-  const normalByPart = new Map<string, THREE.Matrix3>()
-  for (const { part } of selection.receiverFaces) {
-    if (!worldByPart.has(part.id)) {
-      const world = createPartWorldMatrix(part, document)
-      worldByPart.set(part.id, world)
-      normalByPart.set(part.id, restTransformNormalMatrix(world))
-    }
+  // ---- Page plans (8ya.3): reuse isolated pages, copy shared pages. ----
+  interface PagePlan {
+    sourceTextureId: string
+    targetTextureId: string
+    strategy: NormalBakePageStrategy
+    width: number
+    height: number
+    texelDensityRatio: number | null
   }
-  const pages: NormalBakeKernelRequest['pages'] = []
+  const receiverFaceIdSet = new Set(selection.receiverFaces.map((e) => e.face.id))
+  let workingDocument = document
+  const plans: PagePlan[] = []
+  const copyRemaps = new Map<string, FaceRemap>()
+  const copiedTextures: TextureRecord[] = []
   for (const texture of selection.pages.values()) {
-    const faces = selection.receiverFaces.filter((entry) => entry.face.textureId === texture.id)
-    const triangles = receiverTrianglesForPage(document, texture, faces, worldByPart, normalByPart)
-    if (triangles.length === 0) {
-      return reject(
-        'unsupported',
-        `Normal bake receiver page "${texture.id}" produced no triangles (degenerate geometry)`,
-      )
+    const sharers = selection.sharersByPage.get(texture.id) ?? []
+    if (sharers.length === 0) {
+      plans.push({
+        sourceTextureId: texture.id, targetTextureId: texture.id,
+        strategy: 'reuse', width: texture.width, height: texture.height,
+        texelDensityRatio: null,
+      })
+      continue
     }
-    pages.push({ textureId: texture.id, width: texture.width, height: texture.height, triangles })
+    const firstReceiver = selection.receiverFaces.find((e) => e.face.textureId === texture.id)
+    const cloneId = claimTextureId(document, `${texture.id}-bake-copy`)
+    copiedTextures.push({
+      ...texture,
+      id: cloneId,
+      ownerPartId: firstReceiver?.part.id ?? texture.ownerPartId,
+      pixels: texture.pixels.slice(),
+      ...(texture.normalMap === undefined
+        ? {}
+        : { normalMap: cloneTextureNormalMap(texture.normalMap) }),
+      ...(texture.source === undefined ? {} : { source: { ...texture.source } }),
+      layout: undefined,
+    })
+    for (const entry of selection.receiverFaces) {
+      if (entry.face.textureId === texture.id) {
+        copyRemaps.set(entry.face.id, { textureId: cloneId })
+      }
+    }
+    plans.push({
+      sourceTextureId: texture.id, targetTextureId: cloneId,
+      strategy: 'copy-page', width: texture.width, height: texture.height,
+      texelDensityRatio: 1,
+    })
+  }
+  if (copiedTextures.length > 0) {
+    workingDocument = remapReceiverFaces(document, copyRemaps)
+    workingDocument = {
+      ...workingDocument,
+      textures: [...workingDocument.textures, ...copiedTextures],
+    }
   }
 
-  const request: NormalBakeKernelRequest = {
-    type: 'geometry-normal-bake',
-    requestId: nextCandidateId,
-    projectionDistance: input.projectionDistance,
-    supersample,
-    gutter,
-    sourcePositions,
-    sourceNormals,
-    pages,
-  }
-  const estimateError = estimateNormalBakeWork(request, limits)
-  if (estimateError !== null) {
-    const code: NormalBakeErrorCode =
-      estimateError.includes('limit is') || estimateError.includes('limit')
-        ? 'budget-exceeded'
-        : 'invalid-input'
-    return reject(code, estimateError)
-  }
-
-  if (input.signal?.aborted) {
-    return reject('cancelled', 'Normal bake was cancelled')
+  const buildKernelPages = (
+    doc: ProjectDocument,
+  ): { pages: NormalBakeKernelRequest['pages'] } | NormalBakeCandidateResult => {
+    const worldByPart = new Map<string, THREE.Matrix4>()
+    const normalByPart = new Map<string, THREE.Matrix3>()
+    const entries: Array<{ part: PartRecord; face: Face }> = []
+    for (const part of doc.parts) {
+      for (const face of part.mesh.faces) {
+        if (receiverFaceIdSet.has(face.id)) entries.push({ part, face })
+      }
+    }
+    for (const { part } of entries) {
+      if (!worldByPart.has(part.id)) {
+        const world = createPartWorldMatrix(part, doc)
+        worldByPart.set(part.id, world)
+        normalByPart.set(part.id, restTransformNormalMatrix(world))
+      }
+    }
+    const pages: NormalBakeKernelRequest['pages'] = []
+    for (const plan of plans) {
+      const texture = doc.textures.find((t) => t.id === plan.targetTextureId)
+      if (texture === undefined) {
+        return reject('invalid-input', `Normal bake target page "${plan.targetTextureId}" does not exist`)
+      }
+      const faces = entries.filter((entry) => entry.face.textureId === plan.targetTextureId)
+      const triangles = receiverTrianglesForPage(doc, texture, faces, worldByPart, normalByPart)
+      if (triangles.length === 0) {
+        return reject(
+          'unsupported',
+          `Normal bake receiver page "${plan.targetTextureId}" produced no triangles (degenerate geometry)`,
+        )
+      }
+      pages.push({ textureId: plan.targetTextureId, width: plan.width, height: plan.height, triangles })
+    }
+    return { pages }
   }
 
   const runBake = input.runBake ?? runNormalBake
-  const handle = runBake(request, {
-    signal: input.signal,
-    timeoutMs: input.timeoutMs,
-    limits,
-    workerFactory: input.workerFactory,
-  })
-  const result = await handle.promise
+  const runKernel = async (
+    pages: NormalBakeKernelRequest['pages'],
+  ): Promise<NormalBakeKernelResult> => {
+    const request: NormalBakeKernelRequest = {
+      type: 'geometry-normal-bake',
+      requestId: nextCandidateId,
+      projectionDistance: input.projectionDistance,
+      supersample,
+      gutter,
+      // Slice per run: the worker transfer detaches transferred buffers,
+      // and the caller still needs its page/source arrays afterwards
+      // (receiver surface stats for eligibility, plus a possible retry).
+      sourcePositions: sourcePositions.slice(),
+      sourceNormals: sourceNormals.slice(),
+      pages: pages.map((page) => ({ ...page, triangles: page.triangles.slice() })),
+      reportSourceUsage: true,
+    }
+    const estimateError = estimateNormalBakeWork(request, limits)
+    if (estimateError !== null) {
+      const code: NormalBakeErrorCode =
+        estimateError.includes('limit is') || estimateError.includes('limit')
+          ? 'budget-exceeded'
+          : 'invalid-input'
+      return { ok: false, code, message: estimateError }
+    }
+    if (input.signal?.aborted) {
+      return { ok: false, code: 'cancelled', message: 'Normal bake was cancelled' }
+    }
+    const handle = runBake(request, {
+      signal: input.signal,
+      timeoutMs: input.timeoutMs,
+      limits,
+      workerFactory: input.workerFactory,
+    })
+    return handle.promise
+  }
+
+  const firstBuilt = buildKernelPages(workingDocument)
+  if (!('pages' in firstBuilt)) return firstBuilt
+  let finalPages = firstBuilt.pages
+  let result = await runKernel(finalPages)
   if (input.signal?.aborted) {
     return reject('cancelled', 'Normal bake was cancelled')
+  }
+
+  // Incompatible overlap on a page: isolate that page's receivers onto
+  // padded islands (8ya.3) and retry once. Equivalent overlap already
+  // passed inside the kernel.
+  if (!result.ok && result.code === 'conflict' && result.pages !== undefined) {
+    const conflictedIds = new Set(
+      result.pages.filter((s) => s.conflictTexels > 0).map((s) => s.textureId),
+    )
+    if (conflictedIds.size > 0) {
+      for (const plan of plans) {
+        if (!conflictedIds.has(plan.targetTextureId)) continue
+        const sourceTexture = selection.pages.get(plan.sourceTextureId)!
+        const faces: Array<{ part: PartRecord; face: Face }> = []
+        for (const part of workingDocument.parts) {
+          for (const face of part.mesh.faces) {
+            if (face.textureId === plan.targetTextureId && receiverFaceIdSet.has(face.id)) {
+              faces.push({ part, face })
+            }
+          }
+        }
+        const sheet = buildIsolatedSheet({
+          document: workingDocument,
+          sourceTexture,
+          faces,
+          gutter,
+          maxPixels: limits.maxOutputTexels,
+        })
+        if ('error' in sheet) {
+          return reject('budget-exceeded', sheet.error)
+        }
+        if (sheet.texelDensityRatio < 0.5 || sheet.texelDensityRatio > 2) {
+          return reject(
+            'unsupported',
+            `Normal bake isolated islands for page "${plan.sourceTextureId}" would change texel density by ${sheet.texelDensityRatio.toFixed(2)}x; refusing to resample the receiver paint`,
+          )
+        }
+        workingDocument = remapReceiverFaces(workingDocument, sheet.remaps)
+        workingDocument = {
+          ...workingDocument,
+          textures: [...workingDocument.textures, sheet.texture],
+        }
+        plan.targetTextureId = sheet.texture.id
+        plan.strategy = 'isolated-islands'
+        plan.width = sheet.texture.width
+        plan.height = sheet.texture.height
+        plan.texelDensityRatio = sheet.texelDensityRatio
+      }
+      const rebuilt = buildKernelPages(workingDocument)
+      if (!('pages' in rebuilt)) return rebuilt
+      finalPages = rebuilt.pages
+      result = await runKernel(finalPages)
+      if (input.signal?.aborted) {
+        return reject('cancelled', 'Normal bake was cancelled')
+      }
+    }
   }
   if (!result.ok) {
     return reject(result.code, result.message)
   }
 
   const strength = input.strength ?? TEXTURE_NORMAL_MAP_DEFAULT_STRENGTH
-  let candidateDocument = document
+  let candidateDocument = workingDocument
+  const planByTarget = new Map(plans.map((p) => [p.targetTextureId, p] as const))
   const pageSummaries: NormalBakePageSummary[] = []
   for (const page of result.pages) {
     const png = encodeNormalPng(page.pixels, page.width, page.height)
@@ -612,9 +1325,13 @@ export async function prepareNormalBakeCandidate(
     } catch (error) {
       return reject('invalid-input', error instanceof Error ? error.message : String(error))
     }
-    const texture = selection.pages.get(page.textureId)!
+    const plan = planByTarget.get(page.textureId)!
+    const texture = selection.pages.get(plan.sourceTextureId)!
     pageSummaries.push({
       textureId: page.textureId,
+      sourceTextureId: plan.sourceTextureId,
+      strategy: plan.strategy,
+      sharedWithPartIds: [...(selection.sharersByPage.get(plan.sourceTextureId) ?? [])],
       width: page.width,
       height: page.height,
       receiverTriangles: page.stats.receiverTriangles,
@@ -623,12 +1340,40 @@ export async function prepareNormalBakeCandidate(
       missTexels: page.stats.missTexels,
       gutterTexels: page.stats.gutterTexels,
       conflictTexels: page.stats.conflictTexels,
+      equivalentOverlapTexels: page.stats.equivalentOverlapTexels,
       ambiguousSamples: page.stats.ambiguousSamples,
       textureBytes: png.length,
       gpuBytes: page.width * page.height * 4,
       replacesExistingNormalLayer: texture.normalMap !== undefined,
+      texelDensityRatio: plan.texelDensityRatio,
     })
   }
+
+  // Source coverage + removal eligibility (8ya.3).
+  const sourceMeta: SourceTriangleMeta[] = sourceMetaDraft.map((draft, index) => {
+    const area = index * 9 + 8 < sourcePositions.length
+      ? triangleAreaXZ(sourcePositions, index * 9)
+      : 0
+    return { ...draft, area, degenerate: !(area > 1e-12) }
+  })
+  const mappedTexelsTotal = pageSummaries.reduce((s, p) => s + p.mappedTexels, 0)
+  const eligibility = evaluateEligibility({
+    document,
+    keyed: selection.keyed,
+    sourcePartIds: input.sourcePartIds,
+    sourceMeta,
+    sourcePositions,
+    used: result.usedSourceTriangleIndices !== undefined
+      ? new Set(result.usedSourceTriangleIndices)
+      : null,
+    ambiguous: result.ambiguousSourceTriangleIndices !== undefined
+      ? new Set(result.ambiguousSourceTriangleIndices)
+      : null,
+    receiver: receiverSurfaceStats(finalPages),
+    mappedTexels: mappedTexelsTotal,
+    projectionDistance: input.projectionDistance,
+    viewState: input.viewState,
+  })
 
   const candidate: NormalBakeCandidate = {
     id: nextCandidateId++,
@@ -648,27 +1393,56 @@ export async function prepareNormalBakeCandidate(
       strength,
       totalTextureBytes: pageSummaries.reduce((sum, page) => sum + page.textureBytes, 0),
       totalGpuBytes: pageSummaries.reduce((sum, page) => sum + page.gpuBytes, 0),
+      receiverCoverage: {
+        mappedTexels: mappedTexelsTotal,
+        hitTexels: pageSummaries.reduce((s, p) => s + p.hitTexels, 0),
+        missTexels: pageSummaries.reduce((s, p) => s + p.missTexels, 0),
+        conflictTexels: pageSummaries.reduce((s, p) => s + p.conflictTexels, 0),
+        equivalentOverlapTexels: pageSummaries.reduce((s, p) => s + p.equivalentOverlapTexels, 0),
+        gutterTexels: pageSummaries.reduce((s, p) => s + p.gutterTexels, 0),
+        ambiguousSamples: pageSummaries.reduce((s, p) => s + p.ambiguousSamples, 0),
+      },
+      sourceCoverage: {
+        triangles: result.sourceTriangles,
+        usedTriangles: result.sourceTrianglesUsed,
+        degenerateTriangles: result.degenerateSourceTriangles,
+        ambiguousTriangles: result.ambiguousSourceTriangleIndices?.length ?? 0,
+      },
+      eligibility,
     },
   }
   return { ok: true, candidate }
 }
 
 export type NormalBakeCommitResult =
-  | { applied: true; candidateId: number }
+  | { applied: true; candidateId: number; removedPartIds: string[] }
   | { applied: false; kind: 'stale' | 'already-committed' | 'blocked'; message: string }
+
+export interface NormalBakeCommitOptions {
+  getGeneration?: () => number
+  isCurrent?: () => boolean
+  /** Explicit eligible source parts to remove in this same commit (8ya.3). */
+  removePartIds?: readonly string[]
+  /** Fresh view state rechecked for locked/hidden removal targets. */
+  getViewState?: () => PartViewState | undefined
+}
 
 /**
  * Commit a prepared candidate exactly once, synchronously re-verifying
  * that the session still holds the snapshot (and pins) the bake was
  * prepared against. Any drift leaves document and history untouched.
+ * Explicit `removePartIds` are validated against the candidate's
+ * eligibility report (and fresh lock/keyed/linked state) before
+ * anything is staged: an ineligible id rejects the whole transaction
+ * (maps and parts untouched, candidate retained for a maps-only retry).
+ * On success the maps, any UV/texture isolation, and the removals land
+ * in ONE `EditorSession.apply`, so one undo restores the pre-bake
+ * document exactly.
  */
 export function commitNormalBakeCandidate(
   session: EditorSession,
   candidate: NormalBakeCandidate,
-  options?: {
-    getGeneration?: () => number
-    isCurrent?: () => boolean
-  },
+  options?: NormalBakeCommitOptions,
 ): NormalBakeCommitResult {
   if (committedCandidateIds.has(candidate.id)) {
     return { applied: false, kind: 'already-committed', message: 'Normal bake candidate was already committed' }
@@ -688,9 +1462,65 @@ export function commitNormalBakeCandidate(
   if (options?.isCurrent !== undefined && !options.isCurrent()) {
     return { applied: false, kind: 'stale', message: 'Normal bake discarded · the project changed while baking · nothing applied' }
   }
+
+  const removePartIds = options?.removePartIds ?? []
+  if (new Set(removePartIds).size !== removePartIds.length) {
+    return { applied: false, kind: 'blocked', message: 'Normal bake removal list contains duplicate parts · nothing applied' }
+  }
+  const sourceIds = new Set(candidate.summary.sourcePartIds)
+  const eligibilityByPart = new Map(
+    candidate.summary.eligibility.parts.map((row) => [row.partId, row] as const),
+  )
+  const viewState = options?.getViewState?.()
+  const keyedNow = directlyKeyedPartIds(candidate.baseDocument)
+  const linkedNow = linkedNodeIds(candidate.baseDocument)
+  for (const partId of removePartIds) {
+    if (!sourceIds.has(partId)) {
+      return { applied: false, kind: 'blocked', message: `Normal bake cannot remove "${partId}": it is not a bake source part · nothing applied` }
+    }
+    const part = candidate.baseDocument.parts.find((p) => p.id === partId)
+    const name = part?.name ?? partId
+    if (viewState !== undefined && viewState.lockedPartIds.has(partId)) {
+      return { applied: false, kind: 'blocked', message: `Normal bake cannot remove "${name}": it is locked · nothing applied` }
+    }
+    if (viewState !== undefined && viewState.hiddenPartIds.has(partId)) {
+      return { applied: false, kind: 'blocked', message: `Normal bake cannot remove "${name}": it is hidden · nothing applied` }
+    }
+    if (part !== undefined && (keyedNow.has(partId) || ancestorGroupIds(candidate.baseDocument, part).some((id) => keyedNow.has(id)))) {
+      return { applied: false, kind: 'blocked', message: `Normal bake cannot remove "${name}": it is animated (keyed) · nothing applied` }
+    }
+    if (part !== undefined && (linkedNow.has(partId) || ancestorGroupIds(candidate.baseDocument, part).some((id) => linkedNow.has(id)))) {
+      return { applied: false, kind: 'blocked', message: `Normal bake cannot remove "${name}": it is a linked instance · nothing applied` }
+    }
+    const row = eligibilityByPart.get(partId)
+    if (row === undefined || !row.eligible) {
+      const reasons = row !== undefined && row.reasons.length > 0
+        ? row.reasons.join(', ')
+        : 'missing-projection'
+      return {
+        applied: false,
+        kind: 'blocked',
+        message: `Normal bake cannot remove "${name}": not eligible for scatter replacement (${reasons}); the part is retained and nothing was applied`,
+      }
+    }
+  }
+
+  let finalDocument = candidate.document
+  try {
+    for (const partId of removePartIds) {
+      finalDocument = deleteNode(finalDocument, partId)
+    }
+  } catch (error) {
+    return {
+      applied: false,
+      kind: 'blocked',
+      message: error instanceof Error ? error.message : 'unknown normal bake removal error',
+    }
+  }
+
   let applied = false
   try {
-    applied = session.apply(() => candidate.document)
+    applied = session.apply(() => finalDocument)
   } catch (error) {
     return {
       applied: false,
@@ -702,7 +1532,7 @@ export function commitNormalBakeCandidate(
     return { applied: false, kind: 'blocked', message: 'Normal bake made no document change' }
   }
   committedCandidateIds.add(candidate.id)
-  return { applied: true, candidateId: candidate.id }
+  return { applied: true, candidateId: candidate.id, removedPartIds: [...removePartIds] }
 }
 
 export interface NormalBakeActionInput extends Omit<NormalBakeCandidateInput, 'document' | 'revision' | 'generation'> {
@@ -801,6 +1631,8 @@ export function startNormalBakeAction(input: NormalBakeActionInput): NormalBakeA
       const commit = commitNormalBakeCandidate(session, prepared.candidate, {
         getGeneration: input.getProjectGeneration,
         isCurrent: input.isCurrent,
+        removePartIds: input.removePartIds,
+        getViewState: input.getViewState,
       })
       if (!commit.applied) {
         const kind = commit.kind === 'stale' ? 'stale' : commit.kind === 'blocked' ? 'blocked' : 'failed'
@@ -820,7 +1652,7 @@ export function startNormalBakeAction(input: NormalBakeActionInput): NormalBakeA
         },
         candidateId: prepared.candidate.id,
         summary: prepared.candidate.summary,
-        status: `Baked geometry detail into ${pages.length} normal page${pages.length === 1 ? '' : 's'} · ${pages.reduce((sum, page) => sum + page.hitTexels, 0)} hit texels · Cmd/Ctrl+Z to undo`,
+        status: `Baked geometry detail into ${pages.length} normal page${pages.length === 1 ? '' : 's'} · ${pages.reduce((sum, page) => sum + page.hitTexels, 0)} hit texels${commit.removedPartIds.length > 0 ? ` · removed ${commit.removedPartIds.length} source part${commit.removedPartIds.length === 1 ? '' : 's'}` : ''} · Cmd/Ctrl+Z to undo`,
       })
     } catch (error) {
       return finish({

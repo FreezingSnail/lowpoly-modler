@@ -44,6 +44,11 @@ export interface BakeStatusLike {
   summary?: {
     totals?: Record<string, number | boolean>
     pages?: Array<Record<string, unknown>>
+    eligibility?: {
+      eligibleRemovalPartIds?: string[]
+      retainedPartIds?: string[]
+      parts?: Array<{ partId?: unknown; eligible?: unknown; reasons?: unknown }>
+    } | null
   } | null
 }
 
@@ -59,7 +64,9 @@ export function describeBakeStatus(status: BakeStatusLike): string {
     const misses = Number(totals.missTexels ?? 0)
     const conflicts = Number(totals.conflictTexels ?? 0)
     const bytes = Number(totals.textureBytes ?? 0)
-    return `Bake ready · ${hits} hit texels · ${misses} missed · ${conflicts} conflicts · ${bytes} texture bytes`
+    const eligible = status.summary?.eligibility?.eligibleRemovalPartIds ?? []
+    const retained = status.summary?.eligibility?.retainedPartIds ?? []
+    return `Bake ready · ${hits} hit texels · ${misses} missed · ${conflicts} conflicts · ${bytes} texture bytes · ${eligible.length} removable · ${retained.length} retained`
   }
   if (status.error && typeof status.error.message === 'string') {
     return `Normal bake ${state} · ${status.error.message}`

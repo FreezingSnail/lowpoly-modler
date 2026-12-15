@@ -2229,9 +2229,14 @@ selection commit identical normal pages.
   `projectionDistance`, and optional `normalStrength` (0–4, default 1),
   `replaceExistingNormalLayer`, `supersample` and `gutter`. It pins the
   committed document and generation and returns an opaque `jobId`.
-  Receivers must be lit and UV-mapped on pages referenced only by the
-  selected receiver faces; shared pages, keyed/linked/hidden/locked
-  parts and over-budget geometry reject typed before allocation.
+  Receivers must be lit and UV-mapped. A page shared with other faces is
+  copied with only the selected bindings remapped, so sharer paint,
+  material, roughness and relief are preserved byte-exactly; equivalent
+  UV overlap (agreeing surface samples and resulting normals) is
+  allowed, and incompatible overlap is isolated onto padded UV islands
+  with 1:1 colour reprojection and texel-density checks. Keyed, linked,
+  hidden and locked selections and over-budget geometry reject typed
+  before allocation.
 - `status` (by `jobId` and/or `candidateId`) reports `running` with its
   stage, a typed `error`, or `ready` with a bounded summary: per-page
   hit/miss/conflict/gutter texels, projected source/receiver triangle
@@ -2242,18 +2247,25 @@ selection commit identical normal pages.
 - `commit` accepts the ready `candidateId`, `baseRevision`, and
   optional explicit `removePartIds`. It rechecks generation, revision,
   candidate and write guards and publishes one undoable normal edit
-  (verify with a `relief-pages` inspection; Undo restores the previous
-  maps). Repeating a completed commit — for example after a lost
-  response — returns the recorded outcome without re-applying it.
-  Source removal is not supported yet: a non-empty `removePartIds`
-  fails typed `removal-unsupported` with the candidate retained, so
-  commit maps alone until scatter replacement ships.
+  (verify with a `relief-pages` inspection; one Undo restores the
+  pre-bake maps, textures and removed parts together). The ready
+  summary reports per-part removal eligibility measured per connected
+  source component (coverage, missing/ambiguous/sub-texel projection,
+  out-of-range, silhouette-forming, substantial height, and
+  locked/hidden/keyed/linked protection). Naming an eligible part
+  removes it in the same commit; naming an ineligible part fails typed
+  `ineligible-removal`, applies nothing, and retains the candidate —
+  commit maps alone, or an eligible subset, instead. Repeating a
+  completed commit — for example after a lost response — returns the
+  recorded outcome without re-applying it.
 
 Compare before committing with `render_scene`: pass the ready
 `bakeCandidateId` (same camera/light configuration as the before
-render), optionally `hidePartIds` for the proposed-removal parts and a
-world-space `lightDirection` override to swap the light between
-captures. The candidate render never mutates the committed document.
+render), optionally `removePartIds` for eligible proposed removals
+(only eligible parts are hidden; any other id fails typed) or the
+generic `hidePartIds`, and a world-space `lightDirection` override to
+swap the light between captures. The candidate render never mutates
+the committed document.
 Any scene edit or project replacement invalidates running and ready
 candidates; every failure leaves the project untouched.
 

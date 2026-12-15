@@ -14,10 +14,11 @@
  *
  * Any committed scene edit or project replacement invalidates running
  * and ready jobs (session subscription + pin rechecks): buffers are
- * released and the project/history stay exactly as they were. Removal
- * of source parts is contract-plumbed but not yet supported (8ya.3 owns
- * scatter-removal eligibility); a commit naming `removePartIds` fails
- * typed with the candidate retained, and maps-only commits work now.
+ * released and the project/history stay exactly as they were. A commit
+ * may name explicit eligible `removePartIds` (8ya.3): the maps, any
+ * UV/texture isolation, and those part removals publish in one undoable
+ * transaction. Naming an ineligible part rejects the whole commit
+ * typed with the candidate retained for a maps-only retry.
  */
 
 import type { ProjectDocument } from './document'
@@ -59,7 +60,7 @@ export type NormalBakeJobErrorCode =
   | 'unknown-job'
   | 'unknown-candidate'
   | 'already-committed'
-  | 'removal-unsupported'
+  | 'ineligible-removal'
   | 'expired'
   | 'cancelled'
   | string
@@ -73,6 +74,7 @@ export interface NormalBakeJobSummaryTotals {
   hitTexels: number
   missTexels: number
   conflictTexels: number
+  equivalentOverlapTexels: number
   gutterTexels: number
   ambiguousSamples: number
   textureBytes: number
@@ -80,18 +82,32 @@ export interface NormalBakeJobSummaryTotals {
   replacesExistingNormalLayer: boolean
 }
 
+export interface NormalBakePartEligibilitySummary {
+  partId: string
+  eligible: boolean
+  reasons: string[]
+  coverageRatio: number
+  triangles: number
+  coveredTriangles: number
+  componentCount: number
+  ineligibleComponentCount: number
+}
+
 export interface NormalBakeEligibilitySummary {
-  /** Source parts proposed/eligible for removal in a later slice (8ya.3). */
+  /** Source parts eligible for explicit removal in the commit (8ya.3). */
   eligibleRemovalPartIds: string[]
-  /** Source parts retained by a maps-only commit. */
+  /** Source parts retained: ineligible, or simply not named for removal. */
   retainedPartIds: string[]
-  removalSupported: false
+  removalSupported: boolean
+  parts: NormalBakePartEligibilitySummary[]
 }
 
 export interface NormalBakeReadySummary {
   pages: NormalBakeSummary['pages']
   totals: NormalBakeJobSummaryTotals
   eligibility: NormalBakeEligibilitySummary
+  receiverCoverage: NormalBakeSummary['receiverCoverage']
+  sourceCoverage: NormalBakeSummary['sourceCoverage']
   sourcePartIds: string[]
   receiverFaceIds: string[]
   projectionDistance: number
@@ -165,6 +181,7 @@ function summarize(candidate: NormalBakeCandidate): NormalBakeReadySummary {
       hitTexels: sum((p) => p.hitTexels),
       missTexels: sum((p) => p.missTexels),
       conflictTexels: sum((p) => p.conflictTexels),
+      equivalentOverlapTexels: sum((p) => p.equivalentOverlapTexels),
       gutterTexels: sum((p) => p.gutterTexels),
       ambiguousSamples: sum((p) => p.ambiguousSamples),
       textureBytes: summary.totalTextureBytes,
@@ -172,10 +189,22 @@ function summarize(candidate: NormalBakeCandidate): NormalBakeReadySummary {
       replacesExistingNormalLayer: summary.pages.some((p) => p.replacesExistingNormalLayer),
     },
     eligibility: {
-      eligibleRemovalPartIds: [],
-      retainedPartIds: [...summary.sourcePartIds],
-      removalSupported: false,
+      eligibleRemovalPartIds: [...summary.eligibility.eligibleRemovalPartIds],
+      retainedPartIds: [...summary.eligibility.retainedPartIds],
+      removalSupported: true,
+      parts: summary.eligibility.parts.map((row) => ({
+        partId: row.partId,
+        eligible: row.eligible,
+        reasons: [...row.reasons],
+        coverageRatio: row.coverageRatio,
+        triangles: row.triangles,
+        coveredTriangles: row.coveredTriangles,
+        componentCount: row.componentCount,
+        ineligibleComponentCount: row.ineligibleComponentCount,
+      })),
     },
+    receiverCoverage: { ...summary.receiverCoverage },
+    sourceCoverage: { ...summary.sourceCoverage },
     sourcePartIds: [...summary.sourcePartIds],
     receiverFaceIds: [...summary.receiverFaceIds],
     projectionDistance: summary.projectionDistance,
@@ -609,16 +638,30 @@ export class NormalBakeJobRegistry {
         )
       }
     }
-    if (removePartIds.length > 0) {
-      // 8ya.3 owns scatter-removal eligibility; until then a removal
-      // commit is a typed no-op rejection with the candidate retained.
-      return {
-        ...failure(
-          'removal-unsupported',
-          'Removing baked source parts is not supported yet; commit the maps alone or retry after scatter replacement ships.',
-        ),
-        candidateId,
-        jobId: job.jobId,
+    // Eligibility (8ya.3): every named part must be an eligible bake
+    // source in the candidate report. Ineligible ids reject the whole
+    // transaction typed, with the candidate retained for a maps-only
+    // (or eligible-subset) retry. Fresh lock state is rechecked in
+    // `commitNormalBakeCandidate` against the current view state.
+    if (removePartIds.length > 0 && job.summary !== null) {
+      const eligibilityByPart = new Map(
+        job.summary.eligibility.parts.map((row) => [row.partId, row] as const),
+      )
+      for (const partId of removePartIds) {
+        const row = eligibilityByPart.get(partId)
+        if (row === undefined || !row.eligible) {
+          const reasons = row !== undefined && row.reasons.length > 0
+            ? row.reasons.join(', ')
+            : 'missing-projection'
+          return {
+            ...failure(
+              'ineligible-removal',
+              `bake_surface_normals commit cannot remove "${partId}": not eligible for scatter replacement (${reasons}); the part is retained and nothing was applied.`,
+            ),
+            candidateId,
+            jobId: job.jobId,
+          }
+        }
       }
     }
 
@@ -656,12 +699,20 @@ export class NormalBakeJobRegistry {
           session.revision === job.revision &&
           session.generation === job.generation &&
           this.#hostGeneration() === job.hostGeneration,
+        removePartIds,
+        getViewState: () => this.#deps.getViewState?.(),
       })
     } finally {
       this.#committing -= 1
     }
     if (!commit.applied) {
-      const code = commit.kind === 'stale' ? 'stale-revision' : commit.kind === 'already-committed' ? 'already-committed' : 'blocked'
+      const code = commit.kind === 'stale'
+        ? 'stale-revision'
+        : commit.kind === 'already-committed'
+          ? 'already-committed'
+          : /cannot remove/.test(commit.message)
+            ? 'ineligible-removal'
+            : 'blocked'
       return { ...failure(code, commit.message), candidateId, jobId: job.jobId }
     }
     const outcome: Record<string, unknown> = {
@@ -672,7 +723,7 @@ export class NormalBakeJobRegistry {
       jobId: job.jobId,
       revision: session.revision,
       generation: session.generation,
-      removedPartIds: [],
+      removedPartIds: [...removePartIds],
       summary: job.summary,
     }
     job.committedOutcome = outcome

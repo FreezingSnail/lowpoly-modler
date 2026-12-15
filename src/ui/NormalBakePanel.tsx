@@ -2,7 +2,7 @@
  * Desktop normal-bake panel (8ya.2): source/receiver picks, cancellable
  * preview through the shared live-API registry, fixed-camera before/
  * after comparison under two light directions, and guarded commit
- * (maps alone, or maps + explicit removals once 8ya.3 lands).
+ * (maps alone, or maps + explicit eligible removals in one undo step).
  *
  * This panel calls `api.bakeSurfaceNormals` / `api.renderScene` — the
  * exact dispatchers behind MCP `bake_surface_normals` / `render_scene` —
@@ -130,7 +130,7 @@ export default function NormalBakePanel({
     const after = await api.renderScene({
       ...base,
       bakeCandidateId: candidateId,
-      ...(removeIds.length === 0 ? {} : { hidePartIds: removeIds }),
+      ...(removeIds.length === 0 ? {} : { removePartIds: removeIds }),
     })
     if (after.ok) {
       setAfterUrl(`data:image/png;base64,${after.png}`)
@@ -316,7 +316,7 @@ export default function NormalBakePanel({
             </button>
           </div>
           <span className="panel-hint" data-bake-removal-note="">
-            Removals are reported retained until scatter replacement ships; maps commit alone.
+            Only eligible parts can be removed with the maps (one undo restores both); ineligible detail stays and is reported.
           </span>
         </>
       )}

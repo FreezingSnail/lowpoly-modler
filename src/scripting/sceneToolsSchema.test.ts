@@ -209,7 +209,9 @@ describe('MCP scene tool schema', () => {
       maximum: 4,
     })
     expect(bake.description).toContain('without re-applying')
-    expect(bake.description).toContain('removal-unsupported')
+    expect(bake.description).toContain('ineligible-removal')
+    expect(bake.description).not.toContain('removal-unsupported')
+    expect(bake.description).not.toContain('not supported yet')
     expect(bake.description).toContain('bakeCandidateId')
   })
 
@@ -430,6 +432,7 @@ describe('MCP scene tool schema', () => {
       'frames',
       'bakeCandidateId',
       'hidePartIds',
+      'removePartIds',
       'lightDirection',
     ])
     expect(object(properties.baseRevision)).toMatchObject({

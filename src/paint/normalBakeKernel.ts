@@ -93,6 +93,12 @@ export interface NormalBakeKernelRequest {
   /** World corner normals (interpolated at hits), 9 floats per triangle. */
   sourceNormals: Float32Array
   pages: NormalBakePageRequest[]
+  /**
+   * When true, the result also lists the source triangle indices that were
+   * hit (used) and hit ambiguously, for source-coverage eligibility (8ya.3).
+   * Sorted ascending; omitted (empty) otherwise.
+   */
+  reportSourceUsage?: boolean
 }
 
 export interface NormalBakePageStats {
@@ -106,6 +112,9 @@ export interface NormalBakePageStats {
   missTexels: number
   gutterTexels: number
   conflictTexels: number
+  /** Texels shared by >1 receiver face whose surface samples and resulting
+   * tangent normals agreed (equivalent overlap, 8ya.3). */
+  equivalentOverlapTexels: number
   ambiguousSamples: number
   samples: number
 }
@@ -125,6 +134,9 @@ export type NormalBakeKernelResult =
       sourceTrianglesUsed: number
       degenerateSourceTriangles: number
       ambiguousSamples: number
+      /** Present only when `reportSourceUsage` was set (8ya.3 coverage). */
+      usedSourceTriangleIndices?: number[]
+      ambiguousSourceTriangleIndices?: number[]
     }
   | {
       ok: false
@@ -507,6 +519,12 @@ interface PageAccum {
   hit: Uint8Array
   owner: Int32Array
   conflict: Uint8Array
+  /** First-owner surface-sample position sum/count (equivalent-overlap check). */
+  posSumX: Float32Array
+  posSumY: Float32Array
+  posSumZ: Float32Array
+  posCount: Uint32Array
+  equivalent: Uint8Array
 }
 
 /**
@@ -547,6 +565,7 @@ export function bakeNormalsKernel(
   const scratch: ClosestHit = { distanceSq: 0, w0: 0, w1: 0, w2: 0 }
   const hit: NearestHit = { index: -1, distance: 0, w0: 0, w1: 0, w2: 0, ambiguous: false }
   const usedSource = new Uint8Array(Math.max(1, index.count))
+  const ambiguousSource = new Uint8Array(Math.max(1, index.count))
   let ambiguousTotal = 0
 
   const outPages: NormalBakeKERNELPage[] = []
@@ -569,6 +588,11 @@ export function bakeNormalsKernel(
       hit: new Uint8Array(texelCount),
       owner: new Int32Array(texelCount),
       conflict: new Uint8Array(texelCount),
+      posSumX: new Float32Array(texelCount),
+      posSumY: new Float32Array(texelCount),
+      posSumZ: new Float32Array(texelCount),
+      posCount: new Uint32Array(texelCount),
+      equivalent: new Uint8Array(texelCount),
     }
     const stats: NormalBakePageStats = {
       textureId: page.textureId,
@@ -581,6 +605,7 @@ export function bakeNormalsKernel(
       missTexels: 0,
       gutterTexels: 0,
       conflictTexels: 0,
+      equivalentOverlapTexels: 0,
       ambiguousSamples: 0,
       samples: 0,
     }
@@ -625,6 +650,16 @@ export function bakeNormalsKernel(
       let gnz = e1x * e2y - e1y * e2x
       const gl = Math.hypot(gnx, gny, gnz)
       if (gl > 1e-12) { gnx /= gl; gny /= gl; gnz /= gl } else { gnx = 0; gny = 0; gnz = 1 }
+      // World-space texel diagonal for equivalent-overlap surface-sample
+      // tolerance (8ya.3): coincident surfaces sampled at different
+      // sub-texel offsets stay within about one texel diagonal.
+      const texelDiag = Math.max(
+        1e-3,
+        Math.hypot(
+          Math.hypot(rawTx, rawTy, rawTz) / width,
+          Math.hypot(rawBx, rawBy, rawBz) / height,
+        ),
+      )
 
       const xMin = Math.max(0, Math.floor(Math.min(u0, u1, u2) * width))
       const xMax = Math.min(width - 1, Math.floor(Math.max(u0, u1, u2) * width))
@@ -645,16 +680,35 @@ export function bakeNormalsKernel(
               if (bw0 < -1e-9 || bw1 < -1e-9 || bw2 < -1e-9) continue
               stats.samples += 1
               const ownerMark = faceOrdinal + 1
+              const isDifferentOwner =
+                accum.owner[texel] !== 0 && accum.owner[texel] !== ownerMark
               if (accum.owner[texel] === 0) {
                 accum.owner[texel] = ownerMark
-              } else if (accum.owner[texel] !== ownerMark) {
-                accum.conflict[texel] = 1
-                continue
               }
               accum.inside[texel] = 1
               const wx = bw0 * p0x + bw1 * p1x + bw2 * p2x
               const wy = bw0 * p0y + bw1 * p1y + bw2 * p2y
               const wz = bw0 * p0z + bw1 * p1z + bw2 * p2z
+              if (!isDifferentOwner) {
+                accum.posSumX[texel] = accum.posSumX[texel]! + wx
+                accum.posSumY[texel] = accum.posSumY[texel]! + wy
+                accum.posSumZ[texel] = accum.posSumZ[texel]! + wz
+                accum.posCount[texel] = accum.posCount[texel]! + 1
+              } else {
+                // Equivalent overlap (8ya.3): a second face may share this
+                // texel only when its surface sample agrees with the first
+                // owner's average surface sample (within ~one texel
+                // diagonal) — checked against resulting normals below.
+                // Surface samples that disagree are incompatible.
+                const count = Math.max(1, accum.posCount[texel]!)
+                const dx = wx - accum.posSumX[texel]! / count
+                const dy = wy - accum.posSumY[texel]! / count
+                const dz = wz - accum.posSumZ[texel]! / count
+                if (dx * dx + dy * dy + dz * dz > texelDiag * texelDiag) {
+                  accum.conflict[texel] = 1
+                  continue
+                }
+              }
               stamp += 1
               if (stamp >= 2_000_000_000) {
                 visited.fill(0)
@@ -664,9 +718,15 @@ export function bakeNormalsKernel(
                 index, request.sourcePositions, request.sourceNormals,
                 wx, wy, wz, distance, scratch, visited, stamp, hit,
               )
-              if (!found) continue
+              if (!found) {
+                if (isDifferentOwner && accum.hit[texel] === 1) {
+                  accum.conflict[texel] = 1
+                }
+                continue
+              }
               usedSource[hit.index] = 1
               if (hit.ambiguous) {
+                ambiguousSource[hit.index] = 1
                 stats.ambiguousSamples += 1
                 ambiguousTotal += 1
               }
@@ -702,9 +762,28 @@ export function bakeNormalsKernel(
               const handedness = cx * rawBx + cy * rawBy + cz * rawBz
               const w = handedness < 0 ? -1 : 1
               const bxv = cx * w, byv = cy * w, bzv = cz * w
-              accum.sumX[texel] = accum.sumX[texel]! + (snx * tx + sny * ty + snz * tz)
-              accum.sumY[texel] = accum.sumY[texel]! + (snx * bxv + sny * byv + snz * bzv)
-              accum.sumZ[texel] = accum.sumZ[texel]! + (snx * rnx + sny * rny + snz * rnz)
+              const kx = snx * tx + sny * ty + snz * tz
+              const ky = snx * bxv + sny * byv + snz * bzv
+              const kz = snx * rnx + sny * rny + snz * rnz
+              if (isDifferentOwner && accum.hit[texel] === 1) {
+                // Resulting tangent normals must agree (same ambiguous-hit
+                // tolerance as the source disambiguation): equivalent
+                // overlap averages in; incompatible overlap conflicts.
+                const ax = accum.sumX[texel]!, ay = accum.sumY[texel]!, az = accum.sumZ[texel]!
+                const al = Math.hypot(ax, ay, az)
+                const kl = Math.hypot(kx, ky, kz)
+                if (al > 1e-12 && kl > 1e-12) {
+                  const dot = (ax * kx + ay * ky + az * kz) / (al * kl)
+                  if (dot < 0.996) {
+                    accum.conflict[texel] = 1
+                    continue
+                  }
+                }
+                accum.equivalent[texel] = 1
+              }
+              accum.sumX[texel] = accum.sumX[texel]! + kx
+              accum.sumY[texel] = accum.sumY[texel]! + ky
+              accum.sumZ[texel] = accum.sumZ[texel]! + kz
               accum.hit[texel] = 1
             }
           }
@@ -715,6 +794,9 @@ export function bakeNormalsKernel(
     for (let i = 0; i < texelCount; i += 1) {
       if (accum.inside[i] === 1) stats.mappedTexels += 1
       if (accum.conflict[i] === 1) stats.conflictTexels += 1
+      if (accum.equivalent[i] === 1 && accum.conflict[i] !== 1) {
+        stats.equivalentOverlapTexels += 1
+      }
       if (accum.hit[i] === 1) {
         stats.hitTexels += 1
         const sx = accum.sumX[i]!, sy = accum.sumY[i]!, sz = accum.sumZ[i]!
@@ -777,14 +859,22 @@ export function bakeNormalsKernel(
   if (conflicted !== undefined) {
     return failure(
       'conflict',
-      `Normal bake receiver UVs overlap on page "${conflicted.textureId}" (${conflicted.conflictTexels} conflicting texels from different faces). Bake one isolated set of faces per page`,
+      `Normal bake receiver UVs overlap incompatibly on page "${conflicted.textureId}" (${conflicted.conflictTexels} conflicting texels from different faces with disagreeing surface samples or resulting normals). Isolate the receivers or resolve the overlap`,
       pageStats,
     )
   }
 
   let used = 0
+  const usedIndices: number[] = []
+  const ambiguousIndices: number[] = []
   for (let i = 0; i < index.count; i += 1) {
-    if (usedSource[i] === 1) used += 1
+    if (usedSource[i] === 1) {
+      used += 1
+      if (request.reportSourceUsage === true) usedIndices.push(i)
+    }
+    if (request.reportSourceUsage === true && ambiguousSource[i] === 1) {
+      ambiguousIndices.push(i)
+    }
   }
   return {
     ok: true,
@@ -793,6 +883,12 @@ export function bakeNormalsKernel(
     sourceTrianglesUsed: used,
     degenerateSourceTriangles: index.degenerate,
     ambiguousSamples: ambiguousTotal,
+    ...(request.reportSourceUsage === true
+      ? {
+          usedSourceTriangleIndices: usedIndices,
+          ambiguousSourceTriangleIndices: ambiguousIndices,
+        }
+      : {}),
   }
 }
 

@@ -143,11 +143,22 @@ describe('NormalBakeJobRegistry', () => {
     const status = registry.handle({ action: 'status', jobId })
     expect(status.status).toBe('ready')
     expect(typeof status.candidateId).toBe('string')
-    const summary = status.summary as { totals: Record<string, unknown>; eligibility: Record<string, unknown> }
+    const summary = status.summary as {
+      totals: Record<string, unknown>
+      eligibility: {
+        removalSupported: boolean
+        retainedPartIds: string[]
+        eligibleRemovalPartIds: string[]
+        parts: Array<{ partId: string; eligible: boolean; reasons: string[] }>
+      }
+    }
     expect(Number(summary.totals.hitTexels)).toBeGreaterThan(0)
     expect(summary.totals.textureBytes).toBeGreaterThan(0)
-    expect(summary.eligibility.removalSupported).toBe(false)
+    expect(summary.eligibility.removalSupported).toBe(true)
+    // The tall ridge exceeds the substantial-height limit, so it is
+    // measured ineligible and retained (8ya.3).
     expect(summary.eligibility.retainedPartIds).toEqual(['source'])
+    expect(summary.eligibility.parts[0]!.reasons).toContain('substantial-height')
 
     const before = session.document
     const committed = registry.handle({
@@ -322,7 +333,7 @@ describe('NormalBakeJobRegistry', () => {
     registry.dispose()
   })
 
-  it('rejects removal commits typed while retaining the ready candidate', async () => {
+  it('rejects ineligible removal commits typed while retaining the ready candidate', async () => {
     const session = new EditorSession(buildDocument())
     const registry = new NormalBakeJobRegistry({ session, runBake: syncRunner() })
     const revision = session.revision
@@ -333,7 +344,7 @@ describe('NormalBakeJobRegistry', () => {
       action: 'commit', candidateId: status.candidateId, baseRevision: revision, removePartIds: ['source'],
     })
     expect(removal.ok).toBe(false)
-    expect(removal.code).toBe('removal-unsupported')
+    expect(removal.code).toBe('ineligible-removal')
     expect(registry.handle({ action: 'status', jobId: started.jobId }).status).toBe('ready')
     const mapsOnly = registry.handle({ action: 'commit', candidateId: status.candidateId, baseRevision: revision })
     expect(mapsOnly.ok).toBe(true)
