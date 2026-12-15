@@ -1,7 +1,10 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import LightingPanel, { type LightingPanelProps } from './LightingPanel'
+import LightingPanel, {
+  lightingPanelLayout,
+  type LightingPanelProps,
+} from './LightingPanel'
 import {
   lightRigPatch,
   resolveLightingControlValues,
@@ -455,5 +458,68 @@ describe('lighting panel (P01)', () => {
     expect(shown).toContain('Display helper only')
     expect(shown).toContain('data-lighting-panel-scope-note')
     expect(shown).toContain('saved with the')
+  })
+
+  it('panel body carries no toolbar-group coupling (koe regression)', () => {
+    const markup = renderPanel()
+    expect(markup).toContain('class="lighting-panel-body"')
+    // The general `.toolbar-group` rule gained `max-width: 100%` (aoz);
+    // on the absolutely positioned body that resolved against the
+    // trigger-sized `.lighting-panel` container and collapsed the
+    // popover to trigger width, clipping labels and controls.
+    expect(markup).not.toContain('toolbar-group')
+    expect(markup).not.toContain('lighting-group')
+    expect(tag(markup, 'data-lighting-panel=""')).toContain(
+      'class="lighting-panel-body"',
+    )
+  })
+})
+
+describe('lightingPanelLayout viewport clamp (koe)', () => {
+  it('keeps the 380px panel below the toggle at normal width', () => {
+    const layout = lightingPanelLayout(
+      { left: 900, top: 50, bottom: 76 },
+      { width: 1440, height: 900 },
+    )
+    expect(layout.width).toBe(380)
+    expect(layout.left).toBe(0)
+    expect(layout.top).toBe(30)
+    expect(layout.right).toBe('auto')
+    // Viewport-space panel spans 900..1280 — inside 1440.
+    expect(layout.maxHeight).toBe(560)
+  })
+
+  it('shifts left when the toggle sits near the right edge', () => {
+    const layout = lightingPanelLayout(
+      { left: 1300, top: 50, bottom: 76 },
+      { width: 1440, height: 900 },
+    )
+    expect(1300 + layout.left).toBe(1440 - 8 - 380)
+    expect(1300 + layout.left + layout.width).toBeLessThanOrEqual(1440 - 8)
+  })
+
+  it('shrinks and clamps to the left margin on a narrow window', () => {
+    const layout = lightingPanelLayout(
+      { left: 300, top: 90, bottom: 116 },
+      { width: 390, height: 700 },
+    )
+    expect(layout.width).toBe(390 - 16)
+    expect(300 + layout.left).toBe(8)
+    expect(300 + layout.left + layout.width).toBeLessThanOrEqual(390 - 8)
+  })
+
+  it('caps height to the space below a wrapped (lower) toggle so it scrolls', () => {
+    const layout = lightingPanelLayout(
+      { left: 8, top: 94, bottom: 120 },
+      { width: 390, height: 420 },
+    )
+    // 420 - 8 (margin) - (120 + 4 gap) = 288 of usable height.
+    expect(layout.maxHeight).toBe(288)
+    expect(layout.top).toBe(30)
+    const tall = lightingPanelLayout(
+      { left: 8, top: 40, bottom: 66 },
+      { width: 1280, height: 800 },
+    )
+    expect(tall.maxHeight).toBe(560)
   })
 })

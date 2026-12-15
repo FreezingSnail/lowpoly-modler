@@ -508,15 +508,11 @@
   max-width: 100%;
 }
 
-.lighting-group {
-  gap: 4px;
-  padding-left: 8px;
-  margin-left: 2px;
-  border-left: 2px solid var(--putty-3);
-  box-shadow: inset 1px 0 0 var(--putty-0);
-}
-
-.lighting-group input[type='number'] {
+/* koe: the panel body no longer carries `toolbar-group`/`lighting-group`;
+   those toolbar-row rules capped the absolutely positioned panel at the
+   trigger width (`max-width: 100%` of its container). Panel-body-scoped
+   input sizing below replaces the old `.lighting-group input` rules. */
+.lighting-panel-body input[type='number'] {
   width: 52px;
   padding: 2px 3px;
   border: 1px solid var(--putty-3);
@@ -526,7 +522,7 @@
   font-size: 10px;
 }
 
-.lighting-group input[type='color'] {
+.lighting-panel-body input[type='color'] {
   width: 28px;
   height: 22px;
   padding: 0 2px;
@@ -565,7 +561,12 @@
   align-items: stretch;
   flex-wrap: nowrap;
   gap: 6px;
+  /* koe: explicit viewport-relative cap (never a % of the trigger-sized
+     containing block); JS inline layout clamps left/top/max-height. */
+  box-sizing: border-box;
   width: min(380px, calc(100vw - 16px));
+  max-width: min(380px, calc(100vw - 16px));
+  min-width: 0;
   max-height: min(70vh, 560px);
   overflow-y: auto;
   padding: 8px 10px;
@@ -580,6 +581,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  /* Fieldsets default to min-content min-width; let rows wrap inside the
+     panel instead of forcing horizontal overflow (koe). */
+  min-width: 0;
   gap: 4px;
   margin: 0;
   padding: 6px 4px 4px;

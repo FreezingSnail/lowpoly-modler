@@ -53,7 +53,13 @@
  * at the endpoints; invalid text cancels on finish with no history.
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react'
 import type {
   GrainRecord,
   ProjectPresentationPatch,
@@ -193,6 +199,72 @@ const SHADING_LOOK_LABELS: Record<ShadingLookId, string> = {
   custom: 'Custom',
 }
 
+/** Desired panel width; the viewport margin caps it on narrow windows. */
+export const LIGHTING_PANEL_WIDTH_PX = 380
+/** Breathing room kept between the panel and every viewport edge. */
+export const LIGHTING_PANEL_VIEWPORT_MARGIN_PX = 8
+/** Panel height cap from the original CSS (`min(70vh, 560px)`). */
+export const LIGHTING_PANEL_MAX_HEIGHT_PX = 560
+/** Gap between the Light toggle and the open panel. */
+const LIGHTING_PANEL_GAP_PX = 4
+
+export interface LightingPanelAnchorRect {
+  left: number
+  top: number
+  bottom: number
+}
+
+export interface LightingPanelViewportSize {
+  width: number
+  height: number
+}
+
+export interface LightingPanelLayout {
+  /** `left` offset relative to the (relative) `.lighting-panel` container. */
+  left: number
+  /** `top` offset relative to the container. */
+  top: number
+  right: 'auto'
+  width: number
+  maxHeight: number
+}
+
+/**
+ * Viewport-clamped panel placement (koe): the panel is absolutely
+ * positioned inside the trigger-sized `.lighting-panel` container, so
+ * CSS alone cannot keep a 380px popover on screen when the toggle sits
+ * near an edge (anchoring `right: 0` overflows the left edge on narrow
+ * or wrapped toolbars). Measure the container, clamp the panel's
+ * viewport-left into `[margin, viewportWidth - margin - width]`, place
+ * it below the toggle, and cap its height to the space left so the
+ * body scrolls vertically instead of leaving the viewport.
+ */
+export function lightingPanelLayout(
+  anchor: LightingPanelAnchorRect,
+  viewport: LightingPanelViewportSize,
+): LightingPanelLayout {
+  const margin = LIGHTING_PANEL_VIEWPORT_MARGIN_PX
+  const width = Math.max(
+    0,
+    Math.min(LIGHTING_PANEL_WIDTH_PX, viewport.width - margin * 2),
+  )
+  const maxViewportLeft = Math.max(margin, viewport.width - margin - width)
+  const viewportLeft = Math.min(Math.max(anchor.left, margin), maxViewportLeft)
+  const viewportTop = anchor.bottom + LIGHTING_PANEL_GAP_PX
+  const availableHeight = Math.max(0, viewport.height - margin - viewportTop)
+  return {
+    left: viewportLeft - anchor.left,
+    top: viewportTop - anchor.top,
+    right: 'auto',
+    width,
+    maxHeight: Math.min(LIGHTING_PANEL_MAX_HEIGHT_PX, availableHeight),
+  }
+}
+
+// Layout-effect measurement without the SSR warning in static-markup tests.
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
 export default function LightingPanel({
   values,
   ditheredLighting,
@@ -260,6 +332,12 @@ export default function LightingPanel({
   }
   const gestureTokenRef = useRef<LightGestureToken | null>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
+  // Containing block for the absolute panel; measured on open/resize so
+  // the panel can be clamped inside the viewport (koe).
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [panelLayout, setPanelLayout] = useState<LightingPanelLayout | null>(
+    null,
+  )
   const { open } = disclosure
 
   const applyDisclosure = (event: Parameters<typeof nextLightingPanelDisclosure>[1]) => {
@@ -419,6 +497,38 @@ export default function LightingPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lightGesture])
 
+  // Keep the open panel inside the viewport (koe): measure the
+  // trigger-sized container on open and on window resize (a wrapped
+  // toolbar moves the toggle), then clamp via `lightingPanelLayout`.
+  // Layout effect so the clamped position lands before first paint.
+  useIsomorphicLayoutEffect(() => {
+    if (!open) {
+      setPanelLayout(null)
+      return
+    }
+    const measure = (): void => {
+      const container = containerRef.current
+      if (container === null) return
+      const rect = container.getBoundingClientRect()
+      const next = lightingPanelLayout(
+        { left: rect.left, top: rect.top, bottom: rect.bottom },
+        { width: window.innerWidth, height: window.innerHeight },
+      )
+      setPanelLayout((previous) =>
+        previous !== null &&
+        previous.left === next.left &&
+        previous.top === next.top &&
+        previous.width === next.width &&
+        previous.maxHeight === next.maxHeight
+          ? previous
+          : next,
+      )
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [open])
+
   // A session editing transaction starting elsewhere rejects the gesture.
   useEffect(() => {
     if (disabled) cancelGesture()
@@ -553,7 +663,11 @@ export default function LightingPanel({
   }
 
   return (
-    <div className="lighting-panel" onKeyDown={handlePanelKeyDown}>
+    <div
+      ref={containerRef}
+      className="lighting-panel"
+      onKeyDown={handlePanelKeyDown}
+    >
       <button
         ref={toggleRef}
         type="button"
@@ -570,10 +684,16 @@ export default function LightingPanel({
       {open && (
         <div
           id="lighting-panel"
-          className="toolbar-group lighting-group lighting-panel-body"
+          // koe: no `toolbar-group`/`lighting-group` here — the general
+          // toolbar-group rule (`flex: 0 1 auto; max-width: 100%`) capped
+          // this absolutely positioned panel at the trigger container's
+          // width, collapsing it to a narrow clipped column. The panel
+          // body owns its layout in `.lighting-panel-body` (App.css).
+          className="lighting-panel-body"
           role="group"
           aria-label="Lighting"
           data-lighting-panel=""
+          style={panelLayout ?? undefined}
         >
           <span data-lighting-panel-scope-note="">
             Shading, sun, ambient and point settings are saved with the
