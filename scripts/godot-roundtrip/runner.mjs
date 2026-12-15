@@ -32,6 +32,25 @@ export function parseEngineVersion(stdout) {
   return null
 }
 
+/** Parse a lit.gd marker line (`GODOT_LIT_JSON:{...}`). */
+export function parseGodotLitReport(stdout) {
+  const marker = 'GODOT_LIT_JSON:'
+  let found = null
+  for (const line of String(stdout ?? '').split(/\r?\n/u)) {
+    const index = line.indexOf(marker)
+    if (index !== -1) {
+      found = line.slice(index + marker.length).trim()
+    }
+  }
+  if (found === null || found === '') return null
+  try {
+    const parsed = JSON.parse(found)
+    return parsed !== null && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 /** Parse the report.gd marker line (`GODOT_REPORT_JSON:{...}`). */
 export function parseGodotReport(stdout) {
   const marker = 'GODOT_REPORT_JSON:'

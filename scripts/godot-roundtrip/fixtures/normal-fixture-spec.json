@@ -1,0 +1,704 @@
+{
+  "bead": "lowpoly-modler-7t3.9",
+  "patchSize": 2,
+  "gap": 0.5,
+  "worldSize": 7,
+  "imageSize": 64,
+  "patches": [
+    {
+      "id": "RidgeV",
+      "row": 0,
+      "col": 0,
+      "image": "ridgeV",
+      "normalScale": 1,
+      "center": [
+        -2.5,
+        2.5
+      ],
+      "zones": {
+        "westSlope": {
+          "u": [
+            0.47,
+            0.63
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "eastSlope": {
+          "u": [
+            0.795,
+            0.865
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.9,
+            0.98
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        }
+      }
+    },
+    {
+      "id": "RidgeVMirrored",
+      "row": 0,
+      "col": 1,
+      "image": "ridgeVMirrored",
+      "normalScale": 1,
+      "center": [
+        0,
+        2.5
+      ],
+      "zones": {
+        "westSlope": {
+          "u": [
+            0.135,
+            0.205
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "eastSlope": {
+          "u": [
+            0.37,
+            0.53
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.02,
+            0.1
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        }
+      }
+    },
+    {
+      "id": "RidgeH",
+      "row": 0,
+      "col": 2,
+      "image": "ridgeH",
+      "normalScale": 1,
+      "center": [
+        2.5,
+        2.5
+      ],
+      "zones": {
+        "northSlope": {
+          "u": [
+            0.15,
+            0.85
+          ],
+          "v": [
+            0.47,
+            0.63
+          ]
+        },
+        "southSlope": {
+          "u": [
+            0.15,
+            0.85
+          ],
+          "v": [
+            0.795,
+            0.865
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.15,
+            0.85
+          ],
+          "v": [
+            0.9,
+            0.98
+          ]
+        }
+      }
+    },
+    {
+      "id": "RidgeHMirrored",
+      "row": 1,
+      "col": 0,
+      "image": "ridgeHMirrored",
+      "normalScale": 1,
+      "center": [
+        -2.5,
+        0
+      ],
+      "zones": {
+        "facingUpSlope": {
+          "u": [
+            0.15,
+            0.85
+          ],
+          "v": [
+            0.135,
+            0.205
+          ]
+        },
+        "facingDownSlope": {
+          "u": [
+            0.15,
+            0.85
+          ],
+          "v": [
+            0.37,
+            0.53
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.15,
+            0.85
+          ],
+          "v": [
+            0.02,
+            0.1
+          ]
+        }
+      }
+    },
+    {
+      "id": "NeutralControl",
+      "row": 1,
+      "col": 1,
+      "image": "neutral",
+      "normalScale": 1,
+      "center": [
+        0,
+        0
+      ],
+      "zones": {
+        "westSlope": {
+          "u": [
+            0.47,
+            0.63
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "eastSlope": {
+          "u": [
+            0.795,
+            0.865
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.9,
+            0.98
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        }
+      }
+    },
+    {
+      "id": "FractionalRidge",
+      "row": 1,
+      "col": 2,
+      "image": "ridgeV",
+      "normalScale": 0.5,
+      "center": [
+        2.5,
+        0
+      ],
+      "zones": {
+        "westSlope": {
+          "u": [
+            0.47,
+            0.63
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "eastSlope": {
+          "u": [
+            0.795,
+            0.865
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.9,
+            0.98
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        }
+      }
+    },
+    {
+      "id": "UnshadedRidge",
+      "row": 2,
+      "col": 0,
+      "image": "ridgeV",
+      "normalScale": 1,
+      "unshaded": true,
+      "center": [
+        -2.5,
+        -2.5
+      ],
+      "zones": {
+        "westSlope": {
+          "u": [
+            0.47,
+            0.63
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "eastSlope": {
+          "u": [
+            0.795,
+            0.865
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.9,
+            0.98
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        }
+      }
+    },
+    {
+      "id": "PlainControl",
+      "row": 2,
+      "col": 1,
+      "image": null,
+      "normalScale": null,
+      "center": [
+        0,
+        -2.5
+      ],
+      "zones": {
+        "westSlope": {
+          "u": [
+            0.47,
+            0.63
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "eastSlope": {
+          "u": [
+            0.795,
+            0.865
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.9,
+            0.98
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        }
+      }
+    },
+    {
+      "id": "ZeroStrengthRidge",
+      "row": 2,
+      "col": 2,
+      "image": "ridgeV",
+      "normalScale": 0,
+      "center": [
+        2.5,
+        -2.5
+      ],
+      "zones": {
+        "westSlope": {
+          "u": [
+            0.47,
+            0.63
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "eastSlope": {
+          "u": [
+            0.795,
+            0.865
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        },
+        "flatLow": {
+          "u": [
+            0.9,
+            0.98
+          ],
+          "v": [
+            0.15,
+            0.85
+          ]
+        }
+      }
+    }
+  ],
+  "checks": [
+    {
+      "id": "ridgeV.left.westSlope>eastSlope",
+      "patch": "RidgeV",
+      "light": "left",
+      "type": "greater",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeV.right.eastSlope>westSlope",
+      "patch": "RidgeV",
+      "light": "right",
+      "type": "greater",
+      "a": "eastSlope",
+      "b": "westSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeV.left.west>flat",
+      "patch": "RidgeV",
+      "light": "left",
+      "type": "greater",
+      "a": "westSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "ridgeV.right.east>flat",
+      "patch": "RidgeV",
+      "light": "right",
+      "type": "greater",
+      "a": "eastSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "ridgeV.verticalLights.west-eastSameOrder",
+      "patch": "RidgeV",
+      "type": "same-order",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "lights": [
+        "up",
+        "down"
+      ]
+    },
+    {
+      "id": "ridgeVMirrored.left.westSlope>eastSlope",
+      "patch": "RidgeVMirrored",
+      "light": "left",
+      "type": "greater",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeVMirrored.right.eastSlope>westSlope",
+      "patch": "RidgeVMirrored",
+      "light": "right",
+      "type": "greater",
+      "a": "eastSlope",
+      "b": "westSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeVMirrored.left.west>flat",
+      "patch": "RidgeVMirrored",
+      "light": "left",
+      "type": "greater",
+      "a": "westSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "ridgeVMirrored.right.east>flat",
+      "patch": "RidgeVMirrored",
+      "light": "right",
+      "type": "greater",
+      "a": "eastSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "ridgeH.up.north>south",
+      "patch": "RidgeH",
+      "light": "up",
+      "type": "greater",
+      "a": "northSlope",
+      "b": "southSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeH.down.south>north",
+      "patch": "RidgeH",
+      "light": "down",
+      "type": "greater",
+      "a": "southSlope",
+      "b": "northSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeH.up.north>flat",
+      "patch": "RidgeH",
+      "light": "up",
+      "type": "greater",
+      "a": "northSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "ridgeH.down.south>flat",
+      "patch": "RidgeH",
+      "light": "down",
+      "type": "greater",
+      "a": "southSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "ridgeH.horizontalLights.north-southSameOrder",
+      "patch": "RidgeH",
+      "type": "same-order",
+      "a": "northSlope",
+      "b": "southSlope",
+      "lights": [
+        "left",
+        "right"
+      ]
+    },
+    {
+      "id": "ridgeHMirrored.up.up>down",
+      "patch": "RidgeHMirrored",
+      "light": "up",
+      "type": "greater",
+      "a": "facingUpSlope",
+      "b": "facingDownSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeHMirrored.down.down>up",
+      "patch": "RidgeHMirrored",
+      "light": "down",
+      "type": "greater",
+      "a": "facingDownSlope",
+      "b": "facingUpSlope",
+      "margin": 10
+    },
+    {
+      "id": "ridgeHMirrored.up.up>flat",
+      "patch": "RidgeHMirrored",
+      "light": "up",
+      "type": "greater",
+      "a": "facingUpSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "ridgeHMirrored.down.down>flat",
+      "patch": "RidgeHMirrored",
+      "light": "down",
+      "type": "greater",
+      "a": "facingDownSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "neutral.left.west~east",
+      "patch": "NeutralControl",
+      "light": "left",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "neutral.right.west~east",
+      "patch": "NeutralControl",
+      "light": "right",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "neutral.up.west~flat",
+      "patch": "NeutralControl",
+      "light": "up",
+      "type": "within",
+      "a": "westSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "neutral.down.east~flat",
+      "patch": "NeutralControl",
+      "light": "down",
+      "type": "within",
+      "a": "eastSlope",
+      "b": "flatLow",
+      "margin": 10
+    },
+    {
+      "id": "fractional.left.west>east",
+      "patch": "FractionalRidge",
+      "light": "left",
+      "type": "greater",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 3
+    },
+    {
+      "id": "fractional.right.east>west",
+      "patch": "FractionalRidge",
+      "light": "right",
+      "type": "greater",
+      "a": "eastSlope",
+      "b": "westSlope",
+      "margin": 3
+    },
+    {
+      "id": "fractional.left.west>flat",
+      "patch": "FractionalRidge",
+      "light": "left",
+      "type": "greater",
+      "a": "westSlope",
+      "b": "flatLow",
+      "margin": 3
+    },
+    {
+      "id": "fractional.contrast<ridgeV",
+      "patch": "FractionalRidge",
+      "light": "left",
+      "type": "contrast-less-than",
+      "a": "westSlope",
+      "base": "flatLow",
+      "otherPatch": "RidgeV",
+      "margin": 0
+    },
+    {
+      "id": "unshaded.left.west~east",
+      "patch": "UnshadedRidge",
+      "light": "left",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "unshaded.right.west~east",
+      "patch": "UnshadedRidge",
+      "light": "right",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "unshaded.meanAcrossLights",
+      "patch": "UnshadedRidge",
+      "type": "patch-mean-within",
+      "lights": [
+        "left",
+        "right",
+        "up",
+        "down"
+      ],
+      "margin": 10
+    },
+    {
+      "id": "plain.left.west~east",
+      "patch": "PlainControl",
+      "light": "left",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "plain.right.west~east",
+      "patch": "PlainControl",
+      "light": "right",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "zero.left.west~east",
+      "patch": "ZeroStrengthRidge",
+      "light": "left",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    },
+    {
+      "id": "zero.right.west~east",
+      "patch": "ZeroStrengthRidge",
+      "light": "right",
+      "type": "within",
+      "a": "westSlope",
+      "b": "eastSlope",
+      "margin": 10
+    }
+  ]
+}

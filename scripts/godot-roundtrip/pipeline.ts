@@ -8,7 +8,7 @@
  * missing-exe, missing-companion, importer-refusal and cleanup with
  * fakes; only the env-gated e2e test touches a real binary.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,9 +22,11 @@ import { decodeProjectArchive, encodeProjectArchive } from '../../src/storage/pr
 // @ts-expect-error plain-JS modules have no declarations
 import { compareReports, evaluateExpectations } from './compare.mjs'
 // @ts-expect-error plain-JS modules have no declarations
-import { discoverGodot, EXIT_CODES, gltfCompanionNames, parseArgs, usageText, validateExpectation } from './planner.mjs'
+import { discoverGodot, EXIT_CODES, gltfCompanionNames, LIT_LIGHTS, parseArgs, usageText, validateExpectation, validateModeFlags } from './planner.mjs'
 // @ts-expect-error plain-JS modules have no declarations
-import { createSystemRunner, parseEngineVersion, parseGodotReport } from './runner.mjs'
+import { createSystemRunner, parseEngineVersion, parseGodotLitReport, parseGodotReport } from './runner.mjs'
+// @ts-expect-error plain-JS modules have no declarations
+import { compareNormalState, decodePngPixels, embeddedPngSizes, evaluateLitSpec, gltfSourceCounts, parseGlbJson, summarizeSurfaceNormals } from './normals.mjs'
 
 export interface CommandResult {
   status: number | null
@@ -46,6 +48,16 @@ export interface RoundtripOptions {
   expect?: string | null
   /** Test injection: document to round-trip instead of building one. */
   documentOverride?: ProjectDocument
+  /** 7t3.9: stage --input as-is in Godot, bypassing Modler re-import. */
+  direct?: boolean
+  /** 7t3.9: per-surface normal-state reporting + binding comparison. */
+  normals?: boolean
+  /** 7t3.9: opposing directional-light captures vs the fixture spec. */
+  lit?: boolean
+  /** Directory lit PNG captures are copied into (when set). */
+  captures?: string | null
+  /** Test injection: lit spec object (default: shipped fixture spec). */
+  litSpec?: Record<string, unknown>
 }
 
 export interface RoundtripDeps {
@@ -69,6 +81,29 @@ config_version=5
 
 config/name="godot-roundtrip"
 `
+
+/** Lit stages need the Compatibility GL renderer (windowed opengl3). */
+const PROJECT_GODOT_LIT = `; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="godot-roundtrip-lit"
+
+[display]
+
+window/size/viewport_width=640
+window/size/viewport_height=640
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+`
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
+export const DEFAULT_LIT_INPUT = join(SCRIPT_DIR, 'fixtures', 'normal-lit-fixture.glb')
+export const DEFAULT_LIT_SPEC = join(SCRIPT_DIR, 'fixtures', 'normal-fixture-spec.json')
 
 /** Synthetic demo chair: 7 single-colour boxes (84 triangles), first swatch #9a6d48. */
 export function syntheticChairDocument(): ProjectDocument {
@@ -197,9 +232,87 @@ function nodeFile(name: string, bytes: Uint8Array): GltfImportFile {
 }
 
 interface PreparedInput {
-  document: ProjectDocument
+  document?: ProjectDocument
   kind: 'synthetic-chair' | 'synthetic-vehicle' | 'gltf'
   basename?: string
+  /** Direct mode: files staged verbatim (basename -> bytes). */
+  stagedFiles?: { name: string; bytes: Uint8Array }[]
+  /** Direct mode: counts decoded from the source file itself. */
+  sourceCounts?: ReturnType<typeof gltfSourceCounts>
+  direct?: boolean
+}
+
+type CollectedFiles =
+  | { ok: true; files: { name: string; bytes: Uint8Array }[]; ext: string; absolute: string }
+  | { ok: false; exitCode: number; error: string }
+
+/** Read --input bytes plus .gltf companions (preflighted), by basename. */
+function collectInputFiles(inputPath: string): CollectedFiles {
+  const absolute = resolve(inputPath)
+  const ext = extname(absolute).toLowerCase()
+  if (ext !== '.glb' && ext !== '.gltf') {
+    return { ok: false, exitCode: EXIT_CODES.USAGE_ENV, error: `unsupported input extension "${ext}" (expected .glb or .gltf)` }
+  }
+  if (!existsSync(absolute)) {
+    return { ok: false, exitCode: EXIT_CODES.USAGE_ENV, error: `input not found: ${basename(absolute)}` }
+  }
+  const files = [{ name: basename(absolute), bytes: new Uint8Array(readFileSync(absolute)) }]
+  if (ext === '.gltf') {
+    const text = readFileSync(absolute, 'utf8')
+    const companions = gltfCompanionNames(text)
+    if (companions === null) {
+      return { ok: false, exitCode: EXIT_CODES.IMPORT_FAIL, error: 'input .gltf is not valid JSON' }
+    }
+    for (const uri of companions) {
+      const companionPath = resolve(dirname(absolute), uri)
+      if (!existsSync(companionPath)) {
+        return {
+          ok: false,
+          exitCode: EXIT_CODES.USAGE_ENV,
+          error: `missing companion: ${uri} (referenced by ${basename(absolute)})`,
+        }
+      }
+      files.push({ name: basename(uri), bytes: new Uint8Array(readFileSync(companionPath)) })
+    }
+  }
+  return { ok: true, files, ext, absolute }
+}
+
+/**
+ * Direct mode (7t3.9): stage the exported file as-is; Modler import and
+ * re-export are bypassed so outbound GLB defects cannot be masked.
+ */
+function prepareDirect(
+  inputPath: string,
+): { ok: true; prepared: PreparedInput } | { ok: false; exitCode: number; error: string } {
+  const collected = collectInputFiles(inputPath)
+  if (!collected.ok) return collected
+  const main = collected.files[0]
+  let json: unknown
+  let imageSizes: ReturnType<typeof embeddedPngSizes> = null
+  if (collected.ext === '.glb') {
+    json = parseGlbJson(main.bytes)
+    if (json === null) {
+      return { ok: false, exitCode: EXIT_CODES.IMPORT_FAIL, error: 'input .glb is not valid GLB (bad JSON chunk)' }
+    }
+    imageSizes = embeddedPngSizes(main.bytes)
+  } else {
+    try {
+      json = JSON.parse(new TextDecoder().decode(main.bytes))
+    } catch {
+      return { ok: false, exitCode: EXIT_CODES.IMPORT_FAIL, error: 'input .gltf is not valid JSON' }
+    }
+  }
+  return {
+    ok: true,
+    prepared: {
+      kind: 'gltf',
+      basename: main.name,
+      stagedFiles: collected.files,
+      sourceCounts: gltfSourceCounts(json, imageSizes),
+      direct: true,
+    },
+  }
 }
 
 async function prepareSynthetic(): Promise<PreparedInput> {
@@ -229,36 +342,10 @@ function loadExpectation(
 async function prepareInput(
   inputPath: string,
 ): Promise<{ ok: true; prepared: PreparedInput } | { ok: false; exitCode: number; error: string }> {
-  const absolute = resolve(inputPath)
-  const ext = extname(absolute).toLowerCase()
-  if (ext !== '.glb' && ext !== '.gltf') {
-    return { ok: false, exitCode: EXIT_CODES.USAGE_ENV, error: `unsupported input extension "${ext}" (expected .glb or .gltf)` }
-  }
-  if (!existsSync(absolute)) {
-    return { ok: false, exitCode: EXIT_CODES.USAGE_ENV, error: `input not found: ${basename(absolute)}` }
-  }
-
-  const files: GltfImportFile[] = []
-  files.push(nodeFile(basename(absolute), new Uint8Array(readFileSync(absolute))))
-
-  if (ext === '.gltf') {
-    const text = readFileSync(absolute, 'utf8')
-    const companions = gltfCompanionNames(text)
-    if (companions === null) {
-      return { ok: false, exitCode: EXIT_CODES.IMPORT_FAIL, error: 'input .gltf is not valid JSON' }
-    }
-    for (const uri of companions) {
-      const companionPath = resolve(dirname(absolute), uri)
-      if (!existsSync(companionPath)) {
-        return {
-          ok: false,
-          exitCode: EXIT_CODES.USAGE_ENV,
-          error: `missing companion: ${uri} (referenced by ${basename(absolute)})`,
-        }
-      }
-      files.push(nodeFile(basename(uri), new Uint8Array(readFileSync(companionPath))))
-    }
-  }
+  const collected = collectInputFiles(inputPath)
+  if (!collected.ok) return collected
+  const { files: collectedFiles, absolute } = collected
+  const files: GltfImportFile[] = collectedFiles.map((f) => nodeFile(f.name, f.bytes))
 
   const imported = await importModelFiles(files, { idPrefix: 'godot-roundtrip-import' })
   if (!imported.ok) {
@@ -270,10 +357,97 @@ async function prepareInput(
   return { ok: true, prepared: { document, kind: 'gltf', basename: basename(absolute) } }
 }
 
+interface LitScenarioDeps {
+  deps: RoundtripDeps
+  stage: string
+  stagedBasename: string
+  spec?: Record<string, unknown>
+  capturesDir: string | null
+}
+
+/**
+ * Opposing-light captures (7t3.9): one windowed opengl3 run per light
+ * via lit.gd, PNGs decoded and compared against the fixture spec.
+ * Missing captures (e.g. no windowed GL driver) yield status
+ * 'unverified' with the exact reason — never a fabricated pass.
+ */
+function runLitScenario({ deps, stage, stagedBasename, spec, capturesDir }: LitScenarioDeps): Record<string, unknown> {
+  let litSpec: Record<string, unknown>
+  try {
+    litSpec = spec ?? (JSON.parse(readFileSync(DEFAULT_LIT_SPEC, 'utf8')) as Record<string, unknown>)
+  } catch {
+    return {
+      status: 'unverified',
+      failures: ['lit spec could not be loaded (fixtures/normal-fixture-spec.json)'],
+      captures: [],
+      checks: [],
+    }
+  }
+  const captures: Record<string, unknown>[] = []
+  const decoded: Record<string, ReturnType<typeof decodePngPixels>> = {}
+  const captureFailures: string[] = []
+  let renderer: unknown = null
+  for (const light of LIT_LIGHTS) {
+    const outName = `captures/lit-${light}.png`
+    const result = deps.runCommand(deps.godotBin, [
+      '--path', stage, '--script', 'lit.gd',
+      '--rendering-driver', 'opengl3', '--resolution', '640x640',
+      '--', light, stagedBasename, outName,
+    ])
+    const marker = result.status === 0 ? parseGodotLitReport(result.stdout) : null
+    if (marker !== null && renderer === null) renderer = marker.renderer ?? null
+    const pngPath = join(stage, outName)
+    const bytes = existsSync(pngPath) ? new Uint8Array(readFileSync(pngPath)) : null
+    const pixels = bytes !== null ? decodePngPixels(bytes) : null
+    if (marker === null || pixels === null) {
+      const reason = result.status !== 0
+        ? `exit ${result.status}: ${(result.stderr || result.stdout).trim().split('\n').slice(-1)[0] ?? 'no marker'}`
+        : marker === null
+          ? 'no GODOT_LIT_JSON marker (windowed GL driver unavailable?)'
+          : 'capture PNG missing or undecodable'
+      captureFailures.push(`lit capture ${light} unavailable: ${reason}`)
+      captures.push({ light, file: `lit-${light}.png`, ok: false })
+      continue
+    }
+    decoded[light] = pixels
+    captures.push({
+      light,
+      file: `lit-${light}.png`,
+      ok: true,
+      width: pixels.width,
+      height: pixels.height,
+      meanLuminance: typeof marker.meanLuminance === 'number' ? marker.meanLuminance : null,
+    })
+    if (capturesDir !== null) {
+      mkdirSync(capturesDir, { recursive: true })
+      writeFileSync(join(capturesDir, `lit-${light}.png`), bytes as Uint8Array)
+    }
+  }
+  if (captureFailures.length > 0) {
+    return { status: 'unverified', failures: captureFailures, captures, checks: [], renderer }
+  }
+  const evaluated = evaluateLitSpec(litSpec, decoded)
+  return {
+    status: evaluated.pass ? 'pass' : 'fail',
+    failures: evaluated.failures,
+    captures,
+    checks: evaluated.checks,
+    renderer,
+  }
+}
+
 export async function runRoundtrip(
   options: RoundtripOptions,
   deps: RoundtripDeps,
 ): Promise<RoundtripOutcome> {
+  const modeError = validateModeFlags(options)
+  if (modeError !== null) {
+    return { exitCode: EXIT_CODES.USAGE_ENV, error: modeError }
+  }
+  const wantsDirect = options.direct === true || options.lit === true
+  if (wantsDirect && options.documentOverride !== undefined) {
+    return { exitCode: EXIT_CODES.USAGE_ENV, error: '--direct/--lit cannot be combined with a document override (no outbound file to stage)' }
+  }
   let expectation: unknown
   if (options.expect !== null && options.expect !== undefined) {
     const loaded = loadExpectation(options.expect)
@@ -283,6 +457,11 @@ export async function runRoundtrip(
     expectation = loaded.expectation
   }
 
+  // --lit without --input defaults to the shipped synthetic fixture.
+  const effectiveInput =
+    options.lit === true && options.input === null && options.documentOverride === undefined
+      ? DEFAULT_LIT_INPUT
+      : options.input
   const preparedResult =
     options.documentOverride !== undefined
       ? {
@@ -292,22 +471,37 @@ export async function runRoundtrip(
             kind: 'synthetic-vehicle' as const,
           },
         }
-      : options.input === null
-        ? { ok: true as const, prepared: await prepareSynthetic() }
-        : await prepareInput(options.input)
+      : wantsDirect
+        ? prepareDirect(effectiveInput ?? DEFAULT_LIT_INPUT)
+        : effectiveInput === null
+          ? { ok: true as const, prepared: await prepareSynthetic() }
+          : await prepareInput(effectiveInput)
   if (!preparedResult.ok) {
     return { exitCode: preparedResult.exitCode, error: preparedResult.error }
   }
-  const { document, kind, basename: inputBasename } = preparedResult.prepared
+  const prepared = preparedResult.prepared
+  const { document, kind, basename: inputBasename } = prepared
+  const isDirect = prepared.direct === true
+  const stagedBasename = isDirect ? (inputBasename ?? 'model.glb') : 'model.glb'
+  const wantNormals = options.normals === true || options.lit === true || isDirect
 
   const stage = mkdtempSync(join(tmpdir(), 'lowpoly-godot-roundtrip-'))
   const keptStage = options.keep ? stage : undefined
   try {
-    const glbBytes = await exportProjectGlb(document, { mode: 'model-only' })
-    writeFileSync(join(stage, 'project.godot'), PROJECT_GODOT)
-    const reportScript = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'report.gd'))
+    writeFileSync(join(stage, 'project.godot'), options.lit === true ? PROJECT_GODOT_LIT : PROJECT_GODOT)
+    const reportScript = readFileSync(join(SCRIPT_DIR, 'report.gd'))
     writeFileSync(join(stage, 'report.gd'), reportScript)
-    writeFileSync(join(stage, 'model.glb'), new Uint8Array(glbBytes))
+    if (options.lit === true) {
+      writeFileSync(join(stage, 'lit.gd'), readFileSync(join(SCRIPT_DIR, 'lit.gd')))
+    }
+    if (isDirect) {
+      for (const file of prepared.stagedFiles ?? []) {
+        writeFileSync(join(stage, file.name), file.bytes)
+      }
+    } else {
+      const glbBytes = await exportProjectGlb(document as ProjectDocument, { mode: 'model-only' })
+      writeFileSync(join(stage, 'model.glb'), new Uint8Array(glbBytes))
+    }
 
     const versionResult = deps.runCommand(deps.godotBin, ['--version'])
     const engineVersion = versionResult.status === 0 ? parseEngineVersion(versionResult.stdout) : null
@@ -329,7 +523,7 @@ export async function runRoundtrip(
     }
 
     const reportResult = deps.runCommand(deps.godotBin, [
-      '--headless', '--path', stage, '--script', 'report.gd', '--', 'model.glb',
+      '--headless', '--path', stage, '--script', 'report.gd', '--', stagedBasename,
     ])
     const godotReport = reportResult.status === 0 ? parseGodotReport(reportResult.stdout) : null
     if (godotReport === null) {
@@ -339,14 +533,24 @@ export async function runRoundtrip(
       }
     }
 
-    const counts = countModelExport(document)
-    const source = {
-      meshes: counts.meshes,
-      primitives: counts.primitives,
-      triangles: counts.triangles,
-      materials: counts.materials,
-      swatches: sourceSwatches(document),
-    }
+    const source = isDirect && prepared.sourceCounts !== undefined
+      ? {
+          meshes: prepared.sourceCounts.meshes,
+          primitives: prepared.sourceCounts.primitives,
+          triangles: prepared.sourceCounts.triangles,
+          materials: prepared.sourceCounts.materials,
+          swatches: prepared.sourceCounts.swatches,
+        }
+      : (() => {
+          const counts = countModelExport(document as ProjectDocument)
+          return {
+            meshes: counts.meshes,
+            primitives: counts.primitives,
+            triangles: counts.triangles,
+            materials: counts.materials,
+            swatches: sourceSwatches(document as ProjectDocument),
+          }
+        })()
     const godot = {
       meshes: godotReport.meshes,
       surfaces: godotReport.surfaces,
@@ -365,10 +569,52 @@ export async function runRoundtrip(
       })
       failures.push(...driftFailures.map((f) => f.message))
     }
+
+    // --- 7t3.9 normal-state reporting (new modes only; legacy shape kept) ---
+    const surfaceNormals: Record<string, unknown>[] = godotReport.surfaceNormals ?? []
+    let normalsSection: Record<string, unknown> | undefined
+    if (wantNormals) {
+      const expected = isDirect
+        ? (prepared.sourceCounts?.normalBindings ?? []).map((b) => ({
+            material: b.material,
+            scale: b.scale,
+            hasTangent: b.hasTangent,
+            unshaded: b.unshaded ?? false,
+            textureSize: b.textureSize ?? undefined,
+          }))
+        : []
+      const normalFailures = compareNormalState(expected, surfaceNormals)
+      failures.push(...normalFailures.map((f: { message: string }) => f.message))
+      normalsSection = {
+        pass: normalFailures.length === 0,
+        failures: normalFailures,
+        summary: summarizeSurfaceNormals(surfaceNormals),
+        surfaces: surfaceNormals,
+        renderer: godotReport.renderer ?? null,
+        importer: godotReport.importer ?? {},
+      }
+      Object.assign(godot, { surfaceNormals })
+    }
+
+    // --- 7t3.9 directional lighting fixture ---
+    let litSection: Record<string, unknown> | undefined
+    if (options.lit === true) {
+      litSection = runLitScenario({
+        deps,
+        stage,
+        stagedBasename,
+        spec: options.litSpec,
+        capturesDir: options.captures ?? null,
+      })
+      failures.push(...((litSection.failures as string[]) ?? []))
+    }
+
     const report: Record<string, unknown> = {
       engineVersion,
       input:
-        kind === 'gltf' ? { kind, path: inputBasename } : { kind },
+        kind === 'gltf'
+          ? { kind, path: inputBasename, ...(isDirect ? { mode: 'direct' as const } : {}) }
+          : { kind },
       source,
       godot,
       verdict: { pass: failures.length === 0, failures },
@@ -380,6 +626,8 @@ export async function runRoundtrip(
               failures: driftFailures,
             },
           }),
+      ...(normalsSection === undefined ? {} : { normals: normalsSection }),
+      ...(litSection === undefined ? {} : { lit: litSection }),
     }
     return {
       exitCode: failures.length === 0 ? EXIT_CODES.OK : EXIT_CODES.COMPARE_FAIL,

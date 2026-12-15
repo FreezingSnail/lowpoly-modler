@@ -7,7 +7,10 @@ a fresh Godot editor import with counts and solid colours intact.
 npm run godot:roundtrip            # synthetic chair (default)
 npm run godot:roundtrip -- --input path/to/model.glb
 npm run godot:roundtrip -- --input path/to/model.gltf --out report.json
+npm run godot:roundtrip -- --direct --normals --input path/to/exported.glb   # outbound diagnosis
+npm run godot:roundtrip -- --lit --normals --captures captures/ --out report.json  # directional-light fixture
 LOWPOLY_GODOT_ROUNDTRIP_E2E=1 npx vitest run scripts/godot-roundtrip/roundtrip.test.mjs
+LOWPOLY_GODOT_LIT_E2E=1 npx vitest run scripts/godot-roundtrip/normal-report.test.mjs
 ```
 
 ## Modes
@@ -30,6 +33,54 @@ scene AABB, and distinct solid surface base colours. The stage is
 deleted afterwards on success and failure, unless `--keep` is passed
 (the kept path prints to stderr only; the JSON report never contains
 absolute paths).
+
+### Direct mode (`--direct`, 7t3.9)
+
+Stages `--input` (plus `.gltf` companions, preflighted as above)
+verbatim — Modler import/re-export is bypassed so outbound GLB
+defects (missing tangents, wrong normal scale/texture, unlit
+bindings) cannot be masked by the reverse path. Source counts and
+swatches are decoded from the file itself (`normals.mjs`
+`gltfSourceCounts`); `input.mode` is `"direct"`. Requires `--input`.
+
+### Normal reporting (`--normals` / `--normal-report`, 7t3.9)
+
+Adds a `normals` section (also implied by `--direct`/`--lit`):
+per-surface material, shading mode, normal enabled/scale/texture
+size, UV presence, tangent-array presence and w-sign counts
+(handedness summary), plus a summary count, the active renderer
+(method/driver/display/version) and the staged importer params
+(e.g. `meshes/ensure_tangents`). In direct mode the observed state
+is compared against source GLB `normalTexture` bindings (scale
+tolerance 1e-4, embedded PNG sizes when resolvable); Godot drops
+normal mapping on unshaded materials, so unlit bindings expect
+disabled. Legacy invocations without the new flags keep the exact
+old report shape.
+
+### Lit fixture (`--lit`, 7t3.9)
+
+Renders the staged scene under four opposing directional lights
+(left/right/up/down, one shadowless light, black ambient, fixed
+orthographic camera) via the shipped `lit.gd`, then compares
+per-zone brightness against `fixtures/normal-fixture-spec.json`:
+asymmetric vertical/horizontal ridges, mirrored patches (pixel
+flip plus gradient-channel negation), neutral control, fractional
+strength 0.5 (same sign, smaller contrast), unshaded surface
+(unchanged across lights), plain control and zero-strength ridge.
+`--lit` implies `--direct` and defaults `--input` to
+`fixtures/normal-lit-fixture.glb` (regenerate with
+`node scripts/godot-roundtrip/generate-normal-fixture.mjs`).
+`--captures <dir>` copies the PNGs out of the stage.
+
+Rendering note: the editor import and material report run
+headless, but the headless dummy RenderingServer produces no
+pixels. Lit captures therefore run windowed with
+`--rendering-driver opengl3` (Compatibility renderer); where no
+windowed GL driver is available the run reports
+`lit.status: "unverified"` with the exact failure instead of
+fabricating captures, while import/material data are still
+reported. A headless metadata pass alone never counts as a
+lighting pass.
 
 ## Expectations (`--expect`, B4)
 
@@ -118,10 +169,15 @@ subset is compared; textured surfaces contribute counts but no swatch.
 `roundtrip.test.mjs` covers planner/compare/runner/orchestration with a
 fake Godot runner (success, missing exe via discovery, missing
 companion, importer refusal, cleanup with/without `--keep`, swatch
-drift). The real-Godot test is opt-in:
+drift). `normal-report.test.mjs` (7t3.9) covers the new flags,
+GLB-source normal accounting, normal-state comparison, lit-capture
+zone analysis on fabricated pixels, and direct/lit pipeline modes
+with a fake runner (including missing-capture → `unverified`).
+The real-Godot tests are opt-in:
 
 ```bash
 LOWPOLY_GODOT_ROUNDTRIP_E2E=1 npx vitest run scripts/godot-roundtrip/roundtrip.test.mjs
+LOWPOLY_GODOT_LIT_E2E=1 npx vitest run scripts/godot-roundtrip/normal-report.test.mjs
 ```
 
-It is skipped in normal CI (no Godot required there).
+They are skipped in normal CI (no Godot required there).

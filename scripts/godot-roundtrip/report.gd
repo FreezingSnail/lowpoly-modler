@@ -16,6 +16,7 @@ var _aabb := AABB()
 var _have_aabb := false
 var _nodes: Array = []
 var _surface_materials: Array = []
+var _surface_normals: Array = []
 
 func _init() -> void:
 	_run.call_deferred()
@@ -49,6 +50,9 @@ func _run() -> void:
 		"swatches": _swatches,
 		"nodes": _nodes,
 		"surfaceMaterials": _surface_materials,
+		"surfaceNormals": _surface_normals,
+		"renderer": _renderer_info(),
+		"importer": _importer_params(glb_name),
 	}
 	print("GODOT_REPORT_JSON:" + JSON.stringify(report))
 	quit(0)
@@ -97,6 +101,7 @@ func _walk(node: Node, path: String) -> void:
 					_surface_materials.append(String(mat.resource_name))
 				else:
 					_surface_materials.append(null)
+				_surface_normals.append(_surface_normal_info(String(node.name), s, mat, arrays))
 				if mat is BaseMaterial3D:
 					var bm := mat as BaseMaterial3D
 					if bm.albedo_texture == null:
@@ -111,3 +116,76 @@ func _walk(node: Node, path: String) -> void:
 
 	for child in node.get_children():
 		_walk(child, path + "/" + String(child.name))
+
+func _surface_normal_info(node_name: String, surface: int, mat: Material, arrays: Array) -> Dictionary:
+	var tang = arrays[Mesh.ARRAY_TANGENT]
+	var w_pos := 0
+	var w_neg := 0
+	if tang != null:
+		for i in range(3, tang.size(), 4):
+			if tang[i] >= 0.0:
+				w_pos += 1
+			else:
+				w_neg += 1
+	var uv = arrays[Mesh.ARRAY_TEX_UV]
+	var verts: Array = arrays[Mesh.ARRAY_VERTEX]
+	var info := {
+		"node": node_name,
+		"surface": surface,
+		"material": null,
+		"vertexCount": 0 if verts == null else verts.size(),
+		"hasUV": uv != null,
+		"hasTangent": tang != null,
+		"tangentVertexCount": 0 if tang == null else tang.size() / 4,
+		"tangentWPositive": w_pos,
+		"tangentWNegative": w_neg,
+		"shadingMode": null,
+		"normalEnabled": false,
+		"normalScale": null,
+		"normalTextureSize": null,
+		"albedoTextureSize": null,
+		"uv1Scale": null,
+	}
+	if mat is BaseMaterial3D:
+		var bm := mat as BaseMaterial3D
+		info["material"] = String(bm.resource_name)
+		info["shadingMode"] = ["unshaded", "per-pixel", "per-vertex"][clampi(bm.shading_mode, 0, 2)]
+		info["normalEnabled"] = bm.normal_enabled
+		info["normalScale"] = bm.normal_scale
+		info["uv1Scale"] = [bm.uv1_scale.x, bm.uv1_scale.y, bm.uv1_offset.x, bm.uv1_offset.y]
+		if bm.normal_texture != null:
+			info["normalTextureSize"] = [bm.normal_texture.get_width(), bm.normal_texture.get_height()]
+		if bm.albedo_texture != null:
+			info["albedoTextureSize"] = [bm.albedo_texture.get_width(), bm.albedo_texture.get_height()]
+	elif mat != null:
+		info["material"] = String(mat.resource_name)
+	return info
+
+func _renderer_info() -> Dictionary:
+	return {
+		"method": str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "")),
+		"driver": str(ProjectSettings.get_setting("rendering/renderer/rendering_driver", "")),
+		"videoAdapter": OS.get_video_adapter_driver_info(),
+		"display": DisplayServer.get_name(),
+		"version": Engine.get_version_info().get("string", ""),
+	}
+
+func _importer_params(glb_name: String) -> Dictionary:
+	var params := {}
+	var file := FileAccess.open("res://" + glb_name + ".import", FileAccess.READ)
+	if file == null:
+		return params
+	var in_params := false
+	for line in file.get_as_text().split("\n"):
+		var trimmed := line.strip_edges()
+		if trimmed == "[params]":
+			in_params = true
+			continue
+		if trimmed.begins_with("["):
+			in_params = false
+		if not in_params:
+			continue
+		var eq := trimmed.find("=")
+		if eq > 0:
+			params[trimmed.substr(0, eq).strip_edges()] = trimmed.substr(eq + 1).strip_edges().trim_prefix("\"").trim_suffix("\"")
+	return params

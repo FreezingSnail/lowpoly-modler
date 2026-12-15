@@ -12,16 +12,25 @@ export const EXIT_CODES = Object.freeze({
   IMPORT_FAIL: 3,
 })
 
-const VALUE_FLAGS = new Set(['--input', '--godot', '--out', '--expect'])
+const VALUE_FLAGS = new Set(['--input', '--godot', '--out', '--expect', '--captures'])
 
 export function parseArgs(argv) {
-  const options = { help: false, input: null, godot: null, out: null, keep: false, expect: null }
+  const options = {
+    help: false, input: null, godot: null, out: null, keep: false, expect: null,
+    direct: false, normals: false, lit: false, captures: null,
+  }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--help' || arg === '-h') {
       options.help = true
     } else if (arg === '--keep') {
       options.keep = true
+    } else if (arg === '--direct') {
+      options.direct = true
+    } else if (arg === '--normals' || arg === '--normal-report') {
+      options.normals = true
+    } else if (arg === '--lit') {
+      options.lit = true
     } else if (VALUE_FLAGS.has(arg)) {
       const value = argv[i + 1]
       if (value === undefined || value.startsWith('--')) {
@@ -31,6 +40,7 @@ export function parseArgs(argv) {
       if (arg === '--input') options.input = value
       else if (arg === '--godot') options.godot = value
       else if (arg === '--expect') options.expect = value
+      else if (arg === '--captures') options.captures = value
       else options.out = value
     } else {
       return { ok: false, error: `unknown argument "${arg}"` }
@@ -207,9 +217,28 @@ export function validateExpectation(value) {
   return issues
 }
 
+/**
+ * Mode-flag validation (7t3.9). `--lit` without `--input` selects the
+ * shipped synthetic normal fixture; `--direct` always needs `--input`
+ * (there is nothing outbound to stage otherwise). Returns an error
+ * string or null. Pure so unit tests cover every branch.
+ */
+export function validateModeFlags(options) {
+  if (options.direct && options.input === null && !options.lit) {
+    return '--direct requires --input <path.glb|.gltf> (direct mode stages the exported file as-is)'
+  }
+  if (options.lit && options.expect !== null && options.expect !== undefined) {
+    return '--lit cannot be combined with --expect (lit mode compares captures against the fixture spec)'
+  }
+  return null
+}
+
+export const LIT_LIGHTS = Object.freeze(['left', 'right', 'up', 'down'])
+
 export function usageText() {
   return [
     'Usage: godot:roundtrip [--input <path.glb|.gltf>] [--expect <path>] [--godot <path>] [--out <path>] [--keep]',
+    '                        [--direct] [--normals] [--lit [--captures <dir>]]',
     '',
     'Runs a headless Godot round-trip report for the model-only GLB export:',
     'synthetic chair by default, or --input <path> for a local glTF/GLB',
@@ -221,6 +250,19 @@ export function usageText() {
     '  --expect <path>  expectation JSON (required nodes/materials/extras/positions)',
     '  --out <path>     also write the JSON report to this file',
     '  --keep           keep the temporary Godot stage directory (path to stderr)',
+    '  --direct         stage --input as-is in Godot (bypass Modler re-import;',
+    '                   outbound diagnosis of an exported GLB). Requires --input',
+    '  --normals        report per-surface normal state (enabled, texture size,',
+    '                   scale, shading mode, tangent array + handedness), the',
+    '                   active renderer and the staged importer params; compares',
+    '                   against source GLB normal bindings (alias --normal-report)',
+    '  --lit            render the staged scene under opposing directional',
+    '                   lights (left/right/up/down) with lit.gd and compare zone',
+    '                   brightness against the fixture spec. Defaults --input to',
+    '                   fixtures/normal-lit-fixture.glb and implies --direct.',
+    '                   Lit rendering needs a windowed GL driver (opengl3); the',
+    '                   headless dummy driver cannot produce pixels',
+    '  --captures <dir> copy lit PNG captures into this directory',
     '  --help           show this text',
     '',
     'Exit codes: 0 pass, 1 compare mismatch, 2 usage/environment, 3 import failure.',
