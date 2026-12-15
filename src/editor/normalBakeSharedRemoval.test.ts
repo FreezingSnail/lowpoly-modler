@@ -579,6 +579,35 @@ describe('receiver-facing projection eligibility (8ya.4)', () => {
     expect(row.reasons).not.toContain('substantial-height')
   })
 
+  it('accepts a taller template stud under the calibrated height rule, retains one just above it (8ya.4 product decision)', async () => {
+    // PAGE receiver texelSize 0.0625, projDist 0.6: calibrated limit
+    // max(0.8*0.6, 6*0.0625) = 0.48 (was max(0.3, 0.25) = 0.3).
+    // Top at 0.42 passes; top at 0.52 retains substantial-height.
+    const accepted = await prepareNormalBakeCandidate({
+      document: buildDocument([quadPart('receiver'), studPart('tallish', 0.02, 0.4)]),
+      sourcePartIds: ['tallish'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(accepted.ok).toBe(true)
+    if (!accepted.ok) return
+    expect(accepted.candidate.summary.eligibility.parts[0]!.eligible).toBe(true)
+
+    const retained = await prepareNormalBakeCandidate({
+      document: buildDocument([quadPart('receiver'), studPart('over-limit', 0.02, 0.5)]),
+      sourcePartIds: ['over-limit'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(retained.ok).toBe(true)
+    if (!retained.ok) return
+    const row = retained.candidate.summary.eligibility.parts[0]!
+    expect(row.eligible).toBe(false)
+    expect(row.reasons).toContain('substantial-height')
+  })
+
   it('retains a tall fin-like frustum (substantial height)', async () => {
     const doc = buildDocument([quadPart('receiver'), studPart('fin', 0.02, 1.2)])
     const result = await prepareNormalBakeCandidate({
@@ -614,9 +643,10 @@ describe('receiver-facing projection eligibility (8ya.4)', () => {
 
   it('measures height/sub-texel thresholds against the local receiver page density (8ya.4 follow-up)', async () => {
     // Coarse 8x8 page under the ridge (texelSize 0.25 -> height limit
-    // max(0.3, 1.0)); a dense 32x32 receiver page elsewhere would pool
-    // the average texel size down to ~0.086 (limit ~0.34) and falsely
-    // flag the 0.47-high ridge substantial-height.
+    // max(0.48, 6*0.25=1.5) under the calibrated rule); a dense 32x32
+    // receiver page elsewhere would pool the average texel size down
+    // to ~0.086 (limit max(0.48, 6*0.086)~0.51) and falsely flag the
+    // 0.58-high ridge substantial-height.
     const coarsePage: TextureRecord = {
       id: 'coarse', ownerPartId: 'coarse-receiver', width: 8, height: 8,
       pixels: new Uint8Array(8 * 8 * 4).fill(200),
@@ -627,7 +657,7 @@ describe('receiver-facing projection eligibility (8ya.4)', () => {
       parts: [
         quadPart('coarse-receiver', { textureId: 'coarse' }),
         quadPart('dense-receiver', { offsetX: 6 }),
-        ridgePart('ridge', 0.45, 0.02),
+        ridgePart('ridge', 0.56, 0.02),
       ],
       textures: [patternedPage(), coarsePage],
     })

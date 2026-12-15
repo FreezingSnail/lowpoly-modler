@@ -674,6 +674,27 @@ const ELIGIBILITY_MAX_AMBIGUOUS_RATIO = 0.05
  */
 const ELIGIBILITY_VISIBLE_DOT_MIN = 0.05
 
+/**
+ * Substantial-height limit factors (user-approved product decision,
+ * 2026-12-15): a component retains its part when its farthest corner
+ * sits above the nearest receiver surface by more than
+ * `max(ELIGIBILITY_HEIGHT_PROJECTION_FACTOR * projectionDistance,
+ * ELIGIBILITY_HEIGHT_TEXEL_FACTOR * localTexelSize)`.
+ *
+ * Raised from the original 0.5 / 4 after frigate measurement: the
+ * 27 optimized scatter parts each embed repeated template components
+ * measuring 0.98-1.07 world units above the nearest painted support
+ * of any kind, against a hull-page limit of 0.88 — blocking every
+ * part at 100% visible coverage. The new factors give 1.32 on the
+ * hull page (texelSize 0.220) and a 1.20 floor at
+ * projectionDistance 1.5, clearing the measured template components
+ * with modest margin while genuinely tall features still retain
+ * (synthetic 1.2-unit fin and 1.5-unit ridge tests). No other
+ * eligibility rule changes.
+ */
+const ELIGIBILITY_HEIGHT_PROJECTION_FACTOR = 0.8
+const ELIGIBILITY_HEIGHT_TEXEL_FACTOR = 6
+
 /** Squared distance from a point to a triangle (Ericson closest point). */
 function distanceSqToTriangle(
   px: number, py: number, pz: number,
@@ -913,7 +934,9 @@ function rayTriangleT(
  * was hit by receiver samples, ambiguity is rare, the component lies
  * within the receiver bounds expanded by the projection distance, it
  * does not form silhouette beyond the receiver, and its height above
- * the receiver surface is shallow relative to the projection distance.
+ * the receiver surface stays under the calibrated substantial-height
+ * limit (see ELIGIBILITY_HEIGHT_* factors; user-approved product
+ * decision measured on the frigate template scatter).
  * Anything unestablished retains the part. Locked/hidden/keyed/linked
  * lineage always retains.
  */
@@ -1347,7 +1370,10 @@ function evaluateEligibility(args: {
         }
       }
       const localTexelSize = Number.isFinite(localTexelArea) ? Math.sqrt(localTexelArea) : 0
-      const localHeightLimit = Math.max(0.5 * args.projectionDistance, 4 * localTexelSize)
+      const localHeightLimit = Math.max(
+        ELIGIBILITY_HEIGHT_PROJECTION_FACTOR * args.projectionDistance,
+        ELIGIBILITY_HEIGHT_TEXEL_FACTOR * localTexelSize,
+      )
       const subTexelTriangles = visibleAreas.filter(
         (triArea) => triArea < 0.25 * localTexelArea,
       ).length
