@@ -1064,7 +1064,7 @@
   z-index: 4;
   display: grid;
   gap: 0;
-  width: min(356px, calc(100% - 24px));
+  width: min(var(--nvk-paint-panel-width, 356px), calc(100% - 24px));
   max-height: calc(100% - 24px);
   padding: 0;
   border: 2px solid #2f2a20;
@@ -1404,6 +1404,171 @@
   padding: 6px;
   border: 1px solid var(--putty-3);
   background: var(--putty-0);
+}
+
+/* nvk: persistent Paint header, searchable pages, sections, resize. */
+.texture-canvas-empty p {
+  margin: 0;
+}
+
+.paint-panel-header {
+  display: grid;
+  gap: 4px;
+}
+
+.paint-panel-header-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.paint-panel-header-row h2 {
+  margin-right: auto;
+}
+
+.paint-panel-target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+  color: var(--cream);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.paint-panel-target [data-paint-target-face-label=''] {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paint-panel-header-controls button,
+.paint-panel-collapse,
+.paint-panel-make-row button,
+.paint-panel-page-search-row input,
+.texture-canvas-section button {
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border: 1px solid var(--putty-dark);
+  background: var(--putty-1);
+  color: inherit;
+  cursor: pointer;
+  box-shadow:
+    inset 1px 1px 0 var(--putty-0),
+    inset -1px -1px 0 var(--putty-3);
+}
+
+.paint-panel-header-controls button[aria-pressed='true'] {
+  background: var(--navy);
+  border-color: var(--navy-line);
+  color: var(--cream);
+}
+
+.paint-panel-header-controls button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.paint-panel-channel {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.paint-panel-make-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--cream);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.paint-panel-page-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 0;
+}
+
+.paint-panel-page-search-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: text;
+}
+
+.texture-canvas-pages {
+  max-height: 118px;
+  overflow-y: auto;
+}
+
+.paint-panel-scope-list {
+  display: block;
+  max-height: 96px;
+  margin-top: 4px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.texture-canvas-section {
+  display: block;
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-top: 1px solid var(--putty-3);
+}
+
+.texture-canvas-section--uv {
+  margin: 0 8px 8px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+}
+
+.texture-canvas-section-title {
+  display: block;
+  margin: 0 0 5px;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.paint-panel-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 8px;
+  height: 100%;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.paint-panel-resize-handle:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}
+
+.paint-channel-toggle {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.paint-height-widget {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.paint-height-widget input[type='number'] {
+  width: 52px;
 }
 
 /* ------------------------------------------------------------ shape chrome */

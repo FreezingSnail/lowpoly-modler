@@ -12,6 +12,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
@@ -48,6 +49,15 @@ import SheetUvPanel, {
   type SheetUvPreviewPolygon,
 } from './SheetUvPanel'
 import MaterialInspector from './MaterialInspector'
+import {
+  clampPaintPanelWidth,
+  describePaintScope,
+  describePaintTarget,
+  filterPaintPages,
+  isSolidFace,
+  PAINT_PANEL_DEFAULT_WIDTH,
+  textureIdForFace,
+} from './paintPanelModel'
 import {
   clampTextureZoom,
   displayPointToImagePoint,
@@ -162,6 +172,13 @@ export interface TextureCanvasProps {
    */
   surfaceChannel?: PaintSurfaceChannel
   onSurfaceChannelChange?: (channel: PaintSurfaceChannel) => void
+  /**
+   * Make the selected solid face(s) paintable (nvk): shown in context
+   * when the selected face has no texture yet. Omitted = button hidden.
+   */
+  onMakeFacePaintable?: () => void
+  /** Whether Make face paintable currently applies (solid face selected). */
+  canMakeFacePaintable?: boolean
   /** Grayscale height value in [0, 255] for height pencil/shapes/fill. */
   heightValue?: number
   onHeightValueChange?: (value: number) => void
@@ -228,6 +245,8 @@ export default function TextureCanvas({
   normalMapGeneration = 0,
   surfaceChannel = 'color',
   onSurfaceChannelChange,
+  onMakeFacePaintable,
+  canMakeFacePaintable = false,
   heightValue = 128,
   onHeightValueChange,
   onCreateHeightMap,
@@ -332,6 +351,11 @@ export default function TextureCanvas({
   const pageLabels = texturePageLabels(pages)
   const pageKey = pages.map((page) => page.id).join('\u0000')
   const [activeTextureId, setActiveTextureId] = useState<string | null>(null)
+  // nvk panel chrome: page search, shared-scope expansion, collapse, width.
+  const [pageSearch, setPageSearch] = useState('')
+  const [scopeExpanded, setScopeExpanded] = useState(false)
+  const [panelCollapsed, setPanelCollapsed] = useState(false)
+  const [panelWidth, setPanelWidth] = useState(PAINT_PANEL_DEFAULT_WIDTH)
   const [zoom, setZoom] = useState(1)
   const [guidesVisible, setGuidesVisible] = useState(true)
   const [inspectMode, setInspectMode] = useState(false)
@@ -618,6 +642,42 @@ export default function TextureCanvas({
           face.textureId === activeTexture.id && resolveUnlit(document, face),
       ),
     )
+  // nvk: persistent header target, compact shared scope, searchable pages.
+  const activePart =
+    partId === null
+      ? null
+      : (document.parts.find((candidate) => candidate.id === partId) ?? null)
+  const facePageId = textureIdForFace(document, partId, selectedFaceId)
+  const selectedFaceIsSolid = isSolidFace(document, partId, selectedFaceId)
+  const paintTarget = describePaintTarget({
+    partName: activePart?.name ?? null,
+    faceId: selectedFaceId,
+    faceIsSolid: selectedFaceIsSolid,
+    facePageId,
+    pageLabel: activePageLabel,
+    pageIndex: activePageIndex,
+    pageCount: pages.length,
+    channel: surfaceChannel,
+  })
+  const sharedScope = describePaintScope(normalReferencedParts)
+  const filteredPages = filterPaintPages(
+    pages.map((page, index) => ({
+      id: page.id,
+      label: pageLabels[index] ?? page.id,
+      width: page.width,
+      height: page.height,
+    })),
+    pageSearch,
+  )
+  const showMakeFacePaintable =
+    onMakeFacePaintable !== undefined &&
+    canMakeFacePaintable &&
+    selectedFaceIsSolid
+  const revealFacePage = (): void => {
+    if (facePageId !== null && pages.some((page) => page.id === facePageId)) {
+      setActiveTextureId(facePageId)
+    }
+  }
   const normalBlockedParts = normalReferencedParts.filter(
     (part) => !part.editable,
   )
@@ -1257,6 +1317,19 @@ export default function TextureCanvas({
     <section
       className="texture-canvas-panel"
       aria-label="2D texture canvas"
+      style={
+        {
+          '--nvk-paint-panel-width': `${panelWidth}px`,
+        } as CSSProperties
+      }
+      data-paint-panel-collapsed={panelCollapsed ? 'true' : 'false'}
+      data-paint-panel-width={panelWidth}
+      data-paint-target-part={paintTarget.partLabel}
+      data-paint-target-face={selectedFaceId ?? ''}
+      data-paint-target-page-id={activeTexture?.id ?? ''}
+      data-paint-face-page-id={facePageId ?? ''}
+      data-paint-face-solid={selectedFaceIsSolid ? 'true' : 'false'}
+      data-paint-page-search={pageSearch}
       data-texture-canvas=""
       data-texture-id={activeTexture?.id ?? ''}
       data-texture-name={activePageLabel ?? ''}
@@ -1313,51 +1386,158 @@ export default function TextureCanvas({
       }
       data-height-seed-texels={stagedSeed?.summary.texelCount ?? ''}
     >
-      <div className="texture-canvas-heading">
-        <h2>2D Texture</h2>
-        {activeTexture !== null && importedTexture && activePageLabel !== null && (
-          <span className="texture-canvas-name" title="Imported source image">
-            {activePageLabel}
+      <div className="texture-canvas-heading paint-panel-header" data-paint-header="">
+        <div className="paint-panel-header-row">
+          <h2>Paint</h2>
+          {activeTexture !== null && importedTexture && activePageLabel !== null && (
+            <span className="texture-canvas-name" title="Imported source image">
+              {activePageLabel}
+            </span>
+          )}
+          {activeTexture !== null && (
+            <span className="texture-canvas-size">
+              {activeTexture.width} × {activeTexture.height}
+            </span>
+          )}
+          <button
+            type="button"
+            className="paint-panel-collapse"
+            aria-expanded={!panelCollapsed}
+            data-paint-panel-collapse=""
+            title={panelCollapsed ? 'Expand paint panel' : 'Collapse paint panel'}
+            onClick={() => setPanelCollapsed((current) => !current)}
+          >
+            {panelCollapsed ? 'Expand' : 'Collapse'}
+          </button>
+        </div>
+        <div className="paint-panel-target" data-paint-target="">
+          <span data-paint-target-part-label="">{paintTarget.partLabel}</span>
+          <span data-paint-target-face-label="" title={selectedFaceId ?? undefined}>
+            {paintTarget.faceLabel}
           </span>
-        )}
-        {activeTexture !== null && (
-          <span className="texture-canvas-size">
-            {activeTexture.width} × {activeTexture.height}
+          <span data-paint-target-page-label="">{paintTarget.pageLabel}</span>
+        </div>
+        <div className="paint-panel-header-row paint-panel-header-controls">
+          <span
+            className="paint-panel-channel"
+            role="group"
+            aria-label="Paint channel"
+            data-paint-channel-group=""
+          >
+            <button
+              type="button"
+              aria-pressed={surfaceChannel === 'color'}
+              data-paint-channel="color"
+              onClick={() => onSurfaceChannelChange?.('color')}
+            >
+              Color
+            </button>
+            <button
+              type="button"
+              aria-pressed={surfaceChannel === 'height'}
+              data-paint-channel="height"
+              onClick={() => onSurfaceChannelChange?.('height')}
+            >
+              Height
+            </button>
           </span>
+          <span data-paint-channel-label="">{paintTarget.channelLabel}</span>
+          <button
+            type="button"
+            data-paint-reveal-page=""
+            disabled={facePageId === null}
+            title={
+              facePageId === null
+                ? 'Selected face is not mapped to a paint page'
+                : 'Show the page the selected face uses'
+            }
+            onClick={revealFacePage}
+          >
+            Reveal face's page
+          </button>
+        </div>
+        {showMakeFacePaintable && (
+          <div className="paint-panel-make-row" data-paint-make-row="">
+            <span>Selected face is solid — no paint page yet.</span>
+            <button
+              type="button"
+              data-paint-make-paintable=""
+              onClick={() => onMakeFacePaintable?.()}
+            >
+              Make face paintable
+            </button>
+          </div>
         )}
       </div>
 
-      {activeTexture === null ? (
-        <p className="texture-canvas-empty">
-          {partId === null
-            ? 'Select a part with a paint texture.'
-            : 'This part has no paint texture yet. Add a primitive to allocate one.'}
-        </p>
-      ) : (
+      {!panelCollapsed &&
+        (activeTexture === null ? (
+          <div className="texture-canvas-empty" data-paint-empty="">
+            {partId === null ? (
+              <p>Select a part with a paint texture.</p>
+            ) : (
+              <>
+                <p>
+                  This part has no paint texture yet.
+                  {selectedFaceIsSolid
+                    ? ' Make the selected solid face paintable to allocate a page.'
+                    : ' Select a mapped face, or make a solid face paintable.'}
+                </p>
+                {showMakeFacePaintable && (
+                  <button
+                    type="button"
+                    data-paint-make-paintable-empty=""
+                    onClick={() => onMakeFacePaintable?.()}
+                  >
+                    Make face paintable
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
         <>
           {pages.length > 1 && (
-            <div
-              className="texture-canvas-pages"
-              role="group"
-              aria-label="Texture pages"
-            >
-              <span className="texture-canvas-page-label">
-                Page {activePageIndex + 1} / {pages.length}
-              </span>
-              {pages.map((page, index) => (
-                <button
-                  key={page.id}
-                  type="button"
-                  aria-label={`Show ${pageLabels[index]}`}
-                  aria-pressed={page.id === activeTexture.id}
-                  data-texture-page={index}
-                  data-texture-page-name={pageLabels[index]}
-                  title={`${pageLabels[index]} · ${page.width} × ${page.height}`}
-                  onClick={() => setActiveTextureId(page.id)}
-                >
-                  {pageLabels[index]}
-                </button>
-              ))}
+            <div className="paint-panel-page-picker" data-paint-page-picker="">
+              <div className="paint-panel-page-search-row">
+                <span className="texture-canvas-page-label">
+                  Page {activePageIndex + 1} / {pages.length}
+                </span>
+                <input
+                  type="search"
+                  value={pageSearch}
+                  aria-label="Search texture pages"
+                  placeholder="Search pages…"
+                  data-paint-page-search=""
+                  onChange={(event) => setPageSearch(event.target.value)}
+                />
+              </div>
+              <div
+                className="texture-canvas-pages"
+                role="group"
+                aria-label="Texture pages"
+              >
+                {filteredPages.map((page) => {
+                  const index = pages.findIndex((candidate) => candidate.id === page.id)
+                  return (
+                    <button
+                      key={page.id}
+                      type="button"
+                      aria-label={`Show ${pageLabels[index]}`}
+                      aria-pressed={page.id === activeTexture.id}
+                      data-texture-page={index}
+                      data-texture-page-name={pageLabels[index]}
+                      title={`${pageLabels[index]} · ${page.width} × ${page.height}`}
+                      onClick={() => setActiveTextureId(page.id)}
+                    >
+                      {pageLabels[index]}
+                    </button>
+                  )
+                })}
+                {filteredPages.length === 0 && (
+                  <span data-paint-page-search-empty="">No pages match “{pageSearch}”.</span>
+                )}
+              </div>
             </div>
           )}
 
@@ -1537,6 +1717,13 @@ export default function TextureCanvas({
               Guides
             </button>
             {onAssignNormalMap !== undefined && activeTexture !== null && (
+              <span
+                className="texture-canvas-section texture-canvas-section--relief"
+                data-paint-relief-section=""
+              >
+                <span className="texture-canvas-section-title">
+                  Relief · <span data-paint-relief-channel="">{paintTarget.channelLabel}</span>
+                </span>
               <span className="texture-canvas-normal" data-normal-map-controls="">
                 <span data-normal-map-state="">
                   {activeTexture.normalMap === undefined
@@ -1545,17 +1732,32 @@ export default function TextureCanvas({
                       ? `Height ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · page ${activeTexture.width}×${activeTexture.height} = map ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`
                       : `Normal ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · page ${activeTexture.width}×${activeTexture.height} = map ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`}
                 </span>
-                <span data-normal-map-referenced-parts="">
-                  {normalReferencedParts.length === 0
-                    ? 'Not used by any part face'
-                    : normalReferencedParts.length === 1
-                      ? `Used by ${normalReferencedParts[0]!.name}`
-                      : `Shared page — used by ${normalReferencedParts
-                          .map(
-                            (part) =>
-                              `${part.name}${part.editable ? '' : ' (inaccessible)'}`,
-                          )
-                          .join(', ')}. Edits affect every part listed.`}
+                <span data-normal-map-referenced-parts="" data-paint-scope-summary="">
+                  {sharedScope.summary}
+                  {sharedScope.isShared && (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        aria-expanded={scopeExpanded}
+                        data-paint-scope-toggle=""
+                        onClick={() => setScopeExpanded((current) => !current)}
+                      >
+                        {scopeExpanded ? 'Hide affected parts' : 'Show affected parts'}
+                      </button>
+                      {scopeExpanded && (
+                        <span className="paint-panel-scope-list" data-paint-scope-list="">
+                          {normalReferencedParts
+                            .map(
+                              (part) =>
+                                `${part.name}${part.editable ? '' : ' (inaccessible)'}`,
+                            )
+                            .join(', ')}
+                          . Edits affect every part listed.
+                        </span>
+                      )}
+                    </>
+                  )}
                 </span>
                 {normalPageHasUnlitFaces && (
                   <span data-normal-map-unlit-note="">
@@ -1988,6 +2190,7 @@ export default function TextureCanvas({
                   </span>
                 )}
               </span>
+              </span>
             )}
             <span className="texture-canvas-hint">
               {paintJobActive
@@ -2026,6 +2229,12 @@ export default function TextureCanvas({
             </span>
           </div>
           {onApplyUvDocument !== undefined && (
+            <section
+              className="texture-canvas-section texture-canvas-section--uv"
+              aria-label="UV and material"
+              data-paint-uv-section=""
+            >
+              <h3 className="texture-canvas-section-title">UV / Material</h3>
             <SheetUvPanel
               document={document}
               partId={partId}
@@ -2047,8 +2256,6 @@ export default function TextureCanvas({
               sheetPreviewGeneration={sheetPreviewGeneration}
               sheetPreviewLinkTextureId={sheetPreviewLinkTextureId}
             />
-          )}
-          {onApplyUvDocument !== undefined && (
             <MaterialInspector
               document={document}
               faceIds={
@@ -2058,9 +2265,46 @@ export default function TextureCanvas({
               viewState={{ hiddenPartIds, lockedPartIds }}
               onCommit={onApplyUvDocument}
             />
+            </section>
           )}
         </>
-      )}
+        ))}
+      <div
+        className="paint-panel-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize paint panel"
+        aria-valuemin={260}
+        aria-valuemax={560}
+        aria-valuenow={panelWidth}
+        tabIndex={0}
+        data-paint-panel-resize=""
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowRight') {
+            event.preventDefault()
+            setPanelWidth((current) => clampPaintPanelWidth(current + 16))
+          } else if (event.key === 'ArrowLeft') {
+            event.preventDefault()
+            setPanelWidth((current) => clampPaintPanelWidth(current - 16))
+          }
+        }}
+        onPointerDown={(event) => {
+          event.preventDefault()
+          const startX = event.clientX
+          const startWidth = panelWidth
+          const onMove = (moveEvent: PointerEvent): void => {
+            setPanelWidth(
+              clampPaintPanelWidth(startWidth + (moveEvent.clientX - startX)),
+            )
+          }
+          const onUp = (): void => {
+            window.removeEventListener('pointermove', onMove)
+            window.removeEventListener('pointerup', onUp)
+          }
+          window.addEventListener('pointermove', onMove)
+          window.addEventListener('pointerup', onUp)
+        }}
+      />
     </section>
   )
 }

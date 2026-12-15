@@ -7505,6 +7505,8 @@ export default function App() {
       data-shape-point-editing={shapePointEditing ? 'true' : 'false'}
       data-paint-tool={paintTool}
       data-paint-color={paintColor}
+      data-surface-channel={surfaceChannel}
+      data-height-value={heightValue}
       data-paint-brush-size={paintBrushSize}
       data-texture-size={`${currentTextureSize.width}x${currentTextureSize.height}`}
       data-dithered-lighting={ditheredLighting ? 'true' : 'false'}
@@ -8263,12 +8265,80 @@ export default function App() {
               role="group"
               aria-label="Paint tools"
             >
-              <input
-                type="color"
-                aria-label="Paint color"
-                value={paintColor}
-                onChange={(event) => setPaintColor(event.target.value)}
-              />
+              <span
+                className="paint-channel-toggle"
+                role="group"
+                aria-label="Paint channel"
+                data-paint-channel-toggle=""
+              >
+                <button
+                  type="button"
+                  aria-pressed={surfaceChannel === 'color'}
+                  data-toolbar-channel="color"
+                  onClick={() => {
+                    setSurfaceChannel('color')
+                    setStatus('Color channel')
+                  }}
+                >
+                  Color
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={surfaceChannel === 'height'}
+                  data-toolbar-channel="height"
+                  onClick={() => {
+                    setSurfaceChannel('height')
+                    setStatus('Height channel · tools paint elevation only')
+                  }}
+                >
+                  Height
+                </button>
+              </span>
+              {surfaceChannel === 'color' ? (
+                <input
+                  type="color"
+                  aria-label="Paint color"
+                  value={paintColor}
+                  onChange={(event) => setPaintColor(event.target.value)}
+                />
+              ) : (
+                <span className="paint-height-widget" data-paint-height-widget="">
+                  <input
+                    type="range"
+                    min={0}
+                    max={255}
+                    step={1}
+                    value={heightValue}
+                    aria-label="Paint height value"
+                    data-toolbar-height-value=""
+                    onChange={(event) => {
+                      const value = Math.round(Number(event.target.value))
+                      if (Number.isFinite(value)) {
+                        setHeightValue(Math.max(0, Math.min(255, value)))
+                      }
+                    }}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={255}
+                    step={1}
+                    value={heightValue}
+                    aria-label="Paint height value number"
+                    data-toolbar-height-value-input=""
+                    onChange={(event) => {
+                      const value = Math.round(Number(event.target.value))
+                      if (
+                        Number.isFinite(value) &&
+                        value >= 0 &&
+                        value <= 255
+                      ) {
+                        setHeightValue(value)
+                      }
+                    }}
+                  />
+                </span>
+              )}
               <button
                 type="button"
                 aria-pressed={paintTool === 'pencil'}
@@ -8557,6 +8627,8 @@ export default function App() {
                 hiddenPartIds,
                 lockedPartIds,
               }))}
+              onMakeFacePaintable={handleMakePaintable}
+              canMakeFacePaintable={canMakePaintable}
               surfaceChannel={surfaceChannel}
               onSurfaceChannelChange={(channel) => {
                 setSurfaceChannel(channel)
