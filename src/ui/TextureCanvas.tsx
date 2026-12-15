@@ -32,6 +32,12 @@ import {
   type PaintSurfaceChannel,
 } from '../paint/heightMap'
 import {
+  describeHeightSeedReplacement,
+  previewHeightSeed,
+  type HeightSeedRequest,
+  type HeightSeedSummary,
+} from '../paint/heightSeed'
+import {
   isPartEditable,
   type PartViewState,
 } from '../editor/editability'
@@ -164,6 +170,16 @@ export interface TextureCanvasProps {
   /** Reset the height layer to neutral as one pinned undo step. */
   onResetHeightMap?: (pin: NormalMapCommitPin) => string | null
   /**
+   * Seed editable height from colour paint (7t3.4): pinned one-undo commit
+   * recomputing luminance from current colour. The canvas stages a
+   * discarded preview first (invert + page/selected-region scope with an
+   * overwrite disclosure); Apply calls this, Cancel never does.
+   */
+  onSeedHeightFromColor?: (
+    pin: NormalMapCommitPin,
+    request: Omit<HeightSeedRequest, 'textureId'> & { textureId?: string },
+  ) => string | null
+  /**
    * Temporary continuous-light comparison (session-only preview owned by
    * the host): lit views show normal relief with unbanded light; the
    * ordinary viewport appearance is untouched when off.
@@ -216,6 +232,7 @@ export default function TextureCanvas({
   onHeightValueChange,
   onCreateHeightMap,
   onResetHeightMap,
+  onSeedHeightFromColor,
   normalLitPreview = false,
   onNormalLitPreviewChange,
   normalLitLight = { azimuthDegrees: -35, elevationDegrees: 35 },
@@ -277,6 +294,19 @@ export default function TextureCanvas({
     pin: NormalMapCommitPin
   } | null>(null)
   const [directXInput, setDirectXInput] = useState(false)
+  /**
+   * Staged colour-to-height seed (7t3.4): a discarded preview computed from
+   * the colour snapshot at Seed time. Nothing is published until Apply
+   * commits through the pinned handler; Cancel discards it untouched.
+   */
+  const [seedInvert, setSeedInvert] = useState(false)
+  const [seedScopeKind, setSeedScopeKind] = useState<'page' | 'face'>('page')
+  const [stagedSeed, setStagedSeed] = useState<{
+    pin: NormalMapCommitPin
+    request: HeightSeedRequest
+    summary: HeightSeedSummary
+    pixels: Uint8Array
+  } | null>(null)
   const [strengthDraft, setStrengthDraft] = useState<string | null>(null)
   const shapePreviewRef = useRef<ShapePreview | null>(shapePreview)
   shapePreviewRef.current = shapePreview
@@ -344,6 +374,19 @@ export default function TextureCanvas({
       setDirectXInput(false)
       setNormalMapError(
         'Staged normal map discarded: the paint page changed before it was applied.',
+      )
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTexture?.id, partId])
+
+  // Same discipline for a staged seed preview: page/part switches discard
+  // it instead of ever applying it to a different target.
+  const stagedSeedTextureId = stagedSeed?.pin.textureId ?? null
+  useEffect(() => {
+    if (stagedSeed !== null && activeTexture?.id !== stagedSeedTextureId) {
+      setStagedSeed(null)
+      setNormalMapError(
+        'Staged height seed discarded: the paint page changed before it was applied.',
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -460,7 +503,21 @@ export default function TextureCanvas({
       paintJobPreview.textureId === activeTexture.id
         ? paintJobPreview.pixels
         : activeTexture.pixels
+    // A staged seed preview (7t3.4) shows the would-be height field as
+    // grayscale over the whole page; the document underneath is untouched.
     if (
+      stagedSeed !== null &&
+      stagedSeed.request.textureId === activeTexture.id
+    ) {
+      const grayscale = new Uint8Array(activeTexture.width * activeTexture.height * 4)
+      for (let index = 0; index < stagedSeed.pixels.length; index += 1) {
+        grayscale[index * 4] = stagedSeed.pixels[index]!
+        grayscale[index * 4 + 1] = stagedSeed.pixels[index]!
+        grayscale[index * 4 + 2] = stagedSeed.pixels[index]!
+        grayscale[index * 4 + 3] = 255
+      }
+      displayPixels = grayscale
+    } else if (
       surfaceChannel === 'height' &&
       activeTexture.normalMap?.kind === 'height'
     ) {
@@ -486,7 +543,7 @@ export default function TextureCanvas({
       activeTexture.height,
     )
     context.putImageData(image, 0, 0)
-  }, [activeTexture, paintJobPreview, surfaceChannel])
+  }, [activeTexture, paintJobPreview, surfaceChannel, stagedSeed])
 
   let selectedFace: MappedFace | null = null
   if (partId !== null && activeTexture !== null && selectedFaceId !== null) {
@@ -610,6 +667,95 @@ export default function TextureCanvas({
     setNormalMapError(onSetNormalMapStrength(pin, value))
   }
 
+  const buildSeedRequest = (
+    scopeKind: 'page' | 'face',
+    invert: boolean,
+  ): HeightSeedRequest | null => {
+    if (activeTexture === null) {
+      setNormalMapError('Height seed needs an active paint page.')
+      return null
+    }
+    if (scopeKind === 'face') {
+      if (selectedFace === null) {
+        setNormalMapError(
+          'Height seed scope "Selected region" needs a mapped face selected on this page.',
+        )
+        return null
+      }
+      return {
+        textureId: activeTexture.id,
+        scope: { kind: 'face', faceId: selectedFace.id },
+        invert,
+      }
+    }
+    return { textureId: activeTexture.id, scope: { kind: 'page' }, invert }
+  }
+
+  const stageSeedPreview = (
+    pin: NormalMapCommitPin,
+    scopeKind: 'page' | 'face',
+    invert: boolean,
+  ): void => {
+    const request = buildSeedRequest(scopeKind, invert)
+    if (request === null) {
+      return
+    }
+    try {
+      const preview = previewHeightSeed(documentRef.current, request)
+      setStagedSeed({
+        pin,
+        request,
+        summary: preview.summary,
+        pixels: preview.pixels,
+      })
+      setNormalMapError(null)
+    } catch (error) {
+      setNormalMapError(
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  const openSeedPreview = (): void => {
+    const pin = pinActiveNormalPage()
+    if (pin === null) {
+      return
+    }
+    stageSeedPreview(pin, seedScopeKind, seedInvert)
+  }
+
+  const updateSeedDraft = (
+    scopeKind: 'page' | 'face',
+    invert: boolean,
+  ): void => {
+    setSeedScopeKind(scopeKind)
+    setSeedInvert(invert)
+    if (stagedSeed !== null) {
+      // Same pin: revision drift since staging still rejects at Apply.
+      stageSeedPreview(stagedSeed.pin, scopeKind, invert)
+    }
+  }
+
+  const applyStagedSeed = (): void => {
+    if (stagedSeed === null || onSeedHeightFromColor === undefined) {
+      return
+    }
+    const error = onSeedHeightFromColor(stagedSeed.pin, {
+      scope: stagedSeed.request.scope,
+      invert: stagedSeed.request.invert,
+    })
+    setNormalMapError(error)
+    if (error === null) {
+      setStagedSeed(null)
+      onSurfaceChannelChange?.('height')
+    }
+  }
+
+  const cancelStagedSeed = (): void => {
+    setStagedSeed(null)
+    setNormalMapError(null)
+  }
+
   const activePartEditable =
     partId !== null &&
     isPartEditable(partId, { hiddenPartIds, lockedPartIds })
@@ -658,6 +804,11 @@ export default function TextureCanvas({
     // Painting is disabled while an alternate-PNG preview is active:
     // strokes must never hit the real sheet pixels through the preview.
     if (paintJobActive) {
+      return null
+    }
+    // Painting is disabled while a seed preview is staged: strokes must
+    // never land on height that has not been applied yet.
+    if (stagedSeed !== null) {
       return null
     }
     // Height painting needs an existing height layer; without one the
@@ -1151,6 +1302,16 @@ export default function TextureCanvas({
       data-surface-channel={surfaceChannel}
       data-height-value={heightValue}
       data-height-layer-kind={activeTexture?.normalMap?.kind ?? ''}
+      data-height-seed-staged={stagedSeed !== null ? 'true' : 'false'}
+      data-height-seed-scope={stagedSeed?.summary.scopeKind ?? seedScopeKind}
+      data-height-seed-invert={
+        stagedSeed !== null ? String(stagedSeed.summary.invert) : String(seedInvert)
+      }
+      data-height-seed-previous-kind={stagedSeed?.summary.previousKind ?? ''}
+      data-height-seed-replaces-png={
+        stagedSeed === null ? '' : String(stagedSeed.summary.replacesImportedPng)
+      }
+      data-height-seed-texels={stagedSeed?.summary.texelCount ?? ''}
     >
       <div className="texture-canvas-heading">
         <h2>2D Texture</h2>
@@ -1419,6 +1580,78 @@ export default function TextureCanvas({
                         ? 'Painting height'
                         : 'Paint height'}
                     </button>
+                    {onSeedHeightFromColor !== undefined && (
+                      <span data-height-seed-controls="">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={seedInvert}
+                            data-height-seed-invert=""
+                            onChange={(event) =>
+                              updateSeedDraft(seedScopeKind, event.target.checked)
+                            }
+                          />
+                          Invert seed
+                        </label>
+                        <label>
+                          Scope{' '}
+                          <select
+                            value={seedScopeKind}
+                            data-height-seed-scope=""
+                            aria-label="Height seed scope"
+                            onChange={(event) =>
+                              updateSeedDraft(
+                                event.target.value === 'face' ? 'face' : 'page',
+                                seedInvert,
+                              )
+                            }
+                          >
+                            <option value="page">Whole page</option>
+                            <option
+                              value="face"
+                              disabled={selectedFace === null}
+                            >
+                              Selected region (face)
+                            </option>
+                          </select>
+                        </label>
+                        {stagedSeed === null ? (
+                          <button
+                            type="button"
+                            data-height-seed-open=""
+                            disabled={normalBlockedParts.length > 0}
+                            title={
+                              normalBlockedParts.length > 0
+                                ? 'A part sharing this page is locked or hidden'
+                                : undefined
+                            }
+                            onClick={openSeedPreview}
+                          >
+                            Seed height from colour
+                          </button>
+                        ) : (
+                          <span data-height-seed-staged-bar="">
+                            <span data-height-seed-summary="">
+                              {`Source page: ${activePageLabel ?? stagedSeed.summary.textureId} (${activeTexture.width}×${activeTexture.height}) · ${describeHeightSeedReplacement(stagedSeed.summary)}`}
+                            </span>
+                            <button
+                              type="button"
+                              data-height-seed-apply=""
+                              onClick={applyStagedSeed}
+                            >
+                              Apply seed
+                            </button>
+                            <button
+                              type="button"
+                              data-height-seed-cancel=""
+                              onClick={cancelStagedSeed}
+                            >
+                              Cancel seed
+                            </button>
+                          </span>
+                        )}
+                      </span>
+                    )}
                     {surfaceChannel === 'height' && (
                       <>
                         <span data-height-value-controls="">
@@ -1758,6 +1991,8 @@ export default function TextureCanvas({
             <span className="texture-canvas-hint">
               {paintJobActive
                 ? 'PREVIEW — alternate paint job · painting disabled until preview ends'
+                : stagedSeed !== null
+                  ? 'SEED PREVIEW — seeded height shown as grayscale · Apply to keep (one undo) or Cancel to discard · painting disabled'
                 : surfaceChannel === 'height'
                   ? activeTexture.normalMap?.kind === 'height'
                     ? 'Height · pencil, line, rectangle, fill and sample paint elevation only · colour untouched'

@@ -220,6 +220,7 @@ import {
   type HeightStrokeTransaction,
   type PaintSurfaceChannel,
 } from './paint/heightMap'
+import { createHeightSeedSessionHandlers } from './paint/heightSeed'
 import { directionFromSunAngles } from './ui/sunDirection'
 import { resizeProjectTexture } from './paint/resizeTexture'
 import {
@@ -8075,6 +8076,10 @@ export default function App() {
                 lockedPartIds,
               }))}
               {...createHeightSessionHandlers(session, () => ({
+                hiddenPartIds,
+                lockedPartIds,
+              }))}
+              {...createHeightSeedSessionHandlers(session, () => ({
                 hiddenPartIds,
                 lockedPartIds,
               }))}
