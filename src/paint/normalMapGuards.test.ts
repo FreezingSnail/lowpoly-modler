@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   createPart,
   createProject,
+  type MappedFace,
   type ProjectDocument,
   type TextureRecord,
 } from '../editor/document'
@@ -11,7 +12,7 @@ import { bakeWeldSurfaces } from './weldSurfaceBake'
 import { assignNormalMap } from './normalMap'
 import { packTextureSheet, planPackTextureSheet } from './packTextureSheet'
 import { resizeProjectTexture } from './resizeTexture'
-import { projectUvDocument, SheetOpError, transformUvDocument } from './sheetOps'
+import { projectUvDocument, transformUvDocument } from './sheetOps'
 import type { WeldSurfaceMappingSuccess } from './weldSurfaceMapping'
 
 function solidPixels(width: number, height: number): Uint8Array {
@@ -144,33 +145,52 @@ describe('copyPart normal-map handling', () => {
     expect(doc.textures[0]!.normalMap).toBeDefined()
   })
 
-  it('atlas copies refuse before publication instead of misaligning relief', () => {
+  it('atlas copies carry relief into the fresh slot (7t3.5)', () => {
     const doc = atlasDocument()
-    expect(() => duplicatePart(doc, 'part-a', { id: 'part-copy' })).toThrow(
-      /normal map/,
-    )
-    expect(doc.parts).toHaveLength(1)
+    const result = duplicatePart(doc, 'part-a', { id: 'part-copy' })
+    const copyPart = result.document.parts.find((p) => p.id === 'part-copy')!
+    const copyFace = copyPart.mesh.faces[0] as MappedFace
+    expect(copyFace.slot).not.toBe(0)
+    // Source page keeps its layer; the copy samples a fresh slot whose
+    // relief block the transfer filled from the source slot.
     expect(doc.textures[0]!.normalMap).toBeDefined()
+    expect(doc.parts).toHaveLength(1)
+    const page = result.document.textures.find(
+      (t) => t.id === copyFace.textureId,
+    )!
+    expect(page.normalMap).toBeDefined()
+    expect(page.normalMap!.sourceBytes).toEqual(
+      doc.textures[0]!.normalMap!.sourceBytes,
+    )
   })
 })
 
-describe('resize / pack guards', () => {
-  it('resize refuses a normal-mapped atlas page', () => {
+describe('resize / pack preservation (7t3.5)', () => {
+  it('resize reflows a normal-mapped atlas page at the new size', () => {
     const doc = atlasDocument()
-    expect(() => resizeProjectTexture(doc, 128, 128)).toThrow(/normal map/)
+    const resized = resizeProjectTexture(doc, 128, 128)
+    const page = resized.textures.find((t) => t.normalMap !== undefined)!
+    expect(page.width).toBe(128)
+    expect(page.normalMap!.width).toBe(128)
+    expect(page.normalMap!.height).toBe(128)
+    // Original untouched.
     expect(doc.textures[0]!.normalMap).toBeDefined()
+    expect(doc.textures[0]!.width).toBe(256)
   })
 
-  it('pack refuses in-scope normal-mapped faces in plan and apply', () => {
+  it('pack plans and applies with relief carried onto the sheet', () => {
     const doc = ownedDocument()
     const plan = planPackTextureSheet(doc, ['part-a'])
-    expect(plan.ok).toBe(false)
-    if (!plan.ok) {
-      expect(plan.code).toBe('unsupported-uv')
-      expect(plan.message).toMatch(/normal map/)
-    }
+    expect(plan.ok).toBe(true)
     const packed = packTextureSheet(doc, ['part-a'])
-    expect(packed.ok).toBe(false)
+    expect(packed.ok).toBe(true)
+    if (packed.ok) {
+      const sheet = packed.document.textures.find(
+        (t) => t.id === packed.report.sheetTextureId,
+      )!
+      expect(sheet.normalMap).toBeDefined()
+      expect(sheet.normalMap!.width).toBe(sheet.width)
+    }
     expect(doc.textures[0]!.normalMap).toBeDefined()
   })
 })
@@ -202,25 +222,22 @@ describe('sheet UV guards', () => {
     return assignNormalMap(doc, 'sheet-1', flatNormalPng(16, 16))
   }
 
-  it('projectUv refuses a sheet with a normal layer', () => {
+  it('projectUv preserves the sheet relief layer (7t3.5)', () => {
     const doc = sheetDocument()
-    let caught: unknown
-    try {
-      projectUvDocument(doc, {
-        partId: 'part-a',
-        faceIds: ['part-a-face'],
-        textureId: 'sheet-1',
-        plane: 'XY',
-        rect: { x: 0, y: 0, width: 16, height: 16 },
-      })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught).toBeInstanceOf(SheetOpError)
-    expect((caught as SheetOpError).code).toBe('normal-map-remap')
+    const result = projectUvDocument(doc, {
+      partId: 'part-a',
+      faceIds: ['part-a-face'],
+      textureId: 'sheet-1',
+      plane: 'XY',
+      rect: { x: 0, y: 0, width: 16, height: 16 },
+    })
+    const sheet = result.document.textures.find((t) => t.id === 'sheet-1')!
+    expect(sheet.normalMap!.sourceBytes).toBe(
+      doc.textures[0]!.normalMap!.sourceBytes,
+    )
   })
 
-  it('transformUv refuses faces on a sheet with a normal layer', () => {
+  it('transformUv preserves the sheet relief layer (7t3.5)', () => {
     const mapped = mappedPart('part-a', 'sheet-1')
     const sheet: TextureRecord = {
       id: 'sheet-1',
@@ -248,21 +265,17 @@ describe('sheet UV guards', () => {
       'sheet-1',
       flatNormalPng(16, 16),
     )
-    let caught: unknown
-    try {
-      transformUvDocument(doc, {
-        partId: 'part-a',
-        faceIds: ['part-a-face'],
-        pivotPx: { x: 0, y: 0 },
-        scale: { x: 1, y: 1 },
-        quarterTurns: 1,
-        offsetPx: { x: 0, y: 0 },
-      })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught).toBeInstanceOf(SheetOpError)
-    expect((caught as SheetOpError).code).toBe('normal-map-remap')
+    const before = doc.textures[0]!.normalMap!.sourceBytes
+    const result = transformUvDocument(doc, {
+      partId: 'part-a',
+      faceIds: ['part-a-face'],
+      pivotPx: { x: 1, y: 1 },
+      scale: { x: 1, y: 1 },
+      quarterTurns: 1,
+      offsetPx: { x: 0, y: 0 },
+    })
+    const sheetAfter = result.document.textures.find((t) => t.id === 'sheet-1')!
+    expect(sheetAfter.normalMap!.sourceBytes).toBe(before)
   })
 })
 

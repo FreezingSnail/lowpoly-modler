@@ -840,13 +840,15 @@ function bakeWeldSurfacesOrThrow(
       if (texture === undefined) {
         throw missingTexture(mapping.faceId, fragment.textureId, fragment.partId)
       }
-      // 7t3.1 guard: baking reparameterizes the surface onto a plain
-      // sheet; tangent-space normals cannot be carried by a colour bake
-      // and would be silently lost. Refuse before any sheet exists;
-      // reprojection lands with 7t3.5.
+      // 7t3.5: baking reparameterizes fragments from possibly several
+      // source pages onto one new island per face — a destructive
+      // reprojection tangent vectors cannot survive losslessly (source
+      // bases differ per fragment and texels are resampled, not moved
+      // 1:1). Refuse preflight, before any sheet is allocated, with
+      // the original pages untouched.
       if (texture.normalMap !== undefined) {
         throw invalid(
-          `Weld bake face "${mapping.faceId}" fragment from part "${fragment.partId}" uses texture "${texture.id}" with a normal map. Baking would discard its relief; remove the normal map before welding these surfaces (preservation through welds arrives in a later release).`,
+          `Weld bake face "${mapping.faceId}" fragment from part "${fragment.partId}" uses texture "${texture.id}" with a normal map. Baking would discard its relief through an unsupported reprojection; remove the normal map before welding these surfaces. The original project is intact.`,
           mapping.faceId,
           texture.id,
         )

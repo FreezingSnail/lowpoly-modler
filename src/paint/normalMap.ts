@@ -8,10 +8,10 @@
  * Every rejection throws before any snapshot exists, so a failed import
  * leaves the document, history and the previous layer untouched (atomic).
  *
- * Operations that would silently discard or misalign the layer until their
- * preservation work lands (7t3.5) refuse here instead: see the guards in
- * `copyPart`, `resizeTexture`, `packTextureSheet`, `sheetOps` and
- * `weldSurfaceBake`.
+ * Preservation through copying, resize, packing and UV transforms
+ * lands in 7t3.5 (`reliefTransform`, `copyPart`, `resizeTexture`,
+ * `packTextureSheet`, `sheetOps`); the destructive weld bake still
+ * refuses preflight in `weldSurfaceBake`.
  */
 
 import { decode as decodePng, encode as encodePng } from 'fast-png'

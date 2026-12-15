@@ -447,15 +447,12 @@ export function projectUvDocument(
       `texture "${params.textureId}" has a locked paint layout; unlock it before projecting UVs`,
     )
   }
-  // 7t3.1 guard: (re)projecting UVs would misalign the page's normal
-  // layer. Refuse pre-publication; reorientation lands with 7t3.5.
-  if (texture.normalMap !== undefined) {
-    throw new SheetOpError(
-      'normal-map-remap',
-      'textureId',
-      `texture "${params.textureId}" has a normal map; projecting UVs would misalign its relief. Remove the normal map first (preservation through UV edits arrives in a later release).`,
-    )
-  }
+  // 7t3.5: relief is carried through projection without touching
+  // pixels. Height is a scalar field re-derived from the new island
+  // polygons, and PNG normals are interpreted in the derivative
+  // tangent basis of the NEW UVs — the same texels the colour samples,
+  // so relief stays aligned with colour under any reprojection.
+  // (Layout locks above still refuse locked sheets atomically.)
 
   const { rect } = params
   if (rect.x + rect.width > texture.width || rect.y + rect.height > texture.height) {
@@ -657,17 +654,11 @@ export function transformUvDocument(
       0,
     )
   }
-  // 7t3.1 guard: transforming UVs rotates/scales the sampling frame,
-  // which would misalign (and for turns, wrongly orient) the normal
-  // layer. Refuse pre-publication; reorientation lands with 7t3.5.
-  if (targetSheet.normalMap !== undefined) {
-    throw new SheetOpError(
-      'normal-map-remap',
-      'faceIds',
-      `texture "${targetSheet.id}" has a normal map; transforming UVs would misalign its relief. Remove the normal map first (preservation through UV edits arrives in a later release).`,
-      0,
-    )
-  }
+  // 7t3.5: UV transforms are reversible and pixels never move, so
+  // relief needs no rewrite — height re-derives from the transformed
+  // island polygons, and PNG texels are read in the new derivative
+  // tangent basis (rotations/reflections of the UV frame rotate the
+  // basis with the pattern). Locked layouts refuse above, atomically.
 
   const turns = ((params.quarterTurns % 4) + 4) % 4
   const uvByFaceId = new Map<string, Uv[]>()

@@ -65,6 +65,16 @@ import {
   paintSlotLocation,
   type PaintRegionAllocation,
 } from '../paint/allocateUv'
+import {
+  copyReliefRect,
+  createNeutralReliefField,
+  decodeReliefField,
+  encodeReliefField,
+  reliefMetaOf,
+  reliefSignature,
+  type ReliefField,
+  type ReliefMeta,
+} from '../paint/reliefTransform'
 
 /** Axis plane used by a mirror; the plane always passes through parent zero. */
 export type MirrorAxis = 'x' | 'y' | 'z'
@@ -667,6 +677,9 @@ function transferAtlasRegions(
     nextDocument.textures.map((texture) => [texture.id, texture]),
   )
   const pixelCopies = new Map<string, Uint8Array>()
+  const reliefCopies = new Map<string, { field: ReliefField; meta: ReliefMeta }>()
+  const reliefSignaturesByTexture = new Map<string, Set<string>>()
+  const sourceReliefCache = new Map<string, ReliefField>()
   const regionsByFaceId = new Map<string, { slot: number; uvs: Uv[] }>()
   const rowBytes = PAINT_SLOT_SIZE * 4
 
@@ -741,6 +754,65 @@ function transferAtlasRegions(
     }
     pixelCopies.set(destinationTexture.id, destinationPixels)
 
+    // 7t3.5 relief: carry the source slot's relief block 1:1 into the
+    // destination slot of the destination page's layer. Mirrors keep
+    // per-corner UV pairing, so blocks move verbatim (no texel
+    // rotation). A destination page already carrying a different
+    // normal-map signature (kind/strength/enabled), or two source
+    // pages with different signatures landing on one destination,
+    // conflict — refuse here, before any snapshot is published.
+    const sourceLayer = sourceTexture.normalMap
+    const destinationLayer = destinationTexture.normalMap
+    const signatures = reliefSignaturesByTexture.get(destinationTexture.id) ??
+      new Set<string>()
+    reliefSignaturesByTexture.set(destinationTexture.id, signatures)
+    for (const signature of [reliefSignature(destinationLayer), reliefSignature(sourceLayer)] ) {
+      if (signature !== null) signatures.add(signature)
+    }
+    if (signatures.size > 1) {
+      throw new PaintAllocationError(
+        `Cannot copy face "${sourceFace.id}": conflicting normal map layers for destination atlas page "${destinationTexture.id}" (kind, strength or enabled differ between source page "${sourceTexture.id}" and the destination); the copy was refused and the original is intact.`,
+      )
+    }
+    if (sourceLayer !== undefined) {
+      const existing = reliefCopies.get(destinationTexture.id)
+      const field = existing?.field ??
+        (destinationLayer !== undefined
+          ? decodeReliefField(destinationLayer, {
+              width: destinationTexture.width,
+              height: destinationTexture.height,
+            })
+          : createNeutralReliefField(
+              sourceLayer.kind,
+              destinationTexture.width,
+              destinationTexture.height,
+            ))
+      let sourceField = sourceReliefCache.get(sourceTexture.id)
+      if (sourceField === undefined) {
+        sourceField = decodeReliefField(sourceLayer, {
+          width: sourceTexture.width,
+          height: sourceTexture.height,
+        })
+        sourceReliefCache.set(sourceTexture.id, sourceField)
+      }
+      copyReliefRect(
+        sourceField,
+        sourceLocation.x,
+        sourceLocation.y,
+        field,
+        destinationX,
+        destinationY,
+        PAINT_SLOT_SIZE,
+        PAINT_SLOT_SIZE,
+      )
+      reliefCopies.set(destinationTexture.id, {
+        field,
+        meta: destinationLayer !== undefined
+          ? reliefMetaOf(destinationLayer)
+          : reliefMetaOf(sourceLayer),
+      })
+    }
+
     regionsByFaceId.set(request.faceId, {
       slot: allocation.slot,
       uvs: request.uvs.map((uv) => ({
@@ -778,7 +850,17 @@ function transferAtlasRegions(
 
   const textures = nextDocument.textures.map((texture) => {
     const pixels = pixelCopies.get(texture.id)
-    return pixels === undefined ? texture : { ...texture, pixels }
+    const relief = reliefCopies.get(texture.id)
+    if (pixels === undefined && relief === undefined) {
+      return texture
+    }
+    return {
+      ...texture,
+      ...(pixels === undefined ? {} : { pixels }),
+      ...(relief === undefined
+        ? {}
+        : { normalMap: encodeReliefField(relief.field, relief.meta) }),
+    }
   })
 
   return { ...nextDocument, parts, textures }
@@ -803,25 +885,13 @@ function copyPartStructure(
       .map((texture) => texture.id),
   )
 
-  // 7t3.1 guard: atlas copies get fresh regions on plain pages, which
-  // would silently misalign any normal layer. Refuse before any record
-  // is built (owned/imported pages copy their layer verbatim above).
-  // Preservation through atlas remaps lands with 7t3.5.
-  for (const face of source.mesh.faces) {
-    if (
-      face.textureId !== null &&
-      atlasTextureIds.has(face.textureId)
-    ) {
-      const texture = document.textures.find(
-        (candidate) => candidate.id === face.textureId,
-      )
-      if (texture?.normalMap !== undefined) {
-        throw new Error(
-          `Cannot copy part "${source.id}": face "${face.id}" uses atlas page "${texture.id}" with a normal map. Copying into a fresh atlas region would misalign its relief; remove the normal map first (preservation through atlas copies arrives in a later release).`,
-        )
-      }
-    }
-  }
+  // 7t3.5: atlas relief is carried slot-by-slot in
+  // `transferAtlasRegions` (verbatim 1:1 block copies, mirroring the
+  // colour transfer). Conflicting destination signatures throw there
+  // before any snapshot is published, so the source stays intact.
+  // Owned/imported pages copy their layer by value above; a mirror
+  // keeps corner UV pairing, so texels stay verbatim (the derivative
+  // tangent basis mirrors with the geometry).
 
   const initialPivot = mirrorAxis === null
     ? source.pivot

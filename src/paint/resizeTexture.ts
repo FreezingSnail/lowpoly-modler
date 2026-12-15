@@ -35,6 +35,16 @@ import {
   TEXTURE_SIZE_PRESETS,
   type PaintPageGrid,
 } from './textureSize'
+import {
+  copyReliefRect,
+  createNeutralReliefField,
+  decodeReliefField,
+  encodeReliefField,
+  reliefMetaOf,
+  reliefSignature,
+  type ReliefField,
+  type ReliefMeta,
+} from './reliefTransform'
 
 /** Tolerance for UV corners that sit exactly on a slot edge. */
 const SLOT_BOUNDS_EPSILON = 1e-6
@@ -243,6 +253,13 @@ function rebuildAtlas(
     })
   }
 
+  // 7t3.5 relief fields, one per new page: created neutral and filled
+  // 1:1 from each entry's source slot (never edge-smeared). A page's
+  // signature is the single non-null signature among its entries —
+  // `resizeProjectTexture` preflights conflicts before this runs.
+  const sourceFields = new Map<string, ReliefField>()
+  const reliefFields: Array<{ field: ReliefField; meta: ReliefMeta } | undefined> =
+    newPages.map(() => undefined)
   entries.forEach((entry, index) => {
     const pageIndex = Math.floor(index / capacity)
     const localSlot = index % capacity
@@ -260,6 +277,36 @@ function rebuildAtlas(
       destinationLocation,
     )
 
+    const sourceLayer = entry.source.normalMap
+    if (sourceLayer !== undefined) {
+      let carried = reliefFields[pageIndex]
+      if (carried === undefined) {
+        carried = {
+          field: createNeutralReliefField(sourceLayer.kind, width, height),
+          meta: reliefMetaOf(sourceLayer),
+        }
+        reliefFields[pageIndex] = carried
+      }
+      let sourceField = sourceFields.get(entry.source.id)
+      if (sourceField === undefined) {
+        sourceField = decodeReliefField(sourceLayer, {
+          width: entry.source.width,
+          height: entry.source.height,
+        })
+        sourceFields.set(entry.source.id, sourceField)
+      }
+      copyReliefRect(
+        sourceField,
+        entry.sourceLocation.x,
+        entry.sourceLocation.y,
+        carried.field,
+        destinationLocation.x,
+        destinationLocation.y,
+        PAINT_SLOT_SIZE,
+        PAINT_SLOT_SIZE,
+      )
+    }
+
     replacements.set(entry.face.id, {
       id: entry.face.id,
       vertexIds: [...entry.face.vertexIds],
@@ -275,6 +322,15 @@ function rebuildAtlas(
         destinationLocation,
       ),
     })
+  })
+
+  reliefFields.forEach((carried, pageIndex) => {
+    if (carried !== undefined) {
+      newPages[pageIndex] = {
+        ...newPages[pageIndex]!,
+        normalMap: encodeReliefField(carried.field, carried.meta),
+      }
+    }
   })
 
   return { textures: newPages, replacements }
@@ -317,16 +373,10 @@ export function resizeProjectTexture(
     return document
   }
 
-  // 7t3.1 guard: reflow rebuilds plain pages at the new size, which
-  // would silently drop/misalign a normal layer. Refuse before any
-  // rebuild; carrying normal bytes through resize lands with 7t3.5.
-  for (const page of pages) {
-    if (page.normalMap !== undefined) {
-      throw new Error(
-        `Cannot resize the project texture: atlas page "${page.id}" has a normal map. Resizing would misalign its relief; remove the normal map before resizing (preservation through resize arrives in a later release).`,
-      )
-    }
-  }
+  // 7t3.5: atlas reflow carries relief slot-by-slot into neutral
+  // fields at the new size (see `rebuildAtlas`). Nothing is rebuilt
+  // here; signature conflicts between source pages that would merge
+  // onto one new page are preflighted after entry collection below.
 
   for (const page of pages) {
     requireAtlasGrid(page)
@@ -348,6 +398,42 @@ export function resizeProjectTexture(
     throw new Error(
       `Cannot resize the project texture: atlas page "${unmappedPage.id}" has no mapped faces, so its pixels cannot be preserved automatically.`,
     )
+  }
+
+  // Preflight relief conflicts before rebuilding anything: entries are
+  // reflowed onto new pages in order, so two source pages with
+  // different normal-map signatures (kind/strength/enabled) landing on
+  // the same new page cannot be represented by one layer. Entries from
+  // a plain page landing beside a relief page are fine — their slots
+  // stay neutral in the carried layer.
+  const capacity = paintPageCapacity(width, height)
+  const signaturesByPage = new Map<number, Set<string>>()
+  entries.forEach((entry, index) => {
+    const signature = reliefSignature(entry.source.normalMap)
+    if (signature === null) return
+    const pageIndex = Math.floor(index / capacity)
+    const signatures = signaturesByPage.get(pageIndex) ?? new Set<string>()
+    signatures.add(signature)
+    signaturesByPage.set(pageIndex, signatures)
+  })
+  for (const [pageIndex, signatures] of signaturesByPage) {
+    if (signatures.size > 1) {
+      const sources = [...new Set(
+        entries
+          .filter((_, index) => Math.floor(index / capacity) === pageIndex)
+          .map((entry) => entry.source.id),
+      )].join(', ')
+      throw new Error(
+        `Cannot resize the project texture: conflicting normal map layers (${[...signatures].join(' vs ')}) from atlas pages ${sources} would merge onto one ${width} x ${height} page. Unify their kind, strength and enabled state, or remove the normal maps, before resizing; the original project is intact.`,
+      )
+    }
+  }
+  // Decode every carried layer now so corrupt relief rejects before
+  // any page is rebuilt.
+  for (const page of pages) {
+    if (page.normalMap !== undefined) {
+      decodeReliefField(page.normalMap, { width: page.width, height: page.height })
+    }
   }
 
   const rebuilt = rebuildAtlas(document, pages, entries, width, height)

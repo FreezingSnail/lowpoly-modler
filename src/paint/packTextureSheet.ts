@@ -35,6 +35,16 @@ import {
   type Uv,
 } from '../editor/document'
 import { projectFace, type FaceProjection } from './allocateUv'
+import {
+  copyReliefRect,
+  createNeutralReliefField,
+  decodeReliefField,
+  encodeReliefField,
+  reliefMetaOf,
+  reliefSignature,
+  type ReliefField,
+  type ReliefMeta,
+} from './reliefTransform'
 
 /** Source name recorded on the packed sheet texture. */
 export const PACK_SHEET_SOURCE_NAME = 'Packed simplify sheet'
@@ -865,6 +875,10 @@ interface PackPlanInternal {
   affectedPartIds: string[]
   affectedFaceIds: string[]
   affectedTextureIds: string[]
+  /** Single carried relief signature for the sheet, or null when none pack. */
+  reliefMeta: ReliefMeta | null
+  /** Decoded relief fields of in-scope source pages, by texture id. */
+  reliefFields: ReadonlyMap<string, ReliefField>
 }
 
 /**
@@ -893,56 +907,114 @@ function buildPackPlan(
     })
   }
 
-  // 7t3.1 guard: packing remaps UVs onto a plain sheet (and removes
-  // unretained pages), which would silently drop or misalign a normal
-  // layer. Refuse before any region is built; preservation through
-  // packing lands with 7t3.5.
-  const outOfScopeRefsForGuard = new Set<string>()
+  // 7t3.5 relief preflight — all before any region or pixel buffer:
+  // in-scope relief pages travel onto the sheet (1:1 interior copies
+  // over a neutral field in `applyPackPlan`), but the sheet carries
+  // ONE layer, so conflicting kinds/strengths/enabled states among
+  // in-scope sources refuse. A relief page no face references would
+  // be removed by the pack and its relief discarded — also refuse.
+  // Relief pages referenced only out of scope are retained verbatim.
+  const inScopeTextureIds = new Set<string>()
+  for (const part of scopeParts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== null) inScopeTextureIds.add(face.textureId)
+    }
+  }
+  const outOfScopeTextureIds = new Set<string>()
   for (const part of document.parts) {
-    if (!scopeSet.has(part.id)) {
+    if (scopeSet.has(part.id)) continue
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== null) outOfScopeTextureIds.add(face.textureId)
+    }
+  }
+  const reliefSources = document.textures.filter(
+    (texture) =>
+      texture.normalMap !== undefined && inScopeTextureIds.has(texture.id),
+  )
+  const reliefSignatures = new Set<string>()
+  for (const texture of reliefSources) {
+    const signature = reliefSignature(texture.normalMap)
+    if (signature !== null) reliefSignatures.add(signature)
+  }
+  const firstScopeFaceId = scopeParts[0]?.mesh.faces[0]?.id ?? ''
+  if (reliefSignatures.size > 1) {
+    let conflictPartId = scopeParts[0]?.id ?? ''
+    let conflictFaceId = firstScopeFaceId
+    outer: for (const part of scopeParts) {
       for (const face of part.mesh.faces) {
-        if (face.textureId !== null) {
-          outOfScopeRefsForGuard.add(face.textureId)
+        if (
+          face.textureId !== null &&
+          reliefSources.some((texture) => texture.id === face.textureId)
+        ) {
+          conflictPartId = part.id
+          conflictFaceId = face.id
+          break outer
         }
       }
     }
+    const describe = reliefSources
+      .map(
+        (texture) =>
+          `"${texture.id}" (${texture.normalMap!.kind}, strength ${texture.normalMap!.strength}, ${texture.normalMap!.enabled ? 'enabled' : 'disabled'})`,
+      )
+      .join(', ')
+    throw new PackError({
+      ok: false,
+      code: 'unsupported-uv',
+      message: `Packing face "${conflictFaceId}" on part "${conflictPartId}" would merge conflicting normal map layers onto one sheet: ${describe}. The sheet carries a single relief layer, so unify kind, strength and enabled state (or remove the normal maps) before packing; the original project is intact.`,
+      partId: conflictPartId,
+      faceId: conflictFaceId,
+      retry: [],
+    })
   }
-  const normalMappedTextureIds = new Set<string>()
-  for (const texture of document.textures) {
-    if (texture.normalMap !== undefined) {
-      normalMappedTextureIds.add(texture.id)
-    }
-  }
-  for (const part of scopeParts) {
-    for (const face of part.mesh.faces) {
-      if (face.textureId === null) continue
-      if (normalMappedTextureIds.has(face.textureId)) {
-        throw new PackError({
-          ok: false,
-          code: 'unsupported-uv',
-          message: `Packing face "${face.id}" would misalign the normal map on page "${face.textureId}"; remove the normal map before packing (preservation arrives in a later release).`,
-          partId: part.id,
-          faceId: face.id,
-          retry: [],
-        })
-      }
-    }
-  }
+  // (Loop, not `.find`: planPackTextureSheet keeps a zero-`.find`
+  // placement-lookup invariant exercised by the scaling probes.)
+  let discardedRelief: TextureRecord | undefined
   for (const texture of document.textures) {
     if (
       texture.normalMap !== undefined &&
-      !outOfScopeRefsForGuard.has(texture.id)
+      !inScopeTextureIds.has(texture.id) &&
+      !outOfScopeTextureIds.has(texture.id)
     ) {
+      discardedRelief = texture
+      break
+    }
+  }
+  if (discardedRelief !== undefined) {
+    throw new PackError({
+      ok: false,
+      code: 'unsupported-uv',
+      message: `Packing would discard the normal map on page "${discardedRelief.id}" because no retained face references it. Reference the page from a packed or retained part, or remove its normal map before packing; the original project is intact.`,
+      partId: scopeParts[0]?.id ?? '',
+      faceId: firstScopeFaceId,
+      retry: [],
+    })
+  }
+  const reliefFields = new Map<string, ReliefField>()
+  for (const texture of reliefSources) {
+    try {
+      reliefFields.set(
+        texture.id,
+        decodeReliefField(texture.normalMap!, {
+          width: texture.width,
+          height: texture.height,
+        }),
+      )
+    } catch (error) {
       throw new PackError({
         ok: false,
         code: 'unsupported-uv',
-        message: `Packing would discard the normal map on page "${texture.id}"; remove the normal map before packing (preservation arrives in a later release).`,
+        message: `Packing cannot carry the normal map on page "${texture.id}": ${error instanceof Error ? error.message : String(error)}`,
         partId: scopeParts[0]?.id ?? '',
-        faceId: scopeParts[0]?.mesh.faces[0]?.id ?? '',
+        faceId: firstScopeFaceId,
         retry: [],
       })
     }
   }
+  const reliefMeta: ReliefMeta | null =
+    reliefSources.length === 0
+      ? null
+      : reliefMetaOf(reliefSources[0]!.normalMap!)
 
   const regions = buildRegions(document, scopeParts, resolved)
   const layout = planLayout(regions, resolved)
@@ -1097,6 +1169,8 @@ function buildPackPlan(
     affectedPartIds,
     affectedFaceIds,
     affectedTextureIds,
+    reliefMeta,
+    reliefFields,
   }
 }
 
@@ -1157,6 +1231,14 @@ function applyPackPlan(
 ): PackTextureSheetSuccess {
   const { layout, resolved, scopeSet, scopeParts, sheetTextureId } = plan
   const pixels = new Uint8Array(layout.width * layout.height * 4)
+  // 7t3.5 sheet relief: neutral everywhere (gutters and solid islands
+  // stay neutral — never smeared), with each source region's interior
+  // copied 1:1. Colour keeps its clamp-to-edge gutter fill above; the
+  // relief interior is clipped to the source image, not replicated.
+  const reliefField =
+    plan.reliefMeta === null
+      ? null
+      : createNeutralReliefField(plan.reliefMeta.kind, layout.width, layout.height)
   const placedByFace = new Map<string, PlacedRegion>()
   for (const placed of layout.placements) {
     if (placed.region.kind === 'source') {
@@ -1166,6 +1248,34 @@ function applyPackPlan(
         resolved.gutter,
         placed as PlacedRegion & { region: SourceRegion },
       )
+      if (reliefField !== null && placed.region.texture.normalMap !== undefined) {
+        const sourceField = plan.reliefFields.get(placed.region.texture.id)
+        if (sourceField !== undefined) {
+          const region = placed.region
+          const clipX = Math.max(region.sourceX, 0)
+          const clipY = Math.max(region.sourceY, 0)
+          const clipRight = Math.min(
+            region.sourceX + region.contentWidth,
+            region.texture.width,
+          )
+          const clipBottom = Math.min(
+            region.sourceY + region.contentHeight,
+            region.texture.height,
+          )
+          if (clipRight > clipX && clipBottom > clipY) {
+            copyReliefRect(
+              sourceField,
+              clipX,
+              clipY,
+              reliefField,
+              placed.cellX + resolved.gutter + (clipX - region.sourceX),
+              placed.cellY + resolved.gutter + (clipY - region.sourceY),
+              clipRight - clipX,
+              clipBottom - clipY,
+            )
+          }
+        }
+      }
       for (const ref of placed.region.faces) {
         placedByFace.set(faceKey(ref.partId, ref.face.id), placed)
       }
@@ -1283,6 +1393,9 @@ function applyPackPlan(
       height: layout.height,
       wrap: 'clamp',
     },
+    ...(reliefField !== null && plan.reliefMeta !== null
+      ? { normalMap: encodeReliefField(reliefField, plan.reliefMeta) }
+      : {}),
   }
 
   return {
