@@ -833,7 +833,7 @@ function closestReceiverSurface(
   receiverTriangles: readonly number[],
   triBounds: readonly number[],
   px: number, py: number, pz: number,
-): { qx: number; qy: number; qz: number; nx: number; ny: number; nz: number } | null {
+): { qx: number; qy: number; qz: number; nx: number; ny: number; nz: number; triIndex: number } | null {
   let best = Number.POSITIVE_INFINITY
   let bestW0 = 0, bestW1 = 0, bestW2 = 0
   let bestTri = -1
@@ -871,6 +871,7 @@ function closestReceiverSurface(
     qy: bestW0 * receiverTriangles[b + 1]! + bestW1 * receiverTriangles[b + 4]! + bestW2 * receiverTriangles[b + 7]!,
     qz: bestW0 * receiverTriangles[b + 2]! + bestW1 * receiverTriangles[b + 5]! + bestW2 * receiverTriangles[b + 8]!,
     nx: nx / len, ny: ny / len, nz: nz / len,
+    triIndex: bestTri,
   }
 }
 
@@ -926,9 +927,25 @@ function evaluateEligibility(args: {
   sourceNormals: Float32Array
   used: ReadonlySet<number> | null
   ambiguous: ReadonlySet<number> | null
+  /**
+   * Kernel first-hit / ray-through sample counts per source triangle
+   * (8ya.4 follow-up). When present, a sampled triangle's visible
+   * fraction is first/through — visibility measured in the same
+   * texel-sample space as the bake; never-rayed triangles fall back
+   * to the geometric occlusion fraction.
+   */
+  firstHitCounts?: readonly number[] | null
+  throughCounts?: readonly number[] | null
   receiver: ReceiverSurfaceStats
   /** Packed kernel receiver triangles (stride 25) for surface-distance height. */
   receiverTriangles: readonly number[]
+  /**
+   * Per-receiver-triangle page texel area (page world area / mapped
+   * texels), parallel to receiverTriangles (8ya.4 expanded receivers):
+   * height/sub-texel thresholds use the density of the page actually
+   * under each component, not a pool over mixed-density pages.
+   */
+  receiverTriTexelAreas?: readonly number[]
   mappedTexels: number
   projectionDistance: number
   viewState?: PartViewState
@@ -937,8 +954,6 @@ function evaluateEligibility(args: {
   const avgTexelArea = args.mappedTexels > 0 && receiver.worldArea > 0
     ? receiver.worldArea / args.mappedTexels
     : Number.POSITIVE_INFINITY
-  const texelSize = Number.isFinite(avgTexelArea) ? Math.sqrt(avgTexelArea) : 0
-  const heightLimit = Math.max(0.5 * args.projectionDistance, 4 * texelSize)
   const normal = receiver.normal
   const dominantAxis = Math.abs(normal.x) >= Math.abs(normal.y) && Math.abs(normal.x) >= Math.abs(normal.z)
     ? 'x'
@@ -1018,6 +1033,8 @@ function evaluateEligibility(args: {
     rx: number; ry: number; rz: number
     /** That closest receiver-surface point. */
     qx: number; qy: number; qz: number
+    /** Index of the closest receiver triangle (-1 when none). */
+    triIndex: number
   }
   const facingCache = new Map<number, TriFacing>()
   const triFacing = (index: number): TriFacing => {
@@ -1038,6 +1055,7 @@ function evaluateEligibility(args: {
     const value: TriFacing = {
       dot: sn === null ? 0 : sn.x * rx + sn.y * ry + sn.z * rz,
       rx, ry, rz, qx, qy, qz,
+      triIndex: surf?.triIndex ?? -1,
     }
     facingCache.set(index, value)
     return value
@@ -1094,9 +1112,28 @@ function evaluateEligibility(args: {
     [0.2, 0.6, 0.2],
     [0.2, 0.2, 0.6],
   ]
-  const visibleFractionOf = (index: number): number => {
+  /**
+   * Sub-texel projected-sliver test (8ya.4 follow-up): a facing
+   * triangle whose projected area (area x facing) is below a quarter
+   * of the local page texel cannot be represented by texel samples
+   * at this page density (near-vertical stud walls seen edge-on
+   * along the receiver normal); it is hidden, not missing. Height/
+   * silhouette/bounds still examine it.
+   */
+  const isSubTexelSliver = (index: number): boolean => {
+    const areas = args.receiverTriTexelAreas
+    if (areas === undefined || areas.length === 0) return false
+    const f = triFacing(index)
+    if (f.dot <= ELIGIBILITY_VISIBLE_DOT_MIN) return false
+    const surfPageArea = areas[f.triIndex]
+    if (surfPageArea === undefined || !Number.isFinite(surfPageArea) || surfPageArea <= 0) return false
+    const area = args.sourceMeta[index]?.area ?? 0
+    return area * f.dot < 0.25 * surfPageArea
+  }
+  const geometricVisibleFractionOf = (index: number): number => {
     const f = triFacing(index)
     if (f.dot <= ELIGIBILITY_VISIBLE_DOT_MIN) return 0
+    if (isSubTexelSliver(index)) return 0
     const base = index * 9
     const ax = args.sourcePositions[base]!, ay = args.sourcePositions[base + 1]!, az = args.sourcePositions[base + 2]!
     const bx = args.sourcePositions[base + 3]!, by = args.sourcePositions[base + 4]!, bz = args.sourcePositions[base + 5]!
@@ -1147,6 +1184,26 @@ function evaluateEligibility(args: {
       if (!occluded) clear += 1
     }
     return clear / OCC_SAMPLES.length
+  }
+  /**
+   * Visible fraction (8ya.4 follow-up): when the kernel sampled this
+   * triangle (through > 0), visibility is measured in texel-sample
+   * space (first/through); a triangle visible only in a sub-texel
+   * sliver between samples therefore does not inflate the
+   * denominator with relief the bake cannot represent. Triangles no
+   * receiver ray ever reached (outside mapped coverage) keep the
+   * geometric fraction and count as uncovered.
+   */
+  const visibleFractionOf = (index: number): number => {
+    if (isSubTexelSliver(index)) return 0
+    if (args.throughCounts != null && args.firstHitCounts != null) {
+      const through = args.throughCounts[index] ?? 0
+      if (through > 0) {
+        if (triFacing(index).dot <= ELIGIBILITY_VISIBLE_DOT_MIN) return 0
+        return (args.firstHitCounts[index] ?? 0) / through
+      }
+    }
+    return geometricVisibleFractionOf(index)
   }
   const linked = linkedNodeIds(args.document)
   const isBlockedLineage = (partId: string, set: ReadonlySet<string>): boolean => {
@@ -1247,14 +1304,14 @@ function evaluateEligibility(args: {
       let minX = Infinity, minY = Infinity, minZ = Infinity
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
       let area = 0
-      let subTexelTriangles = 0
+      const visibleAreas: number[] = []
       let maxHeight = -Infinity
       const fractionByIndex = new Map(visibleWithFraction.map((item) => [item.entry.index, item.fraction] as const))
       for (const entry of usable) {
         const fraction = fractionByIndex.get(entry.index)
         if (fraction !== undefined) {
           area += entry.meta.area * fraction
-          if (entry.meta.area < 0.25 * avgTexelArea) subTexelTriangles += 1
+          visibleAreas.push(entry.meta.area)
         }
         const base = entry.index * 9
         for (let corner = 0; corner < 3; corner += 1) {
@@ -1271,6 +1328,30 @@ function evaluateEligibility(args: {
         }
       }
 
+      // Local texel density (8ya.4 follow-up): thresholds use the
+      // page actually under this component (nearest receiver tri to
+      // the component bounds centre), falling back to the pooled
+      // average when no per-page data exists. Pooling over
+      // mixed-density pages would let dense zero-hit pages shrink
+      // the height limit for hull-supported detail.
+      let localTexelArea = avgTexelArea
+      if (args.receiverTriTexelAreas !== undefined && receiverTriBounds.length > 0) {
+        const surf = closestReceiverSurface(
+          args.receiverTriangles,
+          receiverTriBounds,
+          (minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2,
+        )
+        const pageArea = surf !== null ? args.receiverTriTexelAreas[surf.triIndex] : undefined
+        if (pageArea !== undefined && Number.isFinite(pageArea) && pageArea > 0) {
+          localTexelArea = pageArea
+        }
+      }
+      const localTexelSize = Number.isFinite(localTexelArea) ? Math.sqrt(localTexelArea) : 0
+      const localHeightLimit = Math.max(0.5 * args.projectionDistance, 4 * localTexelSize)
+      const subTexelTriangles = visibleAreas.filter(
+        (triArea) => triArea < 0.25 * localTexelArea,
+      ).length
+
       const reasons: NormalBakeRemovalReason[] = []
       if (
         !fullyOccluded &&
@@ -1283,7 +1364,7 @@ function evaluateEligibility(args: {
       if (visibleProjArea > 0 && ambiguousProjArea / visibleProjArea > ELIGIBILITY_MAX_AMBIGUOUS_RATIO) {
         reasons.push('ambiguous-projection')
       }
-      if (!fullyOccluded && area < 0.5 * avgTexelArea && coverageRatio < ELIGIBILITY_MIN_COVERAGE) {
+      if (!fullyOccluded && area < 0.5 * localTexelArea && coverageRatio < ELIGIBILITY_MIN_COVERAGE) {
         reasons.push('sub-texel-projection')
       }
       const d = args.projectionDistance
@@ -1303,11 +1384,11 @@ function evaluateEligibility(args: {
             silhouette = true
           }
         }
-        if (silhouette && maxHeight > 2 * texelSize) {
+        if (silhouette && maxHeight > 2 * localTexelSize) {
           reasons.push('silhouette-forming')
         }
       }
-      if (maxHeight > heightLimit) {
+      if (maxHeight > localHeightLimit) {
         reasons.push('substantial-height')
       }
 
@@ -1929,8 +2010,27 @@ export async function prepareNormalBakeCandidate(
     ambiguous: result.ambiguousSourceTriangleIndices !== undefined
       ? new Set(result.ambiguousSourceTriangleIndices)
       : null,
+    firstHitCounts: result.sourceTriangleFirstHitCounts ?? null,
+    throughCounts: result.sourceTriangleThroughCounts ?? null,
     receiver: receiverSurfaceStats(finalPages),
     receiverTriangles: finalPages.flatMap((page) => [...page.triangles]),
+    // Per-page local texel areas (8ya.4 follow-up): page world area
+    // over the kernel's mapped texels for that page, repeated per
+    // receiver triangle.
+    receiverTriTexelAreas: finalPages.flatMap((page, pageIndex) => {
+      let pageWorldArea = 0
+      for (let b = 0; b + 8 < page.triangles.length; b += 25) {
+        pageWorldArea += triangleAreaXZ(page.triangles, b)
+      }
+      const mapped = result.pages[pageIndex]?.stats.mappedTexels ?? 0
+      const texelArea = mapped > 0 && pageWorldArea > 0
+        ? pageWorldArea / mapped
+        : Number.POSITIVE_INFINITY
+      return Array.from(
+        { length: page.triangles.length / 25 },
+        () => texelArea,
+      )
+    }),
     mappedTexels: mappedTexelsTotal,
     projectionDistance: input.projectionDistance,
     viewState: input.viewState,

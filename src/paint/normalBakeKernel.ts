@@ -51,7 +51,10 @@ export const NORMAL_BAKE_DEFAULT_LIMITS: NormalBakeLimits = Object.freeze({
   maxReceiverTriangles: 200_000,
   maxOutputTexels: 4_194_304,
   maxSamples: 32_000_000,
-  maxPages: 16,
+  // 24 (was 16): measured expanded frigate receiver set spans 22
+  // pages (hull page + per-plate livery pages + atlas) in one dorsal
+  // run; texel/sample budgets above remain the resource guards.
+  maxPages: 24,
 })
 
 export function resolveNormalBakeLimits(
@@ -140,6 +143,20 @@ export type NormalBakeKernelResult =
       /** Present only when `reportSourceUsage` was set (8ya.3 coverage). */
       usedSourceTriangleIndices?: number[]
       ambiguousSourceTriangleIndices?: number[]
+      /**
+       * Per-source-triangle first-hit sample counts (8ya.4 follow-up),
+       * parallel to source triangle order; present only with
+       * `reportSourceUsage`.
+       */
+      sourceTriangleFirstHitCounts?: number[]
+      /**
+       * Per-source-triangle outward-facing ray-through sample counts
+       * (any facing intersection along a receiver ray, first or
+       * occluded behind another facing hit); present only with
+       * `reportSourceUsage`. first/through estimates the sampled
+       * visible fraction of a triangle.
+       */
+      sourceTriangleThroughCounts?: number[]
     }
   | {
       ok: false
@@ -404,6 +421,7 @@ function raySourceHit(
   visited: Int32Array,
   stamp: number,
   out: SourceHit,
+  throughCounts: Uint32Array | null,
 ): boolean {
   let bestIndex = -1
   let bestT = Number.POSITIVE_INFINITY
@@ -435,6 +453,7 @@ function raySourceHit(
     if (!(sl > 1e-12)) return
     // Same-hemisphere facing test against the receiver normal.
     if ((snx * dirx + sny * diry + snz * dirz) / sl <= 0) return
+    if (throughCounts !== null) throughCounts[i] = throughCounts[i]! + 1
     const t = scratch.t
     if (better(t, i, bestT, bestIndex)) {
       secondIndex = bestIndex; secondT = bestT
@@ -567,6 +586,9 @@ export function bakeNormalsKernel(
   const hit: SourceHit = { index: -1, distance: 0, w0: 0, w1: 0, w2: 0, ambiguous: false }
   const usedSource = new Uint8Array(Math.max(1, index.count))
   const ambiguousSource = new Uint8Array(Math.max(1, index.count))
+  const reportUsage = request.reportSourceUsage === true
+  const firstHitCounts = reportUsage ? new Uint32Array(Math.max(1, index.count)) : null
+  const throughCounts = reportUsage ? new Uint32Array(Math.max(1, index.count)) : null
   let ambiguousTotal = 0
 
   const outPages: NormalBakeKERNELPage[] = []
@@ -726,6 +748,7 @@ export function bakeNormalsKernel(
               const found = raySourceHit(
                 index, request.sourcePositions, request.sourceNormals,
                 wx, wy, wz, rnx, rny, rnz, distance, scratch, visited, stamp, hit,
+                throughCounts,
               )
               if (!found) {
                 if (isDifferentOwner && accum.hit[texel] === 1) {
@@ -734,6 +757,9 @@ export function bakeNormalsKernel(
                 continue
               }
               usedSource[hit.index] = 1
+              if (firstHitCounts !== null) {
+                firstHitCounts[hit.index] = firstHitCounts[hit.index]! + 1
+              }
               if (hit.ambiguous) {
                 ambiguousSource[hit.index] = 1
                 stats.ambiguousSamples += 1
@@ -890,6 +916,8 @@ export function bakeNormalsKernel(
       ? {
           usedSourceTriangleIndices: usedIndices,
           ambiguousSourceTriangleIndices: ambiguousIndices,
+          sourceTriangleFirstHitCounts: Array.from(firstHitCounts ?? []),
+          sourceTriangleThroughCounts: Array.from(throughCounts ?? []),
         }
       : {}),
   }

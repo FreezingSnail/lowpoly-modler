@@ -132,13 +132,13 @@ function packedPart(id: string, withFloater: boolean): PartRecord {
   })
 }
 
-/** Closed beveled stud (8ya.4): base ±0.4 at baseZ, top ±0.25 at baseZ+height. */
-function studPart(id: string, baseZ = 0.01, height = 0.1): PartRecord {
+/** Closed beveled stud (8ya.4): base ±0.4 at baseZ, top ±topHalf at baseZ+height. */
+function studPart(id: string, baseZ = 0.01, height = 0.1, topHalf = 0.25): PartRecord {
   const v = (name: string, x: number, y: number, z: number) => ({ id: `${id}-${name}`, position: { x, y, z } satisfies Vec3 })
   const b0 = v('b0', -0.4, -0.4, baseZ); const b1 = v('b1', 0.4, -0.4, baseZ)
   const b2 = v('b2', 0.4, 0.4, baseZ); const b3 = v('b3', -0.4, 0.4, baseZ)
-  const t0 = v('t0', -0.25, -0.25, baseZ + height); const t1 = v('t1', 0.25, -0.25, baseZ + height)
-  const t2 = v('t2', 0.25, 0.25, baseZ + height); const t3 = v('t3', -0.25, 0.25, baseZ + height)
+  const t0 = v('t0', -topHalf, -topHalf, baseZ + height); const t1 = v('t1', topHalf, -topHalf, baseZ + height)
+  const t2 = v('t2', topHalf, topHalf, baseZ + height); const t3 = v('t3', -topHalf, topHalf, baseZ + height)
   const face = (name: string, ids: string[]): Face => ({
     id: `${id}-${name}`, vertexIds: ids, baseColor: [90, 90, 200, 255], textureId: null, slot: null, uvs: null,
   })
@@ -610,6 +610,71 @@ describe('receiver-facing projection eligibility (8ya.4)', () => {
     expect(row.visibleTriangles).toBe(0)
     expect(row.eligible).toBe(false)
     expect(row.reasons).toContain('missing-projection')
+  })
+
+  it('measures height/sub-texel thresholds against the local receiver page density (8ya.4 follow-up)', async () => {
+    // Coarse 8x8 page under the ridge (texelSize 0.25 -> height limit
+    // max(0.3, 1.0)); a dense 32x32 receiver page elsewhere would pool
+    // the average texel size down to ~0.086 (limit ~0.34) and falsely
+    // flag the 0.47-high ridge substantial-height.
+    const coarsePage: TextureRecord = {
+      id: 'coarse', ownerPartId: 'coarse-receiver', width: 8, height: 8,
+      pixels: new Uint8Array(8 * 8 * 4).fill(200),
+    }
+    const doc = createProject({
+      id: 'bake-local-texel-fixture',
+      name: 'Bake local texel fixture',
+      parts: [
+        quadPart('coarse-receiver', { textureId: 'coarse' }),
+        quadPart('dense-receiver', { offsetX: 6 }),
+        ridgePart('ridge', 0.45, 0.02),
+      ],
+      textures: [patternedPage(), coarsePage],
+    })
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['ridge'],
+      receiverPartIds: ['coarse-receiver', 'dense-receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.reasons).not.toContain('substantial-height')
+    expect(row.eligible).toBe(true)
+  })
+
+  it('treats near-vertical stud walls as sub-texel projected slivers, not missing-projection (8ya.4 follow-up)', async () => {
+    // Steep frustum (top ±0.38 over base ±0.4, height 0.1) on a coarse
+    // 8x8 page: wall projected areas (~0.008) fall below a quarter of
+    // the local texel (0.0625), so receiver rays cannot represent them
+    // and they must not block eligibility; the flat top bakes cleanly.
+    const coarsePage: TextureRecord = {
+      id: 'coarse', ownerPartId: 'coarse-receiver', width: 8, height: 8,
+      pixels: new Uint8Array(8 * 8 * 4).fill(200),
+    }
+    const doc = createProject({
+      id: 'bake-sliver-fixture',
+      name: 'Bake sliver fixture',
+      parts: [
+        quadPart('coarse-receiver', { textureId: 'coarse' }),
+        studPart('steep-stud', 0.01, 0.1, 0.38),
+      ],
+      textures: [coarsePage],
+    })
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['steep-stud'],
+      receiverPartIds: ['coarse-receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.hiddenTriangles).toBeGreaterThan(0)
+    expect(row.eligible).toBe(true)
   })
 
   it('does not let a fully occluded upper layer block an otherwise eligible part', async () => {

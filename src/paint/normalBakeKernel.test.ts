@@ -427,6 +427,10 @@ describe('receiver-facing ray-cast projection (8ya.4)', () => {
     expect(used).not.toContain(1)
     expect(used).toContain(10)
     expect(used).toContain(11)
+    // Back-facing underside tris are never even ray-through counted.
+    expect(result.sourceTriangleThroughCounts?.[0]).toBe(0)
+    expect(result.sourceTriangleThroughCounts?.[10]).toBeGreaterThan(0)
+    expect(result.sourceTriangleFirstHitCounts?.[10]).toBeGreaterThan(0)
     // Only seam/corner samples (bevel-to-bevel edges at equal t) may
     // compete; the stud body itself never does.
     expect(result.ambiguousSamples).toBeLessThanOrEqual(16)
@@ -480,6 +484,10 @@ describe('receiver-facing ray-cast projection (8ya.4)', () => {
     expect(used).toEqual(expect.arrayContaining([0, 1]))
     expect(used).not.toContain(2)
     expect(used).not.toContain(3)
+    // Occluded plate behind: rays pass through it (through > 0) but
+    // it is never the first hit (first == 0) — sampled-visible 0.
+    expect(result.sourceTriangleThroughCounts?.[2]).toBeGreaterThan(0)
+    expect(result.sourceTriangleFirstHitCounts?.[2]).toBe(0)
     expect(result.ambiguousSamples).toBe(0)
   })
 

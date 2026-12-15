@@ -177,6 +177,44 @@ async function run(): Promise<void> {
     const key = face.textureId ?? '<null>'
     ;(hullFacesByTexture[key] ??= []).push(face.id)
   }
+  // Expanded receivers (8ya.4 follow-up): the design calls for the
+  // arcing-hull faces AND nearby painted armor that actually receives
+  // detail. Offline support analysis of the staged copy showed deck
+  // scatter components sitting over the angular-course/command parts
+  // sharing whole-hull-dorsal and over the painted-armor plates
+  // (hull-livery-* pages), and ventral scatter over the chine parts
+  // sharing whole-hull-ventral plus the ventral inspection panels —
+  // restricting receivers to arcing-hull faces alone falsely reports
+  // missing-projection (no texel samples over armor) and inflated
+  // surface height (measured only down to the hull). Receiver set =
+  // every mapped face on the run page, plus every mapped face of the
+  // measured support parts for that side. No thresholds change.
+  const mappedFaceIdsOnPage = (page: string): string[] => {
+    const ids: string[] = []
+    for (const part of document0.parts) {
+      for (const face of part.mesh.faces) {
+        if (face.textureId === page && face.uvs !== null) ids.push(face.id)
+      }
+    }
+    return ids
+  }
+  const mappedFaceIdsOfParts = (pattern: RegExp): string[] => {
+    const ids: string[] = []
+    for (const part of document0.parts) {
+      if (!pattern.test(part.id)) continue
+      for (const face of part.mesh.faces) {
+        if (face.textureId !== null && face.uvs !== null) ids.push(face.id)
+      }
+    }
+    return ids
+  }
+  const receiverFaceIdsFor = (side: 'dorsal' | 'ventral'): string[] => {
+    const page = side === 'dorsal' ? 'whole-hull-dorsal' : 'whole-hull-ventral'
+    const support = side === 'dorsal'
+      ? mappedFaceIdsOfParts(/painted-armor|fleet-number-plate/)
+      : mappedFaceIdsOfParts(/ventral-inspection-panel/)
+    return [...new Set([...mappedFaceIdsOnPage(page), ...support])]
+  }
   const optimized = document0.parts.filter((p) => /optimized/.test(p.id))
   const deckSources = optimized.filter((p) => /-deck-optimized/.test(p.id)).map((p) => p.id)
   const ventralSources = optimized.filter((p) => /-ventral-optimized/.test(p.id)).map((p) => p.id)
@@ -199,6 +237,10 @@ async function run(): Promise<void> {
     ventralSourcePartIds: ventralSources,
     deckSourceFaces: optimized.filter((p) => /-deck-optimized/.test(p.id)).reduce((s, p) => s + p.mesh.faces.length, 0),
     ventralSourceFaces: optimized.filter((p) => /-ventral-optimized/.test(p.id)).reduce((s, p) => s + p.mesh.faces.length, 0),
+    expandedReceiverFaceCounts: {
+      dorsal: receiverFaceIdsFor('dorsal').length,
+      ventral: receiverFaceIdsFor('ventral').length,
+    },
   }
   check(optimized.length === 27, `27 optimized sources (got ${optimized.length})`)
 
@@ -245,7 +287,7 @@ async function run(): Promise<void> {
 
   const doRun = async (side: 'dorsal' | 'ventral'): Promise<Record<string, unknown>> => {
     const sourcePartIds = side === 'dorsal' ? deckSources : ventralSources
-    const receiverFaceIds = hullFacesByTexture[side === 'dorsal' ? 'whole-hull-dorsal' : 'whole-hull-ventral'] ?? []
+    const receiverFaceIds = receiverFaceIdsFor(side)
     const pin = session.revision
     const preRunDoc = session.document
     const t0 = Date.now()
