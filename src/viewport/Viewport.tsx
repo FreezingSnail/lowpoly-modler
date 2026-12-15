@@ -349,6 +349,12 @@ export interface ViewportProps {
   /** Apply PS1 stepped shading to model materials; off shows authored colour. */
   ditheredLighting: boolean
   /**
+   * 7t3.2 temporary continuous-light comparison: lit materials shade with
+   * unbanded Lambert so normal-map relief is visible. Session-only preview
+   * state, never persisted; omitted/false = ordinary appearance.
+   */
+  continuousLighting?: boolean
+  /**
    * Saved presentation (R13): clear colour (`transparent` = legacy
    * transparent clear). Omitted = transparent.
    */
@@ -432,6 +438,7 @@ interface ViewportRuntime {
   syncShapeOverlay: () => void
   clearShapeHover: () => void
   setDitheredLighting: (enabled: boolean) => void
+  setContinuousLighting: (enabled: boolean) => void
   setVertexSnap: (enabled: boolean) => void
   setBackground: (background: readonly [number, number, number] | 'transparent' | undefined) => void
   setOutlines: (enabled: boolean) => void
@@ -532,6 +539,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.pointLightGizmoDisabled ?? false,
   )
   const ditheredLightingRef = useRef(props.ditheredLighting)
+  const continuousLightingRef = useRef(props.continuousLighting ?? false)
   // Retained across antialias renderer recreations so the user's camera
   // (including orthographic named-view state) survives a fresh GL context.
   const cameraRigRef = useRef<ViewportCamera | null>(null)
@@ -798,6 +806,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.ditheredLighting])
 
   useEffect(() => {
+    continuousLightingRef.current = props.continuousLighting ?? false
+    runtimeRef.current?.setContinuousLighting(props.continuousLighting ?? false)
+  }, [props.continuousLighting])
+
+  useEffect(() => {
     runtimeRef.current?.setVertexSnap(props.vertexSnap === true)
   }, [props.vertexSnap])
 
@@ -860,11 +873,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const documentScene = new DocumentScene({
       ditheredLighting: ditheredLightingRef.current,
+      // continuousLighting handled via setContinuousLighting below (initial
+      // ref value applied right after construction).
       vertexSnap: props.vertexSnap === true,
       vertexSnapAspect: host.clientWidth / Math.max(host.clientHeight, 1),
       previewOverrides: props.previewOverrides,
       outlines: props.outlines ?? false,
     })
+    documentScene.setContinuousLightingEnabled(continuousLightingRef.current)
     scene.add(documentScene.root)
     scene.add(documentScene.guidesRoot)
     scene.add(documentScene.outlineRoot)
@@ -3385,6 +3401,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         documentScene.setDitheredLightingEnabled(enabled)
         requestRender()
       },
+      setContinuousLighting(enabled: boolean): void {
+        documentScene.setContinuousLightingEnabled(enabled)
+        requestRender()
+      },
       setVertexSnap(enabled: boolean): void {
         documentScene.setVertexSnapEnabled(enabled)
         requestRender()
@@ -3903,6 +3923,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-cut-face-preview-part-id={props.cutFacePreview?.partId ?? ''}
       data-bevel-preview-part-id={props.bevelPreview?.partId ?? ''}
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}
+      data-continuous-lighting={props.continuousLighting ? 'true' : 'false'}
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
       data-selected-point-light-id={props.selectedPointLightId ?? ''}
       data-point-light-gizmo="false"

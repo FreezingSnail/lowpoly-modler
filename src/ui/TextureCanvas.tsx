@@ -17,10 +17,16 @@ import {
 } from 'react'
 import {
   isImportedTexture,
+  resolveUnlit,
   type MappedFace,
   type ProjectDocument,
   type TextureRecord,
 } from '../editor/document'
+import {
+  pinNormalMapCommit,
+  referencedPartsForTexturePage,
+  type NormalMapCommitPin,
+} from '../paint/normalMap'
 import {
   isPartEditable,
   type PartViewState,
@@ -120,13 +126,38 @@ export interface TextureCanvasProps {
     } | null,
   ) => void
   /**
-   * Minimal normal-map actions (7t3.1): import a page-sized RGB/RGBA PNG
-   * onto the active page, or remove its layer. Handlers apply one
-   * undoable session edit and return an error message (kept intact) or
-   * null on success. Omitted = controls hidden.
+   * Normal-map controls (7t3.1/7t3.2). File selection is staged locally
+   * and pinned to (revision, generation, page, referencing parts) at
+   * selection time; Apply commits through these handlers, which re-verify
+   * the pin at commit and return an error message (kept intact) or null.
+   * Cancel never calls them. Omitted = controls hidden.
    */
-  onAssignNormalMap?: (textureId: string, bytes: Uint8Array) => string | null
-  onRemoveNormalMap?: (textureId: string) => string | null
+  onAssignNormalMap?: (
+    pin: NormalMapCommitPin,
+    bytes: Uint8Array,
+    options?: { directXInput?: boolean },
+  ) => string | null
+  onRemoveNormalMap?: (pin: NormalMapCommitPin) => string | null
+  /** Enable/disable without deleting the stored layer (separate from remove). */
+  onSetNormalMapEnabled?: (pin: NormalMapCommitPin, enabled: boolean) => string | null
+  /** Fractional strength in [0, 4]; 0 renders flat but keeps the data. */
+  onSetNormalMapStrength?: (pin: NormalMapCommitPin, strength: number) => string | null
+  /** Session revision/generation used to pin staged file selections. */
+  normalMapRevision?: number
+  normalMapGeneration?: number
+  /**
+   * Temporary continuous-light comparison (session-only preview owned by
+   * the host): lit views show normal relief with unbanded light; the
+   * ordinary viewport appearance is untouched when off.
+   */
+  normalLitPreview?: boolean
+  onNormalLitPreviewChange?: (enabled: boolean) => void
+  /** Movable comparison light (azimuth/elevation degrees). */
+  normalLitLight?: { azimuthDegrees: number; elevationDegrees: number }
+  onNormalLitLightChange?: (light: {
+    azimuthDegrees: number
+    elevationDegrees: number
+  }) => void
 }
 
 export default function TextureCanvas({
@@ -157,6 +188,14 @@ export default function TextureCanvas({
   sheetPreviewLinkTextureId = null,
   onAssignNormalMap,
   onRemoveNormalMap,
+  onSetNormalMapEnabled,
+  onSetNormalMapStrength,
+  normalMapRevision = 0,
+  normalMapGeneration = 0,
+  normalLitPreview = false,
+  onNormalLitPreviewChange,
+  normalLitLight = { azimuthDegrees: -35, elevationDegrees: 35 },
+  onNormalLitLightChange,
 }: TextureCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -204,6 +243,17 @@ export default function TextureCanvas({
   } | null>(null)
   const [normalMapError, setNormalMapError] = useState<string | null>(null)
   const normalFileRef = useRef<HTMLInputElement | null>(null)
+  /**
+   * Staged (uncommitted) normal PNG selection. Nothing is applied until
+   * Apply; Cancel discards it with the document/history untouched.
+   */
+  const [stagedNormal, setStagedNormal] = useState<{
+    fileName: string
+    bytes: Uint8Array
+    pin: NormalMapCommitPin
+  } | null>(null)
+  const [directXInput, setDirectXInput] = useState(false)
+  const [strengthDraft, setStrengthDraft] = useState<string | null>(null)
   const shapePreviewRef = useRef<ShapePreview | null>(shapePreview)
   shapePreviewRef.current = shapePreview
 
@@ -259,6 +309,28 @@ export default function TextureCanvas({
   useEffect(() => {
     setZoom(1)
   }, [activeTexture?.id])
+
+  // A staged file selection is pinned to one page of one part: switching
+  // either discards it (with an explanation) instead of ever applying it
+  // to a different target. Revision/generation drift is caught at Apply.
+  const stagedTextureId = stagedNormal?.pin.textureId ?? null
+  useEffect(() => {
+    if (stagedNormal !== null && activeTexture?.id !== stagedTextureId) {
+      setStagedNormal(null)
+      setDirectXInput(false)
+      setNormalMapError(
+        'Staged normal map discarded: the paint page changed before it was applied.',
+      )
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTexture?.id, partId])
+
+  const committedStrength = activeTexture?.normalMap?.strength
+  useEffect(() => {
+    setStrengthDraft(
+      committedStrength === undefined ? null : String(committedStrength),
+    )
+  }, [activeTexture?.id, committedStrength])
 
   // Selecting a face switches the canvas to the image it actually uses. Imported
   // faces and atlas faces can coexist in one part after Make paintable.
@@ -425,6 +497,73 @@ export default function TextureCanvas({
     selectedFace !== null &&
     activeTexture !== null &&
     faceSharesUvPixels(document, activeTexture.id, selectedFace.id)
+
+  // 7t3.2 shared-page disclosure: every part referencing the active page
+  // (a normal edit affects all of them), plus whether any of those faces
+  // are unlit (lighting/normal changes are invisible there by design).
+  const normalReferencedParts =
+    activeTexture === null
+      ? []
+      : referencedPartsForTexturePage(document, activeTexture.id, {
+          hiddenPartIds,
+          lockedPartIds,
+        })
+  const normalPageHasUnlitFaces =
+    activeTexture !== null &&
+    document.parts.some((part) =>
+      part.mesh.faces.some(
+        (face) =>
+          face.textureId === activeTexture.id && resolveUnlit(document, face),
+      ),
+    )
+  const normalBlockedParts = normalReferencedParts.filter(
+    (part) => !part.editable,
+  )
+
+  const pinActiveNormalPage = (): NormalMapCommitPin | null => {
+    if (activeTexture === null) {
+      return null
+    }
+    try {
+      return pinNormalMapCommit({
+        document: documentRef.current,
+        textureId: activeTexture.id,
+        revision: normalMapRevision,
+        generation: normalMapGeneration,
+        viewState: viewStateRef.current,
+      })
+    } catch (error) {
+      setNormalMapError(
+        error instanceof Error ? error.message : String(error),
+      )
+      return null
+    }
+  }
+
+  const commitStrengthDraft = (): void => {
+    if (
+      activeTexture?.normalMap === undefined ||
+      onSetNormalMapStrength === undefined ||
+      strengthDraft === null
+    ) {
+      return
+    }
+    const value = Number(strengthDraft)
+    if (!Number.isFinite(value) || value < 0 || value > 4) {
+      setNormalMapError(
+        `Normal map strength must be between 0 and 4, received "${strengthDraft}".`,
+      )
+      return
+    }
+    if (value === activeTexture.normalMap.strength) {
+      return
+    }
+    const pin = pinActiveNormalPage()
+    if (pin === null) {
+      return
+    }
+    setNormalMapError(onSetNormalMapStrength(pin, value))
+  }
 
   const activePartEditable =
     partId !== null &&
@@ -943,6 +1082,19 @@ export default function TextureCanvas({
       data-selected-slot-y={slotRect?.y ?? ''}
       data-selected-slot-width={slotRect?.width ?? ''}
       data-selected-slot-height={slotRect?.height ?? ''}
+      data-normal-map-enabled={
+        activeTexture?.normalMap === undefined
+          ? ''
+          : activeTexture.normalMap.enabled
+            ? 'true'
+            : 'false'
+      }
+      data-normal-map-strength={activeTexture?.normalMap?.strength ?? ''}
+      data-normal-map-shared={
+        normalReferencedParts.length > 1 ? 'true' : 'false'
+      }
+      data-normal-map-staged={stagedNormal !== null ? 'true' : 'false'}
+      data-normal-lit-preview={normalLitPreview ? 'true' : 'false'}
     >
       <div className="texture-canvas-heading">
         <h2>2D Texture</h2>
@@ -1171,9 +1323,93 @@ export default function TextureCanvas({
               <span className="texture-canvas-normal" data-normal-map-controls="">
                 <span data-normal-map-state="">
                   {activeTexture.normalMap === undefined
-                    ? 'No normal map'
-                    : `Normal ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`}
+                    ? `No normal map · page ${activeTexture.width}×${activeTexture.height}`
+                    : `Normal ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · page ${activeTexture.width}×${activeTexture.height} = map ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`}
                 </span>
+                <span data-normal-map-referenced-parts="">
+                  {normalReferencedParts.length === 0
+                    ? 'Not used by any part face'
+                    : normalReferencedParts.length === 1
+                      ? `Used by ${normalReferencedParts[0]!.name}`
+                      : `Shared page — used by ${normalReferencedParts
+                          .map(
+                            (part) =>
+                              `${part.name}${part.editable ? '' : ' (inaccessible)'}`,
+                          )
+                          .join(', ')}. Edits affect every part listed.`}
+                </span>
+                {normalPageHasUnlitFaces && (
+                  <span data-normal-map-unlit-note="">
+                    Some faces on this page are unlit — light and normal
+                    changes are invisible on unlit materials; they keep
+                    their authored colour.
+                  </span>
+                )}
+                {activeTexture.normalMap !== undefined && (
+                  <>
+                    {onSetNormalMapEnabled !== undefined && (
+                      <button
+                        type="button"
+                        aria-pressed={activeTexture.normalMap.enabled}
+                        data-normal-map-enabled-toggle=""
+                        onClick={() => {
+                          const pin = pinActiveNormalPage()
+                          if (pin === null) return
+                          setNormalMapError(
+                            onSetNormalMapEnabled(
+                              pin,
+                              !activeTexture.normalMap!.enabled,
+                            ),
+                          )
+                        }}
+                      >
+                        {activeTexture.normalMap.enabled
+                          ? 'Disable normal'
+                          : 'Enable normal'}
+                      </button>
+                    )}
+                    {onSetNormalMapStrength !== undefined && (
+                      <span data-normal-map-strength-controls="">
+                        <input
+                          type="range"
+                          min={0}
+                          max={4}
+                          step={0.05}
+                          value={
+                            strengthDraft === null
+                              ? activeTexture.normalMap.strength
+                              : Number(strengthDraft) || 0
+                          }
+                          aria-label="Normal map strength"
+                          data-normal-map-strength-slider=""
+                          onChange={(event) =>
+                            setStrengthDraft(event.target.value)
+                          }
+                          onPointerUp={commitStrengthDraft}
+                          onBlur={commitStrengthDraft}
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          max={4}
+                          step={0.1}
+                          value={strengthDraft ?? ''}
+                          aria-label="Normal map strength value"
+                          data-normal-map-strength-input=""
+                          onChange={(event) =>
+                            setStrengthDraft(event.target.value)
+                          }
+                          onBlur={commitStrengthDraft}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              commitStrengthDraft()
+                            }
+                          }}
+                        />
+                      </span>
+                    )}
+                  </>
+                )}
                 <input
                   ref={normalFileRef}
                   type="file"
@@ -1185,15 +1421,20 @@ export default function TextureCanvas({
                     const file = event.target.files?.[0] ?? null
                     event.target.value = ''
                     if (file === null) return
-                    const textureId = activeTexture.id
+                    // Stage only: pin now, commit later on Apply. Cancel
+                    // (picker or staged bar) leaves the document untouched.
+                    const pin = pinActiveNormalPage()
+                    if (pin === null) return
                     void file
                       .arrayBuffer()
                       .then((buffer) => {
-                        const error = onAssignNormalMap(
-                          textureId,
-                          new Uint8Array(buffer),
-                        )
-                        setNormalMapError(error)
+                        setStagedNormal({
+                          fileName: file.name,
+                          bytes: new Uint8Array(buffer),
+                          pin,
+                        })
+                        setDirectXInput(false)
+                        setNormalMapError(null)
                       })
                       .catch((error: unknown) => {
                         setNormalMapError(
@@ -1207,26 +1448,143 @@ export default function TextureCanvas({
                 <button
                   type="button"
                   data-normal-map-import=""
+                  disabled={normalBlockedParts.length > 0}
+                  title={
+                    normalBlockedParts.length > 0
+                      ? 'A part sharing this page is locked or hidden'
+                      : undefined
+                  }
                   onClick={() => normalFileRef.current?.click()}
                 >
                   {activeTexture.normalMap === undefined
                     ? 'Import normal PNG'
                     : 'Replace normal PNG'}
                 </button>
+                {stagedNormal !== null && (
+                  <span data-normal-map-staged-bar="">
+                    <span data-normal-map-staged-name="">
+                      Staged: {stagedNormal.fileName}
+                    </span>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={directXInput}
+                        data-normal-map-directx=""
+                        onChange={(event) =>
+                          setDirectXInput(event.target.checked)
+                        }
+                      />
+                      DirectX input (invert green once)
+                    </label>
+                    <button
+                      type="button"
+                      data-normal-map-apply=""
+                      onClick={() => {
+                        const error = onAssignNormalMap(
+                          stagedNormal.pin,
+                          stagedNormal.bytes,
+                          { directXInput },
+                        )
+                        setNormalMapError(error)
+                        if (error === null) {
+                          setStagedNormal(null)
+                          setDirectXInput(false)
+                        }
+                      }}
+                    >
+                      Apply normal
+                    </button>
+                    <button
+                      type="button"
+                      data-normal-map-cancel=""
+                      onClick={() => {
+                        setStagedNormal(null)
+                        setDirectXInput(false)
+                        setNormalMapError(null)
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                )}
                 {activeTexture.normalMap !== undefined &&
                   onRemoveNormalMap !== undefined && (
                     <button
                       type="button"
                       data-normal-map-remove=""
-                      onClick={() =>
-                        setNormalMapError(
-                          onRemoveNormalMap(activeTexture.id),
-                        )
-                      }
+                      disabled={normalBlockedParts.length > 0}
+                      onClick={() => {
+                        const pin = pinActiveNormalPage()
+                        if (pin === null) return
+                        setStagedNormal(null)
+                        setNormalMapError(onRemoveNormalMap(pin))
+                      }}
                     >
                       Remove normal
                     </button>
                   )}
+                {onNormalLitPreviewChange !== undefined && (
+                  <span data-normal-lit-controls="">
+                    <button
+                      type="button"
+                      aria-pressed={normalLitPreview}
+                      data-normal-lit-toggle=""
+                      onClick={() =>
+                        onNormalLitPreviewChange(!normalLitPreview)
+                      }
+                    >
+                      {normalLitPreview ? 'Flat view' : 'Lit view'}
+                    </button>
+                    {normalLitPreview && (
+                      <>
+                        <label>
+                          Light azimuth{' '}
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={normalLitLight.azimuthDegrees}
+                            data-normal-lit-azimuth=""
+                            aria-label="Comparison light azimuth"
+                            onChange={(event) =>
+                              onNormalLitLightChange?.({
+                                ...normalLitLight,
+                                azimuthDegrees: Number(event.target.value),
+                              })
+                            }
+                          />
+                          {normalLitLight.azimuthDegrees}°
+                        </label>
+                        <label>
+                          Light elevation{' '}
+                          <input
+                            type="range"
+                            min={-90}
+                            max={90}
+                            step={1}
+                            value={normalLitLight.elevationDegrees}
+                            data-normal-lit-elevation=""
+                            aria-label="Comparison light elevation"
+                            onChange={(event) =>
+                              onNormalLitLightChange?.({
+                                ...normalLitLight,
+                                elevationDegrees: Number(
+                                  event.target.value,
+                                ),
+                              })
+                            }
+                          />
+                          {normalLitLight.elevationDegrees}°
+                        </label>
+                      </>
+                    )}
+                    <span data-normal-lit-note="">
+                      Temporary lit comparison only — the ordinary
+                      viewport keeps its saved lighting.
+                    </span>
+                  </span>
+                )}
                 {normalMapError !== null && (
                   <span data-normal-map-error="" role="alert">
                     {normalMapError}

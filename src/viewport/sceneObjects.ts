@@ -2598,6 +2598,22 @@ export class DocumentScene {
   }
 
   /**
+   * 7t3.2 temporary continuous-light comparison (uniform only): lit
+   * materials shade with unbanded Lambert from the shared rig, so normal
+   * relief is visible even when ordinary dithered lighting is off.
+   * Unlit materials are unaffected (they never enter this shader), and
+   * turning it off restores the ordinary appearance exactly.
+   */
+  setContinuousLightingEnabled(enabled: boolean): void {
+    this.lighting.setContinuousEnabled(enabled)
+  }
+
+  /** Whether the continuous-light comparison override is active. */
+  get continuousLightingEnabled(): boolean {
+    return this.lighting.uContinuousLighting.value > 0.5
+  }
+
+  /**
    * Uniform-only lighting preview (P03): push a resolved rig into the
    * shared shader uniforms in place. No part objects, geometry, textures
    * or bounds are touched and the document is never consulted — the

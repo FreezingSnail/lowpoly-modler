@@ -210,7 +210,8 @@ import {
   type AsepriteCoordinatorPauseReason,
 } from './paint/asepriteCoordinator'
 import { allocateUv } from './paint/allocateUv'
-import { assignNormalMap, removeNormalMap } from './paint/normalMap'
+import { createNormalMapSessionHandlers } from './paint/normalMap'
+import { directionFromSunAngles } from './ui/sunDirection'
 import { resizeProjectTexture } from './paint/resizeTexture'
 import {
   TEXTURE_SIZE_PRESETS,
@@ -674,6 +675,14 @@ export default function App() {
   // committed presentation record; absence means legacy defaults.
   const presentation = document.presentation
   const ditheredLighting = presentation?.ditheredLighting ?? true
+  // 7t3.2 temporary normal-map lit comparison (session-only): continuous
+  // unbanded lighting + a movable comparison sun, both preview-only and
+  // never persisted. Off = ordinary viewport appearance exactly.
+  const [normalLitPreview, setNormalLitPreview] = useState(false)
+  const [normalLitLight, setNormalLitLight] = useState({
+    azimuthDegrees: -35,
+    elevationDegrees: 35,
+  })
   const presentationAntialias = presentation?.antialias ?? true
   const presentationOutlines = presentation?.outlines ?? false
   // Lighting controls (M11): authored presentation values or legacy defaults.
@@ -840,6 +849,31 @@ export default function App() {
   } | null>(null)
   const [revealRequest, setRevealRequest] = useState(0)
   const viewportRef = useRef<ViewportHandle>(null)
+  // 7t3.2 lit comparison: preview-only rig pushing. Enabling/move previews
+  // the comparison sun; disabling (or any committed change while off)
+  // restores the committed presentation rig. Never writes the document.
+  useEffect(() => {
+    if (!normalLitPreview) {
+      viewportRef.current?.previewLighting(document.presentation)
+      return
+    }
+    const direction = directionFromSunAngles(
+      normalLitLight.azimuthDegrees,
+      normalLitLight.elevationDegrees,
+    )
+    if (direction === null) {
+      return
+    }
+    const committed = document.presentation
+    viewportRef.current?.previewLighting({
+      ...committed,
+      directional: {
+        color: committed?.directional?.color ?? [255, 255, 255],
+        intensity: committed?.directional?.intensity ?? 1,
+        direction,
+      },
+    })
+  }, [normalLitPreview, normalLitLight, document.presentation])
   const exportSpriteButtonRef = useRef<HTMLButtonElement>(null)
   const exportGifButtonRef = useRef<HTMLButtonElement>(null)
   const gifOpenIdRef = useRef(0)
@@ -7942,6 +7976,7 @@ export default function App() {
             onBlockedPaint={handleBlockedPaint}
             onCameraViewChange={setCameraView}
             ditheredLighting={ditheredLighting}
+            continuousLighting={normalLitPreview}
             background={presentationBackground}
             antialias={presentationAntialias}
             outlines={presentationOutlines}
@@ -7993,30 +8028,16 @@ export default function App() {
               uvSelectionFaceIds={selectedFaceIds}
               uvSelectionPartIds={selectedPartIds}
               onApplyUvDocument={(next) => session.apply(() => next)}
-              onAssignNormalMap={(textureId, bytes) => {
-                try {
-                  session.apply((current) =>
-                    assignNormalMap(current, textureId, bytes),
-                  )
-                  return null
-                } catch (error) {
-                  return error instanceof Error
-                    ? error.message
-                    : String(error)
-                }
-              }}
-              onRemoveNormalMap={(textureId) => {
-                try {
-                  session.apply((current) =>
-                    removeNormalMap(current, textureId),
-                  )
-                  return null
-                } catch (error) {
-                  return error instanceof Error
-                    ? error.message
-                    : String(error)
-                }
-              }}
+              {...createNormalMapSessionHandlers(session, () => ({
+                hiddenPartIds,
+                lockedPartIds,
+              }))}
+              normalMapRevision={session.revision}
+              normalMapGeneration={session.generation}
+              normalLitPreview={normalLitPreview}
+              onNormalLitPreviewChange={setNormalLitPreview}
+              normalLitLight={normalLitLight}
+              onNormalLitLightChange={setNormalLitLight}
               sheetPreviewGeneration={session.generation}
               sheetPreviewLinkTextureId={
                 asepritePinnedTarget?.textureId ?? null

@@ -927,6 +927,13 @@ export function pointLightDiffuseTerm(
 /** Shared uniforms; every model material points at the same toggle/rig state. */
 export interface DitheredLightingState {
   readonly uDitherEnabled: { value: number }
+  /**
+   * 7t3.2 temporary lit-comparison override: 1 = continuous (unbanded,
+   * undithered) Lambert from the shared rig direction; 0 = legacy path
+   * (uDitherEnabled banded/flat). Session-only preview, never persisted;
+   * default 0 keeps ordinary rendering byte-identical.
+   */
+  readonly uContinuousLighting: { value: number }
   readonly uLightDirection: { value: THREE.Vector3 }
   /** L05: 1 = saved direction is camera-space (used directly); 0 = world. */
   readonly uDirectionSpaceCamera: { value: number }
@@ -953,6 +960,8 @@ export interface DitheredLightingState {
   readonly uGrainOrthographic: { value: number }
   readonly uGrainFrameValid: { value: number }
   setEnabled(enabled: boolean): void
+  /** Toggle the 7t3.2 continuous-light comparison override (uniform only). */
+  setContinuousEnabled(enabled: boolean): void
   setRig(rig: ResolvedLightingRig): void
   /** Push one resolved frame (D03) into the shared uniforms; no allocation of materials. */
   setGrainFrame(frame: GrainFrame): void
@@ -985,6 +994,7 @@ export function createDitheredLightingState(
   )
   const state: DitheredLightingState = {
     uDitherEnabled: { value: enabled ? 1 : 0 },
+    uContinuousLighting: { value: 0 },
     uLightDirection: { value: new THREE.Vector3(...legacy.lightDirection) },
     uDirectionSpaceCamera: { value: 0 },
     uAmbientColor: { value: new THREE.Color(...legacy.ambientColor) },
@@ -1005,6 +1015,9 @@ export function createDitheredLightingState(
     uGrainFrameValid: { value: 0 },
     setEnabled(next: boolean): void {
       this.uDitherEnabled.value = next ? 1 : 0
+    },
+    setContinuousEnabled(next: boolean): void {
+      this.uContinuousLighting.value = next ? 1 : 0
     },
     setRig(rig: ResolvedLightingRig): void {
       this.uAmbientColor.value.setRGB(...rig.ambientColor)
@@ -1183,6 +1196,7 @@ uniform int uAlphaMode;
 uniform float uAlphaCutoff;
 uniform float uOpacity;
 uniform float uDitherEnabled;
+uniform float uContinuousLighting;
 uniform vec2 uTextureSize;
 uniform float uSolidCellScale;
 // D02/D03 shared grain profile + frame (bands/strength/cellPx; D03 pitch).
@@ -1456,7 +1470,14 @@ void main() {
   #endif
 
   vec4 diffuseColor = vec4(uColor * texel.rgb, uOpacity * texel.a);
+  // 7t3.2 temporary lit comparison: continuous Lambert (no bands, no
+  // dither) from the perturbed surface normal. Only when the session
+  // preview asks for it — the legacy factor below is untouched otherwise.
+  float continuousFactor = mix(uAmbientFloor, 1.0, lambert);
   float factor = mix(1.0, litFactor, step(0.5, uDitherEnabled));
+  if (uContinuousLighting > 0.5) {
+    factor = continuousFactor;
+  }
 
   float effAlpha = diffuseColor.a;
   if (uAlphaMode == 1) {
@@ -1510,6 +1531,9 @@ void main() {
   float pointCoupling = uGrainProfileActive > 0.5
     ? 1.0
     : mix(1.0, factor, step(0.5, uDitherEnabled));
+  if (uContinuousLighting > 0.5) {
+    pointCoupling = 1.0;
+  }
   litVec += pointLightVec * pointCoupling;
   gl_FragColor = vec4(diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + uEmissive, effAlpha);
 
@@ -1611,6 +1635,7 @@ export function createDitheredLightingMaterial(
           : 1,
     },
     uDitherEnabled: options.lighting.uDitherEnabled,
+    uContinuousLighting: options.lighting.uContinuousLighting,
     uGrainProfileActive: options.lighting.uGrainProfileActive,
     uGrainBands: options.lighting.uGrainBands,
     uGrainStrength: options.lighting.uGrainStrength,
