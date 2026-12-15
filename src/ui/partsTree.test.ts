@@ -8,10 +8,18 @@ import {
 import {
   expandAncestorsForNodeIds,
   filterPartsTree,
+  flattenPartsTree,
+  formatGroupPath,
+  groupPathForNode,
   indexPartsTree,
   instanceLinksByGroup,
   normalizePartsSearch,
+  partIdsBetweenRows,
+  partsTreeRowKey,
+  resolvePartsTreeKey,
+  revealVisibleSets,
   uniqueLinkedPlacementId,
+  type PartsVisibilityFilters,
 } from './partsTree'
 import { createLiveEditorApi, inspectInstanceLinks } from '../scripting/liveEditorApi'
 import { EditorSession } from '../editor/session'
@@ -301,5 +309,151 @@ describe('linked-instance management helpers (I09)', () => {
     // Distinct, correspondence order; dangling source face ids skipped,
     // unbound faces contribute nothing.
     expect(sourceMaterialIdsForLink(document, link!)).toEqual(['mat-source'])
+  })
+})
+
+describe('Parts visibility filters (selected/hidden/locked)', () => {
+  function fixture(): ProjectDocument {
+    return createProject({
+      name: 'Filters',
+      groups: [
+        createGroup({ id: 'hull', name: 'Hull' }),
+        createGroup({ id: 'turret', name: 'Turret', parentGroupId: 'hull' }),
+        createGroup({ id: 'mast', name: 'Mast' }),
+      ],
+      parts: [
+        createPart({ id: 'p1', name: 'Keel', parentGroupId: 'hull' }),
+        createPart({ id: 'p2', name: 'Deck', parentGroupId: 'hull' }),
+        createPart({ id: 'p3', name: 'Barrel', parentGroupId: 'turret' }),
+        createPart({ id: 'p4', name: 'Sight', parentGroupId: 'turret' }),
+        createPart({ id: 'p5', name: 'Pole', parentGroupId: 'mast' }),
+        createPart({ id: 'p6', name: 'Loose' }),
+      ],
+    })
+  }
+  const only =
+    (selected: boolean, hidden: boolean, locked: boolean): PartsVisibilityFilters => ({
+      selected,
+      hidden,
+      locked,
+    })
+
+  it('selected filter shows only selected parts and their ancestors', () => {
+    const filter = filterPartsTree(fixture(), '', {
+      filters: only(true, false, false),
+      selectedPartIds: ['p3', 'p5'],
+    })
+    expect([...filter.visiblePartIds].sort()).toEqual(['p3', 'p5'])
+    expect([...filter.visibleGroupIds].sort()).toEqual(['hull', 'mast', 'turret'])
+  })
+
+  it('selected filter expands a selected group to its descendant parts', () => {
+    const filter = filterPartsTree(fixture(), '', {
+      filters: only(true, false, false),
+      selectedPartIds: [],
+      selectedGroupId: 'hull',
+    })
+    expect([...filter.visiblePartIds].sort()).toEqual(['p1', 'p2', 'p3', 'p4'])
+  })
+
+  it('hidden and locked filters AND together and with the search term', () => {
+    const document = fixture()
+    const hidden = filterPartsTree(document, '', {
+      filters: only(false, true, false),
+      hiddenPartIds: ['p2', 'p3'],
+    })
+    expect([...hidden.visiblePartIds].sort()).toEqual(['p2', 'p3'])
+    const both = filterPartsTree(document, '', {
+      filters: only(false, true, true),
+      hiddenPartIds: ['p2', 'p3'],
+      lockedPartIds: ['p3'],
+    })
+    expect([...both.visiblePartIds]).toEqual(['p3'])
+    const searched = filterPartsTree(document, 'deck', {
+      filters: only(false, true, false),
+      hiddenPartIds: ['p3'],
+    })
+    expect(searched.visiblePartIds.size).toBe(0)
+    expect(searched.hasMatches).toBe(false)
+  })
+
+  it('extraVisible Reveal nodes bypass an excluding filter', () => {
+    const filter = filterPartsTree(fixture(), 'nomatch', {
+      filters: only(true, false, false),
+      selectedPartIds: ['p1'],
+      extraVisiblePartIds: ['p4'],
+      extraVisibleGroupIds: ['hull', 'turret'],
+    })
+    expect(filter.visiblePartIds.has('p4')).toBe(true)
+    expect(filter.visibleGroupIds.has('turret')).toBe(true)
+    expect(filter.hasMatches).toBe(true)
+  })
+
+  it('resolves group paths, reveal sets, flattened rows and range order', () => {
+    const document = fixture()
+    expect(formatGroupPath(groupPathForNode(document, 'p4'))).toBe('Hull > Turret')
+    expect(formatGroupPath(groupPathForNode(document, 'p6'))).toBe('Root')
+    expect(groupPathForNode(document, 'turret').map((e) => e.name)).toEqual(['Hull'])
+    expect(groupPathForNode(document, 'missing')).toEqual([])
+
+    const reveal = revealVisibleSets(document, { kind: 'part', id: 'p3' })
+    expect([...reveal.visiblePartIds]).toEqual(['p3'])
+    expect([...reveal.visibleGroupIds].sort()).toEqual(['hull', 'turret'])
+
+    const all = filterPartsTree(document, '')
+    const rows = flattenPartsTree(document, all, new Set(['turret']))
+    expect(rows.map((r) => partsTreeRowKey(r.kind, r.id))).toEqual([
+      'group:hull',
+      'group:turret',
+      'part:p1',
+      'part:p2',
+      'group:mast',
+      'part:p5',
+      'part:p6',
+    ])
+    const expanded = flattenPartsTree(document, all, new Set())
+    // Flattened order is turret's parts before hull's own parts.
+    expect(
+      partIdsBetweenRows(expanded, 'part:p2', 'part:p4'),
+    ).toEqual(['p2', 'p1', 'p4'])
+    // Upward range: anchor first, target last (primary).
+    expect(
+      partIdsBetweenRows(expanded, 'part:p4', 'part:p2'),
+    ).toEqual(['p4', 'p1', 'p2'])
+    expect(partIdsBetweenRows(expanded, 'part:p4', 'part:gone')).toEqual([])
+  })
+
+  it('resolves arrow-key moves, expand, collapse and parent jumps', () => {
+    const document = fixture()
+    const all = filterPartsTree(document, '')
+    const collapsed = flattenPartsTree(document, all, new Set(['turret', 'mast']))
+    expect(resolvePartsTreeKey(collapsed, 'group:hull', 'ArrowDown')).toEqual({
+      type: 'move',
+      key: 'group:turret',
+    })
+    expect(resolvePartsTreeKey(collapsed, 'group:turret', 'ArrowRight')).toEqual({
+      type: 'expand',
+      groupId: 'turret',
+    })
+    const expanded = flattenPartsTree(document, all, new Set())
+    expect(resolvePartsTreeKey(expanded, 'group:turret', 'ArrowLeft')).toEqual({
+      type: 'collapse',
+      groupId: 'turret',
+    })
+    expect(resolvePartsTreeKey(expanded, 'part:p3', 'ArrowLeft')).toEqual({
+      type: 'move',
+      key: 'group:turret',
+    })
+    expect(resolvePartsTreeKey(expanded, 'group:turret', 'ArrowRight')).toEqual({
+      type: 'move',
+      key: 'part:p3',
+    })
+    expect(resolvePartsTreeKey(expanded, 'part:p1', 'End')).toEqual({
+      type: 'move',
+      key: 'part:p6',
+    })
+    expect(resolvePartsTreeKey(expanded, 'part:p6', 'ArrowDown')).toEqual({
+      type: 'none',
+    })
   })
 })

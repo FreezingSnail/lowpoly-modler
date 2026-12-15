@@ -349,13 +349,25 @@ import {
   sidebarWidthForKey,
 } from './ui/sidebarLayout'
 import {
+  anyPartsVisibilityFilterActive,
   expandAncestorsForNodeIds,
   filterPartsTree,
+  flattenPartsTree,
+  formatGroupPath,
+  groupPathForNode,
   indexPartsTree,
   instanceLinkForCopy,
   instanceLinksByGroup,
+  NO_PARTS_VISIBILITY_FILTERS,
+  partIdsBetweenRows,
+  partsTreeRowKey,
+  resolvePartsTreeKey,
+  revealVisibleSets,
   sourceMaterialIdsForLink,
   uniqueLinkedPlacementId,
+  type PartsTreeFilterName,
+  type PartsTreeRow,
+  type PartsVisibilityFilters,
 } from './ui/partsTree'
 import {
   cameraPoseFromRecord,
@@ -845,6 +857,21 @@ export default function App() {
   const [acpPermissionPending, setAcpAttention] = useState(false)
   const agentPendingCount = acpPermissionPending ? 1 : 0
   const [partsSearch, setPartsSearch] = useState('')
+  /** Selected/hidden/locked visibility filters layered on the name search. */
+  const [partsVisibilityFilters, setPartsVisibilityFilters] =
+    useState<PartsVisibilityFilters>(NO_PARTS_VISIBILITY_FILTERS)
+  /**
+   * Temporary Reveal allowance: target + ancestors shown even when the
+   * active search/filter excludes them. Cleared when search/filters change.
+   */
+  const [partsRevealOverride, setPartsRevealOverride] = useState<{
+    kind: 'part' | 'group'
+    id: string
+  } | null>(null)
+  /** Range-selection anchor (`kind:id`); plain clicks/moves reset it. */
+  const partsRangeAnchorRef = useRef<string | null>(null)
+  /** Latest flattened visible rows, for keyboard/range handlers. */
+  const partsVisibleRowsRef = useRef<readonly PartsTreeRow[]>([])
   /** Empty means every group is open, matching the original Parts tree. */
   const [collapsedGroupIds, setCollapsedGroupIds] = useState<
     ReadonlySet<string>
@@ -861,6 +888,8 @@ export default function App() {
     kind: 'part' | 'group'
     id: string
   } | null>(null)
+  /** Reveal targets already retried once behind a temporary override. */
+  const revealOverrideAttemptRef = useRef<string | null>(null)
   const [revealRequest, setRevealRequest] = useState(0)
   const viewportRef = useRef<ViewportHandle>(null)
   // 7t3.2 lit comparison: preview-only rig pushing. Enabling/move previews
@@ -1479,7 +1508,23 @@ export default function App() {
       target.kind === 'part'
         ? partRowRefs.current.get(target.id)
         : groupLabelRefs.current.get(target.id)
-    element?.scrollIntoView({ block: 'nearest' })
+    if (element === undefined) {
+      // The active search/filter excludes the target (e.g. a Join/Weld
+      // reveal while a visibility filter is on). Temporarily force-show
+      // its path once, preserving the filter, then retry the scroll.
+      const attemptKey = `${target.kind}:${target.id}`
+      if (revealOverrideAttemptRef.current === attemptKey) {
+        revealOverrideAttemptRef.current = null
+        return
+      }
+      revealOverrideAttemptRef.current = attemptKey
+      pendingRevealRef.current = target
+      setPartsRevealOverride(target)
+      setRevealRequest((current) => current + 1)
+      return
+    }
+    revealOverrideAttemptRef.current = null
+    element.scrollIntoView({ block: 'nearest' })
   }, [revealRequest])
   useEffect(() => {
     // Default the join destination to the primary (last-selected) part. The
@@ -2223,15 +2268,153 @@ export default function App() {
     setSelectedPartIds((current) => togglePartSelection(current, partId))
   }
 
+  /** Replace the part selection with a flattened-order range (target last). */
+  const selectPartRange = (rangePartIds: readonly string[]): boolean => {
+    if (rangePartIds.length === 0) return false
+    const targetId = rangePartIds[rangePartIds.length - 1]
+    setSelectedGroupId(null)
+    setSelectedPartIds([...rangePartIds])
+    if (targetId !== primaryPartId) {
+      setSelectedFaceIds([])
+      setSelectedCornerIds([])
+      setHoveredFace(null)
+    }
+    return true
+  }
+
+  const rangeAnchorPartIds = (
+    targetKey: string,
+  ): string[] => {
+    const anchor =
+      partsRangeAnchorRef.current ??
+      (primaryPartId !== null
+        ? partsTreeRowKey('part', primaryPartId)
+        : selectedGroupId !== null
+          ? partsTreeRowKey('group', selectedGroupId)
+          : targetKey)
+    return partIdsBetweenRows(partsVisibleRowsRef.current, anchor, targetKey)
+  }
+
   const handleSelectRow = (
     event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean },
     partId: string,
   ): void => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey) {
+    const targetKey = partsTreeRowKey('part', partId)
+    if (event.shiftKey && !event.metaKey && !event.ctrlKey) {
+      // Shift+click extends the range from the last plain-click anchor;
+      // with no usable anchor it falls back to the old toggle behaviour.
+      if (
+        !selectPartRange(rangeAnchorPartIds(targetKey)) &&
+        partsRangeAnchorRef.current === null
+      ) {
+        toggleSelected(partId)
+      }
+      return
+    }
+    partsRangeAnchorRef.current = targetKey
+    if (event.metaKey || event.ctrlKey) {
       toggleSelected(partId)
     } else {
       selectOnly(partId)
     }
+  }
+
+  const handleSelectGroupRow = (
+    event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean },
+    groupId: string,
+  ): void => {
+    const targetKey = partsTreeRowKey('group', groupId)
+    if (event.shiftKey && !event.metaKey && !event.ctrlKey) {
+      // Groups stay single-select (existing semantics); a Shift range that
+      // spans parts selects those parts instead.
+      if (selectPartRange(rangeAnchorPartIds(targetKey))) {
+        return
+      }
+    }
+    partsRangeAnchorRef.current = targetKey
+    selectGroupOnly(groupId)
+  }
+
+  const focusPartsTreeRow = (key: string): void => {
+    const separator = key.indexOf(':')
+    const kind = key.slice(0, separator)
+    const id = key.slice(separator + 1)
+    const element =
+      kind === 'part'
+        ? partRowRefs.current.get(id)
+        : groupLabelRefs.current.get(id)
+    element?.focus()
+    element?.scrollIntoView({ block: 'nearest' })
+  }
+
+  /** Plain keyboard move: focus + single selection, anchor follows. */
+  const movePartsTreeSelectionTo = (key: string): void => {
+    const separator = key.indexOf(':')
+    const kind = key.slice(0, separator)
+    const id = key.slice(separator + 1)
+    partsRangeAnchorRef.current = key
+    if (kind === 'group') {
+      selectGroupOnly(id)
+    } else {
+      selectOnly(id)
+    }
+    focusPartsTreeRow(key)
+  }
+
+  const handlePartsTreeKeyDown = (
+    event: {
+      key: string
+      shiftKey: boolean
+      metaKey: boolean
+      ctrlKey: boolean
+      preventDefault: () => void
+    },
+    kind: 'part' | 'group',
+    id: string,
+  ): void => {
+    const currentKey = partsTreeRowKey(kind, id)
+    if (
+      event.key === ' ' &&
+      (event.metaKey || event.ctrlKey) &&
+      kind === 'part'
+    ) {
+      event.preventDefault()
+      partsRangeAnchorRef.current = currentKey
+      toggleSelected(id)
+      return
+    }
+    const action = resolvePartsTreeKey(
+      partsVisibleRowsRef.current,
+      currentKey,
+      event.key,
+    )
+    if (action.type === 'none') return
+    event.preventDefault()
+    if (action.type === 'expand' || action.type === 'collapse') {
+      setCollapsedGroupIds((current) => {
+        const next = new Set(current)
+        if (action.type === 'expand') {
+          next.delete(action.groupId)
+        } else {
+          next.add(action.groupId)
+        }
+        return next
+      })
+      if (action.type === 'expand') {
+        // Keep the newly opened branch reachable for the children rows.
+        partsRangeAnchorRef.current = currentKey
+      }
+      return
+    }
+    if (event.shiftKey) {
+      const range = rangeAnchorPartIds(action.key)
+      if (range.length > 0) {
+        selectPartRange(range)
+        focusPartsTreeRow(action.key)
+        return
+      }
+    }
+    movePartsTreeSelectionTo(action.key)
   }
 
   const timelinePoseMode =
@@ -4718,6 +4901,10 @@ export default function App() {
     // Parts disclosure and search belong to the open project; a new document
     // must not inherit stale group ids from the previous one.
     setPartsSearch('')
+    setPartsVisibilityFilters(NO_PARTS_VISIBILITY_FILTERS)
+    setPartsRevealOverride(null)
+    partsRangeAnchorRef.current = null
+    revealOverrideAttemptRef.current = null
     preSearchCollapsedRef.current = null
     setCollapsedGroupIds(new Set<string>())
     pendingRevealRef.current = null
@@ -6699,21 +6886,92 @@ export default function App() {
     setStatus(`Selected linked copy ${paintLinkCopyLabel(copyRootId)}`)
   }
 
+  const partsRevealSets = useMemo(
+    () =>
+      partsRevealOverride === null
+        ? null
+        : revealVisibleSets(document, partsRevealOverride),
+    [document, partsRevealOverride],
+  )
   const partsFilter = useMemo(
-    () => filterPartsTree(document, partsSearch),
-    [document, partsSearch],
+    () =>
+      filterPartsTree(document, partsSearch, {
+        filters: partsVisibilityFilters,
+        selectedPartIds,
+        selectedGroupId,
+        hiddenPartIds,
+        lockedPartIds,
+        extraVisiblePartIds: partsRevealSets?.visiblePartIds,
+        extraVisibleGroupIds: partsRevealSets?.visibleGroupIds,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      document,
+      partsSearch,
+      partsVisibilityFilters,
+      selectedPartIds,
+      selectedGroupId,
+      hiddenPartIds,
+      lockedPartIds,
+      partsRevealSets,
+    ],
   )
   const partsSearchActive = partsFilter.term.length > 0
+  const partsTreeFilterActive =
+    partsSearchActive || anyPartsVisibilityFilterActive(partsVisibilityFilters)
+  const partsVisibleRows = useMemo(
+    () => flattenPartsTree(document, partsFilter, collapsedGroupIds),
+    [document, partsFilter, collapsedGroupIds],
+  )
+  partsVisibleRowsRef.current = partsVisibleRows
+  const partsPrimaryTarget =
+    primaryPartId !== null
+      ? ({ kind: 'part', id: primaryPartId } as const)
+      : selectedGroupId !== null
+        ? ({ kind: 'group', id: selectedGroupId } as const)
+        : null
+  const partsPrimaryTargetName =
+    partsPrimaryTarget === null
+      ? null
+      : partsPrimaryTarget.kind === 'part'
+        ? (document.parts.find((part) => part.id === partsPrimaryTarget.id)
+            ?.name ?? null)
+        : (document.groups.find((group) => group.id === partsPrimaryTarget.id)
+            ?.name ?? null)
+  const partsPrimaryTargetPath =
+    partsPrimaryTarget === null
+      ? 'Root'
+      : formatGroupPath(groupPathForNode(document, partsPrimaryTarget.id))
+  const partsHiddenCount = document.parts.filter((part) =>
+    hiddenPartIds.has(part.id),
+  ).length
+  const partsLockedCount = document.parts.filter((part) =>
+    lockedPartIds.has(part.id),
+  ).length
 
   /**
-   * A search opens every matching branch, but it must not rewrite the user's
-   * disclosure choices. Snapshot once on the first typed character and put the
-   * snapshot back when the search is cleared.
+   * A search/filter opens every matching branch, but it must not rewrite the
+   * user's disclosure choices. Snapshot once when exposure first narrows and
+   * put the snapshot back when both search and filters are cleared. Changing
+   * either also drops any temporary Reveal allowance.
    */
-  const applyPartsSearch = (next: string): void => {
-    setPartsSearch(next)
-    const filter = filterPartsTree(document, next)
-    if (filter.term.length === 0) {
+  const applyPartsExposure = (
+    nextSearch: string,
+    nextFilters: PartsVisibilityFilters,
+  ): void => {
+    setPartsSearch(nextSearch)
+    setPartsVisibilityFilters(nextFilters)
+    setPartsRevealOverride(null)
+    const filter = filterPartsTree(document, nextSearch, {
+      filters: nextFilters,
+      selectedPartIds,
+      selectedGroupId,
+      hiddenPartIds,
+      lockedPartIds,
+    })
+    const active =
+      filter.term.length > 0 || anyPartsVisibilityFilterActive(nextFilters)
+    if (!active) {
       const saved = preSearchCollapsedRef.current
       if (saved !== null) {
         preSearchCollapsedRef.current = null
@@ -6730,6 +6988,17 @@ export default function App() {
         ...filter.visiblePartIds,
       ]),
     )
+  }
+
+  const applyPartsSearch = (next: string): void => {
+    applyPartsExposure(next, partsVisibilityFilters)
+  }
+
+  const handleTogglePartsFilter = (name: PartsTreeFilterName): void => {
+    applyPartsExposure(partsSearch, {
+      ...partsVisibilityFilters,
+      [name]: !partsVisibilityFilters[name],
+    })
   }
 
   const handlePartsSearchChange = (event: ChangeEvent<HTMLInputElement>): void => {
@@ -6765,9 +7034,10 @@ export default function App() {
       partId === null
         ? ({ kind: 'group', id: groupId as string } as const)
         : ({ kind: 'part', id: partId } as const)
-    // Clearing the filter restores the pre-search disclosure snapshot; the
-    // ancestor expansion below then opens exactly the target's path.
-    applyPartsSearch('')
+    // Preserve the active search/filter: temporarily force-show the
+    // target's path (via the reveal override) and open its ancestors.
+    // The override clears on the next search/filter change.
+    setPartsRevealOverride(target)
     setCollapsedGroupIds((current) =>
       expandAncestorsForNodeIds(current, document, [target.id]),
     )
@@ -6832,7 +7102,7 @@ export default function App() {
     partsTreeIndex
 
   const isVisibleInPartsTree = (id: string, kind: 'part' | 'group'): boolean =>
-    !partsSearchActive ||
+    !partsTreeFilterActive ||
     (kind === 'part'
       ? partsFilter.visiblePartIds.has(id)
       : partsFilter.visibleGroupIds.has(id))
@@ -6877,6 +7147,9 @@ export default function App() {
                 aria-expanded={expanded}
                 aria-controls={childListId}
                 onClick={() => handleToggleGroupDisclosure(group.id)}
+                onKeyDown={(event) =>
+                  handlePartsTreeKeyDown(event, 'group', group.id)
+                }
               >
                 {expanded ? '\u25be' : '\u25b8'}
               </button>
@@ -6912,7 +7185,10 @@ export default function App() {
                   groupLabelRefs.current.set(group.id, node)
                 }
               }}
-              onClick={() => selectGroupOnly(group.id)}
+              onClick={(event) => handleSelectGroupRow(event, group.id)}
+              onKeyDown={(event) =>
+                handlePartsTreeKeyDown(event, 'group', group.id)
+              }
             >
               <span className="group-name">{group.name}</span>
               <span
@@ -7139,6 +7415,9 @@ export default function App() {
                   }
                 }}
                 onClick={(event) => handleSelectRow(event, part.id)}
+                onKeyDown={(event) =>
+                  handlePartsTreeKeyDown(event, 'part', part.id)
+                }
               >
                 <span className="part-swatch" aria-hidden="true" />
                 <span className="part-name">{part.name}</span>
@@ -8529,9 +8808,57 @@ export default function App() {
               data-parts-match-count={partsFilter.visiblePartIds.size}
               aria-live="polite"
             >
-              {partsSearchActive
+              {partsTreeFilterActive
                 ? `${partsFilter.visiblePartIds.size} of ${document.parts.length}`
                 : `${document.parts.length} ${document.parts.length === 1 ? 'part' : 'parts'}`}
+            </span>
+          </div>
+
+          <div
+            className="parts-filters"
+            data-parts-filters=""
+            role="group"
+            aria-label="Parts visibility filters"
+          >
+            {(
+              [
+                ['selected', `Selected (${selectedPartIds.length})`],
+                ['hidden', `Hidden (${partsHiddenCount})`],
+                ['locked', `Locked (${partsLockedCount})`],
+              ] as [PartsTreeFilterName, string][]
+            ).map(([name, label]) => (
+              <button
+                key={name}
+                type="button"
+                className="parts-filter-toggle"
+                data-parts-filter={name}
+                aria-pressed={partsVisibilityFilters[name]}
+                title={`Show only ${name} parts`}
+                onClick={() => handleTogglePartsFilter(name)}
+              >
+                {label}
+              </button>
+            ))}
+            <span className="parts-target-line" data-parts-target-line="">
+              <span data-parts-selection-count="">
+                {selectedPartIds.length} selected
+                {selectedGroupId !== null ? ' · group selected' : ''}
+              </span>
+              {' · '}
+              <span
+                data-parts-primary-target={partsPrimaryTarget?.id ?? ''}
+                data-parts-primary-path={partsPrimaryTargetPath}
+              >
+                {partsPrimaryTargetName === null
+                  ? 'No target'
+                  : `Target: ${partsPrimaryTargetName}`}
+                {partsPrimaryTargetName !== null
+                  ? ` · ${partsPrimaryTargetPath}`
+                  : ''}
+              </span>
+              {partsRevealOverride !== null && partsTreeFilterActive && (
+                <span data-parts-reveal-override=""> · revealed</span>
+              )}
             </span>
           </div>
 

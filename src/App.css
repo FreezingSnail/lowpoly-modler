@@ -1995,6 +1995,44 @@
   white-space: nowrap;
 }
 
+/* Selected/hidden/locked filters + primary target stay above the scrolling
+   list so dense multi-selections remain inspectable without scrolling. */
+.parts-filters {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 4px;
+  padding: 5px 7px;
+  border-bottom: 1px solid var(--putty-3);
+  background: var(--putty-0);
+}
+
+.parts-filter-toggle {
+  flex: none;
+  padding: 2px 5px !important;
+  font-family: 'Lucida Console', 'Courier New', monospace !important;
+  font-size: 9px !important;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.parts-filter-toggle[aria-pressed='true'] {
+  background: var(--navy);
+  border-color: var(--navy-line);
+  color: var(--cream);
+}
+
+.parts-target-line {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
 .parts-panel[data-editor-mode='shape'] .parts-list-scroll {
   max-height: 32vh;
 }

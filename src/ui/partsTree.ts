@@ -168,6 +168,79 @@ function matchesName(name: string, term: string): boolean {
   return name.toLocaleLowerCase().includes(term)
 }
 
+/** Visibility filters layered on top of the name search (dense scenes). */
+export type PartsTreeFilterName = 'selected' | 'hidden' | 'locked'
+
+export interface PartsVisibilityFilters {
+  selected: boolean
+  hidden: boolean
+  locked: boolean
+}
+
+export const NO_PARTS_VISIBILITY_FILTERS: PartsVisibilityFilters = {
+  selected: false,
+  hidden: false,
+  locked: false,
+}
+
+export function anyPartsVisibilityFilterActive(
+  filters: PartsVisibilityFilters,
+): boolean {
+  return filters.selected || filters.hidden || filters.locked
+}
+
+export interface FilterPartsTreeOptions {
+  /** Active visibility filters; every active filter must pass (AND). */
+  filters?: PartsVisibilityFilters
+  /** Parts counted by the `selected` filter. */
+  selectedPartIds?: ReadonlySet<string> | readonly string[]
+  /** Group counted by the `selected` filter: its descendant parts pass. */
+  selectedGroupId?: string | null
+  /** Parts counted by the `hidden` filter. */
+  hiddenPartIds?: ReadonlySet<string> | readonly string[]
+  /** Parts counted by the `locked` filter. */
+  lockedPartIds?: ReadonlySet<string> | readonly string[]
+  /**
+   * Temporary Reveal allowance: nodes shown even when the search/filters
+   * exclude them, so Reveal can surface the target's path without clearing
+   * the active filter.
+   */
+  extraVisiblePartIds?: ReadonlySet<string> | readonly string[]
+  extraVisibleGroupIds?: ReadonlySet<string> | readonly string[]
+}
+
+function toIdSet(
+  ids: ReadonlySet<string> | readonly string[] | undefined,
+): ReadonlySet<string> {
+  if (ids === undefined) return new Set<string>()
+  return ids instanceof Set ? ids : new Set(ids)
+}
+
+/** Selected-filter membership: explicit parts plus a selected group's parts. */
+function selectedFilterPartIds(
+  document: ProjectDocument,
+  options: FilterPartsTreeOptions,
+): ReadonlySet<string> {
+  const selected = new Set(toIdSet(options.selectedPartIds))
+  const groupId = options.selectedGroupId ?? null
+  if (groupId === null) return selected
+  const { groupsByParent, partsByParent } = groupMaps(document)
+  const stack = [groupId]
+  const seen = new Set<string>()
+  while (stack.length > 0) {
+    const current = stack.pop() as string
+    if (seen.has(current)) continue
+    seen.add(current)
+    for (const part of partsByParent.get(current) ?? []) {
+      selected.add(part.id)
+    }
+    for (const child of groupsByParent.get(current) ?? []) {
+      stack.push(child.id)
+    }
+  }
+  return selected
+}
+
 /**
  * Resolve the tree that should be visible for a search term.
  *
@@ -175,20 +248,53 @@ function matchesName(name: string, term: string): boolean {
  * makes every descendant reachable, which lets a search for a group find the
  * parts inside it. Ancestor groups of every match stay visible so the tree
  * keeps its hierarchy. An empty or whitespace-only term shows everything.
+ *
+ * Visibility filters (selected/hidden/locked) AND with the term: a part must
+ * match the name rules and pass every active filter. `extraVisible*` nodes
+ * (a temporary Reveal) are unioned in afterwards.
  */
 export function filterPartsTree(
   document: ProjectDocument,
   query: string,
+  options: FilterPartsTreeOptions = {},
 ): PartsTreeFilter {
   const term = normalizePartsSearch(query)
-  if (term.length === 0) {
+  const filters = options.filters ?? NO_PARTS_VISIBILITY_FILTERS
+  const filtersActive = anyPartsVisibilityFilterActive(filters)
+  const extraPartIds = toIdSet(options.extraVisiblePartIds)
+  const extraGroupIds = toIdSet(options.extraVisibleGroupIds)
+  const withExtras = (
+    visibleGroupIds: Set<string>,
+    visiblePartIds: Set<string>,
+    hasMatches: boolean,
+  ): PartsTreeFilter => {
+    for (const id of extraGroupIds) visibleGroupIds.add(id)
+    for (const id of extraPartIds) visiblePartIds.add(id)
     return {
       term,
-      visibleGroupIds: new Set(document.groups.map((group) => group.id)),
-      visiblePartIds: new Set(document.parts.map((part) => part.id)),
-      hasMatches: document.parts.length > 0 || document.groups.length > 0,
+      visibleGroupIds,
+      visiblePartIds,
+      hasMatches:
+        hasMatches || extraGroupIds.size > 0 || extraPartIds.size > 0,
     }
   }
+  if (term.length === 0 && !filtersActive) {
+    return withExtras(
+      new Set(document.groups.map((group) => group.id)),
+      new Set(document.parts.map((part) => part.id)),
+      document.parts.length > 0 || document.groups.length > 0,
+    )
+  }
+
+  const selectedIds = filters.selected
+    ? selectedFilterPartIds(document, options)
+    : null
+  const hiddenIds = filters.hidden ? toIdSet(options.hiddenPartIds) : null
+  const lockedIds = filters.locked ? toIdSet(options.lockedPartIds) : null
+  const passesFilters = (partId: string): boolean =>
+    (selectedIds === null || selectedIds.has(partId)) &&
+    (hiddenIds === null || hiddenIds.has(partId)) &&
+    (lockedIds === null || lockedIds.has(partId))
 
   const { groupsByParent, partsByParent } = groupMaps(document)
   const directPartMatches = new Set(
@@ -196,10 +302,14 @@ export function filterPartsTree(
       .filter((part) => matchesName(part.name, term))
       .map((part) => part.id),
   )
+  // With an empty term every name "matches", but groups must stay visible
+  // only as ancestors of filter-passing parts, so group matches stay empty.
   const directGroupMatches = new Set(
-    document.groups
-      .filter((group) => matchesName(group.name, term))
-      .map((group) => group.id),
+    term.length === 0
+      ? []
+      : document.groups
+          .filter((group) => matchesName(group.name, term))
+          .map((group) => group.id),
   )
 
   const visibleGroupIds = new Set<string>()
@@ -220,7 +330,10 @@ export function filterPartsTree(
     }
 
     for (const part of partsByParent.get(groupId) ?? []) {
-      if (groupMatched || directPartMatches.has(part.id)) {
+      if (
+        (groupMatched || directPartMatches.has(part.id)) &&
+        passesFilters(part.id)
+      ) {
         visiblePartIds.add(part.id)
         hasVisibleNode = true
       }
@@ -237,17 +350,16 @@ export function filterPartsTree(
   }
 
   for (const part of partsByParent.get(null) ?? []) {
-    if (directPartMatches.has(part.id)) {
+    if (directPartMatches.has(part.id) && passesFilters(part.id)) {
       visiblePartIds.add(part.id)
     }
   }
 
-  return {
-    term,
+  return withExtras(
     visibleGroupIds,
     visiblePartIds,
-    hasMatches: visiblePartIds.size > 0 || visibleGroupIds.size > 0,
-  }
+    visiblePartIds.size > 0 || visibleGroupIds.size > 0,
+  )
 }
 
 /** Every ancestor group id of a node, outermost first. Cycles are ignored. */
@@ -311,4 +423,206 @@ export function expandAncestorsForNodeIds(
     next.delete(groupId)
   }
   return next ?? collapsedGroupIds
+}
+
+export interface PartsGroupPathEntry {
+  id: string
+  name: string
+}
+
+/**
+ * Ancestor groups of a part/group, outermost first (the node itself is not
+ * included; for a group these are its parent chain). Unknown ids give `[]`.
+ */
+export function groupPathForNode(
+  document: ProjectDocument,
+  nodeId: string,
+): PartsGroupPathEntry[] {
+  const { groupsById } = groupMaps(document)
+  const part = document.parts.find((candidate) => candidate.id === nodeId)
+  const parentGroupId =
+    part !== undefined
+      ? part.parentGroupId
+      : (groupsById.get(nodeId)?.parentGroupId ?? null)
+  if (part === undefined && !groupsById.has(nodeId)) {
+    return []
+  }
+  return ancestorIds(parentGroupId, groupsById).map((id) => ({
+    id,
+    name: groupsById.get(id)?.name ?? id,
+  }))
+}
+
+/** `Hull > Turret` for a path, or `Root` for a top-level node. */
+export function formatGroupPath(path: readonly PartsGroupPathEntry[]): string {
+  return path.length === 0 ? 'Root' : path.map((entry) => entry.name).join(' > ')
+}
+
+/**
+ * Nodes a temporary Reveal must force-show: the target plus every ancestor
+ * group, so the path is visible while the active search/filter is preserved.
+ */
+export function revealVisibleSets(
+  document: ProjectDocument,
+  target: { kind: 'part' | 'group'; id: string },
+): { visiblePartIds: ReadonlySet<string>; visibleGroupIds: ReadonlySet<string> } {
+  const ancestors = groupPathForNode(document, target.id).map(
+    (entry) => entry.id,
+  )
+  return {
+    visiblePartIds: new Set(target.kind === 'part' ? [target.id] : []),
+    visibleGroupIds: new Set([
+      ...ancestors,
+      ...(target.kind === 'group' ? [target.id] : []),
+    ]),
+  }
+}
+
+export type PartsTreeRowKind = 'part' | 'group'
+
+export interface PartsTreeRow {
+  kind: PartsTreeRowKind
+  id: string
+  parentGroupId: string | null
+  depth: number
+  /** Groups only: whether the group is currently expanded. */
+  expanded: boolean
+  /** Groups only: whether any visible child group/part exists. */
+  hasChildren: boolean
+}
+
+export function partsTreeRowKey(kind: PartsTreeRowKind, id: string): string {
+  return `${kind}:${id}`
+}
+
+/**
+ * Flatten the currently visible, expanded tree in render order (per level:
+ * groups recursively first, then parts) — the order keyboard navigation and
+ * range selection walk.
+ */
+export function flattenPartsTree(
+  document: ProjectDocument,
+  filter: PartsTreeFilter,
+  collapsedGroupIds: ReadonlySet<string>,
+): PartsTreeRow[] {
+  const { groupsByParent, partsByParent } = groupMaps(document)
+  const rows: PartsTreeRow[] = []
+  const visit = (parentId: string | null, depth: number): void => {
+    for (const group of groupsByParent.get(parentId) ?? []) {
+      if (!filter.visibleGroupIds.has(group.id)) continue
+      const hasChildren =
+        (groupsByParent.get(group.id) ?? []).some((child) =>
+          filter.visibleGroupIds.has(child.id),
+        ) ||
+        (partsByParent.get(group.id) ?? []).some((part) =>
+          filter.visiblePartIds.has(part.id),
+        )
+      const expanded = !collapsedGroupIds.has(group.id)
+      rows.push({
+        kind: 'group',
+        id: group.id,
+        parentGroupId: group.parentGroupId,
+        depth,
+        expanded,
+        hasChildren,
+      })
+      if (expanded) visit(group.id, depth + 1)
+    }
+    for (const part of partsByParent.get(parentId) ?? []) {
+      if (!filter.visiblePartIds.has(part.id)) continue
+      rows.push({
+        kind: 'part',
+        id: part.id,
+        parentGroupId: part.parentGroupId,
+        depth,
+        expanded: false,
+        hasChildren: false,
+      })
+    }
+  }
+  visit(null, 0)
+  return rows
+}
+
+export type PartsTreeKeyAction =
+  | { type: 'move'; key: string }
+  | { type: 'expand'; groupId: string }
+  | { type: 'collapse'; groupId: string }
+  | { type: 'none' }
+
+/**
+ * Resolve an arrow/Home/End key press on a tree row. Up/Down/Home/End move
+ * to another visible row; Right expands a collapsed group or moves into its
+ * first child; Left collapses an expanded group or moves to the parent row.
+ */
+export function resolvePartsTreeKey(
+  rows: readonly PartsTreeRow[],
+  currentKey: string,
+  key: string,
+): PartsTreeKeyAction {
+  const index = rows.findIndex(
+    (row) => partsTreeRowKey(row.kind, row.id) === currentKey,
+  )
+  if (index < 0) return { type: 'none' }
+  const current = rows[index]
+  const move = (row: PartsTreeRow | undefined): PartsTreeKeyAction =>
+    row === undefined
+      ? { type: 'none' }
+      : { type: 'move', key: partsTreeRowKey(row.kind, row.id) }
+  switch (key) {
+    case 'ArrowDown':
+      return move(rows[index + 1])
+    case 'ArrowUp':
+      return move(rows[index - 1])
+    case 'Home':
+      return move(rows[0])
+    case 'End':
+      return move(rows[rows.length - 1])
+    case 'ArrowRight': {
+      if (current.kind !== 'group' || !current.hasChildren) return { type: 'none' }
+      if (!current.expanded) return { type: 'expand', groupId: current.id }
+      return move(rows[index + 1])
+    }
+    case 'ArrowLeft': {
+      if (current.kind === 'group' && current.expanded && current.hasChildren) {
+        return { type: 'collapse', groupId: current.id }
+      }
+      if (current.parentGroupId === null) return { type: 'none' }
+      return move(
+        rows.find(
+          (row) =>
+            row.kind === 'group' && row.id === current.parentGroupId,
+        ),
+      )
+    }
+    default:
+      return { type: 'none' }
+  }
+}
+
+/**
+ * Parts between two flattened rows (inclusive), ordered from the anchor
+ * toward the target so the target ends last (the primary target). Group
+ * rows contribute no part themselves; their visible descendant parts appear
+ * as flattened rows between the endpoints. Missing endpoints give `[]`.
+ */
+export function partIdsBetweenRows(
+  rows: readonly PartsTreeRow[],
+  anchorKey: string,
+  targetKey: string,
+): string[] {
+  const anchorIndex = rows.findIndex(
+    (row) => partsTreeRowKey(row.kind, row.id) === anchorKey,
+  )
+  const targetIndex = rows.findIndex(
+    (row) => partsTreeRowKey(row.kind, row.id) === targetKey,
+  )
+  if (anchorIndex < 0 || targetIndex < 0) return []
+  const from = Math.min(anchorIndex, targetIndex)
+  const to = Math.max(anchorIndex, targetIndex)
+  const parts = rows
+    .slice(from, to + 1)
+    .filter((row) => row.kind === 'part')
+    .map((row) => row.id)
+  return anchorIndex <= targetIndex ? parts : parts.reverse()
 }
