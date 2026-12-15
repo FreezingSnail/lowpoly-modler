@@ -1,5 +1,9 @@
 # Local glTF and GLB import
 
+Supported `normalTexture` bindings are retained on import as page
+relief layers; see the [normal maps guide](normal-maps.md) for source
+kinds, limits and what imports flat with a warning.
+
 `src/import/gltfImport.ts` is the browser file-intake boundary for editable
 static glTF import. It intentionally has no React, editor-session, viewport, or
 document dependency. A failed import returns validation errors instead of

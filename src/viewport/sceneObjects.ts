@@ -794,13 +794,43 @@ export class TextureCache {
       let heightPixels: Uint8Array | null = null
       let islandIds: Int32Array | null = null
       let islandDigest: string | null = null
+      let islandKey: string | null = null
       if (effective.kind === 'height') {
-        islandIds =
-          document !== undefined
-            ? (buildTextureIslandIds(document, record.id) ??
-              new Int32Array(record.width * record.height).fill(-1))
-            : new Int32Array(record.width * record.height)
-        islandDigest = islandIdsDigest(islandIds, record.width, record.height)
+        if (document !== undefined) {
+          // Reuse the island field when the UV inputs are unchanged
+          // (7t3.10): rebuilding rasterizes every face on every height
+          // sample sync, which dominates gesture latency at 1024x1024.
+          islandKey = textureIslandKey(document, record)
+          if (
+            islandKey !== null &&
+            existing !== undefined &&
+            existing.kind === 'height' &&
+            existing.islandKey === islandKey &&
+            existing.islandIds !== null &&
+            existing.islandIds !== undefined &&
+            existing.islandDigest !== null &&
+            existing.islandDigest !== undefined
+          ) {
+            islandIds = existing.islandIds
+            islandDigest = existing.islandDigest
+          } else {
+            islandIds =
+              buildTextureIslandIds(document, record.id) ??
+              new Int32Array(record.width * record.height).fill(-1)
+            islandDigest = islandIdsDigest(
+              islandIds,
+              record.width,
+              record.height,
+            )
+          }
+        } else {
+          islandIds = new Int32Array(record.width * record.height)
+          islandDigest = islandIdsDigest(
+            islandIds,
+            record.width,
+            record.height,
+          )
+        }
       }
       if (
         existing !== undefined &&
@@ -896,6 +926,7 @@ export class TextureCache {
             heightPixels,
             islandIds,
             islandDigest,
+            islandKey,
           })
           this.changedIds.add(record.id)
           changed = true
@@ -914,6 +945,7 @@ export class TextureCache {
         existing.heightPixels = heightPixels
         existing.islandIds = islandIds
         existing.islandDigest = islandDigest
+        existing.islandKey = islandKey
         if (strengthChanged) {
           existing.strength = effective.strength
           this.changedIds.add(record.id)
@@ -928,14 +960,54 @@ export class TextureCache {
         (existing.texture.image as { height?: number }).height === record.height
       ) {
         const image = existing.texture.image as { data: Uint8Array }
-        image.data = flipRgbaRows(decoded, record.width, record.height)
-        existing.texture.needsUpdate = true
+        // Bounded upload (7t3.10): once the GPU copy exists, a localized
+        // edit rewrites only the changed texels plus a one-pixel halo
+        // (document rows flipped into GPU rows) and uploads those rows
+        // via `addUpdateRange`; anything large or pre-first-render takes
+        // the full-page path. Strength-only changes never reach here.
+        const rect =
+          existing.pixels !== null
+            ? normalChangeRect(
+                existing.pixels,
+                decoded,
+                record.width,
+                record.height,
+              )
+            : null
+        const totalBytes = record.width * record.height * 4
+        const rectBytes =
+          rect === null ? totalBytes : rect.width * rect.height * 4
+        if (
+          rect !== null &&
+          existing.uploaded === true &&
+          image.data.length === decoded.length &&
+          rectBytes <= (totalBytes * 3) / 4
+        ) {
+          for (let row = rect.y; row < rect.y + rect.height; row += 1) {
+            const gpuRow = record.height - 1 - row
+            const sourceStart = (row * record.width + rect.x) * 4
+            const targetStart = (gpuRow * record.width + rect.x) * 4
+            image.data.set(
+              decoded.subarray(sourceStart, sourceStart + rect.width * 4),
+              targetStart,
+            )
+            existing.texture.addUpdateRange(targetStart, rect.width * 4)
+          }
+          existing.texture.needsUpdate = true
+          normalTextureCacheStats.partialUpdates += 1
+          normalTextureCacheStats.partialUploadBytes += rectBytes
+        } else {
+          image.data = flipRgbaRows(decoded, record.width, record.height)
+          existing.texture.needsUpdate = true
+          normalTextureCacheStats.fullUploadBytes += decoded.length
+        }
         existing.sourceBytes = effective.sourceBytes
         existing.pixels = decoded
         existing.kind = effective.kind
         existing.heightPixels = heightPixels
         existing.islandIds = islandIds
         existing.islandDigest = islandDigest
+        existing.islandKey = islandKey
         normalTextureCacheStats.inPlaceUpdates += 1
         if (strengthChanged) {
           existing.strength = effective.strength
@@ -953,7 +1025,7 @@ export class TextureCache {
         record.height,
         `${record.id}-normal`,
       )
-      this.normals.set(record.id, {
+      const state: NormalBindingState = {
         sourceBytes: effective.sourceBytes,
         strength: effective.strength,
         texture,
@@ -962,7 +1034,16 @@ export class TextureCache {
         heightPixels,
         islandIds,
         islandDigest,
-      })
+        islandKey,
+        uploaded: false,
+      }
+      // Marks the first real GPU upload complete; partial row uploads
+      // are only safe afterwards (a first upload allocates storage
+      // that range-only sub-uploads would leave zeroed elsewhere).
+      texture.onUpdate = () => {
+        state.uploaded = true
+      }
+      this.normals.set(record.id, state)
       normalTextureCacheStats.created += 1
       this.changedIds.add(record.id)
       changed = true
@@ -1273,11 +1354,70 @@ export function createNormalMapTexture(
   return texture
 }
 
-/** Diagnostic counters for normal-layer GPU allocations (7t3.1). */
+/**
+ * Diagnostic counters for normal-layer GPU allocations (7t3.1) and
+ * upload volume (7t3.10): `partialUploadBytes` sums the row ranges
+ * queued via `addUpdateRange` for localized edits; `fullUploadBytes`
+ * sums whole-page re-uploads on the in-place path (first creations are
+ * counted by `created`, not here).
+ */
 export const normalTextureCacheStats = {
   created: 0,
   inPlaceUpdates: 0,
   disposed: 0,
+  partialUpdates: 0,
+  partialUploadBytes: 0,
+  fullUploadBytes: 0,
+}
+
+/**
+ * Bounding rect (document coordinates, top row first) of texels that
+ * differ between two decoded RGBA fields, expanded by a one-pixel halo
+ * and clamped to the page. Null when the fields are equal or their
+ * lengths do not match the page. The halo matches the neighbor
+ * footprint of height-derived normals.
+ */
+export function normalChangeRect(
+  before: Uint8Array,
+  after: Uint8Array,
+  width: number,
+  height: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (
+    before.length !== width * height * 4 ||
+    after.length !== width * height * 4
+  ) {
+    return null
+  }
+  let minX = width
+  let minY = height
+  let maxX = -1
+  let maxY = -1
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width * 4
+    for (let x = 0; x < width; x += 1) {
+      const o = row + x * 4
+      if (
+        before[o] !== after[o] ||
+        before[o + 1] !== after[o + 1] ||
+        before[o + 2] !== after[o + 2] ||
+        before[o + 3] !== after[o + 3]
+      ) {
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+  }
+  if (maxX === -1) {
+    return null
+  }
+  const x0 = Math.max(0, minX - 1)
+  const y0 = Math.max(0, minY - 1)
+  const x1 = Math.min(width - 1, maxX + 1)
+  const y1 = Math.min(height - 1, maxY + 1)
+  return { x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1 }
 }
 
 /** Effective normal binding resolved for one texture id at material build. */
@@ -1297,6 +1437,59 @@ interface NormalBindingState {
   heightPixels?: Uint8Array | null
   islandIds?: Int32Array | null
   islandDigest?: string | null
+  /** True after the first real GPU upload (via `texture.onUpdate`). */
+  uploaded?: boolean
+  /** UV-input fingerprint justifying reuse of `islandIds` (7t3.10). */
+  islandKey?: string | null
+}
+
+/**
+ * Fingerprint of everything `buildTextureIslandIds` reads for one page:
+ * page dimensions/kind plus, in document order, each referencing face's
+ * slot and exact UV float bits. Null when a referencing face carries no
+ * UV loop (caller falls back to a full rebuild, preserving behavior).
+ */
+function textureIslandKey(
+  document: ProjectDocument,
+  record: TextureRecord,
+): string | null {
+  let hash = 0x811c9dc5
+  const mix = (value: number): void => {
+    hash ^= value & 0xff
+    hash = Math.imul(hash, 0x01000193)
+    hash ^= (value >> 8) & 0xff
+    hash = Math.imul(hash, 0x01000193)
+    hash ^= (value >> 16) & 0xff
+    hash = Math.imul(hash, 0x01000193)
+    hash ^= (value >> 24) & 0xff
+    hash = Math.imul(hash, 0x01000193)
+  }
+  const floatBuffer = new ArrayBuffer(8)
+  const floatView = new DataView(floatBuffer)
+  const mixFloat = (value: number): void => {
+    floatView.setFloat64(0, value, true)
+    mix(floatView.getUint32(0, true))
+    mix(floatView.getUint32(4, true))
+  }
+  mix(record.width)
+  mix(record.height)
+  for (const byte of (record.kind ?? '').split('')) {
+    mix(byte.charCodeAt(0))
+  }
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== record.id) continue
+      const uvs = (face as { uvs?: ReadonlyArray<{ u: number; v: number }> }).uvs
+      if (uvs === undefined || uvs === null) return null
+      mix(face.slot ?? 0)
+      mix(uvs.length)
+      for (const uv of uvs) {
+        mixFloat(uv.u)
+        mixFloat(uv.v)
+      }
+    }
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
 function createDocumentTexture(record: TextureRecord): THREE.DataTexture {

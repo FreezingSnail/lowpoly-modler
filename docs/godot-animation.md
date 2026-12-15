@@ -1,5 +1,10 @@
 # Godot animation workflows
 
+For normal-map/relief materials in exported GLBs — creation,
+compatibility limits, Godot importer settings and the
+`scripts/godot-roundtrip --direct/--normals/--lit` diagnostics — see
+the [normal maps guide](normal-maps.md).
+
 Lowpoly Modler exports rigid part/group animation to glTF binary (`.glb`).
 There are two supported ways to use those clips in Godot 4:
 
