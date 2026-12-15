@@ -2141,6 +2141,18 @@ texels is a no-op. The shared texture buffer is replaced immutably.
 Legacy per-part pages and imported images use the image as the paint window.
 The common fill and shape masks agree.
 
+Bounded surface relief (7t3.8) reuses the same planner: the
+`relief-pages` inspection query pages compact per-page summaries
+(source kind, enabled/strength, referenced counts, authored vs runtime
+normal bytes; no PNG payloads), and `generate-height-from-paint`,
+`draw-height-shape`, `set-relief-strength`, `set-relief-enabled` and
+`remove-relief` edit one page through the shared height/normal-map
+document operations — page-scope luminance seeding, face-clipped height
+shapes, strength/enable/remove — with a shared-page lock guard and a
+1,048,576-texel per-command bound (`relief-edit-too-large`). Rejected
+batches leave the committed document, revision and undo history intact;
+raw PNG transfer is not part of this increment.
+
 See [edit-dsl.md](./edit-dsl.md) for the exact command field tables, defaults,
 paint-bounds definition, and every issue code.
 

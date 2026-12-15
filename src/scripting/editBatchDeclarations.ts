@@ -601,6 +601,27 @@ export const MAX_DRAW_FACE_SHAPES = 256
  */
 export const MAX_DRAW_FACE_SHAPE_TEXEL_VISITS = 1_048_576
 
+/**
+ * Bounded relief edits (7t3.8): one `generate-height-from-paint` scope or
+ * one `draw-height-shape` may touch at most this many texels (seeded
+ * texels for generation, candidate visits for shapes). Mirrors the
+ * 1 MiTexel draw budget above so an oversized request rejects with
+ * `relief-edit-too-large` before publication instead of allocating or
+ * partially applying. Raw PNG transfer stays out of this increment.
+ */
+export const MAX_RELIEF_TEXELS_PER_COMMAND = 1_048_576
+
+/** Normal-map strength bounds shared by every relief command (7t3.8). */
+export const MIN_RELIEF_STRENGTH = 0
+export const MAX_RELIEF_STRENGTH = 4
+
+/** Height grayscale value bounds for `draw-height-shape` (7t3.8). */
+export const MIN_HEIGHT_VALUE = 0
+export const MAX_HEIGHT_VALUE = 255
+
+/** Scopes accepted by `generate-height-from-paint` (7t3.8). */
+export const HEIGHT_SEED_SCOPE_VALUES = ['page', 'face', 'rect'] as const
+
 /** Pattern kinds accepted by `paint-pattern` (P02 first pattern). */
 export const PAINT_PATTERN_VALUES = ['window-grid', 'vent', 'grille', 'hazard-bands', 'dotted-lights'] as const
 
@@ -891,6 +912,225 @@ export const DRAW_FACE_SHAPES_DECLARATION: EditCommandDeclaration = {
     },
   ],
   atLeastOneOf: [['faceId'], ['faceRef']],
+}
+
+/**
+ * `generate-height-from-paint` (7t3.8): seed a page's editable height
+ * layer from its existing colour paint (deterministic luminance, shared
+ * with the Paint UI). `scope` is the whole `page`, one mapped `face`
+ * (by exact stored `faceId`), or an integer texel `rect`; `invert`
+ * flips the seeded values. Optional `strength` (finite 0-4) replaces
+ * the carried/default strength after seeding. The seeded scope is
+ * bounded by {@link MAX_RELIEF_TEXELS_PER_COMMAND}.
+ */
+export const GENERATE_HEIGHT_FROM_PAINT_DECLARATION: EditCommandDeclaration = {
+  type: 'generate-height-from-paint',
+  schemaName: 'generateHeightFromPaint',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'generate-height-from-paint',
+    },
+    {
+      name: 'textureId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Exact stored paint page id (see the relief-pages inspection query). Must name an existing texture; a page mapped to a locked/hidden part rejects with part-locked.',
+    },
+    {
+      name: 'scope',
+      required: true,
+      kind: 'enum',
+      values: HEIGHT_SEED_SCOPE_VALUES,
+      description:
+        'page: seed every texel of the page. face: seed only the UV coverage of faceId (required, rect forbidden). rect: seed only the integer texel rect (required, rect clipped to the page; faceId forbidden).',
+    },
+    {
+      name: 'faceId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Exact stored face id for scope "face"; must already use this texture. Forbidden for other scopes.',
+    },
+    {
+      name: 'rect',
+      required: false,
+      kind: 'uvRect',
+      description:
+        'Integer texel rect {x,y,width,height} for scope "rect"; clipped to the page at planning. Forbidden for other scopes.',
+    },
+    {
+      name: 'invert',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Seed 255-luminance instead of luminance. Defaults to false.',
+    },
+    {
+      name: 'strength',
+      required: false,
+      kind: 'number',
+      minimum: MIN_RELIEF_STRENGTH,
+      maximum: MAX_RELIEF_STRENGTH,
+      description:
+        'Optional relief strength applied after seeding: finite, 0 through 4 inclusive. Omitted keeps the previous layer strength (or the default 1 for a new layer).',
+    },
+  ],
+  description:
+    'Seeds editable grayscale height from the page colour paint (Rec. 601 luminance, alpha-0 texels keep their previous height). Outside the scope existing height is retained; a prior imported PNG normal map is replaced entirely (outside scope becomes neutral). No raw PNG is transferred. Scopes over the per-command texel bound reject with relief-edit-too-large before anything is published. One undo step.',
+}
+
+/**
+ * `draw-height-shape` (7t3.8): rasterize one height shape (the height
+ * analogue of `draw-face-shape`) into a mapped face's height layer.
+ * When the page has no surface layer yet a neutral height layer is
+ * created first; a page carrying an imported PNG normal map rejects
+ * (remove it or generate from paint first). Candidate texel visits are
+ * bounded by {@link MAX_RELIEF_TEXELS_PER_COMMAND}.
+ */
+export const DRAW_HEIGHT_SHAPE_DECLARATION: EditCommandDeclaration = {
+  type: 'draw-height-shape',
+  schemaName: 'drawHeightShape',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'draw-height-shape',
+    },
+    { name: 'faceId', required: false, kind: 'referenceId' },
+    FACE_REF_FIELD,
+    {
+      name: 'kind',
+      required: true,
+      kind: 'enum',
+      values: DRAW_FACE_SHAPE_KIND_VALUES,
+    },
+    { name: 'start', required: true, kind: 'imagePoint' },
+    { name: 'end', required: true, kind: 'imagePoint' },
+    {
+      name: 'value',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_HEIGHT_VALUE,
+      maximum: MAX_HEIGHT_VALUE,
+      description:
+        'Grayscale height written to every painted texel: integer 0-255 (128 is neutral/flat).',
+    },
+    {
+      name: 'space',
+      required: false,
+      kind: 'enum',
+      values: EDIT_COORDINATE_SPACE_VALUES,
+    },
+  ],
+  variants: [
+    {
+      description:
+        'Image-space endpoints: nonnegative safe-integer texel indices inside the mapped texture. space defaults to and may be image. Shapes clip to the face UV coverage and height layer; candidate visits over the relief bound reject with relief-edit-too-large.',
+      spaceConst: 'image',
+      spaceRequired: false,
+      pointKind: 'imagePoint',
+    },
+    {
+      description:
+        'Face-space endpoints: finite coordinates in the inclusive 0..1 range. Shapes clip to the face UV coverage and height layer; candidate visits over the relief bound reject with relief-edit-too-large.',
+      spaceConst: 'face',
+      spaceRequired: true,
+      pointKind: 'facePoint',
+    },
+  ],
+  atLeastOneOf: [['faceId'], ['faceRef']],
+  description:
+    'Paints one bounded grayscale height shape on a mapped face. A page with no surface layer gains a neutral height layer; a page with an imported PNG normal map rejects with missing-relief guidance. Colour texels are untouched. One undo step.',
+}
+
+/** `set-relief-strength` (7t3.8): finite 0-4 strength on one page layer. */
+export const SET_RELIEF_STRENGTH_DECLARATION: EditCommandDeclaration = {
+  type: 'set-relief-strength',
+  schemaName: 'setReliefStrength',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'set-relief-strength',
+    },
+    {
+      name: 'textureId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Exact stored paint page id carrying a surface (relief) layer.',
+    },
+    {
+      name: 'strength',
+      required: true,
+      kind: 'number',
+      minimum: MIN_RELIEF_STRENGTH,
+      maximum: MAX_RELIEF_STRENGTH,
+      description:
+        'Finite relief strength, 0 through 4 inclusive. Zero flattens lighting without erasing the source; non-finite or out-of-range values reject with invalid-relief-strength.',
+    },
+  ],
+  description:
+    'Sets the relief strength of one paint page without touching its source bytes (strength is applied once at lighting/export). A page with no surface layer rejects with missing-relief; a page shared with a locked/hidden part rejects with part-locked. One undo step.',
+}
+
+/** `set-relief-enabled` (7t3.8): enable/disable one page layer. */
+export const SET_RELIEF_ENABLED_DECLARATION: EditCommandDeclaration = {
+  type: 'set-relief-enabled',
+  schemaName: 'setReliefEnabled',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'set-relief-enabled',
+    },
+    {
+      name: 'textureId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Exact stored paint page id carrying a surface (relief) layer.',
+    },
+    {
+      name: 'enabled',
+      required: true,
+      kind: 'boolean',
+      description:
+        'True keeps the layer active; false disables it (bytes and strength retained, lighting/export treat the page as flat).',
+    },
+  ],
+  description:
+    'Enables or disables one paint page relief layer without touching its source bytes. A page with no surface layer rejects with missing-relief; a page shared with a locked/hidden part rejects with part-locked. One undo step.',
+}
+
+/** `remove-relief` (7t3.8): drop one page layer entirely. */
+export const REMOVE_RELIEF_DECLARATION: EditCommandDeclaration = {
+  type: 'remove-relief',
+  schemaName: 'removeRelief',
+  fields: [
+    {
+      name: 'type',
+      required: true,
+      kind: 'const',
+      constValue: 'remove-relief',
+    },
+    {
+      name: 'textureId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Exact stored paint page id whose surface (relief) layer is removed.',
+    },
+  ],
+  description:
+    'Removes the surface (relief) layer of one paint page entirely (colour paint untouched). Removing a page with no layer is a no-op; a page shared with a locked/hidden part rejects with part-locked. One undo step.',
 }
 
 /**
@@ -5672,6 +5912,11 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   BULK_EDIT_PARTS_DECLARATION,
   DETAIL_PRESET_DECLARATION,
   SNAP_SOCKETS_DECLARATION,
+  GENERATE_HEIGHT_FROM_PAINT_DECLARATION,
+  DRAW_HEIGHT_SHAPE_DECLARATION,
+  SET_RELIEF_STRENGTH_DECLARATION,
+  SET_RELIEF_ENABLED_DECLARATION,
+  REMOVE_RELIEF_DECLARATION,
 ]
 
 /**
@@ -6067,6 +6312,26 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'draw-face-shapes',
     rule: 'The target face must resolve to a mapped, unlocked face (same resolution failures as draw-face-shape). Every shape preflights before any texel is written: image-space endpoints must lie inside the texture (invalid-pixel-coordinate at the commands[i].shapes[j] path) and the summed candidate texel visits over 1048576 reject paint-cost-exceeded at commands[i].shapes. Painting clips to the face coverage and paint window; later shapes overdraw earlier ones.',
+  },
+  {
+    command: 'generate-height-from-paint',
+    rule: 'textureId must name an existing texture (missing-texture on textureId); any part mapped into the page that is locked or hidden rejects with part-locked on textureId (shared-page guard) before seeding. scope selects page/face/rect exactly (invalid-relief-scope at shape validation when the scope kind is unknown or the faceId/rect pairing is wrong); a face scope must name a mapped face already using this texture, and an empty seeded scope rejects invalid-relief-scope at scope. Seeding reuses the editor luminance seed (it reads colour once, alpha-0 and out-of-scope texels keep existing height); a scope counting over 1048576 texels rejects relief-edit-too-large. strength, when present, must be finite in [0,4] (invalid-relief-strength). A prior PNG normal layer is replaced entirely by the seeded height. One undo step; colour bytes are never written.',
+  },
+  {
+    command: 'draw-height-shape',
+    rule: 'The target face must resolve to a mapped face (same resolution failures as draw-face-shape) and every part mapped into its page must be unlocked/visible (part-locked on the face target, shared-page guard). value must be an integer 0-255 (invalid-height-value). Image-space endpoints must lie inside the texture (invalid-pixel-coordinate); candidate texel visits over 1048576 reject relief-edit-too-large before any texel is written. A page with no surface layer gains a neutral height layer first; a page carrying an imported PNG normal map rejects missing-relief on the face target. Shapes clip to the face UV coverage; colour texels are untouched. One undo step.',
+  },
+  {
+    command: 'set-relief-strength',
+    rule: 'textureId must name an existing texture (missing-texture) carrying a surface layer (missing-relief otherwise); any mapped locked/hidden part rejects part-locked on textureId. strength must be finite in [0,4] (invalid-relief-strength at shape validation). Only strength changes; source bytes, enabled flag and colour are untouched. An identical strength is a no-op. One undo step.',
+  },
+  {
+    command: 'set-relief-enabled',
+    rule: 'textureId must name an existing texture (missing-texture) carrying a surface layer (missing-relief otherwise); any mapped locked/hidden part rejects part-locked on textureId. enabled must be a boolean. Only the enabled flag changes; source bytes and strength are untouched. Re-applying the current flag is a no-op. One undo step.',
+  },
+  {
+    command: 'remove-relief',
+    rule: 'textureId must name an existing texture (missing-texture); any mapped locked/hidden part rejects part-locked on textureId. Removing an absent layer is a no-op; otherwise only the surface layer is dropped and colour paint is untouched. One undo step restores the layer.',
   },
   {
     command: 'paint-pattern',

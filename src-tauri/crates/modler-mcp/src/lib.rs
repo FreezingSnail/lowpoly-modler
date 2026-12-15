@@ -681,7 +681,8 @@ fn reference_category(name: &str) -> &'static str {
         | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
         | "animate-oscillate" | "animate-pulse" => "animation",
         "fill-face" | "make-face-paintable" | "draw-face-shape" | "draw-face-shapes" | "paint-pattern" | "industrial-panels" | "allocate-face-region" | "recolor-faces"
-        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" | "pack-parts" | "set-instance-paint-override" | "clear-instance-paint-override" => "paint",
+        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" | "pack-parts" | "set-instance-paint-override" | "clear-instance-paint-override"
+        | "generate-height-from-paint" | "draw-height-shape" | "set-relief-strength" | "set-relief-enabled" | "remove-relief" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
         "linear-array" | "radial-array" | "radial-group-array" | "scatter-parts" | "create-arc" | "lathe-profile"
         | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "update-radial-assembly" | "create-surface" | "detail-preset" | "save-camera" => "creation",
@@ -725,6 +726,7 @@ fn reference_fallback_purpose(name: &str) -> &'static str {
         "make-face-paintable" => "Allocates paint storage for one face.",
         "draw-face-shape" => "Draws a line or shape on one paintable face.",
         "draw-face-shapes" => "Draws 1-256 ordered shapes on one paintable face in sequence, preflighted before painting.",
+        "draw-height-shape" => "Draws one bounded grayscale height shape on a mapped face (value 0-255), creating a neutral height layer on flat pages.",
         "make-unique" => "Clears only the selected linked-instance record, leaving meshes, transforms and texels in place.",
         "refresh-instances" => "Refreshes linked copies from their sources: transforms, vertex positions, mapped slot pixels and named-material bindings propagate, then signatures advance to current.",
         "set-instance-material-override" => "Sets or clears one per-instance named-material override on a linked copy, applied immediately and re-applied last on refresh.",
@@ -1513,6 +1515,14 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "textureBytes",
         ],
         "materials" | "instances" => vec!["kind", "revision", "items", "nextCursor"],
+        "relief-pages" => vec![
+            "kind",
+            "revision",
+            "pages",
+            "totalPageCount",
+            "reliefPageCount",
+            "nextCursor",
+        ],
         "lighting" => vec!["kind", "revision", "authored", "effective"],
         "changes" => vec![
             "kind",
@@ -1659,6 +1669,30 @@ fn reference_query_example(kind: &str) -> Value {
                 },
             },
         }),
+        "relief-pages" => json!({
+            "query": { "kind": "relief-pages" },
+            "result": {
+                "kind": "relief-pages",
+                "revision": 3,
+                "pages": [{
+                    "textureId": "texture-main",
+                    "name": "texture-main",
+                    "width": 256,
+                    "height": 256,
+                    "sourceKind": "height",
+                    "enabled": true,
+                    "strength": 1.5,
+                    "referencedPartCount": 2,
+                    "referencedFaceCount": 3,
+                    "authoredBytes": 4096,
+                    "runtimeNormalBytes": 262144,
+                    "colorBytes": 262144,
+                }],
+                "totalPageCount": 1,
+                "reliefPageCount": 1,
+                "nextCursor": null,
+            },
+        }),
         other => json!({ "query": { "kind": other } }),
     }
 }
@@ -1753,7 +1787,7 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
         .map(|field| json!(field))
         .collect();
 
-    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "contact-graph", "lighting"]
+    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "relief-pages", "changes", "geometry", "contact-graph", "lighting"]
         .iter()
         .filter_map(|kind| {
             let variant = variant_of(kind)?;
@@ -3581,6 +3615,7 @@ mod tests {
                 "#/$defs/nodeMetadataQuery",
                 "#/$defs/assetCheckQuery",
                 "#/$defs/materialsQuery",
+                "#/$defs/reliefPagesQuery",
                 "#/$defs/spatialQuery",
                 "#/$defs/camerasQuery",
                 "#/$defs/screenLayoutQuery",
@@ -4232,7 +4267,12 @@ mod tests {
                 "delete-group",
                 "bulk-edit-parts",
                 "detail-preset",
-                "snap-sockets"
+                "snap-sockets",
+                "generate-height-from-paint",
+                "draw-height-shape",
+                "set-relief-strength",
+                "set-relief-enabled",
+                "remove-relief"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -4248,13 +4288,51 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 116 commands (128 $defs entries).
+        // envelope and all 121 commands (133 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 128);
+        assert_eq!(generated_defs.len(), 133);
+
+        // Bounded relief commands (7t3.8): generation scope, height
+        // shapes, strength/enabled/remove on one page; no PNG fields.
+        let generate_height = &generated_defs["generateHeightFromPaint"];
+        assert_eq!(
+            generate_height["properties"]["type"]["const"],
+            json!("generate-height-from-paint")
+        );
+        assert_eq!(
+            generate_height["properties"]["scope"]["enum"],
+            json!(["page", "face", "rect"])
+        );
+        assert_eq!(generate_height["properties"]["strength"]["maximum"], json!(4));
+        let draw_height = &generated_defs["drawHeightShape"];
+        assert_eq!(
+            draw_height["oneOf"].as_array().unwrap().len(),
+            2,
+            "both coordinate spaces must be described"
+        );
+        assert_eq!(
+            draw_height["oneOf"][0]["properties"]["value"]["maximum"],
+            json!(255)
+        );
+        assert!(
+            draw_height["oneOf"][0]["properties"].get("color").is_none(),
+            "height shapes carry a grayscale value, never colour/PNG bytes"
+        );
+        for name in ["setReliefStrength", "setReliefEnabled", "removeRelief"] {
+            let def = &generated_defs[name];
+            assert!(
+                def["properties"]["textureId"].is_object(),
+                "{name} must target one paint page by textureId"
+            );
+        }
+        assert_eq!(
+            generated_defs["setReliefStrength"]["properties"]["strength"]["maximum"],
+            json!(4)
+        );
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -6807,7 +6885,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 116);
+        assert_eq!(expected.len(), 121);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -7455,7 +7533,7 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "contact-graph", "lighting"]
+            ["face-paint", "part-topology", "export-budget", "materials", "relief-pages", "changes", "geometry", "contact-graph", "lighting"]
         );
 
         for recipe in recipes {

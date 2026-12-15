@@ -4034,6 +4034,46 @@ to `origin + round(value * (size - 1))` inside the resolved `paintBounds`, so a
 batch can allocate a face and draw with `space: "face"` without knowing the
 atlas page or slot.
 
+### Surface relief commands (7t3.8)
+
+Bounded relief authoring on an existing paint page, with no raw PNG
+transfer. Discover pages first with the `relief-pages` inspection query
+(`{query:{kind:"relief-pages"}}`, revision-pinned cursor), which reports
+per page: `textureId`, display `name`, dimensions, `sourceKind`
+(`none|height|png`), `enabled`/`strength` (null when flat), referenced
+part/face counts, `authoredBytes` (stored source length),
+`runtimeNormalBytes` (decoded RGBA normals; 0 when flat, disabled, or
+strength 0) and `colorBytes`. Every page-level relief edit rejects with
+`part-locked` when any part mapped into the page is locked or hidden.
+
+`generate-height-from-paint` seeds editable height from the page colour
+(deterministic Rec. 601 luminance; `invert` seeds `255-luminance`;
+alpha-0 and out-of-scope texels keep existing height). Fields:
+`textureId` (required), `scope` (`page|face|rect`, required), `faceId`
+(required for `face`, forbidden otherwise), `rect` (integer
+`{x,y,width,height}` required for `rect`, clipped to the page), and
+optional `invert` plus `strength` (finite `0..4`, applied after
+seeding). A prior imported PNG layer is replaced entirely. Scopes
+covering over 1,048,576 texels reject `relief-edit-too-large`.
+
+`draw-height-shape` rasterizes one height shape (`kind`, image-space by
+default or `space:"face"`) with an integer grayscale `value` (`0..255`,
+128 neutral) onto a mapped face's height layer — the height analogue of
+`draw-face-shape`, clipping to the face UV coverage. A page with no
+surface layer gains a neutral height layer; a page carrying an imported
+PNG layer rejects `missing-relief` (send `remove-relief` or
+`generate-height-from-paint` first). Candidate texel visits over the
+same 1,048,576 bound reject `relief-edit-too-large` before any texel is
+written. Colour texels are never touched.
+
+`set-relief-strength` (`textureId`, finite `strength` in `0..4`),
+`set-relief-enabled` (`textureId`, boolean `enabled`) and
+`remove-relief` (`textureId`) edit one page's layer metadata/presence
+without touching its source bytes (removal drops the layer; removing an
+absent layer is a no-op). Strength/enable edits on a flat page reject
+`missing-relief`. Each command is one undo step; a rejected batch
+leaves document, revision and history unchanged.
+
 ## Paint regions and clipping
 
 `paintBounds` is the integer half-open bounding rectangle of the upper-left

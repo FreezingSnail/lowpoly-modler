@@ -1343,6 +1343,18 @@ id, effective appearance flags + face/part usage counts):
 { "query": { "kind": "materials" } }
 ```
 
+Paint-page relief is summarized with a paged `relief-pages` query
+(source kind, enabled/strength, referenced counts, authored vs runtime
+normal bytes; no PNG payloads). Author it with the revision-pinned
+commands `generate-height-from-paint`, `draw-height-shape`,
+`set-relief-strength`, `set-relief-enabled` and `remove-relief` (each
+bounded to 1,048,576 texels per command; oversized requests reject with
+`relief-edit-too-large` and the session stays usable):
+
+```json
+{ "query": { "kind": "relief-pages" } }
+```
+
 Patch render properties with `update-material` appearance fields
 (`unlit`, `emissive`, `mapTint`, `alphaMode`, `alphaCutoff` — omitted
 preserves, explicit `null` resets); `create-material` accepts the same

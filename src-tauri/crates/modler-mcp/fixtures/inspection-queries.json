@@ -245,6 +245,10 @@
       "query": { "kind": "materials" }
     },
     {
+      "name": "relief-pages-first-page",
+      "query": { "kind": "relief-pages" }
+    },
+    {
       "name": "simplify-preview-whole-scene",
       "query": { "kind": "simplify-preview" }
     },
@@ -418,6 +422,11 @@
       "name": "materials-extra-field",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "materials", "nodeId": "part-wall" }
+    },
+    {
+      "name": "relief-pages-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "relief-pages", "textureId": "page" }
     },
     {
       "name": "primitive-segments-preview-missing-segments",

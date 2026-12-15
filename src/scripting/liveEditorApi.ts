@@ -96,6 +96,8 @@ import type {
   PrimitiveSegmentsPreviewRow,
   PrimitiveSegmentsSkipReason,
   SummaryInspectionResult,
+  ReliefPageSummary,
+  ReliefPagesInspectionResult,
   DrawFaceShapeKind,
   InstanceInspectionRow,
   InstancesInspectionResult,
@@ -116,6 +118,8 @@ import {
   MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
   MAX_DRAW_FACE_SHAPE_TEXEL_VISITS,
+  MAX_RELIEF_TEXELS_PER_COMMAND,
+  MAX_RELIEF_PAGES_PAGE_BYTES,
   MAX_PAINT_PATTERN_FACES,
   MAX_GENERATED_FACES_PER_BATCH,
   MAX_EXPANSION_FACES_PER_COMMAND,
@@ -561,6 +565,19 @@ import { AssetCheckError, analyzeAsset } from './assetCheck'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels } from '../paint/shapes'
+import {
+  createHeightMap,
+  drawHeightShapePixels,
+  withHeightPixels,
+} from '../paint/heightMap'
+import { previewHeightSeed } from '../paint/heightSeed'
+import {
+  referencedPartsForTexturePage,
+  removeNormalMap,
+  setNormalMapEnabled,
+  setNormalMapStrength,
+} from '../paint/normalMap'
+import { texturePageLockedBlock } from '../editor/editPolicy'
 import {
   computeCameraFraming,
   DEFAULT_SCENE_RENDER_FOV_DEGREES,
@@ -1351,6 +1368,11 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'delete-key',
   'make-face-paintable',
   'draw-face-shape',
+  'draw-height-shape',
+  'generate-height-from-paint',
+  'set-relief-strength',
+  'set-relief-enabled',
+  'remove-relief',
   'set-group-pivot',
   'capture-shared-rig',
   'clear-shared-rig',
@@ -1896,6 +1918,88 @@ function inspectSummary(
       nextOffset < document.groups.length
         ? { revision, offset: nextOffset }
         : null,
+  }
+}
+
+/**
+ * Compact paint-page relief summaries (7t3.8), one bounded page in
+ * document order with the shared revision-pinned cursor. Rows never
+ * carry source bytes: `authoredBytes` is the stored source length and
+ * `runtimeNormalBytes` the decoded RGBA normals a lit page holds
+ * (0 when flat, disabled, or strength 0). Referenced counts come from
+ * one face pass over the document.
+ */
+function inspectReliefPages(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'relief-pages' }>,
+): ReliefPagesInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const offset = pageOffset(query.cursor, document.textures.length)
+
+  const referencedByTexture = new Map<string, { parts: Set<string>; faces: number }>()
+  for (const part of document.parts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId === null) continue
+      let entry = referencedByTexture.get(face.textureId)
+      if (entry === undefined) {
+        entry = { parts: new Set<string>(), faces: 0 }
+        referencedByTexture.set(face.textureId, entry)
+      }
+      entry.parts.add(part.id)
+      entry.faces += 1
+    }
+  }
+
+  let reliefPageCount = 0
+  const rows: ReliefPageSummary[] = document.textures.map((texture) => {
+    const layer = texture.normalMap
+    if (layer !== undefined) reliefPageCount += 1
+    const referenced = referencedByTexture.get(texture.id)
+    const active =
+      layer !== undefined && layer.enabled && layer.strength > 0
+    return {
+      textureId: texture.id,
+      // TextureRecord carries no display name; imported pages expose
+      // their source name, atlas pages fall back to the stable id.
+      name: texture.source?.name ?? texture.id,
+      width: texture.width,
+      height: texture.height,
+      sourceKind: layer?.kind ?? 'none',
+      enabled: layer?.enabled ?? null,
+      strength: layer?.strength ?? null,
+      referencedPartCount: referenced?.parts.size ?? 0,
+      referencedFaceCount: referenced?.faces ?? 0,
+      authoredBytes: layer?.sourceBytes.length ?? 0,
+      runtimeNormalBytes: active ? texture.width * texture.height * 4 : 0,
+      colorBytes: texture.width * texture.height * 4,
+    }
+  })
+
+  const pages: ReliefPageSummary[] = []
+  let pageBytes = 0
+  for (let index = offset; index < rows.length; index += 1) {
+    if (pages.length >= MAX_INSPECTION_PAGE_ROWS) {
+      break
+    }
+    const row = rows[index]!
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    if (pages.length > 0 && pageBytes + rowBytes > MAX_RELIEF_PAGES_PAGE_BYTES) {
+      break
+    }
+    pages.push(row)
+    pageBytes += rowBytes
+  }
+  const nextOffset = offset + pages.length
+
+  return {
+    kind: 'relief-pages',
+    revision,
+    pages,
+    totalPageCount: document.textures.length,
+    reliefPageCount,
+    nextCursor:
+      nextOffset < rows.length ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -16187,6 +16291,336 @@ function applyDrawFaceShapes(
 }
 
 /**
+ * Resolve one relief-target paint page or reject `missing-texture`.
+ * Relief commands name pages directly (7t3.8), never pixel payloads.
+ */
+function requireReliefTexture(
+  working: ProjectDocument,
+  textureId: string,
+  commandPath: string,
+  index: number,
+): { textureIndex: number } {
+  const textureIndex = working.textures.findIndex(
+    (candidate) => candidate.id === textureId,
+  )
+  if (textureIndex === -1) {
+    fail(
+      issue(
+        'missing-texture',
+        `${commandPath}.textureId`,
+        index,
+        'textureId',
+        `unknown paint page "${textureId}"`,
+      ),
+    )
+  }
+  return { textureIndex }
+}
+
+/**
+ * Shared-page guard for relief edits (7t3.8): a page mapped into any
+ * locked or hidden part rejects the whole command untouched, mirroring
+ * the pinned Paint-session rule that protected parts are never edited
+ * through a shared page.
+ */
+function requireReliefPageUnlocked(
+  working: ProjectDocument,
+  textureId: string,
+  commandPath: string,
+  index: number,
+  viewState: PartViewState,
+  field = 'textureId',
+): void {
+  requireUnlocked(
+    texturePageLockedBlock(working, textureId, viewState),
+    commandPath,
+    index,
+    field,
+  )
+}
+
+/**
+ * `generate-height-from-paint` (7t3.8): seed editable height from the
+ * page colour through the shared editor seed (`previewHeightSeed`),
+ * bounded by MAX_RELIEF_TEXELS_PER_COMMAND in-scope texels. The seed
+ * preview runs on the working copy only; an over-budget or invalid
+ * scope rejects before anything is published.
+ */
+function applyGenerateHeightFromPaint(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'generate-height-from-paint' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { textureIndex } = requireReliefTexture(
+    working,
+    command.textureId,
+    commandPath,
+    index,
+  )
+  requireReliefPageUnlocked(working, command.textureId, commandPath, index, viewState)
+
+  const scope =
+    command.scope === 'page'
+      ? ({ kind: 'page' } as const)
+      : command.scope === 'face'
+        ? ({ kind: 'face', faceId: command.faceId! } as const)
+        : ({ kind: 'rect', rect: { ...command.rect! } } as const)
+
+  let preview: ReturnType<typeof previewHeightSeed>
+  try {
+    preview = previewHeightSeed(working, {
+      textureId: command.textureId,
+      scope,
+      invert: command.invert === true,
+    })
+  } catch (error) {
+    fail(
+      issue(
+        'invalid-relief-scope',
+        `${commandPath}.scope`,
+        index,
+        'scope',
+        error instanceof Error ? error.message : String(error),
+      ),
+    )
+  }
+  const inScopeTexels =
+    preview.summary.texelCount + preview.summary.transparentCount
+  if (inScopeTexels > MAX_RELIEF_TEXELS_PER_COMMAND) {
+    fail(
+      issue(
+        'relief-edit-too-large',
+        `${commandPath}.scope`,
+        index,
+        'scope',
+        `generate-height-from-paint scope covers ${inScopeTexels} texels, exceeding the ${MAX_RELIEF_TEXELS_PER_COMMAND} per-command relief bound; split the page into smaller rect scopes`,
+      ),
+    )
+  }
+
+  let result = preview.document
+  if (command.strength !== undefined) {
+    result = setNormalMapStrength(result, command.textureId, command.strength)
+  }
+  const previous = working.textures[textureIndex]!.normalMap
+  const next = result.textures[textureIndex]!.normalMap
+  if (
+    previous?.kind === 'height' &&
+    next?.kind === 'height' &&
+    previous.enabled === next.enabled &&
+    previous.strength === next.strength &&
+    previous.sourceBytes.length === next.sourceBytes.length &&
+    previous.sourceBytes.every((byte, offset) => byte === next.sourceBytes[offset])
+  ) {
+    return working
+  }
+  recordAffected(affected, 'texture', command.textureId)
+  if (preview.summary.faceId !== null) {
+    recordAffected(affected, 'face', preview.summary.faceId)
+  }
+  return result
+}
+
+/**
+ * `draw-height-shape` (7t3.8): paint one bounded grayscale height shape
+ * through the shared height-shape rasterizer. A flat page gains a
+ * neutral height layer first; a PNG-normal page rejects. Candidate
+ * visits preflight against MAX_RELIEF_TEXELS_PER_COMMAND.
+ */
+function applyDrawHeightShape(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'draw-height-shape' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const target = resolveFaceTarget(working, command, commandPath, index)
+  const { face, textureIndex } = requireMappedFaceTexture(
+    working,
+    target.faceId,
+    commandPath,
+    index,
+    { path: target.path, field: target.field },
+  )
+  const texture = working.textures[textureIndex]!
+  requireReliefPageUnlocked(
+    working,
+    texture.id,
+    commandPath,
+    index,
+    viewState,
+    target.field,
+  )
+  const bounds = facePaintBounds(texture, face)
+
+  let start: PixelPoint
+  let end: PixelPoint
+  if ((command.space ?? 'image') === 'image') {
+    requireImageEndpointInsideTexture(command.start, 'start', texture, commandPath, index)
+    requireImageEndpointInsideTexture(command.end, 'end', texture, commandPath, index)
+    start = { x: command.start.x, y: command.start.y }
+    end = { x: command.end.x, y: command.end.y }
+  } else {
+    if (bounds === null) {
+      return working
+    }
+    start = mapFaceEndpoint(command.start, bounds)
+    end = mapFaceEndpoint(command.end, bounds)
+  }
+
+  const candidateVisits = drawShapeCandidateVisits(command.kind, start, end, bounds)
+  if (candidateVisits > MAX_RELIEF_TEXELS_PER_COMMAND) {
+    fail(
+      issue(
+        'relief-edit-too-large',
+        `${commandPath}.kind`,
+        index,
+        'kind',
+        `draw-height-shape candidate texel visits ${candidateVisits} exceed the ${MAX_RELIEF_TEXELS_PER_COMMAND} per-command relief bound; split the shape into smaller regions`,
+      ),
+    )
+  }
+
+  if (texture.normalMap?.kind === 'png') {
+    fail(
+      issue(
+        'missing-relief',
+        target.path,
+        index,
+        target.field,
+        `paint page "${texture.id}" carries an imported PNG normal map, not editable height; send remove-relief or generate-height-from-paint before draw-height-shape`,
+      ),
+    )
+  }
+
+  const created = texture.normalMap === undefined
+  const base = created ? createHeightMap(working, texture.id) : working
+  const baseTexture = base.textures[textureIndex]!
+  const painted = drawHeightShapePixels(baseTexture, face, {
+    kind: command.kind,
+    start,
+    end,
+    value: command.value,
+  })
+  if (!painted.changed || painted.pixels === null) {
+    if (!created) {
+      return working
+    }
+    recordAffected(affected, 'face', face.id)
+    recordAffected(affected, 'texture', texture.id)
+    return base
+  }
+  recordAffected(affected, 'face', face.id)
+  recordAffected(affected, 'texture', texture.id)
+  return withHeightPixels(base, texture.id, painted.pixels)
+}
+
+/**
+ * `set-relief-strength` (7t3.8): strength-only edit on one page layer.
+ */
+function applySetReliefStrength(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-relief-strength' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { textureIndex } = requireReliefTexture(
+    working,
+    command.textureId,
+    commandPath,
+    index,
+  )
+  requireReliefPageUnlocked(working, command.textureId, commandPath, index, viewState)
+  const layer = working.textures[textureIndex]!.normalMap
+  if (layer === undefined) {
+    fail(
+      issue(
+        'missing-relief',
+        `${commandPath}.textureId`,
+        index,
+        'textureId',
+        `paint page "${command.textureId}" has no relief layer to restyle; generate height or import a normal map first`,
+      ),
+    )
+  }
+  if (layer.strength === command.strength) {
+    return working
+  }
+  recordAffected(affected, 'texture', command.textureId)
+  return setNormalMapStrength(working, command.textureId, command.strength)
+}
+
+/**
+ * `set-relief-enabled` (7t3.8): enable/disable one page layer.
+ */
+function applySetReliefEnabled(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-relief-enabled' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { textureIndex } = requireReliefTexture(
+    working,
+    command.textureId,
+    commandPath,
+    index,
+  )
+  requireReliefPageUnlocked(working, command.textureId, commandPath, index, viewState)
+  const layer = working.textures[textureIndex]!.normalMap
+  if (layer === undefined) {
+    fail(
+      issue(
+        'missing-relief',
+        `${commandPath}.textureId`,
+        index,
+        'textureId',
+        `paint page "${command.textureId}" has no relief layer to ${
+          command.enabled ? 'enable' : 'disable'
+        }`,
+      ),
+    )
+  }
+  if (layer.enabled === command.enabled) {
+    return working
+  }
+  recordAffected(affected, 'texture', command.textureId)
+  return setNormalMapEnabled(working, command.textureId, command.enabled)
+}
+
+/**
+ * `remove-relief` (7t3.8): drop one page layer (absent layer = no-op).
+ */
+function applyRemoveRelief(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'remove-relief' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { textureIndex } = requireReliefTexture(
+    working,
+    command.textureId,
+    commandPath,
+    index,
+  )
+  requireReliefPageUnlocked(working, command.textureId, commandPath, index, viewState)
+  if (working.textures[textureIndex]!.normalMap === undefined) {
+    return working
+  }
+  recordAffected(affected, 'texture', command.textureId)
+  return removeNormalMap(working, command.textureId)
+}
+
+/**
  * `paint-pattern` (P02): expand the window-grid pattern onto the
  * resolved mapped faces through the shared shape rasterizer. Targets are
  * explicit — one faceId/faceRef, or a bounded selector resolving to at
@@ -24014,6 +24448,23 @@ function linkedInstanceGuard(
     case 'make-face-paintable':
       checkFaceTarget(command, 'faceId')
       return
+    case 'draw-height-shape':
+      checkFaceTarget(command, 'faceId')
+      return
+    case 'generate-height-from-paint':
+    case 'set-relief-strength':
+    case 'set-relief-enabled':
+    case 'remove-relief': {
+      const texture = working.textures.find(
+        (candidate) => candidate.id === command.textureId,
+      )
+      if (texture !== undefined) {
+        for (const referenced of referencedPartsForTexturePage(working, texture.id)) {
+          checkNode(referenced.partId, 'textureId', false)
+        }
+      }
+      return
+    }
     case 'pull-face':
     case 'inset-face':
     case 'cut-face':
@@ -25278,6 +25729,22 @@ function applyPlannedCommand(
       return applyDrawFaceShape(working, command, index, viewState, affected)
     case 'draw-face-shapes':
       return applyDrawFaceShapes(working, command, index, viewState, affected)
+    case 'generate-height-from-paint':
+      return applyGenerateHeightFromPaint(
+        working,
+        command,
+        index,
+        viewState,
+        affected,
+      )
+    case 'draw-height-shape':
+      return applyDrawHeightShape(working, command, index, viewState, affected)
+    case 'set-relief-strength':
+      return applySetReliefStrength(working, command, index, viewState, affected)
+    case 'set-relief-enabled':
+      return applySetReliefEnabled(working, command, index, viewState, affected)
+    case 'remove-relief':
+      return applyRemoveRelief(working, command, index, viewState, affected)
     case 'paint-pattern':
       return applyPaintPattern(working, command, index, viewState, affected)
     case 'industrial-panels':
@@ -26015,6 +26482,11 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'fill-face',
   'draw-face-shape',
   'draw-face-shapes',
+  'draw-height-shape',
+  'generate-height-from-paint',
+  'set-relief-strength',
+  'set-relief-enabled',
+  'remove-relief',
   'paint-pattern',
   'industrial-panels',
   'connect-points',
@@ -27001,6 +27473,8 @@ export function createLiveEditorApi(
           return inspectScreenLayout(document, revision, query)
         case 'materials':
           return inspectMaterials(document, revision, query)
+        case 'relief-pages':
+          return inspectReliefPages(document, revision, query)
         case 'instances':
           return inspectInstances(document, revision, query)
         case 'primitive-segments-preview':

@@ -599,6 +599,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/nodeMetadataQuery',
       '#/$defs/assetCheckQuery',
       '#/$defs/materialsQuery',
+      '#/$defs/reliefPagesQuery',
       '#/$defs/spatialQuery',
       '#/$defs/camerasQuery',
       '#/$defs/screenLayoutQuery',
@@ -616,8 +617,8 @@ describe('MCP scene tool schema', () => {
     expect(inspect.description).toContain('Shared Rig')
     expect(inspect.description).toContain('part-topology')
     expect(inspect.inputSchema.description).toContain('part-topology')
-    expect(inspect.description.length).toBeLessThan(2600)
-    expect(String(inspect.inputSchema.description).length).toBeLessThan(2400)
+    expect(inspect.description.length).toBeLessThan(2900)
+    expect(String(inspect.inputSchema.description).length).toBeLessThan(2600)
     expect(inspect.description).toContain('topic=query')
 
     const definitions = object(inspect.inputSchema.$defs)
@@ -850,6 +851,20 @@ describe('MCP scene tool schema', () => {
       'kind',
       'cursor',
     ])
+    const reliefPagesQuery = object(definitions.reliefPagesQuery)
+    expect(reliefPagesQuery.required).toEqual(['kind'])
+    expect(reliefPagesQuery.additionalProperties).toBe(false)
+    expect(object(object(reliefPagesQuery.properties).kind).const).toBe(
+      'relief-pages',
+    )
+    expect(object(object(reliefPagesQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(reliefPagesQuery.properties))).toEqual([
+      'kind',
+      'cursor',
+    ])
+    expect(inspect.inputSchema.description).toContain('relief-pages')
     const spatialQuery = object(definitions.spatialQuery)
     expect(spatialQuery.required).toEqual(['kind'])
     expect(spatialQuery.additionalProperties).toBe(false)
@@ -1334,6 +1349,11 @@ describe('MCP scene tool schema', () => {
       'bulkEditParts',
       'detailPreset',
       'snapSockets',
+      'generateHeightFromPaint',
+      'drawHeightShape',
+      'setReliefStrength',
+      'setReliefEnabled',
+      'removeRelief',
     ])
 
     const definitions = schemaDefinitions()

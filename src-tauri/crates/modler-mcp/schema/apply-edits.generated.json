@@ -116,7 +116,12 @@
     "delete-group",
     "bulk-edit-parts",
     "detail-preset",
-    "snap-sockets"
+    "snap-sockets",
+    "generate-height-from-paint",
+    "draw-height-shape",
+    "set-relief-strength",
+    "set-relief-enabled",
+    "remove-relief"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -529,6 +534,21 @@
             },
             {
               "$ref": "#/$defs/snapSockets"
+            },
+            {
+              "$ref": "#/$defs/generateHeightFromPaint"
+            },
+            {
+              "$ref": "#/$defs/drawHeightShape"
+            },
+            {
+              "$ref": "#/$defs/setReliefStrength"
+            },
+            {
+              "$ref": "#/$defs/setReliefEnabled"
+            },
+            {
+              "$ref": "#/$defs/removeRelief"
             }
           ]
         },
@@ -899,6 +919,21 @@
                   },
                   {
                     "$ref": "#/$defs/snapSockets"
+                  },
+                  {
+                    "$ref": "#/$defs/generateHeightFromPaint"
+                  },
+                  {
+                    "$ref": "#/$defs/drawHeightShape"
+                  },
+                  {
+                    "$ref": "#/$defs/setReliefStrength"
+                  },
+                  {
+                    "$ref": "#/$defs/setReliefEnabled"
+                  },
+                  {
+                    "$ref": "#/$defs/removeRelief"
                   }
                 ]
               },
@@ -8545,6 +8580,299 @@
           }
         },
         "description": "Mates the moving assembly root to a target socket by aligning the two authored socket frames with the documented mating convention (socket local +Y is the mating axis, axes anti-parallel at roll 0, optional roll about that normal, optional offset in target-socket axes). The moving root is translated and rotated rigidly in its own parent space, preserving its authored scale, pivot, descendants and unrelated keys. Both ids must be validated socket groups (unknown-socket); the moving socket must sit inside movingRootId (moving-socket-outside-root); the target must not sit inside the moving subtree (target-in-moving-subtree); roles must mate under mount/hitch or same-role placement/ground-contact (role-mismatch); keyed moving/socket/target frames reject animated-target; mirrored, sheared or singular frames reject transform-not-representable. fitRevision must match the batch baseRevision. One undo step; reports the moved assembly root."
+      },
+      "generateHeightFromPaint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "textureId",
+          "scope"
+        ],
+        "properties": {
+          "type": {
+            "const": "generate-height-from-paint"
+          },
+          "textureId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Exact stored paint page id (see the relief-pages inspection query). Must name an existing texture; a page mapped to a locked/hidden part rejects with part-locked."
+          },
+          "scope": {
+            "enum": [
+              "page",
+              "face",
+              "rect"
+            ],
+            "description": "page: seed every texel of the page. face: seed only the UV coverage of faceId (required, rect forbidden). rect: seed only the integer texel rect (required, rect clipped to the page; faceId forbidden)."
+          },
+          "faceId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Exact stored face id for scope \"face\"; must already use this texture. Forbidden for other scopes."
+          },
+          "rect": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "description": "Integer texel rect {x,y,width,height} for scope \"rect\"; clipped to the page at planning. Forbidden for other scopes."
+          },
+          "invert": {
+            "type": "boolean",
+            "description": "Seed 255-luminance instead of luminance. Defaults to false."
+          },
+          "strength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "Optional relief strength applied after seeding: finite, 0 through 4 inclusive. Omitted keeps the previous layer strength (or the default 1 for a new layer)."
+          }
+        },
+        "description": "Seeds editable grayscale height from the page colour paint (Rec. 601 luminance, alpha-0 texels keep their previous height). Outside the scope existing height is retained; a prior imported PNG normal map is replaced entirely (outside scope becomes neutral). No raw PNG is transferred. Scopes over the per-command texel bound reject with relief-edit-too-large before anything is published. One undo step."
+      },
+      "drawHeightShape": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "kind",
+              "start",
+              "end",
+              "value"
+            ],
+            "description": "Image-space endpoints: nonnegative safe-integer texel indices inside the mapped texture. space defaults to and may be image. Shapes clip to the face UV coverage and height layer; candidate visits over the relief bound reject with relief-edit-too-large.",
+            "properties": {
+              "type": {
+                "const": "draw-height-shape"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "partId",
+                  "name"
+                ],
+                "properties": {
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S",
+                    "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+                  }
+                },
+                "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+              },
+              "kind": {
+                "enum": [
+                  "line",
+                  "rectangle",
+                  "filled-rectangle",
+                  "filled-ellipse"
+                ]
+              },
+              "start": {
+                "$ref": "#/$defs/imagePoint"
+              },
+              "end": {
+                "$ref": "#/$defs/imagePoint"
+              },
+              "value": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "description": "Grayscale height written to every painted texel: integer 0-255 (128 is neutral/flat)."
+              },
+              "space": {
+                "const": "image"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "faceId"
+                ]
+              },
+              {
+                "required": [
+                  "faceRef"
+                ]
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "kind",
+              "start",
+              "end",
+              "value",
+              "space"
+            ],
+            "description": "Face-space endpoints: finite coordinates in the inclusive 0..1 range. Shapes clip to the face UV coverage and height layer; candidate visits over the relief bound reject with relief-edit-too-large.",
+            "properties": {
+              "type": {
+                "const": "draw-height-shape"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "faceRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "partId",
+                  "name"
+                ],
+                "properties": {
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S",
+                    "description": "Exact primitive face suffix on that part (for example front, side-0 or inner-side-0), resolved against the current mesh at command time. Suffixes are the builder face names after `${partId}-face-`; unknown or edited-away names reject with unknown-face."
+                  }
+                },
+                "description": "Semantic primitive face reference {partId, name}, mutually exclusive with faceId: exactly one of faceId/faceRef must be supplied (invalid-face-reference when both). The name resolves by exact generated suffix membership on the named part at command time."
+              },
+              "kind": {
+                "enum": [
+                  "line",
+                  "rectangle",
+                  "filled-rectangle",
+                  "filled-ellipse"
+                ]
+              },
+              "start": {
+                "$ref": "#/$defs/facePoint"
+              },
+              "end": {
+                "$ref": "#/$defs/facePoint"
+              },
+              "value": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "description": "Grayscale height written to every painted texel: integer 0-255 (128 is neutral/flat)."
+              },
+              "space": {
+                "const": "face"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "faceId"
+                ]
+              },
+              {
+                "required": [
+                  "faceRef"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "setReliefStrength": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "textureId",
+          "strength"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-relief-strength"
+          },
+          "textureId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Exact stored paint page id carrying a surface (relief) layer."
+          },
+          "strength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "Finite relief strength, 0 through 4 inclusive. Zero flattens lighting without erasing the source; non-finite or out-of-range values reject with invalid-relief-strength."
+          }
+        },
+        "description": "Sets the relief strength of one paint page without touching its source bytes (strength is applied once at lighting/export). A page with no surface layer rejects with missing-relief; a page shared with a locked/hidden part rejects with part-locked. One undo step."
+      },
+      "setReliefEnabled": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "textureId",
+          "enabled"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-relief-enabled"
+          },
+          "textureId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Exact stored paint page id carrying a surface (relief) layer."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "True keeps the layer active; false disables it (bytes and strength retained, lighting/export treat the page as flat)."
+          }
+        },
+        "description": "Enables or disables one paint page relief layer without touching its source bytes. A page with no surface layer rejects with missing-relief; a page shared with a locked/hidden part rejects with part-locked. One undo step."
+      },
+      "removeRelief": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "textureId"
+        ],
+        "properties": {
+          "type": {
+            "const": "remove-relief"
+          },
+          "textureId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Exact stored paint page id whose surface (relief) layer is removed."
+          }
+        },
+        "description": "Removes the surface (relief) layer of one paint page entirely (colour paint untouched). Removing a page with no layer is a no-op; a page shared with a locked/hidden part rejects with part-locked. One undo step."
       }
     }
   }

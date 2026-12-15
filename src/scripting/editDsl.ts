@@ -37,6 +37,10 @@
  * - `make-face-paintable` allocates a shared atlas slot and `draw-face-shape`
  *   rasterizes a line, outline, filled rectangle or filled ellipse through the
  *   resolved face paint window.
+ * - `generate-height-from-paint`, `draw-height-shape`, `set-relief-strength`,
+ *   `set-relief-enabled` and `remove-relief` author bounded surface relief
+ *   (height/normal layer) on an existing paint page without raw PNG transfer
+ *   (7t3.8); the `relief-pages` inspection query summarizes page relief costs.
  * - `set-group-pivot` moves a group's saved pivot while preserving its resting
  *   world pose, `capture-shared-rig` / `clear-shared-rig` declare or remove the
  *   project Shared Rig, and `close-loop` copies resolved frame-zero poses to
@@ -392,6 +396,17 @@ import {
   DRAW_FACE_SHAPE_DECLARATION,
   DRAW_FACE_SHAPES_DECLARATION,
   DRAW_FACE_SHAPE_KIND_VALUES,
+  GENERATE_HEIGHT_FROM_PAINT_DECLARATION,
+  DRAW_HEIGHT_SHAPE_DECLARATION,
+  SET_RELIEF_STRENGTH_DECLARATION,
+  SET_RELIEF_ENABLED_DECLARATION,
+  REMOVE_RELIEF_DECLARATION,
+  HEIGHT_SEED_SCOPE_VALUES,
+  MAX_RELIEF_TEXELS_PER_COMMAND,
+  MAX_RELIEF_STRENGTH,
+  MIN_RELIEF_STRENGTH,
+  MAX_HEIGHT_VALUE,
+  MIN_HEIGHT_VALUE,
   PAINT_PATTERN_DECLARATION,
   PAINT_PATTERN_VALUES,
   PAINT_SLAT_AXIS_VALUES,
@@ -614,6 +629,12 @@ export {
   MAX_STRIPE_COLORS,
   MAX_DRAW_FACE_SHAPE_TEXEL_VISITS,
   MAX_DRAW_FACE_SHAPES,
+  MAX_RELIEF_TEXELS_PER_COMMAND,
+  MAX_RELIEF_STRENGTH,
+  MIN_RELIEF_STRENGTH,
+  MAX_HEIGHT_VALUE,
+  MIN_HEIGHT_VALUE,
+  HEIGHT_SEED_SCOPE_VALUES,
   MAX_PAINT_PATTERN_FACES,
   MAX_PAINT_PATTERN_GRID_AXIS,
   MAX_INDUSTRIAL_PANEL_PITCH,
@@ -665,6 +686,14 @@ export const MAX_INSPECTION_PAGE_ROWS = 64
  * structured JSON for any page whose rows are each within budget.
  */
 export const MAX_SUMMARY_GROUPS_PAGE_BYTES = 4000
+
+/**
+ * UTF-8 byte budget for the `pages` array of one relief-pages page
+ * (7t3.8). Pages also carry the shared 64-row cap
+ * ({@link MAX_INSPECTION_PAGE_ROWS}), so a page is bounded by whichever
+ * limit binds first and always holds at least one row.
+ */
+export const MAX_RELIEF_PAGES_PAGE_BYTES = 4000
 
 /**
  * UTF-8 byte budget for the `items` array of one scoped parts or faces page.
@@ -1736,6 +1765,95 @@ export interface DrawFaceShapesCommand {
   faceRef?: FaceRef
   /** Ordered shapes, at least one and at most MAX_DRAW_FACE_SHAPES. */
   shapes: DrawFaceShapeEntry[]
+}
+
+/** Scope kinds accepted by `generate-height-from-paint` (7t3.8). */
+export type HeightSeedScopeKind = (typeof HEIGHT_SEED_SCOPE_VALUES)[number]
+const HEIGHT_SEED_SCOPES: readonly HeightSeedScopeKind[] =
+  HEIGHT_SEED_SCOPE_VALUES
+
+/** Integer texel rect for a `generate-height-from-paint` rect scope. */
+export interface HeightSeedRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Seed editable height from a page's colour paint (7t3.8).
+ *
+ * Deterministic luminance snapshot (shared with the Paint UI seed):
+ * `face` scope requires `faceId` and forbids `rect`; `rect` scope
+ * requires `rect` and forbids `faceId`; `page` forbids both. Existing
+ * height outside the scope is retained; a prior imported PNG layer is
+ * replaced entirely. The in-scope texel count is bounded by
+ * MAX_RELIEF_TEXELS_PER_COMMAND at planning.
+ */
+export interface GenerateHeightFromPaintCommand {
+  type: 'generate-height-from-paint'
+  /** Exact stored paint page id from the relief-pages inspection query. */
+  textureId: string
+  /** Which texels are seeded: whole page, one face coverage, or a rect. */
+  scope: HeightSeedScopeKind
+  /** Required for scope `face`; must already use this texture. */
+  faceId?: string
+  /** Required for scope `rect`; clipped to the page. */
+  rect?: HeightSeedRect
+  /** Seed 255-luminance instead of luminance; defaults to false. */
+  invert?: boolean
+  /** Optional finite strength in [0, 4] applied after seeding. */
+  strength?: number
+}
+
+/**
+ * Rasterize one bounded grayscale height shape onto a mapped face
+ * (7t3.8): the height analogue of `draw-face-shape`. Endpoints are
+ * inclusive texel indices in image space by default, or finite 0..1
+ * face-relative coordinates when `space` is `face`. A page without a
+ * surface layer gains a neutral height layer; a page carrying an
+ * imported PNG layer rejects. Candidate visits are bounded by
+ * MAX_RELIEF_TEXELS_PER_COMMAND at planning.
+ */
+export interface DrawHeightShapeCommand {
+  type: 'draw-height-shape'
+  /** Exact stored id of a globally unique face. Exactly one of `faceId`/`faceRef`. */
+  faceId?: string
+  /** Semantic primitive face reference, mutually exclusive with `faceId`. */
+  faceRef?: FaceRef
+  /** Line, one-texel outline or filled shape. */
+  kind: DrawFaceShapeKind
+  start: EditPoint
+  end: EditPoint
+  /** Grayscale height 0-255 written per painted texel (128 = neutral). */
+  value: number
+  /** Endpoint space; defaults to image. */
+  space?: EditCoordinateSpace
+}
+
+/** Set one page relief layer strength (finite, 0-4) without touching bytes. */
+export interface SetReliefStrengthCommand {
+  type: 'set-relief-strength'
+  /** Exact stored paint page id carrying a relief layer. */
+  textureId: string
+  /** Finite strength in [0, 4]; zero flattens without erasing the source. */
+  strength: number
+}
+
+/** Enable or disable one page relief layer without touching its bytes. */
+export interface SetReliefEnabledCommand {
+  type: 'set-relief-enabled'
+  /** Exact stored paint page id carrying a relief layer. */
+  textureId: string
+  /** True activates the layer; false keeps bytes but renders flat. */
+  enabled: boolean
+}
+
+/** Remove one page relief layer entirely (no-op when absent). */
+export interface RemoveReliefCommand {
+  type: 'remove-relief'
+  /** Exact stored paint page id whose relief layer is removed. */
+  textureId: string
 }
 
 /** Pattern kinds accepted by `paint-pattern`. */
@@ -4425,6 +4543,11 @@ export type EditCommand =
   | MakeFacePaintableCommand
   | DrawFaceShapeCommand
   | DrawFaceShapesCommand
+  | GenerateHeightFromPaintCommand
+  | DrawHeightShapeCommand
+  | SetReliefStrengthCommand
+  | SetReliefEnabledCommand
+  | RemoveReliefCommand
   | PaintPatternCommand
   | IndustrialPanelsCommand
   | SetGroupPivotCommand
@@ -4919,6 +5042,55 @@ export interface SummaryInspectionResult {
   selection: SceneSummarySelectionCounts
   totals: SceneSummaryTotals
   groups: SceneInspectionGroupCount[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
+ * Compact surface-relief summary query (7t3.8): one bounded page of
+ * paint-page rows in document order, each naming the page and whether
+ * it carries a height/PNG relief layer. No pixel or PNG payloads are
+ * ever returned; `cursor` pages with the shared inspection cursor.
+ */
+export interface ReliefPagesInspectionQuery {
+  kind: 'relief-pages'
+  cursor?: SceneInspectionCursor
+}
+
+/** Source kind of one paint page relief layer ('none' = flat page). */
+export type ReliefPageSourceKind = 'none' | 'height' | 'png'
+
+/**
+ * One paint-page relief summary row. `enabled`/`strength` are null on
+ * flat pages. Costs stay distinct: `authoredBytes` is the stored
+ * source PNG length (0 when flat), while `runtimeNormalBytes` is the
+ * decoded RGBA normal texels a lit page would hold (0 when the layer
+ * is absent, disabled, or strength 0) — so no map means no allocation.
+ */
+export interface ReliefPageSummary {
+  textureId: string
+  name: string
+  width: number
+  height: number
+  sourceKind: ReliefPageSourceKind
+  enabled: boolean | null
+  strength: number | null
+  referencedPartCount: number
+  referencedFaceCount: number
+  authoredBytes: number
+  runtimeNormalBytes: number
+  /** Decoded RGBA colour bytes of the page itself (width*height*4). */
+  colorBytes: number
+}
+
+/** Result of a relief-pages inspection query page. */
+export interface ReliefPagesInspectionResult {
+  kind: 'relief-pages'
+  revision: ProjectRevision
+  pages: ReliefPageSummary[]
+  /** Total paint pages in the project (all pages, relief or not). */
+  totalPageCount: number
+  /** Pages carrying a relief layer (enabled or not). */
+  reliefPageCount: number
   nextCursor: SceneInspectionCursor | null
 }
 
@@ -6438,6 +6610,7 @@ export interface ContactGraphInspectionQuery {
 /** Discriminated union of every accepted inspection query. */
 export type SceneInspectionQuery =
   | SummaryInspectionQuery
+  | ReliefPagesInspectionQuery
   | PartsInspectionQuery
   | FacesInspectionQuery
   | GeometryInspectionQuery
@@ -7127,6 +7300,7 @@ export interface SpatialRowsInspectionResult {
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | SummaryInspectionResult
+  | ReliefPagesInspectionResult
   | PartsInspectionResult
   | FacesInspectionResult
   | GeometryInspectionResult
@@ -7291,6 +7465,11 @@ export type EditDslIssueCode =
   | 'missing-texture'
   | 'editor-busy'
   | 'invalid-paint-region'
+  | 'invalid-relief-scope'
+  | 'invalid-relief-strength'
+  | 'invalid-height-value'
+  | 'relief-edit-too-large'
+  | 'missing-relief'
   | 'duplicate-clip'
   | 'unknown-clip'
   | 'duplicate-material'
@@ -7782,6 +7961,20 @@ const DRAW_FACE_SHAPES_FIELDS = DRAW_FACE_SHAPES_DECLARATION.fields.map(
   (field) => field.name,
 )
 const DRAW_FACE_SHAPE_ENTRY_FIELDS = ['kind', 'start', 'end', 'color', 'space']
+const GENERATE_HEIGHT_FROM_PAINT_FIELDS =
+  GENERATE_HEIGHT_FROM_PAINT_DECLARATION.fields.map((field) => field.name)
+const DRAW_HEIGHT_SHAPE_FIELDS = DRAW_HEIGHT_SHAPE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_RELIEF_STRENGTH_FIELDS = SET_RELIEF_STRENGTH_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_RELIEF_ENABLED_FIELDS = SET_RELIEF_ENABLED_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const REMOVE_RELIEF_FIELDS = REMOVE_RELIEF_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const PAINT_PATTERN_FIELDS = PAINT_PATTERN_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -12694,6 +12887,395 @@ function validateDrawFaceShapes(
       validateColor(entry.color, `${entryPath}.color`, commandIndex, issues)
     }
   })
+}
+
+function validateReliefStrengthValue(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < MIN_RELIEF_STRENGTH ||
+    value > MAX_RELIEF_STRENGTH
+  ) {
+    issues.push(
+      issue(
+        'invalid-relief-strength',
+        path,
+        commandIndex,
+        field,
+        `expected a finite strength in [${MIN_RELIEF_STRENGTH}, ${MAX_RELIEF_STRENGTH}]`,
+      ),
+    )
+  }
+}
+
+function validateHeightSeedRect(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-relief-scope',
+        path,
+        commandIndex,
+        'rect',
+        'expected a { x, y, width, height } integer texel rect',
+      ),
+    )
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (!['x', 'y', 'width', 'height'].includes(key)) {
+      issues.push(
+        issue(
+          'unknown-field',
+          `${path}.${key}`,
+          commandIndex,
+          'rect',
+          `unknown field "${key}"`,
+        ),
+      )
+    }
+  }
+  for (const field of ['x', 'y'] as const) {
+    const component = value[field]
+    if (
+      typeof component !== 'number' ||
+      !Number.isSafeInteger(component) ||
+      component < 0
+    ) {
+      issues.push(
+        issue(
+          'invalid-relief-scope',
+          `${path}.${field}`,
+          commandIndex,
+          'rect',
+          `expected rect.${field} to be a nonnegative safe integer`,
+        ),
+      )
+    }
+  }
+  for (const field of ['width', 'height'] as const) {
+    const component = value[field]
+    if (
+      typeof component !== 'number' ||
+      !Number.isSafeInteger(component) ||
+      component < 1
+    ) {
+      issues.push(
+        issue(
+          'invalid-relief-scope',
+          `${path}.${field}`,
+          commandIndex,
+          'rect',
+          `expected rect.${field} to be a safe integer >= 1`,
+        ),
+      )
+    }
+  }
+}
+
+function validateGenerateHeightFromPaint(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    GENERATE_HEIGHT_FROM_PAINT_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+
+  validateRequiredReferenceId(command, path, commandIndex, 'textureId', issues)
+
+  let scope: HeightSeedScopeKind | null = null
+  if (!('scope' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.scope`, commandIndex, 'scope', 'missing scope'),
+    )
+  } else if (
+    typeof command.scope !== 'string' ||
+    !HEIGHT_SEED_SCOPES.includes(command.scope as HeightSeedScopeKind)
+  ) {
+    issues.push(
+      issue(
+        'invalid-relief-scope',
+        `${path}.scope`,
+        commandIndex,
+        'scope',
+        'expected scope "page", "face" or "rect"',
+      ),
+    )
+  } else {
+    scope = command.scope as HeightSeedScopeKind
+  }
+
+  if (scope === 'face') {
+    if (!('faceId' in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.faceId`,
+          commandIndex,
+          'faceId',
+          'missing faceId for face scope',
+        ),
+      )
+    } else {
+      validateReferenceId(command.faceId, `${path}.faceId`, commandIndex, 'faceId', issues)
+    }
+    if ('rect' in command) {
+      issues.push(
+        issue(
+          'invalid-relief-scope',
+          `${path}.rect`,
+          commandIndex,
+          'rect',
+          'rect is forbidden for face scope; omit it',
+        ),
+      )
+    }
+  } else if (scope === 'rect') {
+    if (!('rect' in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.rect`,
+          commandIndex,
+          'rect',
+          'missing rect for rect scope',
+        ),
+      )
+    } else {
+      validateHeightSeedRect(command.rect, `${path}.rect`, commandIndex, issues)
+    }
+    if ('faceId' in command) {
+      issues.push(
+        issue(
+          'invalid-relief-scope',
+          `${path}.faceId`,
+          commandIndex,
+          'faceId',
+          'faceId is forbidden for rect scope; omit it',
+        ),
+      )
+    }
+  } else if (scope === 'page') {
+    if ('faceId' in command) {
+      issues.push(
+        issue(
+          'invalid-relief-scope',
+          `${path}.faceId`,
+          commandIndex,
+          'faceId',
+          'faceId is forbidden for page scope; omit it',
+        ),
+      )
+    }
+    if ('rect' in command) {
+      issues.push(
+        issue(
+          'invalid-relief-scope',
+          `${path}.rect`,
+          commandIndex,
+          'rect',
+          'rect is forbidden for page scope; omit it',
+        ),
+      )
+    }
+  }
+
+  if ('invert' in command && typeof command.invert !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-relief-scope',
+        `${path}.invert`,
+        commandIndex,
+        'invert',
+        'expected a boolean invert flag',
+      ),
+    )
+  }
+
+  if ('strength' in command) {
+    validateReliefStrengthValue(
+      command.strength,
+      `${path}.strength`,
+      commandIndex,
+      'strength',
+      issues,
+    )
+  }
+}
+
+function validateDrawHeightShape(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DRAW_HEIGHT_SHAPE_FIELDS, path, commandIndex, issues)
+
+  validateFaceTarget(command, path, commandIndex, issues, (value) => {
+    validateReferenceId(value, `${path}.faceId`, commandIndex, 'faceId', issues)
+  })
+
+  if (!('kind' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.kind`, commandIndex, 'kind', 'missing kind'),
+    )
+  } else if (
+    typeof command.kind !== 'string' ||
+    !DRAW_FACE_SHAPE_KINDS.includes(command.kind as DrawFaceShapeKind)
+  ) {
+    issues.push(
+      issue(
+        'invalid-shape',
+        `${path}.kind`,
+        commandIndex,
+        'kind',
+        'expected "line", "rectangle", "filled-rectangle" or "filled-ellipse"',
+      ),
+    )
+  }
+
+  let space: EditCoordinateSpace = 'image'
+  if ('space' in command) {
+    if (
+      typeof command.space === 'string' &&
+      EDIT_COORDINATE_SPACES.includes(command.space as EditCoordinateSpace)
+    ) {
+      space = command.space as EditCoordinateSpace
+    } else {
+      issues.push(
+        issue(
+          'invalid-coordinate-space',
+          `${path}.space`,
+          commandIndex,
+          'space',
+          'expected "image" or "face"',
+        ),
+      )
+    }
+  }
+
+  for (const field of ['start', 'end'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+    } else {
+      validatePoint(command[field], `${path}.${field}`, commandIndex, field, space, issues)
+    }
+  }
+
+  if (!('value' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.value`, commandIndex, 'value', 'missing value'),
+    )
+  } else if (
+    typeof command.value !== 'number' ||
+    !Number.isSafeInteger(command.value) ||
+    command.value < MIN_HEIGHT_VALUE ||
+    command.value > MAX_HEIGHT_VALUE
+  ) {
+    issues.push(
+      issue(
+        'invalid-height-value',
+        `${path}.value`,
+        commandIndex,
+        'value',
+        `expected an integer height value in [${MIN_HEIGHT_VALUE}, ${MAX_HEIGHT_VALUE}]`,
+      ),
+    )
+  }
+}
+
+function validateSetReliefStrength(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_RELIEF_STRENGTH_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'textureId', issues)
+  if (!('strength' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.strength`,
+        commandIndex,
+        'strength',
+        'missing strength',
+      ),
+    )
+  } else {
+    validateReliefStrengthValue(
+      command.strength,
+      `${path}.strength`,
+      commandIndex,
+      'strength',
+      issues,
+    )
+  }
+}
+
+function validateSetReliefEnabled(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_RELIEF_ENABLED_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'textureId', issues)
+  if (!('enabled' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.enabled`,
+        commandIndex,
+        'enabled',
+        'missing enabled',
+      ),
+    )
+  } else if (typeof command.enabled !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-relief-scope',
+        `${path}.enabled`,
+        commandIndex,
+        'enabled',
+        'expected a boolean enabled flag',
+      ),
+    )
+  }
+}
+
+function validateRemoveRelief(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, REMOVE_RELIEF_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'textureId', issues)
 }
 
 function validatePaintPatternGridField(
@@ -21552,6 +22134,21 @@ function validateCommand(
     case 'draw-face-shapes':
       validateDrawFaceShapes(value, path, index, issues)
       return
+    case 'generate-height-from-paint':
+      validateGenerateHeightFromPaint(value, path, index, issues)
+      return
+    case 'draw-height-shape':
+      validateDrawHeightShape(value, path, index, issues)
+      return
+    case 'set-relief-strength':
+      validateSetReliefStrength(value, path, index, issues)
+      return
+    case 'set-relief-enabled':
+      validateSetReliefEnabled(value, path, index, issues)
+      return
+    case 'remove-relief':
+      validateRemoveRelief(value, path, index, issues)
+      return
     case 'paint-pattern':
       validatePaintPattern(value, path, index, issues)
       return
@@ -22470,6 +23067,23 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'materials': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
+    case 'relief-pages': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'cursor'].includes(field)) {
           issues.push(
@@ -23773,6 +24387,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   'asset-check': ['kind', 'rootGroupId', 'limits'],
   materials: ['kind', 'cursor'],
   instances: ['kind', 'cursor'],
+  'relief-pages': ['kind', 'cursor'],
 }
 
 const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([

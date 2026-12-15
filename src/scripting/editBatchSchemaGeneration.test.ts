@@ -408,6 +408,11 @@ describe('generated MCP apply_edits schema', () => {
       'bulk-edit-parts',
       'detail-preset',
       'snap-sockets',
+      'generate-height-from-paint',
+      'draw-height-shape',
+      'set-relief-strength',
+      'set-relief-enabled',
+      'remove-relief',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -1866,6 +1871,36 @@ describe('generated MCP apply_edits schema', () => {
           fitRevision: 1,
           rollDegrees: 90,
           offset: { x: 0, y: 0.05, z: 0 },
+        },
+        {
+          type: 'generate-height-from-paint',
+          textureId: 'texture-main',
+          scope: 'rect',
+          rect: { x: 4, y: 4, width: 16, height: 16 },
+          invert: true,
+          strength: 1.5,
+        },
+        {
+          type: 'draw-height-shape',
+          faceId: 'face-wall-front',
+          kind: 'filled-rectangle',
+          start: { x: 8, y: 8 },
+          end: { x: 24, y: 20 },
+          value: 200,
+        },
+        {
+          type: 'set-relief-strength',
+          textureId: 'texture-main',
+          strength: 2,
+        },
+        {
+          type: 'set-relief-enabled',
+          textureId: 'texture-main',
+          enabled: false,
+        },
+        {
+          type: 'remove-relief',
+          textureId: 'texture-main',
         },
       ],
     }
