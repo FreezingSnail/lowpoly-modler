@@ -132,6 +132,74 @@ function packedPart(id: string, withFloater: boolean): PartRecord {
   })
 }
 
+/** Closed beveled stud (8ya.4): base ±0.4 at baseZ, top ±0.25 at baseZ+height. */
+function studPart(id: string, baseZ = 0.01, height = 0.1): PartRecord {
+  const v = (name: string, x: number, y: number, z: number) => ({ id: `${id}-${name}`, position: { x, y, z } satisfies Vec3 })
+  const b0 = v('b0', -0.4, -0.4, baseZ); const b1 = v('b1', 0.4, -0.4, baseZ)
+  const b2 = v('b2', 0.4, 0.4, baseZ); const b3 = v('b3', -0.4, 0.4, baseZ)
+  const t0 = v('t0', -0.25, -0.25, baseZ + height); const t1 = v('t1', 0.25, -0.25, baseZ + height)
+  const t2 = v('t2', 0.25, 0.25, baseZ + height); const t3 = v('t3', -0.25, 0.25, baseZ + height)
+  const face = (name: string, ids: string[]): Face => ({
+    id: `${id}-${name}`, vertexIds: ids, baseColor: [90, 90, 200, 255], textureId: null, slot: null, uvs: null,
+  })
+  const mesh: Mesh = {
+    vertices: [b0, b1, b2, b3, t0, t1, t2, t3],
+    faces: [
+      face('top', [t0.id, t1.id, t2.id, t3.id]),
+      face('bottom', [b0.id, b3.id, b2.id, b1.id]),
+      face('west', [b0.id, b3.id, t3.id, t0.id]),
+      face('east', [b1.id, t1.id, t2.id, b2.id]),
+      face('south', [b0.id, t0.id, t1.id, b1.id]),
+      face('north', [b3.id, b2.id, t2.id, t3.id]),
+    ],
+  }
+  return createPart({
+    id, name: id,
+    transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
+    mesh,
+  })
+}
+
+/** Single quad facing DOWN (-Z) above the receiver (8ya.4 backface-only). */
+function downPlatePart(id: string): PartRecord {
+  const v = (name: string, x: number, y: number, z: number) => ({ id: `${id}-${name}`, position: { x, y, z } satisfies Vec3 })
+  const a = v('a', -0.5, -0.5, 0.1); const b = v('b', -0.5, 0.5, 0.1)
+  const c = v('c', 0.5, 0.5, 0.1); const d = v('d', 0.5, -0.5, 0.1)
+  const mesh: Mesh = {
+    vertices: [a, b, c, d],
+    faces: [{ id: `${id}-down`, vertexIds: [a.id, b.id, c.id, d.id], baseColor: [200, 90, 90, 255], textureId: null, slot: null, uvs: null }],
+  }
+  return createPart({
+    id, name: id,
+    transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
+    mesh,
+  })
+}
+
+/** Two stacked +Z plates, same footprint: lower (visible) + upper (occluded). */
+function stackedPlatesPart(id: string): PartRecord {
+  const v = (name: string, x: number, y: number, z: number) => ({ id: `${id}-${name}`, position: { x, y, z } satisfies Vec3 })
+  const plate = (prefix: string, z: number) => {
+    const a = v(`${prefix}a`, -0.5, -0.5, z); const b = v(`${prefix}b`, 0.5, -0.5, z)
+    const c = v(`${prefix}c`, 0.5, 0.5, z); const d = v(`${prefix}d`, -0.5, 0.5, z)
+    return {
+      vertices: [a, b, c, d],
+      face: { id: `${id}-${prefix}`, vertexIds: [a.id, b.id, c.id, d.id], baseColor: [90, 200, 90, 255], textureId: null, slot: null, uvs: null } as Face,
+    }
+  }
+  const lower = plate('lower', 0.03)
+  const upper = plate('upper', 0.09)
+  const mesh: Mesh = {
+    vertices: [...lower.vertices, ...upper.vertices],
+    faces: [lower.face, upper.face],
+  }
+  return createPart({
+    id, name: id,
+    transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
+    mesh,
+  })
+}
+
 function buildDocument(parts: PartRecord[]): ProjectDocument {
   return createProject({
     id: 'bake-shared-fixture',
@@ -438,6 +506,128 @@ describe('source coverage + removal eligibility', () => {
     if (!result.ok) return
     const row = result.candidate.summary.eligibility.parts[0]!
     expect(row.eligible).toBe(true)
+  })
+})
+
+describe('receiver-facing projection eligibility (8ya.4)', () => {
+  it('marks a proud shallow beveled stud eligible; underside stays hidden', async () => {
+    const doc = buildDocument([quadPart('receiver'), studPart('stud')])
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['stud'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.eligible).toBe(true)
+    expect(row.coverageRatio).toBeGreaterThanOrEqual(0.95)
+    // Underside/contact tris are hidden, not missing-projection.
+    expect(row.hiddenTriangles).toBeGreaterThan(0)
+    expect(row.visibleTriangles).toBeGreaterThan(0)
+    expect(result.candidate.summary.sourceCoverage.visibleCoverageRatio).toBeGreaterThanOrEqual(0.95)
+  })
+
+  it('marks a proud stud on a curved (arched) receiver eligible', async () => {
+    const station = (name: string, x: number, z: number) => ({
+      id: `arched-${name}`,
+      position: { x, y: -1, z } satisfies Vec3,
+    })
+    const stations = [
+      station('w0', -3, 0), station('w1', -1, 2),
+      station('e0', 1, 2), station('e1', 3, 0),
+    ]
+    const top = stations.map((s) => ({ id: `${s.id}-top`, position: { ...s.position, y: 1 } }))
+    const vertices = [...stations, ...top]
+    const quad = (id: string, a: number, b: number, uv: [number, number, number, number]): Face => ({
+      id,
+      vertexIds: [stations[a]!.id, stations[b]!.id, top[b]!.id, top[a]!.id],
+      baseColor: [180, 180, 180, 255],
+      textureId: 'page',
+      slot: 0,
+      uvs: [
+        { u: uv[0], v: uv[1] }, { u: uv[2], v: uv[1] },
+        { u: uv[2], v: uv[3] }, { u: uv[0], v: uv[3] },
+      ],
+    })
+    const receiver = createPart({
+      id: 'arched', name: 'arched',
+      transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
+      mesh: {
+        vertices,
+        faces: [
+          quad('arched-west', 0, 1, [0, 0, 0.33, 1]),
+          quad('arched-crown', 1, 2, [0.33, 0, 0.66, 1]),
+          quad('arched-east', 2, 3, [0.66, 0, 1, 1]),
+        ],
+      },
+    })
+    const doc = buildDocument([receiver, studPart('crown-stud', 2.01, 0.08)])
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['crown-stud'],
+      receiverPartIds: ['arched'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.eligible).toBe(true)
+    expect(row.reasons).not.toContain('substantial-height')
+  })
+
+  it('retains a tall fin-like frustum (substantial height)', async () => {
+    const doc = buildDocument([quadPart('receiver'), studPart('fin', 0.02, 1.2)])
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['fin'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.eligible).toBe(false)
+    expect(row.reasons).toContain('substantial-height')
+  })
+
+  it('retains a backface-only plate (no receiver-facing surface)', async () => {
+    const doc = buildDocument([quadPart('receiver'), downPlatePart('down')])
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['down'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.visibleTriangles).toBe(0)
+    expect(row.eligible).toBe(false)
+    expect(row.reasons).toContain('missing-projection')
+  })
+
+  it('does not let a fully occluded upper layer block an otherwise eligible part', async () => {
+    const doc = buildDocument([quadPart('receiver'), stackedPlatesPart('stacked')])
+    const result = await prepareNormalBakeCandidate({
+      document: doc,
+      sourcePartIds: ['stacked'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+      ...SYNC_RUN,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const row = result.candidate.summary.eligibility.parts[0]!
+    expect(row.eligible).toBe(true)
+    const occluded = row.components.find((c) => c.componentIndex === 1)!
+    expect(occluded.visibleTriangles).toBe(0)
+    expect(occluded.eligible).toBe(true)
   })
 })
 

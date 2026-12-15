@@ -25,7 +25,8 @@ const EVIDENCE = path.resolve(ROOT, process.env.NORMAL_BAKE_EVIDENCE ?? 'evidenc
 const EVIDENCE_REL = path.relative(ROOT, EVIDENCE)
 const MODE = process.env.BAKE_FRIGATE_MODE ?? 'full'
 const PROJ = process.env.BAKE_FRIGATE_PROJ ?? '1.5'
-const HARNESS = `/test/desktop/dom/bake-frigate.html?mode=${MODE}&proj=${PROJ}`
+const SS = process.env.BAKE_FRIGATE_SS ?? ''
+const HARNESS = `/test/desktop/dom/bake-frigate.html?mode=${MODE}&proj=${PROJ}${SS !== '' ? `&ss=${SS}` : ''}`
 const SOURCE_FILE = path.join(EVIDENCE, 'frigate-source.lowpoly')
 const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PROFILE_DIR = path.join(tmpdir(), `lowpoly-bake-frigate-chrome-${process.pid}`)

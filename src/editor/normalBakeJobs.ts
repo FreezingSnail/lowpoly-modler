@@ -86,11 +86,34 @@ export interface NormalBakePartEligibilitySummary {
   partId: string
   eligible: boolean
   reasons: string[]
+  /** Visible-surface coverage (covered visible / visible, 8ya.4). */
   coverageRatio: number
   triangles: number
+  /** Visible outward-facing triangles (coverage denominator). */
+  visibleTriangles: number
+  /** Meaningful triangles excluded as hidden/back-facing/edge-on. */
+  hiddenTriangles: number
   coveredTriangles: number
+  visibleProjectedArea: number
+  coveredProjectedArea: number
   componentCount: number
   ineligibleComponentCount: number
+  /** Exact ineligible-component counts by reason (bounded keys). */
+  ineligibleReasonCounts: Record<string, number>
+  /** First components only (bounded), with per-component reasons. */
+  components: Array<{
+    componentIndex: number
+    triangles: number
+    visibleTriangles: number
+    hiddenTriangles: number
+    coveredTriangles: number
+    coverageRatio: number
+    ambiguousTriangles: number
+    subTexelTriangles: number
+    eligible: boolean
+    reasons: string[]
+  }>
+  componentsTruncated: boolean
 }
 
 export interface NormalBakeEligibilitySummary {
@@ -198,9 +221,27 @@ function summarize(candidate: NormalBakeCandidate): NormalBakeReadySummary {
         reasons: [...row.reasons],
         coverageRatio: row.coverageRatio,
         triangles: row.triangles,
+        visibleTriangles: row.visibleTriangles,
+        hiddenTriangles: row.hiddenTriangles,
         coveredTriangles: row.coveredTriangles,
+        visibleProjectedArea: row.visibleProjectedArea,
+        coveredProjectedArea: row.coveredProjectedArea,
         componentCount: row.componentCount,
         ineligibleComponentCount: row.ineligibleComponentCount,
+        ineligibleReasonCounts: { ...row.ineligibleReasonCounts },
+        components: row.components.map((c) => ({
+          componentIndex: c.componentIndex,
+          triangles: c.triangles,
+          visibleTriangles: c.visibleTriangles,
+          hiddenTriangles: c.hiddenTriangles,
+          coveredTriangles: c.coveredTriangles,
+          coverageRatio: c.coverageRatio,
+          ambiguousTriangles: c.ambiguousTriangles,
+          subTexelTriangles: c.subTexelTriangles,
+          eligible: c.eligible,
+          reasons: [...c.reasons],
+        })),
+        componentsTruncated: row.componentsTruncated,
       })),
     },
     receiverCoverage: { ...summary.receiverCoverage },

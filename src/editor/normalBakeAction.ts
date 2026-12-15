@@ -123,8 +123,26 @@ export type NormalBakeRemovalReason =
 
 export interface NormalBakeComponentEligibility {
   componentIndex: number
+  /** Meaningful (non-degenerate) source triangles in the component. */
   triangles: number
+  /** Visible outward-facing triangles (8ya.4): same-hemisphere facing
+   * against the nearest receiver normal; hidden back-facing/contact
+   * underside and edge-on triangles are excluded from coverage. */
+  visibleTriangles: number
+  /** Meaningful triangles excluded as hidden/back-facing/edge-on. */
+  hiddenTriangles: number
+  /** Visible triangles hit by receiver ray-cast samples. */
   coveredTriangles: number
+  /**
+   * Projected-area-weighted visible coverage (8ya.4): covered visible
+   * projected area / visible projected area, where projected area is
+   * triangle area foreshortened by facing against the receiver normal.
+   * Area weighting (not triangle counting) because a texel sample
+   * represents receiver area: sub-texel triangles cannot each be
+   * sampled, and counting them equally would fail every micro-detail
+   * component regardless of baked relief. Components whose whole
+   * visible area is sub-texel still report 0 coverage when missed.
+   */
   coverageRatio: number
   ambiguousTriangles: number
   subTexelTriangles: number
@@ -137,11 +155,23 @@ export interface NormalBakePartEligibility {
   eligible: boolean
   reasons: NormalBakeRemovalReason[]
   triangles: number
+  /** Visible outward-facing triangles (8ya.4 coverage denominator). */
+  visibleTriangles: number
+  /** Meaningful triangles excluded as hidden/back-facing/edge-on. */
+  hiddenTriangles: number
+  /** Visible triangles hit by receiver ray-cast samples. */
   coveredTriangles: number
+  /** Area-weighted visible coverage (see component coverageRatio). */
   coverageRatio: number
+  /** Visible projected area (area × facing), 8ya.4. */
+  visibleProjectedArea: number
+  /** Covered visible projected area, 8ya.4. */
+  coveredProjectedArea: number
   /** Meaningful (non-degenerate) connected components in this part. */
   componentCount: number
   ineligibleComponentCount: number
+  /** Exact ineligible-component counts by reason (8ya.4 reporting). */
+  ineligibleReasonCounts: Partial<Record<NormalBakeRemovalReason, number>>
   /** First components (bounded); counts above are exact over all. */
   components: NormalBakeComponentEligibility[]
   componentsTruncated: boolean
@@ -181,6 +211,14 @@ export interface NormalBakeSummary {
     usedTriangles: number
     degenerateTriangles: number
     ambiguousTriangles: number
+    /** Meaningful visible outward-facing triangles (8ya.4 denominator). */
+    visibleTriangles: number
+    /** Meaningful triangles excluded as hidden/back-facing/edge-on. */
+    hiddenTriangles: number
+    /** Visible triangles hit by receiver ray-cast samples. */
+    coveredVisibleTriangles: number
+    /** Area-weighted visible coverage: covered/visible projected area. */
+    visibleCoverageRatio: number
   }
   /** Per-part removal eligibility (8ya.3): only eligible parts may be named in a removal commit. */
   eligibility: NormalBakeEligibilityReport
@@ -623,6 +661,18 @@ function receiverSurfaceStats(pages: NormalBakeKernelRequest['pages']): Receiver
 const MAX_ELIGIBILITY_COMPONENTS_LISTED = 16
 const ELIGIBILITY_MIN_COVERAGE = 0.95
 const ELIGIBILITY_MAX_AMBIGUOUS_RATIO = 0.05
+/**
+ * Visible-surface facing threshold (8ya.4): a source triangle is part
+ * of the meaningful visible footprint only when its (corner-averaged)
+ * normal faces the nearest receiver normal by more than this cosine.
+ * Back-facing underside/contact triangles (negative) and near-edge-on
+ * walls (~0, whose projection along the receiver normal is a sliver
+ * no receiver ray can meaningfully sample) are hidden and excluded
+ * from the coverage denominator; height/silhouette/bounds checks
+ * still examine every meaningful triangle, so exclusion never
+ * loosens tall or silhouette-forming retention.
+ */
+const ELIGIBILITY_VISIBLE_DOT_MIN = 0.05
 
 /** Squared distance from a point to a triangle (Ericson closest point). */
 function distanceSqToTriangle(
@@ -714,9 +764,151 @@ function receiverSurfaceDistanceSq(
   return best
 }
 
+/** Closest-point barycentric weights on a triangle (Ericson). */
+function closestPointWeights(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): { w0: number; w1: number; w2: number; distSq: number } {
+  const abx = bx - ax, aby = by - ay, abz = bz - az
+  const acx = cx - ax, acy = cy - ay, acz = cz - az
+  const apx = px - ax, apy = py - ay, apz = pz - az
+  const d1 = abx * apx + aby * apy + abz * apz
+  const d2 = acx * apx + acy * apy + acz * apz
+  let w0: number, w1: number, w2: number
+  if (d1 <= 0 && d2 <= 0) {
+    w0 = 1; w1 = 0; w2 = 0
+  } else {
+    const bpx = px - bx, bpy = py - by, bpz = pz - bz
+    const d3 = abx * bpx + aby * bpy + abz * bpz
+    const d4 = acx * bpx + acy * bpy + acz * bpz
+    if (d3 >= 0 && d4 <= d3) {
+      w0 = 0; w1 = 1; w2 = 0
+    } else {
+      const vc = d1 * d4 - d3 * d2
+      if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        const v = d1 / (d1 - d3)
+        w0 = 1 - v; w1 = v; w2 = 0
+      } else {
+        const cpx = px - cx, cpy = py - cy, cpz = pz - cz
+        const d5 = abx * cpx + aby * cpy + abz * cpz
+        const d6 = acx * cpx + acy * cpy + acz * cpz
+        if (d6 >= 0 && d5 <= d6) {
+          w0 = 0; w1 = 0; w2 = 1
+        } else {
+          const vb = d5 * d2 - d1 * d6
+          if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+            const w = d2 / (d2 - d6)
+            w0 = 1 - w; w1 = 0; w2 = w
+          } else {
+            const va = d3 * d6 - d5 * d4
+            if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+              const w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+              w0 = 0; w1 = 1 - w; w2 = w
+            } else {
+              const denom = 1 / (va + vb + vc)
+              const v = vb * denom
+              const w = vc * denom
+              w0 = 1 - v - w; w1 = v; w2 = w
+            }
+          }
+        }
+      }
+    }
+  }
+  const qx = w0 * ax + w1 * bx + w2 * cx
+  const qy = w0 * ay + w1 * by + w2 * cy
+  const qz = w0 * az + w1 * bz + w2 * cz
+  const dx = px - qx, dy = py - qy, dz = pz - qz
+  return { w0, w1, w2, distSq: dx * dx + dy * dy + dz * dz }
+}
+
+/**
+ * Closest receiver-surface point and interpolated receiver corner
+ * normal there, or null when there are no receiver triangles or the
+ * interpolated normal degenerates (8ya.4 visible-surface test).
+ */
+function closestReceiverSurface(
+  receiverTriangles: readonly number[],
+  triBounds: readonly number[],
+  px: number, py: number, pz: number,
+): { qx: number; qy: number; qz: number; nx: number; ny: number; nz: number } | null {
+  let best = Number.POSITIVE_INFINITY
+  let bestW0 = 0, bestW1 = 0, bestW2 = 0
+  let bestTri = -1
+  const triCount = Math.floor(receiverTriangles.length / 25)
+  for (let t = 0; t < triCount; t += 1) {
+    const bb = t * 6
+    const ddx = Math.max(triBounds[bb]! - px, 0, px - triBounds[bb + 3]!)
+    if (ddx * ddx >= best) continue
+    const ddy = Math.max(triBounds[bb + 1]! - py, 0, py - triBounds[bb + 4]!)
+    if (ddx * ddx + ddy * ddy >= best) continue
+    const ddz = Math.max(triBounds[bb + 2]! - pz, 0, pz - triBounds[bb + 5]!)
+    if (ddx * ddx + ddy * ddy + ddz * ddz >= best) continue
+    const b = t * 25
+    const hit = closestPointWeights(
+      px, py, pz,
+      receiverTriangles[b]!, receiverTriangles[b + 1]!, receiverTriangles[b + 2]!,
+      receiverTriangles[b + 3]!, receiverTriangles[b + 4]!, receiverTriangles[b + 5]!,
+      receiverTriangles[b + 6]!, receiverTriangles[b + 7]!, receiverTriangles[b + 8]!,
+    )
+    if (hit.distSq < best) {
+      best = hit.distSq
+      bestW0 = hit.w0; bestW1 = hit.w1; bestW2 = hit.w2
+      bestTri = t
+    }
+  }
+  if (bestTri < 0) return null
+  const b = bestTri * 25
+  const nx = bestW0 * receiverTriangles[b + 9]! + bestW1 * receiverTriangles[b + 12]! + bestW2 * receiverTriangles[b + 15]!
+  const ny = bestW0 * receiverTriangles[b + 10]! + bestW1 * receiverTriangles[b + 13]! + bestW2 * receiverTriangles[b + 16]!
+  const nz = bestW0 * receiverTriangles[b + 11]! + bestW1 * receiverTriangles[b + 14]! + bestW2 * receiverTriangles[b + 17]!
+  const len = Math.hypot(nx, ny, nz)
+  if (!(len > 1e-12)) return null
+  return {
+    qx: bestW0 * receiverTriangles[b]! + bestW1 * receiverTriangles[b + 3]! + bestW2 * receiverTriangles[b + 6]!,
+    qy: bestW0 * receiverTriangles[b + 1]! + bestW1 * receiverTriangles[b + 4]! + bestW2 * receiverTriangles[b + 7]!,
+    qz: bestW0 * receiverTriangles[b + 2]! + bestW1 * receiverTriangles[b + 5]! + bestW2 * receiverTriangles[b + 8]!,
+    nx: nx / len, ny: ny / len, nz: nz / len,
+  }
+}
+
+/** Two-sided Möller–Trumbore ray parameter, or null on miss (8ya.4). */
+function rayTriangleT(
+  px: number, py: number, pz: number,
+  dx: number, dy: number, dz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): number | null {
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az
+  const pvx = dy * e2z - dz * e2y
+  const pvy = dz * e2x - dx * e2z
+  const pvz = dx * e2y - dy * e2x
+  const det = e1x * pvx + e1y * pvy + e1z * pvz
+  if (Math.abs(det) <= 1e-12) return null
+  const invDet = 1 / det
+  const tvx = px - ax, tvy = py - ay, tvz = pz - az
+  const u = (tvx * pvx + tvy * pvy + tvz * pvz) * invDet
+  if (u < -1e-9 || u > 1 + 1e-9) return null
+  const qvx = tvy * e1z - tvz * e1y
+  const qvy = tvz * e1x - tvx * e1z
+  const qvz = tvx * e1y - tvy * e1x
+  const v = (dx * qvx + dy * qvy + dz * qvz) * invDet
+  if (v < -1e-9 || u + v > 1 + 1e-9) return null
+  const t = (e2x * qvx + e2y * qvy + e2z * qvz) * invDet
+  return Number.isFinite(t) ? t : null
+}
+
 /**
  * Per-source-part removal eligibility from kernel coverage (8ya.3).
- * A component is eligible only when (almost) every meaningful triangle
+ * Coverage is measured over the meaningful *visible* surface (8ya.4):
+ * triangles whose normals face the nearest receiver normal; hidden
+ * back-facing/contact underside and edge-on triangles are excluded
+ * from the denominator but still count for height/silhouette/bounds.
+ * A component is eligible only when (almost) every visible triangle
  * was hit by receiver samples, ambiguity is rare, the component lies
  * within the receiver bounds expanded by the projection distance, it
  * does not form silhouette beyond the receiver, and its height above
@@ -730,6 +922,8 @@ function evaluateEligibility(args: {
   sourcePartIds: readonly string[]
   sourceMeta: readonly SourceTriangleMeta[]
   sourcePositions: Float32Array
+  /** World corner normals (stride 9 per source triangle), 8ya.4 facing. */
+  sourceNormals: Float32Array
   used: ReadonlySet<number> | null
   ambiguous: ReadonlySet<number> | null
   receiver: ReceiverSurfaceStats
@@ -786,6 +980,174 @@ function evaluateEligibility(args: {
     }
     return Math.sqrt(cached)
   }
+  // Visible-surface classification (8ya.4): a meaningful triangle is
+  // visible when its corner-averaged normal faces the receiver normal
+  // at the closest receiver-surface point beyond the facing threshold
+  // AND at least part of it is not occluded by another outward-facing
+  // source triangle along the receiver normal (stacked scatter layers:
+  // the kernel's first-hit semantics make only the top layer part of
+  // the visible footprint). Hidden back-facing/contact underside,
+  // edge-on, and fully occluded triangles are excluded from coverage
+  // denominators (height/silhouette/bounds checks below still use
+  // every meaningful triangle).
+  const normalOfCache = new Map<number, { x: number; y: number; z: number } | null>()
+  const normalOf = (index: number): { x: number; y: number; z: number } | null => {
+    const cached = normalOfCache.get(index)
+    if (cached !== undefined) return cached
+    const base = index * 9
+    let snx = args.sourceNormals[base]! + args.sourceNormals[base + 3]! + args.sourceNormals[base + 6]!
+    let sny = args.sourceNormals[base + 1]! + args.sourceNormals[base + 4]! + args.sourceNormals[base + 7]!
+    let snz = args.sourceNormals[base + 2]! + args.sourceNormals[base + 5]! + args.sourceNormals[base + 8]!
+    let sl = Math.hypot(snx, sny, snz)
+    if (!(sl > 1e-12)) {
+      const ax = args.sourcePositions[base]!, ay = args.sourcePositions[base + 1]!, az = args.sourcePositions[base + 2]!
+      const bx = args.sourcePositions[base + 3]!, by = args.sourcePositions[base + 4]!, bz = args.sourcePositions[base + 5]!
+      const cx = args.sourcePositions[base + 6]!, cy = args.sourcePositions[base + 7]!, cz = args.sourcePositions[base + 8]!
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az
+      snx = e1y * e2z - e1z * e2y; sny = e1z * e2x - e1x * e2z; snz = e1x * e2y - e1y * e2x
+      sl = Math.hypot(snx, sny, snz)
+    }
+    const value = sl > 1e-12 ? { x: snx / sl, y: sny / sl, z: snz / sl } : null
+    normalOfCache.set(index, value)
+    return value
+  }
+  interface TriFacing {
+    dot: number
+    /** Receiver normal at the closest receiver point to the centroid. */
+    rx: number; ry: number; rz: number
+    /** That closest receiver-surface point. */
+    qx: number; qy: number; qz: number
+  }
+  const facingCache = new Map<number, TriFacing>()
+  const triFacing = (index: number): TriFacing => {
+    const cached = facingCache.get(index)
+    if (cached !== undefined) return cached
+    const base = index * 9
+    const ax = args.sourcePositions[base]!, ay = args.sourcePositions[base + 1]!, az = args.sourcePositions[base + 2]!
+    const bx = args.sourcePositions[base + 3]!, by = args.sourcePositions[base + 4]!, bz = args.sourcePositions[base + 5]!
+    const cx = args.sourcePositions[base + 6]!, cy = args.sourcePositions[base + 7]!, cz = args.sourcePositions[base + 8]!
+    const ccx = (ax + bx + cx) / 3, ccy = (ay + by + cy) / 3, ccz = (az + bz + cz) / 3
+    const surf = receiverTriBounds.length > 0
+      ? closestReceiverSurface(args.receiverTriangles, receiverTriBounds, ccx, ccy, ccz)
+      : null
+    const rx = surf?.nx ?? normal.x, ry = surf?.ny ?? normal.y, rz = surf?.nz ?? normal.z
+    // Fallback closest point: centroid projected on the average plane.
+    const qx = surf?.qx ?? ccx, qy = surf?.qy ?? ccy, qz = surf?.qz ?? ccz
+    const sn = normalOf(index)
+    const value: TriFacing = {
+      dot: sn === null ? 0 : sn.x * rx + sn.y * ry + sn.z * rz,
+      rx, ry, rz, qx, qy, qz,
+    }
+    facingCache.set(index, value)
+    return value
+  }
+  const facingCos = (index: number): number => triFacing(index).dot
+
+  // Source-triangle grid for occlusion queries (cell = projection
+  // distance; triangles inserted over their AABB expanded by it,
+  // mirroring the kernel index). Oversized triangles stay "large".
+  const occCell = Math.max(args.projectionDistance, 1e-9)
+  const occGrid = new Map<string, number[]>()
+  const occLarge: number[] = []
+  {
+    const count = Math.floor(args.sourcePositions.length / 9)
+    for (let i = 0; i < count; i += 1) {
+      if (args.sourceMeta[i]?.degenerate) continue
+      const b = i * 9
+      const minCx = Math.floor((Math.min(args.sourcePositions[b]!, args.sourcePositions[b + 3]!, args.sourcePositions[b + 6]!) - occCell) / occCell)
+      const maxCx = Math.floor((Math.max(args.sourcePositions[b]!, args.sourcePositions[b + 3]!, args.sourcePositions[b + 6]!) + occCell) / occCell)
+      const minCy = Math.floor((Math.min(args.sourcePositions[b + 1]!, args.sourcePositions[b + 4]!, args.sourcePositions[b + 7]!) - occCell) / occCell)
+      const maxCy = Math.floor((Math.max(args.sourcePositions[b + 1]!, args.sourcePositions[b + 4]!, args.sourcePositions[b + 7]!) + occCell) / occCell)
+      const minCz = Math.floor((Math.min(args.sourcePositions[b + 2]!, args.sourcePositions[b + 5]!, args.sourcePositions[b + 8]!) - occCell) / occCell)
+      const maxCz = Math.floor((Math.max(args.sourcePositions[b + 2]!, args.sourcePositions[b + 5]!, args.sourcePositions[b + 8]!) + occCell) / occCell)
+      const cells = (maxCx - minCx + 1) * (maxCy - minCy + 1) * (maxCz - minCz + 1)
+      if (!Number.isFinite(cells) || cells > 512) {
+        occLarge.push(i)
+        continue
+      }
+      for (let gx = minCx; gx <= maxCx; gx += 1) {
+        for (let gy = minCy; gy <= maxCy; gy += 1) {
+          for (let gz = minCz; gz <= maxCz; gz += 1) {
+            const key = `${gx},${gy},${gz}`
+            let bucket = occGrid.get(key)
+            if (bucket === undefined) {
+              bucket = []
+              occGrid.set(key, bucket)
+            }
+            bucket.push(i)
+          }
+        }
+      }
+    }
+  }
+  /**
+   * Unoccluded fraction of a facing source triangle (8ya.4): sampled
+   * at the centroid and three near-corner points; a sample is occluded
+   * when another outward-facing source triangle intersects the segment
+   * from the sample toward the receiver surface along the receiver
+   * normal (the kernel's first-hit order). 0 = fully hidden.
+   */
+  const OCC_SAMPLES: ReadonlyArray<readonly [number, number, number]> = [
+    [1 / 3, 1 / 3, 1 / 3],
+    [0.6, 0.2, 0.2],
+    [0.2, 0.6, 0.2],
+    [0.2, 0.2, 0.6],
+  ]
+  const visibleFractionOf = (index: number): number => {
+    const f = triFacing(index)
+    if (f.dot <= ELIGIBILITY_VISIBLE_DOT_MIN) return 0
+    const base = index * 9
+    const ax = args.sourcePositions[base]!, ay = args.sourcePositions[base + 1]!, az = args.sourcePositions[base + 2]!
+    const bx = args.sourcePositions[base + 3]!, by = args.sourcePositions[base + 4]!, bz = args.sourcePositions[base + 5]!
+    const cx = args.sourcePositions[base + 6]!, cy = args.sourcePositions[base + 7]!, cz = args.sourcePositions[base + 8]!
+    let clear = 0
+    for (const [w0, w1, w2] of OCC_SAMPLES) {
+      const sx = w0 * ax + w1 * bx + w2 * cx
+      const sy = w0 * ay + w1 * by + w2 * cy
+      const sz = w0 * az + w1 * bz + w2 * cz
+      const t0 = (sx - f.qx) * f.rx + (sy - f.qy) * f.ry + (sz - f.qz) * f.rz
+      if (!(t0 > 1e-4)) {
+        clear += 1
+        continue
+      }
+      const ex = sx - f.rx * t0, ey = sy - f.ry * t0, ez = sz - f.rz * t0
+      const minGx = Math.floor(Math.min(sx, ex) / occCell)
+      const maxGx = Math.floor(Math.max(sx, ex) / occCell)
+      const minGy = Math.floor(Math.min(sy, ey) / occCell)
+      const maxGy = Math.floor(Math.max(sy, ey) / occCell)
+      const minGz = Math.floor(Math.min(sz, ez) / occCell)
+      const maxGz = Math.floor(Math.max(sz, ez) / occCell)
+      const eps = Math.min(1e-4, t0 * 0.01)
+      let occluded = false
+      const consider = (j: number): void => {
+        if (occluded || j === index) return
+        const on = normalOf(j)
+        if (on === null || on.x * f.rx + on.y * f.ry + on.z * f.rz <= ELIGIBILITY_VISIBLE_DOT_MIN) return
+        const jb = j * 9
+        const t = rayTriangleT(
+          sx, sy, sz, -f.rx, -f.ry, -f.rz,
+          args.sourcePositions[jb]!, args.sourcePositions[jb + 1]!, args.sourcePositions[jb + 2]!,
+          args.sourcePositions[jb + 3]!, args.sourcePositions[jb + 4]!, args.sourcePositions[jb + 5]!,
+          args.sourcePositions[jb + 6]!, args.sourcePositions[jb + 7]!, args.sourcePositions[jb + 8]!,
+        )
+        if (t !== null && t > eps && t < t0 - eps) occluded = true
+      }
+      for (let gx = minGx; gx <= maxGx && !occluded; gx += 1) {
+        for (let gy = minGy; gy <= maxGy && !occluded; gy += 1) {
+          for (let gz = minGz; gz <= maxGz && !occluded; gz += 1) {
+            const bucket = occGrid.get(`${gx},${gy},${gz}`)
+            if (bucket !== undefined) {
+              for (const j of bucket) consider(j)
+            }
+          }
+        }
+      }
+      for (const j of occLarge) consider(j)
+      if (!occluded) clear += 1
+    }
+    return clear / OCC_SAMPLES.length
+  }
   const linked = linkedNodeIds(args.document)
   const isBlockedLineage = (partId: string, set: ReadonlySet<string>): boolean => {
     if (set.has(partId)) return true
@@ -812,8 +1174,13 @@ function evaluateEligibility(args: {
     })
 
     let triangles = 0
+    let visibleTriangles = 0
+    let hiddenTriangles = 0
     let coveredTriangles = 0
+    let visibleProjectedArea = 0
+    let coveredProjectedArea = 0
     let ineligibleComponentCount = 0
+    const ineligibleReasonCounts: Partial<Record<NormalBakeRemovalReason, number>> = {}
     const allComponentReasons = new Set<NormalBakeRemovalReason>()
     const components: NormalBakeComponentEligibility[] = []
     let meaningfulComponents = 0
@@ -822,25 +1189,73 @@ function evaluateEligibility(args: {
       const usable = entries.filter((entry) => !entry.meta.degenerate)
       if (usable.length === 0) continue
       meaningfulComponents += 1
+      // Visible-surface split (8ya.4): coverage is measured over the
+      // visible outward-facing, unoccluded triangles only; hidden
+      // (back-facing/edge-on/fully occluded) triangles are reported
+      // but never penalize coverage.
+      const facingEntries = usable.filter(
+        (entry) => facingCos(entry.index) > ELIGIBILITY_VISIBLE_DOT_MIN,
+      )
+      const visibleWithFraction = facingEntries
+        .map((entry) => ({ entry, fraction: visibleFractionOf(entry.index) }))
+        .filter((item) => item.fraction > 0)
+      const visible = visibleWithFraction.map((item) => item.entry)
+      // A component whose triangles all face the receiver but are
+      // fully occluded by other source surface has no visible
+      // footprint: it does not block on missing-projection (height /
+      // silhouette / bounds below still apply). A component with no
+      // receiver-facing triangles at all (backface-only) retains.
+      const fullyOccluded = facingEntries.length > 0 && visible.length === 0
       const covered = args.used === null
         ? 0
-        : usable.filter((entry) => args.used!.has(entry.index)).length
+        : visible.filter((entry) => args.used!.has(entry.index)).length
       const ambiguous = args.ambiguous === null
         ? 0
-        : usable.filter((entry) => args.ambiguous!.has(entry.index)).length
-      const coverageRatio = usable.length === 0 ? 0 : covered / usable.length
+        : visible.filter((entry) => args.ambiguous!.has(entry.index)).length
+      // Projected-area-weighted coverage (8ya.4): weight each visible
+      // triangle by area foreshortened along the receiver normal and
+      // by its unoccluded fraction.
+      const weightOf = (entry: { index: number; meta: SourceTriangleMeta }, fraction: number): number =>
+        entry.meta.area * Math.max(0, facingCos(entry.index)) * fraction
+      const visibleProjArea = visibleWithFraction.reduce(
+        (sum, item) => sum + weightOf(item.entry, item.fraction),
+        0,
+      )
+      const coveredProjArea = args.used === null
+        ? 0
+        : visibleWithFraction.reduce(
+            (sum, item) => sum + (args.used!.has(item.entry.index) ? weightOf(item.entry, item.fraction) : 0),
+            0,
+          )
+      const ambiguousProjArea = args.ambiguous === null
+        ? 0
+        : visibleWithFraction.reduce(
+            (sum, item) => sum + (args.ambiguous!.has(item.entry.index) ? weightOf(item.entry, item.fraction) : 0),
+            0,
+          )
+      const coverageRatio = visibleProjArea > 0 ? coveredProjArea / visibleProjArea : 0
       triangles += usable.length
+      visibleTriangles += visible.length
+      hiddenTriangles += usable.length - visible.length
       coveredTriangles += covered
+      visibleProjectedArea += visibleProjArea
+      coveredProjectedArea += coveredProjArea
 
       // Component world bounds, area and height above the receiver plane.
+      // Bounds/height use every meaningful triangle; area/sub-texel
+      // accounting uses the visible surface only.
       let minX = Infinity, minY = Infinity, minZ = Infinity
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
       let area = 0
       let subTexelTriangles = 0
       let maxHeight = -Infinity
+      const fractionByIndex = new Map(visibleWithFraction.map((item) => [item.entry.index, item.fraction] as const))
       for (const entry of usable) {
-        area += entry.meta.area
-        if (entry.meta.area < 0.25 * avgTexelArea) subTexelTriangles += 1
+        const fraction = fractionByIndex.get(entry.index)
+        if (fraction !== undefined) {
+          area += entry.meta.area * fraction
+          if (entry.meta.area < 0.25 * avgTexelArea) subTexelTriangles += 1
+        }
         const base = entry.index * 9
         for (let corner = 0; corner < 3; corner += 1) {
           const o = base + corner * 3
@@ -857,13 +1272,18 @@ function evaluateEligibility(args: {
       }
 
       const reasons: NormalBakeRemovalReason[] = []
-      if (args.used === null || coverageRatio < ELIGIBILITY_MIN_COVERAGE) {
+      if (
+        !fullyOccluded &&
+        (args.used === null ||
+          visibleProjArea === 0 ||
+          coverageRatio < ELIGIBILITY_MIN_COVERAGE)
+      ) {
         reasons.push('missing-projection')
       }
-      if (ambiguous / usable.length > ELIGIBILITY_MAX_AMBIGUOUS_RATIO) {
+      if (visibleProjArea > 0 && ambiguousProjArea / visibleProjArea > ELIGIBILITY_MAX_AMBIGUOUS_RATIO) {
         reasons.push('ambiguous-projection')
       }
-      if (area < 0.5 * avgTexelArea && coverageRatio < ELIGIBILITY_MIN_COVERAGE) {
+      if (!fullyOccluded && area < 0.5 * avgTexelArea && coverageRatio < ELIGIBILITY_MIN_COVERAGE) {
         reasons.push('sub-texel-projection')
       }
       const d = args.projectionDistance
@@ -891,12 +1311,19 @@ function evaluateEligibility(args: {
         reasons.push('substantial-height')
       }
 
-      if (reasons.length > 0) ineligibleComponentCount += 1
+      if (reasons.length > 0) {
+        ineligibleComponentCount += 1
+        for (const reason of reasons) {
+          ineligibleReasonCounts[reason] = (ineligibleReasonCounts[reason] ?? 0) + 1
+        }
+      }
       for (const reason of reasons) allComponentReasons.add(reason)
       if (components.length < MAX_ELIGIBILITY_COMPONENTS_LISTED) {
         components.push({
           componentIndex,
           triangles: usable.length,
+          visibleTriangles: visible.length,
+          hiddenTriangles: usable.length - visible.length,
           coveredTriangles: covered,
           coverageRatio,
           ambiguousTriangles: ambiguous,
@@ -915,10 +1342,15 @@ function evaluateEligibility(args: {
       eligible,
       reasons: eligible ? [] : allReasons.length > 0 ? allReasons : ['missing-projection'],
       triangles,
+      visibleTriangles,
+      hiddenTriangles,
       coveredTriangles,
-      coverageRatio: triangles === 0 ? 0 : coveredTriangles / triangles,
+      coverageRatio: visibleProjectedArea > 0 ? coveredProjectedArea / visibleProjectedArea : 0,
+      visibleProjectedArea,
+      coveredProjectedArea,
       componentCount: meaningfulComponents,
       ineligibleComponentCount,
+      ineligibleReasonCounts,
       components,
       componentsTruncated: meaningfulComponents > components.length,
     })
@@ -1490,6 +1922,7 @@ export async function prepareNormalBakeCandidate(
     sourcePartIds: input.sourcePartIds,
     sourceMeta,
     sourcePositions,
+    sourceNormals,
     used: result.usedSourceTriangleIndices !== undefined
       ? new Set(result.usedSourceTriangleIndices)
       : null,
@@ -1535,6 +1968,14 @@ export async function prepareNormalBakeCandidate(
         usedTriangles: result.sourceTrianglesUsed,
         degenerateTriangles: result.degenerateSourceTriangles,
         ambiguousTriangles: result.ambiguousSourceTriangleIndices?.length ?? 0,
+        visibleTriangles: eligibility.parts.reduce((s, p) => s + p.visibleTriangles, 0),
+        hiddenTriangles: eligibility.parts.reduce((s, p) => s + p.hiddenTriangles, 0),
+        coveredVisibleTriangles: eligibility.parts.reduce((s, p) => s + p.coveredTriangles, 0),
+        visibleCoverageRatio: (() => {
+          const vis = eligibility.parts.reduce((s, p) => s + p.visibleProjectedArea, 0)
+          const cov = eligibility.parts.reduce((s, p) => s + p.coveredProjectedArea, 0)
+          return vis > 0 ? cov / vis : 0
+        })(),
       },
       eligibility,
     },

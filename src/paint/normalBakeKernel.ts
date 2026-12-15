@@ -7,9 +7,12 @@
  * happens once in `derivePartGeometry`, and this kernel works in document
  * image space like the GLB exporter) into flat arrays; this module
  * rasterizes receiver UV triangles at page resolution,
- * projects each sample onto the nearest source triangle within an explicit
- * distance through a uniform spatial grid, and expresses accepted hit
- * normals in the receiver tangent frame.
+ * casts a ray from each sample along the receiver interpolated corner
+ * normal and accepts the first visible outward-facing source surface
+ * (interpolated source normal in the same hemisphere as the receiver
+ * normal) within an explicit distance, found through a uniform spatial
+ * grid; back-facing underside/contact hits are ignored (8ya.4), and the
+ * accepted hit normal is expressed in the receiver tangent frame.
  *
  * Tangent frame contract (shared with the viewport shader and the GLB
  * exporter): `T` is the world +u gradient orthogonalized against the
@@ -263,74 +266,43 @@ function allFinite(values: Float32Array): boolean {
   return true
 }
 
-interface ClosestHit {
-  distanceSq: number
+interface RayHit {
+  /** Ray parameter (world units along the unit receiver normal). */
+  t: number
   /** Barycentric weights for corners 0,1,2 of the hit triangle. */
   w0: number
   w1: number
   w2: number
 }
 
-/** Closest point on a triangle (Ericson, Real-Time Collision Detection). */
-function closestPointOnTriangle(
+/** Two-sided Möller–Trumbore ray/triangle intersection (8ya.4). */
+function rayTriangle(
   px: number, py: number, pz: number,
+  dx: number, dy: number, dz: number,
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
   cx: number, cy: number, cz: number,
-  out: ClosestHit,
-): void {
-  const abx = bx - ax, aby = by - ay, abz = bz - az
-  const acx = cx - ax, acy = cy - ay, acz = cz - az
-  const apx = px - ax, apy = py - ay, apz = pz - az
-  const d1 = abx * apx + aby * apy + abz * apz
-  const d2 = acx * apx + acy * apy + acz * apz
-  let w0: number, w1: number, w2: number
-  if (d1 <= 0 && d2 <= 0) {
-    w0 = 1; w1 = 0; w2 = 0
-  } else {
-    const bpx = px - bx, bpy = py - by, bpz = pz - bz
-    const d3 = abx * bpx + aby * bpy + abz * bpz
-    const d4 = acx * bpx + acy * bpy + acz * bpz
-    if (d3 >= 0 && d4 <= d3) {
-      w0 = 0; w1 = 1; w2 = 0
-    } else {
-      const vc = d1 * d4 - d3 * d2
-      if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-        const v = d1 / (d1 - d3)
-        w0 = 1 - v; w1 = v; w2 = 0
-      } else {
-        const cpx = px - cx, cpy = py - cy, cpz = pz - cz
-        const d5 = abx * cpx + aby * cpy + abz * cpz
-        const d6 = acx * cpx + acy * cpy + acz * cpz
-        if (d6 >= 0 && d5 <= d6) {
-          w0 = 0; w1 = 0; w2 = 1
-        } else {
-          const vb = d5 * d2 - d1 * d6
-          if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-            const w = d2 / (d2 - d6)
-            w0 = 1 - w; w1 = 0; w2 = w
-          } else {
-            const va = d3 * d6 - d5 * d4
-            if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-              const w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
-              w0 = 0; w1 = 1 - w; w2 = w
-            } else {
-              const denom = 1 / (va + vb + vc)
-              const v = vb * denom
-              const w = vc * denom
-              w0 = 1 - v - w; w1 = v; w2 = w
-            }
-          }
-        }
-      }
-    }
-  }
-  const qx = w0 * ax + w1 * bx + w2 * cx
-  const qy = w0 * ay + w1 * by + w2 * cy
-  const qz = w0 * az + w1 * bz + w2 * cz
-  const dx = px - qx, dy = py - qy, dz = pz - qz
-  out.distanceSq = dx * dx + dy * dy + dz * dz
-  out.w0 = w0; out.w1 = w1; out.w2 = w2
+  out: RayHit,
+): boolean {
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az
+  const pvx = dy * e2z - dz * e2y
+  const pvy = dz * e2x - dx * e2z
+  const pvz = dx * e2y - dy * e2x
+  const det = e1x * pvx + e1y * pvy + e1z * pvz
+  if (Math.abs(det) <= 1e-12) return false
+  const invDet = 1 / det
+  const tvx = px - ax, tvy = py - ay, tvz = pz - az
+  const u = (tvx * pvx + tvy * pvy + tvz * pvz) * invDet
+  if (u < -1e-9 || u > 1 + 1e-9) return false
+  const qvx = tvy * e1z - tvz * e1y
+  const qvy = tvz * e1x - tvx * e1z
+  const qvz = tvx * e1y - tvy * e1x
+  const v = (dx * qvx + dy * qvy + dz * qvz) * invDet
+  if (v < -1e-9 || u + v > 1 + 1e-9) return false
+  out.t = (e2x * qvx + e2y * qvy + e2z * qvz) * invDet
+  out.w0 = 1 - u - v; out.w1 = u; out.w2 = v
+  return Number.isFinite(out.t)
 }
 
 interface SourceIndex {
@@ -392,8 +364,9 @@ function buildSourceIndex(
   return { grid, large, cellSize, degenerate, count }
 }
 
-interface NearestHit {
+interface SourceHit {
   index: number
+  /** Accepted ray distance along the receiver normal (0 = flush). */
   distance: number
   w0: number
   w1: number
@@ -401,47 +374,75 @@ interface NearestHit {
   ambiguous: boolean
 }
 
-function nearestSourceHit(
+/** Flush hits may land a rounding hair behind the receiver surface. */
+const RAY_T_MIN = -1e-6
+/** Competing-hit ordering/ambiguity epsilon, in ray-distance units. */
+const RAY_TIE_EPSILON = 1e-12
+const AMBIGUITY_T_EPSILON = 1e-6
+
+/**
+ * Receiver-facing ray-cast hit (8ya.4): cast from the receiver sample
+ * along its interpolated normal (unit `dir*`) and accept the first
+ * outward-facing source surface within `maxDistance`. A candidate is
+ * outward-facing when its interpolated source normal lies in the same
+ * hemisphere as the receiver normal (`dot > 0`); back-facing
+ * underside/contact faces (the entering side of a proud solid) are
+ * skipped, so rays pass through them to the visible exit surface.
+ * Competing hits resolve deterministically by (t, source index); a
+ * second outward-facing hit at ~the same t with a differing normal
+ * marks the sample ambiguous. Identical/near-equal overlapping hits
+ * agree and stay unambiguous.
+ */
+function raySourceHit(
   index: SourceIndex,
   positions: Float32Array,
   normals: Float32Array,
   px: number, py: number, pz: number,
+  dirx: number, diry: number, dirz: number,
   maxDistance: number,
-  scratch: ClosestHit,
+  scratch: RayHit,
   visited: Int32Array,
   stamp: number,
-  out: NearestHit,
+  out: SourceHit,
 ): boolean {
-  const maxSq = maxDistance * maxDistance
   let bestIndex = -1
-  let bestSq = Number.POSITIVE_INFINITY
+  let bestT = Number.POSITIVE_INFINITY
   let bestW0 = 0, bestW1 = 0, bestW2 = 0
   let secondIndex = -1
-  let secondSq = Number.POSITIVE_INFINITY
+  let secondT = Number.POSITIVE_INFINITY
   let secondW0 = 0, secondW1 = 0, secondW2 = 0
+
+  const better = (t: number, i: number, otherT: number, otherIndex: number): boolean =>
+    t < otherT - RAY_TIE_EPSILON ||
+    (Math.abs(t - otherT) <= RAY_TIE_EPSILON && (otherIndex < 0 || i < otherIndex))
 
   const consider = (i: number): void => {
     if (visited[i] === stamp) return
     visited[i] = stamp
     const b = i * 9
-    closestPointOnTriangle(
-      px, py, pz,
+    const hit = rayTriangle(
+      px, py, pz, dirx, diry, dirz,
       positions[b]!, positions[b + 1]!, positions[b + 2]!,
       positions[b + 3]!, positions[b + 4]!, positions[b + 5]!,
       positions[b + 6]!, positions[b + 7]!, positions[b + 8]!,
       scratch,
     )
-    if (scratch.distanceSq > maxSq) return
-    if (
-      scratch.distanceSq < bestSq - 1e-12 ||
-      (Math.abs(scratch.distanceSq - bestSq) <= 1e-12 && (bestIndex < 0 || i < bestIndex))
-    ) {
-      secondIndex = bestIndex; secondSq = bestSq
+    if (!hit || scratch.t < RAY_T_MIN || scratch.t > maxDistance + 1e-9) return
+    const snx = scratch.w0 * normals[b]! + scratch.w1 * normals[b + 3]! + scratch.w2 * normals[b + 6]!
+    const sny = scratch.w0 * normals[b + 1]! + scratch.w1 * normals[b + 4]! + scratch.w2 * normals[b + 7]!
+    const snz = scratch.w0 * normals[b + 2]! + scratch.w1 * normals[b + 5]! + scratch.w2 * normals[b + 8]!
+    const sl = Math.hypot(snx, sny, snz)
+    if (!(sl > 1e-12)) return
+    // Same-hemisphere facing test against the receiver normal.
+    if ((snx * dirx + sny * diry + snz * dirz) / sl <= 0) return
+    const t = scratch.t
+    if (better(t, i, bestT, bestIndex)) {
+      secondIndex = bestIndex; secondT = bestT
       secondW0 = bestW0; secondW1 = bestW1; secondW2 = bestW2
-      bestIndex = i; bestSq = scratch.distanceSq
+      bestIndex = i; bestT = t
       bestW0 = scratch.w0; bestW1 = scratch.w1; bestW2 = scratch.w2
-    } else if (scratch.distanceSq < secondSq) {
-      secondIndex = i; secondSq = scratch.distanceSq
+    } else if (better(t, i, secondT, secondIndex)) {
+      secondIndex = i; secondT = t
       secondW0 = scratch.w0; secondW1 = scratch.w1; secondW2 = scratch.w2
     }
   }
@@ -467,10 +468,10 @@ function nearestSourceHit(
 
   if (bestIndex < 0) return false
   out.index = bestIndex
-  out.distance = Math.sqrt(bestSq)
+  out.distance = Math.max(0, bestT)
   out.w0 = bestW0; out.w1 = bestW1; out.w2 = bestW2
   out.ambiguous = false
-  if (secondIndex >= 0 && Math.sqrt(secondSq) <= out.distance + 1e-6) {
+  if (secondIndex >= 0 && secondT <= bestT + AMBIGUITY_T_EPSILON) {
     const bb = bestIndex * 9
     const sb = secondIndex * 9
     const bnx = bestW0 * normals[bb]! + bestW1 * normals[bb + 3]! + bestW2 * normals[bb + 6]!
@@ -562,8 +563,8 @@ export function bakeNormalsKernel(
   const index = buildSourceIndex(request.sourcePositions, distance)
   const visited = new Int32Array(Math.max(1, index.count))
   let stamp = 0
-  const scratch: ClosestHit = { distanceSq: 0, w0: 0, w1: 0, w2: 0 }
-  const hit: NearestHit = { index: -1, distance: 0, w0: 0, w1: 0, w2: 0, ambiguous: false }
+  const scratch: RayHit = { t: 0, w0: 0, w1: 0, w2: 0 }
+  const hit: SourceHit = { index: -1, distance: 0, w0: 0, w1: 0, w2: 0, ambiguous: false }
   const usedSource = new Uint8Array(Math.max(1, index.count))
   const ambiguousSource = new Uint8Array(Math.max(1, index.count))
   let ambiguousTotal = 0
@@ -709,14 +710,22 @@ export function bakeNormalsKernel(
                   continue
                 }
               }
+              // Interpolated receiver corner normal: the ray-cast
+              // direction (8ya.4) and the tangent frame's N.
+              let rnx = bw0 * n0x + bw1 * n1x + bw2 * n2x
+              let rny = bw0 * n0y + bw1 * n1y + bw2 * n2y
+              let rnz = bw0 * n0z + bw1 * n1z + bw2 * n2z
+              const rl = Math.hypot(rnx, rny, rnz)
+              if (rl > 1e-12) { rnx /= rl; rny /= rl; rnz /= rl } else { rnx = gnx; rny = gny; rnz = gnz }
+
               stamp += 1
               if (stamp >= 2_000_000_000) {
                 visited.fill(0)
                 stamp = 1
               }
-              const found = nearestSourceHit(
+              const found = raySourceHit(
                 index, request.sourcePositions, request.sourceNormals,
-                wx, wy, wz, distance, scratch, visited, stamp, hit,
+                wx, wy, wz, rnx, rny, rnz, distance, scratch, visited, stamp, hit,
               )
               if (!found) {
                 if (isDifferentOwner && accum.hit[texel] === 1) {
@@ -737,12 +746,6 @@ export function bakeNormalsKernel(
               const sl = Math.hypot(snx, sny, snz)
               if (!(sl > 1e-12)) continue
               snx /= sl; sny /= sl; snz /= sl
-
-              let rnx = bw0 * n0x + bw1 * n1x + bw2 * n2x
-              let rny = bw0 * n0y + bw1 * n1y + bw2 * n2y
-              let rnz = bw0 * n0z + bw1 * n1z + bw2 * n2z
-              const rl = Math.hypot(rnx, rny, rnz)
-              if (rl > 1e-12) { rnx /= rl; rny /= rl; rnz /= rl } else { rnx = gnx; rny = gny; rnz = gnz }
 
               const dotNT = rnx * rawTx + rny * rawTy + rnz * rawTz
               let tx = rawTx - rnx * dotNT

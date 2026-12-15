@@ -370,6 +370,167 @@ describe('bakeNormalsKernel', () => {
   })
 })
 
+describe('receiver-facing ray-cast projection (8ya.4)', () => {
+  /** Closed beveled stud: bottom (2 tris, -Z), 4 bevels (8 tris), top (2 tris, +Z). */
+  function studSource(): { positions: Float32Array; normals: Float32Array } {
+    const b = 0.4, t = 0.25, zb = 0, zt = 0.18
+    const faces: Array<{ p: V3[]; n: V3 }> = []
+    const quad = (p: V3[], n: V3) => faces.push({ p, n })
+    // Bottom facing down (contact underside).
+    quad([[-b, -b, zb], [b, -b, zb], [b, b, zb]], [0, 0, -1])
+    quad([[-b, -b, zb], [b, b, zb], [-b, b, zb]], [0, 0, -1])
+    const bevel = (axis: 'x' | 'y', sign: 1 | -1) => {
+      const n: V3 = axis === 'x' ? [sign * 0.64, 0, 0.77] : [0, sign * 0.64, 0.77]
+      const c = (s: number, u: number, z: number): V3 =>
+        axis === 'x' ? [sign * s, u, z] : [u, sign * s, z]
+      quad([c(b, -b, zb), c(t, -t, zt), c(t, t, zt)], n)
+      quad([c(b, -b, zb), c(t, t, zt), c(b, b, zb)], n)
+    }
+    bevel('x', -1); bevel('x', 1); bevel('y', -1); bevel('y', 1)
+    quad([[-t, -t, zt], [t, -t, zt], [t, t, zt]], [0, 0, 1])
+    quad([[-t, -t, zt], [t, t, zt], [-t, t, zt]], [0, 0, 1])
+    const positions: number[] = []
+    const normals: number[] = []
+    for (const tri of faces) {
+      for (const p of tri.p) positions.push(...p)
+      for (let i = 0; i < 3; i += 1) normals.push(...tri.n)
+    }
+    return { positions: new Float32Array(positions), normals: new Float32Array(normals) }
+  }
+
+  function studRequest(overrides?: Partial<NormalBakeKernelRequest>): NormalBakeKernelRequest {
+    const source = studSource()
+    return makeRequest({
+      sourcePositions: source.positions,
+      sourceNormals: source.normals,
+      projectionDistance: 0.6,
+      reportSourceUsage: true,
+      ...overrides,
+    })
+  }
+
+  it('bakes the visible top/bevel of a proud stud, never its underside', () => {
+    const result = bakeNormalsKernel(studRequest())
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const page = result.pages[0]!
+    // Center texel over the flat top: top normal +Z == receiver normal.
+    expect(texel(page.pixels, 8, 8)).toEqual([128, 128, 255])
+    // West bevel texel: normal tilts -X/+Z (R small, B high) — an
+    // underside hit would encode B < 128 (downward normal).
+    const west = texel(page.pixels, 6, 8)
+    expect(west[0]).toBeLessThan(110)
+    expect(west[2]).toBeGreaterThan(170)
+    // Bottom tris (0,1) never the accepted hit; top tris (10,11) are.
+    const used = result.usedSourceTriangleIndices ?? []
+    expect(used).not.toContain(0)
+    expect(used).not.toContain(1)
+    expect(used).toContain(10)
+    expect(used).toContain(11)
+    // Only seam/corner samples (bevel-to-bevel edges at equal t) may
+    // compete; the stud body itself never does.
+    expect(result.ambiguousSamples).toBeLessThanOrEqual(16)
+  })
+
+  it('ignores a back-facing-only source plate (no hit, source unused)', () => {
+    const positions = new Float32Array([
+      -0.5, -0.5, 0.2, 0.5, 0.5, 0.2, 0.5, -0.5, 0.2,
+      -0.5, -0.5, 0.2, -0.5, 0.5, 0.2, 0.5, 0.5, 0.2,
+    ])
+    const normals = new Float32Array(18)
+    for (let i = 2; i < normals.length; i += 3) normals[i] = -1
+    const result = bakeNormalsKernel(studRequest({
+      sourcePositions: positions,
+      sourceNormals: normals,
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.pages[0]!.stats.hitTexels).toBe(0)
+    expect(result.sourceTrianglesUsed).toBe(0)
+    expect(texel(result.pages[0]!.pixels, 8, 8)).toEqual([128, 128, 255])
+  })
+
+  it('accepts the first outward-facing hit in a stacked pair, without ambiguity', () => {
+    // Flat plate at z=0.1 (index 0,1) in front of a tilted plate at
+    // z=0.3 (index 2,3): the first outward-facing hit along the ray
+    // (smallest t) wins deterministically; the plate behind it is
+    // occluded, not ambiguous (different t).
+    const positions = new Float32Array([
+      -0.5, -0.5, 0.1, 0.5, -0.5, 0.1, 0.5, 0.5, 0.1,
+      -0.5, -0.5, 0.1, 0.5, 0.5, 0.1, -0.5, 0.5, 0.1,
+      -0.5, -0.5, 0.3, 0.5, -0.5, 0.3, 0.5, 0.5, 0.3,
+      -0.5, -0.5, 0.3, 0.5, 0.5, 0.3, -0.5, 0.5, 0.3,
+    ])
+    const s = Math.SQRT1_2
+    const normals = new Float32Array([
+      0, 0, 1, 0, 0, 1, 0, 0, 1,
+      0, 0, 1, 0, 0, 1, 0, 0, 1,
+      -s, 0, s, -s, 0, s, -s, 0, s,
+      -s, 0, s, -s, 0, s, -s, 0, s,
+    ])
+    const result = bakeNormalsKernel(studRequest({
+      sourcePositions: positions,
+      sourceNormals: normals,
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // Flat plate normal == receiver normal over the whole footprint.
+    expect(texel(result.pages[0]!.pixels, 8, 8)).toEqual([128, 128, 255])
+    const used = result.usedSourceTriangleIndices ?? []
+    expect(used).toEqual(expect.arrayContaining([0, 1]))
+    expect(used).not.toContain(2)
+    expect(used).not.toContain(3)
+    expect(result.ambiguousSamples).toBe(0)
+  })
+
+  it('marks coplanar competing facing hits with differing normals ambiguous', () => {
+    // Two identical-footprint plates at the same z: flat (0,1) and
+    // tilted -X (2,3). Same ray t -> ambiguous samples.
+    const positions = new Float32Array([
+      -0.5, -0.5, 0.2, 0.5, -0.5, 0.2, 0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, 0.5, 0.2, -0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, -0.5, 0.2, 0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, 0.5, 0.2, -0.5, 0.5, 0.2,
+    ])
+    const s = Math.SQRT1_2
+    const normals = new Float32Array([
+      0, 0, 1, 0, 0, 1, 0, 0, 1,
+      0, 0, 1, 0, 0, 1, 0, 0, 1,
+      -s, 0, s, -s, 0, s, -s, 0, s,
+      -s, 0, s, -s, 0, s, -s, 0, s,
+    ])
+    const result = bakeNormalsKernel(studRequest({
+      sourcePositions: positions,
+      sourceNormals: normals,
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.ambiguousSamples).toBeGreaterThan(0)
+    expect(result.pages[0]!.stats.ambiguousSamples).toBeGreaterThan(0)
+    // Deterministic tie-break: lower index (flat plate) is accepted.
+    expect(texel(result.pages[0]!.pixels, 8, 8)).toEqual([128, 128, 255])
+  })
+
+  it('agrees on identical overlapping facing hits (not ambiguous)', () => {
+    const positions = new Float32Array([
+      -0.5, -0.5, 0.2, 0.5, -0.5, 0.2, 0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, 0.5, 0.2, -0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, -0.5, 0.2, 0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, 0.5, 0.2, -0.5, 0.5, 0.2,
+    ])
+    const normals = new Float32Array(36)
+    for (let i = 2; i < normals.length; i += 3) normals[i] = 1
+    const result = bakeNormalsKernel(studRequest({
+      sourcePositions: positions,
+      sourceNormals: normals,
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.ambiguousSamples).toBe(0)
+    expect(texel(result.pages[0]!.pixels, 8, 8)).toEqual([128, 128, 255])
+  })
+})
+
 describe('runNormalBake (fake worker)', () => {
   function fakeWorker(respond: (request: NormalBakeKernelRequest) => unknown) {
     const state = { terminated: 0, messages: [] as unknown[] }

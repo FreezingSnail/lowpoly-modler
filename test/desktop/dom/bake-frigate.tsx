@@ -30,6 +30,7 @@ declare global {
 const params = new URLSearchParams(location.search)
 const MODE = params.get('mode') ?? 'full'
 const PROJECTION_DISTANCE = Number(params.get('proj') ?? '1.5')
+const SUPERSAMPLE = params.get('ss') !== null ? Number(params.get('ss')) : undefined
 const WIDTH = 512
 const HEIGHT = 512
 
@@ -251,6 +252,7 @@ async function run(): Promise<void> {
     const started = bakeCall({
       action: 'start', baseRevision: pin, sourcePartIds, receiverFaceIds,
       projectionDistance: PROJECTION_DISTANCE, normalStrength: 1,
+      ...(SUPERSAMPLE !== undefined ? { supersample: SUPERSAMPLE } : {}),
     })
     check(started.ok === true && typeof started.jobId === 'string', `${side} start ok (${JSON.stringify(started).slice(0, 300)})`)
     const jobId = started.jobId as string
