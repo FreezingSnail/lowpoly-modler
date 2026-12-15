@@ -16,9 +16,15 @@
  *   materials, per-face for anonymous ones, M3) and the image bytes stay
  *   pristine and shared across tints. Factor alpha rides the mapped face's
  *   base-colour alpha, as before.
+ * - A supported normal binding (see `gltfNormals`) rides the same page as a
+ *   `png` normal layer with the glTF scale as strength; base+normal+strength
+ *   form the joint page identity, so shared colour with divergent normals
+ *   splits into distinct pages. Normal-only materials get a neutral white
+ *   page at the normal image's dimensions. Unsupported bindings warn once
+ *   per material and are skipped without blocking the colour page.
  *
- * Images are reused within one import when the same source image is referenced
- * with a compatible tint. Generated texture ids derive from the caller's fresh
+ * Images are reused within one import when the same joint binding is referenced
+ * again. Generated texture ids derive from the caller's fresh
  * import id prefix, so separate imports never share texture identities.
  */
 
@@ -41,6 +47,14 @@ import type {
   ConvertedGltfScene,
   GltfFaceAppearance,
 } from './gltfScene'
+import {
+  buildImportedNormalMap,
+  classifyImportedNormalBinding,
+  jointTextureBindingKey,
+  neutralNormalOnlyColorPixels,
+  resolveGltfNormalScale,
+  type NormalBindingClassification,
+} from './gltfNormals'
 
 const WHITE_FACTOR: readonly [number, number, number, number] = [1, 1, 1, 1]
 /** Float32 drift accepted at the image edge before clamping to 0 or 1. */
@@ -71,6 +85,10 @@ export interface GltfMaterialImportStats {
   tintBakedTextureCount: number
   /** Face references that reused an existing texture in this import. */
   reusedImageFaceCount: number
+  /** Texture records carrying a retained normal layer. */
+  normalTextureCount: number
+  /** Normal-only records whose colour page is the neutral page. */
+  normalOnlyTextureCount: number
 }
 
 export interface GltfMaterialImportSuccess {
@@ -104,12 +122,20 @@ interface DecodedImagePixels {
 
 interface ImageRequest {
   key: string
-  image: GltfSourceImageMetadata
+  /** Base-colour image, or null for a normal-only (neutral-page) binding. */
+  baseImage: GltfSourceImageMetadata | null
+  /** Retained normal binding riding this page, when supported. */
+  normal: { image: GltfSourceImageMetadata; strength: number } | null
   texture: Texture | null
   tint: readonly [number, number, number, number]
   materialName: string
   ownerPartId: string
   tintBaked: boolean
+}
+
+interface ResolvedNormalBinding {
+  declared: boolean
+  classification: NormalBindingClassification
 }
 
 function describeError(error: unknown): string {
@@ -440,6 +466,65 @@ function textureIdFor(index: number): string {
 }
 
 /**
+ * Resolve the normal binding declared by one appearance's source material
+ * (7t3.7). Metadata-driven: the intake embeds the resolved normal image
+ * on the material record, so no scene-level image list is needed here.
+ */
+function resolveNormalBinding(
+  appearance: GltfFaceAppearance,
+  hasUvs: boolean,
+): ResolvedNormalBinding {
+  const material = appearance.sourceMaterial
+  const declared =
+    material !== null &&
+    (material.normalTextureIndex != null ||
+      material.normalImageIndex != null ||
+      material.normalImage != null ||
+      material.textureSlots.includes('normal'))
+  if (!declared || material === null) {
+    return {
+      declared: false,
+      classification: { supported: false, reason: '' },
+    }
+  }
+  const classification = classifyImportedNormalBinding({
+    materialName:
+      material.name ??
+      `Material ${appearance.sourceMaterialIndex ?? ''}`.trim(),
+    unlit: material.unlit === true,
+    hasUvs,
+    normalImage: material.normalImage ?? null,
+    baseImage: appearance.sourceImage,
+    normalTexCoord: material.normalTexCoord,
+    baseTexCoord: material.baseColorTexCoord,
+    normalHasTextureTransform: material.normalHasTextureTransform === true,
+    baseHasTextureTransform:
+      material.baseColorHasTextureTransform === true,
+    scaleResolution:
+      material.normalScaleInvalid === true
+        ? { ...resolveGltfNormalScale(material.normalScale), invalid: true }
+        : resolveGltfNormalScale(material.normalScale),
+    scaleClampedAtIntake: material.normalScaleClamped === true,
+  })
+  return { declared: true, classification }
+}
+
+function jointKeyFor(
+  appearance: GltfFaceAppearance,
+  binding: ResolvedNormalBinding,
+): string {
+  const supported =
+    binding.declared && binding.classification.supported
+      ? binding.classification
+      : null
+  return jointTextureBindingKey({
+    baseImageIndex: appearance.sourceImage?.index ?? null,
+    normalImageIndex: supported?.image.index ?? null,
+    strength: supported?.strength ?? null,
+  })
+}
+
+/**
  * Turn the appearance descriptors from `convertGltfScene` into editable faces
  * and texture records. Returns a failure result rather than throwing so the
  * caller can report the complete set of import problems.
@@ -461,34 +546,75 @@ export async function importGltfMaterials(
   const warnings: GltfImportWarning[] = [...scene.warnings]
   const errors: GltfImportIssue[] = []
   const appearanceByFace = new Map<string, GltfFaceAppearance>()
+  const bindingByFace = new Map<string, ResolvedNormalBinding>()
   const requests = new Map<string, ImageRequest>()
   const requestOrder: string[] = []
 
   for (const appearance of scene.appearances) {
     appearanceByFace.set(appearance.faceId, appearance)
 
-    if (appearance.sourceImage === null) {
-      continue
-    }
-
-    if (appearance.uvs === null) {
+    // 7t3.7: resolve base + normal jointly per appearance. Unsupported
+    // normal bindings warn once (deduped) and never block the base page.
+    const binding = resolveNormalBinding(appearance, appearance.uvs !== null)
+    bindingByFace.set(appearance.faceId, binding)
+    const materialPath =
+      appearance.sourceMaterialIndex === null
+        ? undefined
+        : `materials[${appearance.sourceMaterialIndex}]`
+    if (binding.declared && !binding.classification.supported) {
       addWarning(warnings, {
         code: 'simplified-material',
-        message: `Material "${appearance.sourceMaterial?.name ?? appearance.sourceMaterialIndex ?? appearance.partId}" uses an image without UVs; the face keeps its solid base colour.`,
-        path: appearance.sourceMaterialIndex === null
-          ? undefined
-          : `materials[${appearance.sourceMaterialIndex}]`,
+        message: binding.classification.reason,
+        path: materialPath,
       })
+    } else if (
+      binding.declared &&
+      binding.classification.supported &&
+      binding.classification.scaleWarning !== null
+    ) {
+      addWarning(warnings, {
+        code: 'simplified-material',
+        message: binding.classification.scaleWarning,
+        path: materialPath,
+      })
+    }
+
+    const supportedNormal =
+      binding.declared && binding.classification.supported
+        ? binding.classification
+        : null
+
+    if (appearance.uvs === null) {
+      if (appearance.sourceImage !== null) {
+        addWarning(warnings, {
+          code: 'simplified-material',
+          message: `Material "${appearance.sourceMaterial?.name ?? appearance.sourceMaterialIndex ?? appearance.partId}" uses an image without UVs; the face keeps its solid base colour.`,
+          path: materialPath,
+        })
+      }
       continue
     }
 
-    // M3: one pristine texture record per source image, shared across
-    // tints; per-material tints ride records/faces as mapTint instead.
-    const key = `${appearance.sourceImage.index}`
+    if (appearance.sourceImage === null && supportedNormal === null) {
+      continue
+    }
+
+    // M3 + 7t3.7: one pristine texture record per joint (base, normal,
+    // strength) binding, shared across tints; tints ride records/faces
+    // as mapTint instead. Shared colour with divergent normals splits
+    // into distinct pages here.
+    const key = jointKeyFor(appearance, binding)
     if (!requests.has(key)) {
       requests.set(key, {
         key,
-        image: appearance.sourceImage,
+        baseImage: appearance.sourceImage,
+        normal:
+          supportedNormal === null
+            ? null
+            : {
+                image: supportedNormal.image as GltfSourceImageMetadata,
+                strength: supportedNormal.strength,
+              },
         texture: appearance.texture,
         tint: materialFactor(appearance),
         materialName:
@@ -504,69 +630,107 @@ export async function importGltfMaterials(
   const textures: TextureRecord[] = []
   const textureByRequest = new Map<string, TextureRecord>()
   let tintBakedTextureCount = 0
+  let normalTextureCount = 0
+  let normalOnlyTextureCount = 0
 
   for (const key of requestOrder) {
     const request = requests.get(key)!
-    const expectedLength =
-      request.image.width * request.image.height * 4
+    // Page dimensions come from the base image, or from the normal image
+    // for a normal-only material (neutral page at the normal's size).
+    const pageImage = request.baseImage ?? request.normal?.image
+    if (pageImage === undefined) {
+      continue
+    }
+    const expectedLength = pageImage.width * pageImage.height * 4
 
     let decoded: DecodedImagePixels
-    try {
-      const supplied =
-        options.readImage === undefined
-          ? await defaultPixelsFor(request.image, request.texture)
-          : await imageResult(
-              options.readImage(request.image, request.texture),
-              request.image,
-            )
-      decoded = supplied
-    } catch (error) {
-      errors.push(
-        issue(
-          'invalid-resource',
-          `Could not read imported image "${request.image.name}": ${describeError(error)}`,
-          request.image.uri ?? request.image.name,
-        ),
-      )
-      continue
-    }
+    if (request.baseImage !== null) {
+      try {
+        const supplied =
+          options.readImage === undefined
+            ? await defaultPixelsFor(request.baseImage, request.texture)
+            : await imageResult(
+                options.readImage(request.baseImage, request.texture),
+                request.baseImage,
+              )
+        decoded = supplied
+      } catch (error) {
+        errors.push(
+          issue(
+            'invalid-resource',
+            `Could not read imported image "${request.baseImage.name}": ${describeError(error)}`,
+            request.baseImage.uri ?? request.baseImage.name,
+          ),
+        )
+        continue
+      }
 
-    if (
-      decoded.width !== request.image.width ||
-      decoded.height !== request.image.height
-    ) {
-      errors.push(
-        issue(
-          'invalid-resource',
-          `Imported image "${request.image.name}" decoded to ${decoded.width}x${decoded.height}; the manifest declares ${request.image.width}x${request.image.height}.`,
-          request.image.uri ?? request.image.name,
-        ),
-      )
-      continue
-    }
+      if (
+        decoded.width !== request.baseImage.width ||
+        decoded.height !== request.baseImage.height
+      ) {
+        errors.push(
+          issue(
+            'invalid-resource',
+            `Imported image "${request.baseImage.name}" decoded to ${decoded.width}x${decoded.height}; the manifest declares ${request.baseImage.width}x${request.baseImage.height}.`,
+            request.baseImage.uri ?? request.baseImage.name,
+          ),
+        )
+        continue
+      }
 
-    if (decoded.pixels.length !== expectedLength) {
-      errors.push(
-        issue(
-          'invalid-resource',
-          `Imported image "${request.image.name}" produced ${decoded.pixels.length} RGBA bytes; expected ${expectedLength} for ${request.image.width}x${request.image.height}.`,
-          request.image.uri ?? request.image.name,
-        ),
-      )
-      continue
+      if (decoded.pixels.length !== expectedLength) {
+        errors.push(
+          issue(
+            'invalid-resource',
+            `Imported image "${request.baseImage.name}" produced ${decoded.pixels.length} RGBA bytes; expected ${expectedLength} for ${request.baseImage.width}x${request.baseImage.height}.`,
+            request.baseImage.uri ?? request.baseImage.name,
+          ),
+        )
+        continue
+      }
+    } else {
+      decoded = {
+        width: pageImage.width,
+        height: pageImage.height,
+        pixels: neutralNormalOnlyColorPixels(pageImage.width, pageImage.height),
+      }
     }
 
     const pixels = decoded.pixels.slice()
+
+    // Retained normal layer: validated again against the page size so a
+    // corrupt/mismatched source can never publish a partial record.
+    let normalMap: TextureRecord['normalMap']
+    if (request.normal !== null) {
+      try {
+        normalMap = buildImportedNormalMap(request.normal.image, pageImage, request.normal.strength)
+      } catch (error) {
+        errors.push(
+          issue(
+            'invalid-resource',
+            `Could not retain normal image "${request.normal.image.name}": ${describeError(error)}`,
+            request.normal.image.uri ?? request.normal.image.name,
+          ),
+        )
+        continue
+      }
+      normalTextureCount += 1
+      if (request.baseImage === null) {
+        normalOnlyTextureCount += 1
+      }
+    }
 
     const id = `${prefix}-${textureIdFor(textures.length + 1)}`
     const record: TextureRecord = {
       id,
       ownerPartId: request.ownerPartId,
-      width: request.image.width,
-      height: request.image.height,
+      width: pageImage.width,
+      height: pageImage.height,
       pixels,
       kind: 'imported',
-      source: importedSource(request.image),
+      source: importedSource(pageImage),
+      ...(normalMap !== undefined ? { normalMap } : {}),
     }
     textures.push(record)
     textureByRequest.set(key, record)
@@ -582,6 +746,8 @@ export async function importGltfMaterials(
     textureCount: textures.length,
     tintBakedTextureCount,
     reusedImageFaceCount: 0,
+    normalTextureCount,
+    normalOnlyTextureCount,
   }
 
   const usedRequests = new Set<string>()
@@ -669,12 +835,12 @@ export async function importGltfMaterials(
       }
 
       const factor = materialFactor(appearance)
-      const key =
-        appearance.sourceImage === null
-          ? null
-          : `${appearance.sourceImage.index}`
-      const texture =
-        key === null ? undefined : textureByRequest.get(key)
+      const binding = bindingByFace.get(face.id) ?? {
+        declared: false,
+        classification: { supported: false as const, reason: '' },
+      }
+      const key = jointKeyFor(appearance, binding)
+      const texture = textureByRequest.get(key)
 
       const boundMaterialId = materialIdFor(appearance)
       const bindingFields = {
@@ -715,7 +881,7 @@ export async function importGltfMaterials(
         ...(face.smoothShading === true ? { smoothShading: true as const } : {}),
       }
 
-      if (key === null || texture === undefined || appearance.uvs === null) {
+      if (texture === undefined || appearance.uvs === null) {
         stats.solidFaceCount += 1
         return {
           id: face.id,

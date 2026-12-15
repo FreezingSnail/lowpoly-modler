@@ -121,6 +121,8 @@ function importedModel(parts: readonly PartRecord[]): ImportedModel {
       textureCount: 0,
       tintBakedTextureCount: 0,
       reusedImageFaceCount: 0,
+      normalTextureCount: 0,
+      normalOnlyTextureCount: 0,
     },
   }
 }

@@ -36,6 +36,7 @@ import {
   GLTFLoader,
   type GLTF,
 } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { resolveGltfNormalScale } from './gltfNormals'
 
 /** Minimal browser file shape; `File` satisfies this interface. */
 export interface GltfImportFile {
@@ -165,6 +166,26 @@ export interface GltfSourceMaterialMetadata {
   roughnessFactor: number
   /** Material map slots present on the source material. */
   textureSlots: readonly string[]
+  /**
+   * Normal binding retained for import (7t3.7). All fields are optional so
+   * hand-built metadata keeps compiling; absent means no declared normal.
+   * `normalScale` is already resolved onto the document range [0, 4] —
+   * `normalScaleClamped` records that the declared value was adjusted.
+   */
+  normalTextureIndex?: number | null
+  normalImageIndex?: number | null
+  /** Resolved metadata (including retained bytes) of the normal image. */
+  normalImage?: GltfSourceImageMetadata | null
+  normalScale?: number | null
+  normalScaleExplicit?: boolean
+  normalScaleClamped?: boolean
+  /** Declared scale was present but not a finite number (default applied). */
+  normalScaleInvalid?: boolean
+  /** texCoord of each binding: omitted → 0, valid → value, present-but-invalid → null. */
+  baseColorTexCoord?: number | null
+  normalTexCoord?: number | null
+  baseColorHasTextureTransform?: boolean
+  normalHasTextureTransform?: boolean
 }
 
 export interface GltfSourceImageMetadata {
@@ -1248,9 +1269,11 @@ function scanConversionFeatures(
     const pbr = isRecord(material.pbrMetallicRoughness)
       ? material.pbrMetallicRoughness
       : {}
+    // 7t3.7: supported normal bindings are retained by the material
+    // importer, so a normal map alone never triggers this warning.
+    // Unsupported normal bindings get one targeted warning there.
     const simplifiedMaps = [
       pbr.metallicRoughnessTexture,
-      material.normalTexture,
       material.occlusionTexture,
       material.emissiveTexture,
     ].filter((value) => value !== undefined)
@@ -2190,17 +2213,38 @@ async function readImages(
   return { metadata, external }
 }
 
-function readTextureImageIndex(
+interface TextureInfoDetails {
+  textureIndex: number | null
+  imageIndex: number | null
+  /** Omitted texCoord → 0; valid → value; present-but-invalid → null. */
+  texCoord: number | null
+  hasTextureTransform: boolean
+}
+
+function readTextureInfoDetails(
   json: JsonObject,
   textureInfo: unknown,
-): { textureIndex: number | null; imageIndex: number | null } {
+): TextureInfoDetails {
   if (!isRecord(textureInfo)) {
-    return { textureIndex: null, imageIndex: null }
+    return {
+      textureIndex: null,
+      imageIndex: null,
+      texCoord: 0,
+      hasTextureTransform: false,
+    }
   }
+
+  const texCoord =
+    textureInfo.texCoord === undefined
+      ? 0
+      : asNonNegativeInteger(textureInfo.texCoord)
+  const hasTextureTransform =
+    isRecord(textureInfo.extensions) &&
+    textureInfo.extensions.KHR_texture_transform !== undefined
 
   const textureIndex = asNonNegativeInteger(textureInfo.index)
   if (textureIndex === null) {
-    return { textureIndex: null, imageIndex: null }
+    return { textureIndex: null, imageIndex: null, texCoord, hasTextureTransform }
   }
 
   const textures = asArray(json.textures)
@@ -2208,7 +2252,7 @@ function readTextureImageIndex(
   const imageIndex = isRecord(texture)
     ? asNonNegativeInteger(texture.source)
     : null
-  return { textureIndex, imageIndex }
+  return { textureIndex, imageIndex, texCoord, hasTextureTransform }
 }
 
 /** Valid emissiveFactor triple (3 finite components in [0,1]), else null. */
@@ -2268,11 +2312,25 @@ function readMaterials(
       asFiniteNumber(factor[3]) ?? 1,
     ]
 
-    const base = readTextureImageIndex(json, pbr.baseColorTexture)
+    const base = readTextureInfoDetails(json, pbr.baseColorTexture)
     const baseImage =
       base.imageIndex === null
         ? null
         : imagesByIndex.get(base.imageIndex) ?? null
+
+    const normal = readTextureInfoDetails(json, material.normalTexture)
+    const normalImage =
+      normal.imageIndex === null
+        ? null
+        : imagesByIndex.get(normal.imageIndex) ?? null
+    const normalScaleResolution =
+      material.normalTexture === undefined
+        ? null
+        : resolveGltfNormalScale(
+            isRecord(material.normalTexture)
+              ? material.normalTexture.scale
+              : undefined,
+          )
 
     const textureSlots: string[] = []
     if (pbr.baseColorTexture !== undefined) textureSlots.push('baseColor')
@@ -2315,6 +2373,21 @@ function readMaterials(
       metallicFactor: asFiniteNumber(pbr.metallicFactor) ?? 1,
       roughnessFactor: asFiniteNumber(pbr.roughnessFactor) ?? 1,
       textureSlots,
+      normalTextureIndex: normal.textureIndex,
+      normalImageIndex: normal.imageIndex,
+      normalImage,
+      normalScale:
+        normalScaleResolution === null ? null : normalScaleResolution.strength,
+      normalScaleExplicit: normalScaleResolution?.explicit ?? false,
+      normalScaleClamped:
+        normalScaleResolution === null
+          ? false
+          : normalScaleResolution.clamped || normalScaleResolution.invalid,
+      normalScaleInvalid: normalScaleResolution?.invalid ?? false,
+      baseColorTexCoord: base.texCoord,
+      normalTexCoord: normal.texCoord,
+      baseColorHasTextureTransform: base.hasTextureTransform,
+      normalHasTextureTransform: normal.hasTextureTransform,
     }
   })
 }
