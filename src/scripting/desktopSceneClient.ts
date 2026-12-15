@@ -50,6 +50,7 @@ export interface SceneRequestEvent {
     | 'openProject'
     | 'importModel'
     | 'insertComponent'
+    | 'assignNormalMap'
     | 'bakeNormals'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
@@ -70,6 +71,8 @@ export interface SceneRequestEvent {
   importModel?: Record<string, unknown>
   /** Revision-pinned async component-insert request forwarded unchanged. */
   insertComponent?: Record<string, unknown>
+  /** Revision-pinned async normal-map PNG pick request forwarded unchanged. */
+  assignNormalMap?: Record<string, unknown>
   /** Normal-bake job action forwarded unchanged (8ya.2). */
   bake?: Record<string, unknown>
   expiresAt: number
@@ -496,6 +499,19 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(inserted),
         }
+      } else if (request.action === 'assignNormalMap') {
+        if (request.assignNormalMap === undefined) {
+          replyAttention(request, 'The assign normal map request has no arguments.')
+          return
+        }
+        const assigned = await api.assignNormalMap(request.assignNormalMap)
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(assigned),
+        }
       } else if (request.action === 'bakeNormals') {
         if (request.bake === undefined) {
           replyAttention(request, 'The bake request has no arguments.')
@@ -619,6 +635,12 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'insert-component-failed',
           message: 'The renderer could not insert the component.',
+        }
+      } else if (request.action === 'assignNormalMap') {
+        result = {
+          kind: 'error',
+          code: 'assign-normal-map-failed',
+          message: 'The renderer could not assign the normal map.',
         }
       } else if (request.action === 'bakeNormals') {
         result = {

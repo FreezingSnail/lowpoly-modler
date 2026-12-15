@@ -60,6 +60,28 @@ export async function openProjectFileDesktop(
   )
 }
 
+/**
+ * Show the native PNG picker and return the picked file's display name
+ * and raw bytes without decoding them (the MCP `assign_normal_map`
+ * picker hook). The picked file never becomes the active project
+ * destination. `null` means the user canceled.
+ */
+export async function pickNormalMapPngDesktop(): Promise<{
+  filename: string
+  bytes: Uint8Array
+} | null> {
+  let picked: PickedProjectFile | null
+  try {
+    picked = await invoke<PickedProjectFile | null>('open_png_file')
+  } catch (cause) {
+    throw invokeError(cause, 'Could not open PNG file')
+  }
+  if (picked === null) {
+    return null
+  }
+  return { filename: picked.filename, bytes: Uint8Array.from(picked.bytes) }
+}
+
 /** Encode the project and let the native save dialog write it. */
 export async function saveProjectFileDesktop(
   project: ProjectDocument,

@@ -143,7 +143,7 @@ export interface SceneExportDeliveryResult {
   /** Minted token for `pending` and every terminal outcome. */
   requestId?: string
   /** Owning picker kind when another native picker blocks the start. */
-  kind?: 'open' | 'import' | 'component' | 'export'
+  kind?: 'open' | 'import' | 'component' | 'normal-map' | 'export'
   /** Fixed, path-free text on `failed` only. */
   error?: string
 }

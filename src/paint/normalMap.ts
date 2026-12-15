@@ -467,7 +467,11 @@ export interface NormalMapSessionHandlers {
   onAssignNormalMap: (
     pin: NormalMapCommitPin,
     bytes: Uint8Array,
-    options?: { directXInput?: boolean },
+    options?: {
+      directXInput?: boolean
+      strength?: number
+      enabled?: boolean
+    },
   ) => string | null
   onRemoveNormalMap: (pin: NormalMapCommitPin) => string | null
   onSetNormalMapEnabled: (

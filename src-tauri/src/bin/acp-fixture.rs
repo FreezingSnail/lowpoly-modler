@@ -750,6 +750,7 @@ fn scene_hello(state: &State, ticket: &str, inspect: bool) -> Value {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             });
             if let Err(error) = write_envelope(&mut stream, &request, MAX_REQUEST_BYTES) {
                 return json!({ "state": "approved", "errorCode": "request-write-failed", "message": error.to_string() });

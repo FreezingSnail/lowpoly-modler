@@ -141,6 +141,15 @@ function setup(options: { generation?: () => number } = {}) {
     dirty: false,
     requestId: 'component-1',
   }))
+  const assignNormalMap = vi.fn(async (): Promise<unknown> => ({
+    ok: true,
+    outcome: 'pending',
+    kind: 'normal-map',
+    revision: 7,
+    generation: 'project#1.1.session.0',
+    dirty: false,
+    requestId: 'normal-map-1',
+  }))
   const bakeSurfaceNormals = vi.fn((_value: unknown): Record<string, unknown> => ({
     ok: true,
     action: 'start',
@@ -161,6 +170,7 @@ function setup(options: { generation?: () => number } = {}) {
     openProject,
     importModel,
     insertComponent,
+    assignNormalMap,
     bakeSurfaceNormals,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
@@ -176,7 +186,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, bakeSurfaceNormals, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, emit, calls }
 }
 
 function requestEvent(
@@ -966,6 +976,51 @@ describe('desktop scene client', () => {
       kind: 'error',
       code: 'insert-component-failed',
       message: 'The renderer could not insert the component.',
+    })
+    expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it('routes an assign-normal-map start and returns its pending outcome verbatim', async () => {
+    const { client, assignNormalMap, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const start = { baseRevision: 7, textureId: 'page', directXInput: true }
+    emit(requestEvent({ action: 'assignNormalMap', assignNormalMap: start }))
+    await flush()
+
+    expect(assignNormalMap).toHaveBeenCalledTimes(1)
+    expect(assignNormalMap).toHaveBeenCalledWith(start)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        outcome: 'pending',
+        kind: 'normal-map',
+        revision: 7,
+        generation: 'project#1.1.session.0',
+        dirty: false,
+        requestId: 'normal-map-1',
+      },
+    })
+  })
+
+  it('maps an unexpected assign-normal-map throw without leaking internals', async () => {
+    const { client, assignNormalMap, emit, calls } = setup()
+    assignNormalMap.mockRejectedValueOnce(new Error('assign /secret/path/normal.png failed'))
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'assignNormalMap',
+        assignNormalMap: { baseRevision: 7, textureId: 'page' },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'error',
+      code: 'assign-normal-map-failed',
+      message: 'The renderer could not assign the normal map.',
     })
     expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
   })

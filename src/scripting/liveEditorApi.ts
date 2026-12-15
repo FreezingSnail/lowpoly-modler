@@ -576,10 +576,13 @@ import {
 } from '../paint/heightMap'
 import { previewHeightSeed } from '../paint/heightSeed'
 import {
+  createNormalMapSessionHandlers,
+  pinNormalMapCommit,
   referencedPartsForTexturePage,
   removeNormalMap,
   setNormalMapEnabled,
   setNormalMapStrength,
+  type NormalMapCommitPin,
 } from '../paint/normalMap'
 import { texturePageLockedBlock } from '../editor/editPolicy'
 import {
@@ -944,6 +947,47 @@ export type InsertComponentResult =
     }
   | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
 
+/** Outcome kinds `assignNormalMap` (MCP `assign_normal_map`) can report. */
+export type AssignNormalMapOutcomeKind =
+  | 'pending'
+  | 'assigned'
+  | 'canceled'
+  | 'stale'
+  | 'failed'
+  | 'busy'
+  | 'unsupported-host'
+
+/** Raw picked PNG handed from the host picker hook to the api. */
+export interface PickedNormalMapPng {
+  /** Display name only (extension-checked here; never echoed to callers). */
+  filename: string
+  bytes: Uint8Array
+}
+
+export type AssignNormalMapResult =
+  | {
+      ok: true
+      outcome: AssignNormalMapOutcomeKind
+      kind: 'normal-map'
+      revision: number
+      generation: string
+      dirty: boolean
+      savedRevision?: number
+      requestId?: string
+      /** Target paint page (only on `assigned`). */
+      textureId?: string
+      /** Applied page dimensions (only on `assigned`). */
+      width?: number
+      height?: number
+      /** DirectX green inversion applied (only on `assigned`). */
+      directXInput?: boolean
+      /** Stored layer strength/enabled (only on `assigned`). */
+      strength?: number
+      enabled?: boolean
+      error?: string
+    }
+  | { ok: false; code: 'invalid-arguments' | 'stale-revision'; message: string }
+
 /** Weld worker seam for {@link createLiveEditorApi}; production leaves this unset. */
 export interface LiveEditorWeldOptions {
   /** Union runner override (tests); defaults to the bundled Weld worker. */
@@ -1091,6 +1135,17 @@ export interface LiveEditorApiOptions {
   insertComponentFile?: (
     requestId: string,
   ) => Promise<Uint8Array | null>
+  /**
+   * Host picker hook for `assignNormalMap` (MCP `assign_normal_map`):
+   * shows a native PNG picker and returns the picked file's display name
+   * and raw bytes, or `null` when the user canceled. The picked file
+   * never becomes the active project destination and no path reaches
+   * the MCP caller. Omitted means `assignNormalMap` reports
+   * `unsupported-host`.
+   */
+  assignNormalMapFile?: (
+    requestId: string,
+  ) => Promise<PickedNormalMapPng | null>
   /** Test seam forwarded to the revision-pinned PNG renderer. */
   renderOptions?: SceneRenderOptions
   /** Test seam forwarded to the revision-pinned GLB exporter. */
@@ -1290,6 +1345,25 @@ export interface LiveEditorApi {
    * saved baseline are never touched.
    */
   insertComponent(value: unknown): Promise<InsertComponentResult>
+  /**
+   * Assign a user-picked normal PNG to one named paint page through the
+   * same shared picker slot (kind `normal-map`): start with
+   * `{baseRevision, textureId, directXInput?, strength?, enabled?}`
+   * (guards: malformed → `invalid-arguments`; stale pin →
+   * `stale-revision`; unknown page or shared page with hidden/locked
+   * parts → `failed`, no picker; active gesture/pending save or a live
+   * picker request → `busy`; no host hook → `unsupported-host`), then
+   * poll `{baseRevision, requestId}` for the terminal outcome delivered
+   * exactly once. The PNG is validated by the Paint assignment path
+   * (8-bit RGB/RGBA, exact page dimensions, canonical OpenGL unless
+   * `directXInput` explicitly inverts green once) and committed under
+   * a revision+generation pin as exactly one undo step; cancellation,
+   * stale drift, invalid/corrupt/mismatched bytes and lock changes
+   * preserve the previous layer, document and history. No machine
+   * path or image bytes cross the MCP protocol, and the picked file
+   * never becomes the save destination.
+   */
+  assignNormalMap(value: unknown): Promise<AssignNormalMapResult>
   /**
    * Validate, plan and apply one batch or bounded transaction as a single
    * undo step. A request carrying `chunks` instead of `commands` plans every
@@ -26672,14 +26746,18 @@ export function createLiveEditorApi(
   // is up, then terminal until that outcome is delivered to a poll
   // exactly once. A poll by requestId via any tool delivers the slot's
   // outcome.
-  type PickerKind = 'open' | 'import' | 'component'
+  type PickerKind = 'open' | 'import' | 'component' | 'normal-map'
   type PickerRequestState = {
     kind: PickerKind
     requestId: string
     pinGeneration: string
     pinDocument: ProjectDocument
     status: 'pending' | 'terminal'
-    terminal?: OpenProjectResult | ImportModelResult | InsertComponentResult
+    terminal?:
+      | OpenProjectResult
+      | ImportModelResult
+      | InsertComponentResult
+      | AssignNormalMapResult
   }
   let pickerState: PickerRequestState | null = null
   let pickerCounter = 0
@@ -26705,7 +26783,10 @@ export function createLiveEditorApi(
 
   /** Active native picker owner across the shared file-open slot and export. */
   const activePickerOwner = ():
-    | { kind: 'open' | 'import' | 'component' | 'export'; requestId: string }
+    | {
+        kind: 'open' | 'import' | 'component' | 'normal-map' | 'export'
+        requestId: string
+      }
     | null => {
     if (pickerState !== null) {
       return { kind: pickerState.kind, requestId: pickerState.requestId }
@@ -29267,6 +29348,337 @@ export function createLiveEditorApi(
         () => settleInsert('error'),
       )
       return insertResultFor('pending', requestId)
+    },
+
+    async assignNormalMap(value: unknown): Promise<AssignNormalMapResult> {
+      const invalid = (): AssignNormalMapResult => ({
+        ok: false,
+        code: 'invalid-arguments',
+        message: 'assign_normal_map arguments are invalid.',
+      })
+      type ParsedAssign =
+        | { mode: 'poll'; baseRevision: number; requestId: string }
+        | {
+            mode: 'start'
+            baseRevision: number
+            textureId: string
+            directXInput?: boolean
+            strength?: number
+            enabled?: boolean
+          }
+      const parsed = ((): ParsedAssign | null => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          return null
+        }
+        const record = value as Record<string, unknown>
+        const keys = Object.keys(record)
+        const baseRevision = record.baseRevision
+        if (
+          typeof baseRevision !== 'number' ||
+          !Number.isSafeInteger(baseRevision) ||
+          baseRevision < 0
+        ) {
+          return null
+        }
+        if (keys.includes('requestId')) {
+          const keysOk =
+            keys.length === 2 && keys.includes('baseRevision')
+          const requestId = record.requestId
+          if (
+            !keysOk ||
+            typeof requestId !== 'string' ||
+            requestId.length === 0 ||
+            requestId.length > 128
+          ) {
+            return null
+          }
+          return { mode: 'poll', baseRevision, requestId }
+        }
+        const allowed = new Set([
+          'baseRevision',
+          'textureId',
+          'directXInput',
+          'strength',
+          'enabled',
+        ])
+        if (
+          !keys.includes('textureId') ||
+          keys.some((key) => !allowed.has(key))
+        ) {
+          return null
+        }
+        const textureId = record.textureId
+        if (
+          typeof textureId !== 'string' ||
+          textureId.trim().length === 0
+        ) {
+          return null
+        }
+        const { directXInput, strength, enabled } = record
+        if (directXInput !== undefined && typeof directXInput !== 'boolean') {
+          return null
+        }
+        if (
+          strength !== undefined &&
+          (typeof strength !== 'number' ||
+            !Number.isFinite(strength) ||
+            strength < 0 ||
+            strength > 4)
+        ) {
+          return null
+        }
+        if (enabled !== undefined && typeof enabled !== 'boolean') {
+          return null
+        }
+        return {
+          mode: 'start',
+          baseRevision,
+          textureId,
+          ...(directXInput !== undefined ? { directXInput } : {}),
+          ...(strength !== undefined ? { strength } : {}),
+          ...(enabled !== undefined ? { enabled } : {}),
+        }
+      })()
+      if (parsed === null) {
+        return invalid()
+      }
+
+      let assignPinDoc: ProjectDocument = session.committedDocument
+      const assignResultFor = (
+        outcome: AssignNormalMapOutcomeKind,
+        requestId?: string,
+        extra: {
+          textureId?: string
+          width?: number
+          height?: number
+          directXInput?: boolean
+          strength?: number
+          enabled?: boolean
+          error?: string
+        } = {},
+      ): AssignNormalMapResult => {
+        const baseline = readSaveBaseline()
+        return {
+          ok: true,
+          outcome,
+          kind: 'normal-map',
+          revision: session.revision,
+          generation: currentGenerationToken(session.committedDocument),
+          dirty:
+            baseline?.dirty ??
+            session.committedDocument !== assignPinDoc,
+          ...(baseline?.savedRevision !== undefined
+            ? { savedRevision: baseline.savedRevision }
+            : {}),
+          ...(requestId !== undefined ? { requestId } : {}),
+          ...extra,
+          ...(outcome === 'failed' && extra.error === undefined
+            ? { error: 'The normal map could not be assigned.' }
+            : {}),
+        }
+      }
+
+      const slotResult = (
+        outcome: 'pending' | 'busy',
+      ): AssignNormalMapResult => {
+        const state = pickerState as PickerRequestState
+        assignPinDoc = state.pinDocument
+        const base = assignResultFor(outcome, state.requestId)
+        return { ...base, kind: state.kind } as unknown as AssignNormalMapResult
+      }
+
+      if (parsed.mode === 'poll') {
+        if (pickerState === null || pickerState.requestId !== parsed.requestId) {
+          return invalid()
+        }
+        if (pickerState.status === 'pending') {
+          return slotResult('pending')
+        }
+        const terminal = pickerState.terminal as unknown as AssignNormalMapResult
+        pickerState = null
+        return terminal
+      }
+
+      if (pickerState !== null) {
+        return slotResult('busy')
+      }
+      if (exportDeliveryState !== null) {
+        return {
+          ...assignResultFor('busy', exportDeliveryState.requestId),
+          kind: 'export',
+        } as unknown as AssignNormalMapResult
+      }
+      const revision = session.revision
+      const document = session.committedDocument
+      assignPinDoc = document
+      if (parsed.baseRevision !== revision) {
+        return {
+          ok: false,
+          code: 'stale-revision',
+          message: 'Inspect the scene and retry with the current revision.',
+        }
+      }
+      if (session.isEditing) {
+        return assignResultFor('busy')
+      }
+      let savePending = false
+      try {
+        savePending = options.isSavePending?.() === true
+      } catch {
+        savePending = false
+      }
+      if (savePending) {
+        return assignResultFor('busy')
+      }
+      if (options.assignNormalMapFile === undefined) {
+        return assignResultFor('unsupported-host')
+      }
+      // Pin the target page before the picker opens: unknown pages and
+      // pages shared with hidden/locked parts fail here, picker-free,
+      // so the previous layer is never at risk.
+      let pin: NormalMapCommitPin
+      try {
+        pin = pinNormalMapCommit({
+          document,
+          textureId: parsed.textureId,
+          revision,
+          generation: session.generation,
+          viewState: getPartViewState?.(),
+        })
+      } catch (error) {
+        return assignResultFor('failed', undefined, {
+          textureId: parsed.textureId,
+          error: (error instanceof Error ? error.message : String(error))
+            .replace(/[\u0000-\u001f\u007f]/g, ' ')
+            .slice(0, 300),
+        })
+      }
+      const startOptions = {
+        directXInput: parsed.directXInput,
+        strength: parsed.strength,
+        enabled: parsed.enabled,
+      }
+
+      pickerCounter += 1
+      const requestId = `normal-map-${pickerCounter}`
+      const state: PickerRequestState = {
+        kind: 'normal-map',
+        requestId,
+        pinGeneration: currentGenerationToken(document),
+        pinDocument: document,
+        status: 'pending',
+      }
+      pickerState = state
+
+      const settleAssign = (
+        pick: PickedNormalMapPng | null | 'error',
+      ): void => {
+        if (pickerState !== state) {
+          return
+        }
+        const finish = (
+          outcome: AssignNormalMapOutcomeKind,
+          extra: {
+            textureId?: string
+            width?: number
+            height?: number
+            directXInput?: boolean
+            strength?: number
+            enabled?: boolean
+            error?: string
+          } = {},
+        ): void => {
+          assignPinDoc = state.pinDocument
+          state.status = 'terminal'
+          state.terminal = assignResultFor(outcome, requestId, extra)
+        }
+        if (pick === 'error') {
+          finish('failed')
+          return
+        }
+        if (pick === null) {
+          finish('canceled')
+          return
+        }
+        // Extension gate before any decode: the display name is only
+        // ever checked here, never forwarded to the caller.
+        const displayName = pick.filename.split(/[\\/]/).pop() ?? ''
+        if (
+          !displayName.toLowerCase().endsWith('.png') ||
+          !(pick.bytes instanceof Uint8Array) ||
+          pick.bytes.length === 0
+        ) {
+          finish('failed', {
+            textureId: parsed.textureId,
+            error: 'The selected file is not a PNG image.',
+          })
+          return
+        }
+        if (
+          currentGenerationToken(session.committedDocument) !==
+            state.pinGeneration ||
+          session.generation !== pin.generation ||
+          session.revision !== pin.revision
+        ) {
+          finish('stale', { textureId: parsed.textureId })
+          return
+        }
+        if (session.isEditing) {
+          finish('busy', { textureId: parsed.textureId })
+          return
+        }
+        // The shared pinned Paint handler re-verifies revision,
+        // generation, target page and shared locks inside the single
+        // session.apply, and validates the PNG (8-bit RGB/RGBA, exact
+        // page dimensions, DirectX green inversion only on request).
+        const handlers = createNormalMapSessionHandlers(session, () =>
+          getPartViewState?.(),
+        )
+        const failure = handlers.onAssignNormalMap(pin, pick.bytes, {
+          directXInput: startOptions.directXInput,
+          strength: startOptions.strength,
+          enabled: startOptions.enabled,
+        })
+        if (failure !== null) {
+          const staleFailure = failure.includes('stale selection')
+          finish(staleFailure ? 'stale' : 'failed', {
+            textureId: parsed.textureId,
+            ...(staleFailure
+              ? {}
+              : {
+                  error: failure
+                    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+                    .slice(0, 300),
+                }),
+          })
+          return
+        }
+        const layer = session.committedDocument.textures.find(
+          (texture) => texture.id === parsed.textureId,
+        )?.normalMap
+        finish('assigned', {
+          textureId: parsed.textureId,
+          width: layer?.width,
+          height: layer?.height,
+          directXInput: startOptions.directXInput ?? false,
+          strength: layer?.strength,
+          enabled: layer?.enabled,
+        })
+      }
+
+      let pickPromise: Promise<PickedNormalMapPng | null>
+      try {
+        pickPromise = Promise.resolve(options.assignNormalMapFile!(requestId))
+      } catch {
+        pickPromise = Promise.reject(new Error('picker failed'))
+      }
+      pickPromise.then(
+        (pick) => settleAssign(pick),
+        () => settleAssign('error'),
+      )
+      return assignResultFor('pending', requestId, {
+        textureId: parsed.textureId,
+      })
     },
 
     execute(value: unknown): EditBatchResult {

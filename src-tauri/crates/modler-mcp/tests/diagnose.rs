@@ -240,6 +240,7 @@ fn four_tool_fixture_reports_missing_save_snapshot_and_new() {
     assert_eq!(
         report.missing_tools,
         [
+            "assign_normal_map",
             "bake_surface_normals",
             "get_modeling_reference",
             "import_model",
@@ -368,6 +369,7 @@ fn host_list_missing_tools_are_reported_separately_from_helper() {
     assert_eq!(
         host.missing_from_host,
         [
+            "assign_normal_map",
             "bake_surface_normals",
             "get_modeling_reference",
             "import_model",
@@ -424,6 +426,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     assert_eq!(
         report["host"]["missingFromHost"],
         serde_json::json!([
+            "assign_normal_map",
             "bake_surface_normals",
             "get_modeling_reference",
             "import_model",
@@ -453,6 +456,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     assert_eq!(
         report["missingTools"],
         serde_json::json!([
+            "assign_normal_map",
             "bake_surface_normals",
             "get_modeling_reference",
             "import_model",

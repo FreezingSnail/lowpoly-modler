@@ -10072,6 +10072,62 @@
       }
     },
     {
+      "name": "assign_normal_map",
+      "title": "Assign a picked normal PNG",
+      "description": "Assign a tangent-space normal PNG chosen by the user in Modler's PNG file picker to one explicitly named paint page (textureId) in the project currently open in Modler, through the same shared picker slot and pending/poll protocol as open_project, import_model and insert_component (kind 'normal-map'; a poll by requestId via any tool delivers the slot's outcome). Never accepts a caller-supplied path, filename or image bytes; the editor retrieves the selected file itself. Start with {baseRevision, textureId} plus optional directXInput (invert the green channel once, for DirectX-convention sources; the default stores canonical OpenGL bytes verbatim), strength (0-4, default 1) and enabled (default true); poll with {baseRevision, requestId} until exactly one terminal outcome is delivered: assigned (with textureId, applied width/height, directXInput, strength and enabled), canceled, stale (the document revision or generation changed while the picker was open), failed, busy or unsupported-host. The PNG is validated by the same Paint assignment path as the manual import: 8-bit RGB or RGBA (alpha ignored), dimensions exactly matching the page, and the page must exist with no hidden/locked part sharing it. Cancellation, stale drift, corrupt or mismatched images and lock changes preserve the previous normal layer, the document and Undo history untouched; a successful assignment commits as exactly one undo step. The picked file never becomes the project save destination, and no path, filename or image bytes are ever returned.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/assign-normal-map.json",
+        "title": "AssignNormalMapInput",
+        "description": "assign_normal_map accepts {baseRevision, textureId, optional directXInput, strength, enabled} to start (strength is a number in [0, 4], flags are booleans), or {baseRevision, requestId} to poll a minted request id on the shared picker slot. It accepts no filename, path, destination or image bytes.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["baseRevision", "textureId"],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision pin for the start call, from inspect_scene. A stale pin fails stale-revision and opens no picker. Polls accept any baseRevision; the pin guards only the start."
+          },
+          "textureId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Stable id of the existing paint page receiving the normal layer. Unknown pages, and pages shared with hidden or locked parts, fail before the picker opens."
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque poll token returned by the start call. Poll exactly {baseRevision, requestId}; the terminal outcome is delivered exactly once."
+          },
+          "directXInput": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, invert the green channel exactly once so a DirectX-convention PNG is stored as canonical OpenGL. Default false stores bytes verbatim."
+          },
+          "strength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "Normal layer strength stored on the page (default 1, the Paint assignment default)."
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether the assigned layer starts enabled (default true, the Paint assignment default)."
+          }
+        }
+      }
+    },
+    {
       "name": "get_modeling_reference",
       "title": "Get offline modeling reference",
       "description": "Serve checked-in modeling reference from the embedded generated schema without opening the editor and without editor IPC, so a disconnected client can discover the editing surface while Modler is closed. Every topic is bounded to 16384 UTF-8 bytes per page and read-only; no revision is required or consulted, and this tool never makes a recovery write. topic=index pages every apply_edits command exactly once (name, category, one-line purpose) with total, catalogVersion and nextCursor (null on the last page); the cursor is opaque and bound to catalog version and topic, and forged, edited or cross-topic cursors are rejected with invalid-arguments and a static restart message. topic=command returns one canonical command's variants with required keys, constraints and defaults, only the schema definitions those variants reference, and related names; unknown names return unknown-command with the nearest canonical suggestion (or none). topic=primitives publishes geometry and transform conventions (meters, +Y up, +Z front, XYZW quaternions, pivot rules, 24 fps, upper-left UV origin) and per-primitive native size, sample bounds, axis, face names and UV orientation. topic=query publishes cursor/scope rules and per-kind recipes with worked examples including a complete face-paint result. topic=examples lists or fetches (by name) validated modeling-example batches; unknown names return unknown-example with the nearest canonical suggestion (or none). Invalid topics, extra fields and malformed cursors return invalid-arguments and never echoes request text.",

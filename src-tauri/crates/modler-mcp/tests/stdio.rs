@@ -256,6 +256,7 @@ fn detached_server_initializes_and_lists_tools() {
             "import_model",
             "insert_component",
             "bake_surface_normals",
+            "assign_normal_map",
             "get_modeling_reference"
         ]
     );
@@ -274,8 +275,10 @@ fn detached_server_initializes_and_lists_tools() {
     assert_eq!(tools[9]["annotations"]["destructiveHint"], false);
     assert_eq!(tools[10]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[10]["annotations"]["destructiveHint"], false);
-    assert_eq!(tools[11]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[11]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[11]["annotations"]["destructiveHint"], false);
+    assert_eq!(tools[12]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[12]["annotations"]["destructiveHint"], false);
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()
@@ -447,7 +450,7 @@ fn staged_helper_smoke_test_covers_catalog_same_batch_and_unavailable_app() {
     let mut detached = McpClient::spawn_binary(&staged, None);
     detached.initialize();
     let tools = detached.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
     let inspect = detached.call_tool("inspect_scene", json!({}));
     assert_eq!(inspect["isError"], true);
     assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
@@ -871,6 +874,7 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
             "import_model",
             "insert_component",
             "bake_surface_normals",
+            "assign_normal_map",
             "get_modeling_reference"
         ]
     );

@@ -99,6 +99,8 @@ pub enum RequestAction {
     ImportModel,
     #[serde(rename = "insertComponent")]
     InsertComponent,
+    #[serde(rename = "assignNormalMap")]
+    AssignNormalMap,
     /// Normal-bake job action (8ya.2); the request rides the opaque
     /// `query` slot and the action names the job operation.
     #[serde(rename = "bakeNormals")]
@@ -201,7 +203,8 @@ where
 /// `new_project` carries the guarded template replacement request, and
 /// `open_project` carries the async native-open request, and
 /// `import_model` carries the async model-import request, and
-/// `insert_component` carries the async component-insert request.
+/// `insert_component` carries the async component-insert request, and
+/// `assign_normal_map` carries the async normal-map pick request.
 /// Each omits from serialization when absent; an explicit `null` is preserved so
 /// the router can reject it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -269,6 +272,12 @@ pub struct RequestFrame {
         deserialize_with = "deserialize_request_payload"
     )]
     pub insert_component: Option<RequestPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_request_payload"
+    )]
+    pub assign_normal_map: Option<RequestPayload>,
 }
 
 /// One successful scene result. `data` is opaque canonical JSON.
@@ -576,6 +585,7 @@ mod tests {
             open_project: None,
             import_model: None,
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -598,6 +608,7 @@ mod tests {
             open_project: None,
             import_model: None,
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -616,6 +627,7 @@ mod tests {
             open_project: None,
             import_model: None,
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -634,6 +646,7 @@ mod tests {
             open_project: None,
             import_model: None,
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -655,6 +668,7 @@ mod tests {
             open_project: None,
             import_model: None,
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -676,6 +690,7 @@ mod tests {
             open_project: Some(RequestPayload::Object(open_project)),
             import_model: None,
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -697,6 +712,7 @@ mod tests {
             open_project: None,
             import_model: Some(RequestPayload::Object(import_model)),
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -718,6 +734,30 @@ mod tests {
             open_project: None,
             import_model: None,
             insert_component: Some(RequestPayload::Object(insert_component)),
+            assign_normal_map: None,
+        })
+    }
+
+    fn request_with_assign_normal_map() -> Envelope {
+        let assign_normal_map = Map::from_iter([
+            ("baseRevision".to_owned(), Value::from(7)),
+            ("textureId".to_owned(), Value::from("page")),
+            ("directXInput".to_owned(), Value::from(true)),
+        ]);
+        Envelope::Request(RequestFrame {
+            id: "request-assign-normal-map".to_owned(),
+            action: RequestAction::AssignNormalMap,
+            batch: None,
+            query: None,
+            render: None,
+            export: None,
+            save: None,
+            snapshot: None,
+            new_project: None,
+            open_project: None,
+            import_model: None,
+            insert_component: None,
+            assign_normal_map: Some(RequestPayload::Object(assign_normal_map)),
         })
     }
 
@@ -740,6 +780,7 @@ mod tests {
             open_project: None,
             import_model: None,
             insert_component: None,
+            assign_normal_map: None,
         })
     }
 
@@ -762,6 +803,7 @@ mod tests {
             request_with_open_project(),
             request_with_import_model(),
             request_with_insert_component(),
+            request_with_assign_normal_map(),
             Envelope::Result(ResultFrame {
                 id: "request-1".to_owned(),
                 data: Map::from_iter([("ok".to_owned(), Value::Bool(true))]),

@@ -67,7 +67,9 @@ one-pixel halo.
   replacing the layer recovers.
 - **MCP authoring is bounded:** one relief command may touch at most
   1,048,576 texels and every batch is revision-pinned (see below).
-  Raw PNG transfer through MCP is intentionally not supported.
+  Raw PNG transfer through MCP is intentionally not supported; the
+  `assign_normal_map` tool instead assigns a PNG the user picks in
+  Modler's native picker to one named page (see below).
 
 ## Memory model
 
@@ -118,6 +120,19 @@ color, page or rect scope), `set-relief-enabled`, `remove-relief`.
 A stale `baseRevision` or an oversized region rejects the whole
 batch atomically; re-inspect (`relief-pages` or `summary`) and retry
 with the fresh revision.
+
+Assign a picked external PNG (never bytes through the protocol) to
+one named page — the MCP counterpart of **Assign normal map…**, with
+the same 8-bit RGB/RGBA, exact-dimension, shared-page lock and
+one-undo guarantees. Optional `directXInput` inverts green once for
+DirectX-convention sources; `strength` (0–4, default 1) and
+`enabled` (default true) match the Paint controls. Cancellation,
+stale drift and invalid picks preserve the previous layer:
+
+```json
+{ "baseRevision": 42, "textureId": "page", "directXInput": true }
+{ "baseRevision": 42, "requestId": "normal-map-1" }
+```
 
 ## Godot
 

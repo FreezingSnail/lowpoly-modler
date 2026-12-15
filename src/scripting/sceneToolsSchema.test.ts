@@ -148,7 +148,7 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly twelve scene tools', () => {
+  it('publishes the released server and exactly thirteen scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
@@ -162,8 +162,48 @@ describe('MCP scene tool schema', () => {
       'import_model',
       'insert_component',
       'bake_surface_normals',
+      'assign_normal_map',
       'get_modeling_reference',
     ])
+  })
+
+  it('publishes a bounded async assign_normal_map contract with no path or bytes input', () => {
+    const assigned = tool('assign_normal_map')
+    expect(assigned.annotations.readOnlyHint).toBe(false)
+    expect(assigned.annotations.destructiveHint).toBe(false)
+    expect(assigned.inputSchema.type).toBe('object')
+    expect(assigned.inputSchema.required).toEqual(['baseRevision', 'textureId'])
+    expect(assigned.inputSchema.additionalProperties).toBe(false)
+    const properties = object(assigned.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual([
+      'baseRevision',
+      'textureId',
+      'requestId',
+      'directXInput',
+      'strength',
+      'enabled',
+    ])
+    expect(object(properties.baseRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(properties.textureId)).toMatchObject({ type: 'string' })
+    expect(object(properties.directXInput)).toMatchObject({ type: 'boolean' })
+    expect(object(properties.strength)).toMatchObject({
+      type: 'number',
+      minimum: 0,
+      maximum: 4,
+    })
+    expect(object(properties.enabled)).toMatchObject({ type: 'boolean' })
+    expect(properties.path).toBeUndefined()
+    expect(properties.bytes).toBeUndefined()
+    expect(properties.filename).toBeUndefined()
+    expect(assigned.description).toContain('shared picker slot')
+    expect(assigned.description).toContain('exactly one undo step')
+    expect(assigned.description).toContain('dimensions exactly matching the page')
+    expect(assigned.description).toContain('canonical OpenGL')
+    expect(assigned.description).toContain('never becomes the project save destination')
   })
 
   it('publishes a bounded bake_surface_normals job contract (8ya.2)', () => {

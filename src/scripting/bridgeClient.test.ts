@@ -347,6 +347,9 @@ describe('bridge request handling', () => {
       insertComponent: async () => {
         throw new Error('not used')
       },
+      assignNormalMap: async () => {
+        throw new Error('not used')
+      },
       createCheckpoint: () => {
         throw new Error('not used')
       },
@@ -422,6 +425,9 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       insertComponent: async () => {
+        throw new Error('not used')
+      },
+      assignNormalMap: async () => {
         throw new Error('not used')
       },
       createCheckpoint: () => {

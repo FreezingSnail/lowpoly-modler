@@ -63,11 +63,12 @@ pub const OPEN_PROJECT: &str = "open_project";
 pub const IMPORT_MODEL: &str = "import_model";
 pub const INSERT_COMPONENT: &str = "insert_component";
 pub const BAKE_SURFACE_NORMALS: &str = "bake_surface_normals";
+pub const ASSIGN_NORMAL_MAP: &str = "assign_normal_map";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
-pub const EXPECTED_TOOL_NAMES: [&str; 12] = [
+pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -79,6 +80,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 12] = [
     IMPORT_MODEL,
     INSERT_COMPONENT,
     BAKE_SURFACE_NORMALS,
+    ASSIGN_NORMAL_MAP,
     GET_MODELING_REFERENCE,
 ];
 
@@ -186,8 +188,9 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// outcome verbatim; `open_project` receives the unmodified
 /// `open_project` arguments and returns its pending/poll outcome verbatim;
 /// `import_model` and `insert_component` receive the unmodified arguments and
-/// returns its pending/poll outcome verbatim. The transport never
-/// validates or rewrites those payloads.
+/// returns its pending/poll outcome verbatim; `assign_normal_map` receives
+/// the unmodified arguments and returns its pending/poll outcome verbatim.
+/// The transport never validates or rewrites those payloads.
 pub trait SceneTransport: Send + Sync + 'static {
     fn inspect(
         &self,
@@ -217,6 +220,10 @@ pub trait SceneTransport: Send + Sync + 'static {
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
     fn insert_component(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn assign_normal_map(
         &self,
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
@@ -351,6 +358,18 @@ impl SceneTransport for DetachedTransport {
         })
     }
 
+    fn assign_normal_map(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
+
     fn bake_surface_normals(
         &self,
         _request: Value,
@@ -385,6 +404,8 @@ struct FixtureFile {
     import_model: Option<FixtureStep>,
     #[serde(default)]
     insert_component: Option<FixtureStep>,
+    #[serde(default)]
+    assign_normal_map: Option<FixtureStep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -444,6 +465,7 @@ pub struct FixtureTransport {
     open_project: Option<FixtureBehavior>,
     import_model: Option<FixtureBehavior>,
     insert_component: Option<FixtureBehavior>,
+    assign_normal_map: Option<FixtureBehavior>,
 }
 
 impl FixtureTransport {
@@ -490,6 +512,10 @@ impl FixtureTransport {
                 .transpose()?,
             insert_component: fixture
                 .insert_component
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
+            assign_normal_map: fixture
+                .assign_normal_map
                 .map(|step| FixtureBehavior::resolve(step, &base))
                 .transpose()?,
         })
@@ -622,6 +648,21 @@ impl SceneTransport for FixtureTransport {
                 None => Err(SceneTransportError::new(
                     codes::APP_UNAVAILABLE,
                     "The fixture transport has no insert component response.",
+                )),
+            }
+        })
+    }
+
+    fn assign_normal_map(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.assign_normal_map {
+                Some(assign_normal_map) => assign_normal_map.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no assign normal map response.",
                 )),
             }
         })
@@ -2010,6 +2051,7 @@ impl SceneServer {
             IMPORT_MODEL => Ok(self.import_value(arguments).await.into()),
             INSERT_COMPONENT => Ok(self.insert_value(arguments).await.into()),
             BAKE_SURFACE_NORMALS => Ok(self.bake_value(arguments).await.into()),
+            ASSIGN_NORMAL_MAP => Ok(self.assign_value(arguments).await.into()),
             // Offline by construction: served from the embedded generated
             // schema without touching the transport, so it works with no
             // app running and can never trigger a recovery write.
@@ -2128,6 +2170,17 @@ impl SceneServer {
         let request = Value::Object(arguments);
         match self.transport.insert_component(request).await {
             Ok(value) => insert_component_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn assign_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = assign_normal_map_request(&arguments) {
+            return tool_error("invalid-arguments", &message);
+        }
+        let request = Value::Object(arguments);
+        match self.transport.assign_normal_map(request).await {
+            Ok(value) => assign_normal_map_result(value),
             Err(error) => transport_error_result(error),
         }
     }
@@ -2358,6 +2411,60 @@ fn open_project_request(
         Err(format!(
             "{tool} accepts exactly {{ baseRevision }} or {{ baseRevision, requestId }} with a non-negative safe-integer revision and a string requestId"
         ))
+    }
+}
+
+/// Validate the outer `assign_normal_map` arguments before any transport
+/// call: a start `{ baseRevision, textureId }` plus optional
+/// `directXInput`/`strength`/`enabled`, or a poll
+/// `{ baseRevision, requestId }`. No path, filename or image-bytes
+/// fields are accepted; the editor decides texture existence, shared
+/// page locks and PNG validity.
+fn assign_normal_map_request(arguments: &Map<String, Value>) -> Result<(), String> {
+    let invalid = || {
+        "assign_normal_map accepts { baseRevision, textureId, optional directXInput, strength (0-4), enabled } to start or { baseRevision, requestId } to poll, with a non-negative safe-integer revision"
+            .to_string()
+    };
+    let revision_ok = matches!(
+        arguments.get("baseRevision"),
+        Some(Value::Number(number))
+            if number.as_u64().is_some_and(|revision| revision <= 9_007_199_254_740_991)
+    );
+    if !revision_ok {
+        return Err(invalid());
+    }
+    if arguments.contains_key("requestId") {
+        let poll_ok = arguments.len() == 2
+            && matches!(
+                arguments.get("requestId"),
+                Some(Value::String(request_id))
+                    if !request_id.is_empty() && request_id.len() <= 128
+            );
+        return if poll_ok { Ok(()) } else { Err(invalid()) };
+    }
+    let keys_ok = arguments.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "baseRevision" | "textureId" | "directXInput" | "strength" | "enabled"
+        )
+    });
+    let texture_ok = matches!(
+        arguments.get("textureId"),
+        Some(Value::String(texture_id)) if !texture_id.trim().is_empty()
+    );
+    let flags_ok = matches!(arguments.get("directXInput"), None | Some(Value::Bool(_)))
+        && matches!(arguments.get("enabled"), None | Some(Value::Bool(_)));
+    let strength_ok = match arguments.get("strength") {
+        None => true,
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .is_some_and(|strength| strength.is_finite() && (0.0..=4.0).contains(&strength)),
+        Some(_) => false,
+    };
+    if keys_ok && texture_ok && flags_ok && strength_ok {
+        Ok(())
+    } else {
+        Err(invalid())
     }
 }
 
@@ -2883,7 +2990,7 @@ fn export_delivery_result(value: &Value, outcome: &str) -> CallToolResult {
 
     if outcome == "busy" {
         let kind = value.get("kind").and_then(Value::as_str);
-        if !matches!(kind, Some("open" | "import" | "component" | "export")) {
+        if !matches!(kind, Some("open" | "import" | "component" | "normal-map" | "export")) {
             return tool_error(
                 codes::INCOMPATIBLE,
                 "The Modler app returned an unexpected export delivery result.",
@@ -2990,6 +3097,39 @@ fn insert_component_result(value: Value) -> CallToolResult {
         return tool_error(
             codes::INCOMPATIBLE,
             "The Modler app returned an unexpected insert component result.",
+        );
+    }
+    tool_result(value, false)
+}
+
+/// Shape one async normal-map assignment outcome. Editor failures
+/// (`ok:false`) pass through as tool errors; clear outcomes (`pending`,
+/// `assigned`, `canceled`, `stale`, `failed`, `busy`,
+/// `unsupported-host`) pass through verbatim. No filename, path or
+/// image-bytes field is ever part of the result shape.
+fn assign_normal_map_result(value: Value) -> CallToolResult {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return tool_result(value, true);
+    }
+    let outcome = value.get("outcome").and_then(Value::as_str);
+    let revision = value.get("revision").and_then(Value::as_u64);
+    let generation = value.get("generation").and_then(Value::as_str);
+    let outcome_valid = matches!(
+        outcome,
+        Some(
+            "pending"
+                | "assigned"
+                | "canceled"
+                | "stale"
+                | "failed"
+                | "busy"
+                | "unsupported-host"
+        )
+    );
+    if !outcome_valid || revision.is_none() || generation.is_none() {
+        return tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected assign normal map result.",
         );
     }
     tool_result(value, false)
@@ -3260,6 +3400,7 @@ mod tests {
         open_project: Mutex<Option<Value>>,
         import_model: Mutex<Option<Value>>,
         insert_component: Mutex<Option<Value>>,
+        assign_normal_map: Mutex<Option<Value>>,
         bake: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
     }
@@ -3427,6 +3568,24 @@ mod tests {
             })
         }
 
+        fn assign_normal_map(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.assign_normal_map.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "outcome": "pending",
+                    "kind": "normal-map",
+                    "revision": 7,
+                    "generation": "project#1.1.session.0",
+                    "dirty": false,
+                    "requestId": "normal-map-1",
+                }))
+            })
+        }
+
         fn bake_surface_normals(
             &self,
             request: Value,
@@ -3445,7 +3604,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_twelve_scene_tools() {
+    fn catalog_exposes_exactly_the_thirteen_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -3463,9 +3622,46 @@ mod tests {
                 IMPORT_MODEL,
                 INSERT_COMPONENT,
                 BAKE_SURFACE_NORMALS,
+                ASSIGN_NORMAL_MAP,
                 GET_MODELING_REFERENCE
             ]
         );
+    }
+
+    #[test]
+    fn embedded_schema_advertises_assign_normal_map() {
+        let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let assign = value["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == ASSIGN_NORMAL_MAP)
+            .expect("published catalog must advertise assign_normal_map");
+        assert_eq!(assign["annotations"]["readOnlyHint"], false);
+        assert_eq!(assign["annotations"]["destructiveHint"], false);
+        let schema = &assign["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            schema["required"].as_array().unwrap(),
+            &vec![json!("baseRevision"), json!("textureId")]
+        );
+        for field in [
+            "baseRevision",
+            "textureId",
+            "requestId",
+            "directXInput",
+            "strength",
+            "enabled",
+        ] {
+            assert!(schema["properties"][field].is_object(), "missing {field}");
+        }
+        assert!(schema["properties"]["path"].is_null());
+        assert!(schema["properties"]["bytes"].is_null());
+        let description = assign["description"].as_str().unwrap();
+        assert!(description.contains("shared picker slot"));
+        assert!(description.contains("one undo"));
+        assert!(description.contains("dimensions exactly matching"));
     }
 
     #[test]
@@ -3631,7 +3827,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -6657,6 +6853,103 @@ mod tests {
         let forwarded = transport.insert_component.lock().unwrap().clone().unwrap();
         assert!(forwarded.get("path").is_none());
         assert!(structured(&result).get("filename").is_none());
+    }
+
+    #[tokio::test]
+    async fn assign_normal_map_forwards_validated_arguments_and_passes_pending_verbatim() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let arguments = Map::from_iter([
+            ("baseRevision".to_owned(), json!(7)),
+            ("textureId".to_owned(), json!("page")),
+            ("directXInput".to_owned(), json!(true)),
+            ("strength".to_owned(), json!(1.5)),
+        ]);
+
+        let result = server.assign_value(arguments.clone()).await;
+
+        assert_eq!(
+            transport.assign_normal_map.lock().unwrap().as_ref(),
+            Some(&Value::Object(arguments))
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["outcome"], "pending");
+        assert_eq!(structured(&result)["requestId"], "normal-map-1");
+        let forwarded = transport.assign_normal_map.lock().unwrap().clone().unwrap();
+        assert!(forwarded.get("path").is_none());
+        assert!(forwarded.get("bytes").is_none());
+        assert!(structured(&result).get("filename").is_none());
+    }
+
+    #[tokio::test]
+    async fn assign_normal_map_rejects_invalid_arguments_before_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for arguments in [
+            Map::new(),
+            Map::from_iter([("baseRevision".to_owned(), json!(7))]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("textureId".to_owned(), json!("page")),
+                ("path".to_owned(), json!("/tmp/normal.png")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("textureId".to_owned(), json!("page")),
+                ("bytes".to_owned(), json!([1, 2, 3])),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("textureId".to_owned(), json!("page")),
+                ("strength".to_owned(), json!(5)),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("textureId".to_owned(), json!("")),
+            ]),
+            Map::from_iter([
+                ("baseRevision".to_owned(), json!(7)),
+                ("requestId".to_owned(), json!("normal-map-1")),
+                ("textureId".to_owned(), json!("page")),
+            ]),
+        ] {
+            let result = server.assign_value(arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+        }
+        assert!(transport.assign_normal_map.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn assign_normal_map_failures_pass_through_and_malformed_outcomes_are_incompatible() {
+        let stale = assign_normal_map_result(json!({
+            "ok": false,
+            "code": "stale-revision",
+            "message": "Inspect the scene and retry with the current revision.",
+        }));
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], "stale-revision");
+
+        let assigned = assign_normal_map_result(json!({
+            "ok": true,
+            "outcome": "assigned",
+            "kind": "normal-map",
+            "revision": 8,
+            "generation": "project#1.2.session.1",
+            "dirty": true,
+            "textureId": "page",
+            "width": 8,
+            "height": 8,
+            "directXInput": true,
+            "strength": 1.5,
+            "enabled": true,
+        }));
+        assert_eq!(assigned.is_error, Some(false));
+
+        let malformed = assign_normal_map_result(json!({ "ok": true, "outcome": "assigned" }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
     }
 
     #[tokio::test]

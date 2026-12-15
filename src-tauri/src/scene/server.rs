@@ -95,6 +95,51 @@ fn valid_open_project_payload(payload: &serde_json::Map<String, serde_json::Valu
         }
 }
 
+/// Exact `assign_normal_map` payload shape: a start
+/// `{baseRevision, textureId}` plus optional `directXInput`/`strength`/
+/// `enabled`, or a poll `{baseRevision, requestId}`. No path, filename,
+/// destination or image-bytes fields are accepted.
+fn valid_assign_normal_map_payload(payload: &serde_json::Map<String, serde_json::Value>) -> bool {
+    use serde_json::Value;
+
+    let revision_ok = matches!(
+        payload.get("baseRevision"),
+        Some(Value::Number(number))
+            if number.as_u64().is_some_and(|revision| revision <= 9_007_199_254_740_991)
+    );
+    if !revision_ok {
+        return false;
+    }
+    if payload.contains_key("requestId") {
+        return payload.len() == 2
+            && matches!(
+                payload.get("requestId"),
+                Some(Value::String(request_id))
+                    if !request_id.is_empty() && request_id.len() <= 128
+            );
+    }
+    let keys_ok = payload.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "baseRevision" | "textureId" | "directXInput" | "strength" | "enabled"
+        )
+    });
+    let texture_ok = matches!(
+        payload.get("textureId"),
+        Some(Value::String(texture_id)) if !texture_id.trim().is_empty()
+    );
+    let flags_ok = matches!(payload.get("directXInput"), None | Some(Value::Bool(_)))
+        && matches!(payload.get("enabled"), None | Some(Value::Bool(_)));
+    let strength_ok = match payload.get("strength") {
+        None => true,
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .is_some_and(|strength| strength.is_finite() && (0.0..=4.0).contains(&strength)),
+        Some(_) => false,
+    };
+    keys_ok && texture_ok && flags_ok && strength_ok
+}
+
 fn write_frame(writer: &Arc<Mutex<UnixStream>>, frame: &[u8]) -> io::Result<()> {
     let mut writer = writer
         .lock()
@@ -344,6 +389,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     open_project,
                     import_model,
                     insert_component,
+                    assign_normal_map,
                 }) => {
                     if id.is_empty() || id.len() > 256 {
                         send_error(
@@ -365,6 +411,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         open_project,
                         import_model,
                         insert_component,
+                        assign_normal_map,
                         full_inspect,
                     ) = match action {
                             RequestAction::Inspect => {
@@ -395,7 +442,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     );
                                     continue;
                                 }
-                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() {
+                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() || assign_normal_map.is_some() {
                                     send_error(
                                     &writer,
                                     Some(id),
@@ -418,7 +465,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     }
                                 };
                                 let full_inspect = query.is_none();
-                                (None, query, None, None, None, None, None, None, None, None, full_inspect)
+                                (None, query, None, None, None, None, None, None, None, None, None, full_inspect)
                             }
                             RequestAction::Apply => {
                                 if query.is_some() {
@@ -448,7 +495,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     );
                                     continue;
                                 }
-                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() {
+                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() || assign_normal_map.is_some() {
                                     send_error(
                                     &writer,
                                     Some(id),
@@ -469,7 +516,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (Some(batch), None, None, None, None, None, None, None, None, None, false)
+                                (Some(batch), None, None, None, None, None, None, None, None, None, None, false)
                             }
                             RequestAction::Render => {
                                 if batch.is_some()
@@ -480,7 +527,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                     &writer,
@@ -502,7 +549,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, Some(render), None, None, None, None, None, None, None, false)
+                                (None, None, Some(render), None, None, None, None, None, None, None, None, false)
                             }
                             RequestAction::Export => {
                                 if batch.is_some()
@@ -513,7 +560,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                     &writer,
@@ -535,7 +582,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, Some(export), None, None, None, None, None, None, false)
+                                (None, None, None, Some(export), None, None, None, None, None, None, None, false)
                             }
                             RequestAction::SaveProject => {
                                 if batch.is_some()
@@ -546,7 +593,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                     &writer,
@@ -568,7 +615,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, None, Some(save), None, None, None, None, None, false)
+                                (None, None, None, None, Some(save), None, None, None, None, None, None, false)
                             }
                             RequestAction::SnapshotProject => {
                                 if batch.is_some()
@@ -579,7 +626,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                     &writer,
@@ -601,7 +648,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, None, None, Some(snapshot), None, None, None, None, false)
+                                (None, None, None, None, None, Some(snapshot), None, None, None, None, None, false)
                             }
                             RequestAction::NewProject => {
                                 if batch.is_some()
@@ -612,7 +659,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || snapshot.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                     &writer,
@@ -638,7 +685,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                (None, None, None, None, None, None, Some(new_project), None, None, None, false)
+                                (None, None, None, None, None, None, Some(new_project), None, None, None, None, false)
                             }
                             RequestAction::OpenProject => {
                                 if batch.is_some()
@@ -649,7 +696,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || snapshot.is_some()
                                     || new_project.is_some()
                                     || import_model.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                         &writer,
@@ -686,6 +733,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     Some(open_project),
                                     None,
                                     None,
+                                    None,
                                     false,
                                 )
                             }
@@ -698,7 +746,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || snapshot.is_some()
                                     || new_project.is_some()
                                     || open_project.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                         &writer,
@@ -735,6 +783,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     None,
                                     Some(import_model),
                                     None,
+                                    None,
                                     false,
                                 )
                             }
@@ -747,7 +796,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
-                                    || insert_component.is_some()
+                                    || insert_component.is_some() || assign_normal_map.is_some()
                                 {
                                     send_error(
                                         &writer,
@@ -780,6 +829,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     None,
                                     None,
                                     None,
+                                    None,
                                     false,
                                 )
                             }
@@ -793,12 +843,13 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     || new_project.is_some()
                                     || open_project.is_some()
                                     || import_model.is_some()
+                                    || assign_normal_map.is_some()
                                 {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or import model request.",
+                                        "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or assign normal map request.",
                                     );
                                     continue;
                                 }
@@ -829,6 +880,58 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     None,
                                     None,
                                     Some(insert_component),
+                                    None,
+                                    false,
+                                )
+                            }
+                            RequestAction::AssignNormalMap => {
+                                if batch.is_some()
+                                    || query.is_some()
+                                    || render.is_some()
+                                    || export.is_some()
+                                    || save.is_some()
+                                    || snapshot.is_some()
+                                    || new_project.is_some()
+                                    || open_project.is_some()
+                                    || import_model.is_some()
+                                    || insert_component.is_some()
+                                {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "assign_normal_map does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or insert component request.",
+                                    );
+                                    continue;
+                                }
+                                let assign_normal_map = match assign_normal_map {
+                                    Some(RequestPayload::Object(assign_normal_map))
+                                        if valid_assign_normal_map_payload(&assign_normal_map) =>
+                                    {
+                                        assign_normal_map
+                                    }
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "assign_normal_map requires {baseRevision, textureId} to start or {baseRevision, requestId} to poll, with optional directXInput, strength (0-4) and enabled.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    Some(assign_normal_map),
                                     false,
                                 )
                             }
@@ -846,6 +949,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         open_project,
                         import_model,
                         insert_component,
+                        assign_normal_map,
                         full_inspect,
                     )
                 }
@@ -882,6 +986,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 open_project,
                 import_model,
                 insert_component,
+                assign_normal_map,
                 full_inspect,
             ) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
@@ -907,6 +1012,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 open_project,
                 import_model,
                 insert_component,
+                assign_normal_map,
                 expires_at,
             ) {
                 Ok(receiver) => receiver,
@@ -1025,6 +1131,31 @@ mod tests {
         assert!(!valid(json!({ "baseRevision": 7, "path": "/tmp/x.lowpoly" })));
         assert!(!valid(json!({ "baseRevision": -1 })));
         assert!(!valid(json!({ "baseRevision": 7.5 })));
+    }
+
+    #[test]
+    fn assign_normal_map_payload_requires_start_or_poll_shape() {
+        use serde_json::json;
+        let valid = |value: serde_json::Value| {
+            valid_assign_normal_map_payload(value.as_object().unwrap())
+        };
+        assert!(valid(json!({ "baseRevision": 7, "textureId": "page" })));
+        assert!(valid(json!({
+            "baseRevision": 7, "textureId": "page", "directXInput": true,
+            "strength": 1.5, "enabled": false
+        })));
+        assert!(valid(json!({ "baseRevision": 7, "requestId": "normal-map-1" })));
+        assert!(!valid(json!({ "baseRevision": 7 })));
+        assert!(!valid(json!({ "textureId": "page" })));
+        assert!(!valid(json!({ "baseRevision": 7, "textureId": "  " })));
+        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "path": "/tmp/x.png" })));
+        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "bytes": [1] })));
+        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "strength": 5 })));
+        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "directXInput": "yes" })));
+        assert!(!valid(json!({
+            "baseRevision": 7, "requestId": "normal-map-1", "textureId": "page"
+        })));
+        assert!(!valid(json!({ "baseRevision": -1, "textureId": "page" })));
     }
 
     #[test]
@@ -1168,6 +1299,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1331,6 +1463,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1434,6 +1567,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1512,6 +1646,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1592,6 +1727,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1678,6 +1814,7 @@ mod tests {
                     open_project: None,
                     import_model: None,
                     insert_component: None,
+                assign_normal_map: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1716,6 +1853,7 @@ mod tests {
                     open_project: None,
                     import_model: None,
                     insert_component: None,
+                assign_normal_map: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1753,6 +1891,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1798,6 +1937,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1847,6 +1987,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1874,6 +2015,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1917,6 +2059,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1961,6 +2104,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -1987,6 +2131,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -2030,6 +2175,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )
@@ -2133,6 +2279,7 @@ mod tests {
                 open_project: None,
                 import_model: None,
                 insert_component: None,
+                assign_normal_map: None,
             }),
             MAX_REQUEST_BYTES,
         )

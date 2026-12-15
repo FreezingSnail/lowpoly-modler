@@ -14,6 +14,7 @@ import {
   exportProjectGlbFileDesktop,
   hasActiveProjectFileDesktop,
   openProjectFileDesktop,
+  pickNormalMapPngDesktop,
   pickProjectFileBytesDesktop,
   restoreActiveProjectFileDesktop,
   saveActiveProjectFileDesktop,
@@ -226,6 +227,18 @@ describe('active project destination', () => {
 
     invokeMock.mockResolvedValue(null)
     await expect(pickProjectFileBytesDesktop()).resolves.toBeNull()
+  })
+
+  it('picks raw normal PNG bytes with display name, and cancel is null', async () => {
+    invokeMock.mockResolvedValue({ filename: 'ridge.png', bytes: [137, 80, 78, 71] })
+    await expect(pickNormalMapPngDesktop()).resolves.toEqual({
+      filename: 'ridge.png',
+      bytes: Uint8Array.from([137, 80, 78, 71]),
+    })
+    expect(invokeMock).toHaveBeenCalledWith('open_png_file')
+
+    invokeMock.mockResolvedValue(null)
+    await expect(pickNormalMapPngDesktop()).resolves.toBeNull()
   })
 
   it('restores the previous destination by command name only', async () => {

@@ -247,6 +247,37 @@ pub async fn open_project_file(app: tauri::AppHandle) -> Result<Option<PickedPro
     open_via_native_dialog(app)
 }
 
+/// Pick and read one `.png` normal map (MCP `assign_normal_map`). Unlike
+/// the project dialog the picked path is NOT remembered as the active
+/// save destination — assigning a normal map must never retarget saves.
+#[tauri::command]
+pub async fn open_png_file(app: tauri::AppHandle) -> Result<Option<PickedProjectFile>, String> {
+    #[cfg(feature = "wdio-webdriver")]
+    match wdio_mode().as_str() {
+        "cancel" => return Ok(None),
+        "fail" => return Err("Injected WDIO open failure".to_string()),
+        "success" | "invalid" => {
+            return read_project(&wdio_path("LOWPOLY_WDIO_OPEN_PATH")?).map(Some)
+        }
+        _ => {}
+    }
+
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Open Normal Map")
+        .add_filter("PNG image", &["png"])
+        .blocking_pick_file();
+
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|error| format!("Could not use the selected PNG path: {error}"))?;
+    read_project(&path).map(Some)
+}
+
 async fn save_file(
     app: tauri::AppHandle,
     title: &str,

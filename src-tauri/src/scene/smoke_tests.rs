@@ -143,7 +143,8 @@ fn spawn_renderer(
                 | RequestAction::OpenProject
                 | RequestAction::ImportModel
                 | RequestAction::BakeNormals
-                | RequestAction::InsertComponent => continue,
+                | RequestAction::InsertComponent
+                | RequestAction::AssignNormalMap => continue,
             };
             let _ = manager.reply(
                 "main",

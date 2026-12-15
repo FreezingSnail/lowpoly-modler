@@ -112,6 +112,9 @@ pub struct SceneRequestEvent {
     /// Optional revision-pinned async component-insert request forwarded unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insert_component: Option<Map<String, Value>>,
+    /// Optional revision-pinned async normal-map pick request forwarded unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assign_normal_map: Option<Map<String, Value>>,
     /// Normal-bake job action forwarded unchanged (8ya.2). Carried here
     /// instead of `query` so the webview dispatch stays action-named.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1007,6 +1010,7 @@ impl SceneManager {
             None,
             None,
             None,
+            None,
             expires_at,
         )
     }
@@ -1029,6 +1033,7 @@ impl SceneManager {
         open_project: Option<Map<String, Value>>,
         import_model: Option<Map<String, Value>>,
         insert_component: Option<Map<String, Value>>,
+        assign_normal_map: Option<Map<String, Value>>,
         expires_at: u64,
     ) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
         let mut router = self.lock();
@@ -1051,7 +1056,7 @@ impl SceneManager {
                     "inspect_scene does not accept an export request.",
                 ))
             }
-            RequestAction::Inspect if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() => {
+            RequestAction::Inspect if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() || assign_normal_map.is_some() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
                     "inspect_scene does not accept a save, snapshot or new project or open project or import model or insert component request.",
@@ -1081,7 +1086,7 @@ impl SceneManager {
                     "apply_edits does not accept an export request.",
                 ))
             }
-            RequestAction::Apply if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() => {
+            RequestAction::Apply if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() || assign_normal_map.is_some() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
                     "apply_edits does not accept a save, snapshot or new project or open project or import model or insert component request.",
@@ -1102,7 +1107,7 @@ impl SceneManager {
                     || new_project.is_some()
                     || open_project.is_some()
                     || import_model.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1124,7 +1129,7 @@ impl SceneManager {
                     || new_project.is_some()
                     || open_project.is_some()
                     || import_model.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1146,7 +1151,7 @@ impl SceneManager {
                     || new_project.is_some()
                     || open_project.is_some()
                     || import_model.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1168,7 +1173,7 @@ impl SceneManager {
                     || new_project.is_some()
                     || open_project.is_some()
                     || import_model.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1190,7 +1195,7 @@ impl SceneManager {
                     || snapshot.is_some()
                     || open_project.is_some()
                     || import_model.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1212,7 +1217,7 @@ impl SceneManager {
                     || snapshot.is_some()
                     || new_project.is_some()
                     || import_model.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1234,7 +1239,7 @@ impl SceneManager {
                     || snapshot.is_some()
                     || new_project.is_some()
                     || open_project.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1256,11 +1261,35 @@ impl SceneManager {
                     || snapshot.is_some()
                     || new_project.is_some()
                     || open_project.is_some()
-                    || import_model.is_some() =>
+                    || import_model.is_some()
+                    || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or import model request.",
+                    "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or assign normal map request.",
+                ))
+            }
+            RequestAction::AssignNormalMap if assign_normal_map.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "assign_normal_map requires an assign normal map request.",
+                ))
+            }
+            RequestAction::AssignNormalMap
+                if batch.is_some()
+                    || query.is_some()
+                    || render.is_some()
+                    || export.is_some()
+                    || save.is_some()
+                    || snapshot.is_some()
+                    || new_project.is_some()
+                    || open_project.is_some()
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
+            {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "assign_normal_map does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or insert component request.",
                 ))
             }
             RequestAction::BakeNormals if query.is_none() => {
@@ -1278,7 +1307,7 @@ impl SceneManager {
                     || new_project.is_some()
                     || open_project.is_some()
                     || import_model.is_some()
-                    || insert_component.is_some() =>
+                    || insert_component.is_some() || assign_normal_map.is_some() =>
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1374,6 +1403,7 @@ impl SceneManager {
                 open_project,
                 import_model,
                 insert_component,
+                assign_normal_map,
                 bake: event_bake,
                 expires_at: expires_at.max(now_millis()),
             },

@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes twelve scene tools:
+stdio MCP helper. The helper exposes thirteen scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -32,6 +32,11 @@ stdio MCP helper. The helper exposes twelve scene tools:
   through one cancellable job path shared with the desktop Bake panel
   (`start`/`status`/`cancel`/`commit`); comparison renders ride
   `render_scene` candidate fields.
+- `assign_normal_map` — assign a user-picked tangent-space normal PNG
+  to one named paint page through the same shared picker slot, with
+  revision/generation pinning, exact page-dimension and 8-bit
+  RGB/RGBA validation, and one undo step; optional companion to
+  geometry baking (never a caller-supplied path or image bytes).
 - `get_modeling_reference` — offline reference served from the embedded
   schema without opening the editor: `topic=index` (paged command
   index), `topic=command` (one command's constraints/defaults),
@@ -199,7 +204,7 @@ transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the twelve names above, do not assume a
+If the session shows fewer tools than the thirteen names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -275,7 +280,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all twelve tools. An absent helper path stays
+reload`, then reconnects with all thirteen tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -2268,6 +2273,40 @@ swap the light between captures. The candidate render never mutates
 the committed document.
 Any scene edit or project replacement invalidates running and ready
 candidates; every failure leaves the project untouched.
+
+### Assign a normal PNG
+
+`assign_normal_map` is the optional companion to geometry baking: it
+assigns an externally authored tangent-space normal PNG to one named
+paint page through Modler's native PNG picker, on the same shared
+picker slot and pending/poll protocol as `open_project`,
+`import_model` and `insert_component` (kind `normal-map`). The
+protocol carries no machine paths and no image bytes — the user picks
+the file in Modler and the editor reads it itself. Start pinned to an
+inspected revision, then poll the minted request id on any picker
+tool until exactly one terminal outcome is delivered:
+
+```json
+{ "baseRevision": 42, "textureId": "page" }
+{ "baseRevision": 42, "requestId": "normal-map-1" }
+```
+
+Optional start fields match the Paint assignment controls:
+`directXInput` (invert the green channel exactly once for
+DirectX-convention sources; default stores canonical OpenGL bytes
+verbatim), `strength` (0–4, default 1) and `enabled` (default true).
+The assignment runs the same validation as the manual Paint import —
+8-bit RGB/RGBA (alpha ignored) and dimensions exactly matching the
+page — and pins the target page, revision and generation at commit,
+including the shared-page lock check: a page shared with a hidden or
+locked part fails before the picker opens, and a part locking while
+the picker is open fails the commit. `assigned` reports the applied
+`textureId`, `width`/`height`, `directXInput`, `strength` and
+`enabled` as exactly one undo step. Cancellation, stale drift,
+corrupt or non-PNG picks, mismatched dimensions and lock changes
+preserve the previous normal layer, the document and Undo history
+untouched, and the picked file never becomes the project save
+destination. See [normal-maps.md](./normal-maps.md#mcp-examples).
 
 ### Painted hinge example
 
