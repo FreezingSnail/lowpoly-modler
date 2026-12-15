@@ -122,12 +122,15 @@ export const PROJECT_FORMAT_VERSION_MIN = 1
 
 export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26
 
-/** Manifest normal-map layer; source bytes live in the surfaces/ payload. */
+/** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
-  kind: 'png'
+  kind: 'png' | 'height'
   enabled: boolean
   strength: number
-  /** Canonical in-package path, always `surfaces/<texture-id>-normal.png`. */
+  /**
+   * Canonical in-package path: `surfaces/<texture-id>-normal.png` for
+   * imported normals, `surfaces/<texture-id>-height.png` for height (7t3.3).
+   */
   image: string
   /** Decoded source width; must match the texture width. */
   width: number
@@ -633,8 +636,10 @@ function textureImagePath(id: string): string {
   return `textures/${id}.png`
 }
 
-function textureNormalMapPath(id: string): string {
-  return `surfaces/${id}-normal.png`
+function textureNormalMapPath(id: string, kind: 'png' | 'height' = 'png'): string {
+  return kind === 'height'
+    ? `surfaces/${id}-height.png`
+    : `surfaces/${id}-normal.png`
 }
 
 function validateImportedSourceShape(
@@ -864,11 +869,11 @@ function validateTextureShape(
     if (!isRecord(normalMap)) {
       pushIssue(issues, normalPath, 'expected a normal map object')
     } else {
-      if (normalMap.kind !== 'png') {
+      if (normalMap.kind !== 'png' && normalMap.kind !== 'height') {
         pushIssue(
           issues,
           `${normalPath}.kind`,
-          'expected "png" for a normal map layer',
+          'expected "png" or "height" for a surface layer',
         )
       }
       if (typeof normalMap.enabled !== 'boolean') {
@@ -925,7 +930,10 @@ function validateTextureShape(
       if (!isNonEmptyString(normalMap.image)) {
         pushIssue(issues, `${normalPath}.image`, 'expected a normal map image path')
       } else if (idIsSafe && isNonEmptyString(value.id)) {
-        const canonical = textureNormalMapPath(value.id)
+        const canonical = textureNormalMapPath(
+          value.id,
+          normalMap.kind === 'height' ? 'height' : 'png',
+        )
         if (normalMap.image !== canonical) {
           pushIssue(
             issues,
@@ -2103,10 +2111,10 @@ export function serializeProjectManifest(
         ...(formatVersion >= 26 && texture.normalMap !== undefined
           ? {
               normalMap: {
-                kind: 'png' as const,
+                kind: texture.normalMap.kind,
                 enabled: texture.normalMap.enabled,
                 strength: texture.normalMap.strength,
-                image: textureNormalMapPath(texture.id),
+                image: textureNormalMapPath(texture.id, texture.normalMap.kind),
                 width: texture.normalMap.width,
                 height: texture.normalMap.height,
               },
@@ -2262,7 +2270,7 @@ export function parseProjectManifest(
         return
       }
       normalMap = {
-        kind: 'png',
+        kind: texture.normalMap.kind,
         enabled: texture.normalMap.enabled,
         strength: texture.normalMap.strength,
         sourceBytes: sourceBytes.slice(),

@@ -211,6 +211,15 @@ import {
 } from './paint/asepriteCoordinator'
 import { allocateUv } from './paint/allocateUv'
 import { createNormalMapSessionHandlers } from './paint/normalMap'
+import {
+  beginHeightStroke,
+  createHeightSessionHandlers,
+  drawHeightShapeInSession,
+  fillHeightFaceInSession,
+  sampleDocumentHeight,
+  type HeightStrokeTransaction,
+  type PaintSurfaceChannel,
+} from './paint/heightMap'
 import { directionFromSunAngles } from './ui/sunDirection'
 import { resizeProjectTexture } from './paint/resizeTexture'
 import {
@@ -761,6 +770,9 @@ export default function App() {
     useState<SimplifyModelPreview | null>(null)
   const [missingImportFiles, setMissingImportFiles] = useState<string[]>([])
   const [paintTool, setPaintTool] = useState<PaintTool>('pencil')
+  const [surfaceChannel, setSurfaceChannel] =
+    useState<PaintSurfaceChannel>('color')
+  const [heightValue, setHeightValue] = useState(128)
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR)
   const [paintBrushSize, setPaintBrushSize] = useState(1)
   const [asepriteTextureId, setAsepriteTextureId] = useState<string | null>(
@@ -911,7 +923,8 @@ export default function App() {
   const [desktopSceneClient, setDesktopSceneClient] =
     useState<DesktopSceneClient | null>(null)
   const turntableOpenIdRef = useRef(0)
-  const paintStrokeRef = useRef<StrokeTransaction | null>(null)
+  const paintStrokeRef =
+    useRef<StrokeTransaction | HeightStrokeTransaction | null>(null)
   const projectFileInputRef = useRef<HTMLInputElement>(null)
   const importFileInputRef = useRef<HTMLInputElement>(null)
   // Pending MCP import_model picker: when set, the shared file input's
@@ -3264,14 +3277,21 @@ export default function App() {
       return undefined
     }
 
-    let stroke: StrokeTransaction | null = null
+    let stroke: StrokeTransaction | HeightStrokeTransaction | null = null
     const gestureId = viewportGesture.begin()
     try {
-      stroke = beginStroke(session, {
-        tool: paintTool,
-        color: parseHexColor(paintColor),
-        brushSize: paintBrushSize,
-      })
+      stroke =
+        surfaceChannel === 'height'
+          ? beginHeightStroke(session, {
+              tool: paintTool === 'eraser' ? 'eraser' : 'pencil',
+              value: heightValue,
+              brushSize: paintBrushSize,
+            })
+          : beginStroke(session, {
+              tool: paintTool,
+              color: parseHexColor(paintColor),
+              brushSize: paintBrushSize,
+            })
       stroke.addSample(sample)
       paintStrokeRef.current = stroke
       setSelectedFaceIds([sample.faceId])
@@ -3376,18 +3396,22 @@ export default function App() {
     }
 
     try {
-      const recorded = fillFaceInSession(
-        session,
-        sample.faceId,
-        parseHexColor(paintColor),
-        { viewState: partViewState },
-      )
+      const recorded =
+        surfaceChannel === 'height'
+          ? fillHeightFaceInSession(session, sample.faceId, heightValue, {
+              viewState: partViewState,
+            })
+          : fillFaceInSession(session, sample.faceId, parseHexColor(paintColor), {
+              viewState: partViewState,
+            })
       if (recorded) {
         setSelectedFaceIds([sample.faceId])
       }
       setStatus(
         recorded
-          ? 'Filled face · Cmd/Ctrl+Z to undo'
+          ? surfaceChannel === 'height'
+            ? 'Filled face height · Cmd/Ctrl+Z to undo'
+            : 'Filled face · Cmd/Ctrl+Z to undo'
           : 'Face unchanged · same color or empty region',
       )
     } catch (error) {
@@ -3505,11 +3529,18 @@ export default function App() {
     }
 
     try {
-      const recorded = drawShapeInSession(
-        session,
-        { ...request, color: parseHexColor(paintColor) },
-        { viewState: partViewState },
-      )
+      const recorded =
+        surfaceChannel === 'height'
+          ? drawHeightShapeInSession(
+              session,
+              { ...request, value: heightValue },
+              { viewState: partViewState },
+            )
+          : drawShapeInSession(
+              session,
+              { ...request, color: parseHexColor(paintColor) },
+              { viewState: partViewState },
+            )
       if (recorded) {
         setSelectedGroupId(null)
         setSelectedPartIds([part.id])
@@ -3527,6 +3558,17 @@ export default function App() {
   }
 
   const handleEyedropSample = (sample: EyedropSample): void => {
+    if (surfaceChannel === 'height') {
+      const value = sampleDocumentHeight(session.document, sample)
+      if (value === null) {
+        setStatus('Eyedropper missed · height unchanged')
+        return
+      }
+      setHeightValue(value)
+      setPaintTool('pencil')
+      setStatus(`Picked height ${value} · Pencil`)
+      return
+    }
     const color = sampleDocumentColor(session.document, sample)
     if (color === null || color[3] === 0) {
       setStatus('Eyedropper missed · color unchanged')
@@ -8032,6 +8074,21 @@ export default function App() {
                 hiddenPartIds,
                 lockedPartIds,
               }))}
+              {...createHeightSessionHandlers(session, () => ({
+                hiddenPartIds,
+                lockedPartIds,
+              }))}
+              surfaceChannel={surfaceChannel}
+              onSurfaceChannelChange={(channel) => {
+                setSurfaceChannel(channel)
+                setStatus(
+                  channel === 'height'
+                    ? 'Height channel · tools paint elevation only'
+                    : 'Color channel',
+                )
+              }}
+              heightValue={heightValue}
+              onHeightValueChange={setHeightValue}
               normalMapRevision={session.revision}
               normalMapGeneration={session.generation}
               normalLitPreview={normalLitPreview}

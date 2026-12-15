@@ -74,6 +74,15 @@ import {
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { socketOf, type AssetSocket } from '../editor/document'
+import {
+  buildTextureIslandIds,
+  decodeHeightMapPixels,
+  deriveHeightNormals,
+  deriveHeightNormalsRegion,
+  dirtyHeightNormalRect,
+  heightChangeRect,
+  islandIdsDigest,
+} from '../paint/heightMap'
 
 /** One rendered part plus the resources that must be released together. */
 export interface PartObject {
@@ -674,7 +683,10 @@ export class TextureCache {
    * is preserved for existing callers; use `changedTextureIds()` for the
    * per-page detail (F03).
    */
-  sync(records: readonly TextureRecord[]): boolean {
+  sync(
+    records: readonly TextureRecord[],
+    document?: ProjectDocument,
+  ): boolean {
     let replaced = false
     const seen = new Set<string>()
 
@@ -743,7 +755,7 @@ export class TextureCache {
       }
     }
 
-    if (this.syncNormals(records, seen)) {
+    if (this.syncNormals(records, seen, document)) {
       replaced = true
     }
 
@@ -760,6 +772,7 @@ export class TextureCache {
   private syncNormals(
     records: readonly TextureRecord[],
     seen: ReadonlySet<string>,
+    document?: ProjectDocument,
   ): boolean {
     let changed = false
     for (const record of records) {
@@ -774,18 +787,93 @@ export class TextureCache {
         }
         continue
       }
+      // Height layers derive from the page's mapped-island field, so the
+      // digest joins the identity check: a UV edit with identical height
+      // bytes still re-derives. Without a document the whole page is one
+      // island (direct cache callers / unit fixtures).
+      let heightPixels: Uint8Array | null = null
+      let islandIds: Int32Array | null = null
+      let islandDigest: string | null = null
+      if (effective.kind === 'height') {
+        islandIds =
+          document !== undefined
+            ? (buildTextureIslandIds(document, record.id) ??
+              new Int32Array(record.width * record.height).fill(-1))
+            : new Int32Array(record.width * record.height)
+        islandDigest = islandIdsDigest(islandIds, record.width, record.height)
+      }
       if (
         existing !== undefined &&
         existing.sourceBytes === effective.sourceBytes &&
-        existing.strength === effective.strength
+        existing.strength === effective.strength &&
+        (effective.kind !== 'height' ||
+          (existing.kind === 'height' &&
+            existing.islandDigest === islandDigest))
       ) {
         continue
       }
-      const decoded = decodeNormalMapPixels(
-        effective.sourceBytes,
-        record.width,
-        record.height,
-      )
+      let decoded: Uint8Array | null
+      if (effective.kind === 'height') {
+        heightPixels = decodeHeightMapPixels(
+          effective.sourceBytes,
+          record.width,
+          record.height,
+        )
+        if (heightPixels !== null) {
+          const prevPixels = existing?.pixels ?? null
+          const prevHeight = existing?.heightPixels ?? null
+          const canIncrement =
+            existing !== undefined &&
+            existing.kind === 'height' &&
+            prevPixels !== null &&
+            prevHeight !== null &&
+            prevHeight.length === heightPixels.length &&
+            existing.islandDigest === islandDigest
+          if (canIncrement && islandIds !== null) {
+            // Incremental: recompute only changed texels + halo.
+            const copy = prevPixels!.slice()
+            const rect = heightChangeRect(
+              prevHeight!,
+              heightPixels,
+              record.width,
+              record.height,
+            )
+            if (rect !== null) {
+              const dirty = dirtyHeightNormalRect(
+                rect,
+                record.width,
+                record.height,
+              )
+              if (dirty !== null) {
+                deriveHeightNormalsRegion(
+                  heightPixels,
+                  record.width,
+                  record.height,
+                  islandIds,
+                  copy,
+                  dirty,
+                )
+              }
+            }
+            decoded = copy
+          } else {
+            decoded = deriveHeightNormals(
+              heightPixels,
+              record.width,
+              record.height,
+              islandIds!,
+            )
+          }
+        } else {
+          decoded = null
+        }
+      } else {
+        decoded = decodeNormalMapPixels(
+          effective.sourceBytes,
+          record.width,
+          record.height,
+        )
+      }
       const strengthChanged =
         existing !== undefined && existing.strength !== effective.strength
       if (decoded === null) {
@@ -804,6 +892,10 @@ export class TextureCache {
             strength: effective.strength,
             texture: null,
             pixels: null,
+            kind: effective.kind,
+            heightPixels,
+            islandIds,
+            islandDigest,
           })
           this.changedIds.add(record.id)
           changed = true
@@ -818,6 +910,10 @@ export class TextureCache {
       ) {
         // Same direction field under a fresh record/bytes object.
         existing.sourceBytes = effective.sourceBytes
+        existing.kind = effective.kind
+        existing.heightPixels = heightPixels
+        existing.islandIds = islandIds
+        existing.islandDigest = islandDigest
         if (strengthChanged) {
           existing.strength = effective.strength
           this.changedIds.add(record.id)
@@ -836,6 +932,10 @@ export class TextureCache {
         existing.texture.needsUpdate = true
         existing.sourceBytes = effective.sourceBytes
         existing.pixels = decoded
+        existing.kind = effective.kind
+        existing.heightPixels = heightPixels
+        existing.islandIds = islandIds
+        existing.islandDigest = islandDigest
         normalTextureCacheStats.inPlaceUpdates += 1
         if (strengthChanged) {
           existing.strength = effective.strength
@@ -858,6 +958,10 @@ export class TextureCache {
         strength: effective.strength,
         texture,
         pixels: decoded,
+        kind: effective.kind,
+        heightPixels,
+        islandIds,
+        islandDigest,
       })
       normalTextureCacheStats.created += 1
       this.changedIds.add(record.id)
@@ -1188,6 +1292,11 @@ interface NormalBindingState {
   texture: THREE.DataTexture | null
   /** Decoded top-row-first RGBA last uploaded, or null when undecodable. */
   pixels: Uint8Array | null
+  /** Source kind last resolved; height states carry derivation inputs. */
+  kind?: 'png' | 'height'
+  heightPixels?: Uint8Array | null
+  islandIds?: Int32Array | null
+  islandDigest?: string | null
 }
 
 function createDocumentTexture(record: TextureRecord): THREE.DataTexture {
@@ -2919,7 +3028,7 @@ export class DocumentScene {
     // One shared parent lookup per scene update (4yi.4): previously
     // every part rebuilt the group map inside createPartWorldMatrix.
     const groupsById = buildGroupLookup(document)
-    this.textures.sync(document.textures)
+    this.textures.sync(document.textures, document)
     // F03: candidate pages whose effective binding may have changed
     // since the last completed sync — document pages added/resized/
     // removed by the cache above, plus preview ids whose instance

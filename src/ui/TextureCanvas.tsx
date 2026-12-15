@@ -28,6 +28,10 @@ import {
   type NormalMapCommitPin,
 } from '../paint/normalMap'
 import {
+  decodeHeightMapPixels,
+  type PaintSurfaceChannel,
+} from '../paint/heightMap'
+import {
   isPartEditable,
   type PartViewState,
 } from '../editor/editability'
@@ -146,6 +150,20 @@ export interface TextureCanvasProps {
   normalMapRevision?: number
   normalMapGeneration?: number
   /**
+   * Active paint surface (7t3.3): 'color' paints RGBA as before; 'height'
+   * routes pencil/line/rectangle/fill/sample through the height layer and
+   * leaves colour bytes untouched. Omitted means colour.
+   */
+  surfaceChannel?: PaintSurfaceChannel
+  onSurfaceChannelChange?: (channel: PaintSurfaceChannel) => void
+  /** Grayscale height value in [0, 255] for height pencil/shapes/fill. */
+  heightValue?: number
+  onHeightValueChange?: (value: number) => void
+  /** Explicitly create (or replace the surface with) a neutral height layer. */
+  onCreateHeightMap?: (pin: NormalMapCommitPin) => string | null
+  /** Reset the height layer to neutral as one pinned undo step. */
+  onResetHeightMap?: (pin: NormalMapCommitPin) => string | null
+  /**
    * Temporary continuous-light comparison (session-only preview owned by
    * the host): lit views show normal relief with unbanded light; the
    * ordinary viewport appearance is untouched when off.
@@ -192,6 +210,12 @@ export default function TextureCanvas({
   onSetNormalMapStrength,
   normalMapRevision = 0,
   normalMapGeneration = 0,
+  surfaceChannel = 'color',
+  onSurfaceChannelChange,
+  heightValue = 128,
+  onHeightValueChange,
+  onCreateHeightMap,
+  onResetHeightMap,
   normalLitPreview = false,
   onNormalLitPreviewChange,
   normalLitLight = { azimuthDegrees: -35, elevationDegrees: 35 },
@@ -429,19 +453,40 @@ export default function TextureCanvas({
 
     // While an alternate-PNG preview is active on this texture, the
     // canvas backdrop shows the preview pixels; the document record
-    // underneath is never touched.
-    const previewPixels =
+    // underneath is never touched. In height mode the backdrop shows the
+    // grayscale height field (7t3.3) instead of colour.
+    let displayPixels =
       paintJobPreview !== null &&
       paintJobPreview.textureId === activeTexture.id
         ? paintJobPreview.pixels
         : activeTexture.pixels
+    if (
+      surfaceChannel === 'height' &&
+      activeTexture.normalMap?.kind === 'height'
+    ) {
+      const decoded = decodeHeightMapPixels(
+        activeTexture.normalMap.sourceBytes,
+        activeTexture.width,
+        activeTexture.height,
+      )
+      if (decoded !== null) {
+        const grayscale = new Uint8Array(activeTexture.width * activeTexture.height * 4)
+        for (let index = 0; index < decoded.length; index += 1) {
+          grayscale[index * 4] = decoded[index]!
+          grayscale[index * 4 + 1] = decoded[index]!
+          grayscale[index * 4 + 2] = decoded[index]!
+          grayscale[index * 4 + 3] = 255
+        }
+        displayPixels = grayscale
+      }
+    }
     const image = new ImageData(
-      new Uint8ClampedArray(previewPixels),
+      new Uint8ClampedArray(displayPixels),
       activeTexture.width,
       activeTexture.height,
     )
     context.putImageData(image, 0, 0)
-  }, [activeTexture, paintJobPreview])
+  }, [activeTexture, paintJobPreview, surfaceChannel])
 
   let selectedFace: MappedFace | null = null
   if (partId !== null && activeTexture !== null && selectedFaceId !== null) {
@@ -613,6 +658,14 @@ export default function TextureCanvas({
     // Painting is disabled while an alternate-PNG preview is active:
     // strokes must never hit the real sheet pixels through the preview.
     if (paintJobActive) {
+      return null
+    }
+    // Height painting needs an existing height layer; without one the
+    // Create-height control is the only way in (explicit switch).
+    if (
+      surfaceChannel === 'height' &&
+      textureRef.current?.normalMap?.kind !== 'height'
+    ) {
       return null
     }
     const canvas = canvasRef.current
@@ -1095,6 +1148,9 @@ export default function TextureCanvas({
       }
       data-normal-map-staged={stagedNormal !== null ? 'true' : 'false'}
       data-normal-lit-preview={normalLitPreview ? 'true' : 'false'}
+      data-surface-channel={surfaceChannel}
+      data-height-value={heightValue}
+      data-height-layer-kind={activeTexture?.normalMap?.kind ?? ''}
     >
       <div className="texture-canvas-heading">
         <h2>2D Texture</h2>
@@ -1324,7 +1380,9 @@ export default function TextureCanvas({
                 <span data-normal-map-state="">
                   {activeTexture.normalMap === undefined
                     ? `No normal map · page ${activeTexture.width}×${activeTexture.height}`
-                    : `Normal ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · page ${activeTexture.width}×${activeTexture.height} = map ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`}
+                    : activeTexture.normalMap.kind === 'height'
+                      ? `Height ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · page ${activeTexture.width}×${activeTexture.height} = map ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`
+                      : `Normal ${activeTexture.normalMap.enabled ? 'on' : 'off'} · strength ${activeTexture.normalMap.strength} · page ${activeTexture.width}×${activeTexture.height} = map ${activeTexture.normalMap.width}×${activeTexture.normalMap.height}`}
                 </span>
                 <span data-normal-map-referenced-parts="">
                   {normalReferencedParts.length === 0
@@ -1343,6 +1401,111 @@ export default function TextureCanvas({
                     Some faces on this page are unlit — light and normal
                     changes are invisible on unlit materials; they keep
                     their authored colour.
+                  </span>
+                )}
+                {onCreateHeightMap !== undefined && (
+                  <span data-height-controls="">
+                    <button
+                      type="button"
+                      aria-pressed={surfaceChannel === 'height'}
+                      data-height-channel-toggle=""
+                      onClick={() =>
+                        onSurfaceChannelChange?.(
+                          surfaceChannel === 'height' ? 'color' : 'height',
+                        )
+                      }
+                    >
+                      {surfaceChannel === 'height'
+                        ? 'Painting height'
+                        : 'Paint height'}
+                    </button>
+                    {surfaceChannel === 'height' && (
+                      <>
+                        <span data-height-value-controls="">
+                          <input
+                            type="range"
+                            min={0}
+                            max={255}
+                            step={1}
+                            value={heightValue}
+                            aria-label="Height value"
+                            data-height-value-slider=""
+                            onChange={(event) => {
+                              const value = Math.round(
+                                Number(event.target.value),
+                              )
+                              if (Number.isFinite(value)) {
+                                onHeightValueChange?.(
+                                  Math.max(0, Math.min(255, value)),
+                                )
+                              }
+                            }}
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            max={255}
+                            step={1}
+                            value={heightValue}
+                            aria-label="Height value number"
+                            data-height-value-input=""
+                            onChange={(event) => {
+                              const value = Math.round(
+                                Number(event.target.value),
+                              )
+                              if (
+                                Number.isFinite(value) &&
+                                value >= 0 &&
+                                value <= 255
+                              ) {
+                                onHeightValueChange?.(value)
+                              }
+                            }}
+                          />
+                        </span>
+                        <span data-height-note="">
+                          {activeTexture.normalMap?.kind === 'height'
+                            ? 'Height tools paint elevation only — colour is untouched. 128 is flat.'
+                            : 'No height layer yet — create one to paint elevation without touching colour.'}
+                        </span>
+                        {activeTexture.normalMap?.kind !== 'height' && (
+                          <button
+                            type="button"
+                            data-height-create=""
+                            disabled={normalBlockedParts.length > 0}
+                            title={
+                              normalBlockedParts.length > 0
+                                ? 'A part sharing this page is locked or hidden'
+                                : undefined
+                            }
+                            onClick={() => {
+                              const pin = pinActiveNormalPage()
+                              if (pin === null) return
+                              setNormalMapError(onCreateHeightMap(pin))
+                            }}
+                          >
+                            {activeTexture.normalMap === undefined
+                              ? 'Create height layer'
+                              : 'Replace with height layer'}
+                          </button>
+                        )}
+                        {activeTexture.normalMap?.kind === 'height' &&
+                          onResetHeightMap !== undefined && (
+                            <button
+                              type="button"
+                              data-height-reset=""
+                              disabled={normalBlockedParts.length > 0}
+                              onClick={() => {
+                                const pin = pinActiveNormalPage()
+                                if (pin === null) return
+                                setNormalMapError(onResetHeightMap(pin))
+                              }}
+                            >
+                              Reset height
+                            </button>
+                          )}
+                      </>
+                    )}
                   </span>
                 )}
                 {activeTexture.normalMap !== undefined && (
@@ -1595,6 +1758,10 @@ export default function TextureCanvas({
             <span className="texture-canvas-hint">
               {paintJobActive
                 ? 'PREVIEW — alternate paint job · painting disabled until preview ends'
+                : surfaceChannel === 'height'
+                  ? activeTexture.normalMap?.kind === 'height'
+                    ? 'Height · pencil, line, rectangle, fill and sample paint elevation only · colour untouched'
+                    : 'Height · create a height layer first · colour untouched'
                 : partId !== null && lockedPartIds.has(partId)
                 ? 'Locked part · unlock it to paint in 2D or 3D'
                 : partId !== null && hiddenPartIds.has(partId)

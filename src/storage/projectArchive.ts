@@ -6,7 +6,8 @@
  * ```text
  * project.json
  * textures/<texture-id>.png
- * surfaces/<texture-id>-normal.png   (only when a normal layer exists)
+ * surfaces/<texture-id>-normal.png   (only when a PNG normal layer exists)
+ * surfaces/<texture-id>-height.png   (only when a height layer exists, 7t3.3)
  * ```
  *
  * The manifest is the versioned JSON document produced by
@@ -366,7 +367,20 @@ export function decodeProjectArchive(bytes: Uint8Array): ProjectDocument {
         [{ path: issuePath, message: 'expected an 8-bit PNG normal map' }],
       )
     }
-    if (decoded.channels !== 3 && decoded.channels !== 4) {
+    if (texture.normalMap.kind === 'height') {
+      if (decoded.channels !== 1) {
+        throw new ProjectArchiveError(
+          'invalid-texture',
+          `Height map "${texture.normalMap.image}" uses ${decoded.channels} colour channels; expected a single-channel grayscale PNG.`,
+          [
+            {
+              path: issuePath,
+              message: 'expected a single-channel grayscale PNG height map',
+            },
+          ],
+        )
+      }
+    } else if (decoded.channels !== 3 && decoded.channels !== 4) {
       throw new ProjectArchiveError(
         'invalid-texture',
         `Normal map "${texture.normalMap.image}" uses ${decoded.channels} colour channels; expected RGB or RGBA.`,

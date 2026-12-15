@@ -869,7 +869,7 @@ export interface ImportedImageMetadata {
  * once in the lighting shader; zero (or `enabled: false`) renders exactly
  * like a page with no layer while the authored bytes are retained.
  */
-export interface TextureNormalMap {
+export interface TexturePngNormalMap {
   kind: 'png'
   enabled: boolean
   /** Finite strength in [0, 4]; omitted strength is never stored. */
@@ -881,6 +881,28 @@ export interface TextureNormalMap {
   /** Decoded source height in pixels; must match the texture height. */
   height: number
 }
+
+/**
+ * Editable grayscale height source for one paint page (7t3.3): lossless
+ * single-channel 8-bit PNG (neutral 128), sharing the page UVs/dimensions.
+ * Tangent-space normals are derived from it at resolve time; strength is a
+ * separate uniform-only multiplier and never rewrites these bytes.
+ */
+export interface TextureHeightMap {
+  kind: 'height'
+  enabled: boolean
+  /** Finite strength in [0, 4]; applied once in the lighting shader. */
+  strength: number
+  /** Immutable encoded grayscale PNG bytes (8-bit, one channel). */
+  readonly sourceBytes: Uint8Array
+  /** Decoded source width in pixels; must match the texture width. */
+  width: number
+  /** Decoded source height in pixels; must match the texture height. */
+  height: number
+}
+
+/** Discriminated optional surface layer: imported normals or editable height. */
+export type TextureNormalMap = TexturePngNormalMap | TextureHeightMap
 
 /** Minimum normal-map strength (0 renders the flat geometric path). */
 export const TEXTURE_NORMAL_MAP_MIN_STRENGTH = 0
@@ -4226,11 +4248,11 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       if (!isRecord(normalMap)) {
         pushIssue(issues, normalPath, 'expected a normal map object')
       } else {
-        if (normalMap.kind !== 'png') {
+        if (normalMap.kind !== 'png' && normalMap.kind !== 'height') {
           pushIssue(
             issues,
             `${normalPath}.kind`,
-            'expected "png" for a normal map layer',
+            'expected "png" or "height" for a surface layer',
           )
         }
         if (typeof normalMap.enabled !== 'boolean') {
