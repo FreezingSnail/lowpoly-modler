@@ -738,6 +738,51 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                     false,
                                 )
                             }
+                            RequestAction::BakeNormals => {
+                                if batch.is_some()
+                                    || render.is_some()
+                                    || export.is_some()
+                                    || save.is_some()
+                                    || snapshot.is_some()
+                                    || new_project.is_some()
+                                    || open_project.is_some()
+                                    || import_model.is_some()
+                                    || insert_component.is_some()
+                                {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "bake_surface_normals does not accept a batch, render, export, save, snapshot, new project, open project, import model or insert component request.",
+                                    );
+                                    continue;
+                                }
+                                let bake = match query {
+                                    Some(RequestPayload::Object(bake)) => bake,
+                                    _ => {
+                                        send_error(
+                                            &writer,
+                                            Some(id),
+                                            modler_scene_ipc::codes::INCOMPATIBLE,
+                                            "bake_surface_normals requires a bake job request object.",
+                                        );
+                                        continue;
+                                    }
+                                };
+                                (
+                                    None,
+                                    Some(bake),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    false,
+                                )
+                            }
                             RequestAction::InsertComponent => {
                                 if batch.is_some()
                                     || query.is_some()
@@ -840,6 +885,14 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 full_inspect,
             ) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
+            // A timed-out bake commit (8ya.2) may have applied: report the
+            // same unknown-outcome code as a timed-out Apply.
+            let bake_commit = action == RequestAction::BakeNormals
+                && query
+                    .as_ref()
+                    .and_then(|payload| payload.get("action"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("commit");
             let receiver = match manager.dispatch_render(
                 &attachment_id,
                 &request_id,
@@ -907,7 +960,8 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     manager.dispatch_timed_out(&attachment_id, &request_id);
-                    let code = if action == RequestAction::Apply {
+                    let may_commit = action == RequestAction::Apply || bake_commit;
+                    let code = if may_commit {
                         modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN
                     } else {
                         modler_scene_ipc::codes::TIMEOUT
@@ -916,7 +970,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         &writer,
                         Some(request_id),
                         code,
-                        if action == RequestAction::Apply {
+                        if may_commit {
                             "The edit may have committed, but the app did not return a result. Inspect before editing again."
                         } else {
                             "The app did not return a scene result before the deadline."

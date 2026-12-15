@@ -62,11 +62,12 @@ pub const NEW_PROJECT: &str = "new_project";
 pub const OPEN_PROJECT: &str = "open_project";
 pub const IMPORT_MODEL: &str = "import_model";
 pub const INSERT_COMPONENT: &str = "insert_component";
+pub const BAKE_SURFACE_NORMALS: &str = "bake_surface_normals";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
-pub const EXPECTED_TOOL_NAMES: [&str; 11] = [
+pub const EXPECTED_TOOL_NAMES: [&str; 12] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -77,6 +78,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 11] = [
     OPEN_PROJECT,
     IMPORT_MODEL,
     INSERT_COMPONENT,
+    BAKE_SURFACE_NORMALS,
     GET_MODELING_REFERENCE,
 ];
 
@@ -218,6 +220,19 @@ pub trait SceneTransport: Send + Sync + 'static {
         &self,
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    /// Normal-bake job action (8ya.2). The default keeps fixture/detached
+    /// transports honest without claiming a bake they cannot run.
+    fn bake_surface_normals(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::INCOMPATIBLE,
+                "This transport cannot run normal bake jobs.",
+            ))
+        })
+    }
 }
 
 /// Transport used while no desktop app is attached.
@@ -325,6 +340,18 @@ impl SceneTransport for DetachedTransport {
     }
 
     fn insert_component(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is not running. Open a project to use scene tools.",
+            ))
+        })
+    }
+
+    fn bake_surface_normals(
         &self,
         _request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
@@ -1982,6 +2009,7 @@ impl SceneServer {
             OPEN_PROJECT => Ok(self.open_value(arguments).await.into()),
             IMPORT_MODEL => Ok(self.import_value(arguments).await.into()),
             INSERT_COMPONENT => Ok(self.insert_value(arguments).await.into()),
+            BAKE_SURFACE_NORMALS => Ok(self.bake_value(arguments).await.into()),
             // Offline by construction: served from the embedded generated
             // schema without touching the transport, so it works with no
             // app running and can never trigger a recovery write.
@@ -2104,6 +2132,17 @@ impl SceneServer {
         }
     }
 
+    async fn bake_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = bake_request(&arguments) {
+            return tool_error("invalid-arguments", &message);
+        }
+        let request = Value::Object(arguments);
+        match self.transport.bake_surface_normals(request).await {
+            Ok(value) => bake_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
     async fn import_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Err(message) = open_project_request(&arguments, IMPORT_MODEL) {
             return tool_error("invalid-arguments", &message);
@@ -2146,6 +2185,100 @@ impl SceneServer {
             Ok(value) => snapshot_result(value),
             Err(error) => transport_error_result(error),
         }
+    }
+}
+
+/// Validate the outer `bake_surface_normals` arguments before any transport
+/// call (8ya.2): the action selects the required fields, deep selection and
+/// budget checks stay editor-side, and no path-like input is accepted.
+fn bake_request(arguments: &Map<String, Value>) -> Result<(), String> {
+    fn safe_revision(value: Option<&Value>) -> bool {
+        matches!(
+            value,
+            Some(Value::Number(number))
+                if number.as_u64().is_some_and(|revision| revision <= 9_007_199_254_740_991)
+        )
+    }
+    fn ids_ok(ids: &[Value]) -> bool {
+        ids.iter()
+            .all(|id| id.as_str().is_some_and(|s| !s.trim().is_empty()))
+    }
+    fn id_list(value: Option<&Value>) -> bool {
+        value.is_none_or(|entry| {
+            entry
+                .as_array()
+                .is_some_and(|ids| ids_ok(ids))
+        })
+    }
+    fn nonempty_id_list(value: Option<&Value>) -> bool {
+        value.is_some_and(|entry| {
+            entry
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty() && ids_ok(ids))
+        })
+    }
+    fn id_field(value: Option<&Value>) -> bool {
+        value.is_some_and(|entry| entry.as_str().is_some_and(|s| !s.trim().is_empty()))
+    }
+    let action = arguments.get("action").and_then(Value::as_str);
+    let invalid = || {
+        "bake_surface_normals accepts {action:\"start\", baseRevision, sourcePartIds, receiverPartIds and/or receiverFaceIds, projectionDistance, optional normalStrength/replaceExistingNormalLayer/supersample/gutter}, {action:\"status\"|\"cancel\", jobId and/or candidateId}, or {action:\"commit\", candidateId, baseRevision, optional removePartIds}".to_string()
+    };
+    match action {
+        Some("start") => {
+            let distance_ok = matches!(
+                arguments.get("projectionDistance"),
+                Some(Value::Number(number)) if number.as_f64().is_some_and(|d| d.is_finite() && d > 0.0)
+            );
+            let strength_ok = arguments.get("normalStrength").is_none_or(|value| {
+                value.as_f64().is_some_and(|strength| strength.is_finite() && (0.0..=4.0).contains(&strength))
+            });
+            let receivers_ok = nonempty_id_list(arguments.get("receiverPartIds"))
+                || nonempty_id_list(arguments.get("receiverFaceIds"));
+            if safe_revision(arguments.get("baseRevision"))
+                && nonempty_id_list(arguments.get("sourcePartIds"))
+                && id_list(arguments.get("receiverPartIds"))
+                && id_list(arguments.get("receiverFaceIds"))
+                && receivers_ok
+                && distance_ok
+                && strength_ok
+            {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        Some("status") | Some("cancel") => {
+            if id_field(arguments.get("jobId")) || id_field(arguments.get("candidateId")) {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        Some("commit") => {
+            if id_field(arguments.get("candidateId"))
+                && safe_revision(arguments.get("baseRevision"))
+                && id_list(arguments.get("removePartIds"))
+            {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// Shape one editor bake outcome (8ya.2): the editor's typed
+/// `{ok, ...}` payload passes verbatim; a missing/non-boolean `ok` is an
+/// incompatible app response, mirroring the apply/save guards.
+fn bake_result(value: Value) -> CallToolResult {
+    match value.get("ok").and_then(Value::as_bool) {
+        Some(ok) => tool_result(value, !ok),
+        None => tool_error(
+            codes::INCOMPATIBLE,
+            "The Modler app returned an unexpected bake result.",
+        ),
     }
 }
 
@@ -2435,6 +2568,46 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    // Additive normal-bake candidate echo (8ya.2): candidate id must be a
+    // string, hidden ids an array of strings, and the light direction an
+    // {x,y,z} object, mirroring the guards above.
+    let bake_candidate_id = value.get("bakeCandidateId").cloned();
+    if let Some(candidate) = &bake_candidate_id {
+        if !candidate.is_string() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    let hidden_part_ids = value.get("hiddenPartIds").cloned();
+    if let Some(hidden) = &hidden_part_ids {
+        let valid = hidden
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(Value::is_string));
+        if !valid {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    let bake_light_direction = value.get("lightDirection").cloned();
+    if let Some(direction) = &bake_light_direction {
+        let valid = direction.is_object()
+            && ["x", "y", "z"].iter().all(|axis| {
+                direction
+                    .get(*axis)
+                    .and_then(Value::as_f64)
+                    .is_some_and(f64::is_finite)
+            });
+        if !valid {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     // Additive boolean presentation flags (R10 dither/antialias, R11
     // outline): present values must be booleans, mirroring the
     // rasterProjection guard above. Absent stays omitted.
@@ -2532,6 +2705,15 @@ fn render_result(value: Value) -> CallToolResult {
     }
     if let Some(preview_digest) = preview_digest {
         structured["previewDigest"] = preview_digest;
+    }
+    if let Some(candidate) = bake_candidate_id {
+        structured["bakeCandidateId"] = candidate;
+    }
+    if let Some(hidden) = hidden_part_ids {
+        structured["hiddenPartIds"] = hidden;
+    }
+    if let Some(direction) = bake_light_direction {
+        structured["lightDirection"] = direction;
     }
     for field in ["outline", "ditheredLighting", "antialias"] {
         if let Some(flag) = value.get(field).cloned() {
@@ -3063,6 +3245,7 @@ mod tests {
         open_project: Mutex<Option<Value>>,
         import_model: Mutex<Option<Value>>,
         insert_component: Mutex<Option<Value>>,
+        bake: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
     }
 
@@ -3228,10 +3411,26 @@ mod tests {
                 }))
             })
         }
+
+        fn bake_surface_normals(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.bake.lock().unwrap() = Some(request);
+                Ok(json!({
+                    "ok": true,
+                    "action": "start",
+                    "jobId": "bake-job-1",
+                    "status": "running",
+                    "revision": 7,
+                }))
+            })
+        }
     }
 
     #[test]
-    fn catalog_exposes_exactly_the_eleven_scene_tools() {
+    fn catalog_exposes_exactly_the_twelve_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -3248,9 +3447,126 @@ mod tests {
                 OPEN_PROJECT,
                 IMPORT_MODEL,
                 INSERT_COMPONENT,
+                BAKE_SURFACE_NORMALS,
                 GET_MODELING_REFERENCE
             ]
         );
+    }
+
+    #[test]
+    fn embedded_schema_advertises_bake_surface_normals() {
+        let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let bake = value["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == BAKE_SURFACE_NORMALS)
+            .expect("published catalog must advertise bake_surface_normals");
+        assert_eq!(bake["annotations"]["readOnlyHint"], false);
+        assert_eq!(bake["annotations"]["destructiveHint"], false);
+        let schema = &bake["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("action")]);
+        assert_eq!(
+            schema["properties"]["action"]["enum"],
+            json!(["start", "status", "cancel", "commit"])
+        );
+        for field in [
+            "baseRevision",
+            "sourcePartIds",
+            "receiverPartIds",
+            "receiverFaceIds",
+            "projectionDistance",
+            "normalStrength",
+            "jobId",
+            "candidateId",
+            "removePartIds",
+        ] {
+            assert!(schema["properties"][field].is_object(), "missing {field}");
+        }
+        assert!(bake["description"]
+            .as_str()
+            .unwrap()
+            .contains("without re-applying"));
+        let render = value["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == RENDER_SCENE)
+            .expect("render_scene advertised");
+        for field in ["bakeCandidateId", "hidePartIds", "lightDirection"] {
+            assert!(
+                render["inputSchema"]["properties"][field].is_object(),
+                "render_scene missing {field}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bake_start_forwards_verbatim_and_passes_outcome_through() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        let result = server
+            .dispatch(
+                BAKE_SURFACE_NORMALS,
+                serde_json::json!({
+                    "action": "start",
+                    "baseRevision": 7,
+                    "sourcePartIds": ["source"],
+                    "receiverPartIds": ["receiver"],
+                    "projectionDistance": 0.6
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap();
+        let call = complete_result(result);
+        assert_eq!(call.is_error, Some(false));
+        assert_eq!(structured(&call)["jobId"], json!("bake-job-1"));
+        let forwarded = transport.bake.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["action"], json!("start"));
+        assert_eq!(forwarded["sourcePartIds"], json!(["source"]));
+    }
+
+    #[tokio::test]
+    async fn bake_rejects_malformed_arguments_before_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        for arguments in [
+            serde_json::json!({ "action": "bogus" }),
+            serde_json::json!({ "action": "start", "baseRevision": 7 }),
+            serde_json::json!({ "action": "commit", "baseRevision": 7 }),
+            serde_json::json!({ "action": "status" }),
+        ] {
+            let result = server
+                .dispatch(
+                    BAKE_SURFACE_NORMALS,
+                    arguments.as_object().unwrap().clone(),
+                )
+                .await
+                .unwrap();
+            let call = complete_result(result);
+            assert_eq!(call.is_error, Some(true), "{arguments}");
+            assert_eq!(structured(&call)["code"], json!("invalid-arguments"));
+        }
+        assert!(transport.bake.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn bake_result_marks_typed_failures_and_rejects_malformed_outcomes() {
+        let failed = bake_result(json!({
+            "ok": false,
+            "code": "removal-unsupported",
+            "message": "maps alone",
+        }));
+        assert_eq!(failed.is_error, Some(true));
+        assert_eq!(structured(&failed)["code"], json!("removal-unsupported"));
+        let malformed = bake_result(json!({ "status": "ready" }));
+        assert_eq!(malformed.is_error, Some(true));
+        assert_eq!(structured(&malformed)["code"], json!("incompatible"));
     }
 
     #[test]
@@ -3295,7 +3611,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);

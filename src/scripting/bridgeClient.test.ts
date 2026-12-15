@@ -368,6 +368,9 @@ describe('bridge request handling', () => {
       restoreView: () => {
         throw new Error('not used')
       },
+      bakeSurfaceNormals: () => {
+        throw new Error('not used')
+      },
     }
     const { client, socket } = setup(api)
     client.connect()
@@ -440,6 +443,9 @@ describe('bridge request handling', () => {
         throw new Error('not used')
       },
       restoreView: () => {
+        throw new Error('not used')
+      },
+      bakeSurfaceNormals: () => {
         throw new Error('not used')
       },
     }

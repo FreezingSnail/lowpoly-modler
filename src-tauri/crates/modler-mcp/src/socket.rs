@@ -394,6 +394,14 @@ impl SocketTransport {
         let full_inspect = action == RequestAction::Inspect && query.is_none();
         self.connect(state, full_inspect)?;
 
+        // A bake commit (8ya.2) is a write like Apply: a lost result
+        // leaves the outcome unknown until a recovery inspection.
+        let bake_commit = action == RequestAction::BakeNormals
+            && query
+                .as_ref()
+                .and_then(|payload| payload.get("action"))
+                .and_then(Value::as_str)
+                == Some("commit");
         state.next_request += 1;
         let request_id = format!("modler-mcp-{}", state.next_request);
         let request = Envelope::Request(RequestFrame {
@@ -432,7 +440,7 @@ impl SocketTransport {
                 Ok(envelope) => envelope,
                 Err(modler_scene_ipc::FrameError::Io(error)) if is_timeout(&error) => {
                     state.connection = Some(connection);
-                    if action == RequestAction::Apply {
+                    if action == RequestAction::Apply || bake_commit {
                         state.unknown_outcome = true;
                         return Err(SceneTransportError::new(
                             codes::EDIT_OUTCOME_UNKNOWN,
@@ -481,7 +489,7 @@ impl SocketTransport {
                         let message = converted.message;
                         return Err(self.handle_replacement(state, action, Some(message)));
                     }
-                    if action == RequestAction::Apply
+                    if (action == RequestAction::Apply || bake_commit)
                         && converted.code == codes::EDIT_OUTCOME_UNKNOWN
                     {
                         state.unknown_outcome = true;
@@ -872,6 +880,50 @@ impl SceneTransport for SocketTransport {
             )
         })
     }
+
+    fn bake_surface_normals(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let bake = match request {
+                Value::Object(map) => map,
+                other => {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        format!(
+                            "The MCP bake request must be an object, got {}",
+                            json_kind(&other)
+                        ),
+                    ))
+                }
+            };
+            let mut state = self.state.lock().await;
+            // A bake commit is a write: it must wait for the same
+            // recovery inspection as a lost apply outcome (8ya.2).
+            let is_commit = bake.get("action").and_then(Value::as_str) == Some("commit");
+            if is_commit && state.unknown_outcome {
+                return Err(SceneTransportError::new(
+                    codes::EDIT_OUTCOME_UNKNOWN,
+                    "A previous edit result was lost. Inspect the scene successfully before another edit.",
+                ));
+            }
+            self.call(
+                &mut state,
+                RequestAction::BakeNormals,
+                None,
+                Some(bake),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        })
+    }
 }
 
 fn json_kind(value: &Value) -> &'static str {
@@ -1218,6 +1270,7 @@ mod tests {
             RequestAction::OpenProject => panic!("unexpected open project request"),
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
+            RequestAction::BakeNormals => panic!("unexpected bake request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1289,6 +1342,7 @@ mod tests {
             RequestAction::OpenProject => panic!("unexpected open project request"),
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
+            RequestAction::BakeNormals => panic!("unexpected bake request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1384,6 +1438,7 @@ mod tests {
             RequestAction::OpenProject => panic!("unexpected open project request"),
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
+            RequestAction::BakeNormals => panic!("unexpected bake request"),
         });
 
         let transport = SocketTransport::with_timeouts(
@@ -1889,6 +1944,59 @@ mod tests {
         assert_eq!(result["requestId"], "component-1");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.as_ref().unwrap()["baseRevision"], 7);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn bake_is_forwarded_on_the_bake_action_with_query_payload() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let seen = Arc::new(Mutex::new(None));
+        let seen_by_server = seen.clone();
+        let server = spawn_server(listener, move |stream, request| {
+            assert_eq!(request.action, RequestAction::BakeNormals);
+            assert!(request.batch.is_none());
+            assert!(request.render.is_none());
+            assert!(request.export.is_none());
+            assert!(request.insert_component.is_none());
+            if let Some(RequestPayload::Object(bake)) = request.query {
+                *seen_by_server.lock().unwrap() = Some(bake);
+            }
+            write_envelope(
+                stream,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        ("action".to_owned(), Value::String("start".to_owned())),
+                        (
+                            "jobId".to_owned(),
+                            Value::String("bake-job-1".to_owned()),
+                        ),
+                        ("status".to_owned(), Value::String("running".to_owned())),
+                        ("revision".to_owned(), Value::from(7)),
+                    ]),
+                }),
+            )
+            .unwrap();
+            false
+        });
+
+        let transport = transport(&fixture.path);
+        let result = transport
+            .bake_surface_normals(serde_json::json!({
+                "action": "start",
+                "baseRevision": 7,
+                "sourcePartIds": ["source"],
+                "receiverPartIds": ["receiver"],
+                "projectionDistance": 0.6
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result["jobId"], "bake-job-1");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.as_ref().unwrap()["action"], "start");
+        assert_eq!(seen.as_ref().unwrap()["sourcePartIds"][0], "source");
         server.join().unwrap();
     }
 

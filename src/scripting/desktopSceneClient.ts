@@ -50,6 +50,7 @@ export interface SceneRequestEvent {
     | 'openProject'
     | 'importModel'
     | 'insertComponent'
+    | 'bakeNormals'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -69,6 +70,8 @@ export interface SceneRequestEvent {
   importModel?: Record<string, unknown>
   /** Revision-pinned async component-insert request forwarded unchanged. */
   insertComponent?: Record<string, unknown>
+  /** Normal-bake job action forwarded unchanged (8ya.2). */
+  bake?: Record<string, unknown>
   expiresAt: number
 }
 
@@ -493,6 +496,19 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(inserted),
         }
+      } else if (request.action === 'bakeNormals') {
+        if (request.bake === undefined) {
+          replyAttention(request, 'The bake request has no arguments.')
+          return
+        }
+        const baked = api.bakeSurfaceNormals(request.bake)
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(baked),
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request, 'The edit request has no batch.')
@@ -603,6 +619,12 @@ export function createDesktopSceneClient(
           kind: 'error',
           code: 'insert-component-failed',
           message: 'The renderer could not insert the component.',
+        }
+      } else if (request.action === 'bakeNormals') {
+        result = {
+          kind: 'error',
+          code: 'bake-failed',
+          message: 'The renderer could not answer the bake request.',
         }
       } else {
         result = {

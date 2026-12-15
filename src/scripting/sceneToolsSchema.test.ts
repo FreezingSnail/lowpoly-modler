@@ -148,7 +148,7 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly eleven scene tools', () => {
+  it('publishes the released server and exactly twelve scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
@@ -161,8 +161,56 @@ describe('MCP scene tool schema', () => {
       'open_project',
       'import_model',
       'insert_component',
+      'bake_surface_normals',
       'get_modeling_reference',
     ])
+  })
+
+  it('publishes a bounded bake_surface_normals job contract (8ya.2)', () => {
+    const bake = tool('bake_surface_normals')
+    expect(bake.annotations.readOnlyHint).toBe(false)
+    expect(bake.annotations.destructiveHint).toBe(false)
+    expect(bake.inputSchema.type).toBe('object')
+    expect(bake.inputSchema.required).toEqual(['action'])
+    expect(bake.inputSchema.additionalProperties).toBe(false)
+    const properties = object(bake.inputSchema.properties)
+    expect(Object.keys(properties)).toEqual([
+      'action',
+      'baseRevision',
+      'sourcePartIds',
+      'receiverPartIds',
+      'receiverFaceIds',
+      'projectionDistance',
+      'normalStrength',
+      'replaceExistingNormalLayer',
+      'supersample',
+      'gutter',
+      'jobId',
+      'candidateId',
+      'removePartIds',
+    ])
+    expect(object(properties.action)).toMatchObject({
+      type: 'string',
+      enum: ['start', 'status', 'cancel', 'commit'],
+    })
+    expect(object(properties.baseRevision)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(properties.sourcePartIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 1024,
+    })
+    expect(object(properties.normalStrength)).toMatchObject({
+      type: 'number',
+      minimum: 0,
+      maximum: 4,
+    })
+    expect(bake.description).toContain('without re-applying')
+    expect(bake.description).toContain('removal-unsupported')
+    expect(bake.description).toContain('bakeCandidateId')
   })
 
   it('publishes a bounded offline get_modeling_reference index and command contract', () => {
@@ -380,6 +428,9 @@ describe('MCP scene tool schema', () => {
       'views',
       'columns',
       'frames',
+      'bakeCandidateId',
+      'hidePartIds',
+      'lightDirection',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',

@@ -387,6 +387,7 @@ import {
   buildPaintLinkedModel,
 } from './ui/linkedPaintModel'
 import SocketDockingPanel from './ui/SocketDockingPanel'
+import NormalBakePanel from './ui/NormalBakePanel'
 import {
   draftFromRecipeTarget,
   planRecipePreview,
@@ -8427,6 +8428,14 @@ export default function App() {
               )}
             </div>
           )}
+
+          <NormalBakePanel
+            api={liveApi}
+            revision={session.revision}
+            parts={document.parts}
+            selectedPartIds={selectedPartIds}
+            onStatus={setStatus}
+          />
 
           <div className="parts-list-scroll" id="parts-list" data-parts-list-scroll="">
             <ul className="parts-list" aria-label="Parts and groups">

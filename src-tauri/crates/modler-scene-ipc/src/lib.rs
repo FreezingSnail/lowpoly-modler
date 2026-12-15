@@ -99,6 +99,10 @@ pub enum RequestAction {
     ImportModel,
     #[serde(rename = "insertComponent")]
     InsertComponent,
+    /// Normal-bake job action (8ya.2); the request rides the opaque
+    /// `query` slot and the action names the job operation.
+    #[serde(rename = "bakeNormals")]
+    BakeNormals,
 }
 
 /// One optional request payload.

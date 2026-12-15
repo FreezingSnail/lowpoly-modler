@@ -85,7 +85,7 @@ fn full_real_helper_matches_expected_capabilities() {
     assert!(report.server_version.is_some(), "server version reported");
     assert_eq!(
         report.advertised_tools, report.expected_tools,
-        "helper advertises exactly the expected eleven tools"
+        "helper advertises exactly the expected twelve tools"
     );
     assert!(report.missing_tools.is_empty());
     assert!(report.extra_tools.is_empty());
@@ -240,6 +240,7 @@ fn four_tool_fixture_reports_missing_save_snapshot_and_new() {
     assert_eq!(
         report.missing_tools,
         [
+            "bake_surface_normals",
             "get_modeling_reference",
             "import_model",
             "insert_component",
@@ -264,7 +265,7 @@ fn stale_schema_fixture_is_drift_without_missing_tools() {
     let report = run_diagnostic(&fixture("stale-schema.sh"), &fast_opts()).unwrap();
     assert!(
         report.missing_tools.is_empty(),
-        "all eleven tools advertised: {:#?}",
+        "all twelve tools advertised: {:#?}",
         report.missing_tools
     );
     assert_eq!(report.schema_status, "drift");
@@ -367,6 +368,7 @@ fn host_list_missing_tools_are_reported_separately_from_helper() {
     assert_eq!(
         host.missing_from_host,
         [
+            "bake_surface_normals",
             "get_modeling_reference",
             "import_model",
             "insert_component",
@@ -422,6 +424,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     assert_eq!(
         report["host"]["missingFromHost"],
         serde_json::json!([
+            "bake_surface_normals",
             "get_modeling_reference",
             "import_model",
             "insert_component",
@@ -450,6 +453,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     assert_eq!(
         report["missingTools"],
         serde_json::json!([
+            "bake_surface_normals",
             "get_modeling_reference",
             "import_model",
             "insert_component",

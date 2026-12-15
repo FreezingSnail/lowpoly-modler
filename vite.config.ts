@@ -24,6 +24,11 @@ export default defineConfig({
         // adapter chunk (and its worker + WASM assets) for offline
         // verification, even before a toolbar action imports it.
         weldKernel: path.join(rootDir, 'src/editor/weldKernel.ts'),
+        // Same guarantee for the geometry-to-normal bake worker (8ya.2):
+        // the production bundle always emits the bundled bake worker chunk
+        // for offline packaged verification, even before the Bake panel
+        // action runs.
+        normalBakeKernel: path.join(rootDir, 'src/paint/normalBakeKernel.ts'),
       },
     },
   },

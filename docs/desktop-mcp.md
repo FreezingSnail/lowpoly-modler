@@ -1,7 +1,7 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes eleven scene tools:
+stdio MCP helper. The helper exposes twelve scene tools:
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -28,6 +28,10 @@ stdio MCP helper. The helper exposes eleven scene tools:
 - `insert_component` — insert a saved static native component archive
   with every identity remapped, under a fresh wrapper group, on the
   same shared picker slot (never a caller-supplied path).
+- `bake_surface_normals` — preview and commit geometry-to-normal bakes
+  through one cancellable job path shared with the desktop Bake panel
+  (`start`/`status`/`cancel`/`commit`); comparison renders ride
+  `render_scene` candidate fields.
 - `get_modeling_reference` — offline reference served from the embedded
   schema without opening the editor: `topic=index` (paged command
   index), `topic=command` (one command's constraints/defaults),
@@ -195,7 +199,7 @@ transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the eleven names above, do not assume a
+If the session shows fewer tools than the twelve names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -271,7 +275,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all eleven tools. An absent helper path stays
+reload`, then reconnects with all twelve tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -2212,6 +2216,46 @@ Demo: insert the same painted wheel archive twice into a camper —
 both instances are fully independent (ids, textures, materials), so
 painting one instance's texels never touches the other, including
 after save/reopen.
+
+### Bake surface normals
+
+`bake_surface_normals` transfers shallow source geometry onto receiver
+faces as tangent-space normal maps, in Modler, through the same worker
+job the desktop Bake panel drives — desktop and MCP previews of one
+selection commit identical normal pages.
+
+- `start` accepts `baseRevision`, bounded `sourcePartIds`, bounded
+  `receiverPartIds` and/or `receiverFaceIds`, a finite positive
+  `projectionDistance`, and optional `normalStrength` (0–4, default 1),
+  `replaceExistingNormalLayer`, `supersample` and `gutter`. It pins the
+  committed document and generation and returns an opaque `jobId`.
+  Receivers must be lit and UV-mapped on pages referenced only by the
+  selected receiver faces; shared pages, keyed/linked/hidden/locked
+  parts and over-budget geometry reject typed before allocation.
+- `status` (by `jobId` and/or `candidateId`) reports `running` with its
+  stage, a typed `error`, or `ready` with a bounded summary: per-page
+  hit/miss/conflict/gutter texels, projected source/receiver triangle
+  counts, texture and GPU bytes, any replacement notice, and the
+  removal-eligibility summary, plus the `candidateId`.
+- `cancel` aborts the worker and releases the job/candidate; the
+  project, revision and undo history are untouched.
+- `commit` accepts the ready `candidateId`, `baseRevision`, and
+  optional explicit `removePartIds`. It rechecks generation, revision,
+  candidate and write guards and publishes one undoable normal edit
+  (verify with a `relief-pages` inspection; Undo restores the previous
+  maps). Repeating a completed commit — for example after a lost
+  response — returns the recorded outcome without re-applying it.
+  Source removal is not supported yet: a non-empty `removePartIds`
+  fails typed `removal-unsupported` with the candidate retained, so
+  commit maps alone until scatter replacement ships.
+
+Compare before committing with `render_scene`: pass the ready
+`bakeCandidateId` (same camera/light configuration as the before
+render), optionally `hidePartIds` for the proposed-removal parts and a
+world-space `lightDirection` override to swap the light between
+captures. The candidate render never mutates the committed document.
+Any scene edit or project replacement invalidates running and ready
+candidates; every failure leaves the project untouched.
 
 ### Painted hinge example
 

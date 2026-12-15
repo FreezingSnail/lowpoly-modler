@@ -112,6 +112,10 @@ pub struct SceneRequestEvent {
     /// Optional revision-pinned async component-insert request forwarded unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insert_component: Option<Map<String, Value>>,
+    /// Normal-bake job action forwarded unchanged (8ya.2). Carried here
+    /// instead of `query` so the webview dispatch stays action-named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bake: Option<Map<String, Value>>,
     /// Unix epoch milliseconds after which the renderer must not dispatch.
     pub expires_at: u64,
 }
@@ -255,6 +259,8 @@ struct PendingDispatch {
     key: DispatchKey,
     attachment_id: String,
     action: RequestAction,
+    /// Apply, or a bake commit (8ya.2): a lost result is outcome-unknown.
+    may_commit: bool,
     reply: Sender<ReplyOutcome>,
 }
 
@@ -692,10 +698,10 @@ impl SceneManager {
             // A successful full inspection only clears the unknown-outcome
             // barrier after its reply frame was written; `confirm_full_inspect`
             // owns that transition so an oversized result cannot recover.
-            if let (RequestAction::Apply, SceneReplyPayload::Error { code, .. }) =
-                (&dispatch.action, &payload)
-            {
-                if code == codes::TIMEOUT || code == codes::EDIT_OUTCOME_UNKNOWN {
+            if let SceneReplyPayload::Error { code, .. } = &payload {
+                if (dispatch.action == RequestAction::Apply || dispatch.may_commit)
+                    && (code == codes::TIMEOUT || code == codes::EDIT_OUTCOME_UNKNOWN)
+                {
                     attachment.unknown_outcome = true;
                 }
             }
@@ -1257,6 +1263,28 @@ impl SceneManager {
                     "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or import model request.",
                 ))
             }
+            RequestAction::BakeNormals if query.is_none() => {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "bake_surface_normals requires a bake request.",
+                ))
+            }
+            RequestAction::BakeNormals
+                if batch.is_some()
+                    || render.is_some()
+                    || export.is_some()
+                    || save.is_some()
+                    || snapshot.is_some()
+                    || new_project.is_some()
+                    || open_project.is_some()
+                    || import_model.is_some()
+                    || insert_component.is_some() =>
+            {
+                return Err(SceneFailure::new(
+                    codes::INCOMPATIBLE,
+                    "bake_surface_normals does not accept a batch, render, export, save, snapshot, new project, open project, import model or insert component request.",
+                ))
+            }
             _ => {}
         }
         let attachment = router
@@ -1269,7 +1297,14 @@ impl SceneManager {
                 "One scene request is already outstanding on this attachment.",
             ));
         }
-        if action == RequestAction::Apply && attachment.unknown_outcome {
+        // A bake commit (8ya.2) is a write: same lost-outcome barrier as Apply.
+        let bake_commit = action == RequestAction::BakeNormals
+            && query
+                .as_ref()
+                .and_then(|payload| payload.get("action"))
+                .and_then(Value::as_str)
+                == Some("commit");
+        if (action == RequestAction::Apply || bake_commit) && attachment.unknown_outcome {
             return Err(SceneFailure::new(
                 codes::EDIT_OUTCOME_UNKNOWN,
                 "A previous edit result was lost. Inspect the scene successfully before another edit.",
@@ -1304,6 +1339,7 @@ impl SceneManager {
                 key: key.clone(),
                 attachment_id: attachment_id.to_owned(),
                 action,
+                may_commit: bake_commit,
                 reply: sender,
             },
         );
@@ -1315,6 +1351,13 @@ impl SceneManager {
             .registrations
             .get(&registration_id)
             .ok_or_else(|| SceneFailure::new(codes::SESSION_ENDED, "The window closed."))?;
+        // Bake requests ride the dispatch `query` slot on the wire; the
+        // webview event names them `bake` (8ya.2).
+        let (event_query, event_bake) = if action == RequestAction::BakeNormals {
+            (None, query)
+        } else {
+            (query, None)
+        };
         let event = SceneEvent::Request {
             request: SceneRequestEvent {
                 request_id: request_id.to_owned(),
@@ -1322,7 +1365,7 @@ impl SceneManager {
                 grant_id,
                 action,
                 batch,
-                query,
+                query: event_query,
                 render,
                 export,
                 save,
@@ -1331,6 +1374,7 @@ impl SceneManager {
                 open_project,
                 import_model,
                 insert_component,
+                bake: event_bake,
                 expires_at: expires_at.max(now_millis()),
             },
         };
@@ -1366,7 +1410,7 @@ impl SceneManager {
         };
         if let Some(attachment) = router.attachments.get_mut(attachment_id) {
             attachment.in_flight = false;
-            if dispatch.action == RequestAction::Apply {
+            if dispatch.action == RequestAction::Apply || dispatch.may_commit {
                 attachment.unknown_outcome = true;
             }
         }

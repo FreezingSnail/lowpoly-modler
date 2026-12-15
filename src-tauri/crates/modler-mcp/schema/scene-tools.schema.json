@@ -9695,6 +9695,23 @@
             "maxItems": 9,
             "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             "description": "Frame comparison sheet (V04): 1-9 clip frame numbers, one cell per frame in row-major order at the fixed width x height cell size, all under ONE locked camera (explicit/saved camera when supplied, otherwise a single fit over the union of the sampled poses). Alternative to views (supplying both rejects); incompatible with top-level frame and visiblePixelTargets. Frames are sampled through clipId when supplied. Out-of-range frames for a named clip reject before rendering. Columns follow the shared contact-sheet rule; composites beyond 1024px per side reject."
+          },
+          "bakeCandidateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "\\S",
+            "description": "Ready normal-bake candidate to render instead of the committed document (8ya.2): resolve through bake_surface_normals status, then compare before/after under the same camera. Unknown, not-ready or invalidated candidates fail invalid-arguments. Incompatible with previewBatch; the committed document is never mutated. The result echoes bakeCandidateId."
+          },
+          "hidePartIds": {
+            "type": "array",
+            "maxItems": 1024,
+            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "description": "Parts hidden for this candidate comparison render only (8ya.2): the proposed-removal set in the editor preview. Requires bakeCandidateId; unknown part ids fail invalid-arguments. Committed visibility is untouched; the result echoes hiddenPartIds."
+          },
+          "lightDirection": {
+            "$ref": "#/$defs/vec3",
+            "description": "World-space directional light direction override for comparison renders (8ya.2): replaces the authored directional direction for this render only, so a candidate can be compared under two opposite lights. Must be a finite non-zero vector; the result echoes lightDirection."
           }
         },
         "$defs": {
@@ -9946,6 +9963,104 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          }
+        }
+      }
+    },
+    {
+      "name": "bake_surface_normals",
+      "title": "Bake mesh detail into normal maps",
+      "description": "Project source-part geometry into tangent-space normal maps on receiver faces or parts, in Modler, through one shared cancellable job/candidate/commit path (the desktop Bake panel uses the same path and produces the same output bytes). action=start accepts baseRevision, bounded sourcePartIds, bounded receiverPartIds and/or receiverFaceIds, a finite positive projectionDistance, and optional normalStrength (0-4, default 1), replaceExistingNormalLayer, supersample and gutter; it pins the committed document and generation and returns an opaque jobId immediately. action=status accepts jobId and/or candidateId and reports running progress, a typed error, or ready with a bounded summary (per-page coverage hits/misses/conflicts/gutter texels, totals for projected source/receiver triangles, texture and GPU bytes, replacement notice, and removal eligibility). action=cancel releases the job and candidate and leaves the project untouched. action=commit accepts a ready candidateId, baseRevision, and optional explicit removePartIds; it rechecks generation, revision, candidate and write guards and publishes one undoable normal edit. Repeating a completed commit (for example after a lost response) returns its recorded outcome without re-applying it. Removing source parts is not supported yet: a commit naming removePartIds fails typed with code removal-unsupported and the candidate retained, so commit maps alone until scatter replacement ships. A scene edit or project replacement invalidates running and ready candidates; every failure leaves the project, revision and undo history untouched. Compare a ready candidate with render_scene by passing bakeCandidateId (plus optional hidePartIds and lightDirection) under the same camera. Receivers must be lit and UV-mapped on isolated pages; shared pages, unmapped/unlit/keyed/linked/hidden/locked selections and over-budget work reject typed.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/bake-surface-normals.json",
+        "title": "BakeSurfaceNormalsInput",
+        "description": "bake_surface_normals accepts exactly one action: start {action, baseRevision, sourcePartIds, receiverPartIds and/or receiverFaceIds, projectionDistance, optional normalStrength, replaceExistingNormalLayer, supersample, gutter}; status or cancel {action, jobId and/or candidateId}; commit {action, candidateId, baseRevision, optional removePartIds}. Ids are opaque strings minted by start/status. No other fields are accepted.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["start", "status", "cancel", "commit"],
+            "description": "Job action. start pins the committed document/generation and returns a jobId; status reports progress or the ready candidate summary; cancel releases the job; commit publishes the ready candidate as one undoable edit."
+          },
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision pin for start and commit, from inspect_scene. A stale pin fails stale-revision and applies nothing; a completed commit replayed with its original pin returns the recorded outcome without re-applying."
+          },
+          "sourcePartIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1024,
+            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "description": "Bounded source parts whose rest-pose geometry is projected. Required for start."
+          },
+          "receiverPartIds": {
+            "type": "array",
+            "maxItems": 1024,
+            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "description": "Receiver parts (all faces). At least one of receiverPartIds/receiverFaceIds is required for start."
+          },
+          "receiverFaceIds": {
+            "type": "array",
+            "maxItems": 16384,
+            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "description": "Explicit receiver faces. At least one of receiverPartIds/receiverFaceIds is required for start."
+          },
+          "projectionDistance": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "World-space projection search radius; finite and positive. Required for start."
+          },
+          "normalStrength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "Normal layer strength stored on the baked pages (default 1). Receivers keep their existing strength/enabled controls after commit."
+          },
+          "replaceExistingNormalLayer": {
+            "type": "boolean",
+            "default": false,
+            "description": "Explicitly replace an existing normal layer on isolated receiver pages; the ready summary carries a replacement notice. Without it, pages with an existing layer reject."
+          },
+          "supersample": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "description": "Sub-samples per axis per texel for shallow bevels (default 2)."
+          },
+          "gutter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16,
+            "description": "Gutter texels extending island edge hits (default 2)."
+          },
+          "jobId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque job id returned by start; accepted by status and cancel."
+          },
+          "candidateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque ready-candidate id from status; required by commit, accepted by status and cancel."
+          },
+          "removePartIds": {
+            "type": "array",
+            "maxItems": 1024,
+            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "description": "Explicit source parts to remove in the same undoable commit. Not supported yet: a non-empty list fails typed removal-unsupported with the candidate retained; omit or send [] for a maps-only commit."
           }
         }
       }

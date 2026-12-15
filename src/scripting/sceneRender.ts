@@ -490,6 +490,26 @@ export interface SceneRenderRequest {
    */
   previewBatch?: unknown
   /**
+   * Ready normal-bake candidate to render instead of the committed
+   * document (8ya.2): the live API resolves the candidate id through the
+   * shared bake registry and renders its document (maps applied,
+   * committed document untouched). Incompatible with `previewBatch`.
+   * Unknown/invalidated candidates fail `invalid-arguments`.
+   */
+  bakeCandidateId?: string
+  /**
+   * Parts hidden for this candidate comparison render only (8ya.2):
+   * the proposed-removal set in the editor preview. Requires
+   * `bakeCandidateId`; never mutates the committed document.
+   */
+  hidePartIds?: string[]
+  /**
+   * Directional light direction override for comparison renders
+   * (8ya.2): replaces the authored directional direction (world space)
+   * for this render only, so before/after can swap under two lights.
+   */
+  lightDirection?: Vec3
+  /**
    * Isolate subjects (V05): when supplied (physical rendering only —
    * `cameraMode: 'physical'` or an explicit/saved camera), only these
    * nodes' parts are drawn; framing is computed independently from the
@@ -640,6 +660,14 @@ export interface SceneRenderSuccess {
    * batch; it grants no authority beyond the ordinary commit checks.
    */
   previewDigest?: string
+  /**
+   * Normal-bake candidate actually rendered (8ya.2, additive): present
+   * only on candidate comparison renders, echoing the resolved
+   * `bakeCandidateId` plus any hidden/light-override inputs.
+   */
+  bakeCandidateId?: string
+  hiddenPartIds?: string[]
+  lightDirection?: Vec3
   /** Effective dithered lighting actually applied (R10; default true). */
   ditheredLighting: boolean
   /** Effective antialiasing the renderer actually provides (R10). */
@@ -761,6 +789,9 @@ const REQUEST_FIELDS = new Set([
   'camera',
   'cameraId',
   'previewBatch',
+  'bakeCandidateId',
+  'hidePartIds',
+  'lightDirection',
   'isolateNodeIds',
   'views',
   'columns',
@@ -931,7 +962,7 @@ export function requireContactFrames(value: unknown): number[] | undefined {
 /** Validate an optional id list; entries are deduped preserving order. */
 export function requireIdList(
   value: unknown,
-  field: 'targetPartIds' | 'targetGroupIds' | 'isolateNodeIds',
+  field: 'targetPartIds' | 'targetGroupIds' | 'isolateNodeIds' | 'hidePartIds',
 ): string[] | undefined {
   if (value === undefined) {
     return undefined
@@ -1694,6 +1725,65 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     previewBatch = value.previewBatch
   }
 
+  // Normal-bake candidate comparison (8ya.2): opaque candidate id plus
+  // optional hidden parts and a world-space light override. The live
+  // API resolves the candidate; this parser only bounds the shape.
+  let bakeCandidateId: string | undefined
+  if (value.bakeCandidateId !== undefined) {
+    if (
+      typeof value.bakeCandidateId !== 'string' ||
+      value.bakeCandidateId.trim().length === 0 ||
+      value.bakeCandidateId.length > 128
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.bakeCandidateId must be a non-empty id string.',
+      )
+    }
+    bakeCandidateId = value.bakeCandidateId
+  }
+  const hidePartIds = requireIdList(value.hidePartIds, 'hidePartIds')
+  if (hidePartIds !== undefined && hidePartIds.length > 1024) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.hidePartIds names too many parts (limit 1024).',
+    )
+  }
+  if (hidePartIds !== undefined && bakeCandidateId === undefined) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.hidePartIds requires bakeCandidateId.',
+    )
+  }
+  if (bakeCandidateId !== undefined && previewBatch !== undefined) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.bakeCandidateId is incompatible with previewBatch.',
+    )
+  }
+  let lightDirection: Vec3 | undefined
+  if (value.lightDirection !== undefined) {
+    const raw = value.lightDirection as { x?: unknown; y?: unknown; z?: unknown } | null
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.lightDirection must be an {x,y,z} vector.',
+      )
+    }
+    const { x, y, z } = raw
+    if (
+      typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number' ||
+      !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
+      Math.hypot(x, y, z) <= 1e-8
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.lightDirection must be a finite non-zero vector.',
+      )
+    }
+    lightDirection = { x, y, z }
+  }
+
   const width = requireDimension(value.width, 'width', DEFAULT_SCENE_RENDER_WIDTH)
   const height = requireDimension(value.height, 'height', DEFAULT_SCENE_RENDER_HEIGHT)
   if (contactViews !== undefined) {
@@ -1724,6 +1814,9 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(camera === undefined ? {} : { camera }),
     ...(cameraId === undefined ? {} : { cameraId }),
     ...(previewBatch === undefined ? {} : { previewBatch }),
+    ...(bakeCandidateId === undefined ? {} : { bakeCandidateId }),
+    ...(hidePartIds === undefined ? {} : { hidePartIds }),
+    ...(lightDirection === undefined ? {} : { lightDirection }),
     ...(isolateNodeIds === undefined ? {} : { isolateNodeIds }),
     ...(background === undefined ? {} : { background }),
     ...(ditheredLighting === undefined ? {} : { ditheredLighting }),

@@ -227,6 +227,10 @@ import {
   type WeldPartsCandidateInput,
 } from '../editor/weldPartsAction'
 import {
+  NormalBakeJobRegistry,
+  type NormalBakeJobDeps,
+} from '../editor/normalBakeJobs'
+import {
   captureMultiPartMove,
   captureMultiPartTransform,
   planMultiPartMove,
@@ -952,6 +956,18 @@ export interface LiveEditorWeldOptions {
   bakeOptions?: WeldPartsCandidateInput['bakeOptions']
 }
 
+/** Normal-bake worker seam for {@link createLiveEditorApi}; production leaves this unset. */
+export interface LiveEditorBakeOptions {
+  /** Bake runner override (tests); defaults to the bundled local bake worker. */
+  runBake?: NormalBakeJobDeps['runBake']
+  /** Worker factory forwarded to the default bake runner (tests). */
+  workerFactory?: NormalBakeJobDeps['workerFactory']
+  /** Per-bake worker timeout in milliseconds. */
+  timeoutMs?: number
+  /** Bounded kernel limits forwarded to every bake job. */
+  limits?: NormalBakeJobDeps['limits']
+}
+
 /**
  * Caller binding for one asynchronous execution. `signal` cancels in-flight
  * Weld work, `deadlineAt` (epoch milliseconds on the API clock) bounds it,
@@ -986,6 +1002,12 @@ export interface LiveEditorApiOptions {
   now?: () => number
   /** Weld worker seam; omitted uses the bundled local Weld worker. */
   weld?: LiveEditorWeldOptions
+  /**
+   * Normal-bake worker seam for `bakeSurfaceNormals` (8ya.2); omitted
+   * uses the bundled local geometry-to-normal bake worker. One registry
+   * per API instance serves both the desktop panel and MCP.
+   */
+  bake?: LiveEditorBakeOptions
   /**
    * Host camera snapshot for the desktop-local `frameNodes`/`restoreView`
    * view actions. Omitted (or returning null) means framing is still
@@ -1121,6 +1143,18 @@ export interface LiveEditorApi {
    * viewport, playhead or Undo history.
    */
   renderScene(value: unknown): Promise<SceneRenderResult>
+  /**
+   * Dispatch one normal-bake job action (`start`/`status`/`cancel`/
+   * `commit`, 8ya.2) through the shared editor-side registry. `start`
+   * pins the committed document/generation and returns immediately with
+   * an opaque job id; `status` reports progress or the ready candidate
+   * summary; `cancel` releases the job leaving the project untouched;
+   * `commit` rechecks pins and publishes one undoable normal edit, and
+   * replaying a completed commit returns its recorded outcome. Typed
+   * failures carry `{ok:false, code, message}`; project and history are
+   * untouched on every failure. Controller failures never throw.
+   */
+  bakeSurfaceNormals(value: unknown): Record<string, unknown>
   /**
    * Explicit desktop-local view action: frame rest-pose bounds of the given
    * targets (or the whole scene) in the editor viewport via the host camera
@@ -26613,6 +26647,26 @@ export function createLiveEditorApi(
   // reports `busy` immediately instead of queueing behind the write.
   let saveInFlight = false
 
+  // Shared normal-bake registry (8ya.2): lazily created once per API
+  // instance so the desktop Bake panel and MCP bake_surface_normals
+  // drive the same jobs/candidates/commit path. The registry subscribes
+  // to the session to invalidate candidates on edit/replacement.
+  let bakeRegistry: NormalBakeJobRegistry | null = null
+  const getBakeRegistry = (): NormalBakeJobRegistry => {
+    if (bakeRegistry === null) {
+      bakeRegistry = new NormalBakeJobRegistry({
+        session,
+        getProjectGeneration: options.getProjectGeneration,
+        getViewState: () => getPartViewState?.(),
+        runBake: options.bake?.runBake,
+        workerFactory: options.bake?.workerFactory,
+        timeoutMs: options.bake?.timeoutMs,
+        limits: options.bake?.limits,
+      })
+    }
+    return bakeRegistry
+  }
+
   // One MCP picker request at a time, shared by open_project,
   // import_model and insert_component: pending while the host picker
   // is up, then terminal until that outcome is delivered to a poll
@@ -27611,6 +27665,80 @@ export function createLiveEditorApi(
       let renderDocument = document
       let renderRequest = request
       let previewDigest: string | undefined
+      let bakeEcho: {
+        bakeCandidateId: string
+        hiddenPartIds?: string[]
+        lightDirection?: { x: number; y: number; z: number }
+      } | undefined
+
+      // Normal-bake candidate comparison (8ya.2): render the ready
+      // candidate document (never the live one), optionally hiding the
+      // proposed-removal parts and/or overriding the directional light
+      // direction, all on discarded copies only.
+      if (request.bakeCandidateId !== undefined) {
+        const candidateId = request.bakeCandidateId
+        const candidateDocument = getBakeRegistry().getCandidateDocument(
+          candidateId,
+        ) as ProjectDocument | null
+        if (candidateDocument === null) {
+          return {
+            ok: false,
+            code: 'invalid-arguments',
+            message:
+              'render_scene.bakeCandidateId is unknown, not ready, or invalidated by a scene edit.',
+          }
+        }
+        let candidateDoc: ProjectDocument = candidateDocument
+        if (request.hidePartIds !== undefined && request.hidePartIds.length > 0) {
+          const known = new Set(candidateDoc.parts.map((part) => part.id))
+          const unknown = request.hidePartIds.filter((partId) => !known.has(partId))
+          if (unknown.length > 0) {
+            return {
+              ok: false,
+              code: 'invalid-arguments',
+              message: 'render_scene.hidePartIds names a part that is not in the candidate scene.',
+            }
+          }
+          const hidden = new Set(request.hidePartIds)
+          candidateDoc = {
+            ...candidateDoc,
+            parts: candidateDoc.parts.filter((part) => !hidden.has(part.id)),
+          }
+        }
+        if (request.lightDirection !== undefined) {
+          const { x, y, z } = request.lightDirection
+          const length = Math.hypot(x, y, z)
+          const authored = candidateDoc.presentation?.directional
+          candidateDoc = {
+            ...candidateDoc,
+            presentation: {
+              ...candidateDoc.presentation,
+              directionSpace: undefined,
+              directional: {
+                color: authored?.color ?? [255, 255, 255],
+                intensity: authored?.intensity ?? 1,
+                direction: { x: x / length, y: y / length, z: z / length },
+              },
+            },
+          }
+        }
+        renderDocument = candidateDoc
+        renderRequest = {
+          ...request,
+          bakeCandidateId: undefined,
+          hidePartIds: undefined,
+          lightDirection: undefined,
+        }
+        bakeEcho = {
+          bakeCandidateId: candidateId,
+          ...(request.hidePartIds === undefined
+            ? {}
+            : { hiddenPartIds: [...request.hidePartIds] }),
+          ...(request.lightDirection === undefined
+            ? {}
+            : { lightDirection: { ...request.lightDirection } }),
+        }
+      }
       if (request.previewBatch !== undefined) {
         const preview = previewRenderDocument(
           document,
@@ -27645,9 +27773,20 @@ export function createLiveEditorApi(
             message: 'previewBatch scene changed during rendering; discard and retry.',
           }
         }
-        return previewDigest === undefined
+        if (
+          bakeEcho !== undefined
+          && (session.revision !== revision || session.generation !== generation)
+        ) {
+          return {
+            ok: false,
+            code: 'stale-revision',
+            message: 'bake candidate changed during rendering; discard and retry.',
+          }
+        }
+        const withDigest = previewDigest === undefined
           ? rendered
           : { ...rendered, previewDigest }
+        return bakeEcho === undefined ? withDigest : { ...withDigest, ...bakeEcho }
       } catch (error) {
         if (error instanceof SceneRenderError) {
           return { ok: false, code: error.code, message: error.message }
@@ -27658,6 +27797,10 @@ export function createLiveEditorApi(
           message: 'The renderer could not produce a PNG.',
         }
       }
+    },
+
+    bakeSurfaceNormals(value: unknown): Record<string, unknown> {
+      return getBakeRegistry().handle(value)
     },
 
     frameNodes(value: unknown): FrameNodesResult {

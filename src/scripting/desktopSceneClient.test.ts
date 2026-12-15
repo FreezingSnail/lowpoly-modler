@@ -141,6 +141,13 @@ function setup(options: { generation?: () => number } = {}) {
     dirty: false,
     requestId: 'component-1',
   }))
+  const bakeSurfaceNormals = vi.fn((_value: unknown): Record<string, unknown> => ({
+    ok: true,
+    action: 'start',
+    jobId: 'bake-job-1',
+    status: 'running',
+    revision: 7,
+  }))
   const api = {
     inspect,
     inspectDetails,
@@ -154,6 +161,7 @@ function setup(options: { generation?: () => number } = {}) {
     openProject,
     importModel,
     insertComponent,
+    bakeSurfaceNormals,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -168,7 +176,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, emit, calls }
+  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, bakeSurfaceNormals, emit, calls }
 }
 
 function requestEvent(
@@ -960,6 +968,34 @@ describe('desktop scene client', () => {
       message: 'The renderer could not insert the component.',
     })
     expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it('routes a bake-surface-normals action unchanged (8ya.2)', async () => {
+    const { client, bakeSurfaceNormals, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    const bake = {
+      action: 'start',
+      baseRevision: 7,
+      sourcePartIds: ['source'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+    }
+    emit(requestEvent({ action: 'bakeNormals', bake }))
+    await flush()
+
+    expect(bakeSurfaceNormals).toHaveBeenCalledTimes(1)
+    expect(bakeSurfaceNormals).toHaveBeenCalledWith(bake)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toEqual({
+      kind: 'result',
+      data: {
+        ok: true,
+        action: 'start',
+        jobId: 'bake-job-1',
+        status: 'running',
+        revision: 7,
+      },
+    })
   })
 
   it('routes an open-project poll unchanged', async () => {

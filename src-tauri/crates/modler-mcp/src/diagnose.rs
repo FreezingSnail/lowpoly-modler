@@ -1324,7 +1324,7 @@ mod tests {
             .collect();
         constants.sort();
         assert_eq!(names, constants);
-        assert_eq!(EXPECTED_TOOL_NAMES.len(), 11);
+        assert_eq!(EXPECTED_TOOL_NAMES.len(), 12);
     }
 
     #[test]
