@@ -855,7 +855,20 @@ fn stale_and_invalid_batches_keep_the_canonical_result_shape() {
     let stale_result = stale.call_tool("apply_edits", all_four_command_batch());
     let stale_fixture = fixture("apply-stale-result.json");
     assert_eq!(stale_result["isError"], true);
-    assert_eq!(stale_result["structuredContent"], stale_fixture);
+    let stale_structured = &stale_result["structuredContent"];
+    assert_eq!(stale_structured["ok"], stale_fixture["ok"]);
+    assert_eq!(stale_structured["code"], stale_fixture["code"]);
+    assert_eq!(stale_structured["revision"], stale_fixture["revision"]);
+    assert_eq!(stale_structured["issues"], stale_fixture["issues"]);
+    assert_eq!(stale_structured["path"], "baseRevision");
+    assert!(stale_structured["guidance"]
+        .as_str()
+        .unwrap()
+        .contains("inspect_scene"));
+    assert_eq!(
+        stale_structured["reference"],
+        "inspect_scene {\"query\":{\"kind\":\"summary\"}}"
+    );
     assert_text_matches_structured(&stale_result);
     assert_eq!(stale_result["structuredContent"]["code"], "stale-revision");
     stale.finish();
@@ -873,6 +886,27 @@ fn stale_and_invalid_batches_keep_the_canonical_result_shape() {
         "commands[0].speed"
     );
     invalid.finish();
+}
+
+#[test]
+fn edit_outcome_unknown_is_structured_and_guides_recovery_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-outcome-unknown.json"));
+    client.initialize();
+    let result = client.call_tool("apply_edits", all_four_command_batch());
+    assert_eq!(result["isError"], true);
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["code"], "edit-outcome-unknown");
+    assert!(structured.get("ok").is_none());
+    assert!(structured.get("revision").is_none());
+    assert!(structured["guidance"]
+        .as_str()
+        .unwrap()
+        .contains("do not replay"));
+    assert_eq!(structured["reference"], "inspect_scene {}");
+    assert_text_matches_structured(&result);
+    let serialized = compact(&result);
+    assert!(!serialized.contains("secret-token-xyz"));
+    client.finish();
 }
 
 #[test]

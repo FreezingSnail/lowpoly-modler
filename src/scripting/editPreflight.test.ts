@@ -11,6 +11,7 @@ import { createBoxMesh } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import {
   MAX_BATCH_COMMANDS,
+  validateEditBatch,
   type EditBatchPreflightResult,
   type SummaryInspectionResult,
 } from './editDsl'
@@ -91,6 +92,26 @@ function issuesOf(result: ReturnType<LiveEditorApi['execute']>) {
 }
 
 describe('edit-batch-preflight', () => {
+  it('accepts a corrected example command from validator repair guidance', () => {
+    const document = baseDocument()
+    const { api, session } = setup(document)
+    const revision = session.revision
+    const issues = validateEditBatch({
+      dslVersion: 1,
+      baseRevision: revision,
+      commands: [{ type: 'add-box' }],
+    })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].code).toBe('unknown-command')
+    expect(issues[0].example).toBeTypeOf('string')
+    const command = JSON.parse(issues[0].example as string) as unknown
+    const result = preflight(api, revision, [command])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.complete).toBe(true)
+    expect(result.commandCount).toBe(1)
+  })
+
   it('reports planned costs for a mixed geometry, assembly and paint batch without mutating', () => {
     const document = baseDocument()
     const { api, session, getSelection } = setup(document)

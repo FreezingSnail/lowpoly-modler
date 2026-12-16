@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { PRIMITIVE_KINDS } from '../editor/primitives'
 import {
+  EDIT_COMMAND_ALIASES,
   EDIT_DSL_VERSION,
   EditBatchValidationError,
   InspectionError,
@@ -13,12 +14,15 @@ import {
   MAX_STABLE_ID_LENGTH,
   MIN_COLOR_CHANNEL,
   MIN_RESIZE_FACTOR,
+  explainInspectionQueryRejection,
   parseEditBatch,
   parseInspectionQuery,
   validateEditBatch,
+  validateEditBatchTransaction,
   validateInspectionQuery,
   type EditBatchRequest,
   type EditCommand,
+  type EditDslIssue,
   type EditDslIssueCode,
 } from './editDsl'
 
@@ -2879,5 +2883,270 @@ describe('edit DSL inspection query validation', () => {
       )
       expect(validationError.message).toContain('faceId')
     }
+  })
+})
+
+function singleCommandIssues(command: unknown): EditDslIssue[] {
+  return validateEditBatch({
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: 0,
+    commands: [command],
+  })
+}
+
+function expectExamplePassesPreflight(issue: EditDslIssue): void {
+  expect(issue.example).toBeTypeOf('string')
+  expect(issue.batchExample).toBeTypeOf('string')
+  const command = JSON.parse(issue.example as string) as unknown
+  expect(
+    validateEditBatch({
+      dslVersion: EDIT_DSL_VERSION,
+      baseRevision: 0,
+      commands: [command],
+    }),
+  ).toEqual([])
+  const batch = JSON.parse(issue.batchExample as string) as unknown
+  if (issue.path.startsWith('chunks[')) {
+    expect(validateEditBatchTransaction(batch)).toEqual([])
+  } else {
+    expect(validateEditBatch(batch)).toEqual([])
+  }
+}
+
+describe('edit DSL targeted repair guidance', () => {
+  it('maps curated command aliases to canonical examples and reference calls', () => {
+    for (const [alias, canonical] of Object.entries(EDIT_COMMAND_ALIASES)) {
+      const hyphenated = alias.replace(/ /g, '-')
+      const issues = singleCommandIssues({ type: hyphenated })
+      expect(issues, alias).toHaveLength(1)
+      const issue = issues[0]
+      expect(issue).toMatchObject({
+        code: 'unknown-command',
+        path: 'commands[0].type',
+        commandIndex: 0,
+        field: 'type',
+        suggestion: canonical,
+      })
+      expect(issue.reference).toBe(
+        `get_modeling_reference {"topic":"command","name":"${canonical}"}`,
+      )
+      expectExamplePassesPreflight(issue)
+    }
+  })
+
+  it('suggests size corrections and never echoes unrecognized command text', () => {
+    const batch = {
+      dslVersion: EDIT_DSL_VERSION,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'transform-part',
+          partId: 'part-1',
+          position: { x: 0, y: 0, z: 0 },
+          size: { x: 2, y: 2, z: 2 },
+        },
+      ],
+    }
+    const before = JSON.stringify(batch)
+    const [sizeIssue] = validateEditBatch(batch)
+    expect(sizeIssue).toMatchObject({
+      code: 'unknown-field',
+      path: 'commands[0].size',
+      commandIndex: 0,
+      field: 'size',
+      suggestion: 'scale',
+    })
+    expect(sizeIssue.guidance).toContain('set-dimensions')
+    expect(sizeIssue.reference).toContain('"name":"set-dimensions"')
+    expectExamplePassesPreflight(sizeIssue)
+    expect(JSON.stringify(batch)).toBe(before)
+
+    const [dimensionsIssue] = singleCommandIssues({
+      type: 'set-dimensions',
+      partId: 'part-1',
+      size: { x: 2 },
+    })
+    expect(dimensionsIssue).toMatchObject({
+      code: 'unknown-field',
+      path: 'commands[0].size',
+      suggestion: 'dimensions',
+    })
+    expectExamplePassesPreflight(dimensionsIssue)
+
+    const secret = 'secret-token-xyz'
+    const [unknownIssue] = singleCommandIssues({ type: secret })
+    expect(unknownIssue.code).toBe('unknown-command')
+    expect(unknownIssue.reference).toBe(
+      'get_modeling_reference {"topic":"index"}',
+    )
+    for (const field of [
+      unknownIssue.guidance,
+      unknownIssue.reference,
+      unknownIssue.example,
+      unknownIssue.batchExample,
+      unknownIssue.suggestion,
+    ]) {
+      expect(field ?? '').not.toContain(secret)
+    }
+  })
+
+  it('explains position arrays, rotation missing w and invalid RGBA with safe examples', () => {
+    const secret = 'secret-token-xyz'
+    const [positionIssue] = singleCommandIssues({
+      type: 'add-part',
+      primitive: 'box',
+      position: [1, 2, 3],
+    })
+    expect(positionIssue).toMatchObject({
+      code: 'invalid-transform',
+      path: 'commands[0].position',
+      commandIndex: 0,
+      field: 'position',
+    })
+    expect(positionIssue.guidance).toContain('{ x, y, z }')
+    expect(JSON.stringify(positionIssue)).not.toContain('1,2,3')
+    expectExamplePassesPreflight(positionIssue)
+
+    const [rotationIssue] = singleCommandIssues({
+      type: 'transform-part',
+      partId: 'part-1',
+      rotation: { x: 0, y: 0, z: 0 },
+    })
+    expect(rotationIssue).toMatchObject({
+      code: 'invalid-transform',
+      path: 'commands[0].rotation.w',
+      commandIndex: 0,
+      field: 'rotation',
+    })
+    expect(rotationIssue.guidance).toContain('w')
+    expectExamplePassesPreflight(rotationIssue)
+
+    const [strictRotationIssue] = singleCommandIssues({
+      type: 'set-key',
+      clipId: 'clip-1',
+      nodeId: 'part-1',
+      frame: 0,
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+    })
+    expect(strictRotationIssue).toMatchObject({
+      code: 'invalid-transform',
+      path: 'commands[0].rotation.w',
+      field: 'rotation',
+    })
+    expect(strictRotationIssue.guidance).toContain('w')
+    expectExamplePassesPreflight(strictRotationIssue)
+
+    const [colorIssue] = singleCommandIssues({
+      type: 'fill-face',
+      faceId: 'face-1',
+      color: [secret, 2, 3],
+    })
+    expect(colorIssue).toMatchObject({
+      code: 'invalid-color',
+      path: 'commands[0].color',
+      commandIndex: 0,
+      field: 'color',
+    })
+    expect(colorIssue.guidance).toContain('0 through 255')
+    expect(JSON.stringify(colorIssue)).not.toContain(secret)
+    expectExamplePassesPreflight(colorIssue)
+
+    const [channelIssue] = singleCommandIssues({
+      type: 'fill-face',
+      faceId: 'face-1',
+      color: [1, 2, 300, 255],
+    })
+    expect(channelIssue).toMatchObject({
+      code: 'invalid-color',
+      path: 'commands[0].color[2]',
+      field: 'color',
+    })
+    expect(channelIssue.guidance).toContain('RGBA')
+    expectExamplePassesPreflight(channelIssue)
+  })
+
+  it('keeps chunk paths and global command indices with repair guidance', () => {
+    const transaction = {
+      dslVersion: EDIT_DSL_VERSION,
+      baseRevision: 0,
+      chunks: [
+        {
+          commands: [
+            {
+              type: 'resize-part',
+              partId: 'part-1',
+              axis: 'x',
+              factor: 2,
+            },
+          ],
+        },
+        {
+          commands: [
+            {
+              type: 'resize-part',
+              partId: 'part-1',
+              axis: 'y',
+              factor: 2,
+            },
+            { type: 'paint-face', faceId: 'face-1' },
+          ],
+        },
+      ],
+    }
+    const issues = validateEditBatchTransaction(transaction)
+    expect(issues).toHaveLength(1)
+    const [issue] = issues
+    expect(issue).toMatchObject({
+      code: 'unknown-command',
+      path: 'chunks[1].commands[1].type',
+      commandIndex: 2,
+      field: 'type',
+      suggestion: 'fill-face',
+    })
+    expect(issue.batchExample).toBeTypeOf('string')
+    expect(
+      validateEditBatchTransaction(JSON.parse(issue.batchExample as string)),
+    ).toEqual([])
+  })
+
+  it('explains query projection fields with allowed values, example and reference', () => {
+    for (const [query, expectedPath, expectedValues] of [
+      [
+        { kind: 'parts', fields: ['bogus'] },
+        'query.fields[0]',
+        ['id', 'name', 'parentGroupId', 'position', 'rotation', 'scale', 'pivot', 'bounds'],
+      ],
+      [
+        { kind: 'faces', fields: ['/Users/example-user/secret-value-xyz'] },
+        'query.fields[0]',
+        ['id', 'partId', 'baseColor', 'textureId', 'paintable', 'materialId'],
+      ],
+    ] as const) {
+      const issues = validateInspectionQuery(query)
+      const explanation = explainInspectionQueryRejection(issues, query.kind)
+      expect(explanation).not.toBeNull()
+      expect(explanation).toMatchObject({
+        path: expectedPath,
+        allowedValues: [...expectedValues],
+      })
+      expect(explanation?.reference).toBe(
+        'get_modeling_reference {"topic":"query"}',
+      )
+      expect(explanation?.guidance).toContain(expectedValues[0])
+      expect(explanation?.message).toContain(expectedPath)
+      expect(JSON.stringify(explanation)).not.toContain('secret-value-xyz')
+      expect(validateInspectionQuery(JSON.parse(explanation?.example ?? '{}'))).toEqual([])
+    }
+
+    const unknownKind = explainInspectionQueryRejection(
+      validateInspectionQuery({ kind: 'secret-kind' }),
+      'secret-kind',
+    )
+    expect(unknownKind?.path).toBe('query.kind')
+    expect(unknownKind?.allowedValues).toContain('summary')
+    expect(unknownKind?.reference).toBe('get_modeling_reference {"topic":"query"}')
+    expect(JSON.stringify(unknownKind)).not.toContain('secret-kind')
+    expect(unknownKind?.guidance.length).toBeLessThanOrEqual(512)
   })
 })

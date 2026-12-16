@@ -417,6 +417,7 @@ import {
   DUPLICATE_PART_DECLARATION,
   EDIT_AXIS_VALUES,
   EDIT_BATCH_ENVELOPE_DECLARATION,
+  EDIT_COMMAND_DECLARATIONS,
   EDIT_COORDINATE_SPACE_VALUES,
   EDIT_DSL_VERSION,
   FILL_FACE_DECLARATION,
@@ -7375,6 +7376,14 @@ export interface InspectionQueryIssue {
   /** Offending query field, such as `cursor` or `kind`. */
   field: string
   message: string
+  /** Optional bounded repair guidance; static text only. */
+  guidance?: string
+  /** Optional allowlisted values for a recognized field. */
+  allowedValues?: string[]
+  /** Optional canonical example query (JSON text). */
+  example?: string
+  /** Optional canonical `get_modeling_reference` call. */
+  reference?: string
 }
 
 /** Typed invalid-arguments failure raised by `parseInspectionQuery`. */
@@ -7718,6 +7727,271 @@ export interface EditDslIssue {
   /** Offending envelope or command field, such as `partId` or `color`. */
   field: string
   message: string
+  /**
+   * Optional bounded repair guidance for recognized mistakes. Static
+   * checked-in text only; request text is never interpolated.
+   */
+  guidance?: string
+  /** Optional canonical replacement from a checked-in alias map. */
+  suggestion?: string
+  /** Optional allowlisted values for an enum, index or projection field. */
+  allowedValues?: string[]
+  /** Optional canonical schema-valid command/query example (JSON text). */
+  example?: string
+  /** Optional canonical `get_modeling_reference` call. */
+  reference?: string
+  /** Optional schema-valid single/two-chunk batch containing `example`. */
+  batchExample?: string
+}
+
+/** Bounded repair metadata attached to recognized validation mistakes. */
+interface EditDslRepair {
+  guidance: string
+  suggestion?: string
+  allowedValues?: readonly string[]
+  example?: string
+  reference?: string
+}
+
+/** Normalize command names like the Rust reference alias lookup. */
+function normalizeCommandName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+const CANONICAL_COMMAND_NAMES: readonly string[] =
+  EDIT_COMMAND_DECLARATIONS.map((declaration) => declaration.type)
+
+/**
+ * Curated command aliases mirroring `REFERENCE_COMMAND_ALIASES` in
+ * `src-tauri/crates/modler-mcp/src/lib.rs`. Keys are normalized aliases; the
+ * values are canonical command types. Request text is never echoed.
+ */
+export const EDIT_COMMAND_ALIASES: Readonly<Record<string, string>> =
+  Object.freeze({
+    'add box': 'add-part',
+    'add cube': 'add-part',
+    'add sphere': 'add-part',
+    'add cylinder': 'add-part',
+    'add plane': 'add-part',
+    'add primitive': 'add-part',
+    'make box': 'add-part',
+    'create part': 'add-part',
+    'move part': 'transform-part',
+    'translate part': 'transform-part',
+    'reposition part': 'transform-part',
+    'rotate part': 'rotate-node',
+    'spin part': 'rotate-node',
+    'turn part': 'rotate-node',
+    'paint face': 'fill-face',
+    'color face': 'fill-face',
+    'colour face': 'fill-face',
+    'move group': 'transform-group',
+    'position group': 'transform-group',
+    'spin group': 'rotate-group',
+    'copy part': 'duplicate-part',
+    'copy group': 'duplicate-group',
+    'make clip': 'create-clip',
+    'new clip': 'create-clip',
+    'make material': 'create-material',
+    'new material': 'create-material',
+    'apply material': 'assign-material',
+    'set keyframe': 'set-key',
+    'orbit part': 'animate-orbit',
+    'make row': 'linear-array',
+    'paint shape': 'draw-face-shape',
+    'map face': 'make-face-paintable',
+    'put on face': 'place-on-face',
+    'make group': 'create-group',
+    'move parts': 'transform-parts',
+  })
+
+/** Checked-in minimal canonical command examples (same as reference minima). */
+const COMMAND_REPAIR_EXAMPLES: Readonly<Record<string, string>> =
+  Object.freeze({
+    'add-part':
+      '{"type":"add-part","partId":"part-1","primitive":"box","position":{"x":0,"y":0,"z":0}}',
+    'transform-part':
+      '{"type":"transform-part","partId":"part-1","position":{"x":1,"y":0,"z":0}}',
+    'rotate-node':
+      '{"type":"rotate-node","nodeId":"part-1","axis":{"x":0,"y":1,"z":0},"degrees":90}',
+    'rotate-group':
+      '{"type":"rotate-group","groupId":"group-1","axis":{"x":0,"y":1,"z":0},"degrees":90}',
+    'transform-group':
+      '{"type":"transform-group","groupId":"group-1","position":{"x":0,"y":1,"z":0}}',
+    'create-group':
+      '{"type":"create-group","groupId":"group-1","name":"Group 1"}',
+    'transform-parts':
+      '{"type":"transform-parts","partIds":["part-1","part-2"],"translation":{"x":1,"y":0,"z":0}}',
+    'fill-face':
+      '{"type":"fill-face","faceRef":{"partId":"part-1","name":"top"},"color":[200,50,50,255]}',
+    'make-face-paintable':
+      '{"type":"make-face-paintable","faceRef":{"partId":"part-1","name":"top"}}',
+    'draw-face-shape':
+      '{"type":"draw-face-shape","faceRef":{"partId":"part-1","name":"top"},"kind":"line","space":"face","start":{"x":0,"y":0},"end":{"x":1,"y":1},"color":[255,255,255,255]}',
+    'place-on-face':
+      '{"type":"place-on-face","nodeId":"part-roof","faceRef":{"partId":"part-building","name":"top"}}',
+    'duplicate-part':
+      '{"type":"duplicate-part","partId":"part-1","newPartId":"part-1-copy"}',
+    'duplicate-group':
+      '{"type":"duplicate-group","groupId":"group-1","idPrefix":"copy"}',
+    'create-clip':
+      '{"type":"create-clip","clipId":"clip-1","name":"Clip 1","endFrame":24,"loop":true}',
+    'create-material':
+      '{"type":"create-material","materialId":"mat-1","name":"Material 1","color":[200,200,200,255]}',
+    'assign-material':
+      '{"type":"assign-material","selector":{"partId":"part-1"},"materialId":"mat-1"}',
+    'set-key':
+      '{"type":"set-key","clipId":"clip-1","nodeId":"part-1","frame":0,"position":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0,"w":1}}',
+    'animate-orbit':
+      '{"type":"animate-orbit","clipId":"clip-orbit","nodeIds":["part-1"],"axis":"y","pivot":{"x":0,"y":0,"z":0},"cycles":1,"startFrame":0,"endFrame":24}',
+    'linear-array':
+      '{"type":"linear-array","partId":"part-1","offset":{"x":1,"y":0,"z":0},"count":4,"idPrefix":"row"}',
+    'set-dimensions':
+      '{"type":"set-dimensions","partId":"part-1","dimensions":{"x":2}}',
+  })
+
+/** Canonical scale-object examples for commands that accept `scale`. */
+const COMMAND_SCALE_EXAMPLES: Readonly<Record<string, string>> =
+  Object.freeze({
+    'add-part':
+      '{"type":"add-part","partId":"part-1","primitive":"box","position":{"x":0,"y":0,"z":0},"scale":{"x":2,"y":2,"z":2}}',
+    'transform-part':
+      '{"type":"transform-part","partId":"part-1","scale":{"x":2,"y":2,"z":2}}',
+    'create-group':
+      '{"type":"create-group","groupId":"group-1","name":"Group 1","scale":{"x":2,"y":2,"z":2}}',
+    'transform-group':
+      '{"type":"transform-group","groupId":"group-1","scale":{"x":2,"y":2,"z":2}}',
+    'transform-parts':
+      '{"type":"transform-parts","partIds":["part-1","part-2"],"scale":{"x":2,"y":2,"z":2}}',
+    'set-key':
+      '{"type":"set-key","clipId":"clip-1","nodeId":"part-1","frame":0,"position":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0,"w":1},"scale":{"x":2,"y":2,"z":2}}',
+  })
+
+function modelingReferenceCall(
+  referenceArguments: Readonly<Record<string, string>>,
+): string {
+  return `get_modeling_reference ${JSON.stringify(referenceArguments)}`
+}
+
+function commandRepairForType(commandType: string): EditDslRepair {
+  const normalized = normalizeCommandName(commandType)
+  const aliased = EDIT_COMMAND_ALIASES[normalized]
+  const canonical =
+    aliased ??
+    CANONICAL_COMMAND_NAMES.find(
+      (candidate) => normalizeCommandName(candidate) === normalized,
+    )
+  if (canonical !== undefined) {
+    const example = COMMAND_REPAIR_EXAMPLES[canonical]
+    return {
+      suggestion: canonical,
+      guidance: `Use the canonical command type "${canonical}" instead.`,
+      ...(example === undefined ? {} : { example }),
+      reference: modelingReferenceCall({ topic: 'command', name: canonical }),
+    }
+  }
+  return {
+    guidance:
+      'Use a canonical command type; fetch the modeling reference index for the complete list.',
+    reference: modelingReferenceCall({ topic: 'index' }),
+  }
+}
+
+function sizeFieldRepair(
+  value: Record<string, unknown>,
+  knownFields: readonly string[],
+): EditDslRepair {
+  const setDimensionsExample = COMMAND_REPAIR_EXAMPLES['set-dimensions']
+  const setDimensionsReference = modelingReferenceCall({
+    topic: 'command',
+    name: 'set-dimensions',
+  })
+  if (knownFields.includes('dimensions')) {
+    return {
+      suggestion: 'dimensions',
+      guidance:
+        '`size` is not this field; set-dimensions takes a dimensions object keyed by x, y and/or z with positive lengths.',
+      example: setDimensionsExample,
+      reference: setDimensionsReference,
+    }
+  }
+  if (knownFields.includes('scale')) {
+    const commandType =
+      typeof value.type === 'string' && CANONICAL_COMMAND_NAMES.includes(value.type)
+        ? value.type
+        : undefined
+    const scaleExample =
+      commandType === undefined ? undefined : COMMAND_SCALE_EXAMPLES[commandType]
+    return {
+      suggestion: 'scale',
+      guidance:
+        '`size` is not a field here. Use `scale` as a positive { x, y, z } multiplier, or issue a separate set-dimensions command for exact part-local lengths.',
+      ...(scaleExample === undefined
+        ? setDimensionsExample === undefined
+          ? {}
+          : { example: setDimensionsExample }
+        : { example: scaleExample }),
+      reference: setDimensionsReference,
+    }
+  }
+  return {
+    guidance:
+      '`size` is not a field here. Use `scale` where supported as a { x, y, z } multiplier, or `set-dimensions` for exact part-local lengths.',
+    ...(setDimensionsExample === undefined
+      ? {}
+      : { example: setDimensionsExample }),
+    reference: setDimensionsReference,
+  }
+}
+
+function unknownFieldRepair(
+  value: Record<string, unknown>,
+  field: string,
+  knownFields: readonly string[],
+): EditDslRepair | undefined {
+  return field === 'size' ? sizeFieldRepair(value, knownFields) : undefined
+}
+
+const POSITION_ARRAY_REPAIR: EditDslRepair = {
+  guidance:
+    'Positions use a { x, y, z } object, not an array; convert [x, y, z] in that order.',
+  example: COMMAND_REPAIR_EXAMPLES['transform-part'],
+}
+
+const ROTATION_MISSING_W_REPAIR: EditDslRepair = {
+  guidance:
+    'Rotations are XYZW quaternions { x, y, z, w }; w is the scalar component. Use rotate-node for axis/degrees rotation instead of guessing.',
+  example: COMMAND_REPAIR_EXAMPLES['set-key'],
+  reference: modelingReferenceCall({ topic: 'command', name: 'rotate-node' }),
+}
+
+const COLOR_REPAIR: EditDslRepair = {
+  guidance:
+    'Colors are RGBA arrays [r, g, b, a] of four integers from 0 through 255; use an array, not an object or string.',
+  example: COMMAND_REPAIR_EXAMPLES['fill-face'],
+}
+
+function batchExampleForIssue(
+  path: string,
+  example: string,
+): string | undefined {
+  const transaction = path.startsWith('chunks[')
+  if (!transaction && !path.startsWith('commands[')) return undefined
+  try {
+    const command = JSON.parse(example) as unknown
+    if (!isRecord(command) || typeof command.type !== 'string') {
+      return undefined
+    }
+    const envelope = transaction
+      ? { dslVersion: 1, baseRevision: 0, chunks: [{ commands: [command] }] }
+      : { dslVersion: 1, baseRevision: 0, commands: [command] }
+    return JSON.stringify(envelope)
+  } catch {
+    return undefined
+  }
 }
 
 export class EditBatchValidationError extends Error {
@@ -8131,8 +8405,42 @@ function issue(
   commandIndex: number | null,
   field: string,
   message: string,
+  repair?: EditDslRepair,
 ): EditDslIssue {
-  return { code, path, commandIndex, field, message }
+  if (repair === undefined) {
+    return { code, path, commandIndex, field, message }
+  }
+  const details = [
+    repair.guidance,
+    repair.example === undefined ? '' : `Example: ${repair.example}.`,
+    repair.reference === undefined ? '' : `Reference: ${repair.reference}.`,
+  ]
+    .filter((part) => part.length > 0)
+    .join(' ')
+  const batchExample =
+    repair.example === undefined
+      ? undefined
+      : batchExampleForIssue(path, repair.example)
+  const repairFields: Partial<EditDslIssue> = {
+    guidance: repair.guidance,
+    ...(repair.suggestion === undefined
+      ? {}
+      : { suggestion: repair.suggestion }),
+    ...(repair.allowedValues === undefined
+      ? {}
+      : { allowedValues: [...repair.allowedValues] }),
+    ...(repair.example === undefined ? {} : { example: repair.example }),
+    ...(repair.reference === undefined ? {} : { reference: repair.reference }),
+    ...(batchExample === undefined ? {} : { batchExample }),
+  }
+  return {
+    code,
+    path,
+    commandIndex,
+    field,
+    message: details.length > 0 ? `${message} ${details}` : message,
+    ...repairFields,
+  }
 }
 
 /** Reject keys that are not part of the versioned contract. */
@@ -8152,6 +8460,7 @@ function validateKnownFields(
           commandIndex,
           field,
           `unknown field "${field}"`,
+          unknownFieldRepair(value, field, knownFields),
         ),
       )
     }
@@ -8373,6 +8682,7 @@ function validateStrictVec3(
         commandIndex,
         field,
         `expected a { x, y, z } ${field} object`,
+        Array.isArray(value) ? POSITION_ARRAY_REPAIR : undefined,
       ),
     )
     return
@@ -8498,6 +8808,12 @@ function validateStrictQuaternion(
   for (const axis of ['x', 'y', 'z', 'w'] as const) {
     if (!isFiniteNumber(value[axis])) {
       allFinite = false
+      const missingW =
+        axis === 'w' &&
+        !('w' in value) &&
+        ['x', 'y', 'z'].every((component) =>
+          isFiniteNumber(value[component]),
+        )
       issues.push(
         issue(
           'invalid-transform',
@@ -8505,6 +8821,7 @@ function validateStrictQuaternion(
           commandIndex,
           field,
           `expected ${field}.${axis} to be a finite number`,
+          missingW ? ROTATION_MISSING_W_REPAIR : undefined,
         ),
       )
     }
@@ -8609,6 +8926,7 @@ function validateColor(
         commandIndex,
         field,
         'expected an [r, g, b, a] tuple',
+        COLOR_REPAIR,
       ),
     )
     return
@@ -8629,6 +8947,7 @@ function validateColor(
           commandIndex,
           field,
           `expected color channel ${index} to be an integer in the ${MIN_COLOR_CHANNEL}-${MAX_COLOR_CHANNEL} range`,
+          COLOR_REPAIR,
         ),
       )
     }
@@ -8649,6 +8968,7 @@ function validatePosition(
         commandIndex,
         'position',
         'expected a { x, y, z } position object',
+        Array.isArray(value) ? POSITION_ARRAY_REPAIR : undefined,
       ),
     )
     return
@@ -8725,6 +9045,12 @@ function validateRotation(
   let lengthSquared = 0
   for (const axis of ['x', 'y', 'z', 'w'] as const) {
     if (!isFiniteNumber(value[axis])) {
+      const missingW =
+        axis === 'w' &&
+        !('w' in value) &&
+        ['x', 'y', 'z'].every((component) =>
+          isFiniteNumber(value[component]),
+        )
       issues.push(
         issue(
           'invalid-transform',
@@ -8732,6 +9058,7 @@ function validateRotation(
           commandIndex,
           'rotation',
           `expected rotation.${axis} to be a finite number`,
+          missingW ? ROTATION_MISSING_W_REPAIR : undefined,
         ),
       )
       return
@@ -22282,6 +22609,7 @@ function validateCommand(
           index,
           'type',
           `unknown command type "${value.type}"`,
+          commandRepairForType(value.type),
         ),
       )
   }
@@ -22599,8 +22927,18 @@ function inspectionQueryIssue(
   path: string,
   field: string,
   message: string,
+  repair?: Pick<
+    InspectionQueryIssue,
+    'guidance' | 'allowedValues' | 'example' | 'reference'
+  >,
 ): InspectionQueryIssue {
-  return { code: 'invalid-arguments', path, field, message }
+  return {
+    code: 'invalid-arguments',
+    path,
+    field,
+    message,
+    ...(repair ?? {}),
+  }
 }
 
 function validateInspectionCursor(
@@ -22946,12 +23284,24 @@ function validateScopedInspectionQuery(
     }
   }
   if (allowedProjectionFields !== null && 'fields' in value) {
+    const projectionRepair = {
+      allowedValues: [...allowedProjectionFields],
+      example: JSON.stringify(
+        allowedProjectionFields === PART_INSPECTION_FIELDS
+          ? { kind: 'parts', fields: ['id', 'name'] }
+          : { kind: 'faces', fields: ['id', 'baseColor'] },
+      ),
+      reference: modelingReferenceCall({ topic: 'query' }),
+      guidance:
+        'Projection fields must be unique names from the allowed values; omit fields to return every field.',
+    }
     if (!Array.isArray(value.fields)) {
       issues.push(
         inspectionQueryIssue(
           'fields',
           'fields',
           'expected an array of field names',
+          projectionRepair,
         ),
       )
     } else {
@@ -22960,15 +23310,30 @@ function validateScopedInspectionQuery(
         const path = `fields[${index}]`
         if (typeof field !== 'string') {
           issues.push(
-            inspectionQueryIssue(path, 'fields', 'expected a field name string'),
+            inspectionQueryIssue(
+              path,
+              'fields',
+              'expected a field name string',
+              projectionRepair,
+            ),
           )
         } else if (!(allowedProjectionFields as readonly string[]).includes(field)) {
           issues.push(
-            inspectionQueryIssue(path, 'fields', `unknown field "${field}"`),
+            inspectionQueryIssue(
+              path,
+              'fields',
+              `unknown field "${field}"`,
+              projectionRepair,
+            ),
           )
         } else if (seen.has(field)) {
           issues.push(
-            inspectionQueryIssue(path, 'fields', `duplicate field "${field}"`),
+            inspectionQueryIssue(
+              path,
+              'fields',
+              `duplicate field "${field}"`,
+              projectionRepair,
+            ),
           )
         } else {
           seen.add(field)
@@ -23048,6 +23413,15 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
               'rankBy',
               'rankBy',
               'expected rankBy "triangles", "polygons" or "vertices"',
+              {
+                guidance: 'Choose one of the allowed geometry ranking values.',
+                allowedValues: [...GEOMETRY_RANK_BY_VALUES],
+                example: JSON.stringify({
+                  kind: 'geometry',
+                  rankBy: 'triangles',
+                }),
+                reference: modelingReferenceCall({ topic: 'query' }),
+              },
             ),
           )
         }
@@ -24295,6 +24669,16 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             'element',
             'element',
             'expected element "vertices", "edges" or "faces"',
+            {
+              guidance: 'Choose one of the allowed part-topology elements.',
+              allowedValues: ['vertices', 'edges', 'faces'],
+              example: JSON.stringify({
+                kind: 'part-topology',
+                partId: 'part-1',
+                element: 'faces',
+              }),
+              reference: modelingReferenceCall({ topic: 'query' }),
+            },
           ),
         )
       }
@@ -24309,6 +24693,12 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           'kind',
           'kind',
           `unknown query kind "${value.kind}"`,
+          {
+            guidance: 'Use a known query kind from the allowed values.',
+            allowedValues: Object.keys(INSPECTION_QUERY_ALLOWED_FIELDS),
+            example: JSON.stringify({ kind: 'summary' }),
+            reference: modelingReferenceCall({ topic: 'query' }),
+          },
         ),
       )
       return issues
@@ -24417,6 +24807,12 @@ export interface SanitizedInspectionRejection {
   allowedFields: string[]
   guidance: string
   message: string
+  /** Optional allowlisted values for a recognized enum/projection field. */
+  allowedValues?: string[]
+  /** Optional canonical example query (JSON text). */
+  example?: string
+  /** Optional canonical `get_modeling_reference` call. */
+  reference?: string
 }
 
 /**
@@ -24455,23 +24851,95 @@ export function explainInspectionQueryRejection(
       : first.message.startsWith('missing')
         ? 'missing-field'
         : 'invalid-field'
-  const guidance =
-    reason === 'unknown-field' && first.field === 'limit'
-      ? "There is no limit field; page with cursor by reusing the previous page's nextCursor as cursor."
-      : reason === 'unknown-field'
-        ? 'Remove the unknown field and resubmit; per-kind fields are listed in get_modeling_reference topic=query.'
-        : reason === 'missing-field'
-          ? 'Supply the missing required field and resubmit.'
-          : reason === 'invalid-query'
-            ? 'Use a known query kind from get_modeling_reference topic=query.'
-            : path.startsWith('query.cursor')
-              ? 'Reuse a nextCursor returned by an earlier page as cursor.'
-              : 'Fix the field value and resubmit.'
+
+  const projectionFields =
+    (kind === 'parts' || kind === 'faces') &&
+    (first.path === 'fields' || first.path.startsWith('fields['))
+      ? kind === 'parts'
+        ? [...PART_INSPECTION_FIELDS]
+        : [...FACE_INSPECTION_FIELDS]
+      : undefined
+  let allowedValues: string[] | undefined = projectionFields
+  let example: string | undefined
+  let reference: string | undefined
+  let baseGuidance: string
+
+  if (projectionFields !== undefined) {
+    example = JSON.stringify(
+      kind === 'parts'
+        ? { kind: 'parts', fields: ['id', 'name'] }
+        : { kind: 'faces', fields: ['id', 'baseColor'] },
+    )
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance =
+      'Projection fields must be unique names from the allowed values; omit fields to return every field.'
+  } else if (unknownKind) {
+    allowedValues = Object.keys(INSPECTION_QUERY_ALLOWED_FIELDS)
+    example = JSON.stringify({ kind: 'summary' })
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance = 'Use a known query kind from the allowed values.'
+  } else if (first.field === 'rankBy') {
+    allowedValues = [...GEOMETRY_RANK_BY_VALUES]
+    example = JSON.stringify({ kind: 'geometry', rankBy: 'triangles' })
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance = 'Choose one of the allowed geometry ranking values.'
+  } else if (first.field === 'element') {
+    allowedValues = ['vertices', 'edges', 'faces']
+    example = JSON.stringify({
+      kind: 'part-topology',
+      partId: 'part-1',
+      element: 'faces',
+    })
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance = 'Choose one of the allowed part-topology elements.'
+  } else if (reason === 'unknown-field' && first.field === 'limit') {
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance =
+      "There is no limit field; page with cursor by reusing the previous page's nextCursor as cursor."
+  } else if (reason === 'unknown-field') {
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance =
+      'Remove the unknown field and resubmit; per-kind fields are listed in get_modeling_reference topic=query.'
+  } else if (reason === 'missing-field') {
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance = 'Supply the missing required field and resubmit.'
+  } else if (reason === 'invalid-query') {
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance = 'Use a known query kind from get_modeling_reference topic=query.'
+  } else if (path.startsWith('query.cursor')) {
+    baseGuidance = 'Reuse a nextCursor returned by an earlier page as cursor.'
+  } else {
+    reference = modelingReferenceCall({ topic: 'query' })
+    baseGuidance = 'Fix the field value and resubmit.'
+  }
+
+  let guidance = baseGuidance
+  if (allowedValues !== undefined) {
+    guidance += ` Allowed values: ${allowedValues.join(', ')}.`
+  }
+  if (reference !== undefined) {
+    guidance += ` Reference: ${reference}.`
+  }
+  if (
+    example !== undefined &&
+    guidance.length + example.length + 12 <= 500
+  ) {
+    guidance += ` Example: ${example}.`
+  }
   const message =
     allowedFields.length > 0
       ? `Inspection query rejected (${reason}) at ${path}. Allowed fields: ${allowedFields.join(', ')}. ${guidance}`
       : `Inspection query rejected (${reason}) at ${path}. ${guidance}`
-  return { reason, path, allowedFields, guidance, message }
+  return {
+    reason,
+    path,
+    allowedFields,
+    guidance,
+    message,
+    ...(allowedValues === undefined ? {} : { allowedValues }),
+    ...(example === undefined ? {} : { example }),
+    ...(reference === undefined ? {} : { reference }),
+  }
 }
 
 /**
