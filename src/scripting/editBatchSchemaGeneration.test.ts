@@ -278,6 +278,8 @@ describe('generated MCP apply_edits schema', () => {
     expect(compact.tools.map((tool) => tool.name)).toEqual([
       ...full.tools.map((tool) => tool.name),
       'create_part',
+      'render_preview',
+      'inspect_object',
     ])
     expect(readFileSync(compactCatalogPath, 'utf8')).toBe(
       `${JSON.stringify(compact, null, 2)}\n`,
@@ -301,8 +303,9 @@ describe('generated MCP apply_edits schema', () => {
       }
     }
 
-    compact.tools.slice(0, full.tools.length).forEach((tool, index) => {
-      const fullTool = full.tools[index]
+    full.tools.forEach((fullTool, index) => {
+      const tool = compact.tools[index]
+      expect(tool.name).toBe(fullTool.name)
       expect(tool.title).toBe(fullTool.title)
       expect(tool.annotations).toEqual(fullTool.annotations)
       expect(tool.description.length).toBeLessThan(fullTool.description.length)
@@ -312,6 +315,21 @@ describe('generated MCP apply_edits schema', () => {
       expect(examples).toHaveLength(1)
       expect(typeof examples[0]).toBe('object')
     })
+    const inspectObject = compact.tools.at(-1)!
+    expect(inspectObject.name).toBe('inspect_object')
+    expect(inspectObject.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    })
+    expect(inspectObject.description.length).toBeLessThanOrEqual(420)
+    assertNoCombinators(inspectObject.inputSchema, inspectObject.name)
+    expect(inspectObject.inputSchema.type).toBe('object')
+    expect(inspectObject.inputSchema.required).toBeUndefined()
+    expect(inspectObject.inputSchema.examples).toEqual([
+      { nodeId: 'part-1' },
+    ])
 
     const createPart = compact.tools.find(
       (tool) => tool.name === 'create_part',

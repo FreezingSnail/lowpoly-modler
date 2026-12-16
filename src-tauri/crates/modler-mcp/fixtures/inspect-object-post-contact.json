@@ -1,0 +1,80 @@
+{
+  "kind": "contact-graph",
+  "revision": 7,
+  "scope": { "groupId": null, "partId": null, "includeDescendants": false },
+  "pose": { "clipId": null, "frame": null },
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "anchors": {
+    "provided": false,
+    "anchorIds": [],
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0,
+    "unanchoredComponentCount": 0,
+    "unanchoredPartIds": [],
+    "unanchoredPartIdsTruncated": false
+  },
+  "measurements": {
+    "measured": true,
+    "scopedPartCount": 2,
+    "hiddenPartCount": 0,
+    "polygonCount": 12,
+    "triangleCount": 12,
+    "vertexCount": 16,
+    "candidatePairCount": 1,
+    "contactPairCount": 1,
+    "nearGapPairCount": 0,
+    "clearancePairCount": 0,
+    "isolatedPartCount": 0,
+    "componentCount": 1,
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0
+  },
+  "estimate": {
+    "label": "estimated-submission",
+    "measured": false,
+    "basis": "geometry-counts",
+    "partCount": 2,
+    "faceCount": 12,
+    "triangleCount": 12,
+    "vertexCount": 16
+  },
+  "search": {
+    "pairChecksPerformed": 1,
+    "triangleChecksPerformed": 4,
+    "pairCheckBudget": 512,
+    "triangleCheckBudget": 250000,
+    "truncated": false,
+    "incompleteReason": null
+  },
+  "pairs": [
+    {
+      "pairId": "part-post::part-cap",
+      "partIds": ["part-post", "part-cap"],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": { "x": 0, "y": 2, "z": 0 },
+      "hiddenPartIds": [],
+      "complete": true
+    }
+  ],
+  "assemblies": [],
+  "components": [
+    {
+      "componentId": "part-post",
+      "partIds": ["part-post", "part-cap"],
+      "partCount": 2,
+      "contactPairCount": 1,
+      "anchored": false,
+      "partIdsTruncated": false
+    }
+  ],
+  "totalComponentCount": 1,
+  "componentsTruncated": false,
+  "isolatedPartIds": [],
+  "isolatedPartIdsTruncated": false,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "nextCursor": null
+}

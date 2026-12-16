@@ -1,0 +1,18 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "spatial", "nodeId": "group-empty" },
+      "result": "inspect-object-empty-group-spatial.json"
+    },
+    {
+      "query": { "kind": "spatial", "nodeId": "group-empty", "includeDescendants": true },
+      "result": "inspect-object-empty-group-spatial.json"
+    },
+    {
+      "query": { "kind": "contact-graph", "groupId": "group-empty", "includeDescendants": true },
+      "result": "inspect-object-empty-group-contact.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

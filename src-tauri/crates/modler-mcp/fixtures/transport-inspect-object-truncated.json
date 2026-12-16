@@ -1,0 +1,14 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "spatial", "nodeId": "part-post" },
+      "result": "inspect-object-post-spatial.json"
+    },
+    {
+      "query": { "kind": "contact-graph" },
+      "result": "inspect-object-truncated-contact.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

@@ -1,0 +1,10 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": null,
+      "result": "scene-inspection.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}
