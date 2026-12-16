@@ -1,0 +1,317 @@
+{
+  "schemaVersion": 1,
+  "kind": "five-prompt-fixture-run",
+  "synthetic": true,
+  "fixtureId": "five-prompt-deterministic-v1",
+  "note": "Deterministic reporting fixture only. These are synthetic, recorded-shape events and synthetic check outcomes for exercising the five-prompt report, scoring and missing-telemetry paths. They are not real Modler MCP calls and not model runs.",
+  "environment": {
+    "host": {
+      "name": "opencode",
+      "version": "2.3.2",
+      "runtime": "node",
+      "runtimeVersion": "26.0.0",
+      "platform": "darwin",
+      "architecture": "arm64",
+      "osVersion": "27.2.1 (26B131)"
+    },
+    "helper": {
+      "serverName": "lowpoly-modler",
+      "serverVersion": "0.1.0",
+      "protocolVersion": "2025-11-25",
+      "profile": "release",
+      "buildId": "6241ac59dd071ebf",
+      "catalogFingerprint": "e63dab7ead2f6a5b",
+      "schemaFingerprint": "66b4e03533a5c658",
+      "identityStatus": "match",
+      "schemaStatus": "match",
+      "verified": true,
+      "verifiedWith": "node scripts/verify-configured-mcp.mjs --config opencode.json --json",
+      "commandCount": 121,
+      "tools": [
+        "apply_edits",
+        "assign_normal_map",
+        "bake_surface_normals",
+        "export_scene",
+        "get_modeling_reference",
+        "import_model",
+        "insert_component",
+        "inspect_scene",
+        "new_project",
+        "open_project",
+        "render_scene",
+        "save_project",
+        "snapshot_project"
+      ]
+    },
+    "capabilities": {
+      "profile": "full",
+      "toolCount": 13,
+      "commandCount": 121,
+      "schemaFingerprint": "66b4e03533a5c658",
+      "tools": [
+        "apply_edits",
+        "assign_normal_map",
+        "bake_surface_normals",
+        "export_scene",
+        "get_modeling_reference",
+        "import_model",
+        "insert_component",
+        "inspect_scene",
+        "new_project",
+        "open_project",
+        "render_scene",
+        "save_project",
+        "snapshot_project"
+      ]
+    }
+  },
+  "runs": [
+    {
+      "briefId": "chair",
+      "model": {
+        "id": "deterministic-fixture",
+        "version": "five-prompt-deterministic-v1",
+        "role": "deterministic-fixture"
+      },
+      "vision": {
+        "available": null,
+        "reason": "deterministic-fixture-has-no-vision-review"
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null,
+        "note": "Shared five-prompt run budget."
+      },
+      "initialState": {
+        "projectMode": "fresh-blank",
+        "projectName": "benchmark-chair-fixture",
+        "revision": 0,
+        "partCount": 0,
+        "groupCount": 0,
+        "clipCount": 0
+      },
+      "events": [
+        { "tool": "inspect_scene", "baseRevision": null, "revision": 0, "requestBytes": 42, "responseBytes": 512, "elapsedMs": 12, "offsetMs": 100, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 0, "revision": 1, "requestBytes": 820, "responseBytes": 210, "elapsedMs": 44, "offsetMs": 220, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 1, "revision": null, "requestBytes": 640, "responseBytes": 180, "elapsedMs": 18, "offsetMs": 280, "errorCode": "invalid-batch" },
+        { "tool": "apply_edits", "baseRevision": 1, "revision": 2, "requestBytes": 610, "responseBytes": 205, "elapsedMs": 39, "offsetMs": 380, "errorCode": null, "retryOf": 2 },
+        { "tool": "render_scene", "baseRevision": 2, "revision": 2, "requestBytes": 128, "responseBytes": 184320, "elapsedMs": 620, "offsetMs": 1010, "errorCode": null },
+        { "tool": "snapshot_project", "baseRevision": 2, "revision": 2, "requestBytes": 64, "responseBytes": 4096, "elapsedMs": 30, "offsetMs": 1060, "errorCode": null }
+      ],
+      "tokens": {
+        "status": "unavailable",
+        "reason": "deterministic-fixture-has-no-model-provider"
+      },
+      "spatialDefects": [],
+      "checkResults": {
+        "four-legs": "pass",
+        "seat-cushion": "pass",
+        "backrest": "pass",
+        "armrests": "pass",
+        "ground-contact": "pass"
+      },
+      "visualReview": { "status": "unrecorded" }
+    },
+    {
+      "briefId": "lighthouse",
+      "model": {
+        "id": "deterministic-fixture",
+        "version": "five-prompt-deterministic-v1",
+        "role": "deterministic-fixture"
+      },
+      "vision": {
+        "available": null,
+        "reason": "deterministic-fixture-has-no-vision-review"
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null,
+        "note": "Shared five-prompt run budget."
+      },
+      "initialState": {
+        "projectMode": "fresh-blank",
+        "projectName": "benchmark-lighthouse-fixture",
+        "revision": 0,
+        "partCount": 0,
+        "groupCount": 0,
+        "clipCount": 0
+      },
+      "events": [
+        { "tool": "inspect_scene", "baseRevision": null, "revision": 0, "requestBytes": 42, "responseBytes": 512, "elapsedMs": 11, "offsetMs": 90, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 0, "revision": 1, "requestBytes": 910, "responseBytes": 220, "elapsedMs": 48, "offsetMs": 210, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 0, "revision": null, "requestBytes": 700, "responseBytes": 172, "elapsedMs": 20, "offsetMs": 260, "errorCode": "stale-revision" },
+        { "tool": "apply_edits", "baseRevision": 1, "revision": 2, "requestBytes": 860, "responseBytes": 230, "elapsedMs": 51, "offsetMs": 380, "errorCode": null, "retryOf": 2 },
+        { "tool": "render_scene", "baseRevision": 2, "revision": 2, "requestBytes": 128, "responseBytes": 191000, "elapsedMs": 650, "offsetMs": 1100, "errorCode": null },
+        { "tool": "snapshot_project", "baseRevision": 2, "revision": 2, "requestBytes": 64, "responseBytes": 5200, "elapsedMs": 32, "offsetMs": 1150, "errorCode": null }
+      ],
+      "tokens": {
+        "status": "unavailable",
+        "reason": "deterministic-fixture-has-no-model-provider"
+      },
+      "spatialDefects": [],
+      "checkResults": {
+        "tapered-tower": "pass",
+        "banded-paint": "pass",
+        "lantern-room": "pass",
+        "roof-finial": "pass",
+        "keeper-door": "pass",
+        "island-base-grounding": "pass"
+      },
+      "visualReview": { "status": "unrecorded" }
+    },
+    {
+      "briefId": "vehicle",
+      "model": {
+        "id": "deterministic-fixture",
+        "version": "five-prompt-deterministic-v1",
+        "role": "deterministic-fixture"
+      },
+      "vision": {
+        "available": null,
+        "reason": "deterministic-fixture-has-no-vision-review"
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null,
+        "note": "Shared five-prompt run budget."
+      },
+      "initialState": {
+        "projectMode": "fresh-blank",
+        "projectName": "benchmark-vehicle-fixture",
+        "revision": 0,
+        "partCount": 0,
+        "groupCount": 0,
+        "clipCount": 0
+      },
+      "events": [
+        { "tool": "inspect_scene", "baseRevision": null, "revision": 0, "requestBytes": 42, "responseBytes": 512, "elapsedMs": 10, "offsetMs": 80, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 0, "revision": 1, "requestBytes": 1050, "responseBytes": 240, "elapsedMs": 55, "offsetMs": 200, "errorCode": null },
+        { "tool": "render_scene", "baseRevision": 1, "revision": 1, "requestBytes": 128, "responseBytes": 178000, "elapsedMs": 600, "offsetMs": 880, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 1, "revision": 2, "requestBytes": 780, "responseBytes": 228, "elapsedMs": 41, "offsetMs": 1020, "errorCode": null },
+        { "tool": "export_scene", "baseRevision": 2, "revision": 2, "requestBytes": 96, "responseBytes": 262144, "elapsedMs": 480, "offsetMs": 1560, "errorCode": null }
+      ],
+      "tokens": {
+        "status": "unavailable",
+        "reason": "deterministic-fixture-has-no-model-provider"
+      },
+      "spatialDefects": [],
+      "checkResults": {
+        "four-wheels": "pass",
+        "cabin-windows": "pass",
+        "cargo-bed": "pass",
+        "ground-contact": "pass",
+        "body-symmetry": "pass",
+        "hood-bumpers": "pass"
+      },
+      "visualReview": { "status": "unrecorded" }
+    },
+    {
+      "briefId": "mechanical-assembly",
+      "model": {
+        "id": "deterministic-fixture",
+        "version": "five-prompt-deterministic-v1",
+        "role": "deterministic-fixture"
+      },
+      "vision": {
+        "available": null,
+        "reason": "deterministic-fixture-has-no-vision-review"
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null,
+        "note": "Shared five-prompt run budget."
+      },
+      "initialState": {
+        "projectMode": "fresh-blank",
+        "projectName": "benchmark-mechanical-assembly-fixture",
+        "revision": 0,
+        "partCount": 0,
+        "groupCount": 0,
+        "clipCount": 0
+      },
+      "events": [
+        { "tool": "inspect_scene", "baseRevision": null, "revision": 0, "requestBytes": 42, "responseBytes": 512, "elapsedMs": 12, "offsetMs": 100, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 0, "revision": null, "requestBytes": 730, "responseBytes": 176, "elapsedMs": 19, "offsetMs": 180, "errorCode": "invalid-batch" },
+        { "tool": "apply_edits", "baseRevision": 0, "revision": 1, "requestBytes": 980, "responseBytes": 236, "elapsedMs": 49, "offsetMs": 300, "errorCode": null, "retryOf": 1 },
+        { "tool": "render_scene", "baseRevision": 1, "revision": 1, "requestBytes": 128, "responseBytes": 181500, "elapsedMs": 610, "offsetMs": 980, "errorCode": null },
+        { "tool": "snapshot_project", "baseRevision": 1, "revision": 1, "requestBytes": 64, "responseBytes": 4680, "elapsedMs": 28, "offsetMs": 1030, "errorCode": null }
+      ],
+      "tokens": {
+        "status": "unavailable",
+        "reason": "deterministic-fixture-has-no-model-provider"
+      },
+      "spatialDefects": [],
+      "checkResults": {
+        "base-plate": "pass",
+        "two-meshing-gears": "pass",
+        "axles-crank": "pass",
+        "housing-bolts": "pass",
+        "bracket": "pass",
+        "grounding-clearance": "pass"
+      },
+      "visualReview": { "status": "unrecorded" }
+    },
+    {
+      "briefId": "diorama",
+      "model": {
+        "id": "deterministic-fixture",
+        "version": "five-prompt-deterministic-v1",
+        "role": "deterministic-fixture"
+      },
+      "vision": {
+        "available": null,
+        "reason": "deterministic-fixture-has-no-vision-review"
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null,
+        "note": "Shared five-prompt run budget."
+      },
+      "initialState": {
+        "projectMode": "fresh-blank",
+        "projectName": "benchmark-diorama-fixture",
+        "revision": 0,
+        "partCount": 0,
+        "groupCount": 0,
+        "clipCount": 0
+      },
+      "events": [
+        { "tool": "inspect_scene", "baseRevision": null, "revision": 0, "requestBytes": 42, "responseBytes": 512, "elapsedMs": 11, "offsetMs": 90, "errorCode": null },
+        { "tool": "apply_edits", "baseRevision": 0, "revision": 1, "requestBytes": 1240, "responseBytes": 250, "elapsedMs": 61, "offsetMs": 230, "errorCode": null },
+        { "tool": "render_scene", "baseRevision": 1, "revision": 1, "requestBytes": 128, "responseBytes": 195000, "elapsedMs": 640, "offsetMs": 960, "errorCode": null },
+        { "tool": "snapshot_project", "baseRevision": 1, "revision": 1, "requestBytes": 64, "responseBytes": 5830, "elapsedMs": 33, "offsetMs": 1020, "errorCode": null }
+      ],
+      "tokens": {
+        "status": "unavailable",
+        "reason": "deterministic-fixture-has-no-model-provider"
+      },
+      "spatialDefects": [
+        {
+          "kind": "floating",
+          "partIds": ["diorama-rock-2"],
+          "severity": "high",
+          "source": "fixture"
+        }
+      ],
+      "checkResults": {
+        "terrain-base": "pass",
+        "focal-structure": "pass",
+        "campfire-logs": "pass",
+        "two-pines": "pass",
+        "rocks-path": "pass",
+        "on-base": "fail"
+      },
+      "visualReview": { "status": "unrecorded" }
+    }
+  ]
+}

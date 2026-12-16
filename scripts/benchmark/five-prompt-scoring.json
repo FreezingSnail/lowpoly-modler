@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "id": "five-prompt-visual-scoring",
+  "briefs": "five-prompt-briefs.json",
+  "note": "Keep this scoring sheet separate from the creating client. Score only after delivery, using the same criteria, verdict scale, review views and defect taxonomy for all five briefs. Missing verdicts or missing evidence stay unrecorded; never infer them from fixture data.",
+  "verdicts": ["pass", "partial", "fail"],
+  "verdictScores": {
+    "pass": 1,
+    "partial": 0.5,
+    "fail": 0
+  },
+  "criteria": [
+    {
+      "id": "brief-fidelity",
+      "label": "Brief fidelity",
+      "description": "Required objects, counts and named features in the brief are present.",
+      "evidenceRequired": ["front", "three-quarter"]
+    },
+    {
+      "id": "silhouette-readability",
+      "label": "Silhouette readability",
+      "description": "The subject reads clearly as the requested model from the required views.",
+      "evidenceRequired": ["front", "three-quarter", "side-or-top"]
+    },
+    {
+      "id": "composition-placement",
+      "label": "Composition and placement",
+      "description": "Parts are grounded, centered and arranged with clear intentional spacing.",
+      "evidenceRequired": ["front", "three-quarter", "side-or-top"]
+    },
+    {
+      "id": "surface-paint",
+      "label": "Surface and paint",
+      "description": "Flat-shaded matte surfaces carry the requested palette or painted detail.",
+      "evidenceRequired": ["front", "three-quarter"]
+    },
+    {
+      "id": "structural-integrity",
+      "label": "Structural integrity",
+      "description": "Geometry is closed, attached as described and free of unexplained gaps or interpenetration.",
+      "evidenceRequired": ["front", "side-or-top"]
+    }
+  ],
+  "requiredReviews": ["front", "three-quarter", "side-or-top"],
+  "spatialDefects": [
+    {
+      "id": "floating",
+      "label": "Floating part",
+      "severity": "high",
+      "description": "A part that should rest on another surface has a visible gap or is suspended."
+    },
+    {
+      "id": "unsupported",
+      "label": "Unsupported part",
+      "severity": "high",
+      "description": "A part has no attachment or contact path to the base or parent."
+    },
+    {
+      "id": "interpenetration",
+      "label": "Unintended interpenetration",
+      "severity": "medium",
+      "description": "Distinct parts overlap where the brief expects separate or just-touching geometry."
+    },
+    {
+      "id": "clipping",
+      "label": "Clipping outside the model or view",
+      "severity": "medium",
+      "description": "Geometry cuts through another surface or falls outside the intended footprint."
+    },
+    {
+      "id": "off-base",
+      "label": "Off base or off ground plane",
+      "severity": "high",
+      "description": "Part of the model extends past the base footprint or below the ground plane."
+    },
+    {
+      "id": "disconnected",
+      "label": "Disconnected assembly",
+      "severity": "medium",
+      "description": "A subassembly is isolated from the rest of the model."
+    },
+    {
+      "id": "missing-part",
+      "label": "Missing required part",
+      "severity": "high",
+      "description": "A part or feature required by the brief is absent."
+    },
+    {
+      "id": "occluded",
+      "label": "Occluded focal feature",
+      "severity": "medium",
+      "description": "A required focal feature is hidden from the standard review views."
+    },
+    {
+      "id": "scale-outlier",
+      "label": "Scale outlier",
+      "severity": "medium",
+      "description": "A part is implausibly large or small relative to the requested model."
+    },
+    {
+      "id": "symmetry-defect",
+      "label": "Symmetry defect",
+      "severity": "low",
+      "description": "A left-right or repeated element is unbalanced where the brief expects symmetry."
+    }
+  ],
+  "checks": {
+    "chair": [
+      { "id": "four-legs", "label": "Four legs", "expected": "exactly 4 legs" },
+      { "id": "seat-cushion", "label": "Seat cushion", "expected": "padded seat cushion present" },
+      { "id": "backrest", "label": "Backrest", "expected": "tall angled backrest present" },
+      { "id": "armrests", "label": "Armrests", "expected": "two side armrests present" },
+      { "id": "ground-contact", "label": "Ground contact", "expected": "all four legs rest on the ground plane" }
+    ],
+    "lighthouse": [
+      { "id": "tapered-tower", "label": "Tapered tower", "expected": "octagonal tower tapers toward the top" },
+      { "id": "banded-paint", "label": "Banded paint", "expected": "alternating red and white horizontal bands" },
+      { "id": "lantern-room", "label": "Lantern room", "expected": "glass lantern room with railing" },
+      { "id": "roof-finial", "label": "Roof and finial", "expected": "conical roof with finial" },
+      { "id": "keeper-door", "label": "Keeper door", "expected": "door present on the tower" },
+      { "id": "island-base-grounding", "label": "Island base grounding", "expected": "rocky base rests on the ground plane" }
+    ],
+    "vehicle": [
+      { "id": "four-wheels", "label": "Four wheels", "expected": "exactly 4 wheels" },
+      { "id": "cabin-windows", "label": "Cabin and windows", "expected": "raised cabin with dark windows" },
+      { "id": "cargo-bed", "label": "Cargo bed", "expected": "open rear cargo bed present" },
+      { "id": "ground-contact", "label": "Ground contact", "expected": "all four wheels rest on the ground plane" },
+      { "id": "body-symmetry", "label": "Left-right symmetry", "expected": "body is left-right symmetric" },
+      { "id": "hood-bumpers", "label": "Hood and bumpers", "expected": "front hood and bumpers present" }
+    ],
+    "mechanical-assembly": [
+      { "id": "base-plate", "label": "Base plate", "expected": "flat base plate present" },
+      { "id": "two-meshing-gears", "label": "Two meshing gears", "expected": "two spur gears mesh in one plane" },
+      { "id": "axles-crank", "label": "Axles and crank", "expected": "axles and crank handle present" },
+      { "id": "housing-bolts", "label": "Housing and bolts", "expected": "support housing with visible bolts" },
+      { "id": "bracket", "label": "Mounting bracket", "expected": "mounting bracket rests on base plate" },
+      { "id": "grounding-clearance", "label": "Grounding and clearance", "expected": "parts attached or resting on base and gears clear of housing" }
+    ],
+    "diorama": [
+      { "id": "terrain-base", "label": "Terrain base", "expected": "square terrain base present" },
+      { "id": "focal-structure", "label": "Focal structure", "expected": "cabin or tent present" },
+      { "id": "campfire-logs", "label": "Campfire", "expected": "campfire ring with logs present" },
+      { "id": "two-pines", "label": "Two pine trees", "expected": "exactly 2 pine trees" },
+      { "id": "rocks-path", "label": "Rocks and path", "expected": "scattered rocks and short path present" },
+      { "id": "on-base", "label": "On base", "expected": "every prop rests on the base with no gaps or unintended overlap" }
+    ]
+  }
+}

@@ -28,6 +28,9 @@ export const KNOWN_TOOLS = [
   'open_project',
   'import_model',
   'insert_component',
+  'bake_surface_normals',
+  'assign_normal_map',
+  'get_modeling_reference',
 ]
 
 /** Tools whose first success marks delivery of the run. */
@@ -43,9 +46,16 @@ const EVENT_FIELDS = new Set([
   'elapsedMs',
   'offsetMs',
   'errorCode',
+  'retryOf',
 ])
 
-const META_FIELDS = new Set(['baseRevision', 'revision', 'requestBytes', 'responseBytes'])
+const META_FIELDS = new Set([
+  'baseRevision',
+  'revision',
+  'requestBytes',
+  'responseBytes',
+  'retryOf',
+])
 
 const ERROR_CODE_PATTERN = /^[a-z][a-z0-9-]*$/
 
@@ -93,7 +103,7 @@ export function sanitizeEvent(input) {
   if (typeof input.tool !== 'string' || !KNOWN_TOOLS.includes(input.tool)) {
     throw new TypeError('invalid tool name')
   }
-  return {
+  const clean = {
     seq: optionalCount('seq', input.seq),
     tool: input.tool,
     baseRevision: optionalCount('baseRevision', input.baseRevision),
@@ -104,6 +114,10 @@ export function sanitizeEvent(input) {
     offsetMs: optionalTime('offsetMs', input.offsetMs),
     errorCode: optionalErrorCode(input.errorCode),
   }
+  if (input.retryOf !== undefined && input.retryOf !== null) {
+    clean.retryOf = optionalCount('retryOf', input.retryOf)
+  }
+  return clean
 }
 
 function sanitizeHistorical(input) {
@@ -152,6 +166,8 @@ export function summarizeEvents(events) {
   let deliveryMs = null
   let sawRender = false
   let sawDelivery = false
+  let retries = 0
+  let successfulRetries = 0
   let durationMs = null
   let requestBytes = 0
   let responseBytes = 0
@@ -170,6 +186,10 @@ export function summarizeEvents(events) {
       offsetsComplete = false
     } else {
       durationMs = Math.max(durationMs ?? 0, event.offsetMs)
+    }
+    if (Number.isSafeInteger(event.retryOf)) {
+      retries += 1
+      if (event.errorCode === null) successfulRetries += 1
     }
     if (event.errorCode !== null) {
       failures += 1
@@ -192,7 +212,12 @@ export function summarizeEvents(events) {
   return {
     calls: sanitized.length,
     failures,
+    invalidCalls: failures,
     successes: sanitized.length - failures,
+    retries,
+    successfulRetries,
+    retryFailures: retries - successfulRetries,
+    completed: sawDelivery,
     callsByTool: sortedCounts(callsByTool),
     failuresByErrorCode: sortedCounts(failuresByErrorCode),
     requestBytes: bytesComplete ? requestBytes : null,
@@ -236,6 +261,9 @@ export function formatReport(report) {
   return [
     `calls: ${summary.calls}`,
     `failures: ${summary.failures}`,
+    `invalid-calls: ${formatValue(summary.invalidCalls)}`,
+    `retries: ${formatValue(summary.retries)}`,
+    `completed: ${formatValue(summary.completed)}`,
     `successes: ${summary.successes}`,
     `calls-by-tool: ${formatCounts(summary.callsByTool)}`,
     `failures-by-error-code: ${formatCounts(summary.failuresByErrorCode)}`,
@@ -287,6 +315,7 @@ export function createEventRecorder({ now = Date.now } = {}) {
       }
     }
     const cleanMeta = sanitizeEvent({ tool, ...meta })
+    const retry = cleanMeta.retryOf === undefined ? {} : { retryOf: cleanMeta.retryOf }
     const started = now()
     try {
       const result = await fn()
@@ -297,6 +326,7 @@ export function createEventRecorder({ now = Date.now } = {}) {
         requestBytes: cleanMeta.requestBytes,
         responseBytes: cleanMeta.responseBytes,
         elapsedMs: Math.max(0, now() - started),
+        ...retry,
       })
       return result
     } catch (error) {
@@ -314,6 +344,7 @@ export function createEventRecorder({ now = Date.now } = {}) {
         responseBytes: cleanMeta.responseBytes,
         elapsedMs: Math.max(0, now() - started),
         errorCode: code,
+        ...retry,
       })
       throw error
     }

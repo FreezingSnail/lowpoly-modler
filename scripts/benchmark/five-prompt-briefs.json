@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "five-prompt-mcp-briefs",
+  "boundary": {
+    "client": "Public Modler MCP tools and released instructions only; no repository source, scoring sheet or historical renders in the creating client context.",
+    "project": "One fresh, disposable blank Modler project per brief. Never open, mutate or save over a personal project.",
+    "isolation": "Replace or reset to a fresh blank project before every run and record the initial revision-0 state.",
+    "capture": "Record the real public MCP calls, including rejected calls and explicit retries, through the event recorder."
+  },
+  "budget": {
+    "maxCalls": 120,
+    "maxWallMs": 900000,
+    "maxTokens": null,
+    "maxRequestBytes": null,
+    "note": "Bound every run to one fresh project and 120 public MCP calls. Unknown token or byte caps stay null and are reported as unavailable."
+  },
+  "briefs": [
+    {
+      "id": "chair",
+      "title": "Chair",
+      "prompt": "Using the lowpoly modler MCP on a fresh blank project, build a low-poly armchair: four sturdy legs, a padded seat cushion, a tall angled backrest, and two side armrests joined to the seat frame. Use flat-shaded matte surfaces with a simple two-tone paint scheme, keep the chair centered and grounded on the ground plane, roughly 1.2 meters tall, and make it read clearly from the front, three-quarter and side views. Use only the public Modler MCP tools and leave the finished project saved.",
+      "promptSha256": "575a15bb5424ebcd4ee7ae885c0faf80e1c6f17bb0fe0506a1de3803f552a44d"
+    },
+    {
+      "id": "lighthouse",
+      "title": "Lighthouse",
+      "prompt": "Using the lowpoly modler MCP on a fresh blank project, build a low-poly coastal lighthouse on a small rocky island base: a tapered octagonal tower with alternating red and white horizontal bands, a lantern room with pale blue glass panes and a railing, a conical roof with a finial, a keeper's door, and a low stone wall around the base. Keep the island grounded on the ground plane, roughly 12 meters tall, flat-shaded and matte painted, and readable from the front, three-quarter and side views. Use only the public Modler MCP tools and leave the finished project saved.",
+      "promptSha256": "b4380b2f9826bd249676eeeeef9e44e141e65ed14266daaee1cbda2b361afe1b"
+    },
+    {
+      "id": "vehicle",
+      "title": "Vehicle",
+      "prompt": "Using the lowpoly modler MCP on a fresh blank project, build a low-poly off-road pickup truck: four wheels, a boxy chassis and body, a raised cabin with dark windows, a front hood and bumpers, and an open rear cargo bed. Use flat-shaded matte painted panels with a two-color body, keep the truck centered with all four wheels resting on the ground plane and left-right symmetric, roughly 4.5 meters long, and make it read clearly from the front, three-quarter and side views. Use only the public Modler MCP tools and leave the finished project saved.",
+      "promptSha256": "361bc342d700e3a3c79f91c6d78c0cbc58132191f4d525293ed6316dd417c71d"
+    },
+    {
+      "id": "mechanical-assembly",
+      "title": "Mechanical assembly",
+      "prompt": "Using the lowpoly modler MCP on a fresh blank project, build a low-poly mechanical gearbox assembly: a flat base plate, two meshing spur gears mounted on axles, a crank handle on one axle, a support housing with visible bolts, and a mounting bracket. Keep every part attached or resting on the base plate, align the gears in one plane with clear spacing from the housing, use flat-shaded matte metal and accent colors, roughly 0.8 meters wide, and make the assembly readable from the front, three-quarter and top or side views. Use only the public Modler MCP tools and leave the finished project saved.",
+      "promptSha256": "dfb9e2692a1cb4fe846303ac9e31b624ac42d26f6a6fe3368d1c0c7260f27c79"
+    },
+    {
+      "id": "diorama",
+      "title": "Diorama",
+      "prompt": "Using the lowpoly modler MCP on a fresh blank project, build a low-poly woodland camp diorama on a square terrain base: a small cabin or tent as the focal structure, a campfire ring with logs, two pine trees, scattered rocks and a short path. Keep every prop resting on the base with no gaps or unintended overlaps, use flat-shaded matte earth, green and warm accent colors, roughly 3 meters wide, and make the diorama readable from the front, three-quarter and top or side views. Use only the public Modler MCP tools and leave the finished project saved.",
+      "promptSha256": "4c27515eb00c5ce2c8ae48d68f1d4d070a2162fea80000a148f235d8379c6b4c"
+    }
+  ]
+}

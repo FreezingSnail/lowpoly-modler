@@ -2968,6 +2968,71 @@ as `not-applicable-fixture` for the deterministic fixture and remain
 human reviewer checks (`verdict: null`) for a full battle recreation
 made by following steps 1–6 above.
 
+### Five-prompt MCP benchmark and full-profile baseline
+
+`scripts/benchmark/` also carries a fixed five-prompt benchmark for comparing
+models and MCP profiles without mixing deterministic fixture data with actual
+model runs:
+
+- `five-prompt-briefs.json` — the five fixed briefs (`chair`, `lighthouse`,
+  `vehicle`, `mechanical-assembly`, `diorama`), each with its SHA-256 prompt
+  hash, the fresh-disposable-project boundary and the 120-call run budget.
+  Every run starts from a fresh blank Modler project, never a personal project,
+  and uses only public MCP calls and released instructions.
+- `five-prompt-scoring.json` — the separate scoring sheet. All five briefs share
+  the same `pass`/`partial`/`fail` verdicts, five criteria
+  (`brief-fidelity`, `silhouette-readability`, `composition-placement`,
+  `surface-paint`, `structural-integrity`), three required review views
+  (`front`, `three-quarter`, `side-or-top`), and ten spatial defect kinds
+  (`floating`, `unsupported`, `interpenetration`, `clipping`, `off-base`,
+  `disconnected`, `missing-part`, `occluded`, `scale-outlier`,
+  `symmetry-defect`), plus per-brief measured checks.
+- `five-prompt-fixture-run.json` — reproducible deterministic fixture input,
+  explicitly marked `synthetic: true`, with recorded-shape events, synthetic
+  check outcomes and unavailable token/vision telemetry. It is not a model run.
+- `five-prompt-sample-report.json` — the redacted sample report produced from
+  the fixture (`reportKind: "deterministic-fixture"`). It contains no prompts,
+  payloads, developer paths, screenshots, binaries or secrets.
+- `five-prompt-baseline-v1.json` — the versioned full-profile baseline. Its
+  deterministic fixture results are pinned separately from actual model runs.
+  The Terra and stronger-comparison model entries are explicitly
+  `status: "unavailable"` with `attemptedRealCalls: 0` and no claimed result:
+  no fresh verified model session or configured model id was available in the
+  capturing environment, and no win is claimed. The verified full helper used
+  for the baseline is release identity `6241ac59dd071ebf`, catalog fingerprint
+  `e63dab7ead2f6a5b`, schema fingerprint `66b4e03533a5c658`, server `0.1.0`,
+  protocol `2025-11-25`, 13 tools and 121 commands, checked with
+  `verify-configured-mcp.mjs` on OpenCode `2.3.2` (Node `26.0.0`, macOS
+  `27.2.1` / `26B131`).
+
+`event-recorder.mjs` now also records an optional `retryOf` link and summarizes
+`invalidCalls`, `retries`, `successfulRetries`, `retryFailures` and
+`completed` alongside the existing call, failure, byte and timing metrics.
+`five-prompt-benchmark.mjs` records model/host versions, capabilities, helper
+fingerprint/build identity, prompt hash, vision availability, budget and
+initial state per run. It collects invalid calls, retries, completion, measured
+bytes, available token usage, time, spatial defects and consistent visual
+scoring. Missing token usage, vision, defects, checks or visual reviews are
+recorded explicitly as `unavailable`/`unrecorded`/`null`; they are never
+inferred or filled from fixture data.
+
+Run the deterministic example/report and pin it to the baseline:
+
+```sh
+node scripts/benchmark/five-prompt-benchmark.mjs --example \
+  --out scripts/benchmark/five-prompt-sample-report.json \
+  --baseline scripts/benchmark/five-prompt-baseline-v1.json
+node scripts/benchmark/five-prompt-benchmark.mjs --check-fixtures
+npx vitest run scripts/benchmark/event-recorder.test.mjs scripts/benchmark/five-prompt-benchmark.test.mjs
+```
+
+A real model run uses the same schema with `kind: "five-prompt-model-run"`
+(never `synthetic: true`), real public MCP events captured through the recorder
+and `--run <run.json>`; `--baseline` checks helper identity first and then
+compares fixture runs against the pinned fixture baseline or available model
+entries against their captured baseline. An unavailable model baseline reports
+`baseline-unavailable` with `matches: null` rather than inventing a comparison.
+
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.

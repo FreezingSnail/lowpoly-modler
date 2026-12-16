@@ -1,0 +1,226 @@
+{
+  "schemaVersion": 1,
+  "baselineVersion": 1,
+  "id": "five-prompt-mcp-baseline-v1",
+  "capturedAt": "2026-12-16",
+  "note": "Versioned baseline for reruns. Deterministic fixture results are pinned separately from actual model runs; unavailable model access is recorded explicitly and never replaced by fixture data.",
+  "verifiedFullHelper": {
+    "serverName": "lowpoly-modler",
+    "serverVersion": "0.1.0",
+    "protocolVersion": "2025-11-25",
+    "profile": "release",
+    "buildId": "6241ac59dd071ebf",
+    "catalogFingerprint": "e63dab7ead2f6a5b",
+    "schemaFingerprint": "66b4e03533a5c658",
+    "identityStatus": "match",
+    "schemaStatus": "match",
+    "verified": true,
+    "commandCount": 121,
+    "tools": [
+      "apply_edits",
+      "assign_normal_map",
+      "bake_surface_normals",
+      "export_scene",
+      "get_modeling_reference",
+      "import_model",
+      "insert_component",
+      "inspect_scene",
+      "new_project",
+      "open_project",
+      "render_scene",
+      "save_project",
+      "snapshot_project"
+    ],
+    "verifiedWith": "node scripts/verify-configured-mcp.mjs --config opencode.json --json"
+  },
+  "host": {
+    "name": "opencode",
+    "version": "2.3.2",
+    "runtime": "node",
+    "runtimeVersion": "26.0.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "osVersion": "27.2.1 (26B131)"
+  },
+  "fixtureBaseline": {
+    "kind": "deterministic-fixture",
+    "synthetic": true,
+    "fixtureId": "five-prompt-deterministic-v1",
+    "reportFile": "five-prompt-sample-report.json",
+    "note": "Synthetic deterministic fixture; validates report shape, pinning and scoring paths. Not a model run.",
+    "summary": {
+      "calls": 26,
+      "invalidCalls": 3,
+      "retries": 3,
+      "completedRuns": 5,
+      "totalRuns": 5,
+      "requestBytes": 10522,
+      "responseBytes": 1216677,
+      "durationMs": 5820,
+      "spatialDefectCount": 1,
+      "tokensStatus": "unavailable"
+    },
+    "briefs": {
+      "chair": {
+        "briefId": "chair",
+        "calls": 6,
+        "invalidCalls": 1,
+        "retries": 1,
+        "completed": true,
+        "requestBytes": 2304,
+        "responseBytes": 189523,
+        "durationMs": 1060,
+        "checkCounts": {
+          "pass": 5,
+          "partial": 0,
+          "fail": 0,
+          "unavailable": 0,
+          "notMeasured": 0
+        },
+        "spatialDefectCount": 0,
+        "visualStatus": "unrecorded",
+        "tokensStatus": "unavailable"
+      },
+      "lighthouse": {
+        "briefId": "lighthouse",
+        "calls": 6,
+        "invalidCalls": 1,
+        "retries": 1,
+        "completed": true,
+        "requestBytes": 2704,
+        "responseBytes": 197334,
+        "durationMs": 1150,
+        "checkCounts": {
+          "pass": 6,
+          "partial": 0,
+          "fail": 0,
+          "unavailable": 0,
+          "notMeasured": 0
+        },
+        "spatialDefectCount": 0,
+        "visualStatus": "unrecorded",
+        "tokensStatus": "unavailable"
+      },
+      "vehicle": {
+        "briefId": "vehicle",
+        "calls": 5,
+        "invalidCalls": 0,
+        "retries": 0,
+        "completed": true,
+        "requestBytes": 2096,
+        "responseBytes": 441124,
+        "durationMs": 1560,
+        "checkCounts": {
+          "pass": 6,
+          "partial": 0,
+          "fail": 0,
+          "unavailable": 0,
+          "notMeasured": 0
+        },
+        "spatialDefectCount": 0,
+        "visualStatus": "unrecorded",
+        "tokensStatus": "unavailable"
+      },
+      "mechanical-assembly": {
+        "briefId": "mechanical-assembly",
+        "calls": 5,
+        "invalidCalls": 1,
+        "retries": 1,
+        "completed": true,
+        "requestBytes": 1944,
+        "responseBytes": 187104,
+        "durationMs": 1030,
+        "checkCounts": {
+          "pass": 6,
+          "partial": 0,
+          "fail": 0,
+          "unavailable": 0,
+          "notMeasured": 0
+        },
+        "spatialDefectCount": 0,
+        "visualStatus": "unrecorded",
+        "tokensStatus": "unavailable"
+      },
+      "diorama": {
+        "briefId": "diorama",
+        "calls": 4,
+        "invalidCalls": 0,
+        "retries": 0,
+        "completed": true,
+        "requestBytes": 1474,
+        "responseBytes": 201592,
+        "durationMs": 1020,
+        "checkCounts": {
+          "pass": 5,
+          "partial": 0,
+          "fail": 1,
+          "unavailable": 0,
+          "notMeasured": 0
+        },
+        "spatialDefectCount": 1,
+        "visualStatus": "unrecorded",
+        "tokensStatus": "unavailable"
+      }
+    }
+  },
+  "modelBaselines": {
+    "terra": {
+      "role": "terra",
+      "requestedModel": "Terra",
+      "kind": "model-run",
+      "status": "unavailable",
+      "synthetic": false,
+      "helper": {
+        "buildId": "6241ac59dd071ebf",
+        "profile": "release",
+        "catalogFingerprint": "e63dab7ead2f6a5b",
+        "schemaFingerprint": "66b4e03533a5c658",
+        "verified": true
+      },
+      "model": {
+        "id": null,
+        "version": null,
+        "provider": null,
+        "versionStatus": "unavailable"
+      },
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No fresh verified Terra model session or configured Terra model id was available in this environment; the benchmark worker did not invent a model run and claims no result.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      },
+      "summary": null
+    },
+    "stronger-comparison": {
+      "role": "stronger-comparison",
+      "requestedModel": "stronger comparison model",
+      "kind": "model-run",
+      "status": "unavailable",
+      "synthetic": false,
+      "helper": {
+        "buildId": "6241ac59dd071ebf",
+        "profile": "release",
+        "catalogFingerprint": "e63dab7ead2f6a5b",
+        "schemaFingerprint": "66b4e03533a5c658",
+        "verified": true
+      },
+      "model": {
+        "id": null,
+        "version": null,
+        "provider": null,
+        "versionStatus": "unavailable"
+      },
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No paired stronger comparison model session was available or authorized in this environment; no model run was captured and no win is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      },
+      "summary": null
+    }
+  },
+  "rerun": {
+    "fixtureCommand": "node scripts/benchmark/five-prompt-benchmark.mjs --example --out scripts/benchmark/five-prompt-sample-report.json --baseline scripts/benchmark/five-prompt-baseline-v1.json",
+    "verifyCommand": "node scripts/benchmark/five-prompt-benchmark.mjs --check-fixtures"
+  }
+}
