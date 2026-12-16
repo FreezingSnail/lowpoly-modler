@@ -1268,6 +1268,157 @@
       }
     },
     {
+      "name": "repeat",
+      "title": "Repeat a part or group as a row, ring or mirror",
+      "description": "Repeat one part or group in one atomic batch: linear row (offset spacing), radial ring (axis, pivot, sweepDegrees/phaseDegrees, alignRotation, seam-free ±360) or axis-plane mirror. count includes the source by default; ids are `${idPrefix}-${k}` or `${idPrefix}-${sourceId}`. Native planner enforces locks, collisions and expansion budgets; result carries bounded compact counts and ids.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "baseRevision",
+          "kind",
+          "idPrefix"
+        ],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision from inspect_scene; stale pins reject unchanged."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "radial",
+              "mirror"
+            ],
+            "description": "linear = part row along offset; radial = part or group ring around axis/pivot by degrees; mirror = one part or group reflection across an axis plane through the parent origin."
+          },
+          "partId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Stored part id source; provide exactly one of partId or groupId. linear requires partId; radial and mirror accept partId or groupId."
+          },
+          "groupId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Stored group id source; provide exactly one of partId or groupId. linear rejects groupId; radial/mirror accept it."
+          },
+          "idPrefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "description": "Stable id base; never created itself. Part arrays create `${idPrefix}-${k}`; radial groups create placement `${idPrefix}-${k}` and copied nodes `${idPrefix}-${k}-${sourceId}`; mirrors create `${idPrefix}-${sourceId}`."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256,
+            "description": "Total step count including the source when includeSource is true (default); required for linear/radial, omit for mirror (one mirrored copy)."
+          },
+          "includeSource": {
+            "type": "boolean",
+            "default": true,
+            "description": "linear/radial only: true keeps step 0 as the existing source (same id) and creates steps 1..count-1; false creates count new copies and leaves the source uncounted. Mirror never moves or counts the source."
+          },
+          "offset": {
+            "type": "object",
+            "description": "linear only: parent-local spacing in meters added once per step; step k sits at source + k*offset.",
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            }
+          },
+          "axis": {
+            "type": "string",
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ],
+            "description": "radial/mirror only: parent-local rotation axis or mirror-plane axis."
+          },
+          "pivot": {
+            "type": "object",
+            "description": "radial only: parent-local rotation centre in meters for every computed copy placement.",
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            }
+          },
+          "sweepDegrees": {
+            "type": "number",
+            "minimum": -360,
+            "maximum": 360,
+            "description": "radial only: signed total sweep in degrees. ±360 is a seam-free circle (divides by total slots, no copy duplicates the source); smaller magnitudes are endpoint-inclusive arcs (divides by slots-1)."
+          },
+          "phaseDegrees": {
+            "type": "number",
+            "description": "radial only: initial angle offset in degrees added to every copy step; the included source never moves."
+          },
+          "alignRotation": {
+            "type": "boolean",
+            "default": true,
+            "description": "radial only: true composes each copy step axis rotation with the source rotation; false keeps the source rotation verbatim."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "mirror only: optional nonblank display name for the mirrored root group or part."
+          }
+        },
+        "examples": [
+          {
+            "baseRevision": 7,
+            "kind": "linear",
+            "partId": "post-1",
+            "count": 4,
+            "offset": {
+              "x": 2,
+              "y": 0,
+              "z": 0
+            },
+            "idPrefix": "posts"
+          }
+        ]
+      }
+    },
+    {
       "name": "render_preview",
       "title": "Render a multi-angle preview sheet",
       "description": "Read-only multi-angle preview at a pinned baseRevision: front, side and three-quarter views in one labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom and isolation. Returns image/png content plus bounded metadata; errors pass through unchanged.",

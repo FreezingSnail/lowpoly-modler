@@ -189,22 +189,28 @@ array, for example in `opencode.json`:
 ```
 
 The compact catalog advertises the same thirteen full-profile tool names and
-annotations plus explicit compact-only adapters (16 tools total: `create_part`,
-`render_preview` and `inspect_object`) with concise inline `inputSchema`
-objects and one minimal request in each tool's `examples` array. It uses no
-nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host that drops nested schema
-combinators can still see the required edit fields (`dslVersion`,
-`baseRevision`, `commands`), the inline `type` command enum (all 121 generated
-command types), and a valid sample batch. It keeps `inspect_scene` summary and
-scoped/preflight queries, `get_modeling_reference` lookup, the revision-pinned
-`apply_edits` envelope, rendering and delivery reachable; long command variants,
-field constraints and recipes live behind `get_modeling_reference`
-(`topic=index`, `topic=command`, `topic=query`, `topic=examples`,
-`topic=intent`). The compact-only `create_part` tool accepts an inspected
-`baseRevision`, stable `partId`, primitive, actual local `dimensions` in meters,
-optional parent/position, explicit Euler `rotationDegrees`/`rotationOrder`,
-`name` and hex or RGBA `color`; it compiles to one atomic native `add-part`
-plus `set-dimensions` batch forwarded through the same transport and planner.
+annotations plus explicit compact-only adapters (17 tools total: `create_part`,
+`repeat`, `render_preview` and `inspect_object`) with concise inline
+`inputSchema` objects and one minimal request in each tool's `examples`
+array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host that
+drops nested schema combinators can still see the required edit fields
+(`dslVersion`, `baseRevision`, `commands`), the inline `type` command enum
+(all 121 generated command types), and a valid sample batch. It keeps
+`inspect_scene` summary and scoped/preflight queries, `get_modeling_reference`
+lookup, the revision-pinned `apply_edits` envelope, rendering and delivery
+reachable; long command variants, field constraints and recipes live behind
+`get_modeling_reference` (`topic=index`, `topic=command`, `topic=query`,
+`topic=examples`, `topic=intent`). The compact-only `create_part` tool accepts
+an inspected `baseRevision`, stable `partId`, primitive, actual local
+`dimensions` in meters, optional parent/position, explicit Euler
+`rotationDegrees`/`rotationOrder`, `name` and hex or RGBA `color`; it
+compiles to one atomic native `add-part` plus `set-dimensions` batch
+forwarded through the same transport and planner. The compact-only `repeat`
+tool wraps one native `linear-array`, `radial-array`, `radial-group-array`,
+`mirror-group` or mirrored `duplicate-part` command (linear row, radial ring or
+axis-plane mirror with explicit source inclusion, count, spacing, axis, pivot,
+degrees, rotation alignment and stable generated ids; seam-free ±360° sweeps)
+and returns bounded compact counts and ids from one atomic Undo step.
 `render_preview` composes front, side and three-quarter preset views (or
 selected presets/columns) into one labeled PNG contact sheet through the native
 render path with compact cell/framing metadata; optional targets, padding, zoom
@@ -226,9 +232,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 24,342 | −334,712 bytes (−93.22%) |
+| compact | 28,171 | −330,883 bytes (−92.15%) |
 
-The compact catalog artifact itself is 43,708 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 49,506 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
