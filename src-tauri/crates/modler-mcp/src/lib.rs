@@ -1847,6 +1847,28 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
     }
 }
 
+/// Derive a continuation query from the original query by replacing only
+/// `cursor`. Paging must never change scope, element, anchors, thresholds or
+/// sampled pose, or the second page inspects different data.
+fn reference_query_next_page(query: &Value, cursor: Value) -> Value {
+    let mut next = query
+        .as_object()
+        .cloned()
+        .expect("reference query must be an object");
+    next.insert("cursor".to_owned(), cursor);
+    Value::Object(next)
+}
+
+fn reference_query_paging(note: &str, query: &Value) -> Value {
+    json!({
+        "note": note,
+        "nextQuery": reference_query_next_page(
+            query,
+            json!({ "revision": 3, "offset": 64 }),
+        ),
+    })
+}
+
 /// Worked examples per recipe. The face-paint example is a complete
 /// result so an agent can find a face's texture slot and paint bounds
 /// from the published recipe alone, without unpacking a snapshot.
@@ -1869,43 +1891,43 @@ fn reference_query_example(kind: &str) -> Value {
                 "paintBounds": { "x": 16, "y": 32, "width": 64, "height": 64 },
             },
         }),
-        "part-topology" => json!({
-            "query": { "kind": "part-topology", "partId": "part-sign", "element": "vertices" },
-            "paging": {
-                "note": "Reuse each returned nextCursor verbatim as cursor with the same partId and element until nextCursor is null; cursors are pinned to the revision they were minted at. faces rows carry the ordered vertexIds loop per face; edges rows name the incident faceIds, so one shared edge appears once listing both faces.",
-                "nextQuery": {
-                    "kind": "part-topology",
-                    "partId": "part-sign",
-                    "element": "faces",
-                    "cursor": { "revision": 3, "offset": 64 },
-                },
-            },
-        }),
+        "part-topology" => {
+            let query = json!({
+                "kind": "part-topology",
+                "partId": "part-sign",
+                "element": "vertices",
+            });
+            json!({
+                "query": query,
+                "paging": reference_query_paging(
+                    "Reuse each returned nextCursor verbatim as cursor with the same partId and element until nextCursor is null; cursors are pinned to the revision they were minted at. faces rows carry the ordered vertexIds loop per face; edges rows name the incident faceIds, so one shared edge appears once listing both faces.",
+                    &query,
+                ),
+            })
+        }
         "changes" => json!({
             "query": { "kind": "changes", "sinceRevision": 2 },
         }),
         "geometry" => json!({
             "query": { "kind": "geometry", "rankBy": "triangles" },
         }),
-        "contact-graph" => json!({
-            "query": {
+        "contact-graph" => {
+            let query = json!({
                 "kind": "contact-graph",
                 "groupId": "group-building",
                 "includeDescendants": true,
                 "anchorIds": ["part-sign"],
                 "tolerance": 0.001,
                 "nearGap": 0.05,
-            },
-            "paging": {
-                "note": "Reuse each returned nextCursor verbatim as cursor with the same scope, thresholds and sampled pose until nextCursor is null; cursors are pinned to the revision they were minted at. contact rows connect the graph, near-gap rows are candidates and clearance rows are intentional-looking gaps.",
-                "nextQuery": {
-                    "kind": "contact-graph",
-                    "groupId": "group-building",
-                    "includeDescendants": true,
-                    "cursor": { "revision": 3, "offset": 64 },
-                },
-            },
-        }),
+            });
+            json!({
+                "query": query,
+                "paging": reference_query_paging(
+                    "Reuse each returned nextCursor verbatim as cursor with the same scope, thresholds and sampled pose until nextCursor is null; cursors are pinned to the revision they were minted at. contact rows connect the graph, near-gap rows are candidates and clearance rows are intentional-looking gaps.",
+                    &query,
+                ),
+            })
+        }
         "relief-pages" => json!({
             "query": { "kind": "relief-pages" },
             "result": {
@@ -8439,6 +8461,29 @@ mod tests {
                 );
             }
             assert_eq!(example_query["kind"], json!(kind));
+            if let Some(paging) = recipe["example"].get("paging") {
+                let mut expected = example_query.clone();
+                expected.insert("cursor".to_owned(), paging["nextQuery"]["cursor"].clone());
+                assert_eq!(
+                    paging["nextQuery"],
+                    Value::Object(expected),
+                    "{kind} nextQuery must change only cursor"
+                );
+                for field in example_query.keys() {
+                    if field == "cursor" {
+                        continue;
+                    }
+                    assert_eq!(
+                        paging["nextQuery"][field], example_query[field],
+                        "{kind} nextQuery retains {field}"
+                    );
+                }
+            } else {
+                assert!(
+                    !kind.eq("part-topology") && !kind.eq("contact-graph"),
+                    "{kind} is paginated and must publish a paging example"
+                );
+            }
             assert!(
                 !recipe["resultFields"]
                     .as_array()
@@ -8447,6 +8492,27 @@ mod tests {
                     .any(|field| field == "limit"),
                 "{kind} result fields must not invent limit"
             );
+        }
+
+        // Every derived continuation query is also a checked-in valid
+        // fixture, so the TypeScript contract validates the exact page-two
+        // query an agent would send.
+        let query_fixtures: Value = json_of(include_str!("../fixtures/inspection-queries.json"));
+        for recipe in recipes {
+            if let Some(next_query) = recipe["example"]
+                .get("paging")
+                .map(|paging| &paging["nextQuery"])
+            {
+                assert!(
+                    query_fixtures["valid"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|fixture| &fixture["query"] == next_query),
+                    "{} nextQuery must be a checked-in valid fixture",
+                    recipe["kind"]
+                );
+            }
         }
 
         let face_paint = recipes
@@ -8488,14 +8554,40 @@ mod tests {
             topology["fields"]["element"]["enum"],
             json!(["vertices", "edges", "faces"])
         );
+        assert_eq!(topology["example"]["query"]["element"], json!("vertices"));
         assert_eq!(
-            topology["example"]["paging"]["nextQuery"]["element"],
-            json!("faces")
+            topology["example"]["paging"]["nextQuery"],
+            json!({
+                "kind": "part-topology",
+                "partId": "part-sign",
+                "element": "vertices",
+                "cursor": { "revision": 3, "offset": 64 },
+            })
         );
         assert!(topology["example"]["paging"]["note"]
             .as_str()
             .unwrap()
             .contains("nextCursor verbatim"));
+        let contact_graph = recipes
+            .iter()
+            .find(|recipe| recipe["kind"] == "contact-graph")
+            .unwrap();
+        assert_eq!(
+            contact_graph["example"]["paging"]["nextQuery"],
+            json!({
+                "kind": "contact-graph",
+                "groupId": "group-building",
+                "includeDescendants": true,
+                "anchorIds": ["part-sign"],
+                "tolerance": 0.001,
+                "nearGap": 0.05,
+                "cursor": { "revision": 3, "offset": 64 },
+            })
+        );
+        assert!(contact_graph["example"]["paging"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("same scope, thresholds and sampled pose"));
         let budget = recipes
             .iter()
             .find(|recipe| recipe["kind"] == "export-budget")
