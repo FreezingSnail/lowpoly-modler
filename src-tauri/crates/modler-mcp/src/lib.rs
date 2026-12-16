@@ -179,7 +179,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 32_634;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 35_464;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -13052,7 +13052,7 @@ mod tests {
             .expect("compact catalog advertises assemble");
         assert_eq!(
             assemble["title"],
-            "Place an existing part relative to a face or anchor"
+            "Place, attach, span, connect or mirror parts"
         );
         assert_eq!(assemble["annotations"]["readOnlyHint"], false);
         assert_eq!(assemble["annotations"]["destructiveHint"], false);
@@ -13061,9 +13061,10 @@ mod tests {
         let assemble_schema = &assemble["inputSchema"];
         assert_no_nested_schema_combinators(assemble_schema, ASSEMBLE);
         assert_eq!(assemble_schema["type"], "object");
+        assert_eq!(assemble_schema["required"], json!(["baseRevision"]));
         assert_eq!(
-            assemble_schema["required"],
-            json!(["baseRevision", "partId", "placement"])
+            assemble_schema["properties"]["mode"]["enum"],
+            json!(["placement", "attach", "fit", "connect", "mirror"])
         );
         assert!(assemble_schema["properties"]["placement"]["properties"]["face"].is_object());
         assert_eq!(
@@ -14066,6 +14067,504 @@ mod tests {
             .unwrap_err();
         assert!(assemble.message.contains("unknown tool"));
         assert!(transport.batch.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn compact_assemble_compiles_attach_fit_connect_and_mirror_modes() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+
+        // Legacy placement still compiles exactly as before (no compact result).
+        let placement = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "partId": "cap-1",
+                "placement": { "relativeTo": "building-1", "face": "top" }
+            }),
+        )
+        .await;
+        assert_eq!(placement.is_error, Some(false));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert!(forwarded.get("includeCompactResult").is_none());
+        assert_eq!(forwarded["commands"][0]["type"], "place-on-face");
+
+        // Explicit placement mode matches the legacy request shape.
+        let explicit = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "mode": "placement",
+                "partId": "cap-1",
+                "placement": { "relativeTo": "building-1", "align": ["y"] }
+            }),
+        )
+        .await;
+        assert_eq!(explicit.is_error, Some(false));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            forwarded,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 3,
+                "commands": [{
+                    "type": "align-parts",
+                    "partIds": ["cap-1", "building-1"],
+                    "anchorId": "building-1",
+                    "axis": "y"
+                }]
+            })
+        );
+
+        // Attach without offset defaults to placement-preserving reparent.
+        let attach = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "mode": "attach",
+                "nodeId": "part-antenna",
+                "parentGroupId": "group-hull"
+            }),
+        )
+        .await;
+        assert_eq!(attach.is_error, Some(false));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 3,
+                "commands": [{
+                    "type": "reparent-node",
+                    "nodeId": "part-antenna",
+                    "parentGroupId": "group-hull"
+                }]
+            }))
+        );
+
+        // Explicit offset or preserveWorld:false uses native attach-to-node.
+        let attach_offset = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "mode": "attach",
+                "nodeId": "part-antenna",
+                "parentGroupId": "group-hull",
+                "offset": { "x": 1, "y": 0.5, "z": 0 }
+            }),
+        )
+        .await;
+        assert_eq!(attach_offset.is_error, Some(false));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 3,
+                "commands": [{
+                    "type": "attach-to-node",
+                    "nodeId": "part-antenna",
+                    "parentGroupId": "group-hull",
+                    "offset": { "x": 1.0, "y": 0.5, "z": 0.0 }
+                }]
+            }))
+        );
+        let attach_local = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "mode": "attach",
+                "nodeId": "group-pod",
+                "parentGroupId": "group-hull",
+                "preserveWorld": false
+            }),
+        )
+        .await;
+        assert_eq!(attach_local.is_error, Some(false));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 3,
+                "commands": [{
+                    "type": "attach-to-node",
+                    "nodeId": "group-pod",
+                    "parentGroupId": "group-hull",
+                    "preserveWorld": false
+                }]
+            }))
+        );
+
+        // Fit a centered part between two world endpoints.
+        let fit = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "mode": "fit",
+                "partId": "beam-1",
+                "axis": "x",
+                "from": { "x": -2, "y": 1, "z": 0 },
+                "to": { "x": 2, "y": 1, "z": 0 }
+            }),
+        )
+        .await;
+        assert_eq!(fit.is_error, Some(false));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 3,
+                "commands": [{
+                    "type": "fit-between",
+                    "nodeId": "beam-1",
+                    "axis": { "x": 1.0, "y": 0.0, "z": 0.0 },
+                    "from": { "x": -2.0, "y": 1.0, "z": 0.0 },
+                    "to": { "x": 2.0, "y": 1.0, "z": 0.0 }
+                }]
+            }))
+        );
+        let fit_signed = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "mode": "fit",
+                "partId": "beam-1",
+                "axis": "-z",
+                "from": { "x": 0, "y": 0, "z": 0 },
+                "to": { "x": 0, "y": 2, "z": 0 }
+            }),
+        )
+        .await;
+        assert_eq!(fit_signed.is_error, Some(false));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref().unwrap()["commands"][0]["axis"],
+            json!({ "x": 0.0, "y": 0.0, "z": -1.0 })
+        );
+
+        // Connect creates a strut with compact counts and resolved id.
+        let connect = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 5,
+                "mode": "connect",
+                "partId": "strut-1",
+                "primitive": "cylinder",
+                "from": { "x": 0, "y": 0, "z": 0 },
+                "to": { "x": 0, "y": 3, "z": 0 },
+                "size": 0.25,
+                "segments": 16,
+                "parentGroupId": "group-frame",
+                "name": "Strut",
+                "color": "#c8963c"
+            }),
+        )
+        .await;
+        assert_eq!(connect.is_error, Some(false));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 5,
+                "includeCompactResult": true,
+                "commands": [{
+                    "type": "connect-points",
+                    "primitive": "cylinder",
+                    "partId": "strut-1",
+                    "from": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "to": { "x": 0.0, "y": 3.0, "z": 0.0 },
+                    "size": 0.25,
+                    "segments": 16,
+                    "parentGroupId": "group-frame",
+                    "name": "Strut",
+                    "baseColor": [200, 150, 60, 255]
+                }]
+            }))
+        );
+
+        // Mirror a group and a part through the shared native helpers.
+        let mirror_group = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 2,
+                "mode": "mirror",
+                "groupId": "group-wing",
+                "axis": "x",
+                "idPrefix": "mir",
+                "name": "Right wing"
+            }),
+        )
+        .await;
+        assert_eq!(mirror_group.is_error, Some(false));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["includeCompactResult"], true);
+        assert_eq!(
+            forwarded["commands"][0],
+            compact_adapter::mirror_group_command("group-wing", "x", "mir", Some("Right wing"))
+        );
+        let mirror_part = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 2,
+                "mode": "mirror",
+                "partId": "post-1",
+                "axis": "z",
+                "idPrefix": "mir"
+            }),
+        )
+        .await;
+        assert_eq!(mirror_part.is_error, Some(false));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["includeCompactResult"], true);
+        assert_eq!(
+            forwarded["commands"][0],
+            compact_adapter::mirror_part_command("post-1", "z", "mir", None)
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_assemble_rejects_ambiguous_modes_cycles_and_degenerate_spans_without_forwarding()
+    {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let cases = [
+            (
+                json!({ "baseRevision": 7, "mode": "spiral", "partId": "a" }),
+                "mode",
+            ),
+            (
+                json!({ "baseRevision": 7, "mode": 3, "partId": "a" }),
+                "mode",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "nodeId": "part-antenna",
+                    "parentGroupId": "group-hull"
+                }),
+                "arguments",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "fit",
+                    "partId": "beam-1",
+                    "axis": "x",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 1, "y": 0, "z": 0 },
+                    "placement": { "relativeTo": "building-1", "align": ["y"] }
+                }),
+                "placement",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "mirror",
+                    "partId": "post-1",
+                    "groupId": "group-wing",
+                    "axis": "x",
+                    "idPrefix": "mir"
+                }),
+                "groupId",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "mirror",
+                    "partId": "post-1",
+                    "axis": "x",
+                    "idPrefix": "mir",
+                    "from": { "x": 0, "y": 0, "z": 0 }
+                }),
+                "from",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "mirror",
+                    "partId": "post-1",
+                    "axis": "y"
+                }),
+                "idPrefix",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "mirror",
+                    "partId": "post-1",
+                    "axis": "diagonal",
+                    "idPrefix": "mir"
+                }),
+                "axis",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "mirror",
+                    "partId": "post-1",
+                    "axis": "x",
+                    "idPrefix": "bad prefix"
+                }),
+                "idPrefix",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "attach",
+                    "nodeId": "group-hull",
+                    "parentGroupId": "group-hull"
+                }),
+                "parentGroupId",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "attach",
+                    "nodeId": "part-antenna",
+                    "parentGroupId": "group-hull",
+                    "preserveWorld": "yes"
+                }),
+                "preserveWorld",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "attach",
+                    "nodeId": "part-antenna",
+                    "parentGroupId": "group-hull",
+                    "offset": { "x": 0, "y": 0 }
+                }),
+                "offset",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "attach",
+                    "nodeId": "part-antenna",
+                    "parentGroupId": "group-hull",
+                    "secret": "token"
+                }),
+                "arguments",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "fit",
+                    "partId": "beam-1",
+                    "axis": "x",
+                    "from": { "x": 1, "y": 1, "z": 1 },
+                    "to": { "x": 1, "y": 1, "z": 1 }
+                }),
+                "to",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "fit",
+                    "partId": "beam-1",
+                    "axis": "diagonal",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 1, "y": 0, "z": 0 }
+                }),
+                "axis",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "fit",
+                    "partId": "beam-1",
+                    "axis": { "x": 1, "y": 0, "z": 0 },
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 1, "y": 0, "z": 0 }
+                }),
+                "axis",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "connect",
+                    "partId": "strut-1",
+                    "primitive": "box",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 0, "y": 0, "z": 0 },
+                    "size": 0.2
+                }),
+                "to",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "connect",
+                    "partId": "strut-1",
+                    "primitive": "box",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 0, "y": 2, "z": 0 },
+                    "size": 0.2,
+                    "segments": 8
+                }),
+                "segments",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "connect",
+                    "partId": "strut-1",
+                    "primitive": "cylinder",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 0, "y": 2, "z": 0 },
+                    "size": 0.2,
+                    "segments": 12
+                }),
+                "segments",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "connect",
+                    "partId": "strut-1",
+                    "primitive": "cone",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 0, "y": 2, "z": 0 },
+                    "size": 0.2
+                }),
+                "primitive",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "connect",
+                    "partId": "strut-1",
+                    "primitive": "box",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 0, "y": 2, "z": 0 },
+                    "size": 0
+                }),
+                "size",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "mode": "connect",
+                    "partId": "bad id",
+                    "primitive": "box",
+                    "from": { "x": 0, "y": 0, "z": 0 },
+                    "to": { "x": 0, "y": 2, "z": 0 },
+                    "size": 0.2
+                }),
+                "partId",
+            ),
+        ];
+        for (arguments, path) in cases {
+            let result = dispatch_assemble(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments", "{arguments}");
+            assert_eq!(value["details"]["path"], path, "{arguments}");
+            let text = text_of(&result);
+            assert!(!text.contains("secret"), "no input echo in {text}");
+            assert!(!text.contains("diagonal"), "no input echo in {text}");
+        }
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "pre-apply rejections never forward a batch"
+        );
     }
 
     async fn dispatch_repeat(server: &SceneServer, arguments: Value) -> CallToolResult {

@@ -371,9 +371,9 @@ function compactOnlyToolSchemas(primitiveKinds) {
       inputSchema: repeatSchema(),
     },
     assemble: {
-      title: 'Place an existing part relative to a face or anchor',
+      title: 'Place, attach, span, connect or mirror parts',
       description:
-        'Move an existing part onto a named face or align it to an anchor part with a placement record (relativeTo, face or side, align axes, gap clearance, contact axis). Compiles to one atomic place-on-face plus align-parts batch; native validation, locks, keys, missing references and Undo stay authoritative.',
+        'Atomically place, attach, span, connect or mirror existing parts/groups via mode: placement (face/side/align/gap), attach (preserve placement or explicit parent-local offset), fit (centered part between world endpoints), connect (box/cylinder strut between world endpoints), mirror (part/group across parent-local axis plane). Native planner owns locks, keys, refs, tolerances and single-step Undo.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -383,16 +383,88 @@ function compactOnlyToolSchemas(primitiveKinds) {
       inputSchema: {
         type: 'object',
         additionalProperties: false,
-        required: ['baseRevision', 'partId', 'placement'],
+        required: ['baseRevision'],
         properties: {
           baseRevision: int({
             description: 'Revision from inspect_scene; stale pins reject unchanged.',
           }),
+          mode: {
+            type: 'string',
+            enum: ['placement', 'attach', 'fit', 'connect', 'mirror'],
+            description:
+              'Operation mode. Omit only for legacy placement with partId + placement.',
+          },
           partId: string({
-            maxLength: 128,
-            description: 'Existing stored part id to move.',
+            maxLength: 512,
+            description:
+              'Stored part id for placement/fit/mirror source, or stable new id for a connect strut.',
+          }),
+          groupId: string({
+            maxLength: 512,
+            description: 'Stored group id mirror source; provide exactly one of partId or groupId.',
+          }),
+          nodeId: string({
+            maxLength: 512,
+            description: 'Existing stored part or group id to attach.',
           }),
           placement: placementSchema(),
+          parentGroupId: string({
+            maxLength: 512,
+            description:
+              'Existing parent group id for attach or connect (connect endpoints stay world space).',
+          }),
+          offset: vec3(
+            'attach only: parent-local pivot position {x,y,z} in meters; omit with preserveWorld true to reparent without a jump.',
+          ),
+          preserveWorld: {
+            type: 'boolean',
+            default: true,
+            description:
+              'attach only: true (default) keeps world rotation/scale; false keeps local rotation/scale. Omit offset for placement-preserving reparent.',
+          },
+          from: vec3('World-space start endpoint {x,y,z} in meters for fit/connect.'),
+          to: vec3('World-space end endpoint {x,y,z} in meters for fit/connect; must differ from from.'),
+          axis: {
+            type: 'string',
+            enum: ['x', 'y', 'z', '-x', '-y', '-z'],
+            description:
+              'fit: part-local canonical long axis (all six signed values); mirror: parent-local plane normal (x, y or z only).',
+          },
+          primitive: {
+            type: 'string',
+            enum: ['box', 'cylinder'],
+            description: 'connect only: strut primitive kind.',
+          },
+          size: {
+            type: 'number',
+            exclusiveMinimum: 0,
+            description: 'connect only: transverse width/diameter in meters, finite and > 0.',
+          },
+          segments: {
+            type: 'integer',
+            enum: [8, 16, 32],
+            description: 'connect only: cylinder radial segments; rejected on box struts.',
+          },
+          idPrefix: string({
+            maxLength: 128,
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+            description:
+              'mirror only: stable id base; generated mirrored ids are `${idPrefix}-${sourceId}` and the prefix is never created.',
+          }),
+          name: string({
+            maxLength: 120,
+            description: 'Optional nonblank display name for connect strut or mirrored root.',
+          }),
+          color: {
+            type: ['string', 'array'],
+            pattern:
+              '^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$',
+            minItems: 4,
+            maxItems: 4,
+            items: { type: 'integer', minimum: 0, maximum: 255 },
+            description:
+              'connect only: strut solid colour as hex string or [r,g,b,a] integers 0-255.',
+          },
         },
         examples: [
           {
