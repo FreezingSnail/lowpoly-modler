@@ -144,18 +144,7 @@ impl SocketTransport {
 
         let stream = match UnixStream::connect(&self.endpoint) {
             Ok(stream) => stream,
-            Err(error) if is_absent(&error) => {
-                return Err(SceneTransportError::new(
-                    codes::APP_UNAVAILABLE,
-                    "Modler is not running. Open a project to use scene tools.",
-                ))
-            }
-            Err(error) => {
-                return Err(SceneTransportError::new(
-                    codes::APP_UNAVAILABLE,
-                    format!("Could not connect to Modler: {error}"),
-                ))
-            }
+            Err(error) => return Err(connect_error(&error)),
         };
         if let Err(error) = require_same_user(&stream) {
             return Err(SceneTransportError::new(
@@ -986,13 +975,38 @@ fn json_kind(value: &Value) -> &'static str {
     }
 }
 
+const ABSENT_MESSAGE: &str = "Modler is not running. Open a project to use scene tools.";
+const ACCESS_DENIED_MESSAGE: &str = "Local Modler socket access was denied. The host may be blocking local IPC; check the host's local IPC/sandbox permissions and retry.";
+
+/// Classify a failed `UnixStream::connect` without leaking the endpoint
+/// path or the raw OS error. Absent/refused endpoints keep the existing
+/// retryable `app-unavailable` no-listener report. An OS-denied connect
+/// (`PermissionDenied`, e.g. EPERM from a host sandbox) is not absence:
+/// it stays retryable `app-unavailable` (never the terminal
+/// `access-denied` reserved for an explicit editor Disconnect) but says
+/// access was denied and points at host local IPC/sandbox permissions.
+fn connect_error(error: &io::Error) -> SceneTransportError {
+    if is_access_denied(error) {
+        return SceneTransportError::new(codes::APP_UNAVAILABLE, ACCESS_DENIED_MESSAGE);
+    }
+    if is_absent(error) {
+        return SceneTransportError::new(codes::APP_UNAVAILABLE, ABSENT_MESSAGE);
+    }
+    SceneTransportError::new(
+        codes::APP_UNAVAILABLE,
+        format!("Could not connect to Modler: {error}"),
+    )
+}
+
 fn is_absent(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::NotFound
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::PermissionDenied
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
     )
+}
+
+fn is_access_denied(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
 }
 
 fn is_timeout(error: &io::Error) -> bool {
@@ -1209,6 +1223,84 @@ mod tests {
         let inspected = transport.inspect(None).await.unwrap();
         assert_eq!(inspected["revision"], 3);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn connect_error_classifies_denied_separately_from_absent_and_refused() {
+        // Raw OS text may carry a path; classification must never echo it.
+        let denied = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Operation not permitted at /secret/user/scene.sock",
+        );
+        assert!(is_access_denied(&denied));
+        assert!(!is_absent(&denied));
+        let error = connect_error(&denied);
+        assert_eq!(error.code, codes::APP_UNAVAILABLE);
+        assert_ne!(error.code, codes::ACCESS_DENIED);
+        assert!(
+            error.message.contains("access was denied"),
+            "{error:?}"
+        );
+        assert!(error.message.contains("local IPC"), "{error:?}");
+        assert!(error.message.contains("sandbox permissions"), "{error:?}");
+        assert!(!error.message.contains("not running"), "{error:?}");
+        assert!(!error.message.contains("/secret"), "{error:?}");
+        assert!(!error.message.contains("scene.sock"), "{error:?}");
+
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            let absent = io::Error::new(kind, "missing at /secret/user/scene.sock");
+            assert!(is_absent(&absent), "{kind:?}");
+            assert!(!is_access_denied(&absent), "{kind:?}");
+            let error = connect_error(&absent);
+            assert_eq!(error.code, codes::APP_UNAVAILABLE, "{kind:?}");
+            assert_eq!(error.message, ABSENT_MESSAGE, "{kind:?}");
+            assert!(!error.message.contains("/secret"), "{kind:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_endpoint_reports_not_running_and_can_retry() {
+        let fixture = EndpointFixture::new();
+        // Bind then drop the listener: the socket file stays but refuses.
+        drop(listener(&fixture.path));
+        let transport = transport(&fixture.path);
+        for _ in 0..2 {
+            let error = transport.inspect(None).await.unwrap_err();
+            assert_eq!(error.code, codes::APP_UNAVAILABLE);
+            assert_eq!(error.message, ABSENT_MESSAGE);
+        }
+    }
+
+    #[tokio::test]
+    async fn os_denied_endpoint_reports_denied_access_not_absence() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = EndpointFixture::new();
+        drop(listener(&fixture.path));
+        // A directory without execute permission makes connect fail with
+        // EACCES (Rust PermissionDenied) for the same user. Where the
+        // platform/user ignores directory permissions (e.g. root), the
+        // raw probe cannot produce PermissionDenied and this integration
+        // case is not applicable; the pure classifier test above covers it.
+        std::fs::set_permissions(&fixture.dir, std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        let probe = UnixStream::connect(&fixture.path);
+        let applicable = matches!(&probe, Err(error) if is_access_denied(error));
+        let result = if applicable {
+            Some(transport(&fixture.path).inspect(None).await)
+        } else {
+            None
+        };
+        std::fs::set_permissions(&fixture.dir, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        drop(probe);
+        let Some(result) = result else {
+            return;
+        };
+        let error = result.unwrap_err();
+        assert_eq!(error.code, codes::APP_UNAVAILABLE);
+        assert_ne!(error.code, codes::ACCESS_DENIED);
+        assert_eq!(error.message, ACCESS_DENIED_MESSAGE);
+        assert!(!error.message.contains("not running"));
     }
 
     #[tokio::test]
