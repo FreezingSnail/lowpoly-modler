@@ -310,6 +310,12 @@ function validateModelingExamples(text, generatedSchema) {
   if (!Array.isArray(examples) || examples.length === 0) {
     throw new Error('modeling examples must carry a non-empty examples array')
   }
+  if (
+    'usage' in registry &&
+    (typeof registry.usage !== 'string' || registry.usage.trim() === '')
+  ) {
+    throw new Error('modeling examples usage must be a non-empty string')
+  }
   const variantsByType = new Map()
   for (const definition of Object.values(defs)) {
     const candidates = []

@@ -3693,6 +3693,16 @@ fn reference_examples_entries() -> Vec<Value> {
         .clone()
 }
 
+fn reference_examples_usage() -> Value {
+    let registry: Value = serde_json::from_str(MODELING_EXAMPLES_REGISTRY)
+        .expect("checked-in modeling example registry must parse");
+    registry
+        .get("usage")
+        .and_then(Value::as_str)
+        .map(|usage| json!(usage))
+        .unwrap_or(Value::Null)
+}
+
 /// Serve `topic=examples`: list the validated modeling-example registry,
 /// or fetch one example batch by name. Offline and bounded; unknown
 /// names return a nearest canonical suggestion (or none) and never
@@ -3750,6 +3760,7 @@ fn modeling_reference_examples(arguments: &Map<String, Value>) -> Result<Value, 
             "ok": true,
             "topic": REFERENCE_TOPIC_EXAMPLES,
             "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "usage": reference_examples_usage(),
             "total": examples.len(),
             "examples": examples,
         }));
@@ -3776,6 +3787,7 @@ fn modeling_reference_examples(arguments: &Map<String, Value>) -> Result<Value, 
         "ok": true,
         "topic": REFERENCE_TOPIC_EXAMPLES,
         "catalogVersion": REFERENCE_CATALOG_VERSION,
+        "usage": reference_examples_usage(),
         "name": entry["name"],
         "title": entry["title"],
         "description": entry["description"],
@@ -10240,7 +10252,13 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert_eq!(examples.len(), 26, "registry covers the required families");
+        assert_eq!(examples.len(), 36, "registry covers the required families");
+        assert!(
+            value["usage"]
+                .as_str()
+                .is_some_and(|usage| usage.contains("baseRevision") && usage.contains("example-")),
+            "registry explains which ids and revision to substitute: {value}"
+        );
         let names: Vec<&str> = examples
             .iter()
             .map(|example| example["name"].as_str().unwrap())
@@ -10253,6 +10271,20 @@ mod tests {
         assert!(names.contains(&"indexed-shell-panel"));
         assert!(names.contains(&"subdivide-bend-rail"));
         assert!(names.contains(&"native-hull-conduit"));
+        for recipe in [
+            "dimensioned-cabinet",
+            "lamp-on-table-face",
+            "fit-brace-between-posts",
+            "mirror-wing-detail",
+            "radial-bolts-ring",
+            "painted-panel-fill",
+            "window-pattern-wall",
+            "gradient-and-stripes-panels",
+            "material-coat-update",
+            "pose-world-rotate-lookat",
+        ] {
+            assert!(names.contains(&recipe), "registry lists {recipe}");
+        }
         for gallery in [
             "gallery-superellipsoid",
             "gallery-capsule",
@@ -10296,6 +10328,20 @@ mod tests {
             "twist-part",
             "create-shape",
             "create-arc",
+            "set-dimensions",
+            "resize-part",
+            "place-on-face",
+            "fit-between",
+            "mirror-group",
+            "radial-array",
+            "fill-face",
+            "paint-pattern",
+            "paint-gradient",
+            "paint-stripes",
+            "update-material",
+            "set-world-transform",
+            "rotate-node",
+            "look-at",
         ] {
             assert!(covered.contains(required), "registry covers {required}");
         }
