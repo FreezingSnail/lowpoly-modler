@@ -116,8 +116,9 @@ impl AcpConfig {
 /// Build the standard `session/new` MCP entry for the packaged helper.
 ///
 /// The ticket lives only in the child environment. The executable path and
-/// argv come from the same verified `mcp_setup_command` used by the standalone
-/// setup panel.
+/// argv come from the verified compact setup command used by in-app ACP
+/// sessions (`--profile compact`); the external setup panel still serves the
+/// full default configuration.
 fn mcp_servers_for(setup: McpSetupResult, ticket: &str) -> Result<Vec<McpServer>, AcpError> {
     match setup {
         McpSetupResult::Ready {
@@ -263,7 +264,7 @@ impl AcpManager {
         let profiles =
             test_fixture_profiles().unwrap_or_else(|| ProfileConfig::load_default(config_dir));
         let mut config = AcpConfig::new(workspace);
-        config.mcp_setup = Arc::new(crate::mcp_setup::mcp_setup_command);
+        config.mcp_setup = Arc::new(crate::mcp_setup::mcp_setup_compact_command);
         config.scene = Some(scene);
         Self::new(config, profiles)
     }

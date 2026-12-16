@@ -39,6 +39,11 @@ pub const SERVER_NAME: &str = "lowpoly-modler";
 /// The checked-in schema used for MCP tool discovery.
 pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.json");
 
+/// Opt-in compact catalog: concise inline host schemas, one minimal request
+/// per core tool, no nested `$ref`/`oneOf`. Generated from the full catalog
+/// by `scripts/generate-edit-batch-schema.mjs`.
+pub const COMPACT_TOOLS_SCHEMA: &str = include_str!("../schema/compact-tools.schema.json");
+
 /// Generated full `apply_edits` schema (batch envelope plus all 64 commands,
 /// completed in lowpoly-modler-7iz.8, extended in lowpoly-modler-kbu.7,
 /// lowpoly-modler-mgu.2, lowpoly-modler-mgu.3, lowpoly-modler-1p3.5,
@@ -83,6 +88,64 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
     ASSIGN_NORMAL_MAP,
     GET_MODELING_REFERENCE,
 ];
+
+/// Explicit compact catalog tool registry. Later compact tools add their
+/// names here (and to the compact catalog source) instead of being inferred
+/// from the full catalog.
+pub const COMPACT_TOOL_NAMES: [&str; 13] = EXPECTED_TOOL_NAMES;
+
+/// Catalog profile selected for one sidecar process. `full` is the default
+/// and byte-compatible with the released catalog; `compact` serves the
+/// opt-in inline catalog for smaller model contexts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogProfile {
+    Full,
+    Compact,
+}
+
+impl CatalogProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Compact => "compact",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "full" => Some(Self::Full),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    pub const fn catalog_schema(self) -> &'static str {
+        match self {
+            Self::Full => SCENE_TOOLS_SCHEMA,
+            Self::Compact => COMPACT_TOOLS_SCHEMA,
+        }
+    }
+
+    pub const fn tool_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Full => &EXPECTED_TOOL_NAMES,
+            Self::Compact => &COMPACT_TOOL_NAMES,
+        }
+    }
+}
+
+/// Default catalog profile when neither CLI nor environment selects one.
+pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
+
+/// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
+/// (without the trailing newline) served by the full profile. Pinned as a
+/// regression baseline; see docs/desktop-mcp.md for the compact comparison.
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 358_071;
+
+/// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
+/// (without the trailing newline) served by the compact profile.
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 18_229;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -144,6 +207,13 @@ pub struct BuildIdentity {
     pub profile: String,
     /// 16 lowercase hex FNV-1a fingerprint of the canonical catalog JSON.
     pub catalog_fingerprint: String,
+    /// Selected catalog profile (`full` or `compact`).
+    #[serde(default = "default_catalog_profile_string")]
+    pub catalog_profile: String,
+}
+
+fn default_catalog_profile_string() -> String {
+    DEFAULT_CATALOG_PROFILE.as_str().to_owned()
 }
 
 /// Active build profile for this helper binary.
@@ -160,8 +230,8 @@ pub fn catalog_fingerprint(catalog: &Value) -> String {
     diagnose::schema_fingerprint(catalog)
 }
 
-fn embedded_catalog() -> Value {
-    serde_json::from_str(SCENE_TOOLS_SCHEMA)
+fn embedded_catalog_for(profile: CatalogProfile) -> Value {
+    serde_json::from_str(profile.catalog_schema())
         .expect("checked-in scene tool schema must parse for build identity")
 }
 
@@ -169,6 +239,16 @@ fn embedded_catalog() -> Value {
 /// inputs always yield the same identity; a schema change changes both the
 /// catalog fingerprint and the build identifier.
 pub fn build_identity_for_catalog(profile: &str, catalog: &Value) -> BuildIdentity {
+    build_identity_for_catalog_profile(profile, CatalogProfile::Full, catalog)
+}
+
+/// Deterministic build identity for one build profile, catalog profile and
+/// catalog value.
+pub fn build_identity_for_catalog_profile(
+    profile: &str,
+    catalog_profile: CatalogProfile,
+    catalog: &Value,
+) -> BuildIdentity {
     let catalog_fingerprint = catalog_fingerprint(catalog);
     let material = json!({
         "catalogFingerprint": catalog_fingerprint,
@@ -180,17 +260,32 @@ pub fn build_identity_for_catalog(profile: &str, catalog: &Value) -> BuildIdenti
         build_id,
         profile: profile.to_owned(),
         catalog_fingerprint,
+        catalog_profile: catalog_profile.as_str().to_owned(),
     }
 }
 
-/// Build identity of this helper binary and its embedded catalog.
-pub fn embedded_build_identity() -> BuildIdentity {
-    build_identity_for_catalog(active_profile(), &embedded_catalog())
+/// Build identity of this helper binary and its embedded catalog profile.
+pub fn embedded_build_identity_for(catalog_profile: CatalogProfile) -> BuildIdentity {
+    build_identity_for_catalog_profile(
+        active_profile(),
+        catalog_profile,
+        &embedded_catalog_for(catalog_profile),
+    )
 }
 
-/// Catalog fingerprint expected from this helper's embedded artifacts.
+/// Build identity of this helper binary and its embedded full catalog.
+pub fn embedded_build_identity() -> BuildIdentity {
+    embedded_build_identity_for(CatalogProfile::Full)
+}
+
+/// Catalog fingerprint expected from this helper's embedded catalog profile.
+pub fn expected_catalog_fingerprint_for(catalog_profile: CatalogProfile) -> String {
+    catalog_fingerprint(&embedded_catalog_for(catalog_profile))
+}
+
+/// Catalog fingerprint expected from this helper's embedded full catalog.
 pub fn expected_catalog_fingerprint() -> String {
-    catalog_fingerprint(&embedded_catalog())
+    expected_catalog_fingerprint_for(CatalogProfile::Full)
 }
 
 /// One transport-level failure forwarded to the MCP host.
@@ -792,9 +887,9 @@ impl ToolSpec {
     }
 }
 
-fn load_catalog() -> ToolCatalog {
-    let catalog: ToolCatalog =
-        serde_json::from_str(SCENE_TOOLS_SCHEMA).expect("checked-in scene tool schema must parse");
+fn load_catalog_for(profile: CatalogProfile) -> ToolCatalog {
+    let catalog: ToolCatalog = serde_json::from_str(profile.catalog_schema())
+        .expect("checked-in scene tool schema must parse");
     assert_eq!(
         catalog.server_name, SERVER_NAME,
         "scene tool schema must name the released server"
@@ -4476,16 +4571,25 @@ fn modeling_reference_examples(arguments: &Map<String, Value>) -> Result<Value, 
 /// MCP server implementation backed by one [`SceneTransport`].
 pub struct SceneServer {
     server_name: String,
+    catalog_profile: CatalogProfile,
     tools: Vec<Tool>,
     transport: Arc<dyn SceneTransport>,
 }
 
 impl SceneServer {
     pub fn new(transport: Arc<dyn SceneTransport>) -> Self {
-        let catalog = load_catalog();
+        Self::with_profile(transport, DEFAULT_CATALOG_PROFILE)
+    }
+
+    pub fn with_profile(
+        transport: Arc<dyn SceneTransport>,
+        catalog_profile: CatalogProfile,
+    ) -> Self {
+        let catalog = load_catalog_for(catalog_profile);
         let tools = catalog.tools.into_iter().map(ToolSpec::into_tool).collect();
         Self {
             server_name: catalog.server_name,
+            catalog_profile,
             tools,
             transport,
         }
@@ -5880,7 +5984,7 @@ impl ServerHandler for SceneServer {
         let mut meta = MetaObject::new();
         meta.insert(
             BUILD_IDENTITY_META_KEY.to_owned(),
-            serde_json::to_value(embedded_build_identity())
+            serde_json::to_value(embedded_build_identity_for(self.catalog_profile))
                 .expect("build identity serializes to JSON"),
         );
         let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -5916,7 +6020,12 @@ impl ServerHandler for SceneServer {
 
 /// Parse the embedded tool catalog for schema-focused tests.
 pub fn tool_catalog() -> (String, Vec<Tool>) {
-    let catalog = load_catalog();
+    tool_catalog_for(CatalogProfile::Full)
+}
+
+/// Parse the embedded tool catalog for one selected profile.
+pub fn tool_catalog_for(catalog_profile: CatalogProfile) -> (String, Vec<Tool>) {
+    let catalog = load_catalog_for(catalog_profile);
     let server_name = catalog.server_name;
     let tools = catalog.tools.into_iter().map(ToolSpec::into_tool).collect();
     (server_name, tools)
@@ -12454,5 +12563,205 @@ mod tests {
                 "server guide aligned marker: {marker}"
             );
         }
+    }
+
+    fn assert_no_nested_schema_combinators(value: &Value, path: &str) {
+        match value {
+            Value::Object(map) => {
+                for forbidden in ["$ref", "oneOf", "anyOf", "$defs"] {
+                    assert!(
+                        !map.contains_key(forbidden),
+                        "compact schema at {path} must not use {forbidden}"
+                    );
+                }
+                for (key, child) in map {
+                    assert_no_nested_schema_combinators(child, &format!("{path}.{key}"));
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    assert_no_nested_schema_combinators(item, &format!("{path}[{index}]"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn strip_schema_combinators(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let mut out = Map::new();
+                for (key, child) in map {
+                    if matches!(key.as_str(), "$ref" | "oneOf" | "anyOf" | "$defs") {
+                        continue;
+                    }
+                    out.insert(key.clone(), strip_schema_combinators(child));
+                }
+                Value::Object(out)
+            }
+            Value::Array(items) => {
+                Value::Array(items.iter().map(strip_schema_combinators).collect())
+            }
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn compact_catalog_is_explicit_inline_and_smaller_than_full() {
+        let full: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let compact: Value = serde_json::from_str(COMPACT_TOOLS_SCHEMA).unwrap();
+        assert_eq!(compact["serverName"], "lowpoly-modler");
+        assert_eq!(compact["serverName"], full["serverName"]);
+        let full_tools = full["tools"].as_array().unwrap();
+        let compact_tools = compact["tools"].as_array().unwrap();
+        let names: Vec<_> = compact_tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, COMPACT_TOOL_NAMES);
+        assert_eq!(compact_tools.len(), full_tools.len());
+        assert!(
+            COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
+            "compact catalog artifact must be much smaller (compact {} vs full {})",
+            COMPACT_TOOLS_SCHEMA.len(),
+            SCENE_TOOLS_SCHEMA.len()
+        );
+
+        for (index, compact_tool) in compact_tools.iter().enumerate() {
+            let name = compact_tool["name"].as_str().unwrap();
+            let full_tool = &full_tools[index];
+            assert_eq!(full_tool["name"], compact_tool["name"]);
+            assert_eq!(
+                compact_tool["annotations"], full_tool["annotations"],
+                "{name} keeps the full tool annotations"
+            );
+            assert_eq!(compact_tool["title"], full_tool["title"]);
+            let compact_desc = compact_tool["description"].as_str().unwrap();
+            let full_desc = full_tool["description"].as_str().unwrap();
+            assert!(
+                compact_desc.len() < full_desc.len(),
+                "{name} description must be shorter"
+            );
+            assert!(
+                compact_desc.len() <= 420,
+                "{name} compact description stays bounded, got {}",
+                compact_desc.len()
+            );
+            let schema = &compact_tool["inputSchema"];
+            assert_no_nested_schema_combinators(schema, name);
+            assert_eq!(schema["type"], "object");
+            let compact_schema_len = schema.to_string().len();
+            let full_schema_len = full_tool["inputSchema"].to_string().len();
+            assert!(
+                compact_schema_len < full_schema_len,
+                "{name} compact inputSchema must be smaller ({compact_schema_len} vs {full_schema_len})"
+            );
+            let examples = schema["examples"].as_array().expect("schema examples");
+            assert_eq!(examples.len(), 1, "{name} has one minimal request sample");
+            assert!(examples[0].is_object(), "{name} example is an argument object");
+        }
+
+        let apply_compact = compact_tools
+            .iter()
+            .find(|tool| tool["name"] == APPLY_EDITS)
+            .unwrap();
+        let apply_schema = &apply_compact["inputSchema"];
+        let stripped = strip_schema_combinators(apply_schema);
+        assert_eq!(
+            stripped, *apply_schema,
+            "compact apply_edits schema loses nothing when combinators are dropped"
+        );
+        let required: Vec<_> = stripped["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(required, ["dslVersion", "baseRevision", "commands"]);
+        let command_required: Vec<_> = stripped["properties"]["commands"]["items"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(command_required, ["type"]);
+        let sample = &stripped["examples"][0];
+        assert_eq!(sample["dslVersion"], 1);
+        assert!(sample["baseRevision"].as_u64().is_some());
+        assert!(sample["commands"][0]["type"].is_string());
+
+        // The compact command enum stays exactly the generated command set.
+        let full_apply = diagnose::expected_apply_edits_schema();
+        let full_caps = diagnose::extract_capabilities(&full_apply);
+        let compact_caps = diagnose::extract_capabilities(apply_schema);
+        assert_eq!(compact_caps.command_types, full_caps.command_types);
+        assert_eq!(compact_caps.command_count, full_caps.command_count);
+        assert_eq!(full_caps.command_count, 121);
+    }
+
+    #[test]
+    fn compact_build_identity_exposes_selected_catalog_profile() {
+        let full = embedded_build_identity_for(CatalogProfile::Full);
+        let compact = embedded_build_identity_for(CatalogProfile::Compact);
+        assert_eq!(full.catalog_profile, "full");
+        assert_eq!(compact.catalog_profile, "compact");
+        assert_eq!(full.profile, compact.profile);
+        assert_eq!(
+            full.catalog_fingerprint,
+            expected_catalog_fingerprint_for(CatalogProfile::Full)
+        );
+        assert_eq!(
+            compact.catalog_fingerprint,
+            expected_catalog_fingerprint_for(CatalogProfile::Compact)
+        );
+        assert_ne!(full.catalog_fingerprint, compact.catalog_fingerprint);
+        assert_ne!(full.build_id, compact.build_id);
+        assert_eq!(embedded_build_identity_for(CatalogProfile::Compact), compact);
+
+        let compact_catalog: Value = serde_json::from_str(COMPACT_TOOLS_SCHEMA).unwrap();
+        let direct = build_identity_for_catalog_profile(
+            "debug",
+            CatalogProfile::Compact,
+            &compact_catalog,
+        );
+        assert_eq!(direct.catalog_profile, "compact");
+        assert_eq!(
+            direct.catalog_fingerprint,
+            catalog_fingerprint(&compact_catalog)
+        );
+
+        let server = SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Compact);
+        let info = server.get_info();
+        let meta = info.meta.expect("compact initialize carries metadata");
+        let published: BuildIdentity =
+            serde_json::from_value(meta[BUILD_IDENTITY_META_KEY].clone()).unwrap();
+        assert_eq!(published, compact);
+        assert_eq!(published.catalog_profile, "compact");
+    }
+
+    #[tokio::test]
+    async fn compact_apply_forwards_unsafe_batch_unchanged_to_canonical_validation() {
+        let transport = Arc::new(RecordingTransport::default());
+        *transport.reply.lock().unwrap() = Some(json_of(INVALID));
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let unsafe_batch = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{ "type": "delete-part", "partId": "part-sign" }],
+            "force": true,
+            "path": "/tmp/unsafe.lowpoly"
+        });
+        let result = server
+            .dispatch(APPLY_EDITS, unsafe_batch.as_object().unwrap().clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&unsafe_batch),
+            "compact catalog never rewrites or lightens the canonical batch"
+        );
+        let result = complete_result(result);
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(result.structured_content.as_ref().unwrap()["code"], "invalid-batch");
     }
 }

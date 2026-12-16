@@ -135,6 +135,10 @@ const catalogPath = join(
   repoRoot,
   'src-tauri/crates/modler-mcp/schema/scene-tools.schema.json',
 )
+const compactCatalogPath = join(
+  repoRoot,
+  'src-tauri/crates/modler-mcp/schema/compact-tools.schema.json',
+)
 const tempDirs: string[] = []
 
 function object(value: unknown, label = 'value'): JsonObject {
@@ -248,8 +252,92 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 118 defs', () => {
-    const schema = generatedSchema()
+  it('publishes a deterministic compact catalog without nested $ref/oneOf', () => {
+    const compact = JSON.parse(readFileSync(compactCatalogPath, 'utf8')) as {
+      serverName: string
+      tools: Array<{
+        name: string
+        description: string
+        annotations: unknown
+        inputSchema: Record<string, unknown>
+        title?: string
+      }>
+    }
+    const full = publishedCatalog as unknown as {
+      serverName: string
+      tools: Array<{
+        name: string
+        description: string
+        annotations: unknown
+        inputSchema: Record<string, unknown>
+        title?: string
+      }>
+    }
+    expect(compact.serverName).toBe(full.serverName)
+    expect(compact.tools.map((tool) => tool.name)).toEqual(
+      full.tools.map((tool) => tool.name),
+    )
+    expect(readFileSync(compactCatalogPath, 'utf8')).toBe(
+      `${JSON.stringify(compact, null, 2)}\n`,
+    )
+
+    function assertNoCombinators(value: unknown, path: string): void {
+      if (Array.isArray(value)) {
+        value.forEach((entry, index) =>
+          assertNoCombinators(entry, `${path}[${index}]`),
+        )
+        return
+      }
+      if (typeof value !== 'object' || value === null) return
+      for (const forbidden of ['$ref', 'oneOf', 'anyOf', '$defs']) {
+        expect(value, `${path} must not use ${forbidden}`).not.toHaveProperty(
+          forbidden,
+        )
+      }
+      for (const [key, child] of Object.entries(value)) {
+        assertNoCombinators(child, `${path}.${key}`)
+      }
+    }
+
+    compact.tools.forEach((tool, index) => {
+      const fullTool = full.tools[index]
+      expect(tool.title).toBe(fullTool.title)
+      expect(tool.annotations).toEqual(fullTool.annotations)
+      expect(tool.description.length).toBeLessThan(fullTool.description.length)
+      assertNoCombinators(tool.inputSchema, tool.name)
+      expect(tool.inputSchema.type).toBe('object')
+      const examples = tool.inputSchema.examples as unknown[]
+      expect(examples).toHaveLength(1)
+      expect(typeof examples[0]).toBe('object')
+    })
+
+    const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
+    const commands = apply.inputSchema.properties as Record<string, any>
+    expect(commands.commands.items.properties.type.enum).toHaveLength(121)
+    expect(commands.commands.items.properties.type.enum).toContain(
+      'create-shape',
+    )
+    expect(apply.inputSchema.required).toEqual([
+      'dslVersion',
+      'baseRevision',
+      'commands',
+    ])
+
+    const dir = mkdtempSync(join(tmpdir(), 'lowpoly-modler-compact-'))
+    tempDirs.push(dir)
+    const tempCompact = join(dir, 'compact-tools.schema.json')
+    expect(runGenerator(['--compact', tempCompact]).status).toBe(0)
+    const generated = readFileSync(tempCompact, 'utf8')
+    expect(generated).toBe(readFileSync(compactCatalogPath, 'utf8'))
+
+    writeFileSync(tempCompact, generated.replace('"lowpoly-modler"', '"changed"'))
+    const checked = runGenerator(['--check', '--compact', tempCompact])
+    expect(checked.status).toBe(1)
+    expect(checked.stderr).toContain('compact')
+    expect(checked.stderr).toContain('npm run mcp:schema:generate')
+  })
+
+  it('is the full published apply schema, envelope and all 118 defs', () => {    const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
     // The published catalog's apply_edits.inputSchema is exactly the

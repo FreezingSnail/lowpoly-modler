@@ -22,6 +22,13 @@ pub const ACP_SERVER_NAME: &str = "lowpoly-modler";
 /// Environment variable that carries the one-use ACP attachment ticket.
 pub const ACP_ATTACH_TICKET_ENV: &str = "MODLER_MCP_ATTACH_TICKET";
 
+/// Environment variable selecting the sidecar catalog profile when no
+/// `--profile` flag is supplied (`full` default or `compact`).
+pub const MCP_CATALOG_PROFILE_ENV: &str = "MODLER_MCP_PROFILE";
+
+/// Explicit argv for the in-app ACP session's compact catalog selection.
+pub const COMPACT_PROFILE_ARGS: [&str; 2] = ["--profile", "compact"];
+
 /// Result handed to the frontend for OpenCode configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
@@ -52,7 +59,8 @@ impl McpSetupResult {
     }
 }
 
-/// Return the setup command for the current process.
+/// Return the setup command for the current process (full catalog default,
+/// unchanged argv).
 #[tauri::command]
 pub fn mcp_setup_command() -> McpSetupResult {
     let development = cfg!(debug_assertions);
@@ -66,11 +74,38 @@ pub fn mcp_setup_command() -> McpSetupResult {
     }
 }
 
-/// Resolve the sidecar from an app executable path.
+/// Return the setup command used by an in-app ACP session. It selects the
+/// compact catalog explicitly with `--profile compact`; the external setup
+/// panel keeps the full default (`mcp_setup_command`).
+pub fn mcp_setup_compact_command() -> McpSetupResult {
+    let development = cfg!(debug_assertions);
+    match std::env::current_exe() {
+        Ok(executable) => resolve_from_current_exe_with_args(
+            &executable,
+            development,
+            COMPACT_PROFILE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
+        ),
+        Err(error) => McpSetupResult::unavailable(
+            "mcp-executable-unknown",
+            format!("The running app executable could not be resolved: {error}"),
+            development,
+        ),
+    }
+}
+
+/// Resolve the sidecar from an app executable path with the full default argv.
 ///
 /// This is split from the Tauri command so tests can exercise paths with
 /// spaces and missing helpers without changing the running process.
 pub fn resolve_from_current_exe(executable: &Path, development: bool) -> McpSetupResult {
+    resolve_from_current_exe_with_args(executable, development, Vec::new())
+}
+
+fn resolve_from_current_exe_with_args(
+    executable: &Path,
+    development: bool,
+    args: Vec<String>,
+) -> McpSetupResult {
     let Some(directory) = executable.parent() else {
         return McpSetupResult::unavailable(
             "mcp-sidecar-missing",
@@ -82,7 +117,7 @@ pub fn resolve_from_current_exe(executable: &Path, development: bool) -> McpSetu
     match verify_executable(&candidate) {
         Ok(()) => McpSetupResult::Ready {
             executable: candidate.to_string_lossy().into_owned(),
-            args: Vec::new(),
+            args,
             development,
         },
         Err(message) => McpSetupResult::unavailable("mcp-sidecar-missing", message, development),
@@ -188,6 +223,33 @@ mod tests {
         );
         assert!(args.is_empty(), "the helper takes no arguments");
         assert!(!development);
+    }
+
+    #[test]
+    fn compact_profile_adds_explicit_flag_args() {
+        let dir = TestDir::new("compact args");
+        let app = fixture_executable(&dir.0);
+        fs::write(&app, b"app").unwrap();
+        dir.write(MCP_EXECUTABLE_NAME, 0o755);
+
+        let result = resolve_from_current_exe_with_args(
+            &app,
+            false,
+            COMPACT_PROFILE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
+        );
+        let McpSetupResult::Ready {
+            executable, args, ..
+        } = result
+        else {
+            panic!("expected a ready compact setup command");
+        };
+        assert_eq!(
+            executable,
+            dir.0.join(MCP_EXECUTABLE_NAME).to_string_lossy()
+        );
+        assert_eq!(args, vec!["--profile".to_owned(), "compact".to_owned()]);
+        assert_eq!(COMPACT_PROFILE_ARGS, ["--profile", "compact"]);
+        assert_eq!(MCP_CATALOG_PROFILE_ENV, "MODLER_MCP_PROFILE");
     }
 
     #[test]

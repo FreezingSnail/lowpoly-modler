@@ -9,6 +9,7 @@
 //! Usage:
 //!   modler-mcp-diagnose [--json] [--timeout-secs <n>]
 //!                       [--expected-schema-dir <dir>]
+//!                       [--catalog-profile <full|compact>]
 //!                       [--host-tools <name,name,...>]
 //!                       [--helper <path>] [--helper-arg <arg>]...
 //!                       [helper-path]
@@ -36,10 +37,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use modler_mcp::diagnose::{format_human, run_diagnostic, DiagnoseOptions, DEFAULT_TIMEOUT};
+use modler_mcp::CatalogProfile;
 use serde::Serialize;
 
 const USAGE: &str = "\
 usage: modler-mcp-diagnose [--json] [--timeout-secs <n>] [--expected-schema-dir <dir>]
+                            [--catalog-profile <full|compact>]
                             [--host-tools <name,name,...>]
                             [--helper <path>] [--helper-arg <arg>]... [helper-path]
        modler-mcp-diagnose --help
@@ -51,6 +54,7 @@ struct Cli {
     json: bool,
     timeout_secs: Option<u64>,
     expected_schema_dir: Option<PathBuf>,
+    catalog_profile: Option<String>,
     host_tools: Option<Vec<String>>,
     helper: Option<PathBuf>,
     helper_args: Vec<String>,
@@ -91,6 +95,15 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
             }
             "--expected-schema-dir" => {
                 cli.expected_schema_dir = Some(PathBuf::from(take_value("--expected-schema-dir")?));
+            }
+            "--catalog-profile" => {
+                let value = take_value("--catalog-profile")?;
+                if CatalogProfile::parse(&value).is_none() {
+                    return Err(format!(
+                        "--catalog-profile must be full or compact, got {value}\n{USAGE}"
+                    ));
+                }
+                cli.catalog_profile = Some(value);
             }
             "--host-tools" => {
                 let value = take_value("--host-tools")?;
@@ -144,13 +157,19 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
+    let show = cli.host_tools;
     let opts = DiagnoseOptions {
         timeout: cli
             .timeout_secs
             .map(Duration::from_secs)
             .unwrap_or(DEFAULT_TIMEOUT),
-        host_tools: cli.host_tools,
+        host_tools: show,
         expected_schema_dir: cli.expected_schema_dir,
+        catalog_profile: cli
+            .catalog_profile
+            .as_deref()
+            .and_then(CatalogProfile::parse)
+            .unwrap_or(modler_mcp::DEFAULT_CATALOG_PROFILE),
         helper_args: cli.helper_args,
         ..Default::default()
     };

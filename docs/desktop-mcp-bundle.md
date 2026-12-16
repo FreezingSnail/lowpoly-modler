@@ -33,7 +33,11 @@ directory, `PATH` or a guessed `/Applications` path.
 
 or an unavailable result with a `code`, `message` and the same `development`
 flag when the sibling is missing or not executable. `args` is an argv array;
-callers never build a shell string.
+callers never build a shell string. The external setup panel path resolves the
+full default (`args` empty). In-app ACP sessions use the verified compact
+command, which returns `args: ["--profile", "compact"]`; the sidecar also
+accepts `--profile full|compact` or `MODLER_MCP_PROFILE` directly (default
+`full`).
 
 ## Build
 
@@ -57,11 +61,13 @@ git. A clean checkout creates them on demand; staging or copy failures stop the
 build with a non-zero exit.
 
 After copying, staging runs `modler-mcp-diagnose` against the staged file with
-`--expected-schema-dir src-tauri/crates/modler-mcp/schema`. The diagnostic
-checks the helper's `initialize` build identity metadata (`buildId`, active
-profile and canonical `catalogFingerprint`) as well as the catalog schema, so a
-helper built from stale inputs fails with the precise command/field mismatch,
-identity drift and the matching restage/restart instructions instead of
+`--expected-schema-dir src-tauri/crates/modler-mcp/schema` for both the full
+and compact profiles (`--catalog-profile compact` with the explicit compact
+helper argv). The diagnostic checks the helper's `initialize` build identity
+metadata (`buildId`, active profile, selected `catalogProfile` and canonical
+`catalogFingerprint`) as well as the selected catalog schema, so a helper built
+from stale inputs fails with the precise command/field mismatch, identity or
+profile drift and the matching restage/restart instructions instead of
 silently shipping. To inspect an existing staged helper without rebuilding it:
 
 ```sh
@@ -149,6 +155,8 @@ file "src-tauri/target/release/bundle/macos/Lowpoly Modler.app/Contents/MacOS/mo
 
 # Verify the helper configured in the ignored local opencode.json
 npm run mcp:verify -- --config opencode.json
+# If the config passes `--profile compact`, mcp:verify infers the compact
+# expected catalog automatically (or pass `--catalog-profile compact`).
 
 # Drive the moved helper as a generic stdio MCP client without Node on PATH
 MODLER_MCP_BUNDLED_PATH="$MOVED_APP/Contents/MacOS/modler-mcp" \

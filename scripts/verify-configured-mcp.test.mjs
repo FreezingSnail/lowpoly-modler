@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildDiagnoseArgv,
+  catalogProfileFromArgs,
   classifyDiagnosis,
   extractConfiguredCommand,
   formatResult,
@@ -188,6 +189,58 @@ describe('verify-configured-mcp config and argv', () => {
       '--helper-arg-test',
     ])
     expect(SCHEMA_DIR.endsWith('/src-tauri/crates/modler-mcp/schema')).toBe(true)
+  })
+
+  it('infers and forwards the compact catalog profile from helper argv', () => {
+    expect(catalogProfileFromArgs([])).toBe('full')
+    expect(catalogProfileFromArgs(['--profile', 'compact'])).toBe('compact')
+    expect(catalogProfileFromArgs(['--profile=compact'])).toBe('compact')
+    expect(catalogProfileFromArgs(['--profile', 'full'])).toBe('full')
+
+    const argv = buildDiagnoseArgv({
+      helper: PACKAGED_HELPER,
+      helperArgs: ['--profile', 'compact'],
+      timeoutSecs: 20,
+    })
+    expect(argv).toEqual([
+      '--json',
+      '--timeout-secs',
+      '20',
+      '--expected-schema-dir',
+      SCHEMA_DIR,
+      '--catalog-profile',
+      'compact',
+      '--helper',
+      PACKAGED_HELPER,
+      '--helper-arg',
+      '--profile',
+      '--helper-arg',
+      'compact',
+    ])
+
+    const fake = fakeDiagnose(currentReport())
+    const result = runVerification(
+      { config: '/work/opencode.json', server: 'lowpoly_modler', hostTools: [], timeoutSecs: 20 },
+      {
+        cwd: '/work',
+        readTextFile: () =>
+          JSON.stringify({
+            mcp: {
+              servers: {
+                lowpoly_modler: {
+                  command: [PACKAGED_HELPER, '--profile', 'compact'],
+                },
+              },
+            },
+          }),
+        runDiagnose: fake.runDiagnose,
+      },
+    )
+    expect(result.exitCode).toBe(0)
+    expect(fake.calls[0].argv).toContain('--catalog-profile')
+    expect(fake.calls[0].argv[fake.calls[0].argv.indexOf('--catalog-profile') + 1]).toBe(
+      'compact',
+    )
   })
 
   it('parses config, helper, host list and rejects conflicting sources', () => {

@@ -153,7 +153,73 @@ The panel produces this shape:
 ```
 
 The `command` value is one argv element. Spaces and JSON escaping stay inside
-that string; do not split it into a shell command. `args` is always empty.
+that string; do not split it into a shell command. The panel's full default
+configuration keeps `args` empty.
+
+### Catalog profiles (full and compact)
+
+The helper selects its advertised catalog explicitly:
+
+- `--profile full|compact` on the helper argv (also `--profile=compact`), or
+- environment variable `MODLER_MCP_PROFILE=full|compact`.
+
+The CLI flag wins over the environment; the default is `full`, byte-compatible
+with the released full catalog. Invalid values fail closed with exit code 2 and
+an explanation on stderr before any MCP frame is written. Hosts can opt into
+the compact catalog by passing the flag after the helper path in their argv
+array, for example in `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "lowpoly_modler": {
+        "type": "local",
+        "command": [
+          "/path/to/Lowpoly Modler.app/Contents/MacOS/modler-mcp",
+          "--profile",
+          "compact"
+        ],
+        "codemode": false
+      }
+    }
+  }
+}
+```
+
+The compact catalog advertises the same thirteen tool names and annotations
+with concise inline `inputSchema` objects and one minimal request in each
+tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`:
+a host that drops nested schema combinators can still see the required edit
+fields (`dslVersion`, `baseRevision`, `commands`), the inline `type` command
+enum (all 121 generated command types), and a valid sample batch. It keeps
+`inspect_scene` summary and scoped/preflight queries, `get_modeling_reference`
+lookup, the revision-pinned `apply_edits` envelope, rendering and delivery
+reachable; long command variants, field constraints and recipes live behind
+`get_modeling_reference` (`topic=index`, `topic=command`, `topic=query`,
+`topic=examples`, `topic=intent`). The compact schemas are host hints only:
+the sidecar forwards batches unchanged and native editor validation remains
+authoritative, so unknown fields, unsafe batches and stale revisions are
+rejected exactly as in the full profile.
+
+Measured `tools/list` wire bytes (UTF-8 bytes of the complete JSON-RPC response
+line without the trailing newline, measured over stdio):
+
+| Profile | `tools/list` wire bytes | Compared with full |
+| --- | ---: | --- |
+| full | 358,071 | baseline |
+| compact | 18,229 | −339,842 bytes (−94.91%) |
+
+The compact catalog artifact itself is 33,447 bytes vs 536,489 bytes for the
+pretty-printed full catalog. These are **wire bytes**, not context-usage or
+token counts: token usage depends on the host/model tokenizer and the host's
+own request framing, so it is tracked separately and is not claimed to equal
+these byte totals. Regression tests pin both measured wire sizes.
+
+In-app ACP sessions launch the same bundled helper explicitly with
+`--profile compact` (see [In-app agent sessions](#in-app-agent-sessions-acp));
+the external setup panel continues to copy the full default configuration.
 
 ## Paste the configuration
 
@@ -214,16 +280,17 @@ npm run mcp:verify -- --config opencode.json \
 
 The script reads `mcp.servers.lowpoly_modler.command[0]` and runs
 `modler-mcp-diagnose --expected-schema-dir src-tauri/crates/modler-mcp/schema`
-(override the server key with `--server`, or pass `--diagnose <path>` to use an
-already built diagnostic binary). Exit code `0` means the configured helper
-matches this checkout; exit code `1` means the helper is stale and prints the
-matching `npm run desktop:build` (bundled app) or `npm run desktop:stage-mcp`
-(development sidecar) rebuild command plus the host reload instruction; exit
-code `2` means the diagnostic could not run. When the helper matches but the
-host-reported tool list is short, the script reports a cached host catalog
-instead of a stale helper: reload OpenCode and start a fresh session rather
-than rebuilding. Rebuild and reload sequence for configs that point at a copied
-app bundle:
+(override the server key with `--server`, pass `--catalog-profile full|compact`
+explicitly, or let it infer `--profile compact` from the configured argv; pass
+`--diagnose <path>` to use an already built diagnostic binary). Exit code `0`
+means the configured helper matches this checkout; exit code `1` means the
+helper is stale and prints the matching `npm run desktop:build` (bundled app)
+or `npm run desktop:stage-mcp` (development sidecar) rebuild command plus the
+host reload instruction; exit code `2` means the diagnostic could not run.
+When the helper matches but the host-reported tool list is short, the script
+reports a cached host catalog instead of a stale helper: reload OpenCode and
+start a fresh session rather than rebuilding. Rebuild and reload sequence for
+configs that point at a copied app bundle:
 
 ```sh
 npm run desktop:build
@@ -266,12 +333,14 @@ printf '%s\n' \
 Both helpers report the same package version (`0.1.0`), so the `initialize`
 result also carries additive build identity metadata under
 `result._meta["modler/buildIdentity"]`:
-`{ "buildId": "<16 hex>", "profile": "debug|release", "catalogFingerprint": "<16 hex>" }`.
-`catalogFingerprint` is the canonical FNV-1a fingerprint of the full advertised
-tool catalog and changes on any schema change, including constraint-only
-edits; `buildId` combines that fingerprint with the profile and crate version.
-Neither field contains a filesystem path or ticket id. Hosts that ignore `_meta`
-keep working unchanged.
+`{ "buildId": "<16 hex>", "profile": "debug|release", "catalogFingerprint": "<16 hex>", "catalogProfile": "full|compact" }`.
+`catalogFingerprint` is the canonical FNV-1a fingerprint of the selected
+advertised tool catalog and changes on any schema change, including
+constraint-only edits; `buildId` combines that fingerprint with the build
+profile and crate version; `catalogProfile` names the selected catalog
+(`full` default or `compact`). None of these fields contains a filesystem path
+or ticket id. Hosts that ignore `_meta` keep working unchanged, and older
+helpers that omit `catalogProfile` are treated as `full` by diagnostics.
 
 The response names all thirteen tools: `inspect_scene`, `apply_edits`,
 `render_scene`, `export_scene`, `save_project`, `snapshot_project`,
@@ -309,21 +378,23 @@ It runs `initialize` + paginated `tools/list` with bounded stdout (1 MiB /
 512 records), an eight-page cursor cap and a 10s overall deadline, reaps the
 child on every path, and reports the helper's `serverInfo`, its published
 build identity (`helperBuildIdentity`, `expectedCatalogFingerprint`,
-`identityStatus` and `identityDiagnostic`), advertised tool names, any expected
-tools missing from the helper, the number of catalog pages read, and an
-`apply_edits` schema fingerprint (FNV-1a 64 over canonical JSON of the
-advertised `inputSchema`). The human output surfaces the build id, active
-profile and catalog fingerprint; JSON adds the same fields. A helper with the
-same package version but a changed catalog is reported as `identityStatus:
-"drift"` with a `catalog-fingerprint` mismatch. Older helpers that omit the
-initialize metadata stay readable and are reported as `identityStatus:
-"missing"` with a clear restage diagnostic instead of being treated as a
-handshake failure.
+`expectedCatalogProfile`, `identityStatus` and `identityDiagnostic`),
+advertised tool names, any expected tools missing from the helper, the number
+of catalog pages read, and an `apply_edits` schema fingerprint (FNV-1a 64 over
+canonical JSON of the advertised `inputSchema`). The human output surfaces the
+build id, active build profile, selected catalog profile and catalog
+fingerprint; JSON adds the same fields. A helper with the same package version
+but a changed catalog is reported as `identityStatus: "drift"` with a
+`catalog-fingerprint` mismatch; a profile mismatch adds a `catalog-profile`
+mismatch. Older helpers that omit the initialize metadata stay readable and
+are reported as `identityStatus: "missing"` with a clear restage diagnostic
+instead of being treated as a handshake failure.
 
 Capabilities are compared by schema shape, never by a command count. Each
 `apply_edits` command type is read from `properties.commands.items`, its
-fields from the resolved `$defs` entry, and `create-shape`'s `shape` enum
-values are compared individually. The report lists precise mismatches such as
+fields from the resolved `$defs` entry for the full profile (or the inline
+`type` enum for the compact profile), and `create-shape`'s `shape` enum values
+are compared individually. The report lists precise mismatches such as
 `missing-command`, `missing-field` (for example the optional `partId` on
 `loft-profile`, `lathe-profile`, `sweep-profile` or `extrude-profile`) and
 `missing-shape-value` (for example `annular-sector`). A helper that advertises
@@ -333,8 +404,12 @@ JSON path. Command and field lists are bounded, with
 `capabilityMismatchesTruncated` set when the cap is reached.
 
 `--expected-schema-dir` compares against the `scene-tools.schema.json` and
-`apply-edits.generated.json` files in a checkout. Omit it to use the artifacts
-embedded at build time. Pass `--json` for the machine-readable report. Exit
+`apply-edits.generated.json` files in a checkout for the full profile, or
+`compact-tools.schema.json` for the compact profile. Select the compact
+expected contract with `--catalog-profile compact` (usually paired with
+`--helper-arg --profile --helper-arg compact`). Omit `--expected-schema-dir`
+to use the artifacts embedded at build time. Pass `--json` for the
+machine-readable report. Exit
 codes: `0` helper matches the intended build artifact, `1` drift detected in
 the helper, `2` diagnostic failure (spawn, handshake, timeout, oversized
 output, unreadable checkout schema). On helper drift the report adds
@@ -428,8 +503,8 @@ argv should use:
 | --- | --- |
 | Transport | `stdio` |
 | Command | absolute path to `Lowpoly Modler.app/Contents/MacOS/modler-mcp` |
-| Args | `[]` |
-| Env | none required |
+| Args | `[]` (full default) or `["--profile", "compact"]` |
+| Env | none required (`MODLER_MCP_PROFILE=compact` is an alternative to the flag) |
 
 Start the host from the project directory only if your host needs a project
 context. The helper itself does not read the current directory.
@@ -454,8 +529,11 @@ the standalone setup above expose the same thirteen tools: `inspect_scene`,
    MCP child environment
    (`MODLER_MCP_ATTACH_TICKET`). It is not written to arguments, events,
    configuration files or diagnostics.
-4. The MCP helper presents the ticket in its native hello. If the harness calls
-   a scene tool while the ACP session is still starting, the call returns the
+4. The MCP helper presents the ticket in its native hello. The in-app ACP
+   session launches the helper with `--profile compact` explicitly, so its
+   agent-visible tool catalog uses the compact inline schemas while the same
+   canonical editor validation still applies. If the harness calls a scene
+   tool while the ACP session is still starting, the call returns the
    actionable `agent-starting` error immediately; it is never queued. A retry
    after the session is ready claims the ticket atomically. Harnesses that start
    MCP lazily can keep the ticket unclaimed until the first tool call.

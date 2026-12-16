@@ -26,6 +26,8 @@
  *   --config <path>         OpenCode config (default: ./opencode.json)
  *   --helper <path>         Helper executable; skips --config
  *   --server <name>         Server key under mcp.servers (default: lowpoly_modler)
+ *   --catalog-profile <p>   Expected sidecar catalog profile (`full` default or
+ *                           `compact`); inferred from command args when omitted
  *   --host-tools <a,b,...>  Tool names the host session currently reports
  *   --diagnose <path>       Use this modler-mcp-diagnose instead of cargo run
  *   --timeout-secs <n>      Diagnostic deadline (default: 20)
@@ -43,7 +45,8 @@ const MANIFEST = path.join(ROOT, 'src-tauri', 'Cargo.toml')
 export const DEFAULT_SERVER = 'lowpoly_modler'
 
 const USAGE = `usage: verify-configured-mcp [--config <path> | --helper <path>]
-                               [--server <name>] [--host-tools <a,b,...>]
+                               [--server <name>] [--catalog-profile <full|compact>]
+                               [--host-tools <a,b,...>]
                                [--diagnose <path>] [--timeout-secs <n>] [--json]
        verify-configured-mcp --help
 
@@ -64,6 +67,7 @@ export function parseArgs(argv, cwd = process.cwd()) {
     config: null,
     helper: null,
     server: DEFAULT_SERVER,
+    catalogProfile: null,
     hostTools: [],
     diagnose: null,
     timeoutSecs: 20,
@@ -79,6 +83,13 @@ export function parseArgs(argv, cwd = process.cwd()) {
       index += 1
     } else if (arg === '--server') {
       options.server = optionValue(argv, index, arg)
+      index += 1
+    } else if (arg === '--catalog-profile') {
+      const value = optionValue(argv, index, arg)
+      if (value !== 'full' && value !== 'compact') {
+        throw new Error('--catalog-profile must be full or compact')
+      }
+      options.catalogProfile = value
       index += 1
     } else if (arg === '--host-tools') {
       options.hostTools = optionValue(argv, index, arg)
@@ -136,12 +147,30 @@ export function extractConfiguredCommand(config, serverName = DEFAULT_SERVER) {
   }
 }
 
+/** Infer the sidecar catalog profile from configured helper argv. */
+export function catalogProfileFromArgs(helperArgs = []) {
+  let profile = 'full'
+  for (let index = 0; index < helperArgs.length; index += 1) {
+    const arg = helperArgs[index]
+    if (arg === '--profile') {
+      const value = helperArgs[index + 1]
+      if (value === 'full' || value === 'compact') profile = value
+      index += 1
+    } else if (arg.startsWith('--profile=')) {
+      const value = arg.slice('--profile='.length)
+      if (value === 'full' || value === 'compact') profile = value
+    }
+  }
+  return profile
+}
+
 export function buildDiagnoseArgv({
   helper,
   helperArgs = [],
   hostTools = [],
   timeoutSecs = 20,
   schemaDir = SCHEMA_DIR,
+  catalogProfile = catalogProfileFromArgs(helperArgs),
 }) {
   const args = [
     '--json',
@@ -150,6 +179,9 @@ export function buildDiagnoseArgv({
     '--expected-schema-dir',
     schemaDir,
   ]
+  if (catalogProfile === 'compact') {
+    args.push('--catalog-profile', 'compact')
+  }
   if (hostTools.length > 0) args.push('--host-tools', hostTools.join(','))
   args.push('--helper', helper)
   for (const helperArg of helperArgs) args.push('--helper-arg', helperArg)
@@ -200,11 +232,12 @@ export function formatResult({ kind, helper, serverName, report }) {
   const commands = capabilities?.commandCount ?? 0
   const host = report.host
   const hostMissing = host?.missingFromHost ?? []
+  const catalogProfile = report.expectedCatalogProfile ?? 'full'
 
   if (kind === 'helper-current' || kind === 'cached-host-catalog') {
     lines.push(
       `helper verdict: current — matches checkout (${tools.length} tools, ${commands} commands, ` +
-        `apply_edits schema ${report.schemaStatus}, build identity ${report.identityStatus})`,
+        `catalog ${catalogProfile}, apply_edits schema ${report.schemaStatus}, build identity ${report.identityStatus})`,
     )
     if (!host) {
       lines.push(
@@ -232,7 +265,7 @@ export function formatResult({ kind, helper, serverName, report }) {
     const remediation = remediationForHelper(helper, report.remediation)
     lines.push(
       `helper verdict: STALE — differs from this checkout (${tools.length} advertised tools, ` +
-        `${report.expectedTools.length} expected; ${commands}/${report.expectedCapabilities?.commandCount ?? '?'} commands)`,
+        `${report.expectedTools.length} expected; ${commands}/${report.expectedCapabilities?.commandCount ?? '?'} commands, catalog ${catalogProfile})`,
     )
     lines.push(`missing from helper: ${list(report.missingTools)}`)
     if ((report.extraTools ?? []).length > 0) {
@@ -320,6 +353,7 @@ export function runVerification(options, deps = {}) {
     hostTools: options.hostTools ?? [],
     timeoutSecs: options.timeoutSecs ?? 20,
     schemaDir: deps.schemaDir ?? SCHEMA_DIR,
+    catalogProfile: options.catalogProfile ?? catalogProfileFromArgs(helperArgs),
   })
   const result = runDiagnose({
     diagnosePath: options.diagnose,
