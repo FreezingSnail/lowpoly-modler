@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "kind": "five-prompt-paired-model-run",
+  "synthetic": false,
+  "attemptedRealCalls": 0,
+  "note": "Published paired benchmark status. No configured Terra or stronger-model session was available in this environment, so all arms are explicitly unavailable with attemptedRealCalls: 0 and no result is claimed. Helper identity probes are recorded separately from model runs. Follow-up lowpoly-modler-dtw.19 tracks capturing real paired runs once access is configured.",
+  "arms": [
+    {
+      "armId": "terra-full",
+      "role": "terra",
+      "profile": "full",
+      "requestedModel": "Terra",
+      "status": "unavailable",
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No fresh verified Terra model session or configured Terra model id was available in this environment; the benchmark worker did not invent a model run and claims no result.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "armId": "terra-compact",
+      "role": "terra",
+      "profile": "compact",
+      "requestedModel": "Terra",
+      "status": "unavailable",
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No fresh verified Terra model session or configured Terra model id was available for compact paired runs; no model calls were attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "armId": "stronger-comparison-full",
+      "role": "stronger-comparison",
+      "profile": "full",
+      "requestedModel": "stronger comparison model",
+      "status": "unavailable",
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No paired stronger comparison model session was available or authorized in this environment; no full-profile model run was captured and no win is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "armId": "stronger-comparison-compact",
+      "role": "stronger-comparison",
+      "profile": "compact",
+      "requestedModel": "stronger comparison model",
+      "status": "unavailable",
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No paired stronger comparison model session was available or authorized for compact runs; no model calls were attempted and no win is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    }
+  ],
+  "helperIdentityEvidence": {
+    "capturedAt": "2026-12-16",
+    "note": "Direct stdio probes of the packaged release helper (sha256 47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c) serving both full and compact catalogs. One binary serves both profiles; full initialize identity matches this checkout, while compact initialize identity reports catalog fingerprint f2dec2ae048bd4ab against this checkout expectation d7cfb47ddcdd8944, so a paired profile comparison must be flagged as catalog drift until the helper and checkout agree. These are helper probes, not Terra or stronger-model runs.",
+    "probes": [
+      {
+        "label": "release-bundle-full",
+        "targetCatalogProfile": "full",
+        "status": "match",
+        "compatible": true,
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "helperBuildIdentity": {
+          "buildId": "2e45a077de2d0d02",
+          "profile": "release",
+          "catalogProfile": "full",
+          "catalogFingerprint": "e338b0fa76de800e"
+        },
+        "expectedCatalogFingerprint": "e338b0fa76de800e",
+        "toolCount": 13,
+        "toolsListWireBytes": 359054,
+        "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
+        "diagnostic": "helper initialize identity matches target catalog profile"
+      },
+      {
+        "label": "release-bundle-compact",
+        "targetCatalogProfile": "compact",
+        "status": "drift",
+        "compatible": false,
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "helperBuildIdentity": {
+          "buildId": "e64b22acee1ce0ce",
+          "profile": "release",
+          "catalogProfile": "compact",
+          "catalogFingerprint": "f2dec2ae048bd4ab"
+        },
+        "expectedCatalogFingerprint": "d7cfb47ddcdd8944",
+        "toolCount": 20,
+        "toolsListWireBytes": 42804,
+        "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
+        "diagnostic": "helper probe issues: catalog-fingerprint-drift"
+      }
+    ]
+  }
+}

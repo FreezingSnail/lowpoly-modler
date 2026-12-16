@@ -1,0 +1,2802 @@
+{
+  "schemaVersion": 1,
+  "kind": "five-prompt-paired-fixture",
+  "synthetic": true,
+  "fixtureId": "five-prompt-paired-deterministic-v1",
+  "note": "Deterministic synthetic paired fixture for testing paired report logic. It contains synthetic metric improvements, regressions, a build/connection failure and unavailable token/check telemetry. It is not a Terra or stronger-model run and claims no win.",
+  "attemptedRealCalls": 0,
+  "arms": [
+    {
+      "armId": "synthetic-terra-full",
+      "role": "terra",
+      "profile": "full",
+      "status": "available",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "five-prompt-fixture-run",
+        "synthetic": true,
+        "fixtureId": "synthetic-paired-synthetic-terra-full",
+        "environment": {
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "full",
+            "buildId": "1111111111111111",
+            "catalogFingerprint": "3333333333333333",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "identityStatus": "match",
+            "schemaStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-paired-fixture",
+            "toolsListWireBytes": 359054,
+            "commandCount": 121,
+            "tools": [
+              "apply_edits",
+              "assign_normal_map",
+              "bake_surface_normals",
+              "export_scene",
+              "get_modeling_reference",
+              "import_model",
+              "insert_component",
+              "inspect_scene",
+              "new_project",
+              "open_project",
+              "render_scene",
+              "save_project",
+              "snapshot_project"
+            ]
+          },
+          "capabilities": {
+            "profile": "full",
+            "toolCount": 13,
+            "commandCount": 121,
+            "schemaFingerprint": "66b4e03533a5c658",
+            "tools": [
+              "apply_edits",
+              "assign_normal_map",
+              "bake_surface_normals",
+              "export_scene",
+              "get_modeling_reference",
+              "import_model",
+              "insert_component",
+              "inspect_scene",
+              "new_project",
+              "open_project",
+              "render_scene",
+              "save_project",
+              "snapshot_project"
+            ]
+          }
+        },
+        "runs": [
+          {
+            "briefId": "chair",
+            "promptSha256": "575a15bb5424ebcd4ee7ae885c0faf80e1c6f17bb0fe0506a1de3803f552a44d",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-chair-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 820,
+                "responseBytes": 210,
+                "elapsedMs": 44,
+                "offsetMs": 220,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": null,
+                "requestBytes": 640,
+                "responseBytes": 180,
+                "elapsedMs": 18,
+                "offsetMs": 280,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 610,
+                "responseBytes": 205,
+                "elapsedMs": 39,
+                "offsetMs": 380,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 184320,
+                "elapsedMs": 620,
+                "offsetMs": 1010,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 4096,
+                "elapsedMs": 30,
+                "offsetMs": 1060,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "floating",
+                "partIds": [
+                  "chair-leg-3"
+                ],
+                "severity": "high",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "four-legs": "pass",
+              "seat-cushion": "pass",
+              "backrest": "pass",
+              "armrests": "pass",
+              "ground-contact": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "partial",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "568543ea7fa6d11f0276f02c92da1a7fe3151ab25ae0b592e9aef0ef15834443",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "82583d93eabd84df641cf1c3715ef63465a3f8c3e7df22ea10904e97cb4f6268",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "ba7cea3102f3027041a55fa0bc31d72f3695d90f59aa2837c32f28e46d03bcaa",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "lighthouse",
+            "promptSha256": "b4380b2f9826bd249676eeeeef9e44e141e65ed14266daaee1cbda2b361afe1b",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-lighthouse-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 910,
+                "responseBytes": 220,
+                "elapsedMs": 48,
+                "offsetMs": 210,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": null,
+                "requestBytes": 700,
+                "responseBytes": 172,
+                "elapsedMs": 20,
+                "offsetMs": 260,
+                "errorCode": "stale-revision"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 860,
+                "responseBytes": 230,
+                "elapsedMs": 51,
+                "offsetMs": 380,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 191000,
+                "elapsedMs": 650,
+                "offsetMs": 1100,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 5200,
+                "elapsedMs": 32,
+                "offsetMs": 1150,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "tapered-tower": "pass",
+              "banded-paint": "pass",
+              "lantern-room": "pass",
+              "roof-finial": "pass",
+              "keeper-door": "pass",
+              "island-base-grounding": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "385934d70c2479c05af0b8a59c1600515c8c717cdb57548208a33d2d7f560210",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "db8ceacf92fc1fc9e9b7d91f9eb2f27885b3efe42ce5e70af287f0a81c993e26",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "2e1a357114360825fc46e78a2076790ed9f5342e01201bfc52e9d4e733ea3a82",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "vehicle",
+            "promptSha256": "361bc342d700e3a3c79f91c6d78c0cbc58132191f4d525293ed6316dd417c71d",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-vehicle-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 10,
+                "offsetMs": 80,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1050,
+                "responseBytes": 240,
+                "elapsedMs": 55,
+                "offsetMs": 200,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 178000,
+                "elapsedMs": 600,
+                "offsetMs": 880,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 780,
+                "responseBytes": 228,
+                "elapsedMs": 41,
+                "offsetMs": 1020,
+                "errorCode": null
+              },
+              {
+                "tool": "export_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 96,
+                "responseBytes": 262144,
+                "elapsedMs": 480,
+                "offsetMs": 1560,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "scale-outlier",
+                "partIds": [
+                  "pickup-bed"
+                ],
+                "severity": "medium",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "four-wheels": "pass",
+              "cabin-windows": "pass",
+              "cargo-bed": "pass",
+              "ground-contact": "pass",
+              "body-symmetry": "pass",
+              "hood-bumpers": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "partial",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "73799b451e962f0ccb28715d3099538a27fbbabb05ac4cc19c4e43453ad24202",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "526b2cb36c730408508d259a1afd6127e83e53d8d0f28985f9e9f636bd237b61",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "1e21f727405838eda36dcc83dfd1096278dcb50e003cc19e5ed5fd4581df6536",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "mechanical-assembly",
+            "promptSha256": "dfb9e2692a1cb4fe846303ac9e31b624ac42d26f6a6fe3368d1c0c7260f27c79",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-mechanical-assembly-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": null,
+                "requestBytes": 730,
+                "responseBytes": 176,
+                "elapsedMs": 19,
+                "offsetMs": 180,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 980,
+                "responseBytes": 236,
+                "elapsedMs": 49,
+                "offsetMs": 300,
+                "errorCode": null,
+                "retryOf": 1
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 181500,
+                "elapsedMs": 610,
+                "offsetMs": 980,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 4680,
+                "elapsedMs": 28,
+                "offsetMs": 1030,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "base-plate": "pass",
+              "two-meshing-gears": "pass",
+              "axles-crank": "pass",
+              "housing-bolts": "pass",
+              "bracket": "pass",
+              "grounding-clearance": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "aab9f3688e0fecfe3cb2907771261c1a24f146326241d0c0da476d4c2f3f8a90",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "537f09e0154590829fe04e23cfb3baf0d75277154d42e800aedd17e4cb1778f5",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "ebca1ae75bd732e7f761677a9fbf4cc483e4a4dc91c4fd79fae5c85af186c87b",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "diorama",
+            "promptSha256": "4c27515eb00c5ce2c8ae48d68f1d4d070a2162fea80000a148f235d8379c6b4c",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-diorama-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1240,
+                "responseBytes": 250,
+                "elapsedMs": 61,
+                "offsetMs": 230,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 195000,
+                "elapsedMs": 640,
+                "offsetMs": 960,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 5830,
+                "elapsedMs": 33,
+                "offsetMs": 1020,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "floating",
+                "partIds": [
+                  "diorama-rock-2"
+                ],
+                "severity": "high",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "terrain-base": "pass",
+              "focal-structure": "pass",
+              "campfire-logs": "pass",
+              "two-pines": "pass",
+              "rocks-path": "pass",
+              "on-base": "fail"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "798fd02356664907b4a076851a84016fde4014ed0b1b8226cb8cdcef9c7519ad",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "0828ff2b31331d4423ae483022aac985ca4420234ff22f9d6a9d60442ac55504",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "f92719d2b65dad9271ecc4a8b0736ffe860bc947eb150e76a7b3aa9d123d090e",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "armId": "synthetic-terra-compact",
+      "role": "terra",
+      "profile": "compact",
+      "status": "available",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "five-prompt-fixture-run",
+        "synthetic": true,
+        "fixtureId": "synthetic-paired-synthetic-terra-compact",
+        "environment": {
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "3c86781b8630649b",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "identityStatus": "match",
+            "schemaStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-paired-fixture",
+            "toolsListWireBytes": 42650,
+            "commandCount": 121,
+            "tools": [
+              "inspect_scene",
+              "apply_edits",
+              "render_scene",
+              "export_scene",
+              "save_project",
+              "snapshot_project",
+              "new_project",
+              "open_project",
+              "import_model",
+              "insert_component",
+              "bake_surface_normals",
+              "assign_normal_map",
+              "get_modeling_reference",
+              "create_part",
+              "repeat",
+              "assemble",
+              "style_parts",
+              "render_preview",
+              "inspect_object",
+              "review_model"
+            ]
+          },
+          "capabilities": {
+            "profile": "compact",
+            "toolCount": 20,
+            "commandCount": 121,
+            "schemaFingerprint": "3c86781b8630649b",
+            "tools": [
+              "inspect_scene",
+              "apply_edits",
+              "render_scene",
+              "export_scene",
+              "save_project",
+              "snapshot_project",
+              "new_project",
+              "open_project",
+              "import_model",
+              "insert_component",
+              "bake_surface_normals",
+              "assign_normal_map",
+              "get_modeling_reference",
+              "create_part",
+              "repeat",
+              "assemble",
+              "style_parts",
+              "render_preview",
+              "inspect_object",
+              "review_model"
+            ]
+          }
+        },
+        "runs": [
+          {
+            "briefId": "chair",
+            "promptSha256": "575a15bb5424ebcd4ee7ae885c0faf80e1c6f17bb0fe0506a1de3803f552a44d",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-chair-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 307,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 820,
+                "responseBytes": 126,
+                "elapsedMs": 44,
+                "offsetMs": 220,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 110592,
+                "elapsedMs": 620,
+                "offsetMs": 1010,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 2458,
+                "elapsedMs": 30,
+                "offsetMs": 1060,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "four-legs": "pass",
+              "seat-cushion": "pass",
+              "backrest": "pass",
+              "armrests": "pass",
+              "ground-contact": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "12b04fd877e444601ec6b08f8823be71404f23e338268a90a7e5a146447545ec",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "e886158806686bb1338c7e85acdd17f26b890996570baf419fcad77f11eb7d6e",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "516e21d41e0d6174113ae0b0b7a1e55287c7d33f84984318d8413912c3bfabcd",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "lighthouse",
+            "promptSha256": "b4380b2f9826bd249676eeeeef9e44e141e65ed14266daaee1cbda2b361afe1b",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-lighthouse-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 666,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 910,
+                "responseBytes": 286,
+                "elapsedMs": 48,
+                "offsetMs": 210,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "requestBytes": 520,
+                "responseBytes": 170,
+                "elapsedMs": 18,
+                "offsetMs": 230,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 560,
+                "responseBytes": 205,
+                "elapsedMs": 38,
+                "offsetMs": 320,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": null,
+                "requestBytes": 700,
+                "responseBytes": 224,
+                "elapsedMs": 20,
+                "offsetMs": 260,
+                "errorCode": "stale-revision"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 860,
+                "responseBytes": 299,
+                "elapsedMs": 51,
+                "offsetMs": 380,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 248300,
+                "elapsedMs": 650,
+                "offsetMs": 1100,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 6760,
+                "elapsedMs": 32,
+                "offsetMs": 1150,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "unsupported",
+                "partIds": [
+                  "lighthouse-lantern"
+                ],
+                "severity": "high",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "tapered-tower": "pass",
+              "banded-paint": "pass",
+              "lantern-room": "pass",
+              "roof-finial": "pass",
+              "keeper-door": "pass",
+              "island-base-grounding": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "partial",
+                "silhouette-readability": "partial",
+                "composition-placement": "fail",
+                "surface-paint": "pass",
+                "structural-integrity": "partial"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "dfe22b6646fe69d322bc429f9ad50ef4ba79748b0647af9fcb65c543b6f50b6f",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "fecfdcc268e13114f407805f9a0d2f87ccaecd3eed24e3399f2d3e762aca801c",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "041d2aed7c4f35e367964f72e265d43b9d7021d49fdf8032a6ef1d6f18349a57",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "vehicle",
+            "promptSha256": "361bc342d700e3a3c79f91c6d78c0cbc58132191f4d525293ed6316dd417c71d",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-vehicle-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 369,
+                "elapsedMs": 10,
+                "offsetMs": 80,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1050,
+                "responseBytes": 173,
+                "elapsedMs": 55,
+                "offsetMs": 200,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 128160,
+                "elapsedMs": 600,
+                "offsetMs": 880,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 780,
+                "responseBytes": 164,
+                "elapsedMs": 41,
+                "offsetMs": 1020,
+                "errorCode": null
+              },
+              {
+                "tool": "export_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 96,
+                "responseBytes": 188744,
+                "elapsedMs": 480,
+                "offsetMs": 1560,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "four-wheels": "pass",
+              "cabin-windows": "pass",
+              "cargo-bed": "pass",
+              "ground-contact": "pass",
+              "body-symmetry": "pass",
+              "hood-bumpers": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "0fecc3e8e6f995a10b3d54b542f7901a915721a9bff3fdf3baceb5248f5f5092",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "6d5428dfe307fff773765cae9b31548655fa4802f4d486124ff21dc69baf7710",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "dea1cb813c09bfe45b1b1656bc31600d5f6393521dfde885771fcbe893a27eda",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "mechanical-assembly",
+            "promptSha256": "dfb9e2692a1cb4fe846303ac9e31b624ac42d26f6a6fe3368d1c0c7260f27c79",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-mechanical-assembly-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 435,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": null,
+                "requestBytes": 730,
+                "responseBytes": 150,
+                "elapsedMs": 19,
+                "offsetMs": 180,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 980,
+                "responseBytes": 201,
+                "elapsedMs": 49,
+                "offsetMs": 300,
+                "errorCode": null,
+                "retryOf": 1
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 154275,
+                "elapsedMs": 610,
+                "offsetMs": 980,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "clipping",
+                "partIds": [
+                  "gearbox-housing"
+                ],
+                "severity": "medium",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "base-plate": "pass",
+              "two-meshing-gears": "pass",
+              "axles-crank": "pass",
+              "housing-bolts": "pass",
+              "bracket": "pass",
+              "grounding-clearance": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "partial",
+                "silhouette-readability": "partial",
+                "composition-placement": "fail",
+                "surface-paint": "pass",
+                "structural-integrity": "partial"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "7f7b8e6004927afb4208e1cbff9dfd84f28108a8ac3c9ea086df3e3d65a375bb",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "0cf6a7fe7d6e77c1efe36c25db976fc02ffe5c0b5ed3c656da40eaca6b84edf7",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "ff73050319342533ff3e649e81ff505c8d444535e5668631569542f57ad27ac5",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "diorama",
+            "promptSha256": "4c27515eb00c5ce2c8ae48d68f1d4d070a2162fea80000a148f235d8379c6b4c",
+            "model": {
+              "id": "synthetic-terra",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-diorama-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1240,
+                "responseBytes": 250,
+                "elapsedMs": 61,
+                "offsetMs": 230,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 195000,
+                "elapsedMs": 640,
+                "offsetMs": 960,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 5830,
+                "elapsedMs": 33,
+                "offsetMs": 1020,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 420,
+                "elapsedMs": 20,
+                "offsetMs": 1080,
+                "errorCode": "gateway-unavailable"
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "terrain-base": "pass",
+              "focal-structure": "pass",
+              "campfire-logs": "pass",
+              "two-pines": "pass",
+              "rocks-path": "pass",
+              "on-base": "fail"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "6401f20fe7d307b0bfd8dfd0d157edd563e924944b5f6784810816338dfed3f4",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "2d89bf84b0a62593c36d69734209be6b47de3efb0d41f2ff5a815dad8db3875f",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "afd9b0da0b286ab82fc342015ac0e450b4f8ddb67c191b0e07d1901680c8afbd",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "armId": "synthetic-stronger-full",
+      "role": "stronger-comparison",
+      "profile": "full",
+      "status": "available",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "five-prompt-fixture-run",
+        "synthetic": true,
+        "fixtureId": "synthetic-paired-synthetic-stronger-full",
+        "environment": {
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "full",
+            "buildId": "1111111111111111",
+            "catalogFingerprint": "3333333333333333",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "identityStatus": "match",
+            "schemaStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-paired-fixture",
+            "toolsListWireBytes": 359054,
+            "commandCount": 121,
+            "tools": [
+              "apply_edits",
+              "assign_normal_map",
+              "bake_surface_normals",
+              "export_scene",
+              "get_modeling_reference",
+              "import_model",
+              "insert_component",
+              "inspect_scene",
+              "new_project",
+              "open_project",
+              "render_scene",
+              "save_project",
+              "snapshot_project"
+            ]
+          },
+          "capabilities": {
+            "profile": "full",
+            "toolCount": 13,
+            "commandCount": 121,
+            "schemaFingerprint": "66b4e03533a5c658",
+            "tools": [
+              "apply_edits",
+              "assign_normal_map",
+              "bake_surface_normals",
+              "export_scene",
+              "get_modeling_reference",
+              "import_model",
+              "insert_component",
+              "inspect_scene",
+              "new_project",
+              "open_project",
+              "render_scene",
+              "save_project",
+              "snapshot_project"
+            ]
+          }
+        },
+        "runs": [
+          {
+            "briefId": "chair",
+            "promptSha256": "575a15bb5424ebcd4ee7ae885c0faf80e1c6f17bb0fe0506a1de3803f552a44d",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-chair-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 820,
+                "responseBytes": 210,
+                "elapsedMs": 44,
+                "offsetMs": 220,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": null,
+                "requestBytes": 640,
+                "responseBytes": 180,
+                "elapsedMs": 18,
+                "offsetMs": 280,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 610,
+                "responseBytes": 205,
+                "elapsedMs": 39,
+                "offsetMs": 380,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 184320,
+                "elapsedMs": 620,
+                "offsetMs": 1010,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 4096,
+                "elapsedMs": 30,
+                "offsetMs": 1060,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "four-legs": "pass",
+              "seat-cushion": "pass",
+              "backrest": "pass",
+              "armrests": "pass",
+              "ground-contact": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "partial",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "23bd29521370d53da24f3a5d26fe62a79168ae6501714c20e55719e2f267d257",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "b5fac8e4270003015b1a9c9540eef94545acf180ba3ca45aca582d7ae5896cb0",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "2099e6a7cb47cb2809f453a24af605ab6fd7bbd3f4511706763320278b5b385d",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "lighthouse",
+            "promptSha256": "b4380b2f9826bd249676eeeeef9e44e141e65ed14266daaee1cbda2b361afe1b",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-lighthouse-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 910,
+                "responseBytes": 220,
+                "elapsedMs": 48,
+                "offsetMs": 210,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": null,
+                "requestBytes": 700,
+                "responseBytes": 172,
+                "elapsedMs": 20,
+                "offsetMs": 260,
+                "errorCode": "stale-revision"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 860,
+                "responseBytes": 230,
+                "elapsedMs": 51,
+                "offsetMs": 380,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 191000,
+                "elapsedMs": 650,
+                "offsetMs": 1100,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 5200,
+                "elapsedMs": 32,
+                "offsetMs": 1150,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "tapered-tower": "pass",
+              "banded-paint": "pass",
+              "lantern-room": "pass",
+              "roof-finial": "pass",
+              "keeper-door": "pass",
+              "island-base-grounding": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "ff4a7fb6f7afb5a27a6b405a13da645802259491c41981b500c357990f4bbb12",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "03120019adcf40d5fb261ce032980b6dd3d839a2410d20391ce0f73ef221de6a",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "abe0e6a8a77547d2f0eb090969832eca73a47d6c7d2a36dd6f5a09e0d04187eb",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "vehicle",
+            "promptSha256": "361bc342d700e3a3c79f91c6d78c0cbc58132191f4d525293ed6316dd417c71d",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-vehicle-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 10,
+                "offsetMs": 80,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1050,
+                "responseBytes": 240,
+                "elapsedMs": 55,
+                "offsetMs": 200,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 178000,
+                "elapsedMs": 600,
+                "offsetMs": 880,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 780,
+                "responseBytes": 228,
+                "elapsedMs": 41,
+                "offsetMs": 1020,
+                "errorCode": null
+              },
+              {
+                "tool": "export_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 96,
+                "responseBytes": 262144,
+                "elapsedMs": 480,
+                "offsetMs": 1560,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "four-wheels": "pass",
+              "cabin-windows": "pass",
+              "cargo-bed": "pass",
+              "ground-contact": "pass",
+              "body-symmetry": "pass",
+              "hood-bumpers": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "partial",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "0df84dc22d5d29ee5ef946b0195f7616a7fd092550a76891a968544c699eb9ae",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "92fcff860e76f01c7f52dbafd0045afbcb112e8c49689c0f06dd4d7d121a2257",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "05989669da1151cf45dfbc91be49e5a7c6e7e0c49ef545b9c7f99297c86b6ecc",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "mechanical-assembly",
+            "promptSha256": "dfb9e2692a1cb4fe846303ac9e31b624ac42d26f6a6fe3368d1c0c7260f27c79",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-mechanical-assembly-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": null,
+                "requestBytes": 730,
+                "responseBytes": 176,
+                "elapsedMs": 19,
+                "offsetMs": 180,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 980,
+                "responseBytes": 236,
+                "elapsedMs": 49,
+                "offsetMs": 300,
+                "errorCode": null,
+                "retryOf": 1
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 181500,
+                "elapsedMs": 610,
+                "offsetMs": 980,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 4680,
+                "elapsedMs": 28,
+                "offsetMs": 1030,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "base-plate": "pass",
+              "two-meshing-gears": "pass",
+              "axles-crank": "pass",
+              "housing-bolts": "pass",
+              "bracket": "pass",
+              "grounding-clearance": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "41f8d5d55a0916967fe0c3544516ef457d7a36397421d4facfba1ea57e9d40d1",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "e283457e8e595c5f45012396074010d71cfbeec17007d16a14064ee23afbff8a",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "775c432451ccf0502efe7d779e6c10e2b324c980f22fde1088aae397d46bae2d",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "diorama",
+            "promptSha256": "4c27515eb00c5ce2c8ae48d68f1d4d070a2162fea80000a148f235d8379c6b4c",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-diorama-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 512,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1240,
+                "responseBytes": 250,
+                "elapsedMs": 61,
+                "offsetMs": 230,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 195000,
+                "elapsedMs": 640,
+                "offsetMs": 960,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 5830,
+                "elapsedMs": 33,
+                "offsetMs": 1020,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "floating",
+                "partIds": [
+                  "diorama-rock-2"
+                ],
+                "severity": "high",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "terrain-base": "pass",
+              "focal-structure": "pass",
+              "campfire-logs": "pass",
+              "two-pines": "pass",
+              "rocks-path": "pass",
+              "on-base": "fail"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "350f1e323b43e02b779ad2d7acebcefea3d24e9bdfacfb6a6ddd3fba2809310b",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "42a1f789c081bb0753bf867f7842220ee2694b15c094826f49c64b1968367af9",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "8cba5d0df4198cd27d1621430a1d0b58ccc93057ebc84196bc568dc4ac544712",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "armId": "synthetic-stronger-compact",
+      "role": "stronger-comparison",
+      "profile": "compact",
+      "status": "available",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "five-prompt-fixture-run",
+        "synthetic": true,
+        "fixtureId": "synthetic-paired-synthetic-stronger-compact",
+        "environment": {
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "3c86781b8630649b",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "identityStatus": "match",
+            "schemaStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-paired-fixture",
+            "toolsListWireBytes": 42650,
+            "commandCount": 121,
+            "tools": [
+              "inspect_scene",
+              "apply_edits",
+              "render_scene",
+              "export_scene",
+              "save_project",
+              "snapshot_project",
+              "new_project",
+              "open_project",
+              "import_model",
+              "insert_component",
+              "bake_surface_normals",
+              "assign_normal_map",
+              "get_modeling_reference",
+              "create_part",
+              "repeat",
+              "assemble",
+              "style_parts",
+              "render_preview",
+              "inspect_object",
+              "review_model"
+            ]
+          },
+          "capabilities": {
+            "profile": "compact",
+            "toolCount": 20,
+            "commandCount": 121,
+            "schemaFingerprint": "3c86781b8630649b",
+            "tools": [
+              "inspect_scene",
+              "apply_edits",
+              "render_scene",
+              "export_scene",
+              "save_project",
+              "snapshot_project",
+              "new_project",
+              "open_project",
+              "import_model",
+              "insert_component",
+              "bake_surface_normals",
+              "assign_normal_map",
+              "get_modeling_reference",
+              "create_part",
+              "repeat",
+              "assemble",
+              "style_parts",
+              "render_preview",
+              "inspect_object",
+              "review_model"
+            ]
+          }
+        },
+        "runs": [
+          {
+            "briefId": "chair",
+            "promptSha256": "575a15bb5424ebcd4ee7ae885c0faf80e1c6f17bb0fe0506a1de3803f552a44d",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-chair-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 640,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 820,
+                "responseBytes": 263,
+                "elapsedMs": 44,
+                "offsetMs": 220,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "requestBytes": 520,
+                "responseBytes": 170,
+                "elapsedMs": 18,
+                "offsetMs": 230,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 560,
+                "responseBytes": 205,
+                "elapsedMs": 38,
+                "offsetMs": 320,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": null,
+                "requestBytes": 640,
+                "responseBytes": 225,
+                "elapsedMs": 18,
+                "offsetMs": 280,
+                "errorCode": "invalid-batch"
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 610,
+                "responseBytes": 256,
+                "elapsedMs": 39,
+                "offsetMs": 380,
+                "errorCode": null,
+                "retryOf": 2
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 230400,
+                "elapsedMs": 620,
+                "offsetMs": 1010,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 5120,
+                "elapsedMs": 30,
+                "offsetMs": 1060,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "floating",
+                "partIds": [
+                  "chair-armrest-left"
+                ],
+                "severity": "high",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "four-legs": "pass",
+              "seat-cushion": "pass",
+              "backrest": "pass",
+              "armrests": "pass",
+              "ground-contact": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "partial",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "e443f18b88afcba280e5c2450784a55b1d59bf5c4a1b518fa5e1cffbd7edf4ad",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "0fee66bf4acd9bb1fef233b794a7e5aa9c7a16865189d0291c55d517711c6e8a",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "d25186893fea630275b58fcc8bc96d5930c59e62e05b5a41edf184095c28d994",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "lighthouse",
+            "promptSha256": "b4380b2f9826bd249676eeeeef9e44e141e65ed14266daaee1cbda2b361afe1b",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-lighthouse-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 399,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 910,
+                "responseBytes": 172,
+                "elapsedMs": 48,
+                "offsetMs": 210,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 128,
+                "responseBytes": 148980,
+                "elapsedMs": 650,
+                "offsetMs": 1100,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 2,
+                "revision": 2,
+                "requestBytes": 64,
+                "responseBytes": 4056,
+                "elapsedMs": 32,
+                "offsetMs": 1150,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "tapered-tower": "pass",
+              "banded-paint": "pass",
+              "lantern-room": "pass",
+              "roof-finial": "pass",
+              "keeper-door": "pass",
+              "island-base-grounding": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "686cb6aba02408a296ea1d1357d5ca16f3d595c8a5e97cbe9f03fffe4c364606",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "9bb2b27a4d28c4f49fc7e4c952d47218b8b2a4fe578cea17c4c70e39db76e36b",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "6147590f4f42c662e1adea1f62d1307d2d037a6050480dd44f9210b442a20607",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "vehicle",
+            "promptSha256": "361bc342d700e3a3c79f91c6d78c0cbc58132191f4d525293ed6316dd417c71d",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-vehicle-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 358,
+                "elapsedMs": 10,
+                "offsetMs": 80,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1050,
+                "responseBytes": 168,
+                "elapsedMs": 55,
+                "offsetMs": 200,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 124600,
+                "elapsedMs": 600,
+                "offsetMs": 880,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 1,
+                "revision": 2,
+                "requestBytes": 780,
+                "responseBytes": 160,
+                "elapsedMs": 41,
+                "offsetMs": 1020,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "clipping",
+                "partIds": [
+                  "truck-bed"
+                ],
+                "severity": "medium",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "status": "unavailable"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "partial",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "9eb7b25159c2768b2527a514be1406072be32ca488fe55c6a96196dfb5d23d40",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "6d7dc548f77be52cb4dcd797d8a44daf38ae4f1c7dfeca8365483a041ed2076d",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "52b9e014f13764f9556f3aac440b5c0d8eb0720342b3c52d01d305921daa7707",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "mechanical-assembly",
+            "promptSha256": "dfb9e2692a1cb4fe846303ac9e31b624ac42d26f6a6fe3368d1c0c7260f27c79",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-mechanical-assembly-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 410,
+                "elapsedMs": 12,
+                "offsetMs": 100,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 145200,
+                "elapsedMs": 610,
+                "offsetMs": 980,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 3744,
+                "elapsedMs": 28,
+                "offsetMs": 1030,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [
+              {
+                "kind": "interpenetration",
+                "partIds": [
+                  "gear-a",
+                  "gear-b"
+                ],
+                "severity": "medium",
+                "source": "fixture"
+              }
+            ],
+            "checkResults": {
+              "base-plate": "pass",
+              "two-meshing-gears": "pass",
+              "axles-crank": "pass",
+              "housing-bolts": "pass",
+              "bracket": "pass",
+              "grounding-clearance": "pass"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "partial",
+                "silhouette-readability": "partial",
+                "composition-placement": "fail",
+                "surface-paint": "pass",
+                "structural-integrity": "partial"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "61335d7e5df5fdff6b459098c28da30123b6590edfb312783937b8101d16783a",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "e9dfe7cdf9e61e6d4eaa0ffd6f3e6e2ddf22414fcb5aa6029dc47cd2fb8e06c3",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "45727ed023957267d27f7e2fac6693360189d310b1e5b2d8600c992839dfea52",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          },
+          {
+            "briefId": "diorama",
+            "promptSha256": "4c27515eb00c5ce2c8ae48d68f1d4d070a2162fea80000a148f235d8379c6b4c",
+            "model": {
+              "id": "synthetic-stronger",
+              "version": "fixture-v1",
+              "provider": "synthetic-fixture-provider"
+            },
+            "vision": {
+              "available": true
+            },
+            "budget": {
+              "maxCalls": 120,
+              "maxWallMs": 900000,
+              "maxTokens": null,
+              "maxRequestBytes": null,
+              "note": "Shared five-prompt run budget."
+            },
+            "initialState": {
+              "projectMode": "fresh-blank",
+              "projectName": "benchmark-diorama-fixture",
+              "revision": 0,
+              "partCount": 0,
+              "groupCount": 0,
+              "clipCount": 0
+            },
+            "events": [
+              {
+                "tool": "inspect_scene",
+                "baseRevision": null,
+                "revision": 0,
+                "requestBytes": 42,
+                "responseBytes": 333,
+                "elapsedMs": 11,
+                "offsetMs": 90,
+                "errorCode": null
+              },
+              {
+                "tool": "apply_edits",
+                "baseRevision": 0,
+                "revision": 1,
+                "requestBytes": 1240,
+                "responseBytes": 163,
+                "elapsedMs": 61,
+                "offsetMs": 230,
+                "errorCode": null
+              },
+              {
+                "tool": "render_scene",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 128,
+                "responseBytes": 126750,
+                "elapsedMs": 640,
+                "offsetMs": 960,
+                "errorCode": null
+              },
+              {
+                "tool": "snapshot_project",
+                "baseRevision": 1,
+                "revision": 1,
+                "requestBytes": 64,
+                "responseBytes": 3790,
+                "elapsedMs": 33,
+                "offsetMs": 1020,
+                "errorCode": null
+              }
+            ],
+            "tokens": {
+              "status": "unavailable",
+              "reason": "synthetic-fixture-has-no-model-provider"
+            },
+            "spatialDefects": [],
+            "checkResults": {
+              "terrain-base": "pass",
+              "focal-structure": "pass",
+              "campfire-logs": "pass",
+              "two-pines": "pass",
+              "rocks-path": "pass",
+              "on-base": "fail"
+            },
+            "visualReview": {
+              "verdicts": {
+                "brief-fidelity": "pass",
+                "silhouette-readability": "pass",
+                "composition-placement": "pass",
+                "surface-paint": "pass",
+                "structural-integrity": "pass"
+              },
+              "evidence": {
+                "front": {
+                  "sha256": "d169722414ef3ecab1cc7af7e316c248d15a61ebab1813eb1b10b6a730568b0f",
+                  "width": 512,
+                  "height": 512
+                },
+                "three-quarter": {
+                  "sha256": "71b0d262faf46249dce1f06fef31c0311a82cb1d0cada421a984466e1891d356",
+                  "width": 512,
+                  "height": 512
+                },
+                "side-or-top": {
+                  "sha256": "588f27915b8e56b3ae5db09a8a3b1d4282781927e84f4084ec79706cb5bd2c6f",
+                  "width": 512,
+                  "height": 512
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
