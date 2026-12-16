@@ -189,13 +189,14 @@ array, for example in `opencode.json`:
 ```
 
 The compact catalog advertises the same thirteen full-profile tool names and
-annotations plus explicit compact-only adapters (18 tools total: `create_part`,
-`repeat`, `assemble`, `render_preview` and `inspect_object`) with concise
-inline `inputSchema` objects and one minimal request in each tool's `examples`
-array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host that
-drops nested schema combinators can still see the required edit fields
-(`dslVersion`, `baseRevision`, `commands`), the inline `type` command enum
-(all 121 generated command types), and a valid sample batch. It keeps
+annotations plus explicit compact-only adapters (19 tools total: `create_part`,
+`repeat`, `assemble`, `style_parts`, `render_preview` and `inspect_object`)
+with concise inline `inputSchema` objects and one minimal request in each
+tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or
+`$defs`: a host that drops nested schema combinators can still see the required
+edit fields (`dslVersion`, `baseRevision`, `commands`), the inline `type`
+command enum (all 121 generated command types), and a valid sample batch. It
+keeps
 `inspect_scene` summary and scoped/preflight queries, `get_modeling_reference`
 lookup, the revision-pinned `apply_edits` envelope, rendering and delivery
 reachable; long command variants, field constraints and recipes live behind
@@ -219,7 +220,12 @@ plus `align-parts` commands resolved by the editor planner in the same
 transaction, so missing references, locks, keys, unsupported faces and undo
 stay native; ambiguous combinations (both `face` and `side`, aligning on the
 face normal axis, placement with an explicit `position`, or face placement
-with `rotationDegrees`) reject before forwarding. The compact-only `repeat`
+with `rotationDegrees`) reject before forwarding. The compact-only `style_parts` tool applies solid colour (`set-part`/
+`recolor-faces`), named-material reuse/create/update, mapped gradient/stripes/
+pattern/panels (planning `make-face-paintable` plus paint in one atomic batch)
+or seeded detail presets to explicit part ids, a scoped group, faces or named
+face refs, with a reusable palette, bounded affected counts and native locks/
+atlas-limit/Undo semantics. The compact-only `repeat`
 tool wraps one native `linear-array`, `radial-array`, `radial-group-array`,
 `mirror-group` or mirrored `duplicate-part` command (linear row, radial ring or
 axis-plane mirror with explicit source inclusion, count, spacing, axis, pivot,
@@ -246,9 +252,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 32,634 | −326,420 bytes (−90.91%) |
+| compact | 37,633 | −321,421 bytes (−89.52%) |
 
-The compact catalog artifact itself is 56,950 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 65,971 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

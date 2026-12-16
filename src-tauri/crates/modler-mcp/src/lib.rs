@@ -35,6 +35,7 @@ mod compact_assemble;
 mod compact_create_part;
 mod compact_inspect_object;
 mod compact_repeat;
+mod compact_style_parts;
 mod socket;
 
 pub use socket::SocketTransport;
@@ -86,6 +87,8 @@ pub const RENDER_PREVIEW: &str = "render_preview";
 pub const INSPECT_OBJECT: &str = "inspect_object";
 /// Compact-profile-only placement adapter: not part of the released full catalog.
 pub const ASSEMBLE: &str = "assemble";
+/// Compact-profile-only styling adapter: not part of the released full catalog.
+pub const STYLE_PARTS: &str = "style_parts";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
@@ -107,7 +110,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
 
 /// Explicit compact catalog tool registry. Full-catalog tools keep their
 /// released order; compact-only tools are listed explicitly after them.
-pub const COMPACT_TOOL_NAMES: [&str; 18] = [
+pub const COMPACT_TOOL_NAMES: [&str; 19] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -124,6 +127,7 @@ pub const COMPACT_TOOL_NAMES: [&str; 18] = [
     CREATE_PART,
     REPEAT,
     ASSEMBLE,
+    STYLE_PARTS,
     RENDER_PREVIEW,
     INSPECT_OBJECT,
 ];
@@ -179,7 +183,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 32_634;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 37_633;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -4712,6 +4716,9 @@ impl SceneServer {
             ASSEMBLE if self.catalog_profile == CatalogProfile::Compact => {
                 Ok(self.assemble_value(arguments).await.into())
             }
+            STYLE_PARTS if self.catalog_profile == CatalogProfile::Compact => {
+                Ok(self.style_parts_value(arguments).await.into())
+            }
             REPEAT if self.catalog_profile == CatalogProfile::Compact => {
                 Ok(self.repeat_value(arguments).await.into())
             }
@@ -4850,6 +4857,22 @@ impl SceneServer {
         };
         match self.transport.apply(batch).await {
             Ok(value) => apply_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn style_parts_value(&self, arguments: JsonObject) -> CallToolResult {
+        let plan = match compact_style_parts::compile_style_parts(&arguments) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return tool_argument_error(&error.message, error.path, &error.guidance);
+            }
+        };
+        match self.transport.apply(plan.batch.clone()).await {
+            Ok(value) => {
+                let reported = compact_style_parts::with_style_report(value, &plan);
+                apply_result(reported)
+            }
             Err(error) => transport_error_result(error),
         }
     }
@@ -12935,17 +12958,19 @@ mod tests {
         assert_eq!(compact_tools.len(), COMPACT_TOOL_NAMES.len());
         assert_eq!(
             compact_tools.len(),
-            full_tools.len() + 5,
+            full_tools.len() + 6,
             "compact catalog keeps every full tool plus explicit compact-only additions"
         );
         assert_eq!(&names[..full_tools.len()], full_names.as_slice());
         assert_eq!(
             &names[full_tools.len()..],
-            [CREATE_PART, REPEAT, ASSEMBLE, RENDER_PREVIEW, INSPECT_OBJECT]
+            [CREATE_PART, REPEAT, ASSEMBLE, STYLE_PARTS, RENDER_PREVIEW, INSPECT_OBJECT]
         );
+        assert_eq!(names[full_tools.len()], CREATE_PART);
         assert_eq!(names[full_tools.len()], CREATE_PART);
         assert_eq!(names[full_tools.len() + 1], REPEAT);
         assert_eq!(names[full_tools.len() + 2], ASSEMBLE);
+        assert_eq!(names[full_tools.len() + 3], STYLE_PARTS);
         assert!(
             COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
             "compact catalog artifact must be much smaller (compact {} vs full {})",
@@ -13083,6 +13108,68 @@ mod tests {
         // Full catalog identity stays byte-compatible: create_part is not
         // advertised by the released full profile.
         assert!(!full_names.iter().any(|name| name.as_str() == CREATE_PART));
+        assert!(!full_names.iter().any(|name| name.as_str() == STYLE_PARTS));
+        let style_parts = compact_tools
+            .iter()
+            .find(|tool| tool["name"] == STYLE_PARTS)
+            .expect("compact catalog advertises style_parts");
+        assert_eq!(style_parts["title"], "Style parts, faces, materials and detail");
+        assert_eq!(style_parts["annotations"]["readOnlyHint"], false);
+        assert_eq!(style_parts["annotations"]["destructiveHint"], false);
+        let style_desc = style_parts["description"].as_str().unwrap();
+        assert!(style_desc.len() <= 420, "style_parts description {}", style_desc.len());
+        let style_schema = &style_parts["inputSchema"];
+        assert_no_nested_schema_combinators(style_schema, STYLE_PARTS);
+        assert_eq!(style_schema["type"], "object");
+        assert_eq!(style_schema["required"], json!(["baseRevision", "style"]));
+        assert_eq!(
+            style_schema["properties"]["style"]["enum"],
+            json!(["color", "material", "gradient", "stripes", "pattern", "panels", "detail"])
+        );
+        for field in [
+            "baseRevision",
+            "style",
+            "partIds",
+            "groupId",
+            "includeDescendants",
+            "faceIds",
+            "faceRefs",
+            "color",
+            "palette",
+            "direction",
+            "period",
+            "phase",
+            "pattern",
+            "columns",
+            "rows",
+            "pitch",
+            "width",
+            "axis",
+            "border",
+            "cross",
+            "materialId",
+            "materialName",
+            "materialAction",
+            "preset",
+            "outputGroupId",
+            "idPrefix",
+            "seed",
+            "density",
+            "maxCount",
+            "scale",
+            "clearance",
+        ] {
+            assert!(
+                style_schema["properties"][field].is_object(),
+                "style_parts schema missing {field}"
+            );
+        }
+        let style_example = &style_schema["examples"][0];
+        assert!(style_example["baseRevision"].as_u64().is_some());
+        assert_eq!(style_example["style"], "stripes");
+        assert!(style_example["faceIds"].is_array());
+        assert!(style_example["palette"].is_array());
+
         let repeat = compact_tools
             .iter()
             .find(|tool| tool["name"] == REPEAT)
@@ -13348,6 +13435,17 @@ mod tests {
     ) -> CallToolResult {
         let response = server
             .dispatch(ASSEMBLE, arguments.as_object().unwrap().clone())
+            .await
+            .unwrap();
+        complete_result(response)
+    }
+
+    async fn dispatch_style_parts(
+        server: &SceneServer,
+        arguments: Value,
+    ) -> CallToolResult {
+        let response = server
+            .dispatch(STYLE_PARTS, arguments.as_object().unwrap().clone())
             .await
             .unwrap();
         complete_result(response)
@@ -14030,6 +14128,645 @@ mod tests {
         );
     }
 
+    async fn compact_style_parts_compiles_color_and_material_batches() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_style_parts(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "partIds": ["crate-1", "crate-2"],
+                "color": "#c8963c"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let expected_batch = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [
+                {"type": "set-part", "partId": "crate-1", "baseColor": [200, 150, 60, 255]},
+                {"type": "set-part", "partId": "crate-2", "baseColor": [200, 150, 60, 255]}
+            ]
+        });
+        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&expected_batch));
+        let value = structured(&result);
+        assert_eq!(value["style"]["kind"], "color");
+        assert_eq!(value["style"]["commands"], 2);
+        assert_eq!(value["style"]["counts"], json!({"parts": 3, "faces": 1}));
+        assert_eq!(text_of(&result), compact_json(value));
+
+        let group_transport = Arc::new(RecordingTransport::default());
+        let group_server =
+            SceneServer::with_profile(group_transport.clone(), CatalogProfile::Compact);
+        let group = dispatch_style_parts(
+            &group_server,
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "groupId": "group-cargo",
+                "includeDescendants": true,
+                "color": [10, 20, 30, 255]
+            }),
+        )
+        .await;
+        assert_eq!(group.is_error, Some(false));
+        assert_eq!(
+            group_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [{
+                    "type": "recolor-faces",
+                    "selector": {"groupId": "group-cargo", "includeDescendants": true},
+                    "color": [10, 20, 30, 255]
+                }]
+            }))
+        );
+
+        let face_ref_transport = Arc::new(RecordingTransport::default());
+        let face_ref_server =
+            SceneServer::with_profile(face_ref_transport.clone(), CatalogProfile::Compact);
+        let face_ref = dispatch_style_parts(
+            &face_ref_server,
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "faceRefs": [{"partId": "crate-1", "name": "front"}],
+                "color": "#ffffff"
+            }),
+        )
+        .await;
+        assert_eq!(face_ref.is_error, Some(false));
+        assert_eq!(
+            face_ref_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {
+                        "type": "make-face-paintable",
+                        "faceRef": {"partId": "crate-1", "name": "front"}
+                    },
+                    {
+                        "type": "fill-face",
+                        "faceRef": {"partId": "crate-1", "name": "front"},
+                        "color": [255, 255, 255, 255]
+                    }
+                ]
+            }))
+        );
+
+        // Named material create + assignment on repeated explicit parts.
+        let material_transport = Arc::new(RecordingTransport::default());
+        let material_server =
+            SceneServer::with_profile(material_transport.clone(), CatalogProfile::Compact);
+        let created = dispatch_style_parts(
+            &material_server,
+            json!({
+                "baseRevision": 7,
+                "style": "material",
+                "materialAction": "create",
+                "materialId": "mat-trim",
+                "materialName": "Trim",
+                "color": "#2d3138",
+                "partIds": ["crate-1", "crate-2"]
+            }),
+        )
+        .await;
+        assert_eq!(created.is_error, Some(false));
+        assert_eq!(
+            material_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {
+                        "type": "create-material",
+                        "materialId": "mat-trim",
+                        "name": "Trim",
+                        "color": [45, 49, 56, 255]
+                    },
+                    {
+                        "type": "assign-material",
+                        "selector": {"partId": "crate-1"},
+                        "materialId": "mat-trim"
+                    },
+                    {
+                        "type": "assign-material",
+                        "selector": {"partId": "crate-2"},
+                        "materialId": "mat-trim"
+                    }
+                ]
+            }))
+        );
+        let created_value = structured(&created);
+        assert_eq!(created_value["style"]["kind"], "material");
+        assert_eq!(created_value["style"]["commands"], 3);
+
+        // Named material reuse assigns without creating or updating.
+        let reuse_transport = Arc::new(RecordingTransport::default());
+        let reuse_server =
+            SceneServer::with_profile(reuse_transport.clone(), CatalogProfile::Compact);
+        let reused = dispatch_style_parts(
+            &reuse_server,
+            json!({
+                "baseRevision": 7,
+                "style": "material",
+                "materialId": "mat-trim",
+                "partIds": ["crate-3"]
+            }),
+        )
+        .await;
+        assert_eq!(reused.is_error, Some(false));
+        assert_eq!(
+            reuse_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [{
+                    "type": "assign-material",
+                    "selector": {"partId": "crate-3"},
+                    "materialId": "mat-trim"
+                }]
+            }))
+        );
+
+        // Material update patches then assigns named faces by stored ids.
+        let update_transport = Arc::new(RecordingTransport::default());
+        let update_server =
+            SceneServer::with_profile(update_transport.clone(), CatalogProfile::Compact);
+        let updated = dispatch_style_parts(
+            &update_server,
+            json!({
+                "baseRevision": 7,
+                "style": "material",
+                "materialAction": "update",
+                "materialId": "mat-trim",
+                "materialName": "Trim Paint",
+                "color": [90, 100, 110, 255],
+                "faceIds": ["crate-1-face-front"]
+            }),
+        )
+        .await;
+        assert_eq!(updated.is_error, Some(false));
+        assert_eq!(
+            update_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {
+                        "type": "update-material",
+                        "materialId": "mat-trim",
+                        "name": "Trim Paint",
+                        "color": [90, 100, 110, 255]
+                    },
+                    {
+                        "type": "assign-material",
+                        "selector": {"faceIds": ["crate-1-face-front"]},
+                        "materialId": "mat-trim"
+                    }
+                ]
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_style_parts_compiles_mapped_paint_and_detail_batches() {
+        // Stripes on initially unmapped faceIds plan make-face-paintable first.
+        let stripe_transport = Arc::new(RecordingTransport::default());
+        let stripe_server =
+            SceneServer::with_profile(stripe_transport.clone(), CatalogProfile::Compact);
+        let stripes = dispatch_style_parts(
+            &stripe_server,
+            json!({
+                "baseRevision": 7,
+                "style": "stripes",
+                "faceIds": ["crate-1-face-front"],
+                "palette": ["#c8963c", [45, 49, 56, 255]],
+                "direction": {"x": 0, "y": 1, "z": 0},
+                "period": 0.5
+            }),
+        )
+        .await;
+        assert_eq!(stripes.is_error, Some(false));
+        assert_eq!(
+            stripe_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {"type": "make-face-paintable", "faceId": "crate-1-face-front"},
+                    {
+                        "type": "paint-stripes",
+                        "selector": {"faceIds": ["crate-1-face-front"]},
+                        "direction": {"x": 0.0, "y": 1.0, "z": 0.0},
+                        "colors": [[200, 150, 60, 255], [45, 49, 56, 255]],
+                        "period": 0.5
+                    }
+                ]
+            }))
+        );
+
+        let gradient_transport = Arc::new(RecordingTransport::default());
+        let gradient_server =
+            SceneServer::with_profile(gradient_transport.clone(), CatalogProfile::Compact);
+        let gradient = dispatch_style_parts(
+            &gradient_server,
+            json!({
+                "baseRevision": 7,
+                "style": "gradient",
+                "faceIds": ["crate-1-face-front", "crate-1-face-top"],
+                "palette": ["#000000", "#ffffff"]
+            }),
+        )
+        .await;
+        assert_eq!(gradient.is_error, Some(false));
+        assert_eq!(
+            gradient_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {"type": "make-face-paintable", "faceId": "crate-1-face-front"},
+                    {"type": "make-face-paintable", "faceId": "crate-1-face-top"},
+                    {
+                        "type": "paint-gradient",
+                        "selector": {"faceIds": ["crate-1-face-front", "crate-1-face-top"]},
+                        "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                        "stops": [
+                            {"offset": 0.0, "color": [0, 0, 0, 255]},
+                            {"offset": 1.0, "color": [255, 255, 255, 255]}
+                        ]
+                    }
+                ]
+            }))
+        );
+
+        // Pattern with named faces maps then paints each named target.
+        let pattern_transport = Arc::new(RecordingTransport::default());
+        let pattern_server =
+            SceneServer::with_profile(pattern_transport.clone(), CatalogProfile::Compact);
+        let pattern = dispatch_style_parts(
+            &pattern_server,
+            json!({
+                "baseRevision": 7,
+                "style": "pattern",
+                "faceRefs": [{"partId": "crate-1", "name": "front"}],
+                "pattern": "window-grid",
+                "color": "#c8963c",
+                "columns": 3,
+                "rows": 2
+            }),
+        )
+        .await;
+        assert_eq!(pattern.is_error, Some(false));
+        assert_eq!(
+            pattern_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {
+                        "type": "make-face-paintable",
+                        "faceRef": {"partId": "crate-1", "name": "front"}
+                    },
+                    {
+                        "type": "paint-pattern",
+                        "faceRef": {"partId": "crate-1", "name": "front"},
+                        "pattern": "window-grid",
+                        "color": [200, 150, 60, 255],
+                        "columns": 3,
+                        "rows": 2
+                    }
+                ]
+            }))
+        );
+
+        let panels_transport = Arc::new(RecordingTransport::default());
+        let panels_server =
+            SceneServer::with_profile(panels_transport.clone(), CatalogProfile::Compact);
+        let panels = dispatch_style_parts(
+            &panels_server,
+            json!({
+                "baseRevision": 7,
+                "style": "panels",
+                "faceIds": ["crate-1-face-front"],
+                "palette": ["#a0a0a0", "#404040"],
+                "seed": 19,
+                "density": 0.5,
+                "pitch": 16
+            }),
+        )
+        .await;
+        assert_eq!(panels.is_error, Some(false));
+        assert_eq!(
+            panels_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {"type": "make-face-paintable", "faceId": "crate-1-face-front"},
+                    {
+                        "type": "industrial-panels",
+                        "selector": {"faceIds": ["crate-1-face-front"]},
+                        "seed": 19,
+                        "density": 0.5,
+                        "palette": [[160, 160, 160, 255], [64, 64, 64, 255]],
+                        "pitch": 16
+                    }
+                ]
+            }))
+        );
+
+        let detail_transport = Arc::new(RecordingTransport::default());
+        let detail_server =
+            SceneServer::with_profile(detail_transport.clone(), CatalogProfile::Compact);
+        let detail = dispatch_style_parts(
+            &detail_server,
+            json!({
+                "baseRevision": 7,
+                "style": "detail",
+                "faceIds": ["crate-1-face-front"],
+                "preset": "vent",
+                "outputGroupId": "detail-group",
+                "idPrefix": "detail",
+                "seed": 19,
+                "density": 0.12,
+                "maxCount": 8,
+                "scale": 1,
+                "clearance": 0.1,
+                "color": "#c8963c"
+            }),
+        )
+        .await;
+        assert_eq!(detail.is_error, Some(false));
+        assert_eq!(
+            detail_transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [{
+                    "type": "detail-preset",
+                    "preset": "vent",
+                    "groupId": "detail-group",
+                    "idPrefix": "detail",
+                    "seed": 19,
+                    "density": 0.12,
+                    "maxCount": 8,
+                    "scale": 1.0,
+                    "clearance": 0.1,
+                    "baseColor": [200, 150, 60, 255],
+                    "faceIds": ["crate-1-face-front"]
+                }]
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_style_parts_rejects_invalid_arguments_without_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let too_many: Vec<String> = (0..33).map(|index| format!("face-{index}")).collect();
+        let cases = [
+            (
+                json!({"baseRevision": 7, "style": "color", "color": "#ffffff"}),
+                "target",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "color",
+                    "partIds": ["crate-1"],
+                    "faceIds": ["crate-1-face-front"],
+                    "color": "#ffffff"
+                }),
+                "target",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "color",
+                    "partIds": ["crate-1"],
+                    "includeDescendants": true,
+                    "color": "#ffffff"
+                }),
+                "includeDescendants",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "secret-style",
+                    "partIds": ["crate-1"]
+                }),
+                "style",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "color",
+                    "partIds": ["crate-1"],
+                    "color": "not-a-colour-secret"
+                }),
+                "color",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "stripes",
+                    "faceIds": too_many,
+                    "palette": ["#000000", "#ffffff"],
+                    "period": 0.5
+                }),
+                "faceIds",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "stripes",
+                    "faceIds": ["crate-1-face-front"],
+                    "palette": ["#000000"],
+                    "period": 0.5
+                }),
+                "palette",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "stripes",
+                    "faceIds": ["crate-1-face-front"],
+                    "palette": ["#000000", "#ffffff"],
+                    "period": 0
+                }),
+                "period",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "gradient",
+                    "partIds": ["crate-1"],
+                    "palette": ["#000000", "#ffffff"]
+                }),
+                "target",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "material",
+                    "materialId": "mat-trim",
+                    "materialName": "Trim",
+                    "partIds": ["crate-1"]
+                }),
+                "materialAction",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "material",
+                    "materialAction": "create",
+                    "materialId": "mat-trim",
+                    "color": "#ffffff",
+                    "partIds": ["crate-1"]
+                }),
+                "materialName",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "material",
+                    "materialId": "mat-trim",
+                    "faceRefs": [{"partId": "crate-1", "name": "front"}]
+                }),
+                "faceRefs",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "pattern",
+                    "faceIds": ["crate-1-face-front"],
+                    "pattern": "secret-pattern",
+                    "color": "#ffffff"
+                }),
+                "pattern",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "detail",
+                    "partIds": ["crate-1"],
+                    "preset": "vent",
+                    "outputGroupId": "detail-group",
+                    "idPrefix": "detail",
+                    "seed": 1,
+                    "density": 0
+                }),
+                "density",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "detail",
+                    "faceRefs": [{"partId": "crate-1", "name": "front"}],
+                    "preset": "vent",
+                    "outputGroupId": "detail-group",
+                    "idPrefix": "detail",
+                    "seed": 1,
+                    "density": 0.5
+                }),
+                "faceRefs",
+            ),
+            (
+                json!({
+                    "baseRevision": -1,
+                    "style": "color",
+                    "partIds": ["crate-1"],
+                    "color": "#ffffff"
+                }),
+                "baseRevision",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "style": "color",
+                    "partIds": ["crate-1"],
+                    "color": "#ffffff",
+                    "secret-field": "secret-value"
+                }),
+                "arguments",
+            ),
+        ];
+        for (arguments, path) in cases {
+            let result = dispatch_style_parts(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments", "{arguments}");
+            assert_eq!(value["details"]["path"], path, "{arguments}");
+            let text = text_of(&result);
+            assert!(!text.contains("secret"), "no input echo in {text}");
+        }
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "pre-apply rejections never forward a batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_style_parts_forwards_native_validation_failure_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let locked = json!({
+            "ok": false,
+            "code": "invalid-batch",
+            "revision": 7,
+            "issues": [{
+                "code": "part-locked",
+                "path": "commands[0].partId",
+                "commandIndex": 0,
+                "field": "partId",
+                "message": "part \"crate-1\" is locked"
+            }]
+        });
+        *transport.reply.lock().unwrap() = Some(locked.clone());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_style_parts(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "partIds": ["crate-1"],
+                "color": "#ffffff"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result), &locked);
+        assert_eq!(text_of(&result), compact_json(&locked));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["commands"][0]["partId"], "crate-1");
+
+        *transport.reply.lock().unwrap() = Some(json_of(STALE));
+        let stale = dispatch_style_parts(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "partIds": ["crate-1"],
+                "color": "#ffffff"
+            }),
+        )
+        .await;
+        assert_eq!(stale.is_error, Some(true));
+        let stale_value = structured(&stale);
+        assert_eq!(stale_value["code"], "stale-revision");
+        assert_eq!(stale_value["path"], "baseRevision");
+        assert!(stale_value["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("inspect_scene"));
+        assert!(stale_value.get("style").is_none());
+    }
+
     #[tokio::test]
     async fn compact_only_create_part_and_assemble_are_hidden_from_full_dispatch() {
         let transport = Arc::new(RecordingTransport::default());
@@ -14065,6 +14802,22 @@ mod tests {
             .await
             .unwrap_err();
         assert!(assemble.message.contains("unknown tool"));
+        let style_parts = server
+            .dispatch(
+                STYLE_PARTS,
+                json!({
+                    "baseRevision": 7,
+                    "style": "color",
+                    "partIds": ["part-1"],
+                    "color": [255, 255, 255, 255]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(style_parts.message.contains("unknown tool"));
         assert!(transport.batch.lock().unwrap().is_none());
     }
 
@@ -14652,6 +15405,24 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("unknown tool"));
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        let style_error = server
+            .dispatch(
+                STYLE_PARTS,
+                json!({
+                    "baseRevision": 7,
+                    "style": "color",
+                    "partIds": ["part-box"],
+                    "color": "#ffffff"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(style_error.message.contains("unknown tool"));
         assert!(transport.batch.lock().unwrap().is_none());
     }
 }

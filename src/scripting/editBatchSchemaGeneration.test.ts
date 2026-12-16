@@ -280,6 +280,7 @@ describe('generated MCP apply_edits schema', () => {
       'create_part',
       'repeat',
       'assemble',
+      'style_parts',
       'render_preview',
       'inspect_object',
     ])
