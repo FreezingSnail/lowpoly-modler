@@ -189,9 +189,9 @@ array, for example in `opencode.json`:
 ```
 
 The compact catalog advertises the same thirteen shared tool names and
-annotations plus one compact-only `create_part` adapter (14 tools total) with
-concise inline `inputSchema` objects and one minimal request in each tool's
-`examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host
+annotations plus compact-only `create_part` and `style_parts` adapters (15
+tools total) with concise inline `inputSchema` objects and one minimal request
+in each tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host
 that drops nested schema combinators can still see the required edit fields
 (`dslVersion`, `baseRevision`, `commands`), the inline `type` command enum (all
 121 generated command types), and a valid sample batch. It keeps
@@ -204,11 +204,16 @@ an inspected `baseRevision`, stable `partId`, primitive, actual local
 `dimensions` in meters, optional parent/position, explicit Euler
 `rotationDegrees`/`rotationOrder`, `name` and hex or RGBA `color`; it compiles
 to one atomic native `add-part` plus `set-dimensions` batch forwarded through
-the same transport and planner. The full profile stays at thirteen tools. The
-compact schemas are host hints only: the sidecar forwards batches unchanged
-and native editor validation remains authoritative, so unknown fields, unsafe
-batches, duplicate ids and stale revisions are rejected exactly as in the full
-profile.
+the same transport and planner. The compact-only `style_parts` tool applies
+solid colour, named material reuse/create/update, mapped gradient/stripes/
+pattern/panels and seeded detail presets to explicit part ids, a scoped group
+or face ids/refs using a reusable `palette`; mapped paint plans
+`make-face-paintable` plus the paint command in one atomic batch, and success
+adds bounded affected counts while native issues stay authoritative. The full
+profile stays at thirteen tools. The compact schemas are host hints only: the
+sidecar forwards batches unchanged and native editor validation remains
+authoritative, so unknown fields, unsafe batches, duplicate ids and stale
+revisions are rejected exactly as in the full profile.
 
 Measured `tools/list` wire bytes (UTF-8 bytes of the complete JSON-RPC response
 line without the trailing newline, measured over stdio):
@@ -216,9 +221,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 21,290 | −337,764 bytes (−94.07%) |
+| compact | 26,289 | −332,765 bytes (−92.68%) |
 
-The compact catalog artifact itself is 38,873 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 47,894 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

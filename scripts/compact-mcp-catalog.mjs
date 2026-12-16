@@ -214,6 +214,164 @@ function createPartSchema(primitiveKinds) {
   }
 }
 
+function colorValue(description) {
+  return {
+    type: ['string', 'array'],
+    pattern: '^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$',
+    minItems: 4,
+    maxItems: 4,
+    items: { type: 'integer', minimum: 0, maximum: 255 },
+    description,
+  }
+}
+
+function stylePartsSchema() {
+  const stableId = string({
+    maxLength: 128,
+    pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+  })
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['baseRevision', 'style'],
+    properties: {
+      baseRevision: int({
+        description: 'Revision from inspect_scene; stale pins reject unchanged.',
+      }),
+      style: {
+        type: 'string',
+        enum: [
+          'color',
+          'material',
+          'gradient',
+          'stripes',
+          'pattern',
+          'panels',
+          'detail',
+        ],
+        description:
+          'color (solid), material (named reuse/create/update), gradient/stripes/pattern/panels (mapped paint), or detail (seeded detail-preset geometry).',
+      },
+      partIds: stringList({
+        minItems: 1,
+        maxItems: 32,
+        description: 'Explicit stored part ids (1-32). Exactly one target selector.',
+      }),
+      groupId: string({
+        description: 'Scoped group id; exactly one target selector.',
+      }),
+      includeDescendants: {
+        type: 'boolean',
+        description:
+          'With groupId only: include parts in descendant groups (default false).',
+      },
+      faceIds: stringList({
+        minItems: 1,
+        maxItems: 32,
+        description: 'Explicit stored face ids (1-32); required target for mapped paint except faceRefs.',
+      }),
+      faceRefs: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 32,
+        description: 'Named primitive faces {partId,name} (1-32).',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['partId', 'name'],
+          properties: {
+            partId: string({ description: 'Stored part id.' }),
+            name: string({
+              maxLength: 128,
+              description: 'Primitive face suffix such as front, top, side-0.',
+            }),
+          },
+        },
+      },
+      color: colorValue(
+        'Single colour as hex #rgb/#rgba/#rrggbb/#rrggbbaa or [r,g,b,a] 0-255.',
+      ),
+      palette: {
+        type: 'array',
+        minItems: 2,
+        maxItems: 32,
+        description:
+          'Reusable palette of 2-32 colours used by gradient (evenly spaced stops), stripes, and panels.',
+        items: colorValue(
+          'Palette entry: hex string or [r,g,b,a] integers 0-255.',
+        ),
+      },
+      direction: vec3(
+        'Paint axis {x,y,z} for gradient/stripes; defaults to {x:1,y:0,z:0}.',
+      ),
+      period: number({
+        exclusiveMinimum: 0,
+        maximum: 1,
+        description: 'Stripe width in u units (0,1].',
+      }),
+      phase: number({
+        minimum: 0,
+        exclusiveMaximum: 1,
+        description: 'Stripe phase in [0,1), default 0.',
+      }),
+      pattern: {
+        type: 'string',
+        enum: ['window-grid', 'vent', 'grille', 'hazard-bands', 'dotted-lights'],
+        description: 'Native paint-pattern kind.',
+      },
+      columns: int({ minimum: 1, maximum: 64 }),
+      rows: int({ minimum: 1, maximum: 64 }),
+      pitch: int({ minimum: 1, maximum: 1024 }),
+      width: int({ minimum: 1, maximum: 1024 }),
+      axis: { type: 'string', enum: ['horizontal', 'vertical'] },
+      border: { type: 'boolean' },
+      cross: { type: 'boolean' },
+      materialId: string({
+        maxLength: 128,
+        description: 'Stable id for create, stored id for reuse/update.',
+      }),
+      materialName: string({
+        maxLength: 120,
+        description: 'Material display name; required for create.',
+      }),
+      materialAction: {
+        type: 'string',
+        enum: ['reuse', 'create', 'update'],
+        description: 'Material action; defaults to reuse (assign existing material).',
+      },
+      preset: {
+        type: 'string',
+        enum: ['vent', 'access-cover', 'machinery', 'conduit'],
+        description: 'Native detail-preset kind.',
+      },
+      outputGroupId: stableId,
+      idPrefix: stableId,
+      seed: int({
+        maximum: 4294967295,
+        description: 'Unsigned 32-bit seed for panels/detail.',
+      }),
+      density: number({
+        minimum: 0,
+        maximum: 4096,
+        description: 'Panels use 0..1; detail presets use greater than 0 up to 4096.',
+      }),
+      maxCount: int({ minimum: 1, maximum: 256 }),
+      scale: number({ exclusiveMinimum: 0, maximum: 1000 }),
+      clearance: number({ minimum: 0 }),
+    },
+    examples: [
+      {
+        baseRevision: 7,
+        style: 'stripes',
+        faceIds: ['crate-1-face-front'],
+        palette: ['#c8963c', '#2d3138'],
+        direction: { x: 0, y: 1, z: 0 },
+        period: 0.5,
+      },
+    ],
+  }
+}
+
 function compactOnlyToolSchemas(primitiveKinds) {
   return {
     create_part: {
@@ -227,6 +385,18 @@ function compactOnlyToolSchemas(primitiveKinds) {
         openWorldHint: false,
       },
       inputSchema: createPartSchema(primitiveKinds),
+    },
+    style_parts: {
+      title: 'Style parts, faces, materials and detail',
+      description:
+        'Apply solid colour, named material reuse/create/update, mapped gradient/stripes/pattern/panels, or seeded detail presets to explicit partIds, a scoped groupId or faceIds/faceRefs. Palette is reusable; mapped paint plans make-face-paintable plus paint in one atomic batch. Native validation, locks, atlas limits and Undo stay authoritative; reports bounded affected counts.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: stylePartsSchema(),
     },
   }
 }

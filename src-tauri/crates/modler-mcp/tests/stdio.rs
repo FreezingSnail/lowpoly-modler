@@ -1191,6 +1191,48 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     assert!(create_schema["examples"][0]["dimensions"].is_object());
     assert_eq!(create_schema["examples"][0]["partId"], "crate-1");
 
+    let style_parts = tools
+        .iter()
+        .find(|tool| tool["name"] == "style_parts")
+        .expect("compact catalog advertises style_parts");
+    let style_schema = &style_parts["inputSchema"];
+    assert!(style_schema.get("$ref").is_none());
+    assert!(style_schema.get("oneOf").is_none());
+    assert!(style_schema.get("anyOf").is_none());
+    assert!(style_schema.get("$defs").is_none());
+    assert_eq!(style_schema["required"], json!(["baseRevision", "style"]));
+    assert_eq!(
+        style_schema["properties"]["style"]["enum"],
+        json!(["color", "material", "gradient", "stripes", "pattern", "panels", "detail"])
+    );
+    for field in [
+        "baseRevision",
+        "style",
+        "partIds",
+        "groupId",
+        "includeDescendants",
+        "faceIds",
+        "faceRefs",
+        "color",
+        "palette",
+        "direction",
+        "period",
+        "phase",
+        "pattern",
+        "materialId",
+        "materialName",
+        "materialAction",
+        "preset",
+        "outputGroupId",
+        "idPrefix",
+        "seed",
+        "density",
+    ] {
+        assert!(style_schema["properties"][field].is_object(), "{field}");
+    }
+    assert_eq!(style_schema["examples"][0]["style"], "stripes");
+    assert!(style_schema["examples"][0]["faceIds"].is_array());
+
     let inspect = client.call_tool("inspect_scene", json!({}));
     assert_eq!(inspect["isError"], true);
     assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
@@ -1216,6 +1258,15 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
                 "partId": "crate-1",
                 "primitive": "box",
                 "dimensions": { "x": 1, "y": 1, "z": 1 }
+            }),
+        ),
+        (
+            "style_parts",
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "partIds": ["crate-1"],
+                "color": "#c8963c"
             }),
         ),
     ] {
@@ -1246,7 +1297,250 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         .as_str()
         .unwrap()
         .contains("123.456"));
+    let bad_targets = client.call_tool(
+        "style_parts",
+        json!({
+            "baseRevision": 7,
+            "style": "gradient",
+            "partIds": ["crate-1"],
+            "palette": ["#000000", "#ffffff"]
+        }),
+    );
+    assert_eq!(bad_targets["isError"], true);
+    assert_eq!(
+        bad_targets["structuredContent"]["code"],
+        "invalid-arguments"
+    );
+    assert_eq!(
+        bad_targets["structuredContent"]["details"]["path"],
+        "target"
+    );
     client.finish();
+}
+
+#[test]
+fn compact_style_parts_serves_valid_shapes_over_fixture_transport() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-success.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let success = fixture("apply-success-result.json");
+    let cases = [
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "partIds": ["crate-1", "crate-2"],
+                "color": "#c8963c"
+            }),
+            "color",
+            2,
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "material",
+                "materialAction": "create",
+                "materialId": "mat-trim",
+                "materialName": "Trim",
+                "color": "#2d3138",
+                "faceIds": ["crate-1-face-front"]
+            }),
+            "material",
+            2,
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "stripes",
+                "faceIds": ["crate-1-face-front", "crate-1-face-top"],
+                "palette": ["#c8963c", "#2d3138"],
+                "period": 0.5
+            }),
+            "stripes",
+            3,
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "pattern",
+                "faceRefs": [{"partId": "crate-1", "name": "front"}],
+                "pattern": "window-grid",
+                "color": "#c8963c",
+                "columns": 2
+            }),
+            "pattern",
+            2,
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "detail",
+                "faceIds": ["crate-1-face-front"],
+                "preset": "vent",
+                "outputGroupId": "detail-group",
+                "idPrefix": "detail",
+                "seed": 19,
+                "density": 0.12
+            }),
+            "detail",
+            1,
+        ),
+    ];
+    for (arguments, kind, commands) in cases {
+        let result = client.call_tool("style_parts", arguments.clone());
+        assert_eq!(result["isError"], false, "{arguments}");
+        let structured = &result["structuredContent"];
+        assert_eq!(structured["ok"], success["ok"], "{arguments}");
+        assert_eq!(structured["revision"], success["revision"], "{arguments}");
+        assert_eq!(structured["affected"], success["affected"], "{arguments}");
+        assert_eq!(structured["label"], success["label"], "{arguments}");
+        assert_eq!(structured["style"]["kind"], kind, "{arguments}");
+        assert_eq!(structured["style"]["commands"], commands, "{arguments}");
+        assert_eq!(
+            structured["style"]["counts"],
+            json!({"parts": 3, "faces": 1}),
+            "{arguments}"
+        );
+        assert_text_matches_structured(&result);
+    }
+
+    // Invalid request shapes reject before forwarding; the fixture transport
+    // would otherwise have returned success.
+    for (arguments, path) in [
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "color": "#ffffff"
+            }),
+            "target",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "material",
+                "materialId": "mat-trim",
+                "materialName": "Trim",
+                "faceIds": ["crate-1-face-front"]
+            }),
+            "materialAction",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "stripes",
+                "faceIds": ["crate-1-face-front"],
+                "palette": ["#000000", "#ffffff"],
+                "period": 0
+            }),
+            "period",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "style": "detail",
+                "faceIds": ["crate-1-face-front"],
+                "preset": "unknown-preset",
+                "outputGroupId": "detail-group",
+                "idPrefix": "detail",
+                "seed": 1,
+                "density": 0.5
+            }),
+            "preset",
+        ),
+    ] {
+        let result = client.call_tool("style_parts", arguments.clone());
+        assert_eq!(result["isError"], true, "{arguments}");
+        assert_eq!(
+            result["structuredContent"]["code"], "invalid-arguments",
+            "{arguments}"
+        );
+        assert_eq!(
+            result["structuredContent"]["details"]["path"], path,
+            "{arguments}"
+        );
+        assert_text_matches_structured(&result);
+    }
+    client.finish();
+}
+
+#[test]
+fn compact_style_parts_preserves_native_stale_locked_and_invalid_errors() {
+    let mut stale = McpClient::spawn_profile(
+        Some("transport-stale.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    stale.initialize();
+    let stale_result = stale.call_tool(
+        "style_parts",
+        json!({
+            "baseRevision": 7,
+            "style": "color",
+            "partIds": ["crate-1"],
+            "color": "#ffffff"
+        }),
+    );
+    assert_eq!(stale_result["isError"], true);
+    assert_eq!(stale_result["structuredContent"]["code"], "stale-revision");
+    assert_eq!(stale_result["structuredContent"]["revision"], 9);
+    assert_eq!(stale_result["structuredContent"]["path"], "baseRevision");
+    assert!(stale_result["structuredContent"].get("style").is_none());
+    assert_text_matches_structured(&stale_result);
+    stale.finish();
+
+    let mut locked = McpClient::spawn_profile(
+        Some("transport-style-locked.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    locked.initialize();
+    let locked_result = locked.call_tool(
+        "style_parts",
+        json!({
+            "baseRevision": 7,
+            "style": "color",
+            "partIds": ["crate-1"],
+            "color": "#ffffff"
+        }),
+    );
+    assert_eq!(locked_result["isError"], true);
+    let expected = fixture("apply-style-locked-result.json");
+    assert_eq!(locked_result["structuredContent"], expected);
+    assert_eq!(
+        locked_result["structuredContent"]["issues"][0]["code"],
+        "part-locked"
+    );
+    assert_eq!(
+        locked_result["structuredContent"]["issues"][0]["path"],
+        "commands[0].partId"
+    );
+    assert_text_matches_structured(&locked_result);
+    locked.finish();
+
+    let mut invalid = McpClient::spawn_profile(
+        Some("transport-invalid.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    invalid.initialize();
+    let invalid_result = invalid.call_tool(
+        "style_parts",
+        json!({
+            "baseRevision": 7,
+            "style": "color",
+            "partIds": ["crate-1"],
+            "color": "#ffffff"
+        }),
+    );
+    assert_eq!(invalid_result["isError"], true);
+    let expected = fixture("apply-invalid-result.json");
+    assert_eq!(invalid_result["structuredContent"], expected);
+    assert_text_matches_structured(&invalid_result);
+    invalid.finish();
 }
 
 #[test]
