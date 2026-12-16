@@ -47,7 +47,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::{APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA, MCP_PROTOCOL_VERSION, SCENE_TOOLS_SCHEMA};
+use crate::{
+    BuildIdentity, APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA, BUILD_IDENTITY_META_KEY,
+    MCP_PROTOCOL_VERSION, SCENE_TOOLS_SCHEMA,
+};
 
 /// Default overall wall-clock deadline for one diagnostic run.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -236,6 +239,8 @@ pub struct Remediation {
 pub struct ExpectedContract {
     pub tool_names: Vec<String>,
     pub apply_edits_schema: Value,
+    /// Canonical FNV-1a fingerprint of the full advertised tool catalog.
+    pub catalog_fingerprint: String,
     /// `embedded` or `checkout`.
     pub source: String,
 }
@@ -247,6 +252,7 @@ impl ExpectedContract {
             .expect("checked-in scene tool schema must parse");
         let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
             .expect("checked-in generated apply_edits schema must parse");
+        let catalog_fingerprint = schema_fingerprint(&catalog);
         Self {
             tool_names: catalog_tool_names(&catalog)
                 .expect("embedded scene tool catalog must list tool names"),
@@ -254,6 +260,7 @@ impl ExpectedContract {
                 .get("inputSchema")
                 .cloned()
                 .expect("embedded generated apply_edits schema must have an inputSchema"),
+            catalog_fingerprint,
             source: "embedded".to_owned(),
         }
     }
@@ -288,9 +295,11 @@ impl ExpectedContract {
                 });
             }
         }
+        let catalog_fingerprint = schema_fingerprint(&catalog);
         Ok(Self {
             tool_names,
             apply_edits_schema,
+            catalog_fingerprint,
             source: "checkout".to_owned(),
         })
     }
@@ -347,6 +356,14 @@ pub struct DiagnosticReport {
     pub server_version: Option<String>,
     /// `protocolVersion` from the initialize result, if present.
     pub protocol_version: Option<String>,
+    /// Validated build identity from initialize `_meta`, when published.
+    pub helper_build_identity: Option<BuildIdentity>,
+    /// Expected canonical catalog fingerprint from the intended build artifact.
+    pub expected_catalog_fingerprint: String,
+    /// `match` | `drift` | `missing` | `malformed`.
+    pub identity_status: String,
+    /// Static or validated identity explanation when identity is not a match.
+    pub identity_diagnostic: Option<String>,
     /// Tool names the helper advertises via `tools/list`, sorted.
     pub advertised_tools: Vec<String>,
     /// Expected tool names from the intended build artifact, sorted.
@@ -781,6 +798,55 @@ pub fn remediation_for(helper: &Path) -> Remediation {
     }
 }
 
+#[derive(Debug)]
+enum IdentityObservation {
+    Present(BuildIdentity),
+    Missing,
+    Malformed,
+}
+
+fn valid_hex16(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    let valid = text.len() == 16
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    valid.then(|| text.to_owned())
+}
+
+fn valid_profile(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    matches!(text, "debug" | "release").then(|| text.to_owned())
+}
+
+/// Read identity from initialize metadata without echoing arbitrary helper
+/// strings: only bounded, validated tokens are retained.
+fn observe_build_identity(init: &Value) -> IdentityObservation {
+    let Some(meta) = init.get("_meta").and_then(Value::as_object) else {
+        return IdentityObservation::Missing;
+    };
+    let Some(raw) = meta.get(BUILD_IDENTITY_META_KEY) else {
+        return IdentityObservation::Missing;
+    };
+    let Some(object) = raw.as_object() else {
+        return IdentityObservation::Malformed;
+    };
+    let Some(build_id) = object.get("buildId").and_then(valid_hex16) else {
+        return IdentityObservation::Malformed;
+    };
+    let Some(profile) = object.get("profile").and_then(valid_profile) else {
+        return IdentityObservation::Malformed;
+    };
+    let Some(catalog_fingerprint) = object.get("catalogFingerprint").and_then(valid_hex16) else {
+        return IdentityObservation::Malformed;
+    };
+    IdentityObservation::Present(BuildIdentity {
+        build_id,
+        profile,
+        catalog_fingerprint,
+    })
+}
+
 /// Spawn `helper`, run initialize + paginated tools/list, and build the
 /// report. The child is always reaped before this returns (success or
 /// failure).
@@ -1006,6 +1072,7 @@ fn run_handshake(
         .get("protocolVersion")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let identity_observation = observe_build_identity(&init);
 
     write_frame(
         &mut stdin,
@@ -1077,7 +1144,7 @@ fn run_handshake(
     let expected: BTreeSet<String> = contract.tool_names.iter().cloned().collect();
     let expected_fp = schema_fingerprint(&contract.apply_edits_schema);
     let expected_capabilities = extract_capabilities(&contract.apply_edits_schema);
-    let (schema_status, advertised_fp, advertised_capabilities, mismatches, truncated) =
+    let (schema_status, advertised_fp, advertised_capabilities, mut mismatches, mut truncated) =
         match &advertised_apply_schema {
             // Tool advertised but carried no inputSchema object: drift, not missing.
             Some(schema) => {
@@ -1120,7 +1187,72 @@ fn run_handshake(
             ),
         };
     let missing_tools = set_diff(&expected, &advertised);
-    let compatible = missing_tools.is_empty() && schema_status == "match" && mismatches.is_empty();
+    let expected_catalog_fingerprint = contract.catalog_fingerprint.clone();
+    let (helper_build_identity, identity_status, identity_diagnostic) = match identity_observation {
+        IdentityObservation::Present(identity) => {
+            if identity.catalog_fingerprint == expected_catalog_fingerprint {
+                (Some(identity), "match".to_owned(), None)
+            } else {
+                let diagnostic = format!(
+                    "helper build identity catalog fingerprint {} differs from expected {}; \
+                     restage the helper",
+                    identity.catalog_fingerprint, expected_catalog_fingerprint
+                );
+                (Some(identity), "drift".to_owned(), Some(diagnostic))
+            }
+        }
+        IdentityObservation::Missing => (
+            None,
+            "missing".to_owned(),
+            Some(
+                "helper initialize metadata omitted build identity; restage the helper to \
+                 publish build identity"
+                    .to_owned(),
+            ),
+        ),
+        IdentityObservation::Malformed => (
+            None,
+            "malformed".to_owned(),
+            Some(
+                "helper initialize metadata has malformed build identity; restage the helper"
+                    .to_owned(),
+            ),
+        ),
+    };
+    if identity_status == "drift" {
+        if let Some(identity) = &helper_build_identity {
+            mismatches.insert(
+                0,
+                CapabilityMismatch {
+                    kind: "catalog-fingerprint".to_owned(),
+                    target: format!(
+                        "initialize._meta.{BUILD_IDENTITY_META_KEY}.catalogFingerprint"
+                    ),
+                    field: None,
+                    expected: expected_catalog_fingerprint.clone(),
+                    actual: identity.catalog_fingerprint.clone(),
+                },
+            );
+        }
+    } else if identity_status == "malformed" {
+        mismatches.insert(
+            0,
+            CapabilityMismatch {
+                kind: "invalid-build-identity".to_owned(),
+                target: format!("initialize._meta.{BUILD_IDENTITY_META_KEY}"),
+                field: None,
+                expected: "valid build identity".to_owned(),
+                actual: "malformed".to_owned(),
+            },
+        );
+    }
+    truncated |= mismatches.len() > MAX_MISMATCHES;
+    mismatches.truncate(MAX_MISMATCHES);
+    let identity_compatible = identity_status != "drift" && identity_status != "malformed";
+    let compatible = missing_tools.is_empty()
+        && schema_status == "match"
+        && mismatches.is_empty()
+        && identity_compatible;
     let host = opts.host_tools.as_ref().map(|provided| {
         let provided_set: BTreeSet<String> = provided.iter().cloned().collect();
         HostComparison {
@@ -1135,6 +1267,10 @@ fn run_handshake(
         server_name: Some(server_name),
         server_version,
         protocol_version,
+        helper_build_identity,
+        expected_catalog_fingerprint,
+        identity_status,
+        identity_diagnostic,
         advertised_tools: advertised.iter().cloned().collect(),
         expected_tools: expected.iter().cloned().collect(),
         missing_tools,
@@ -1175,6 +1311,27 @@ pub fn format_human(report: &DiagnosticReport) -> String {
     ));
     if let Some(version) = &report.protocol_version {
         out.push_str(&format!("protocol: {version}\n"));
+    }
+    match &report.helper_build_identity {
+        Some(identity) => {
+            out.push_str(&format!(
+                "helper build: {} (profile {})\n",
+                identity.build_id, identity.profile
+            ));
+            out.push_str(&format!(
+                "helper catalog fingerprint: {}\n",
+                identity.catalog_fingerprint
+            ));
+        }
+        None => out.push_str("helper build: (not published)\n"),
+    }
+    out.push_str(&format!(
+        "expected catalog fingerprint: {}\n",
+        report.expected_catalog_fingerprint
+    ));
+    out.push_str(&format!("build identity: {}\n", report.identity_status));
+    if let Some(diagnostic) = &report.identity_diagnostic {
+        out.push_str(&format!("build identity diagnostic: {diagnostic}\n"));
     }
     out.push_str(&format!(
         "advertised tools ({}): {}\n",
@@ -1488,6 +1645,63 @@ mod tests {
         assert_eq!(path, "inputSchema.$defs.loftProfile.properties.partId");
         assert_eq!(expected_value["$ref"], "#/$defs/stableId");
         assert_eq!(advertised_value, json!("(absent)"));
+    }
+
+    #[test]
+    fn constraint_only_schema_change_is_detected() {
+        let expected = expected_schema();
+        let mut stale = expected.clone();
+        stale["properties"]["dslVersion"]["const"] = json!(2);
+        assert_eq!(
+            extract_capabilities(&expected),
+            extract_capabilities(&stale),
+            "a constraint change adds no commands, fields or shape values"
+        );
+        let (mismatches, _) = compare_capabilities(&expected, &stale);
+        assert!(mismatches.is_empty());
+        assert_ne!(schema_fingerprint(&expected), schema_fingerprint(&stale));
+        let (path, expected_value, advertised_value) =
+            first_difference(&expected, &stale, "inputSchema").expect("schemas differ");
+        assert_eq!(path, "inputSchema.properties.dslVersion.const");
+        assert_eq!(expected_value, json!(1));
+        assert_eq!(advertised_value, json!(2));
+    }
+
+    #[test]
+    fn malformed_identity_metadata_keeps_only_validated_tokens() {
+        let missing = json!({"serverInfo": {"name": "legacy"}});
+        assert!(matches!(
+            observe_build_identity(&missing),
+            IdentityObservation::Missing
+        ));
+        let malformed = json!({
+            "_meta": {
+                BUILD_IDENTITY_META_KEY: {
+                    "buildId": "/Users/example/secret",
+                    "profile": "debug",
+                    "catalogFingerprint": "0123456789abcdef"
+                }
+            }
+        });
+        assert!(matches!(
+            observe_build_identity(&malformed),
+            IdentityObservation::Malformed
+        ));
+        let valid = json!({
+            "_meta": {
+                BUILD_IDENTITY_META_KEY: {
+                    "buildId": "0123456789abcdef",
+                    "profile": "debug",
+                    "catalogFingerprint": "fedcba9876543210"
+                }
+            }
+        });
+        let IdentityObservation::Present(identity) = observe_build_identity(&valid) else {
+            panic!("valid identity must parse");
+        };
+        assert_eq!(identity.build_id, "0123456789abcdef");
+        assert_eq!(identity.profile, "debug");
+        assert_eq!(identity.catalog_fingerprint, "fedcba9876543210");
     }
 
     #[test]

@@ -222,6 +222,49 @@ fn assert_text_matches_structured(result: &Value) {
 }
 
 #[test]
+fn initialize_publishes_stable_build_and_catalog_identity() {
+    let expected = modler_mcp::embedded_build_identity();
+    assert_eq!(expected.profile, modler_mcp::active_profile());
+
+    let mut first = McpClient::spawn(None);
+    let first_init = first.initialize();
+    let first_meta = &first_init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(first_meta["buildId"], expected.build_id);
+    assert_eq!(first_meta["profile"], expected.profile);
+    assert_eq!(
+        first_meta["catalogFingerprint"],
+        expected.catalog_fingerprint
+    );
+    assert_eq!(
+        first_init["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    for value in [
+        first_meta["buildId"].as_str().unwrap(),
+        first_meta["profile"].as_str().unwrap(),
+        first_meta["catalogFingerprint"].as_str().unwrap(),
+    ] {
+        assert!(!value.contains('/'), "identity leaks a path: {value}");
+        assert!(
+            !value.contains("lowpoly-modler-dtw"),
+            "identity leaks a ticket"
+        );
+    }
+    first.finish();
+
+    let mut second = McpClient::spawn(None);
+    let second_init = second.initialize();
+    assert_eq!(
+        second_init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY],
+        *first_meta,
+        "repeated helper starts publish identical identity"
+    );
+    let listed = second.request("tools/list", json!({}));
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 13);
+    second.finish();
+}
+
+#[test]
 fn detached_server_initializes_and_lists_tools() {
     let mut client = McpClient::spawn(None);
     let initialized = client.initialize();
@@ -913,10 +956,8 @@ fn busy_and_timeout_errors_are_outside_the_edit_result_shape() {
 
 #[test]
 fn oversized_inspection_keeps_stdio_usable() {
-    let path = std::env::temp_dir().join(format!(
-        "modler-large-inspect-{}.json",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("modler-large-inspect-{}.json", std::process::id()));
     let fixture = json!({
         "inspect": { "data": { "faces": "x".repeat(modler_scene_ipc::MAX_INSPECTION_RESPONSE_BYTES) }},
         "apply": { "data": { "ok": true, "revision": 1, "affected": {}}}

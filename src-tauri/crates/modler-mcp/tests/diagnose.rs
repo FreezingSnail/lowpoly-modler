@@ -10,8 +10,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use modler_mcp::diagnose::{
-    expected_schema_fingerprint, run_diagnostic, DiagnoseError, DiagnoseOptions,
+    expected_schema_fingerprint, format_human, run_diagnostic, DiagnoseError, DiagnoseOptions,
 };
+use modler_mcp::{active_profile, expected_catalog_fingerprint};
 use serde_json::Value;
 
 fn checkout_schema_dir() -> PathBuf {
@@ -83,6 +84,18 @@ fn full_real_helper_matches_expected_capabilities() {
     .expect("real helper answers the diagnostic handshake");
     assert_eq!(report.server_name.as_deref(), Some("lowpoly-modler"));
     assert!(report.server_version.is_some(), "server version reported");
+    let identity = report
+        .helper_build_identity
+        .as_ref()
+        .expect("real helper publishes build identity");
+    assert_eq!(identity.profile, active_profile());
+    assert_eq!(identity.catalog_fingerprint, expected_catalog_fingerprint());
+    assert_eq!(
+        report.expected_catalog_fingerprint,
+        expected_catalog_fingerprint()
+    );
+    assert_eq!(report.identity_status, "match");
+    assert!(report.identity_diagnostic.is_none());
     assert_eq!(
         report.advertised_tools, report.expected_tools,
         "helper advertises exactly the expected twelve tools"
@@ -282,6 +295,62 @@ fn stale_schema_fixture_is_drift_without_missing_tools() {
 }
 
 #[test]
+fn same_package_version_helpers_with_changed_schemas_are_distinguished() {
+    let first = run_diagnostic(&fixture("identity-a.sh"), &fast_opts()).unwrap();
+    let second = run_diagnostic(&fixture("identity-b.sh"), &fast_opts()).unwrap();
+    assert_eq!(first.server_version.as_deref(), Some("0.1.0"));
+    assert_eq!(second.server_version.as_deref(), Some("0.1.0"));
+    let first_identity = first.helper_build_identity.as_ref().expect("identity a");
+    let second_identity = second.helper_build_identity.as_ref().expect("identity b");
+    assert_ne!(first_identity.build_id, second_identity.build_id);
+    assert_ne!(
+        first_identity.catalog_fingerprint,
+        second_identity.catalog_fingerprint
+    );
+    assert_ne!(
+        first.advertised_schema_fingerprint, second.advertised_schema_fingerprint,
+        "constraint-only schema change changes the advertised fingerprint"
+    );
+    for report in [&first, &second] {
+        assert_eq!(report.identity_status, "drift");
+        assert!(report
+            .identity_diagnostic
+            .as_deref()
+            .unwrap()
+            .contains("catalog fingerprint"));
+        assert!(!report.matches_expected());
+        assert!(
+            report
+                .capability_mismatches
+                .iter()
+                .any(|mismatch| mismatch.kind == "catalog-fingerprint"),
+            "identity drift is surfaced even when capability lists are long"
+        );
+        let human = format_human(report);
+        assert!(human.contains("build identity: drift"));
+        assert!(human.contains("helper catalog fingerprint:"));
+    }
+}
+
+#[test]
+fn legacy_helper_without_identity_metadata_has_clear_diagnostic() {
+    let report = run_diagnostic(&fixture("legacy-identity-omitted.sh"), &fast_opts()).unwrap();
+    assert_eq!(report.server_version.as_deref(), Some("0.1.0"));
+    assert!(report.helper_build_identity.is_none());
+    assert_eq!(report.identity_status, "missing");
+    let diagnostic = report
+        .identity_diagnostic
+        .as_deref()
+        .expect("legacy omission is explained");
+    assert!(diagnostic.contains("initialize metadata omitted build identity"));
+    let human = format_human(&report);
+    assert!(human.contains("helper build: (not published)"));
+    assert!(human.contains("build identity: missing"));
+    assert!(human.contains("build identity diagnostic:"));
+    assert!(!diagnostic.contains('/'), "diagnostic must not leak paths");
+}
+
+#[test]
 fn missing_apply_edits_reports_missing_schema() {
     let report = run_diagnostic(&fixture("missing-apply.sh"), &fast_opts()).unwrap();
     assert_eq!(report.missing_tools, ["apply_edits"]);
@@ -409,6 +478,15 @@ fn cli_binary_exit_codes_and_json_shape() {
     assert_eq!(report["schemaStatus"], "match");
     assert_eq!(report["compatible"], true);
     assert_eq!(report["expectedSource"], "checkout");
+    assert_eq!(report["identityStatus"], "match");
+    assert_eq!(
+        report["expectedCatalogFingerprint"],
+        serde_json::json!(expected_catalog_fingerprint())
+    );
+    assert_eq!(
+        report["helperBuildIdentity"]["catalogFingerprint"],
+        serde_json::json!(expected_catalog_fingerprint())
+    );
     assert_eq!(report["remediation"], Value::Null);
     assert!(
         report["expectedCapabilities"]["commandCount"]

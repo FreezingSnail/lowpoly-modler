@@ -57,10 +57,12 @@ git. A clean checkout creates them on demand; staging or copy failures stop the
 build with a non-zero exit.
 
 After copying, staging runs `modler-mcp-diagnose` against the staged file with
-`--expected-schema-dir src-tauri/crates/modler-mcp/schema`, so a helper built
-from stale inputs fails with the precise command/field mismatch and the
-matching restage/restart instructions instead of silently shipping. To inspect
-an existing staged helper without rebuilding it:
+`--expected-schema-dir src-tauri/crates/modler-mcp/schema`. The diagnostic
+checks the helper's `initialize` build identity metadata (`buildId`, active
+profile and canonical `catalogFingerprint`) as well as the catalog schema, so a
+helper built from stale inputs fails with the precise command/field mismatch,
+identity drift and the matching restage/restart instructions instead of
+silently shipping. To inspect an existing staged helper without rebuilding it:
 
 ```sh
 npm run desktop:stage-mcp -- --check

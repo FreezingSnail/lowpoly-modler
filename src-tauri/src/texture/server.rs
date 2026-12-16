@@ -14,9 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::protocol::{
-    self, ClientMessage, ProtocolLimits, WelcomeTexture, PROTOCOL_PATH,
-};
+use super::protocol::{self, ClientMessage, ProtocolLimits, WelcomeTexture, PROTOCOL_PATH};
 use super::wire::{self, ClientFrame, FrameError, MessageReader};
 use super::{
     checksum32, epoch_ms_now, status_locked, AckPending, Inner, LinkPhase, ServerCommand,
@@ -89,8 +87,9 @@ fn run(
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                if handle_pending(&manager, &token, &config, &stop, stream, &commands, expires_at)
-                {
+                if handle_pending(
+                    &manager, &token, &config, &stop, stream, &commands, expires_at,
+                ) {
                     // One authenticated peer ended; the endpoint is done.
                     return;
                 }
@@ -209,15 +208,7 @@ fn handle_pending(
         manager.emit(TextureEvent::Status { status });
     }
 
-    let end_reason = connection_loop(
-        manager,
-        token,
-        config,
-        stop,
-        stream,
-        commands,
-        &session_id,
-    );
+    let end_reason = connection_loop(manager, token, config, stop, stream, commands, &session_id);
     finish_pairing(manager, token, end_reason);
     true
 }
@@ -289,14 +280,24 @@ fn connection_loop(
 
     loop {
         if stop.load(Ordering::SeqCst) {
-            send_status(&mut stream, session_id, "disconnected", protocol::FAULT_DISCONNECTED);
+            send_status(
+                &mut stream,
+                session_id,
+                "disconnected",
+                protocol::FAULT_DISCONNECTED,
+            );
             wire::write_close(&mut stream);
             return "stopped";
         }
 
         if let WorkerState::AwaitingReady { deadline } = state {
             if Instant::now() >= deadline {
-                send_status(&mut stream, session_id, "disconnected", protocol::FAULT_DISCONNECTED);
+                send_status(
+                    &mut stream,
+                    session_id,
+                    "disconnected",
+                    protocol::FAULT_DISCONNECTED,
+                );
                 wire::write_close(&mut stream);
                 return "ready-timeout";
             }
@@ -304,7 +305,12 @@ fn connection_loop(
         if let Some((seq, deadline)) = ack_pending {
             if Instant::now() >= deadline {
                 manager.expire_ack(session_id, seq as u64);
-                send_status(&mut stream, session_id, "paused", protocol::FAULT_EDITOR_BUSY);
+                send_status(
+                    &mut stream,
+                    session_id,
+                    "paused",
+                    protocol::FAULT_EDITOR_BUSY,
+                );
                 wire::write_close(&mut stream);
                 return "apply-timeout";
             }
@@ -313,7 +319,12 @@ fn connection_loop(
         while let Ok(command) = commands.try_recv() {
             match command {
                 ServerCommand::Stop => {
-                    send_status(&mut stream, session_id, "disconnected", protocol::FAULT_DISCONNECTED);
+                    send_status(
+                        &mut stream,
+                        session_id,
+                        "disconnected",
+                        protocol::FAULT_DISCONNECTED,
+                    );
                     wire::write_close(&mut stream);
                     return "stopped";
                 }
@@ -357,7 +368,12 @@ fn connection_loop(
                         || expected_len != Some(pixels.len())
                         || pixels.len() > config.max_texture_bytes
                     {
-                        send_error(&mut stream, protocol::FAULT_BAD_MESSAGE, Some(session_id), None);
+                        send_error(
+                            &mut stream,
+                            protocol::FAULT_BAD_MESSAGE,
+                            Some(session_id),
+                            None,
+                        );
                         continue;
                     }
                     let welcome = protocol::welcome_message(
@@ -403,19 +419,36 @@ fn connection_loop(
                     }
                 };
                 match message {
-                    ClientMessage::Ready { session_id: ready_session } => {
+                    ClientMessage::Ready {
+                        session_id: ready_session,
+                    } => {
                         if !matches!(state, WorkerState::AwaitingReady { .. }) {
-                            send_error(&mut stream, protocol::FAULT_UNEXPECTED_FRAME, Some(session_id), None);
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_UNEXPECTED_FRAME,
+                                Some(session_id),
+                                None,
+                            );
                             wire::write_close(&mut stream);
                             return "unexpected-frame";
                         }
                         if ready_session != session_id {
-                            send_error(&mut stream, protocol::FAULT_BAD_MESSAGE, Some(session_id), None);
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_BAD_MESSAGE,
+                                Some(session_id),
+                                None,
+                            );
                             wire::write_close(&mut stream);
                             return "bad-message";
                         }
                         let Some((width, height)) = expected else {
-                            send_error(&mut stream, protocol::FAULT_UNEXPECTED_FRAME, Some(session_id), None);
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_UNEXPECTED_FRAME,
+                                Some(session_id),
+                                None,
+                            );
                             wire::write_close(&mut stream);
                             return "unexpected-frame";
                         };
@@ -441,34 +474,64 @@ fn connection_loop(
                         byte_length,
                     } => {
                         if state != WorkerState::Linked {
-                            send_error(&mut stream, protocol::FAULT_UNEXPECTED_FRAME, Some(session_id), Some(seq));
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_UNEXPECTED_FRAME,
+                                Some(session_id),
+                                Some(seq),
+                            );
                             wire::write_close(&mut stream);
                             return "unexpected-frame";
                         }
                         if frame_session != session_id {
-                            send_error(&mut stream, protocol::FAULT_BAD_MESSAGE, Some(session_id), Some(seq));
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_BAD_MESSAGE,
+                                Some(session_id),
+                                Some(seq),
+                            );
                             wire::write_close(&mut stream);
                             return "bad-message";
                         }
                         if seq <= last_seq {
-                            send_error(&mut stream, protocol::FAULT_STALE_SEQUENCE, Some(session_id), Some(seq));
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_STALE_SEQUENCE,
+                                Some(session_id),
+                                Some(seq),
+                            );
                             wire::write_close(&mut stream);
                             return "stale-sequence";
                         }
                         if ack_pending.is_some() {
-                            send_error(&mut stream, protocol::FAULT_EDITOR_BUSY, Some(session_id), Some(seq));
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_EDITOR_BUSY,
+                                Some(session_id),
+                                Some(seq),
+                            );
                             wire::write_close(&mut stream);
                             return "editor-busy";
                         }
                         if expected != Some((width, height))
                             || protocol::expected_byte_length(width, height) != Some(byte_length)
                         {
-                            send_error(&mut stream, protocol::FAULT_WRONG_SIZE, Some(session_id), Some(seq));
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_WRONG_SIZE,
+                                Some(session_id),
+                                Some(seq),
+                            );
                             wire::write_close(&mut stream);
                             return "wrong-size";
                         }
                         if byte_length > config.max_texture_bytes {
-                            send_error(&mut stream, protocol::FAULT_FRAME_TOO_LARGE, Some(session_id), Some(seq));
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_FRAME_TOO_LARGE,
+                                Some(session_id),
+                                Some(seq),
+                            );
                             wire::write_close_code(&mut stream, 1009);
                             return "frame-too-large";
                         }
@@ -479,9 +542,17 @@ fn connection_loop(
                             byte_length,
                         });
                     }
-                    ClientMessage::Pause { session_id: pause_session, reason } => {
+                    ClientMessage::Pause {
+                        session_id: pause_session,
+                        reason,
+                    } => {
                         if pause_session != session_id {
-                            send_error(&mut stream, protocol::FAULT_BAD_MESSAGE, Some(session_id), None);
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_BAD_MESSAGE,
+                                Some(session_id),
+                                None,
+                            );
                             wire::write_close(&mut stream);
                             return "bad-message";
                         }
@@ -490,18 +561,35 @@ fn connection_loop(
                         wire::write_close(&mut stream);
                         return "paused";
                     }
-                    ClientMessage::Disconnect { session_id: disconnect_session } => {
+                    ClientMessage::Disconnect {
+                        session_id: disconnect_session,
+                    } => {
                         if disconnect_session != session_id {
-                            send_error(&mut stream, protocol::FAULT_BAD_MESSAGE, Some(session_id), None);
+                            send_error(
+                                &mut stream,
+                                protocol::FAULT_BAD_MESSAGE,
+                                Some(session_id),
+                                None,
+                            );
                             wire::write_close(&mut stream);
                             return "bad-message";
                         }
-                        send_status(&mut stream, session_id, "disconnected", protocol::FAULT_DISCONNECTED);
+                        send_status(
+                            &mut stream,
+                            session_id,
+                            "disconnected",
+                            protocol::FAULT_DISCONNECTED,
+                        );
                         wire::write_close(&mut stream);
                         return "peer-disconnect";
                     }
                     ClientMessage::Hello { .. } => {
-                        send_error(&mut stream, protocol::FAULT_UNEXPECTED_FRAME, Some(session_id), None);
+                        send_error(
+                            &mut stream,
+                            protocol::FAULT_UNEXPECTED_FRAME,
+                            Some(session_id),
+                            None,
+                        );
                         wire::write_close(&mut stream);
                         return "unexpected-frame";
                     }
@@ -509,7 +597,12 @@ fn connection_loop(
             }
             Ok(Ok(ClientFrame::Binary(bytes))) => {
                 let Some(meta) = frame_meta.take() else {
-                    send_error(&mut stream, protocol::FAULT_UNEXPECTED_FRAME, Some(session_id), None);
+                    send_error(
+                        &mut stream,
+                        protocol::FAULT_UNEXPECTED_FRAME,
+                        Some(session_id),
+                        None,
+                    );
                     wire::write_close(&mut stream);
                     return "unexpected-frame";
                 };

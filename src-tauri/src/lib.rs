@@ -45,7 +45,9 @@ pub fn run() {
                 .unwrap_or_else(|_| app.path().app_local_data_dir().unwrap_or_default());
             let data_dir = app.path().app_local_data_dir().unwrap_or_default();
             app.manage(acp::AcpManager::for_app(&config_dir, &data_dir, manager));
-            app.manage(texture::TextureManager::new(texture::TextureConfig::default()));
+            app.manage(texture::TextureManager::new(
+                texture::TextureConfig::default(),
+            ));
             Ok(())
         })
         .on_window_event(|window, event| {

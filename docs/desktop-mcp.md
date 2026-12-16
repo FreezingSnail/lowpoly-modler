@@ -189,6 +189,16 @@ printf '%s\n' \
 | "<command[0]>"
 ```
 
+Both helpers report the same package version (`0.1.0`), so the `initialize`
+result also carries additive build identity metadata under
+`result._meta["modler/buildIdentity"]`:
+`{ "buildId": "<16 hex>", "profile": "debug|release", "catalogFingerprint": "<16 hex>" }`.
+`catalogFingerprint` is the canonical FNV-1a fingerprint of the full advertised
+tool catalog and changes on any schema change, including constraint-only
+edits; `buildId` combines that fingerprint with the profile and crate version.
+Neither field contains a filesystem path or ticket id. Hosts that ignore `_meta`
+keep working unchanged.
+
 The response names `inspect_scene`, `apply_edits`, `render_scene`,
 `export_scene`, `save_project`, `snapshot_project`, `new_project`,
 `open_project` and `import_model`; diagnostics go to stderr. With
@@ -217,10 +227,18 @@ modler-mcp-diagnose --helper "<command[0]>" \
 
 It runs `initialize` + paginated `tools/list` with bounded stdout (1 MiB /
 512 records), an eight-page cursor cap and a 10s overall deadline, reaps the
-child on every path, and reports the helper's `serverInfo`, advertised tool
-names, any expected tools missing from the helper, the number of catalog pages
-read, and an `apply_edits` schema fingerprint (FNV-1a 64 over canonical JSON
-of the advertised `inputSchema`).
+child on every path, and reports the helper's `serverInfo`, its published
+build identity (`helperBuildIdentity`, `expectedCatalogFingerprint`,
+`identityStatus` and `identityDiagnostic`), advertised tool names, any expected
+tools missing from the helper, the number of catalog pages read, and an
+`apply_edits` schema fingerprint (FNV-1a 64 over canonical JSON of the
+advertised `inputSchema`). The human output surfaces the build id, active
+profile and catalog fingerprint; JSON adds the same fields. A helper with the
+same package version but a changed catalog is reported as `identityStatus:
+"drift"` with a `catalog-fingerprint` mismatch. Older helpers that omit the
+initialize metadata stay readable and are reported as `identityStatus:
+"missing"` with a clear restage diagnostic instead of being treated as a
+handshake failure.
 
 Capabilities are compared by schema shape, never by a command count. Each
 `apply_edits` command type is read from `properties.commands.items`, its
@@ -252,8 +270,9 @@ against a current helper, the report shows `save_project` and
 section clean — reload the host and start a fresh session rather than
 rebuilding the helper.
 
-The desktop staging command runs the same comparison after copying the helper
-and fails with the precise mismatch plus restage/restart steps:
+The desktop staging command runs the same comparison after copying the helper,
+including its build identity, and fails with the precise mismatch plus
+restage/restart steps:
 
 ```sh
 npm run desktop:stage-mcp                 # build, stage, verify

@@ -30,8 +30,12 @@ impl Client {
         let (port_text, path) = rest.split_once('/').unwrap();
         let port: u16 = port_text.parse().unwrap();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let request = format!(
             "GET /{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
@@ -222,9 +226,7 @@ fn complete_link(
     let (welcome, received) = read_welcome(client);
     assert_eq!(received, staged);
     let session_id = session_of(&welcome);
-    client.send_text(
-        &serde_json::json!({ "type": "ready", "sessionId": session_id }).to_string(),
-    );
+    client.send_text(&serde_json::json!({ "type": "ready", "sessionId": session_id }).to_string());
     wait_for_status(manager, "linked");
     (welcome, staged)
 }
@@ -327,7 +329,10 @@ fn wrong_token_is_rejected_without_consuming_pairing() {
     client.send_text(&hello(token_of(&info)));
     let (welcome, _) = complete_link(&manager, &mut client, 2, 2);
     assert_eq!(welcome["version"], 1);
-    assert_eq!(manager.status().client_name.as_deref(), Some("Rust Test Client"));
+    assert_eq!(
+        manager.status().client_name.as_deref(),
+        Some("Rust Test Client")
+    );
     manager.stop_pairing();
 }
 
@@ -417,7 +422,14 @@ fn asymmetric_fixture_seeds_and_updates_through_an_independent_client() {
 
     let manager = TextureManager::new(TextureConfig::default());
     let info = manager.start_pairing().unwrap();
-    seed_bytes(&manager, width, height, fixture.clone(), "Texture page", false);
+    seed_bytes(
+        &manager,
+        width,
+        height,
+        fixture.clone(),
+        "Texture page",
+        false,
+    );
 
     let mut client = Client::connect(&info);
     client.send_text(&hello(token_of(&info)));
@@ -426,14 +438,15 @@ fn asymmetric_fixture_seeds_and_updates_through_an_independent_client() {
     assert_eq!(welcome["texture"]["byteLength"], 48);
     assert_eq!(welcome["texture"]["format"], "rgba8-srgb-straight");
     assert_eq!(welcome["texture"]["shared"], false);
-    assert_eq!(welcome["limits"]["maxPixelBytes"], protocol::MAX_PIXEL_BYTES);
+    assert_eq!(
+        welcome["limits"]["maxPixelBytes"],
+        protocol::MAX_PIXEL_BYTES
+    );
     assert_eq!(welcome["limits"]["minFrameIntervalMs"], 100);
     assert_eq!(welcome["limits"]["applyTimeoutMs"], 15_000);
     let session_id = session_of(&welcome);
 
-    client.send_text(
-        &serde_json::json!({ "type": "ready", "sessionId": session_id }).to_string(),
-    );
+    client.send_text(&serde_json::json!({ "type": "ready", "sessionId": session_id }).to_string());
     wait_for_status(&manager, "linked");
 
     // One unsaved edit: flip two pixels, keep the hidden-RGB transparent one.
@@ -442,7 +455,16 @@ fn asymmetric_fixture_seeds_and_updates_through_an_independent_client() {
     put(&mut edited, 2, 1, [250, 5, 90, 255]);
     put(&mut edited, 3, 0, [0, 255, 0, 255]);
 
-    let ack = send_and_ack_frame(&manager, &mut client, &session_id, 1, width, height, &edited, "applied");
+    let ack = send_and_ack_frame(
+        &manager,
+        &mut client,
+        &session_id,
+        1,
+        width,
+        height,
+        &edited,
+        "applied",
+    );
     assert_eq!(
         ack,
         serde_json::json!({
@@ -483,7 +505,16 @@ fn frames_wait_for_final_ack_before_the_peer_is_told() {
     assert!(manager.ack_update(&session_id, 1, "applied").is_err());
     client.expect_no_message_within(Duration::from_millis(150));
 
-    let second = send_and_ack_frame(&manager, &mut client, &session_id, 2, 2, 2, &[2u8; 16], "unchanged");
+    let second = send_and_ack_frame(
+        &manager,
+        &mut client,
+        &session_id,
+        2,
+        2,
+        2,
+        &[2u8; 16],
+        "unchanged",
+    );
     assert_eq!(second["outcome"], "unchanged");
     assert_eq!(manager.status().last_seq, Some(2));
     assert!(manager.take_update().is_none());
@@ -566,7 +597,16 @@ fn stale_sequence_after_ack_closes_the_peer() {
     let (welcome, _) = complete_link(&manager, &mut client, 2, 2);
     let session_id = session_of(&welcome);
 
-    send_and_ack_frame(&manager, &mut client, &session_id, 1, 2, 2, &[9u8; 16], "applied");
+    send_and_ack_frame(
+        &manager,
+        &mut client,
+        &session_id,
+        1,
+        2,
+        2,
+        &[9u8; 16],
+        "applied",
+    );
     client.send_text(&frame_meta(&session_id, 1, 2, 2));
     client.send_binary(&[7u8; 16]);
     let error = client.read_text();
@@ -652,10 +692,7 @@ fn frames_before_ready_and_unexpected_binary_never_replace_the_snapshot() {
     client.send_text(&hello(token_of(&info)));
     complete_link(&manager, &mut client, 2, 2);
     client.send_binary(&[1u8; 16]);
-    assert_eq!(
-        client.read_text()["code"],
-        protocol::FAULT_UNEXPECTED_FRAME
-    );
+    assert_eq!(client.read_text()["code"], protocol::FAULT_UNEXPECTED_FRAME);
     assert!(matches!(client.read_frame(), ClientFrame::Close));
     assert!(manager.take_update().is_none());
     manager.stop_pairing();
@@ -734,9 +771,21 @@ fn local_pause_is_terminal_and_reports_the_fault() {
     let (welcome, _) = complete_link(&manager, &mut client, 2, 2);
     let session_id = session_of(&welcome);
 
-    send_and_ack_frame(&manager, &mut client, &session_id, 1, 2, 2, &[3u8; 16], "applied");
+    send_and_ack_frame(
+        &manager,
+        &mut client,
+        &session_id,
+        1,
+        2,
+        2,
+        &[3u8; 16],
+        "applied",
+    );
 
-    assert!(manager.set_paused(false, None).is_err(), "v1 pause cannot resume");
+    assert!(
+        manager.set_paused(false, None).is_err(),
+        "v1 pause cannot resume"
+    );
     manager
         .set_paused(true, Some("local-edit".to_owned()))
         .unwrap();
@@ -760,17 +809,16 @@ fn end_session_reports_the_terminal_fault_before_closing() {
     let session_id = session_of(&welcome);
 
     assert!(manager.end_session("paused", "not-a-fault").is_err());
-    manager.end_session("disconnected", "project-changed").unwrap();
+    manager
+        .end_session("disconnected", "project-changed")
+        .unwrap();
     let status = client.read_text();
     assert_eq!(status["state"], "disconnected");
     assert_eq!(status["reason"], "project-changed");
     assert_eq!(status["sessionId"], session_id);
     assert!(matches!(client.read_frame(), ClientFrame::Close));
     wait_for_status(&manager, "disconnected");
-    assert_eq!(
-        manager.status().reason.as_deref(),
-        Some("project-changed")
-    );
+    assert_eq!(manager.status().reason.as_deref(), Some("project-changed"));
     manager.stop_pairing();
 }
 
@@ -854,7 +902,16 @@ fn second_peer_gets_no_handshake_while_the_first_is_connected() {
     drop(second);
 
     // The owning peer is unaffected.
-    send_and_ack_frame(&manager, &mut client, &session_id, 1, 2, 2, &[5u8; 16], "applied");
+    send_and_ack_frame(
+        &manager,
+        &mut client,
+        &session_id,
+        1,
+        2,
+        2,
+        &[5u8; 16],
+        "applied",
+    );
     manager.stop_pairing();
 }
 
@@ -976,7 +1033,10 @@ fn reference_client_script_pairs_seeds_updates_and_disconnects() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    assert_eq!(update.bytes, expected_edit, "reference edit reached the host");
+    assert_eq!(
+        update.bytes, expected_edit,
+        "reference edit reached the host"
+    );
     assert!(!update.session_id.is_empty());
     manager
         .ack_update(&update.session_id, update.seq, "applied")
@@ -1002,7 +1062,12 @@ fn reference_client_script_pairs_seeds_updates_and_disconnects() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let report: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("reference client prints one JSON line");
-    assert_eq!(report["ok"], true, "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        report["ok"],
+        true,
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(report["ack"]["outcome"], "applied");
     assert_eq!(report["ack"]["sessionId"], update.session_id);
     assert_eq!(report["texture"]["width"], width);
@@ -1014,7 +1079,9 @@ fn reference_client_script_pairs_seeds_updates_and_disconnects() {
 #[test]
 fn accept_key_helper_is_rfc_compliant() {
     assert_eq!(
-        base64_encode(&sha1(b"dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11")),
+        base64_encode(&sha1(
+            b"dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        )),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
     );
 }

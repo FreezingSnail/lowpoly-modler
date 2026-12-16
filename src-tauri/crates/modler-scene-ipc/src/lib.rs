@@ -355,10 +355,7 @@ impl ErrorDetails {
             return None;
         }
         if self.allowed_fields.len() > 32
-            || !self
-                .allowed_fields
-                .iter()
-                .all(|field| token_ok(field, 64))
+            || !self.allowed_fields.iter().all(|field| token_ok(field, 64))
         {
             return None;
         }
@@ -1166,6 +1163,9 @@ mod tests {
             details: None,
         });
         let encoded = encode_frame(&envelope, MAX_REQUEST_BYTES).unwrap();
-        assert_eq!(read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap(), envelope);
+        assert_eq!(
+            read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap(),
+            envelope
+        );
     }
 }
