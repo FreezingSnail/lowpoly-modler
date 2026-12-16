@@ -136,6 +136,42 @@ function primitiveKindsFromCatalog(fullCatalog) {
   return kinds
 }
 
+function placementSchema() {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['relativeTo'],
+    description:
+      'Place relative to a named face or anchor. relativeTo names an existing part id (or one created earlier in the same batch). Use face with an exact generated suffix such as top, bottom, front, back, left, right or side-0, or side with on-top, on-bottom, on-front, on-back, on-left or on-right. gap is clearance in meters >= 0; align lists world axes to center on the target and defaults to the lateral axes of a named face; axis optionally sets the node-local contact axis. Do not mix face and side, align on the face normal, or combine with an explicit position.',
+    properties: {
+      relativeTo: string({
+        maxLength: 128,
+        description: 'Target part id from inspect_scene or a stable id created earlier in the same batch.',
+      }),
+      face: string({
+        maxLength: 128,
+        description: 'Exact generated face suffix on the target part, for example top, bottom, front, back, left, right or side-0.',
+      }),
+      side: {
+        type: 'string',
+        enum: ['on-top', 'on-bottom', 'on-front', 'on-back', 'on-left', 'on-right'],
+        description: 'Named side alias for a face suffix.',
+      },
+      align: {
+        type: 'array',
+        items: { type: 'string', enum: ['x', 'y', 'z'] },
+        description: 'World axes whose bounds centres match the target. Defaults to lateral axes for a named face; [] skips centering.',
+      },
+      gap: {
+        type: 'number',
+        minimum: 0,
+        description: 'Clearance in meters >= 0 along the face normal; default 0 is flush.',
+      },
+      axis: vec3('Optional node-local signed contact axis pointing into the target face.'),
+    },
+  }
+}
+
 function createPartSchema(primitiveKinds) {
   return {
     type: 'object',
@@ -197,6 +233,7 @@ function createPartSchema(primitiveKinds) {
         maxLength: 120,
         description: 'Optional nonblank display name, at most 120 code points.',
       }),
+      placement: placementSchema(),
     },
     examples: [
       {
@@ -219,7 +256,7 @@ function compactOnlyToolSchemas(primitiveKinds) {
     create_part: {
       title: 'Create a primitive part with dimensions',
       description:
-        'Create one native primitive part at a caller-supplied stable id using actual local dimensions in meters, optional parent/position, explicit Euler order, name and hex or RGBA colour. Compiles to one atomic add-part plus set-dimensions batch; native validation, locks, budgets and Undo stay authoritative. Fetch get_modeling_reference topic=primitives for axes.',
+        'Create one native primitive part at a caller-supplied stable id using actual local dimensions in meters, optional parent/position, explicit Euler order, name, colour and placement relative to a named face or anchor. Compiles to one atomic add-part, set-dimensions and placement batch; native validation, locks, keys, budgets and Undo stay authoritative. Fetch get_modeling_reference topic=primitives for axes.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -227,6 +264,39 @@ function compactOnlyToolSchemas(primitiveKinds) {
         openWorldHint: false,
       },
       inputSchema: createPartSchema(primitiveKinds),
+    },
+    assemble: {
+      title: 'Place an existing part relative to a face or anchor',
+      description:
+        'Move an existing part onto a named face or align it to an anchor part with a placement record (relativeTo, face or side, align axes, gap clearance, contact axis). Compiles to one atomic place-on-face plus align-parts batch; native validation, locks, keys, missing references and Undo stay authoritative.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['baseRevision', 'partId', 'placement'],
+        properties: {
+          baseRevision: int({
+            description: 'Revision from inspect_scene; stale pins reject unchanged.',
+          }),
+          partId: string({
+            maxLength: 128,
+            description: 'Existing stored part id to move.',
+          }),
+          placement: placementSchema(),
+        },
+        examples: [
+          {
+            baseRevision: 7,
+            partId: 'cap-1',
+            placement: { relativeTo: 'building-1', face: 'top', gap: 0.25 },
+          },
+        ],
+      },
     },
   }
 }

@@ -30,6 +30,7 @@ use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYT
 pub mod diagnose;
 
 mod compact_adapter;
+mod compact_assemble;
 mod compact_create_part;
 mod socket;
 
@@ -74,6 +75,8 @@ pub const ASSIGN_NORMAL_MAP: &str = "assign_normal_map";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
 /// Compact-profile-only write adapter: not part of the released full catalog.
 pub const CREATE_PART: &str = "create_part";
+/// Compact-profile-only placement adapter: not part of the released full catalog.
+pub const ASSEMBLE: &str = "assemble";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
@@ -97,7 +100,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
 /// names here (and to the compact catalog source) instead of being inferred
 /// from the full catalog. The released full catalog and [`EXPECTED_TOOL_NAMES`]
 /// stay unchanged; compact-only adapters append after the shared tools.
-pub const COMPACT_TOOL_NAMES: [&str; 14] = [
+pub const COMPACT_TOOL_NAMES: [&str; 15] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -112,6 +115,7 @@ pub const COMPACT_TOOL_NAMES: [&str; 14] = [
     ASSIGN_NORMAL_MAP,
     GET_MODELING_REFERENCE,
     CREATE_PART,
+    ASSEMBLE,
 ];
 
 /// Catalog profile selected for one sidecar process. `full` is the default
@@ -165,7 +169,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 21_290;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 25_753;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -4641,6 +4645,9 @@ impl SceneServer {
             CREATE_PART if self.catalog_profile == CatalogProfile::Compact => {
                 Ok(self.create_part_value(arguments).await.into())
             }
+            ASSEMBLE if self.catalog_profile == CatalogProfile::Compact => {
+                Ok(self.assemble_value(arguments).await.into())
+            }
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -4735,6 +4742,19 @@ impl SceneServer {
 
     async fn create_part_value(&self, arguments: JsonObject) -> CallToolResult {
         let batch = match compact_create_part::compile_create_part(&arguments) {
+            Ok(batch) => batch,
+            Err(error) => {
+                return tool_argument_error(&error.message, error.path, &error.guidance);
+            }
+        };
+        match self.transport.apply(batch).await {
+            Ok(value) => apply_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn assemble_value(&self, arguments: JsonObject) -> CallToolResult {
+        let batch = match compact_assemble::compile_assemble(&arguments) {
             Ok(batch) => batch,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
@@ -12656,7 +12676,7 @@ mod tests {
             .collect();
         assert_eq!(names, COMPACT_TOOL_NAMES);
         assert_eq!(full_tools.len(), 13);
-        assert_eq!(compact_tools.len(), full_tools.len() + 1);
+        assert_eq!(compact_tools.len(), full_tools.len() + 2);
         assert_eq!(
             &names[..full_tools.len()],
             full_tools
@@ -12665,6 +12685,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(names[full_tools.len()], CREATE_PART);
+        assert_eq!(names[full_tools.len() + 1], ASSEMBLE);
         assert!(
             COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
             "compact catalog artifact must be much smaller (compact {} vs full {})",
@@ -12733,12 +12754,58 @@ mod tests {
             "rotationOrder",
             "color",
             "name",
+            "placement",
         ] {
             assert!(
                 create_schema["properties"][field].is_object(),
                 "create_part schema missing {field}"
             );
         }
+        let placement = &create_schema["properties"]["placement"];
+        assert_eq!(placement["required"], json!(["relativeTo"]));
+        for field in ["relativeTo", "face", "side", "align", "gap", "axis"] {
+            assert!(
+                placement["properties"][field].is_object(),
+                "create_part placement missing {field}"
+            );
+        }
+        assert_eq!(
+            placement["properties"]["side"]["enum"],
+            json!([
+                "on-top",
+                "on-bottom",
+                "on-front",
+                "on-back",
+                "on-left",
+                "on-right"
+            ])
+        );
+        assert_eq!(
+            placement["properties"]["align"]["items"]["enum"],
+            json!(["x", "y", "z"])
+        );
+        assert_eq!(placement["properties"]["gap"]["minimum"], json!(0));
+
+        let assemble = compact_tools
+            .iter()
+            .find(|tool| tool["name"] == ASSEMBLE)
+            .expect("compact catalog advertises assemble");
+        assert_eq!(
+            assemble["title"],
+            "Place an existing part relative to a face or anchor"
+        );
+        assert_eq!(assemble["annotations"]["readOnlyHint"], false);
+        assert_eq!(assemble["annotations"]["destructiveHint"], false);
+        let assemble_desc = assemble["description"].as_str().unwrap();
+        assert!(assemble_desc.len() <= 420);
+        let assemble_schema = &assemble["inputSchema"];
+        assert_no_nested_schema_combinators(assemble_schema, ASSEMBLE);
+        assert_eq!(assemble_schema["type"], "object");
+        assert_eq!(
+            assemble_schema["required"],
+            json!(["baseRevision", "partId", "placement"])
+        );
+        assert!(assemble_schema["properties"]["placement"]["properties"]["face"].is_object());
         assert_eq!(
             create_schema["properties"]["dimensions"]["properties"]["x"]["exclusiveMinimum"],
             json!(0)
@@ -12761,6 +12828,7 @@ mod tests {
             .collect();
         assert_eq!(full_names, EXPECTED_TOOL_NAMES);
         assert!(!full_names.contains(&CREATE_PART));
+        assert!(!full_names.contains(&ASSEMBLE));
 
         let apply_compact = compact_tools
             .iter()
@@ -12872,6 +12940,17 @@ mod tests {
     ) -> CallToolResult {
         let response = server
             .dispatch(CREATE_PART, arguments.as_object().unwrap().clone())
+            .await
+            .unwrap();
+        complete_result(response)
+    }
+
+    async fn dispatch_assemble(
+        server: &SceneServer,
+        arguments: Value,
+    ) -> CallToolResult {
+        let response = server
+            .dispatch(ASSEMBLE, arguments.as_object().unwrap().clone())
             .await
             .unwrap();
         complete_result(response)
@@ -13274,10 +13353,291 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compact_only_create_part_is_hidden_from_full_dispatch() {
+    async fn compact_create_part_compiles_placement_into_same_atomic_batch() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_create_part(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "partId": "roof-1",
+                "primitive": "box",
+                "dimensions": { "x": 2, "y": 1, "z": 2 },
+                "color": "#884422",
+                "placement": {
+                    "relativeTo": "building-1",
+                    "face": "top"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result), &json_of(SUCCESS));
+        let expected = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [
+                {
+                    "type": "add-part",
+                    "primitive": "box",
+                    "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "partId": "roof-1",
+                    "baseColor": [136, 68, 34, 255]
+                },
+                {
+                    "type": "set-dimensions",
+                    "partId": "roof-1",
+                    "dimensions": { "x": 2.0, "y": 1.0, "z": 2.0 }
+                },
+                {
+                    "type": "place-on-face",
+                    "nodeId": "roof-1",
+                    "faceRef": { "partId": "building-1", "name": "top" }
+                },
+                {
+                    "type": "align-parts",
+                    "partIds": ["roof-1", "building-1"],
+                    "anchorId": "building-1",
+                    "axis": "x"
+                },
+                {
+                    "type": "align-parts",
+                    "partIds": ["roof-1", "building-1"],
+                    "anchorId": "building-1",
+                    "axis": "z"
+                }
+            ]
+        });
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&expected),
+            "placement resolves the new part id inside the creation batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_assemble_compiles_side_alias_align_and_clearance() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "partId": "cap-1",
+                "placement": {
+                    "relativeTo": "building-1",
+                    "side": "on-top",
+                    "align": ["x", "z"],
+                    "gap": 0.25,
+                    "axis": { "x": 0, "y": -1, "z": 0 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result), &json_of(SUCCESS));
+        let expected = json!({
+            "dslVersion": 1,
+            "baseRevision": 3,
+            "commands": [
+                {
+                    "type": "place-on-face",
+                    "nodeId": "cap-1",
+                    "faceRef": { "partId": "building-1", "name": "top" },
+                    "gap": 0.25,
+                    "axis": { "x": 0.0, "y": -1.0, "z": 0.0 }
+                },
+                {
+                    "type": "align-parts",
+                    "partIds": ["cap-1", "building-1"],
+                    "anchorId": "building-1",
+                    "axis": "x"
+                },
+                {
+                    "type": "align-parts",
+                    "partIds": ["cap-1", "building-1"],
+                    "anchorId": "building-1",
+                    "axis": "z"
+                }
+            ]
+        });
+        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&expected));
+
+        // Anchor-only placement compiles to align commands without a face move.
+        let anchor = dispatch_assemble(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "partId": "cap-1",
+                "placement": { "relativeTo": "building-1", "align": ["y"] }
+            }),
+        )
+        .await;
+        assert_eq!(anchor.is_error, Some(false));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&json!({
+                "dslVersion": 1,
+                "baseRevision": 3,
+                "commands": [{
+                    "type": "align-parts",
+                    "partIds": ["cap-1", "building-1"],
+                    "anchorId": "building-1",
+                    "axis": "y"
+                }]
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_placement_rejects_ambiguous_or_overconstrained_arguments_without_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let create_cases = [
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "roof",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "position": { "x": 999.5, "y": 0, "z": 0 },
+                    "placement": { "relativeTo": "building" }
+                }),
+                "placement",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "roof",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "rotationDegrees": { "x": 0, "y": 15, "z": 0 },
+                    "rotationOrder": "XYZ",
+                    "placement": { "relativeTo": "building", "face": "top" }
+                }),
+                "placement",
+            ),
+        ];
+        for (arguments, path) in create_cases {
+            let result = dispatch_create_part(&server, arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments");
+            assert_eq!(value["details"]["path"], path);
+            assert!(!text_of(&result).contains("999.5"));
+        }
+        let assemble_cases = [
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": {
+                        "relativeTo": "building",
+                        "face": "top",
+                        "side": "on-top"
+                    }
+                }),
+                "placement",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": {
+                        "relativeTo": "building",
+                        "face": "top",
+                        "align": ["x", "y", "z"]
+                    }
+                }),
+                "placement.align",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": {
+                        "relativeTo": "building",
+                        "align": ["x"],
+                        "gap": 0.5
+                    }
+                }),
+                "placement.gap",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": { "relativeTo": "building" }
+                }),
+                "placement",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": {
+                        "relativeTo": "building",
+                        "side": "on-sideways"
+                    }
+                }),
+                "placement.side",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": {
+                        "relativeTo": "building",
+                        "face": "top",
+                        "gap": -1
+                    }
+                }),
+                "placement.gap",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": {
+                        "relativeTo": "building",
+                        "face": "top",
+                        "axis": { "x": 0, "y": 0, "z": 0 }
+                    }
+                }),
+                "placement.axis",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": {
+                        "relativeTo": "building",
+                        "face": "top",
+                        "secret": "token"
+                    }
+                }),
+                "placement",
+            ),
+        ];
+        for (arguments, path) in assemble_cases {
+            let result = dispatch_assemble(&server, arguments).await;
+            assert_eq!(result.is_error, Some(true));
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments", "{value}");
+            assert_eq!(value["details"]["path"], path);
+            assert!(!text_of(&result).contains("token"));
+        }
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "pre-apply rejections never forward a batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_only_create_part_and_assemble_are_hidden_from_full_dispatch() {
         let transport = Arc::new(RecordingTransport::default());
         let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Full);
-        let error = server
+        let create = server
             .dispatch(
                 CREATE_PART,
                 json!({
@@ -13292,7 +13652,22 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(error.message.contains("unknown tool"));
+        assert!(create.message.contains("unknown tool"));
+        let assemble = server
+            .dispatch(
+                ASSEMBLE,
+                json!({
+                    "baseRevision": 7,
+                    "partId": "cap",
+                    "placement": { "relativeTo": "building", "align": ["x"] }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(assemble.message.contains("unknown tool"));
         assert!(transport.batch.lock().unwrap().is_none());
     }
 }

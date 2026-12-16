@@ -189,8 +189,8 @@ array, for example in `opencode.json`:
 ```
 
 The compact catalog advertises the same thirteen shared tool names and
-annotations plus one compact-only `create_part` adapter (14 tools total) with
-concise inline `inputSchema` objects and one minimal request in each tool's
+annotations plus two compact-only adapters, `create_part` and `assemble`
+(15 tools total), with concise inline `inputSchema` objects and one minimal request in each tool's
 `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host
 that drops nested schema combinators can still see the required edit fields
 (`dslVersion`, `baseRevision`, `commands`), the inline `type` command enum (all
@@ -202,13 +202,27 @@ reachable; long command variants, field constraints and recipes live behind
 `topic=examples`, `topic=intent`). The compact-only `create_part` tool accepts
 an inspected `baseRevision`, stable `partId`, primitive, actual local
 `dimensions` in meters, optional parent/position, explicit Euler
-`rotationDegrees`/`rotationOrder`, `name` and hex or RGBA `color`; it compiles
-to one atomic native `add-part` plus `set-dimensions` batch forwarded through
-the same transport and planner. The full profile stays at thirteen tools. The
-compact schemas are host hints only: the sidecar forwards batches unchanged
-and native editor validation remains authoritative, so unknown fields, unsafe
-batches, duplicate ids and stale revisions are rejected exactly as in the full
-profile.
+`rotationDegrees`/`rotationOrder`, `name`, hex or RGBA `color` and an optional
+`placement` record; it compiles to one atomic native batch forwarded through
+the same transport and planner. The compact-only `assemble` tool moves an
+existing part with the same `placement` record. `placement` requires
+`relativeTo` (an inspected part id or an id created earlier in the same batch)
+plus either `face` (an exact generated suffix such as `top`, `bottom`,
+`front`, `back`, `left`, `right` or `side-0`) or `side` (`on-top`,
+`on-bottom`, `on-front`, `on-back`, `on-left`, `on-right`), or plus `align`
+world axes (`x`, `y`, `z`) for anchor alignment; optional `gap` is clearance
+in meters (`>= 0`) and `axis` is an optional node-local contact axis. Named
+faces default `align` to their lateral axes for centered stacking; pass
+`align: []` to skip centering. Placement compiles to native `place-on-face`
+plus `align-parts` commands resolved by the editor planner in the same
+transaction, so missing references, locks, keys, unsupported faces and undo
+stay native; ambiguous combinations (both `face` and `side`, aligning on the
+face normal axis, placement with an explicit `position`, or face placement
+with `rotationDegrees`) reject before forwarding. The full profile stays at
+thirteen tools. The compact schemas are host hints only: the sidecar forwards
+batches unchanged and native editor validation remains authoritative, so
+unknown fields, unsafe batches, duplicate ids and stale revisions are rejected
+exactly as in the full profile.
 
 Measured `tools/list` wire bytes (UTF-8 bytes of the complete JSON-RPC response
 line without the trailing newline, measured over stdio):
@@ -216,9 +230,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 21,290 | −337,764 bytes (−94.07%) |
+| compact | 25,753 | −333,301 bytes (−92.83%) |
 
-The compact catalog artifact itself is 38,873 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 46,317 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

@@ -10742,6 +10742,22 @@ function applyPlaceOnFace(
     index,
     'nodeId',
   )
+  const keyed = working.clips.some((clip) =>
+    clip.tracks.some(
+      (track) => track.nodeId === part.id && track.keys.length > 0,
+    ),
+  )
+  if (keyed) {
+    fail(
+      issue(
+        'keyed-target',
+        `${commandPath}.nodeId`,
+        index,
+        'nodeId',
+        `part "${part.id}" has authored keys; place-on-face would rewrite its rest transform`,
+      ),
+    )
+  }
 
   const target = resolveFaceTarget(working, command, commandPath, index)
   const located = locateFace(working, target.faceId)

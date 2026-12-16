@@ -278,6 +278,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(compact.tools.map((tool) => tool.name)).toEqual([
       ...full.tools.map((tool) => tool.name),
       'create_part',
+      'assemble',
     ])
     expect(readFileSync(compactCatalogPath, 'utf8')).toBe(
       `${JSON.stringify(compact, null, 2)}\n`,
@@ -348,11 +349,49 @@ describe('generated MCP apply_edits schema', () => {
       'ZYX',
     ])
     expect(createProps.color.pattern).toContain('#')
+    expect(createProps.placement.required).toEqual(['relativeTo'])
+    expect(createProps.placement.properties.side.enum).toEqual([
+      'on-top',
+      'on-bottom',
+      'on-front',
+      'on-back',
+      'on-left',
+      'on-right',
+    ])
     expect(createPart.inputSchema.examples as unknown[]).toHaveLength(1)
     expect((createPart.inputSchema.examples as any[])[0]).toMatchObject({
       partId: 'crate-1',
       primitive: 'box',
       rotationOrder: 'XYZ',
+    })
+
+    const assemble = compact.tools.find((tool) => tool.name === 'assemble')!
+    expect(assemble.title).toBe(
+      'Place an existing part relative to a face or anchor',
+    )
+    expect(assemble.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    })
+    assertNoCombinators(assemble.inputSchema, 'assemble')
+    expect(assemble.inputSchema.additionalProperties).toBe(false)
+    expect(assemble.inputSchema.required).toEqual([
+      'baseRevision',
+      'partId',
+      'placement',
+    ])
+    const assembleProps = assemble.inputSchema.properties as Record<
+      string,
+      any
+    >
+    expect(assembleProps.placement.required).toEqual(['relativeTo'])
+    expect(assembleProps.placement.properties.face).toBeDefined()
+    expect(assemble.inputSchema.examples as unknown[]).toHaveLength(1)
+    expect((assemble.inputSchema.examples as any[])[0]).toMatchObject({
+      partId: 'cap-1',
+      placement: { relativeTo: 'building-1', face: 'top', gap: 0.25 },
     })
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
