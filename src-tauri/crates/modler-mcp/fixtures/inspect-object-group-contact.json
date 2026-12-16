@@ -1,0 +1,51 @@
+{
+  "kind": "contact-graph",
+  "revision": 7,
+  "scope": { "groupId": "group-mid", "partId": null, "includeDescendants": true },
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "measurements": {
+    "measured": true,
+    "scopedPartCount": 2,
+    "contactPairCount": 1,
+    "isolatedPartCount": 0,
+    "componentCount": 1
+  },
+  "search": {
+    "pairChecksPerformed": 1,
+    "triangleChecksPerformed": 4,
+    "pairCheckBudget": 512,
+    "triangleCheckBudget": 250000,
+    "truncated": false,
+    "incompleteReason": null
+  },
+  "pairs": [
+    {
+      "pairId": "part-post::part-cap",
+      "partIds": ["part-post", "part-cap"],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": { "x": 0, "y": 2, "z": 0 },
+      "hiddenPartIds": [],
+      "complete": true
+    }
+  ],
+  "components": [
+    {
+      "componentId": "part-post",
+      "partIds": ["part-post", "part-cap"],
+      "partCount": 2,
+      "contactPairCount": 1,
+      "anchored": false,
+      "partIdsTruncated": false
+    }
+  ],
+  "totalComponentCount": 1,
+  "componentsTruncated": false,
+  "isolatedPartIds": [],
+  "isolatedPartIdsTruncated": false,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "nextCursor": null
+}

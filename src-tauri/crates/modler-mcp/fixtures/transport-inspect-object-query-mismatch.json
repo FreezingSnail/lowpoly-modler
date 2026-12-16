@@ -1,0 +1,10 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "spatial", "nodeId": "part-other" },
+      "result": "inspect-object-post-spatial.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

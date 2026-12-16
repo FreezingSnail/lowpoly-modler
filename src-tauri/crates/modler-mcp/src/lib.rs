@@ -29,6 +29,7 @@ use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYT
 
 pub mod diagnose;
 
+mod compact_inspect_object;
 mod socket;
 
 pub use socket::SocketTransport;
@@ -70,6 +71,7 @@ pub const INSERT_COMPONENT: &str = "insert_component";
 pub const BAKE_SURFACE_NORMALS: &str = "bake_surface_normals";
 pub const ASSIGN_NORMAL_MAP: &str = "assign_normal_map";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
+pub const INSPECT_OBJECT: &str = "inspect_object";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
@@ -91,8 +93,24 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
 
 /// Explicit compact catalog tool registry. Later compact tools add their
 /// names here (and to the compact catalog source) instead of being inferred
-/// from the full catalog.
-pub const COMPACT_TOOL_NAMES: [&str; 13] = EXPECTED_TOOL_NAMES;
+/// from the full catalog. Full parity tools come first, followed by
+/// compact-only additions such as `inspect_object`.
+pub const COMPACT_TOOL_NAMES: [&str; 14] = [
+    INSPECT_SCENE,
+    APPLY_EDITS,
+    RENDER_SCENE,
+    EXPORT_SCENE,
+    SAVE_PROJECT,
+    SNAPSHOT_PROJECT,
+    NEW_PROJECT,
+    OPEN_PROJECT,
+    IMPORT_MODEL,
+    INSERT_COMPONENT,
+    BAKE_SURFACE_NORMALS,
+    ASSIGN_NORMAL_MAP,
+    GET_MODELING_REFERENCE,
+    INSPECT_OBJECT,
+];
 
 /// Catalog profile selected for one sidecar process. `full` is the default
 /// and byte-compatible with the released catalog; `compact` serves the
@@ -141,11 +159,12 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 358_071;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
-/// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 18_229;
+/// (without the trailing newline) served by the compact profile, including
+/// the compact-only `inspect_object` tool.
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 19_361;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -576,9 +595,19 @@ struct FixtureFile {
     insert_component: Option<FixtureStep>,
     #[serde(default)]
     assign_normal_map: Option<FixtureStep>,
+    #[serde(default, alias = "inspectScript")]
+    inspect_script: Option<Vec<FixtureInspectRoute>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FixtureInspectRoute {
+    #[serde(default)]
+    query: Option<Value>,
+    result: FixtureStep,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum FixtureStep {
     /// Read a checked-in JSON fixture relative to the transport file.
@@ -626,6 +655,8 @@ impl FixtureBehavior {
 #[derive(Debug, Clone)]
 pub struct FixtureTransport {
     inspect: FixtureBehavior,
+    inspect_script: Option<Vec<(Value, FixtureBehavior)>>,
+    inspect_script_cursor: Option<Arc<std::sync::Mutex<usize>>>,
     apply: FixtureBehavior,
     render: Option<FixtureBehavior>,
     export: Option<FixtureBehavior>,
@@ -649,8 +680,26 @@ impl FixtureTransport {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
+        let inspect_script = fixture
+            .inspect_script
+            .map(|routes| {
+                routes
+                    .into_iter()
+                    .map(|route| {
+                        let query = route.query.unwrap_or(Value::Null);
+                        let behavior = FixtureBehavior::resolve(route.result, &base)?;
+                        Ok((query, behavior))
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            })
+            .transpose()?;
+        let inspect_script_cursor = inspect_script
+            .as_ref()
+            .map(|_| Arc::new(std::sync::Mutex::new(0usize)));
         Ok(Self {
             inspect: FixtureBehavior::resolve(fixture.inspect, &base)?,
+            inspect_script,
+            inspect_script_cursor,
             apply: FixtureBehavior::resolve(fixture.apply, &base)?,
             render: fixture
                 .render
@@ -700,9 +749,30 @@ impl FixtureTransport {
 impl SceneTransport for FixtureTransport {
     fn inspect(
         &self,
-        _query: Option<Map<String, Value>>,
+        query: Option<Map<String, Value>>,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
-        Box::pin(async move { self.inspect.call() })
+        Box::pin(async move {
+            if let (Some(script), Some(cursor)) = (&self.inspect_script, &self.inspect_script_cursor)
+            {
+                let mut index = cursor.lock().unwrap();
+                let route = script.get(*index).ok_or_else(|| {
+                    SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        "The fixture transport has no scripted inspect response.",
+                    )
+                })?;
+                *index += 1;
+                let actual = query.map(Value::Object).unwrap_or(Value::Null);
+                if actual != route.0 {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        "The fixture scripted inspect query does not match the expected query.",
+                    ));
+                }
+                return route.1.call();
+            }
+            self.inspect.call()
+        })
     }
 
     fn apply(&self, _batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
@@ -4618,6 +4688,11 @@ impl SceneServer {
             // schema without touching the transport, so it works with no
             // app running and can never trigger a recovery write.
             GET_MODELING_REFERENCE => Ok(self.modeling_reference_value(arguments).into()),
+            INSPECT_OBJECT if self.catalog_profile == CatalogProfile::Compact => Ok(
+                compact_inspect_object::inspect_object_value(self, arguments)
+                    .await
+                    .into(),
+            ),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -12619,7 +12694,16 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(names, COMPACT_TOOL_NAMES);
-        assert_eq!(compact_tools.len(), full_tools.len());
+        assert_eq!(full_tools.len(), EXPECTED_TOOL_NAMES.len());
+        assert_eq!(full_tools.len(), 13);
+        assert_eq!(compact_tools.len(), full_tools.len() + 1);
+        assert_eq!(compact_tools.last().unwrap()["name"], INSPECT_OBJECT);
+        assert!(
+            !full_tools
+                .iter()
+                .any(|tool| tool["name"] == INSPECT_OBJECT),
+            "inspect_object is a compact-only addition"
+        );
         assert!(
             COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
             "compact catalog artifact must be much smaller (compact {} vs full {})",
@@ -12627,9 +12711,9 @@ mod tests {
             SCENE_TOOLS_SCHEMA.len()
         );
 
-        for (index, compact_tool) in compact_tools.iter().enumerate() {
+        for (index, full_tool) in full_tools.iter().enumerate() {
+            let compact_tool = &compact_tools[index];
             let name = compact_tool["name"].as_str().unwrap();
-            let full_tool = &full_tools[index];
             assert_eq!(full_tool["name"], compact_tool["name"]);
             assert_eq!(
                 compact_tool["annotations"], full_tool["annotations"],
@@ -12660,6 +12744,26 @@ mod tests {
             assert_eq!(examples.len(), 1, "{name} has one minimal request sample");
             assert!(examples[0].is_object(), "{name} example is an argument object");
         }
+
+        let inspect_object = compact_tools.last().unwrap();
+        assert_eq!(inspect_object["name"], INSPECT_OBJECT);
+        assert_eq!(inspect_object["annotations"]["readOnlyHint"], true);
+        assert_eq!(inspect_object["annotations"]["destructiveHint"], false);
+        let inspect_desc = inspect_object["description"].as_str().unwrap();
+        assert!(inspect_desc.len() <= 420);
+        assert_no_nested_schema_combinators(&inspect_object["inputSchema"], INSPECT_OBJECT);
+        assert_eq!(inspect_object["inputSchema"]["type"], "object");
+        assert_eq!(inspect_object["inputSchema"]["additionalProperties"], false);
+        let inspect_props = inspect_object["inputSchema"]["properties"]
+            .as_object()
+            .unwrap();
+        assert!(inspect_props.contains_key("nodeId"));
+        assert!(inspect_props.contains_key("selection"));
+        assert!(inspect_props.contains_key("baseRevision"));
+        assert_eq!(
+            inspect_object["inputSchema"]["examples"][0],
+            json!({ "nodeId": "part-1" })
+        );
 
         let apply_compact = compact_tools
             .iter()

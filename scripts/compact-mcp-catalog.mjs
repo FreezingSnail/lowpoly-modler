@@ -2,11 +2,13 @@
  * Compact MCP tool catalog source (lowpoly-modler-dtw.3).
  *
  * Built deterministically from the full scene-tools catalog so every compact
- * tool keeps the same name, order, title and annotations, while its
- * description and inputSchema are a small inline core contract. No compact
- * schema uses `$ref`, `oneOf`, `anyOf` or `$defs`: a host that drops nested
- * schema combinators still sees the required fields and one valid minimal
- * request per tool. Variants and recipes stay behind get_modeling_reference.
+ * full-parity tool keeps the same name, order, title and annotations, while
+ * its description and inputSchema are a small inline core contract. Explicit
+ * compact-only tools (currently `inspect_object`) are appended after the full
+ * parity tools. No compact schema uses `$ref`, `oneOf`, `anyOf` or `$defs`: a
+ * host that drops nested schema combinators still sees the required fields
+ * and one valid minimal request per tool. Variants and recipes stay behind
+ * get_modeling_reference.
  */
 
 const SAFE_MAX = 9007199254740991
@@ -421,6 +423,46 @@ function referenceSchema() {
   }
 }
 
+function inspectObjectSchema() {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      nodeId: string({
+        description:
+          'Exact stored part or group id to inspect. Omit when selection is true.',
+      }),
+      selection: {
+        type: 'boolean',
+        description:
+          'True to resolve selected part, group and face ids only (no mesh rows); omit nodeId.',
+      },
+      baseRevision: int({
+        description:
+          'Optional revision pin; a changed current revision rejects stale-revision.',
+      }),
+    },
+    examples: [{ nodeId: 'part-1' }],
+  }
+}
+
+function compactOnlyToolSchemas() {
+  return {
+    inspect_object: {
+      title: 'Inspect object bounds and contacts',
+      description:
+        'Compact read-only inspect of one stored part or group (nodeId) or selected ids (selection:true). Projects one revision-pinned spatial and contact-graph read: local/world orientation, world center, size, +Y top/bottom, touching ids, gap and isolation evidence; labels coordinate frames, mesh vs world bounds, empty/missing bounds and truncated contact data. No mesh vertices/edges/face loops; no scene changes.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: inspectObjectSchema(),
+    },
+  }
+}
+
 function compactToolSchemas(commandTypes) {
   return {
     inspect_scene: {
@@ -509,7 +551,18 @@ export function buildCompactCatalog(fullCatalog) {
   }
   const commandTypes = commandTypesFromCatalog(fullCatalog)
   const schemas = compactToolSchemas(commandTypes)
-  const compactNames = new Set(Object.keys(schemas))
+  const fullNames = new Set(fullCatalog.tools.map((tool) => tool.name))
+  for (const name of Object.keys(schemas)) {
+    if (!fullNames.has(name)) {
+      throw new Error(`compact tool ${name} is not present in the full catalog`)
+    }
+  }
+  const compactOnly = compactOnlyToolSchemas()
+  for (const name of Object.keys(compactOnly)) {
+    if (fullNames.has(name)) {
+      throw new Error(`compact-only tool ${name} collides with the full catalog`)
+    }
+  }
   const seen = new Set()
   const tools = fullCatalog.tools.map((fullTool) => {
     const override = schemas[fullTool.name]
@@ -529,9 +582,26 @@ export function buildCompactCatalog(fullCatalog) {
     }
     return JSON.parse(JSON.stringify(compact))
   })
-  for (const name of compactNames) {
+  for (const [name, override] of Object.entries(compactOnly)) {
+    if (seen.has(name)) {
+      throw new Error(`duplicate compact tool ${name}`)
+    }
+    seen.add(name)
+    tools.push(
+      JSON.parse(
+        JSON.stringify({
+          name,
+          title: override.title,
+          description: override.description,
+          annotations: override.annotations,
+          inputSchema: override.inputSchema,
+        }),
+      ),
+    )
+  }
+  for (const name of Object.keys(schemas)) {
     if (!seen.has(name)) {
-      throw new Error(`compact tool ${name} is not present in the full catalog`)
+      throw new Error(`compact tool ${name} is not present in the compact catalog`)
     }
   }
   return {

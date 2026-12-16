@@ -1,0 +1,69 @@
+{
+  "kind": "contact-graph",
+  "revision": 7,
+  "scope": { "groupId": null, "partId": null, "includeDescendants": false },
+  "pose": { "clipId": null, "frame": null },
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "anchors": {
+    "provided": false,
+    "anchorIds": [],
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0,
+    "unanchoredComponentCount": 0,
+    "unanchoredPartIds": [],
+    "unanchoredPartIdsTruncated": false
+  },
+  "measurements": {
+    "measured": true,
+    "scopedPartCount": 2,
+    "hiddenPartCount": 0,
+    "polygonCount": 12,
+    "triangleCount": 12,
+    "vertexCount": 16,
+    "candidatePairCount": 0,
+    "contactPairCount": 0,
+    "nearGapPairCount": 0,
+    "clearancePairCount": 0,
+    "isolatedPartCount": 2,
+    "componentCount": 2,
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0
+  },
+  "estimate": {
+    "label": "estimated-submission",
+    "measured": false,
+    "basis": "geometry-counts",
+    "partCount": 2,
+    "faceCount": 12,
+    "triangleCount": 12,
+    "vertexCount": 16
+  },
+  "search": {
+    "pairChecksPerformed": 1,
+    "triangleChecksPerformed": 0,
+    "pairCheckBudget": 512,
+    "triangleCheckBudget": 250000,
+    "truncated": false,
+    "incompleteReason": null
+  },
+  "pairs": [],
+  "assemblies": [],
+  "components": [
+    {
+      "componentId": "part-isolated",
+      "partIds": ["part-isolated"],
+      "partCount": 1,
+      "contactPairCount": 0,
+      "anchored": false,
+      "partIdsTruncated": false
+    }
+  ],
+  "totalComponentCount": 2,
+  "componentsTruncated": false,
+  "isolatedPartIds": ["part-isolated"],
+  "isolatedPartIdsTruncated": false,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "nextCursor": null
+}

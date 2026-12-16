@@ -1156,6 +1156,30 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         ["inputSchema"];
     assert!(inspect_schema["properties"]["query"].get("oneOf").is_none());
     assert_eq!(inspect_schema["examples"][0], json!({"query":{"kind":"summary"}}));
+    let inspect_object = tools
+        .iter()
+        .find(|tool| tool["name"] == "inspect_object")
+        .expect("compact-only inspect_object advertised");
+    assert_eq!(inspect_object["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        inspect_object["inputSchema"]["properties"]["nodeId"]["type"],
+        "string"
+    );
+    assert_eq!(
+        inspect_object["inputSchema"]["properties"]["selection"]["type"],
+        "boolean"
+    );
+    assert!(inspect_object["inputSchema"].get("oneOf").is_none());
+    assert!(inspect_object["inputSchema"].get("anyOf").is_none());
+    assert!(inspect_object["inputSchema"].get("$ref").is_none());
+    assert_eq!(inspect_object["inputSchema"]["examples"][0], json!({"nodeId":"part-1"}));
+
+    let object = client.call_tool("inspect_object", json!({"nodeId":"part-post"}));
+    assert_eq!(object["isError"], true);
+    assert_eq!(object["structuredContent"]["code"], "app-unavailable");
+    let invalid = client.call_tool("inspect_object", json!({}));
+    assert_eq!(invalid["isError"], true);
+    assert_eq!(invalid["structuredContent"]["code"], "invalid-arguments");
 
     let inspect = client.call_tool("inspect_scene", json!({}));
     assert_eq!(inspect["isError"], true);
@@ -1261,8 +1285,9 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     let compact_listed = compact.request("tools/list", json!({}));
     assert_eq!(
         compact_listed["result"]["tools"].as_array().unwrap().len(),
-        13
+        modler_mcp::COMPACT_TOOL_NAMES.len()
     );
+    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 14);
     let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
     compact.finish();
 
@@ -1282,4 +1307,214 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     );
     let reduction_percent = (full_bytes - compact_bytes) * 100 / full_bytes;
     assert!(reduction_percent >= 90, "reduction {reduction_percent}%");
+}
+
+#[test]
+fn compact_inspect_object_post_fixture_reports_bounds_and_contact() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-inspect-object-post.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let result = client.call_tool("inspect_object", json!({"nodeId":"part-post"}));
+    assert_eq!(result["isError"], false);
+    assert_text_matches_structured(&result);
+    let value = &result["structuredContent"];
+    assert_eq!(value["kind"], "object");
+    assert_eq!(value["revision"], 7);
+    assert_eq!(value["object"]["bounds"]["height"].as_f64().unwrap(), 2.0);
+    assert_eq!(value["object"]["bounds"]["top"].as_f64().unwrap(), 2.0);
+    assert_eq!(value["object"]["bounds"]["bottom"].as_f64().unwrap(), 0.0);
+    assert_eq!(value["contact"]["touchingIds"], json!(["part-cap"]));
+    assert_eq!(value["contact"]["incomplete"]["any"], false);
+    assert!(value["object"].get("vertices").is_none());
+    assert!(value["contact"].get("vertices").is_none());
+    client.finish();
+}
+
+#[test]
+fn compact_inspect_object_fixture_script_records_exact_queries() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-inspect-object-query-mismatch.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let result = client.call_tool("inspect_object", json!({"nodeId":"part-post"}));
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["structuredContent"]["code"], "incompatible");
+    assert_text_matches_structured(&result);
+    client.finish();
+}
+
+#[test]
+fn compact_inspect_object_rotation_nested_group_and_empty_group() {
+    let mut rotated = McpClient::spawn_profile(
+        Some("transport-inspect-object-rotated.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    rotated.initialize();
+    let rotation = rotated.call_tool("inspect_object", json!({"nodeId":"part-rotated"}));
+    assert_eq!(rotation["isError"], false);
+    assert_eq!(
+        rotation["structuredContent"]["object"]["world"]["trs"]["rotation"]["y"],
+        json!(0.7071067811865476)
+    );
+    assert_eq!(
+        rotation["structuredContent"]["object"]["bounds"]["worldSize"]["z"]
+            .as_f64()
+            .unwrap(),
+        1.0
+    );
+    assert_eq!(rotation["structuredContent"]["contact"]["isIsolated"], true);
+    rotated.finish();
+
+    let mut nested = McpClient::spawn_profile(
+        Some("transport-inspect-object-group.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    nested.initialize();
+    let group = nested.call_tool("inspect_object", json!({"nodeId":"group-mid"}));
+    assert_eq!(group["isError"], false);
+    assert_eq!(group["structuredContent"]["object"]["nodeKind"], "group");
+    assert_eq!(
+        group["structuredContent"]["object"]["parentGroupId"],
+        "group-root"
+    );
+    assert_eq!(
+        group["structuredContent"]["object"]["bounds"]["worldSize"]["y"]
+            .as_f64()
+            .unwrap(),
+        2.0
+    );
+    assert_eq!(
+        group["structuredContent"]["contact"]["scope"],
+        json!({"groupId":"group-mid","includeDescendants":true})
+    );
+    nested.finish();
+
+    let mut empty = McpClient::spawn_profile(
+        Some("transport-inspect-object-empty-group.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    empty.initialize();
+    let empty_group = empty.call_tool("inspect_object", json!({"nodeId":"group-empty"}));
+    assert_eq!(empty_group["isError"], false);
+    assert_eq!(
+        empty_group["structuredContent"]["object"]["bounds"],
+        Value::Null
+    );
+    assert_eq!(
+        empty_group["structuredContent"]["object"]["boundsState"],
+        "empty-group"
+    );
+    assert_eq!(
+        empty_group["structuredContent"]["contact"]["touchingIds"],
+        json!([])
+    );
+    empty.finish();
+}
+
+#[test]
+fn compact_inspect_object_truncation_isolation_and_selection() {
+    let mut truncated = McpClient::spawn_profile(
+        Some("transport-inspect-object-truncated.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    truncated.initialize();
+    let truncated_result = truncated.call_tool("inspect_object", json!({"nodeId":"part-post"}));
+    assert_eq!(truncated_result["isError"], false);
+    let contact = &truncated_result["structuredContent"]["contact"];
+    assert_eq!(contact["incomplete"]["any"], true);
+    assert_eq!(contact["incomplete"]["searchTruncated"], true);
+    assert_eq!(contact["incomplete"]["searchIncompleteReason"], "pair-budget");
+    assert_eq!(contact["incomplete"]["pairsPageTruncated"], true);
+    assert_eq!(contact["incomplete"]["componentsTruncated"], true);
+    assert_eq!(contact["incomplete"]["isolatedPartIdsTruncated"], true);
+    assert_eq!(contact["componentsTruncated"], true);
+    assert_eq!(contact["search"]["truncated"], true);
+    assert_eq!(contact["nextCursor"], json!({"revision":7,"offset":64}));
+    truncated.finish();
+
+    let mut isolated = McpClient::spawn_profile(
+        Some("transport-inspect-object-isolated.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    isolated.initialize();
+    let isolated_result = isolated.call_tool("inspect_object", json!({"nodeId":"part-isolated"}));
+    assert_eq!(isolated_result["isError"], false);
+    assert_eq!(
+        isolated_result["structuredContent"]["contact"]["isIsolated"],
+        true
+    );
+    assert_eq!(
+        isolated_result["structuredContent"]["contact"]["isolatedPartIds"],
+        json!(["part-isolated"])
+    );
+    isolated.finish();
+
+    let mut selection = McpClient::spawn_profile(
+        Some("transport-inspect-object-selection.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    selection.initialize();
+    let selected = selection.call_tool(
+        "inspect_object",
+        json!({"selection":true,"baseRevision":7}),
+    );
+    assert_eq!(selected["isError"], false);
+    assert_text_matches_structured(&selected);
+    let selected_value = &selected["structuredContent"];
+    assert_eq!(selected_value["kind"], "selection");
+    assert_eq!(selected_value["revision"], 7);
+    assert_eq!(
+        selected_value["selection"],
+        json!({
+            "partIds": ["part-sign"],
+            "groupIds": ["group-storefront"],
+            "faceIds": ["part-sign-face-front"]
+        })
+    );
+    let selected_text = serde_json::to_string(selected_value).unwrap();
+    assert!(!selected_text.contains("baseColor"));
+    assert!(!selected_text.contains("textureId"));
+    assert!(!selected_text.contains("\"parts\""));
+    selection.finish();
+}
+
+#[test]
+fn compact_inspect_object_revision_race_and_pin_mismatch_fail_stale() {
+    let mut stale = McpClient::spawn_profile(
+        Some("transport-inspect-object-stale.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    stale.initialize();
+    let raced = stale.call_tool("inspect_object", json!({"nodeId":"part-post"}));
+    assert_eq!(raced["isError"], true);
+    assert_eq!(raced["structuredContent"]["code"], "stale-revision");
+    assert!(raced["structuredContent"].get("object").is_none());
+    assert_text_matches_structured(&raced);
+    stale.finish();
+
+    let mut mismatch = McpClient::spawn_profile(
+        Some("transport-inspect-object-post.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    mismatch.initialize();
+    let pinned = mismatch.call_tool(
+        "inspect_object",
+        json!({"nodeId":"part-post","baseRevision":6}),
+    );
+    assert_eq!(pinned["isError"], true);
+    assert_eq!(pinned["structuredContent"]["code"], "stale-revision");
+    mismatch.finish();
 }

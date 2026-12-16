@@ -188,9 +188,14 @@ array, for example in `opencode.json`:
 }
 ```
 
-The compact catalog advertises the same thirteen tool names and annotations
-with concise inline `inputSchema` objects and one minimal request in each
-tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`:
+The full catalog keeps its thirteen tools byte-compatible. The compact
+catalog advertises those same thirteen tool names and annotations plus the
+compact-only `inspect_object` read for compact world bounds, +Y top/bottom,
+touching ids, gaps/isolation and selected-id lookup (one revision-pinned
+`spatial`/`contact-graph` projection; `selection:true` resolves selected ids
+without returning face rows). Registration plus compact-only tools carries
+concise inline `inputSchema` objects and one minimal request in each tool's
+`examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`:
 a host that drops nested schema combinators can still see the required edit
 fields (`dslVersion`, `baseRevision`, `commands`), the inline `type` command
 enum (all 121 generated command types), and a valid sample batch. It keeps
@@ -208,10 +213,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 358,071 | baseline |
-| compact | 18,229 | −339,842 bytes (−94.91%) |
+| full | 359,054 | baseline |
+| compact | 19,361 | −339,693 bytes (−94.61%) |
 
-The compact catalog artifact itself is 33,447 bytes vs 536,489 bytes for the
+The compact catalog artifact itself is 34,972 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

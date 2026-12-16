@@ -1,0 +1,61 @@
+{
+  "kind": "contact-graph",
+  "revision": 7,
+  "scope": { "groupId": null, "partId": null, "includeDescendants": false },
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "measurements": {
+    "measured": true,
+    "scopedPartCount": 80,
+    "contactPairCount": 64,
+    "isolatedPartCount": 0,
+    "componentCount": 70
+  },
+  "search": {
+    "pairChecksPerformed": 512,
+    "triangleChecksPerformed": 250000,
+    "pairCheckBudget": 512,
+    "triangleCheckBudget": 250000,
+    "truncated": true,
+    "incompleteReason": "pair-budget"
+  },
+  "pairs": [
+    {
+      "pairId": "part-post::part-cap",
+      "partIds": ["part-post", "part-cap"],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": { "x": 0, "y": 2, "z": 0 },
+      "hiddenPartIds": [],
+      "complete": false
+    },
+    {
+      "pairId": "part-post::part-near",
+      "partIds": ["part-post", "part-near"],
+      "relation": "near-gap",
+      "boundsOverlap": false,
+      "gap": 0.03,
+      "contactPoint": { "x": 0.4, "y": 2, "z": 0 },
+      "hiddenPartIds": [],
+      "complete": false
+    }
+  ],
+  "components": [
+    {
+      "componentId": "part-post",
+      "partIds": ["part-post", "part-cap"],
+      "partCount": 2,
+      "contactPairCount": 1,
+      "anchored": false,
+      "partIdsTruncated": false
+    }
+  ],
+  "totalComponentCount": 70,
+  "componentsTruncated": true,
+  "isolatedPartIds": [],
+  "isolatedPartIdsTruncated": true,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "nextCursor": { "revision": 7, "offset": 64 }
+}

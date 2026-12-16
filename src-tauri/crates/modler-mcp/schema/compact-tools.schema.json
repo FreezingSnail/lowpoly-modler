@@ -1092,6 +1092,43 @@
           }
         ]
       }
+    },
+    {
+      "name": "inspect_object",
+      "title": "Inspect object bounds and contacts",
+      "description": "Compact read-only inspect of one stored part or group (nodeId) or selected ids (selection:true). Projects one revision-pinned spatial and contact-graph read: local/world orientation, world center, size, +Y top/bottom, touching ids, gap and isolation evidence; labels coordinate frames, mesh vs world bounds, empty/missing bounds and truncated contact data. No mesh vertices/edges/face loops; no scene changes.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact stored part or group id to inspect. Omit when selection is true."
+          },
+          "selection": {
+            "type": "boolean",
+            "description": "True to resolve selected part, group and face ids only (no mesh rows); omit nodeId."
+          },
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Optional revision pin; a changed current revision rejects stale-revision."
+          }
+        },
+        "examples": [
+          {
+            "nodeId": "part-1"
+          }
+        ]
+      }
     }
   ]
 }

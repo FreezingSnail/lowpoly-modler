@@ -1,0 +1,17 @@
+{
+  "kind": "contact-graph",
+  "revision": 8,
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "pairs": [],
+  "components": [],
+  "isolatedPartIds": [],
+  "isolatedPartIdsTruncated": false,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "search": { "truncated": false, "incompleteReason": null },
+  "measurements": { "isolatedPartCount": 0 },
+  "totalComponentCount": 0,
+  "componentsTruncated": false,
+  "nextCursor": null
+}

@@ -1,0 +1,31 @@
+{
+  "kind": "contact-graph",
+  "revision": 7,
+  "scope": { "groupId": "group-empty", "partId": null, "includeDescendants": true },
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "measurements": {
+    "measured": true,
+    "scopedPartCount": 0,
+    "contactPairCount": 0,
+    "isolatedPartCount": 0,
+    "componentCount": 0
+  },
+  "search": {
+    "pairChecksPerformed": 0,
+    "triangleChecksPerformed": 0,
+    "pairCheckBudget": 512,
+    "triangleCheckBudget": 250000,
+    "truncated": false,
+    "incompleteReason": null
+  },
+  "pairs": [],
+  "components": [],
+  "totalComponentCount": 0,
+  "componentsTruncated": false,
+  "isolatedPartIds": [],
+  "isolatedPartIdsTruncated": false,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "nextCursor": null
+}
