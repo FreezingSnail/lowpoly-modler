@@ -1,0 +1,5 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": "apply-success-result.json",
+  "render": "render-preview-result.json"
+}

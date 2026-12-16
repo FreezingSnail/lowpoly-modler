@@ -187,7 +187,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 42_650;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 42_804;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -3488,6 +3488,8 @@ fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value
             "frameRateFps": 24,
             "uv": { "origin": "upper-left", "u": "right", "v": "down" },
             "winding": "counter-clockwise as seen from outside the solid",
+            "compactTools": ["create_part", "assemble", "repeat", "style_parts", "render_preview", "inspect_object", "review_model"],
+            "advancedFallback": "apply_edits",
         },
         "primitives": primitives,
         "total": primitives.len(),
@@ -6160,6 +6162,26 @@ revision-pinned, save returns no path. After project-replaced/scene-reset reconn
 with fresh summary (no cursor) or query-free full inspect_scene; verify identity, \
 reacquire revision, inspect uncertain edits. Never replay prior ids.";
 
+/// Compact-profile creation guide: same safety/revision rules plus the
+/// advertised compact wrappers, text-only review default and apply_edits
+/// fallback. Kept bounded like the full-profile guide.
+const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly Modler compact. summary first: inspect_scene \
+{query:{kind:\"summary\"}} gives revision, identity, totals; for named targets use scoped \
+parts/faces reads, never blanket full inspect_scene({}). summary selection has counts only; \
+resolve selected ids with full inspect_scene({}). Workflow: blockout -> silhouette -> paint \
+-> detail -> delivery. Prefer compact wrappers: create_part -> assemble \
+(placement/attach/fit/connect/mirror), repeat, style_parts, render_preview, inspect_object, \
+review_model (text-only default; includePreview:true adds same-revision preview); apply_edits \
+is advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
+revision, never coerces input, never retries. On stale-revision/uncertain writes reinspect and \
+recompute; never replay or reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW \
+quaternions; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
+topic=query, topic=examples (also command, index, intent). Render early; final contact and \
+appearance checks. Paint unmapped faces in one undoable batch: make-face-paintable then \
+fill-face. unsaved projects: save/snapshot revision-pinned, save returns no path. After \
+project-replaced/scene-reset use fresh summary (no cursor) or query-free full inspect_scene; \
+verify identity, reacquire revision. Keep inspections/advice read-only.";
+
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
         let mut meta = MetaObject::new();
@@ -6168,12 +6190,16 @@ impl ServerHandler for SceneServer {
             serde_json::to_value(embedded_build_identity_for(self.catalog_profile))
                 .expect("build identity serializes to JSON"),
         );
+        let instructions = match self.catalog_profile {
+            CatalogProfile::Full => SERVER_INSTRUCTIONS,
+            CatalogProfile::Compact => COMPACT_SERVER_INSTRUCTIONS,
+        };
         let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
                 self.server_name.clone(),
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(SERVER_INSTRUCTIONS);
+            .with_instructions(instructions);
         config.meta = Some(meta);
         config
     }
@@ -6216,6 +6242,7 @@ pub fn tool_catalog_for(catalog_profile: CatalogProfile) -> (String, Vec<Tool>) 
 mod tests {
     use super::*;
     use serde_json::Map;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
 
     const SCENE: &str = include_str!("../fixtures/scene-inspection.json");
@@ -11119,6 +11146,19 @@ mod tests {
         assert_eq!(conventions["uv"]["origin"], "upper-left");
         assert_eq!(conventions["uv"]["u"], "right");
         assert_eq!(conventions["uv"]["v"], "down");
+        assert_eq!(
+            conventions["compactTools"],
+            json!([
+                "create_part",
+                "assemble",
+                "repeat",
+                "style_parts",
+                "render_preview",
+                "inspect_object",
+                "review_model"
+            ])
+        );
+        assert_eq!(conventions["advancedFallback"], "apply_edits");
 
         let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
         let kinds: Vec<&str> = generated["inputSchema"]["$defs"]["addPart"]["properties"]
@@ -11707,10 +11747,13 @@ mod tests {
         let examples = value["examples"].as_array().unwrap();
         assert_eq!(examples.len(), 36, "registry covers the required families");
         assert!(
-            value["usage"]
-                .as_str()
-                .is_some_and(|usage| usage.contains("baseRevision") && usage.contains("example-")),
-            "registry explains which ids and revision to substitute: {value}"
+            value["usage"].as_str().is_some_and(|usage| {
+                usage.contains("baseRevision")
+                    && usage.contains("example-")
+                    && usage.contains("create_part")
+                    && usage.contains("advanced fallback")
+            }),
+            "registry explains which ids and revision to substitute and points at compact wrappers: {value}"
         );
         let names: Vec<&str> = examples
             .iter()
@@ -12826,6 +12869,68 @@ mod tests {
     }
 
     #[test]
+    fn compact_server_instructions_teach_compact_workflow_and_fallback() {
+        let instructions = COMPACT_SERVER_INSTRUCTIONS;
+        assert!(
+            instructions.len() <= 1400,
+            "compact guide must stay bounded, got {} bytes",
+            instructions.len()
+        );
+        for marker in [
+            "summary first",
+            "revision",
+            "+Y up",
+            "+Z front",
+            "parent-local",
+            "XYZW",
+            "get_modeling_reference",
+            "topic=primitives",
+            "topic=query",
+            "topic=examples",
+            "blockout",
+            "silhouette",
+            "paint",
+            "delivery",
+            "Render early",
+            "unsaved",
+            "project-replaced",
+            "query-free",
+            "identity",
+            "reacquire",
+            "never replay",
+            "prior ids",
+            "never infers",
+            "never retries",
+            "no path",
+            "read-only",
+            "scoped parts/faces",
+            "summary selection has counts only",
+            "resolve selected ids",
+            "stale-revision",
+            "uncertain writes",
+            "make-face-paintable",
+            "fill-face",
+            "undoable batch",
+            "final contact",
+            "create_part",
+            "assemble",
+            "repeat",
+            "style_parts",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "text-only",
+            "includePreview:true",
+            "advanced fallback",
+        ] {
+            assert!(
+                instructions.contains(marker),
+                "compact guide missing {marker}"
+            );
+        }
+    }
+
+    #[test]
     fn scene_instructions_align_with_compact_workflow_and_recovery() {
         let acp = include_str!("../../../src/acp/scene-instructions.md");
         let acp_lower = acp.to_ascii_lowercase();
@@ -12853,6 +12958,16 @@ mod tests {
             "uncertain",
             "never automatically replay",
             "get_modeling_reference",
+            "create_part",
+            "assemble",
+            "repeat",
+            "style_parts",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "text-only",
+            "includepreview:true",
+            "advanced fallback",
         ] {
             assert!(
                 acp_lower.contains(marker),
@@ -12900,6 +13015,10 @@ mod tests {
             assert!(
                 SERVER_INSTRUCTIONS.contains(marker),
                 "server guide aligned marker: {marker}"
+            );
+            assert!(
+                COMPACT_SERVER_INSTRUCTIONS.contains(marker),
+                "compact server guide aligned marker: {marker}"
             );
         }
     }
@@ -15964,5 +16083,818 @@ mod tests {
             .unwrap_err();
         assert!(style_error.message.contains("unknown tool"));
         assert!(transport.batch.lock().unwrap().is_none());
+    }
+
+    fn workflow_fixture(name: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(name);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("fixture {name} is checked in: {error}"));
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("fixture {name} parses: {error}"))
+    }
+
+    fn fixture_at_revision(mut value: Value, revision: u64) -> Value {
+        match &mut value {
+            Value::Object(map) => {
+                if map.contains_key("revision") {
+                    map.insert("revision".to_owned(), json!(revision));
+                }
+                for nested in map.values_mut() {
+                    *nested = fixture_at_revision(std::mem::take(nested), revision);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    *item = fixture_at_revision(std::mem::take(item), revision);
+                }
+            }
+            _ => {}
+        }
+        value
+    }
+
+    #[derive(Default)]
+    struct WorkflowTransport {
+        inspect_script: Mutex<VecDeque<(Value, Value)>>,
+        inspect_log: Mutex<Vec<Value>>,
+        apply_replies: Mutex<VecDeque<Value>>,
+        applied_batches: Mutex<Vec<Value>>,
+        render_log: Mutex<Vec<Value>>,
+        export_log: Mutex<Vec<Value>>,
+        save_log: Mutex<Vec<Value>>,
+        snapshot_log: Mutex<Vec<Value>>,
+    }
+
+    impl WorkflowTransport {
+        fn push_inspect(&self, query: Value, response: Value) {
+            self.inspect_script
+                .lock()
+                .unwrap()
+                .push_back((query, response));
+        }
+
+        fn push_apply(&self, response: Value) {
+            self.apply_replies.lock().unwrap().push_back(response);
+        }
+    }
+
+    fn apply_success(revision: u64, affected: Value) -> Value {
+        json!({
+            "ok": true,
+            "revision": revision,
+            "affected": affected,
+            "label": null,
+        })
+    }
+
+    impl SceneTransport for WorkflowTransport {
+        fn inspect(
+            &self,
+            query: Option<Map<String, Value>>,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                let actual = query.map(Value::Object).unwrap_or(Value::Null);
+                self.inspect_log.lock().unwrap().push(actual.clone());
+                let mut script = self.inspect_script.lock().unwrap();
+                let (expected, response) = match script.pop_front() {
+                    Some(entry) => entry,
+                    None => {
+                        return Err(SceneTransportError::new(
+                            codes::INCOMPATIBLE,
+                            "The workflow transport has no scripted inspect response.",
+                        ))
+                    }
+                };
+                if actual != expected {
+                    return Err(SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        "The workflow transport recorded an unexpected inspect query.",
+                    ));
+                }
+                Ok(response)
+            })
+        }
+
+        fn apply(&self, batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                self.applied_batches.lock().unwrap().push(batch);
+                let reply = self.apply_replies.lock().unwrap().pop_front();
+                reply.ok_or_else(|| {
+                    SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        "The workflow transport has no scripted apply response.",
+                    )
+                })
+            })
+        }
+
+        fn render(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                self.render_log.lock().unwrap().push(request.clone());
+                let revision = request
+                    .get("baseRevision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                Ok(fixture_at_revision(
+                    workflow_fixture("render-preview-result.json"),
+                    revision,
+                ))
+            })
+        }
+
+        fn export(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                self.export_log.lock().unwrap().push(request.clone());
+                let revision = request
+                    .get("baseRevision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                Ok(fixture_at_revision(
+                    workflow_fixture("export-result.json"),
+                    revision,
+                ))
+            })
+        }
+
+        fn save_project(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                self.save_log.lock().unwrap().push(request.clone());
+                let revision = request
+                    .get("baseRevision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                Ok(json!({
+                    "ok": true,
+                    "outcome": "saved",
+                    "revision": revision,
+                    "generation": "project#1.1.session.0",
+                    "dirty": false,
+                    "savedRevision": revision,
+                }))
+            })
+        }
+
+        fn snapshot_project(
+            &self,
+            request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                self.snapshot_log.lock().unwrap().push(request.clone());
+                let revision = request
+                    .get("baseRevision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                Ok(json!({
+                    "ok": true,
+                    "revision": revision,
+                    "generation": "project#1.1.session.0",
+                    "filename": "Compact workflow.lowpoly",
+                    "mediaType": "application/zip",
+                    "byteLength": 4,
+                    "bytes": "UEsDBA==",
+                }))
+            })
+        }
+
+        fn new_project(
+            &self,
+            _request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async {
+                Err(SceneTransportError::new(codes::INCOMPATIBLE, "unexpected new_project"))
+            })
+        }
+
+        fn open_project(
+            &self,
+            _request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async {
+                Err(SceneTransportError::new(codes::INCOMPATIBLE, "unexpected open_project"))
+            })
+        }
+
+        fn import_model(
+            &self,
+            _request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async {
+                Err(SceneTransportError::new(codes::INCOMPATIBLE, "unexpected import_model"))
+            })
+        }
+
+        fn insert_component(
+            &self,
+            _request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async {
+                Err(SceneTransportError::new(
+                    codes::INCOMPATIBLE,
+                    "unexpected insert_component",
+                ))
+            })
+        }
+
+        fn assign_normal_map(
+            &self,
+            _request: Value,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async {
+                Err(SceneTransportError::new(
+                    codes::INCOMPATIBLE,
+                    "unexpected assign_normal_map",
+                ))
+            })
+        }
+    }
+
+    async fn workflow_call(server: &SceneServer, name: &str, arguments: Value) -> CallToolResult {
+        complete_result(
+            server
+                .dispatch(name, arguments.as_object().unwrap().clone())
+                .await
+                .unwrap_or_else(|error| panic!("{name} dispatch failed: {error:?}")),
+        )
+    }
+
+    fn workflow_review_script(transport: &WorkflowTransport, revision: u64) {
+        let mut contact = Map::new();
+        contact.insert("kind".to_owned(), json!("contact-graph"));
+        contact.insert("tolerance".to_owned(), json!(0.0));
+        contact.insert("nearGap".to_owned(), json!(0.05));
+        for (query, fixture) in [
+            (json!({ "kind": "summary" }), "review-model-summary.json"),
+            (
+                json!({ "kind": "intersections" }),
+                "review-model-intersections-empty.json",
+            ),
+            (
+                Value::Object(contact),
+                "review-model-contact-correct.json",
+            ),
+            (json!({ "kind": "geometry" }), "review-model-geometry.json"),
+            (json!({ "kind": "materials" }), "review-model-materials.json"),
+            (
+                json!({ "kind": "parts", "fields": [] }),
+                "review-model-parts.json",
+            ),
+            (
+                json!({ "kind": "spatial", "nodeId": "part-base" }),
+                "review-model-spatial-base.json",
+            ),
+            (
+                json!({ "kind": "spatial", "nodeId": "part-post" }),
+                "review-model-spatial-post.json",
+            ),
+            (
+                json!({ "kind": "spatial", "nodeId": "part-cap" }),
+                "review-model-spatial-cap-correct.json",
+            ),
+        ] {
+            transport.push_inspect(query, fixture_at_revision(workflow_fixture(fixture), revision));
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_end_to_end_workflow_propagates_revisions_reviews_recovers_and_delivers() {
+        let transport = Arc::new(WorkflowTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+
+        // Summary first: revision 7 and totals.
+        transport.push_inspect(
+            json!({ "kind": "summary" }),
+            fixture_at_revision(workflow_fixture("review-model-summary.json"), 7),
+        );
+        let summary = workflow_call(
+            &server,
+            INSPECT_SCENE,
+            json!({ "query": { "kind": "summary" } }),
+        )
+        .await;
+        assert_eq!(summary.is_error, Some(false));
+        assert_eq!(structured(&summary)["revision"], 7);
+        let mut revision = structured(&summary)["revision"].as_u64().unwrap();
+
+        // Advanced fallback: compact tools have no group creator.
+        transport.push_apply(apply_success(revision + 1, json!({"groupIds": ["group-root"]})));
+        let group = workflow_call(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": revision,
+                "label": "Create root group",
+                "commands": [{ "type": "create-group", "groupId": "group-root", "name": "Root" }],
+            }),
+        )
+        .await;
+        assert_eq!(group.is_error, Some(false));
+        revision = structured(&group)["revision"].as_u64().unwrap();
+        assert_eq!(revision, 8);
+
+        // create_part: sized primitives with stable ids.
+        for (part_id, primitive, dimensions, position, expected_revision) in [
+            ("part-base", "box", json!({"x": 4.0, "y": 0.5, "z": 4.0}), json!({"x": 0.0, "y": 0.25, "z": 0.0}), 9u64),
+            ("part-post", "cylinder", json!({"x": 1.0, "y": 1.5, "z": 1.0}), json!({"x": 0.0, "y": 1.25, "z": 0.0}), 10),
+            ("part-cap", "box", json!({"x": 1.5, "y": 0.3, "z": 1.5}), json!({"x": 0.0, "y": 2.15, "z": 0.0}), 11),
+            ("part-beam", "box", json!({"x": 1.0, "y": 1.0, "z": 1.0}), json!({"x": 2.0, "y": 0.5, "z": 0.0}), 12),
+        ] {
+            transport.push_apply(apply_success(
+                expected_revision,
+                json!({ "partIds": [part_id] }),
+            ));
+            let created = workflow_call(
+                &server,
+                CREATE_PART,
+                json!({
+                    "baseRevision": revision,
+                    "partId": part_id,
+                    "primitive": primitive,
+                    "dimensions": dimensions,
+                    "position": position,
+                    "parentGroupId": "group-root",
+                }),
+            )
+            .await;
+            assert_eq!(created.is_error, Some(false), "{part_id}");
+            assert_eq!(structured(&created)["revision"], expected_revision);
+            assert_eq!(revision, expected_revision - 1);
+            revision = expected_revision;
+        }
+
+        // assemble: placement, attach, fit, connect and mirror.
+        let assemble_cases: Vec<(Value, &str, u64)> = vec![
+            (
+                json!({
+                    "baseRevision": revision,
+                    "partId": "part-cap",
+                    "placement": { "relativeTo": "part-post", "face": "top" }
+                }),
+                "place-on-face",
+                13,
+            ),
+            (
+                json!({
+                    "baseRevision": 13,
+                    "mode": "attach",
+                    "nodeId": "part-beam",
+                    "parentGroupId": "group-root"
+                }),
+                "reparent-node",
+                14,
+            ),
+            (
+                json!({
+                    "baseRevision": 14,
+                    "mode": "fit",
+                    "partId": "part-beam",
+                    "axis": "x",
+                    "from": { "x": -2.0, "y": 0.5, "z": 2.0 },
+                    "to": { "x": 2.0, "y": 0.5, "z": 2.0 }
+                }),
+                "fit-between",
+                15,
+            ),
+            (
+                json!({
+                    "baseRevision": 15,
+                    "mode": "connect",
+                    "partId": "part-strut",
+                    "primitive": "box",
+                    "from": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "to": { "x": 0.0, "y": 2.0, "z": 0.0 },
+                    "size": 0.2
+                }),
+                "connect-points",
+                16,
+            ),
+            (
+                json!({
+                    "baseRevision": 16,
+                    "mode": "mirror",
+                    "partId": "part-post",
+                    "axis": "x",
+                    "idPrefix": "mir"
+                }),
+                "duplicate-part",
+                17,
+            ),
+        ];
+        for (arguments, expected_command, expected_revision) in assemble_cases {
+            transport.push_apply(apply_success(
+                expected_revision,
+                json!({ "partIds": ["part-cap"] }),
+            ));
+            let assembled = workflow_call(&server, ASSEMBLE, arguments).await;
+            assert_eq!(assembled.is_error, Some(false), "{expected_command}");
+            assert_eq!(structured(&assembled)["revision"], expected_revision);
+            let forwarded = transport.applied_batches.lock().unwrap().last().unwrap().clone();
+            assert_eq!(forwarded["commands"][0]["type"], expected_command);
+            revision = expected_revision;
+        }
+
+        // repeat: linear row from the placed post.
+        transport.push_apply(apply_success(
+            18,
+            json!({ "partIds": ["posts-1", "posts-2"] }),
+        ));
+        let repeated = workflow_call(
+            &server,
+            REPEAT,
+            json!({
+                "baseRevision": revision,
+                "kind": "linear",
+                "partId": "part-post",
+                "count": 3,
+                "offset": { "x": 1.5, "y": 0.0, "z": 0.0 },
+                "idPrefix": "posts"
+            }),
+        )
+        .await;
+        assert_eq!(repeated.is_error, Some(false));
+        assert_eq!(structured(&repeated)["revision"], 18);
+        revision = 18;
+
+        // style_parts: solid palette, named material create, mapped stripes.
+        transport.push_apply(apply_success(
+            19,
+            json!({ "partIds": ["part-base", "part-post", "posts-1", "posts-2"] }),
+        ));
+        let colored = workflow_call(
+            &server,
+            STYLE_PARTS,
+            json!({
+                "baseRevision": revision,
+                "style": "color",
+                "partIds": ["part-base", "part-post", "posts-1", "posts-2"],
+                "color": "#c8963c"
+            }),
+        )
+        .await;
+        assert_eq!(colored.is_error, Some(false));
+        assert_eq!(structured(&colored)["style"]["kind"], "color");
+        assert_eq!(structured(&colored)["revision"], 19);
+        revision = 19;
+
+        transport.push_apply(apply_success(
+            20,
+            json!({ "faceIds": ["part-base-face-front"], "materialIds": ["mat-trim"] }),
+        ));
+        let material = workflow_call(
+            &server,
+            STYLE_PARTS,
+            json!({
+                "baseRevision": revision,
+                "style": "material",
+                "materialAction": "create",
+                "materialId": "mat-trim",
+                "materialName": "Trim",
+                "color": "#2d3138",
+                "faceIds": ["part-base-face-front"]
+            }),
+        )
+        .await;
+        assert_eq!(material.is_error, Some(false));
+        assert_eq!(structured(&material)["revision"], 20);
+        revision = 20;
+
+        transport.push_apply(apply_success(
+            21,
+            json!({ "faceIds": ["part-cap-face-front"] }),
+        ));
+        let stripes = workflow_call(
+            &server,
+            STYLE_PARTS,
+            json!({
+                "baseRevision": revision,
+                "style": "stripes",
+                "faceIds": ["part-cap-face-front"],
+                "palette": ["#c8963c", "#2d3138"],
+                "period": 0.5
+            }),
+        )
+        .await;
+        assert_eq!(stripes.is_error, Some(false));
+        assert_eq!(structured(&stripes)["style"]["kind"], "stripes");
+        assert_eq!(structured(&stripes)["revision"], 21);
+        revision = 21;
+        {
+            let batches = transport.applied_batches.lock().unwrap();
+            let last = batches.last().unwrap();
+            let types: Vec<&str> = last["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|command| command["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(types, ["make-face-paintable", "paint-stripes"]);
+        }
+
+        // render_preview: multi-angle contact sheet metadata at the pinned revision.
+        let preview = workflow_call(
+            &server,
+            RENDER_PREVIEW,
+            json!({
+                "baseRevision": revision,
+                "views": ["front", "side", "three-quarter"],
+                "targetGroupIds": ["group-root"],
+                "padding": 0.15
+            }),
+        )
+        .await;
+        assert_eq!(preview.is_error, Some(false));
+        assert!(matches!(preview.content[0], ContentBlock::Image(_)));
+        assert_eq!(structured(&preview)["revision"], revision);
+        assert_eq!(structured(&preview)["views"], json!(["front", "side", "three-quarter"]));
+        assert_eq!(structured(&preview)["cells"].as_array().unwrap().len(), 3);
+        assert!(compact_json(structured(&preview)).len() <= 4096);
+        assert_eq!(
+            transport.render_log.lock().unwrap().last().unwrap()["baseRevision"],
+            revision
+        );
+
+        // inspect_object: targeted spatial + contact checks for one node.
+        transport.push_inspect(
+            json!({ "kind": "spatial", "nodeId": "part-post" }),
+            fixture_at_revision(workflow_fixture("inspect-object-post-spatial.json"), revision),
+        );
+        transport.push_inspect(
+            json!({ "kind": "contact-graph" }),
+            fixture_at_revision(workflow_fixture("inspect-object-post-contact.json"), revision),
+        );
+        let object = workflow_call(
+            &server,
+            INSPECT_OBJECT,
+            json!({ "nodeId": "part-post", "baseRevision": revision }),
+        )
+        .await;
+        assert_eq!(object.is_error, Some(false));
+        assert_eq!(structured(&object)["revision"], revision);
+        assert_eq!(structured(&object)["object"]["bounds"]["height"], 2.0);
+        assert_eq!(structured(&object)["contact"]["touchingIds"], json!(["part-cap"]));
+        assert!(structured(&object).get("vertices").is_none());
+
+        // review_model text-only: findings plus measured target comparison, no image.
+        workflow_review_script(&transport, revision);
+        let review = workflow_call(
+            &server,
+            REVIEW_MODEL,
+            json!({
+                "baseRevision": revision,
+                "target": { "height": 2.3, "absoluteTolerance": 0.02, "relativeTolerance": 0.0 }
+            }),
+        )
+        .await;
+        assert_eq!(review.is_error, Some(false));
+        assert_eq!(review.content.len(), 1);
+        assert!(matches!(review.content[0], ContentBlock::Text(_)));
+        assert_eq!(structured(&review)["revision"], revision);
+        assert_eq!(structured(&review)["preview"]["included"], false);
+        assert_eq!(structured(&review)["facts"]["targetComparison"]["status"], "pass");
+
+        // Correction via assemble, then fallback apply_edits for a command the
+        // wrapper does not expose; revisions advance one step per batch.
+        transport.push_apply(apply_success(22, json!({ "partIds": ["part-cap"] })));
+        let corrected = workflow_call(
+            &server,
+            ASSEMBLE,
+            json!({
+                "baseRevision": revision,
+                "partId": "part-cap",
+                "placement": { "relativeTo": "part-post", "face": "top", "gap": 0.0 }
+            }),
+        )
+        .await;
+        assert_eq!(corrected.is_error, Some(false));
+        assert_eq!(structured(&corrected)["revision"], 22);
+        revision = 22;
+
+        transport.push_apply(apply_success(23, json!({ "partIds": ["part-beam"] })));
+        let fallback = workflow_call(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": revision,
+                "label": "Tighten beam scale",
+                "commands": [{
+                    "type": "set-dimensions",
+                    "partId": "part-beam",
+                    "dimensions": { "x": 4.0, "y": 0.4, "z": 0.4 }
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(fallback.is_error, Some(false));
+        assert_eq!(structured(&fallback)["revision"], 23);
+        revision = 23;
+
+        // Stale pin rejects unchanged, then a fresh summary recovers identity/revision.
+        transport.push_apply(json!({
+            "ok": false,
+            "code": "stale-revision",
+            "revision": revision,
+            "issues": []
+        }));
+        let stale = workflow_call(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 22,
+                "commands": [{ "type": "set-part", "partId": "part-beam", "baseColor": [255, 0, 0, 255] }]
+            }),
+        )
+        .await;
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], "stale-revision");
+        assert_eq!(structured(&stale)["revision"], revision);
+        assert_eq!(structured(&stale)["path"], "baseRevision");
+        assert!(structured(&stale)["guidance"].as_str().unwrap().contains("inspect_scene"));
+
+        transport.push_inspect(
+            json!({ "kind": "summary" }),
+            fixture_at_revision(workflow_fixture("review-model-summary.json"), revision),
+        );
+        let recovered = workflow_call(
+            &server,
+            INSPECT_SCENE,
+            json!({ "query": { "kind": "summary" } }),
+        )
+        .await;
+        assert_eq!(recovered.is_error, Some(false));
+        assert_eq!(structured(&recovered)["revision"], revision);
+
+        // Retry recomputed at the fresh revision, then final review with preview.
+        transport.push_apply(apply_success(24, json!({ "partIds": ["part-beam"] })));
+        let retried = workflow_call(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": revision,
+                "label": "Retry beam colour at fresh revision",
+                "commands": [{ "type": "set-part", "partId": "part-beam", "baseColor": [255, 0, 0, 255] }]
+            }),
+        )
+        .await;
+        assert_eq!(retried.is_error, Some(false));
+        assert_eq!(structured(&retried)["revision"], 24);
+        revision = 24;
+
+        workflow_review_script(&transport, revision);
+        let review_preview = workflow_call(
+            &server,
+            REVIEW_MODEL,
+            json!({ "baseRevision": revision, "includePreview": true }),
+        )
+        .await;
+        assert_eq!(review_preview.is_error, Some(false));
+        assert!(matches!(review_preview.content[0], ContentBlock::Image(_)));
+        assert!(matches!(review_preview.content[1], ContentBlock::Text(_)));
+        assert_eq!(structured(&review_preview)["revision"], revision);
+        assert_eq!(structured(&review_preview)["preview"]["included"], true);
+        assert_eq!(structured(&review_preview)["preview"]["revision"], revision);
+        assert_eq!(structured(&review_preview)["preview"]["views"], json!(["front", "side", "three-quarter"]));
+        assert!(structured(&review_preview)["preview"].get("png").is_none());
+        assert_eq!(
+            transport.render_log.lock().unwrap().last().unwrap()["baseRevision"],
+            revision
+        );
+
+        // Safe delivery: export, save and snapshot stay revision-pinned and path-free.
+        let exported = workflow_call(
+            &server,
+            EXPORT_SCENE,
+            json!({ "baseRevision": revision }),
+        )
+        .await;
+        assert_eq!(exported.is_error, Some(false));
+        assert_eq!(structured(&exported)["revision"], revision);
+        assert_eq!(structured(&exported)["filename"], "Export fixture.glb");
+        assert!(structured(&exported).get("glb").is_none());
+        assert!(matches!(exported.content[0], ContentBlock::Resource(_)));
+
+        let saved = workflow_call(
+            &server,
+            SAVE_PROJECT,
+            json!({ "baseRevision": revision }),
+        )
+        .await;
+        assert_eq!(saved.is_error, Some(false));
+        assert_eq!(structured(&saved)["outcome"], "saved");
+        assert_eq!(structured(&saved)["revision"], revision);
+        assert!(structured(&saved).get("path").is_none());
+        assert!(!compact_json(structured(&saved)).contains("/Users/"));
+
+        let snapshot = workflow_call(
+            &server,
+            SNAPSHOT_PROJECT,
+            json!({ "baseRevision": revision }),
+        )
+        .await;
+        assert_eq!(snapshot.is_error, Some(false));
+        assert_eq!(structured(&snapshot)["revision"], revision);
+        assert_eq!(structured(&snapshot)["mediaType"], "application/zip");
+        assert!(structured(&snapshot).get("bytes").is_none());
+        assert!(matches!(snapshot.content[0], ContentBlock::Resource(_)));
+
+        // Explicit revision-pinned delivery logs.
+        assert_eq!(transport.export_log.lock().unwrap().last().unwrap()["baseRevision"], revision);
+        assert_eq!(transport.save_log.lock().unwrap().last().unwrap()["baseRevision"], revision);
+        assert_eq!(transport.snapshot_log.lock().unwrap().last().unwrap()["baseRevision"], revision);
+
+        // Every recorded batch pinned the revision returned by the previous call
+        // (the stale attempt is the deliberate repeated baseRevision 22).
+        let batches = transport.applied_batches.lock().unwrap().clone();
+        let expected_bases = [7u64, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 22, 23];
+        assert_eq!(batches.len(), expected_bases.len());
+        for (batch, expected_base) in batches.iter().zip(expected_bases) {
+            assert_eq!(batch["baseRevision"], expected_base);
+        }
+    }
+
+    #[tokio::test]
+    async fn full_profile_legacy_workflow_stays_supported_and_hides_compact_tools() {
+        let transport = Arc::new(WorkflowTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        transport.push_inspect(
+            json!({ "kind": "summary" }),
+            fixture_at_revision(workflow_fixture("review-model-summary.json"), 7),
+        );
+        let summary = workflow_call(
+            &server,
+            INSPECT_SCENE,
+            json!({ "query": { "kind": "summary" } }),
+        )
+        .await;
+        assert_eq!(summary.is_error, Some(false));
+        let mut revision = structured(&summary)["revision"].as_u64().unwrap();
+
+        transport.push_apply(apply_success(8, json!({ "partIds": ["part-new"] })));
+        let applied = workflow_call(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": revision,
+                "label": "Legacy batch",
+                "commands": [{
+                    "type": "add-part",
+                    "partId": "part-new",
+                    "primitive": "box",
+                    "position": { "x": 0.0, "y": 0.5, "z": 0.0 }
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(applied.is_error, Some(false));
+        revision = structured(&applied)["revision"].as_u64().unwrap();
+        assert_eq!(revision, 8);
+
+        let rendered = workflow_call(&server, RENDER_SCENE, json!({ "baseRevision": revision })).await;
+        assert_eq!(rendered.is_error, Some(false));
+        assert_eq!(structured(&rendered)["revision"], revision);
+
+        let exported = workflow_call(&server, EXPORT_SCENE, json!({ "baseRevision": revision })).await;
+        assert_eq!(exported.is_error, Some(false));
+        assert_eq!(structured(&exported)["revision"], revision);
+
+        let saved = workflow_call(&server, SAVE_PROJECT, json!({ "baseRevision": revision })).await;
+        assert_eq!(saved.is_error, Some(false));
+        assert_eq!(structured(&saved)["revision"], revision);
+
+        let snapshot =
+            workflow_call(&server, SNAPSHOT_PROJECT, json!({ "baseRevision": revision })).await;
+        assert_eq!(snapshot.is_error, Some(false));
+        assert_eq!(structured(&snapshot)["revision"], revision);
+
+        // Legacy full catalog does not advertise or dispatch compact-only adapters.
+        let listed = server.get_info();
+        assert!(listed.capabilities.tools.is_some());
+        for name in [CREATE_PART, ASSEMBLE, REPEAT, STYLE_PARTS, RENDER_PREVIEW, INSPECT_OBJECT, REVIEW_MODEL] {
+            let error = server
+                .dispatch(
+                    name,
+                    json!({ "baseRevision": revision })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("unknown tool"), "{name}");
+        }
     }
 }

@@ -1,5 +1,5 @@
 {
-  "usage": "Examples are served with baseRevision 0 and caller-supplied stable ids such as example-*; substitute the project's current revision before apply_edits and choose unique ids that do not collide. Existing named example lookups stay unchanged.",
+  "usage": "Examples are served with baseRevision 0 and caller-supplied stable ids such as example-*; substitute the project's current revision before apply_edits and choose unique ids that do not collide. When the compact profile advertises create_part, assemble, repeat, style_parts or render_preview, prefer those wrappers for their tasks; these validated batches and apply_edits remain the advanced fallback. Existing named example lookups stay unchanged.",
   "examples": [
     {
       "name": "rotate-child-group",

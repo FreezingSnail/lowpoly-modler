@@ -13,7 +13,9 @@ use lowpoly_modler_lib::acp::{
     AcpConfig, AcpEvent, AcpEventSink, AcpManager, AcpStatus, AgentProfile, ProfileConfig,
     OPENCODE_PROFILE_ID,
 };
-use lowpoly_modler_lib::mcp_setup::{McpSetupResult, ACP_ATTACH_TICKET_ENV, ACP_SERVER_NAME};
+use lowpoly_modler_lib::mcp_setup::{
+    McpSetupResult, ACP_ATTACH_TICKET_ENV, ACP_SERVER_NAME, COMPACT_PROFILE_ARGS,
+};
 use lowpoly_modler_lib::scene::{
     start_server, SceneConfig, SceneEvent, SceneEventSink, SceneManager, SceneReplyPayload,
     SceneRequestEvent,
@@ -334,6 +336,16 @@ fn assert_scene_guidance(text: &str) {
         "uncertain",
         "never automatically replay",
         "get_modeling_reference",
+        "create_part",
+        "assemble",
+        "repeat",
+        "style_parts",
+        "render_preview",
+        "inspect_object",
+        "review_model",
+        "text-only",
+        "includepreview:true",
+        "advanced fallback",
     ] {
         assert!(
             lower.contains(marker),
@@ -423,7 +435,10 @@ fn in_app_compact_profile_args_reach_the_mcp_session_entry() {
         &dir,
         "lazy",
         "normal",
-        vec!["--profile".to_owned(), "compact".to_owned()],
+        COMPACT_PROFILE_ARGS
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect(),
     );
     let lines = logged_lines(&dir);
     let session_new = lines
@@ -447,6 +462,42 @@ fn in_app_compact_profile_args_reach_the_mcp_session_entry() {
             &harness.session_id,
         )
         .unwrap();
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}
+
+#[test]
+fn in_app_compact_launch_aligns_the_appended_scene_prompt() {
+    let dir = TestDir::new("compact-prompt");
+    let harness = harness_with_mcp_args(
+        &dir,
+        "lazy",
+        "system-prompt",
+        COMPACT_PROFILE_ARGS
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect(),
+    );
+    let lines = logged_lines(&dir);
+    let session_new = lines
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .expect("session/new logged");
+    assert_eq!(
+        session_new["params"]["mcpServers"][0]["args"],
+        serde_json::json!(["--profile", "compact"])
+    );
+    assert_eq!(
+        session_new["params"]["systemPrompt"],
+        serde_json::json!({
+            "mode": "append",
+            "content": [{ "type": "text", "text": include_str!("../src/acp/scene-instructions.md") }],
+        })
+    );
+    let injected = session_new["params"]["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .expect("appended system prompt text is present");
+    assert_scene_guidance(injected);
     harness.manager.shutdown();
     harness.scene.shutdown();
 }

@@ -1,7 +1,9 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The helper exposes thirteen scene tools:
+stdio MCP helper. The default full profile exposes thirteen scene tools; the
+opt-in compact profile adds seven modeling workflow wrappers (20 total, see
+[Catalog profiles](#catalog-profiles-full-and-compact)):
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
 - `apply_edits` — one revision-checked batch from the versioned edit DSL,
@@ -37,6 +39,10 @@ stdio MCP helper. The helper exposes thirteen scene tools:
   revision/generation pinning, exact page-dimension and 8-bit
   RGB/RGBA validation, and one undo step; optional companion to
   geometry baking (never a caller-supplied path or image bytes).
+- Compact profile additions (20 tools total): `create_part`, `repeat`,
+  `assemble`, `style_parts`, `render_preview`, `inspect_object` and
+  `review_model`; see [Catalog profiles](#catalog-profiles-full-and-compact)
+  and [Compact modeling workflow](#compact-modeling-workflow).
 - `get_modeling_reference` — offline reference served from the embedded
   schema without opening the editor: `topic=index` (paged command
   index), `topic=command` (one command's constraints/defaults, including
@@ -76,7 +82,12 @@ spinning a child group on a named clip — is fetched offline via
 summary or a query-free full `inspect_scene({})`. Verify the new identity and
 revision before editing. On `stale-revision` or an uncertain write,
 reinspect and recompute rather than automatically replaying. Never replay an
-interrupted write or reuse prior ids.
+interrupted write or reuse prior ids. The compact profile serves a compact
+variant of this guide that names the advertised wrappers (`create_part`,
+`assemble`, `repeat`, `style_parts`, `render_preview`, `inspect_object`,
+`review_model`), the text-only review default (`includePreview:true` adds an
+optional same-revision sheet), and `apply_edits` as the advanced fallback.
+The in-app ACP scene prompt carries the same compact workflow guidance.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -193,7 +204,7 @@ annotations plus explicit compact-only adapters (20 tools total: `create_part`,
 `repeat`, `assemble`, `style_parts`, `render_preview`, `inspect_object` and
 `review_model`)
 with concise inline `inputSchema` objects and one minimal request in each
-tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or
+tool's `inputSchema.examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or
 `$defs`: a host that drops nested schema combinators can still see the required
 edit fields (`dslVersion`, `baseRevision`, `commands`), the inline `type`
 command enum (all 121 generated command types), and a valid sample batch. It
@@ -264,6 +275,10 @@ materials, parts and per-part spatial reads with an optional same-revision
 `render_preview` contact sheet; it reports measured facts, explicit target
 pass/partial/fail tolerances, heuristic gap/isolation flags, incomplete checks,
 affected ids and suggested next actions, and never edits or repairs the scene.
+`review_model` is text-only by default (no image block); pass
+`includePreview:true` (and optional `views`) to add one same-revision
+`render_preview` contact sheet. `apply_edits` remains the advanced fallback
+for every canonical command or finer control the wrappers do not cover.
 The full profile stays at
 thirteen tools. The compact schemas are host hints only: the sidecar forwards
 batches unchanged and native editor validation remains authoritative, so
@@ -276,9 +291,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 42,650 | −316,404 bytes (−88.12%) |
+| compact | 42,804 | −316,250 bytes (−88.08%) |
 
-The compact catalog artifact itself is 74,556 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 74,710 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -287,6 +302,64 @@ these byte totals. Regression tests pin both measured wire sizes.
 In-app ACP sessions launch the same bundled helper explicitly with
 `--profile compact` (see [In-app agent sessions](#in-app-agent-sessions-acp));
 the external setup panel continues to copy the full default configuration.
+
+### Compact modeling workflow
+
+A compact-profile agent can build, check and deliver a named model using one
+revision-pinned step per call. Every compact wrapper compiles to a canonical
+`apply_edits` command batch, so native locks, keys, references, budgets, issue
+paths and single-step Undo remain authoritative. Use the `revision` returned
+by each call as the next `baseRevision`; on `stale-revision`, inspect again and
+recompute instead of replaying.
+
+1. `inspect_scene({query:{kind:"summary"}})` — current revision, identity and
+   counts.
+2. `create_part({baseRevision, partId, primitive, dimensions, position,
+   parentGroupId?, color?, name?, placement?})` — one sized primitive; pass
+   `placement:{relativeTo, face|side, align?, gap?}` to place it on a named
+   face or anchor in the same atomic batch. Groups and commands without a
+   wrapper use the advanced `apply_edits` fallback (`create-group`, etc.).
+3. `assemble` — `placement` (face/side/align/gap), `attach` (`nodeId` under
+   `parentGroupId`, placement-preserving by default or explicit parent-local
+   `offset`), `fit` (`partId` between world `from`/`to` on a canonical
+   `axis`), `connect` (new `box`/`cylinder` strut between world endpoints with
+   positive `size`) or `mirror` (`partId|groupId` across a parent-local axis
+   with `idPrefix`).
+4. `repeat` — linear row (`partId`, `offset`, `count`, `idPrefix`), radial ring
+   (`axis`, `pivot`, `sweepDegrees`, `phaseDegrees`, `alignRotation`) or mirror
+   for a part or group; `includeSource` defaults true and generated ids are
+   documented in the schema.
+5. `style_parts` — solid `color`, named `material` reuse/create/update, mapped
+   `gradient`/`stripes`/`pattern`/`panels` (one atomic `make-face-paintable`
+   plus paint plan) or seeded `detail` presets, targeting `partIds`, a
+   `groupId` or `faceIds`/`faceRefs` with a reusable palette.
+6. `render_preview({baseRevision, views?, targets?, padding?, zoom?,
+   isolateNodeIds?})` — one labeled front/side/three-quarter contact sheet
+   with compact cells/framing metadata, read-only.
+7. `inspect_object({nodeId|selection:true, baseRevision?})` — targeted
+   spatial plus contact-graph bounds, +Y top/bottom, touching ids and gap/
+   isolation evidence without mesh rows.
+8. `review_model({baseRevision, target?, gapTolerance?, nearGap?})` —
+   revision-pinned text-only findings (measured facts, pass/partial/fail
+   target comparisons, heuristic flags, incomplete checks, affected ids and
+   suggested actions; no image block). Pass `includePreview:true` and optional
+   `views` to receive one same-revision preview image plus the same structured
+   review. It never edits or repairs.
+9. Correct findings with `assemble` (for example re-`placement` with the right
+   `gap`/face) or `apply_edits` for any command outside the wrappers, then
+   verify with the targeted `inspect_object`/`review_model` checks and a fresh
+   render.
+10. Deliver with `snapshot_project`, `save_project` or `export_scene`, all
+    pinned to the verified revision and path-free.
+
+`get_modeling_reference` still serves the offline command catalog during the
+compact workflow: `topic=primitives` lists axes, dimensions, face names and the
+available `compactTools` with `apply_edits` as `advancedFallback`;
+`topic=examples` returns validated batches with the same compact-wrapper
+guidance; `topic=query`, `topic=command` and `topic=intent` back the scoped
+reads, advanced fallback fields and plain-language lookup. The compact
+`tools/list` responses in `inputSchema.examples` provide one minimal request
+per tool for discovery.
 
 ## Paste the configuration
 
@@ -343,6 +416,8 @@ npm run mcp:verify -- --config opencode.json
 npm run mcp:verify -- --helper "/path/to/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
 npm run mcp:verify -- --config opencode.json \
   --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,get_modeling_reference
+# Compact configs additionally report the seven compact-only tools:
+# create_part,repeat,assemble,style_parts,render_preview,inspect_object,review_model
 ```
 
 The script reads `mcp.servers.lowpoly_modler.command[0]` and runs
@@ -580,12 +655,15 @@ context. The helper itself does not read the current directory.
 
 The **Agent session** panel can host a local ACP harness (OpenCode) inside the
 app. It passes the same bundled `modler-mcp` executable to the harness through
-the standard ACP `session/new` `mcpServers` field, so the embedded session and
-the standalone setup above expose the same thirteen tools: `inspect_scene`,
+the standard ACP `session/new` `mcpServers` field with `--profile compact`, so
+the embedded session exposes the compact 20-tool catalog (`inspect_scene`,
 `apply_edits`, `render_scene`, `export_scene`, `save_project`,
 `snapshot_project`, `new_project`, `open_project`, `import_model`,
-`insert_component`, `bake_surface_normals`, `assign_normal_map` and
-`get_modeling_reference`.
+`insert_component`, `bake_surface_normals`, `assign_normal_map`,
+`get_modeling_reference`, `create_part`, `repeat`, `assemble`, `style_parts`,
+`render_preview`, `inspect_object` and `review_model`) with the compact scene
+prompt and the same canonical editor validation. The standalone full-profile
+setup above retains the thirteen released tools.
 
 1. Open or create a project. The panel shows the selected harness executable.
 2. Tick **Allow OpenCode to inspect and edit <project>** for the exact open

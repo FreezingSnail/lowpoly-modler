@@ -1151,7 +1151,7 @@ function reviewModelToolSchema() {
     review_model: {
       title: 'Review model measurements and findings',
       description:
-        'Read-only revision-pinned review combining bounded spatial, contact-graph, intersections, geometry, materials and parts reads with optional render_preview. Reports measured dimensions, components, gaps, intersections and counts, heuristic gap/isolation flags, incomplete checks, affected ids, target comparisons and next actions; never edits or repairs.',
+        'Read-only revision-pinned review combining bounded spatial, contact-graph, intersections, geometry, materials and parts reads. Text-only by default; includePreview:true adds one render_preview at the same revision. Reports measured dimensions, components, gaps, intersections, counts, heuristic flags, incomplete checks, affected ids, target comparisons and next actions; never edits or repairs.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1167,12 +1167,12 @@ function compactToolSchemas(commandTypes) {
   return {
     inspect_scene: {
       description:
-        'Read-only scene inspection. Prefer {query:{kind:"summary"}} for revision, identity and counts; use scoped parts/faces and other query kinds from get_modeling_reference topic=query. With no arguments returns the full inspection. Works disconnected only for summary discovery via initialize/tools/list; scene calls need the app.',
+        'Read-only scene inspection. Prefer {query:{kind:"summary"}} for revision, identity and counts; use scoped parts/faces and query kinds from get_modeling_reference topic=query. inspect_object covers one object; review_model covers multi-check reviews. No arguments returns the full inspection. Works disconnected only for summary discovery via initialize/tools/list; scene calls need the app.',
       inputSchema: inspectSceneSchema(),
     },
     apply_edits: {
       description:
-        'Validate and apply one revision-pinned canonical EditBatchRequest as one undoable batch. Native editor validation is authoritative and rejects unknown fields, unsafe batches and stale revisions unchanged. Fetch get_modeling_reference topic=index, topic=command or topic=intent for command fields, constraints and recipes.',
+        'Validate and apply one revision-pinned canonical EditBatchRequest as one undoable batch. Prefer create_part, assemble, repeat, style_parts when advertised; apply_edits is the advanced fallback for all commands. Native validation rejects unknown fields, unsafe batches and stale revisions unchanged. Fetch get_modeling_reference topic=index, topic=command or topic=intent for fields, constraints and recipes.',
       inputSchema: applyEditsSchema(commandTypes),
     },
     render_scene: {
@@ -1236,7 +1236,7 @@ function compactToolSchemas(commandTypes) {
     },
     get_modeling_reference: {
       description:
-        'Offline modeling reference served from the embedded schema (works while the app is closed): topic=index pages all command names, topic=command returns one command schema/defaults, topic=primitives returns axes conventions, topic=query returns inspection recipes, topic=examples returns validated batches, and topic=intent searches commands by plain-language intent with a minimal example.',
+        'Offline modeling reference (works closed): topic=index pages commands, topic=command returns one schema/defaults, topic=primitives returns axes, topic=query inspection recipes, topic=examples validated batches, topic=intent plain-language search with minimal examples. Compact tools compile to these commands; apply_edits stays the advanced fallback.',
       inputSchema: referenceSchema(),
     },
   }

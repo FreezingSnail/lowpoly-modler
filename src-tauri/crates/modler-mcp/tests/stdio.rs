@@ -2366,6 +2366,197 @@ fn compact_create_part_preserves_native_stale_and_duplicate_errors() {
 }
 
 #[test]
+fn compact_named_workflow_runs_end_to_end_over_stdio() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-compact-workflow.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    let initialized = client.initialize();
+    let instructions = initialized["result"]["instructions"]
+        .as_str()
+        .expect("compact initialize carries server instructions");
+    for marker in [
+        "create_part",
+        "assemble",
+        "repeat",
+        "style_parts",
+        "render_preview",
+        "inspect_object",
+        "review_model",
+        "text-only",
+        "advanced fallback",
+    ] {
+        assert!(
+            instructions.contains(marker),
+            "compact initialize guide missing {marker}"
+        );
+    }
+    assert!(instructions.len() <= 1400);
+
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false);
+    let mut revision = summary["structuredContent"]["revision"].as_u64().unwrap();
+
+    let preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": revision,
+            "views": ["front", "side", "three-quarter"],
+            "targetGroupIds": ["group-storefront"],
+            "padding": 0.15
+        }),
+    );
+    assert_eq!(preview["isError"], false);
+    assert_eq!(preview["content"][0]["type"], "image");
+    assert_eq!(preview["structuredContent"]["revision"], revision);
+    assert_eq!(preview["structuredContent"]["views"], json!(["front", "side", "three-quarter"]));
+    assert!(preview["structuredContent"].get("png").is_none());
+
+    let created = client.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": revision,
+            "partId": "crate-1",
+            "primitive": "box",
+            "dimensions": { "x": 1.2, "y": 0.8, "z": 1.0 },
+            "position": { "x": 0.0, "y": 0.4, "z": 0.0 },
+            "color": "#c8963c"
+        }),
+    );
+    assert_eq!(created["isError"], false);
+    revision = created["structuredContent"]["revision"].as_u64().unwrap();
+
+    for (name, arguments) in [
+        (
+            "assemble",
+            json!({
+                "baseRevision": revision,
+                "mode": "placement",
+                "partId": "crate-1",
+                "placement": { "relativeTo": "part-sign", "face": "top", "gap": 0.25 }
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": revision,
+                "mode": "fit",
+                "partId": "beam-1",
+                "axis": "x",
+                "from": { "x": -1.0, "y": 0.0, "z": 0.0 },
+                "to": { "x": 1.0, "y": 0.0, "z": 0.0 }
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": revision,
+                "mode": "connect",
+                "partId": "strut-1",
+                "primitive": "box",
+                "from": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "to": { "x": 0.0, "y": 2.0, "z": 0.0 },
+                "size": 0.2
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": revision,
+                "mode": "mirror",
+                "partId": "crate-1",
+                "axis": "x",
+                "idPrefix": "mir"
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": revision,
+                "mode": "attach",
+                "nodeId": "crate-1",
+                "parentGroupId": "group-storefront"
+            }),
+        ),
+        (
+            "repeat",
+            json!({
+                "baseRevision": revision,
+                "kind": "linear",
+                "partId": "crate-1",
+                "count": 3,
+                "offset": { "x": 1.5, "y": 0.0, "z": 0.0 },
+                "idPrefix": "crates"
+            }),
+        ),
+        (
+            "style_parts",
+            json!({
+                "baseRevision": revision,
+                "style": "color",
+                "partIds": ["crate-1"],
+                "color": "#2d3138"
+            }),
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": revision,
+                "label": "Advanced fallback",
+                "commands": [{
+                    "type": "set-part",
+                    "partId": "crate-1",
+                    "baseColor": [200, 150, 60, 255]
+                }]
+            }),
+        ),
+    ] {
+        let result = client.call_tool(name, arguments);
+        assert_eq!(result["isError"], false, "{name}");
+        let returned = result["structuredContent"]["revision"].as_u64().unwrap();
+        revision = returned;
+        assert_eq!(result["structuredContent"]["revision"], 8);
+    }
+    assert_eq!(revision, 8);
+    client.finish();
+}
+
+#[test]
+fn full_profile_keeps_legacy_workflow_and_compact_initialize_guide() {
+    let mut full = McpClient::spawn_profile(None, &[], None);
+    let initialized = full.initialize();
+    let instructions = initialized["result"]["instructions"]
+        .as_str()
+        .expect("full initialize carries server instructions");
+    assert!(instructions.contains("apply_edits"));
+    assert!(!instructions.contains("create_part"));
+    let rejected = full.request(
+        "tools/call",
+        json!({ "name": "create_part", "arguments": {} }),
+    );
+    assert!(rejected["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("unknown tool")));
+    full.finish();
+
+    let mut compact = McpClient::spawn_profile(None, &["--profile", "compact"], None);
+    let initialized = compact.initialize();
+    let instructions = initialized["result"]["instructions"]
+        .as_str()
+        .expect("compact initialize carries server instructions");
+    assert!(instructions.contains("create_part"));
+    assert!(instructions.contains("review_model"));
+    assert!(instructions.contains("advanced fallback"));
+    assert!(instructions.len() <= 1400);
+    compact.finish();
+}
+
+#[test]
 fn compact_profile_serves_render_preview_image_and_metadata() {
     let mut client =
         McpClient::spawn_profile(Some("transport-render-preview.json"), &["--profile", "compact"], None);
