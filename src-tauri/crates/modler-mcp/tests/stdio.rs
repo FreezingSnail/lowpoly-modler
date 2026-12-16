@@ -1294,9 +1294,10 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     assert!(assemble_schema.get("oneOf").is_none());
     assert!(assemble_schema.get("anyOf").is_none());
     assert!(assemble_schema.get("$defs").is_none());
+    assert_eq!(assemble_schema["required"], json!(["baseRevision"]));
     assert_eq!(
-        assemble_schema["required"],
-        json!(["baseRevision", "partId", "placement"])
+        assemble_schema["properties"]["mode"]["enum"],
+        json!(["placement", "attach", "fit", "connect", "mirror"])
     );
     assert!(assemble_schema["properties"]["placement"]["properties"]["face"].is_object());
     assert!(assemble_schema["examples"][0]["placement"].is_object());
@@ -1396,6 +1397,39 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
                 "style": "color",
                 "partIds": ["crate-1"],
                 "color": "#c8963c"
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": 7,
+                "mode": "fit",
+                "partId": "beam-1",
+                "axis": "x",
+                "from": { "x": -1, "y": 0, "z": 0 },
+                "to": { "x": 1, "y": 0, "z": 0 }
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": 7,
+                "mode": "connect",
+                "partId": "strut-1",
+                "primitive": "box",
+                "from": { "x": 0, "y": 0, "z": 0 },
+                "to": { "x": 0, "y": 2, "z": 0 },
+                "size": 0.2
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": 7,
+                "mode": "mirror",
+                "groupId": "group-wing",
+                "axis": "x",
+                "idPrefix": "mir"
             }),
         ),
     ] {
@@ -2059,6 +2093,52 @@ fn compact_assemble_serves_valid_shapes_over_fixture_transport() {
                 "align": ["y"]
             }
         }),
+        json!({
+            "baseRevision": 7,
+            "mode": "attach",
+            "nodeId": "part-antenna",
+            "parentGroupId": "group-hull"
+        }),
+        json!({
+            "baseRevision": 7,
+            "mode": "attach",
+            "nodeId": "part-antenna",
+            "parentGroupId": "group-hull",
+            "offset": { "x": 1, "y": 0, "z": 0 }
+        }),
+        json!({
+            "baseRevision": 7,
+            "mode": "fit",
+            "partId": "beam-1",
+            "axis": "x",
+            "from": { "x": -2, "y": 1, "z": 0 },
+            "to": { "x": 2, "y": 1, "z": 0 }
+        }),
+        json!({
+            "baseRevision": 7,
+            "mode": "connect",
+            "partId": "strut-1",
+            "primitive": "cylinder",
+            "from": { "x": 0, "y": 0, "z": 0 },
+            "to": { "x": 0, "y": 3, "z": 0 },
+            "size": 0.25,
+            "segments": 16
+        }),
+        json!({
+            "baseRevision": 7,
+            "mode": "mirror",
+            "groupId": "group-wing",
+            "axis": "x",
+            "idPrefix": "mir",
+            "name": "Right wing"
+        }),
+        json!({
+            "baseRevision": 7,
+            "mode": "mirror",
+            "partId": "post-1",
+            "axis": "z",
+            "idPrefix": "mir"
+        }),
     ] {
         let result = client.call_tool("assemble", arguments.clone());
         assert_eq!(result["isError"], false, "{arguments}");
@@ -2095,6 +2175,62 @@ fn compact_assemble_serves_valid_shapes_over_fixture_transport() {
                 "baseRevision": 7,
                 "partId": "cap-1",
                 "placement": { "relativeTo": "building-1" }
+            }),
+            "placement",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "mode": "attach",
+                "nodeId": "group-hull",
+                "parentGroupId": "group-hull"
+            }),
+            "parentGroupId",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "mode": "fit",
+                "partId": "beam-1",
+                "axis": "x",
+                "from": { "x": 1, "y": 1, "z": 1 },
+                "to": { "x": 1, "y": 1, "z": 1 }
+            }),
+            "to",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "mode": "mirror",
+                "partId": "post-1",
+                "groupId": "group-wing",
+                "axis": "x",
+                "idPrefix": "mir"
+            }),
+            "groupId",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "mode": "connect",
+                "partId": "strut-1",
+                "primitive": "box",
+                "from": { "x": 0, "y": 0, "z": 0 },
+                "to": { "x": 0, "y": 2, "z": 0 },
+                "size": 0.2,
+                "segments": 8
+            }),
+            "segments",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "mode": "fit",
+                "partId": "beam-1",
+                "axis": "x",
+                "from": { "x": 0, "y": 0, "z": 0 },
+                "to": { "x": 1, "y": 0, "z": 0 },
+                "placement": { "relativeTo": "building-1", "face": "top" }
             }),
             "placement",
         ),

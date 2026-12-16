@@ -208,20 +208,37 @@ an inspected `baseRevision`, stable `partId`, primitive, actual local
 `rotationDegrees`/`rotationOrder`, `name`, hex or RGBA `color` and an optional
 `placement` record; it compiles to one atomic native batch forwarded through
 the same transport and planner. The compact-only `assemble` tool moves an
-existing part with the same `placement` record. `placement` requires
-`relativeTo` (an inspected part id or an id created earlier in the same batch)
-plus either `face` (an exact generated suffix such as `top`, `bottom`,
-`front`, `back`, `left`, `right` or `side-0`) or `side` (`on-top`,
-`on-bottom`, `on-front`, `on-back`, `on-left`, `on-right`), or plus `align`
-world axes (`x`, `y`, `z`) for anchor alignment; optional `gap` is clearance
-in meters (`>= 0`) and `axis` is an optional node-local contact axis. Named
-faces default `align` to their lateral axes for centered stacking; pass
-`align: []` to skip centering. Placement compiles to native `place-on-face`
-plus `align-parts` commands resolved by the editor planner in the same
-transaction, so missing references, locks, keys, unsupported faces and undo
-stay native; ambiguous combinations (both `face` and `side`, aligning on the
-face normal axis, placement with an explicit `position`, or face placement
-with `rotationDegrees`) reject before forwarding. The compact-only `style_parts` tool applies solid colour (`set-part`/
+existing part with the same `placement` record (legacy default) or selects an
+explicit `mode`:
+
+- `placement`: the existing `placement` record (`relativeTo` plus `face` or
+  `side`, or plus `align` world axes; optional `gap`/`axis`). Compiles to
+  native `place-on-face` plus `align-parts`. Ambiguous combinations reject
+  before forwarding.
+- `attach`: `nodeId` (existing part/group) under `parentGroupId`. With no
+  `offset` and `preserveWorld` true (default) it emits placement-preserving
+  native `reparent-node`, so the node keeps its world placement without a jump.
+  An explicit parent-local `offset` or `preserveWorld: false` emits native
+  `attach-to-node`; direct self-cycles reject before forwarding and native
+  hierarchy/cycle/key/shear checks stay authoritative.
+- `fit`: `partId` of a centered primitive plus world-space `from`/`to`
+  endpoints and canonical part-local `axis` (`x`, `y`, `z`, `-x`, `-y`, `-z`)
+  emits native `fit-between`; coincident spans and non-canonical axes reject
+  before forwarding.
+- `connect`: a stable `partId`, `primitive` (`box`/`cylinder`), world-space
+  `from`/`to` endpoints, positive `size`, optional cylinder `segments`
+  (`8`/`16`/`32`), `parentGroupId`, `name` and `color` emits native
+  `connect-points`; degenerate spans, invalid sizes and box `segments` reject
+  before forwarding. The compact result returns the created part id and counts.
+- `mirror`: exactly one of `partId`/`groupId`, parent-local plane `axis`
+  (`x`/`y`/`z` through the parent origin), stable `idPrefix` and optional
+  `name` emits native `mirror-group` or mirrored `duplicate-part` (correct
+  reversed winding); generated ids are `${idPrefix}-${sourceId}`, the prefix
+  is never created, and collisions/limits stay native. The compact result
+  returns created ids and counts.
+
+All modes commit as one undoable batch with native locks, keys, references,
+issue paths and tolerances authoritative. The compact-only `style_parts` tool applies solid colour (`set-part`/
 `recolor-faces`), named-material reuse/create/update, mapped gradient/stripes/
 pattern/panels (planning `make-face-paintable` plus paint in one atomic batch)
 or seeded detail presets to explicit part ids, a scoped group, faces or named
@@ -259,9 +276,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 39,820 | −319,234 bytes (−88.91%) |
+| compact | 42,650 | −316,404 bytes (−88.12%) |
 
-The compact catalog artifact itself is 69,555 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 74,556 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

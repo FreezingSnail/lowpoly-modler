@@ -449,7 +449,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const assemble = compact.tools.find((tool) => tool.name === 'assemble')!
     expect(assemble.title).toBe(
-      'Place an existing part relative to a face or anchor',
+      'Place, attach, span, connect or mirror parts',
     )
     expect(assemble.annotations).toEqual({
       readOnlyHint: false,
@@ -459,17 +459,28 @@ describe('generated MCP apply_edits schema', () => {
     })
     assertNoCombinators(assemble.inputSchema, 'assemble')
     expect(assemble.inputSchema.additionalProperties).toBe(false)
-    expect(assemble.inputSchema.required).toEqual([
-      'baseRevision',
-      'partId',
-      'placement',
-    ])
+    expect(assemble.inputSchema.required).toEqual(['baseRevision'])
     const assembleProps = assemble.inputSchema.properties as Record<
       string,
       any
     >
+    expect(assembleProps.mode.enum).toEqual([
+      'placement',
+      'attach',
+      'fit',
+      'connect',
+      'mirror',
+    ])
     expect(assembleProps.placement.required).toEqual(['relativeTo'])
     expect(assembleProps.placement.properties.face).toBeDefined()
+    expect(assembleProps.axis.enum).toEqual([
+      'x',
+      'y',
+      'z',
+      '-x',
+      '-y',
+      '-z',
+    ])
     expect(assemble.inputSchema.examples as unknown[]).toHaveLength(1)
     expect((assemble.inputSchema.examples as any[])[0]).toMatchObject({
       partId: 'cap-1',
