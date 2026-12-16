@@ -519,6 +519,37 @@ export class EditorSession {
     this.emit()
   }
 
+  /**
+   * Restore a recovered unsaved document with its pre-reload counters
+   * (fpi). The snapshot was validated before it was stored; counters must
+   * be nonnegative safe integers. History, redo and checkpoints start
+   * empty: recovery preserves the committed document, revision and
+   * generation, not the undo stacks (each history step is a full document).
+   */
+  restoreRecoveredDocument(
+    document: ProjectDocument,
+    counters: { revision: number; generation: number },
+  ): void {
+    assertValidProjectDocument(document)
+    if (
+      !Number.isSafeInteger(counters.revision) ||
+      counters.revision < 0 ||
+      !Number.isSafeInteger(counters.generation) ||
+      counters.generation < 0
+    ) {
+      throw new Error('Recovered revision/generation must be nonnegative integers')
+    }
+    this.active = null
+    this.history.length = 0
+    this.redoHistory.length = 0
+    this.checkpoints.clear()
+    this.checkpointCounter = 0
+    this.current = document
+    this.revisionCounter = counters.revision
+    this.generationCounter = counters.generation
+    this.emit()
+  }
+
   private assertGuardAllows(
     before: ProjectDocument,
     after: ProjectDocument,

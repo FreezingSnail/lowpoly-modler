@@ -188,6 +188,29 @@
   color: var(--hover-blue);
 }
 
+.titlebar-unsaved-recovery {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--amber-strong);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.titlebar-unsaved-recovery button {
+  padding: 1px 5px;
+  border: 1px solid var(--amber);
+  background: transparent;
+  color: var(--amber-strong);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
 .titlebar-active-operation {
   flex: none;
   padding: 1px 5px;

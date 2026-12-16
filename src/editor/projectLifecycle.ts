@@ -246,6 +246,34 @@ export class ProjectLifecycle {
   }
 
   /**
+   * Restore the saved baseline and generation of a recovered unsaved
+   * project (fpi, fresh renderer load). The recovered saved document
+   * becomes the clean baseline at its recovered saved revision, so the
+   * recovered current document keeps its exact dirty identity; counters
+   * continue from the pre-reload values instead of restarting at zero.
+   */
+  restoreRecoveredProject(recovered: {
+    savedDocument: ProjectDocument
+    savedRevision: number
+    generation: number
+  }): void {
+    assertValidProjectDocument(recovered.savedDocument)
+    if (
+      !Number.isSafeInteger(recovered.savedRevision) ||
+      recovered.savedRevision < 0 ||
+      !Number.isSafeInteger(recovered.generation) ||
+      recovered.generation < 0
+    ) {
+      throw new Error('Recovered saved revision/generation must be nonnegative integers')
+    }
+    this.savedDocumentValue = recovered.savedDocument
+    this.savedRevisionValue = recovered.savedRevision
+    this.generationCounter = recovered.generation
+    this.pendingSaveValue = null
+    this.pendingConfirmationValue = null
+  }
+
+  /**
    * Start a file request (Open picker or model import), superseding any
    * pending one. Returns the request identity to recheck on completion.
    */
