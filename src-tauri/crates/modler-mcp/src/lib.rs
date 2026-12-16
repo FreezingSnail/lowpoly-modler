@@ -27,6 +27,7 @@ use serde_json::{json, Map, Value};
 pub use modler_scene_ipc::codes;
 use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYTES};
 
+pub mod compact_render_preview;
 pub mod diagnose;
 
 mod compact_adapter;
@@ -74,6 +75,8 @@ pub const ASSIGN_NORMAL_MAP: &str = "assign_normal_map";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
 /// Compact-profile-only write adapter: not part of the released full catalog.
 pub const CREATE_PART: &str = "create_part";
+/// Compact-only multi-angle preview tool; absent from the full catalog.
+pub const RENDER_PREVIEW: &str = "render_preview";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
@@ -93,11 +96,9 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
     GET_MODELING_REFERENCE,
 ];
 
-/// Explicit compact catalog tool registry. Later compact tools add their
-/// names here (and to the compact catalog source) instead of being inferred
-/// from the full catalog. The released full catalog and [`EXPECTED_TOOL_NAMES`]
-/// stay unchanged; compact-only adapters append after the shared tools.
-pub const COMPACT_TOOL_NAMES: [&str; 14] = [
+/// Explicit compact catalog tool registry. Full-catalog tools keep their
+/// released order; compact-only tools are listed explicitly after them.
+pub const COMPACT_TOOL_NAMES: [&str; 15] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -112,6 +113,7 @@ pub const COMPACT_TOOL_NAMES: [&str; 14] = [
     ASSIGN_NORMAL_MAP,
     GET_MODELING_REFERENCE,
     CREATE_PART,
+    RENDER_PREVIEW,
 ];
 
 /// Catalog profile selected for one sidecar process. `full` is the default
@@ -165,7 +167,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 21_290;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 23_210;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -4625,6 +4627,9 @@ impl SceneServer {
             INSPECT_SCENE => Ok(self.inspect_value(arguments).await.into()),
             APPLY_EDITS => Ok(self.apply_value(arguments).await.into()),
             RENDER_SCENE => Ok(self.render_value(arguments).await.into()),
+            RENDER_PREVIEW if self.catalog_profile == CatalogProfile::Compact => {
+                Ok(self.render_preview_value(arguments).await.into())
+            }
             EXPORT_SCENE => Ok(self.export_value(arguments).await.into()),
             SAVE_PROJECT => Ok(self.save_value(arguments).await.into()),
             SNAPSHOT_PROJECT => Ok(self.snapshot_value(arguments).await.into()),
@@ -4755,6 +4760,10 @@ impl SceneServer {
             Ok(value) => render_result(value),
             Err(error) => transport_error_result(error),
         }
+    }
+
+    async fn render_preview_value(&self, arguments: JsonObject) -> CallToolResult {
+        compact_render_preview::render_preview(self.transport.as_ref(), arguments).await
     }
 
     async fn export_value(&self, arguments: JsonObject) -> CallToolResult {
@@ -5078,10 +5087,11 @@ fn assign_normal_map_request(arguments: &Map<String, Value>) -> Result<(), Strin
 }
 
 /// One bounded outer-argument rejection with a safe path and next step.
-struct ToolArgumentError {
-    path: &'static str,
-    message: String,
-    guidance: String,
+#[derive(Debug)]
+pub(crate) struct ToolArgumentError {
+    pub(crate) path: &'static str,
+    pub(crate) message: String,
+    pub(crate) guidance: String,
 }
 
 /// Validate only the additive `render_scene` projection fields before
@@ -5161,7 +5171,7 @@ fn export_root_group_request(arguments: &Map<String, Value>) -> Result<(), Strin
     }
 }
 
-fn compact_json(value: &Value) -> String {
+pub(crate) fn compact_json(value: &Value) -> String {
     serde_json::to_string(value).expect("serde_json::Value must serialize")
 }
 
@@ -5194,7 +5204,7 @@ fn inspect_query(
     }
 }
 
-fn tool_result(value: Value, is_error: bool) -> CallToolResult {
+pub(crate) fn tool_result(value: Value, is_error: bool) -> CallToolResult {
     let text = compact_json(&value);
     tool_result_with_text(value, text, is_error)
 }
@@ -5206,13 +5216,13 @@ fn tool_result_with_text(value: Value, text: String, is_error: bool) -> CallTool
     result
 }
 
-fn tool_error(code: &str, message: &str) -> CallToolResult {
+pub(crate) fn tool_error(code: &str, message: &str) -> CallToolResult {
     tool_result(json!({ "code": code, "message": message }), true)
 }
 
 /// Safe outer-argument rejection carrying allowlisted path/reason/guidance
 /// details (same sanitized vocabulary as editor inspection failures).
-fn tool_argument_error(
+pub(crate) fn tool_argument_error(
     message: &str,
     path: &'static str,
     guidance: &str,
@@ -5238,7 +5248,7 @@ const STALE_REVISION_GUIDANCE: &str = "The batch was not applied because baseRev
 const EDIT_OUTCOME_UNKNOWN_REFERENCE: &str = "inspect_scene {}";
 const EDIT_OUTCOME_UNKNOWN_GUIDANCE: &str = "The edit outcome is uncertain; do not replay the batch. Inspect the whole scene with inspect_scene {} to recover the current revision, then recompute the edit.";
 
-fn transport_error_result(error: SceneTransportError) -> CallToolResult {
+pub(crate) fn transport_error_result(error: SceneTransportError) -> CallToolResult {
     // Editor/transport messages are surfaced only after the shared IPC
     // sanitizer: safe text passes verbatim, anything carrying paths,
     // control characters, URLs, backslashes or excess length collapses
@@ -6108,6 +6118,8 @@ mod tests {
         assign_normal_map: Mutex<Option<Value>>,
         bake: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
+        render_reply: Mutex<Option<Value>>,
+        render_error: Mutex<Option<SceneTransportError>>,
     }
 
     impl SceneTransport for RecordingTransport {
@@ -6140,6 +6152,12 @@ mod tests {
         ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async move {
                 *self.render.lock().unwrap() = Some(request);
+                if let Some(error) = self.render_error.lock().unwrap().clone() {
+                    return Err(error);
+                }
+                if let Some(reply) = self.render_reply.lock().unwrap().clone() {
+                    return Ok(reply);
+                }
                 Ok(json!({
                     "ok": true,
                     "revision": 7,
@@ -9963,6 +9981,156 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_render_preview_translates_forwards_and_shapes_image_metadata() {
+        let transport = Arc::new(RecordingTransport::default());
+        let mut fixture = json_of(include_str!("../fixtures/render-preview-result.json"));
+        fixture["isolatedNodeIds"] = json!(["g-frigate"]);
+        *transport.render_reply.lock().unwrap() = Some(fixture);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let arguments = json!({
+            "baseRevision": 7,
+            "views": ["front", "side", "three-quarter"],
+            "columns": 3,
+            "targetGroupIds": ["g-frigate"],
+            "isolateNodeIds": ["g-frigate"],
+            "padding": 0.15,
+            "zoom": 1.25
+        });
+        let result = server
+            .dispatch(
+                RENDER_PREVIEW,
+                arguments.as_object().unwrap().clone(),
+            )
+            .await
+            .unwrap();
+        let call = complete_result(result);
+        assert_eq!(call.is_error, Some(false));
+        assert_eq!(
+            transport.render.lock().unwrap().as_ref(),
+            Some(&json!({
+                "baseRevision": 7,
+                "width": 256,
+                "height": 256,
+                "views": [
+                    { "view": "front" },
+                    { "view": "left" },
+                    { "view": "three-quarter" }
+                ],
+                "columns": 3,
+                "targetGroupIds": ["g-frigate"],
+                "isolateNodeIds": ["g-frigate"],
+                "padding": 0.15,
+                "zoom": 1.25,
+                "cameraMode": "physical"
+            })),
+            "render_preview translates into one native render_scene contact-sheet request"
+        );
+        let metadata = structured(&call);
+        assert_eq!(metadata["ok"], true);
+        assert_eq!(metadata["revision"], 7);
+        assert_eq!(metadata["width"], 768);
+        assert_eq!(metadata["height"], 256);
+        assert_eq!(metadata["columns"], 3);
+        assert_eq!(metadata["views"], json!(["front", "side", "three-quarter"]));
+        assert_eq!(metadata["isolatedNodeIds"], json!(["g-frigate"]));
+        assert_eq!(metadata["framing"]["center"], json!([1.25, 2.5, -0.75]));
+        assert_eq!(metadata["cells"][1]["label"], "side");
+        assert_eq!(metadata["cells"][1]["view"], "left");
+        assert_eq!(metadata["cells"][1]["renderHeadingDegrees"], -90);
+        assert!(metadata["cells"][0].get("viewMatrix").is_none());
+        assert!(metadata.get("png").is_none());
+        match &call.content[0] {
+            ContentBlock::Image(image) => {
+                assert_eq!(image.mime_type, "image/png");
+                assert!(!image.data.is_empty());
+            }
+            other => panic!("expected image content, got {other:?}"),
+        }
+        match &call.content[1] {
+            ContentBlock::Text(text) => {
+                assert_eq!(text.text, compact_json(metadata));
+                assert!(text.text.len() <= 4096);
+            }
+            other => panic!("expected compact metadata text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_render_preview_preserves_stale_and_unavailable_errors() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let stale = json!({
+            "ok": false,
+            "code": "stale-revision",
+            "message": "baseRevision 7 does not match the current revision."
+        });
+        *transport.render_reply.lock().unwrap() = Some(stale.clone());
+        let result = server
+            .dispatch(
+                RENDER_PREVIEW,
+                json!({ "baseRevision": 7 }).as_object().unwrap().clone(),
+            )
+            .await
+            .unwrap();
+        let call = complete_result(result);
+        assert_eq!(call.is_error, Some(true));
+        assert_eq!(structured(&call), &stale);
+        assert_eq!(text_of(&call), compact_json(&stale));
+
+        let message = "Modler is not running. Open a project to use scene tools.";
+        *transport.render_reply.lock().unwrap() = None;
+        *transport.render_error.lock().unwrap() = Some(SceneTransportError::new(
+            codes::APP_UNAVAILABLE,
+            message,
+        ));
+        let result = server
+            .dispatch(
+                RENDER_PREVIEW,
+                json!({ "baseRevision": 7 }).as_object().unwrap().clone(),
+            )
+            .await
+            .unwrap();
+        let call = complete_result(result);
+        assert_eq!(call.is_error, Some(true));
+        assert_eq!(structured(&call)["code"], codes::APP_UNAVAILABLE);
+        assert_eq!(structured(&call)["message"], message);
+        assert_eq!(text_of(&call), compact_json(structured(&call)));
+    }
+
+    #[tokio::test]
+    async fn compact_render_preview_validates_and_stays_compact_only() {
+        let transport = Arc::new(RecordingTransport::default());
+        let compact = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        for (arguments, path) in [
+            (json!({ "baseRevision": 7, "width": 512 }), "columns"),
+            (json!({ "baseRevision": -1 }), "baseRevision"),
+            (json!({ "baseRevision": 7, "views": ["ortho"] }), "views"),
+            (json!({ "baseRevision": 7, "nope": true }), "arguments"),
+        ] {
+            let result = compact
+                .dispatch(RENDER_PREVIEW, arguments.as_object().unwrap().clone())
+                .await
+                .unwrap();
+            let call = complete_result(result);
+            assert_eq!(call.is_error, Some(true));
+            assert_eq!(structured(&call)["code"], "invalid-arguments");
+            assert_eq!(structured(&call)["details"]["path"], path);
+        }
+        assert!(transport.render.lock().unwrap().is_none());
+
+        let full = SceneServer::new(transport.clone());
+        let error = full
+            .dispatch(
+                RENDER_PREVIEW,
+                json!({ "baseRevision": 7 }).as_object().unwrap().clone(),
+            )
+            .await
+            .expect_err("full profile does not advertise compact-only render_preview");
+        assert!(error.message.contains("unknown tool"));
+        assert!(transport.render.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn render_projection_fields_forward_verbatim_when_valid() {
         let transport = Arc::new(RecordingTransport::default());
         let server = SceneServer::new(transport.clone());
@@ -12655,16 +12823,20 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(names, COMPACT_TOOL_NAMES);
+        let full_names: Vec<_> = full_tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(full_names, EXPECTED_TOOL_NAMES);
         assert_eq!(full_tools.len(), 13);
-        assert_eq!(compact_tools.len(), full_tools.len() + 1);
+        assert_eq!(compact_tools.len(), COMPACT_TOOL_NAMES.len());
         assert_eq!(
-            &names[..full_tools.len()],
-            full_tools
-                .iter()
-                .map(|tool| tool["name"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
+            compact_tools.len(),
+            full_tools.len() + 2,
+            "compact catalog keeps every full tool plus explicit compact-only additions"
         );
-        assert_eq!(names[full_tools.len()], CREATE_PART);
+        assert_eq!(&names[..full_tools.len()], full_names.as_slice());
+        assert_eq!(&names[full_tools.len()..], [CREATE_PART, RENDER_PREVIEW]);
         assert!(
             COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
             "compact catalog artifact must be much smaller (compact {} vs full {})",
@@ -12672,9 +12844,9 @@ mod tests {
             SCENE_TOOLS_SCHEMA.len()
         );
 
-        for (index, compact_tool) in compact_tools.iter().take(full_tools.len()).enumerate() {
+        for (index, full_tool) in full_tools.iter().enumerate() {
+            let compact_tool = &compact_tools[index];
             let name = compact_tool["name"].as_str().unwrap();
-            let full_tool = &full_tools[index];
             assert_eq!(full_tool["name"], compact_tool["name"]);
             assert_eq!(
                 compact_tool["annotations"], full_tool["annotations"],
@@ -12755,12 +12927,65 @@ mod tests {
 
         // Full catalog identity stays byte-compatible: create_part is not
         // advertised by the released full profile.
-        let full_names: Vec<_> = full_tools
+        assert!(!full_names.iter().any(|name| name.as_str() == CREATE_PART));
+        let preview = compact_tools
             .iter()
-            .map(|tool| tool["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(full_names, EXPECTED_TOOL_NAMES);
-        assert!(!full_names.contains(&CREATE_PART));
+            .find(|tool| tool["name"] == RENDER_PREVIEW)
+            .expect("compact catalog advertises render_preview");
+        assert_eq!(preview["name"], RENDER_PREVIEW);
+        assert_eq!(preview["annotations"]["readOnlyHint"], true);
+        assert_eq!(preview["annotations"]["destructiveHint"], false);
+        assert_eq!(preview["annotations"]["idempotentHint"], true);
+        assert_eq!(preview["annotations"]["openWorldHint"], false);
+        let preview_desc = preview["description"].as_str().unwrap();
+        assert!(
+            preview_desc.len() <= 420,
+            "render_preview compact description stays bounded, got {}",
+            preview_desc.len()
+        );
+        let preview_schema = &preview["inputSchema"];
+        assert_no_nested_schema_combinators(preview_schema, RENDER_PREVIEW);
+        assert_eq!(preview_schema["type"], "object");
+        assert_eq!(preview_schema["additionalProperties"], false);
+        assert_eq!(
+            preview_schema["required"].as_array().unwrap(),
+            &vec![json!("baseRevision")]
+        );
+        for field in [
+            "baseRevision",
+            "width",
+            "height",
+            "views",
+            "columns",
+            "targetPartIds",
+            "targetGroupIds",
+            "padding",
+            "zoom",
+            "isolateNodeIds",
+        ] {
+            assert!(
+                preview_schema["properties"][field].is_object(),
+                "render_preview missing {field}"
+            );
+        }
+        assert_eq!(
+            preview_schema["properties"]["views"]["items"]["enum"],
+            json!([
+                "front",
+                "side",
+                "left",
+                "right",
+                "three-quarter",
+                "back",
+                "top"
+            ])
+        );
+        assert!(preview_schema.to_string().len() <= 4096);
+        let preview_examples = preview_schema["examples"].as_array().expect("schema examples");
+        assert_eq!(preview_examples.len(), 1);
+        assert_eq!(preview_examples[0]["baseRevision"], 7);
+        // Compact-only additions stay out of the full catalog.
+        assert!(!full_names.iter().any(|name| name.as_str() == RENDER_PREVIEW));
 
         let apply_compact = compact_tools
             .iter()

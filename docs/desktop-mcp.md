@@ -188,27 +188,32 @@ array, for example in `opencode.json`:
 }
 ```
 
-The compact catalog advertises the same thirteen shared tool names and
-annotations plus one compact-only `create_part` adapter (14 tools total) with
-concise inline `inputSchema` objects and one minimal request in each tool's
-`examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host
-that drops nested schema combinators can still see the required edit fields
-(`dslVersion`, `baseRevision`, `commands`), the inline `type` command enum (all
-121 generated command types), and a valid sample batch. It keeps
-`inspect_scene` summary and scoped/preflight queries, `get_modeling_reference`
-lookup, the revision-pinned `apply_edits` envelope, rendering and delivery
-reachable; long command variants, field constraints and recipes live behind
-`get_modeling_reference` (`topic=index`, `topic=command`, `topic=query`,
-`topic=examples`, `topic=intent`). The compact-only `create_part` tool accepts
-an inspected `baseRevision`, stable `partId`, primitive, actual local
-`dimensions` in meters, optional parent/position, explicit Euler
-`rotationDegrees`/`rotationOrder`, `name` and hex or RGBA `color`; it compiles
-to one atomic native `add-part` plus `set-dimensions` batch forwarded through
-the same transport and planner. The full profile stays at thirteen tools. The
-compact schemas are host hints only: the sidecar forwards batches unchanged
-and native editor validation remains authoritative, so unknown fields, unsafe
-batches, duplicate ids and stale revisions are rejected exactly as in the full
-profile.
+The compact catalog advertises the same thirteen full-profile tool names and
+annotations plus explicit compact-only adapters (15 tools total: `create_part`
+and `render_preview`) with concise inline `inputSchema` objects and one
+minimal request in each tool's `examples` array. It uses no nested `$ref`,
+`oneOf`, `anyOf` or `$defs`: a host that drops nested schema combinators can
+still see the required edit fields (`dslVersion`, `baseRevision`, `commands`),
+the inline `type` command enum (all 121 generated command types), and a valid
+sample batch. It keeps `inspect_scene` summary and scoped/preflight queries,
+`get_modeling_reference` lookup, the revision-pinned `apply_edits` envelope,
+rendering and delivery reachable; long command variants, field constraints and
+recipes live behind `get_modeling_reference` (`topic=index`, `topic=command`,
+`topic=query`, `topic=examples`, `topic=intent`). The compact-only
+`create_part` tool accepts an inspected `baseRevision`, stable `partId`,
+primitive, actual local `dimensions` in meters, optional parent/position,
+explicit Euler `rotationDegrees`/`rotationOrder`, `name` and hex or RGBA
+`color`; it compiles to one atomic native `add-part` plus
+`set-dimensions` batch forwarded through the same transport and planner.
+`render_preview` composes front, side and three-quarter preset views (or
+selected presets/columns) into one labeled PNG contact sheet through the native
+render path with compact cell/framing metadata; optional targets, padding, zoom
+and physical isolation focus the sheet without changing authored camera,
+lighting, selection, document or Undo state. The full profile stays at
+thirteen tools. The compact schemas are host hints only: the sidecar forwards
+batches unchanged and native editor validation remains authoritative, so
+unknown fields, unsafe batches, duplicate ids and stale revisions are rejected
+exactly as in the full profile.
 
 Measured `tools/list` wire bytes (UTF-8 bytes of the complete JSON-RPC response
 line without the trailing newline, measured over stdio):
@@ -216,9 +221,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 21,290 | −337,764 bytes (−94.07%) |
+| compact | 23,210 | −335,844 bytes (−93.54%) |
 
-The compact catalog artifact itself is 38,873 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 42,183 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

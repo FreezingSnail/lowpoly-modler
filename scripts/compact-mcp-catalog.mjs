@@ -2,11 +2,13 @@
  * Compact MCP tool catalog source (lowpoly-modler-dtw.3).
  *
  * Built deterministically from the full scene-tools catalog so every compact
- * tool keeps the same name, order, title and annotations, while its
- * description and inputSchema are a small inline core contract. No compact
- * schema uses `$ref`, `oneOf`, `anyOf` or `$defs`: a host that drops nested
- * schema combinators still sees the required fields and one valid minimal
- * request per tool. Variants and recipes stay behind get_modeling_reference.
+ * full-profile tool keeps the same name, order, title and annotations, while
+ * its description and inputSchema are a small inline core contract. Explicit
+ * compact-only tools (render_preview) are appended after the full-parity
+ * tools without changing the released full catalog. No compact schema uses
+ * `$ref`, `oneOf`, `anyOf` or `$defs`: a host that drops nested schema
+ * combinators still sees the required fields and one valid minimal request
+ * per tool. Variants and recipes stay behind get_modeling_reference.
  */
 
 const SAFE_MAX = 9007199254740991
@@ -414,6 +416,88 @@ function renderSceneSchema() {
   }
 }
 
+function renderPreviewSchema() {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['baseRevision'],
+    properties: {
+      baseRevision: int({ description: 'Revision pin from inspect_scene.' }),
+      width: {
+        type: 'integer',
+        minimum: 16,
+        maximum: 1024,
+        default: 256,
+        description:
+          'Cell width in pixels; the composed sheet stays within 1024 per side.',
+      },
+      height: {
+        type: 'integer',
+        minimum: 16,
+        maximum: 1024,
+        default: 256,
+        description:
+          'Cell height in pixels; the composed sheet stays within 1024 per side.',
+      },
+      views: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 9,
+        default: ['front', 'side', 'three-quarter'],
+        items: {
+          type: 'string',
+          enum: [
+            'front',
+            'side',
+            'left',
+            'right',
+            'three-quarter',
+            'back',
+            'top',
+          ],
+        },
+        description:
+          'Ordered view presets; side maps to left (+X). Defaults to front, side and three-quarter.',
+      },
+      columns: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 9,
+        description:
+          'Sheet grid columns; defaults to min(3, view count).',
+      },
+      targetPartIds: stringList(),
+      targetGroupIds: stringList(),
+      padding: number({ minimum: 0, maximum: 10, default: 0 }),
+      zoom: number({ exclusiveMinimum: 0, maximum: 1000, default: 1 }),
+      isolateNodeIds: stringList({
+        minItems: 1,
+        description:
+          'Physical isolate node ids (parts or groups); implies cameraMode physical.',
+      }),
+    },
+    examples: [{ baseRevision: 7 }],
+  }
+}
+
+function compactOnlyTools() {
+  return [
+    {
+      name: 'render_preview',
+      title: 'Render a multi-angle preview sheet',
+      description:
+        'Read-only multi-angle preview at a pinned baseRevision: front, side and three-quarter views in one labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom and isolation. Returns image/png content plus bounded metadata; errors pass through unchanged.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: renderPreviewSchema(),
+    },
+  ]
+}
+
 function exportSceneSchema() {
   return {
     type: 'object',
@@ -660,6 +744,13 @@ export function buildCompactCatalog(fullCatalog) {
         }),
       ),
     )
+  }
+  for (const tool of compactOnlyTools()) {
+    if (seen.has(tool.name)) {
+      throw new Error(`compact-only tool ${tool.name} collides with an existing compact tool`)
+    }
+    seen.add(tool.name)
+    tools.push(JSON.parse(JSON.stringify(tool)))
   }
   return {
     serverName: fullCatalog.serverName,

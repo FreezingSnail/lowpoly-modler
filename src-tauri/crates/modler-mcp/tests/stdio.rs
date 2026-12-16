@@ -1206,6 +1206,7 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
 
     for (name, arguments) in [
         ("render_scene", json!({"baseRevision": 7})),
+        ("render_preview", json!({"baseRevision": 7})),
         ("export_scene", json!({"baseRevision": 7})),
         ("save_project", json!({"baseRevision": 7})),
         ("snapshot_project", json!({"baseRevision": 7})),
@@ -1434,6 +1435,57 @@ fn compact_create_part_preserves_native_stale_and_duplicate_errors() {
     );
     assert_text_matches_structured(&duplicate_result);
     duplicate.finish();
+}
+
+#[test]
+fn compact_profile_serves_render_preview_image_and_metadata() {
+    let mut client =
+        McpClient::spawn_profile(Some("transport-render-preview.json"), &["--profile", "compact"], None);
+    client.initialize();
+    let rendered = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 7,
+            "views": ["front", "side", "three-quarter"],
+            "targetGroupIds": ["g-frigate"],
+            "padding": 0.15
+        }),
+    );
+    assert_eq!(rendered["isError"], false);
+    assert_eq!(rendered["content"][0]["type"], "image");
+    assert_eq!(rendered["content"][0]["mimeType"], "image/png");
+    let metadata = &rendered["structuredContent"];
+    assert_eq!(metadata["ok"], true);
+    assert_eq!(metadata["revision"], 7);
+    assert_eq!(metadata["width"], 768);
+    assert_eq!(metadata["height"], 256);
+    assert_eq!(metadata["columns"], 3);
+    assert_eq!(metadata["views"], json!(["front", "side", "three-quarter"]));
+    assert_eq!(metadata["framing"]["center"], json!([1.25, 2.5, -0.75]));
+    assert_eq!(metadata["cells"][0]["label"], "front");
+    assert_eq!(metadata["cells"][1]["label"], "side");
+    assert_eq!(metadata["cells"][1]["view"], "left");
+    assert_eq!(metadata["cells"][1]["renderHeadingDegrees"], -90);
+    assert_eq!(metadata["cells"][2]["label"], "three-quarter");
+    assert!(metadata.get("png").is_none());
+    assert_eq!(rendered["content"][1]["type"], "text");
+    assert_eq!(rendered["content"][1]["text"], compact(metadata));
+    assert!(compact(metadata).len() <= 4096);
+    client.finish();
+
+    let mut full = McpClient::spawn_profile(Some("transport-render-preview.json"), &[], None);
+    full.initialize();
+    let rejected = full.request(
+        "tools/call",
+        json!({ "name": "render_preview", "arguments": { "baseRevision": 7 } }),
+    );
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unknown tool")),
+        "render_preview is compact-only: {rejected}"
+    );
+    full.finish();
 }
 
 #[test]

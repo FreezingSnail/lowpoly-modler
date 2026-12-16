@@ -2166,6 +2166,145 @@ describe('contact sheet views (V03)', () => {
   })
 })
 
+describe('compact render_preview contact sheet behavior', () => {
+  function capturingFactory() {
+    const renderer = new FrameRenderer()
+    return {
+      renderer,
+      factory: () => renderer as unknown as THREE.WebGLRenderer,
+    }
+  }
+
+  function tallTowerDocument(): ProjectDocument {
+    const tower = createPart({
+      id: 'part-tower',
+      name: 'Tower',
+      parentGroupId: 'g-tower',
+      transform: {
+        position: { x: 0, y: 2, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 0.2, y: 4, z: 0.4 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-tower' }),
+    })
+    const fin = createPart({
+      id: 'part-fin',
+      name: 'Fin',
+      parentGroupId: 'g-tower',
+      transform: {
+        position: { x: 1.5, y: 3.5, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 0.3, y: 0.3, z: 0.8 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'part-fin' }),
+    })
+    return createProject({
+      id: 'project-preview',
+      name: 'Preview',
+      groups: [createGroup({ id: 'g-tower', name: 'Tower' })],
+      parts: [tower, fin, boxPart('part-rock', { x: 0, y: 0, z: 5 })],
+    })
+  }
+
+  it('maps front/side/three-quarter orientations and shares one tall framing fit', async () => {
+    stubCanvas()
+    const capture = capturingFactory()
+    const result = await renderScenePng(
+      tallTowerDocument(), 0,
+      parseSceneRenderRequest({
+        baseRevision: 0, width: 64, height: 96,
+        views: [
+          { view: 'front' },
+          { view: 'left' },
+          { view: 'three-quarter' },
+        ],
+        columns: 3,
+        targetPartIds: ['part-tower'],
+        padding: 0.15,
+        zoom: 1.25,
+      }),
+      { rendererFactory: capture.factory },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect([result.width, result.height]).toEqual([192, 96])
+    expect(result.columns).toBe(3)
+    const cells = result.cells!
+    expect(cells.map((cell) => cell.view)).toEqual([
+      'front',
+      'left',
+      'three-quarter',
+    ])
+    // side maps to the +X left preset: headings 0, -90, -45; camera yaws
+    // are the negated editor yaws 0, 90, 45.
+    expect(cells.map((cell) => cell.renderHeadingDegrees)).toEqual([0, -90, -45])
+    expect(cells.map((cell) => cell.framing.yawDegrees)).toEqual([0, 90, 45])
+    expect(cells.map((cell) => cell.framing.tiltDegrees)).toEqual([0, 0, -20])
+    // One shared fit for the tall narrow target: center/distance/radius and
+    // fit controls match across every view; only the orbit angle changes.
+    const first = cells[0].framing
+    for (const cell of cells) {
+      expect(cell.framing.center).toEqual(first.center)
+      expect(cell.framing.distance).toBeCloseTo(first.distance, 12)
+      expect(cell.framing.radius).toBeCloseTo(first.radius, 12)
+      expect(cell.framing.padding).toBe(0.15)
+      expect(cell.framing.zoom).toBe(1.25)
+    }
+    // Asymmetric fin + tall tower produce distinct headed matrices per view.
+    const matrices = capture.renderer.partMatrixHistory.map((entry) =>
+      entry.get('part-tower')!.join(','),
+    )
+    expect(new Set(matrices).size).toBe(3)
+  })
+
+  it('isolates the focused group across all physical preview cells read-only', async () => {
+    stubCanvas()
+    const document = tallTowerDocument()
+    const session = new EditorSession(document)
+    const capture = capturingFactory()
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: { rendererFactory: capture.factory },
+    })
+    const result = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      cameraMode: 'physical',
+      views: [
+        { view: 'front' },
+        { view: 'left' },
+        { view: 'three-quarter' },
+      ],
+      columns: 3,
+      targetGroupIds: ['g-tower'],
+      isolateNodeIds: ['g-tower'],
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.cells).toHaveLength(3)
+    for (const cell of result.cells!) {
+      expect(cell.isolatedNodeIds).toEqual(['g-tower'])
+    }
+    expect(capture.renderer.partMatrixHistory).toHaveLength(3)
+    for (const entry of capture.renderer.partMatrixHistory) {
+      expect([...entry.keys()].sort()).toEqual(['part-fin', 'part-tower'])
+    }
+    const first = result.cells![0].framing
+    for (const cell of result.cells!) {
+      expect(cell.framing.center).toEqual(first.center)
+      expect(cell.framing.distance).toBeCloseTo(first.distance, 12)
+      expect(cell.framing.radius).toBeCloseTo(first.radius, 12)
+    }
+    // Camera/orbit state, selection, revision, document and undo untouched.
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(session.document).toBe(document)
+  })
+})
+
 describe('clip frame comparison sheet (V04)', () => {
   function capturingFactory() {
     const renderer = new FrameRenderer()
