@@ -493,7 +493,7 @@ const expectations: Record<
     expect(lamp.bounds!.world.min.y).toBeCloseTo(1, 9)
     expect(lamp.bounds!.world.max.y).toBeCloseTo(1.5, 9)
   },
-  'fit-brace-between-posts': ({ api, document }) => {
+  'fit-brace-between-posts': ({ api }) => {
     const brace = spatial(api, 'example-brace')
     expectVecClose(brace.worldPivot, { x: 0, y: 0.5, z: 0 })
     expect(brace.bounds!.world.min.x).toBeCloseTo(-2, 9)

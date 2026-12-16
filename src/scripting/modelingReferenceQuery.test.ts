@@ -11,13 +11,13 @@ import {
   createIdentityTransform,
   createPart,
   createProject,
-  type AnimationClip,
   type GroupRecord,
   type PartRecord,
   type ProjectDocument,
   type Rgba,
   type TextureRecord,
 } from '../editor/document'
+import type { AnimationClip } from '../editor/animationTypes'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import { createPrimitivePart } from '../editor/primitives'
