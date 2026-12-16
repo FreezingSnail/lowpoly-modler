@@ -1174,12 +1174,33 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     assert!(inspect_object["inputSchema"].get("$ref").is_none());
     assert_eq!(inspect_object["inputSchema"]["examples"][0], json!({"nodeId":"part-1"}));
 
+    let review_model = tools
+        .iter()
+        .find(|tool| tool["name"] == "review_model")
+        .expect("compact-only review_model advertised");
+    assert_eq!(review_model["annotations"]["readOnlyHint"], true);
+    assert_eq!(review_model["annotations"]["destructiveHint"], false);
+    assert_eq!(
+        review_model["inputSchema"]["required"],
+        json!(["baseRevision"])
+    );
+    assert!(review_model["inputSchema"].get("oneOf").is_none());
+    assert!(review_model["inputSchema"].get("anyOf").is_none());
+    assert!(review_model["inputSchema"].get("$ref").is_none());
+    assert_eq!(review_model["inputSchema"]["examples"][0], json!({"baseRevision":7}));
+
     let object = client.call_tool("inspect_object", json!({"nodeId":"part-post"}));
     assert_eq!(object["isError"], true);
     assert_eq!(object["structuredContent"]["code"], "app-unavailable");
     let invalid = client.call_tool("inspect_object", json!({}));
     assert_eq!(invalid["isError"], true);
     assert_eq!(invalid["structuredContent"]["code"], "invalid-arguments");
+    let review = client.call_tool("review_model", json!({"baseRevision":7}));
+    assert_eq!(review["isError"], true);
+    assert_eq!(review["structuredContent"]["code"], "app-unavailable");
+    let review_invalid = client.call_tool("review_model", json!({}));
+    assert_eq!(review_invalid["isError"], true);
+    assert_eq!(review_invalid["structuredContent"]["code"], "invalid-arguments");
 
     let create_part = tools
         .iter()
@@ -1596,7 +1617,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
         compact_listed["result"]["tools"].as_array().unwrap().len(),
         modler_mcp::COMPACT_TOOL_NAMES.len()
     );
-    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 16);
+    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 17);
     let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
     compact.finish();
 
@@ -1823,6 +1844,211 @@ fn compact_inspect_object_revision_race_and_pin_mismatch_fail_stale() {
         "inspect_object",
         json!({"nodeId":"part-post","baseRevision":6}),
     );
+    assert_eq!(pinned["isError"], true);
+    assert_eq!(pinned["structuredContent"]["code"], "stale-revision");
+    mismatch.finish();
+}
+
+#[test]
+fn compact_review_model_fixture_scenarios_report_actionable_findings() {
+    // Correct assembly: text-only usable, measured dimensions and passing targets.
+    let mut correct = McpClient::spawn_profile(
+        Some("transport-review-model-correct.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    correct.initialize();
+    let result = correct.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": 7,
+            "target": {
+                "width": 2.0,
+                "height": 2.3,
+                "depth": 2.0,
+                "absoluteTolerance": 0.02,
+                "relativeTolerance": 0.0
+            }
+        }),
+    );
+    assert_eq!(result["isError"], false);
+    assert_text_matches_structured(&result);
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+    assert_eq!(result["content"][0]["type"], "text");
+    let value = &result["structuredContent"];
+    assert_eq!(value["kind"], "model-review");
+    assert_eq!(value["revision"], 7);
+    assert_eq!(value["readOnly"], true);
+    assert_eq!(value["facts"]["dimensions"]["height"], 2.3);
+    assert_eq!(value["facts"]["targetComparison"]["status"], "pass");
+    assert_eq!(value["heuristics"]["suspiciousGaps"], json!([]));
+    assert_eq!(value["incomplete"]["any"], false);
+    assert_eq!(value["preview"]["included"], false);
+    assert!(value["suggestedActions"][0]
+        .as_str()
+        .unwrap()
+        .contains("No flagged findings"));
+    correct.finish();
+
+    // Floating cap: heuristic near-gap + isolation, partial target comparison.
+    let mut floating = McpClient::spawn_profile(
+        Some("transport-review-model-floating.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    floating.initialize();
+    let floating_result = floating.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": 7,
+            "target": {
+                "width": 2.0,
+                "height": 2.3,
+                "depth": 2.0,
+                "absoluteTolerance": 0.02,
+                "relativeTolerance": 0.0
+            }
+        }),
+    );
+    assert_eq!(floating_result["isError"], false);
+    assert_text_matches_structured(&floating_result);
+    let floating_value = &floating_result["structuredContent"];
+    assert_eq!(floating_value["facts"]["dimensions"]["height"], 2.34);
+    assert_eq!(floating_value["facts"]["targetComparison"]["status"], "partial");
+    let flags = floating_value["heuristics"]["suspiciousGaps"]
+        .as_array()
+        .unwrap();
+    assert!(flags.iter().any(|flag| flag["kind"] == "near-gap"
+        && flag["affectedIds"] == json!(["part-post", "part-cap"])));
+    assert!(flags.iter().any(|flag| flag["kind"] == "isolated-part"
+        && flag["affectedIds"] == json!(["part-cap"])));
+    assert!(floating_value["suggestedActions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|action| action.as_str().unwrap().contains("No automatic repair was applied")));
+    floating.finish();
+
+    // Intentional gap within tolerance: not flagged, measured gap kept.
+    let mut intentional = McpClient::spawn_profile(
+        Some("transport-review-model-intentional.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    intentional.initialize();
+    let intentional_result = intentional.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": 7,
+            "gapTolerance": 0.02,
+            "nearGap": 0.05,
+            "target": { "height": 2.3, "absoluteTolerance": 0.02, "relativeTolerance": 0.0 }
+        }),
+    );
+    assert_eq!(intentional_result["isError"], false);
+    let intentional_value = &intentional_result["structuredContent"];
+    assert_eq!(intentional_value["facts"]["gaps"]["tolerance"], 0.02);
+    assert_eq!(
+        intentional_value["heuristics"]["suspiciousGaps"],
+        json!([])
+    );
+    assert_eq!(
+        intentional_value["facts"]["targetComparison"]["status"],
+        "pass"
+    );
+    intentional.finish();
+
+    // Intersecting parts: confirmed measured intersection and next action.
+    let mut overlap = McpClient::spawn_profile(
+        Some("transport-review-model-overlap.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    overlap.initialize();
+    let overlap_result = overlap.call_tool("review_model", json!({"baseRevision": 7}));
+    assert_eq!(overlap_result["isError"], false);
+    let overlap_value = &overlap_result["structuredContent"];
+    let confirmed = overlap_value["facts"]["intersections"]["confirmed"]
+        .as_array()
+        .unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0]["pairId"], "part-post::part-cap");
+    assert_eq!(confirmed[0]["triangleIntersections"], 4);
+    assert!(overlap_value["suggestedActions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|action| action
+            .as_str()
+            .unwrap()
+            .contains("Confirmed triangle intersection")));
+    overlap.finish();
+}
+
+#[test]
+fn compact_review_model_optional_preview_matches_same_revision() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-review-model-correct.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let result = client.call_tool(
+        "review_model",
+        json!({"baseRevision": 7, "includePreview": true}),
+    );
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["content"][0]["type"], "image");
+    assert_eq!(result["content"][0]["mimeType"], "image/png");
+    assert_eq!(result["content"][1]["type"], "text");
+    assert_eq!(
+        result["content"][1]["text"],
+        compact(&result["structuredContent"])
+    );
+    let preview = &result["structuredContent"]["preview"];
+    assert_eq!(preview["included"], true);
+    assert_eq!(preview["revision"], 7);
+    assert_eq!(preview["views"], json!(["front", "side", "three-quarter"]));
+    assert!(preview.get("png").is_none());
+    client.finish();
+
+    let mut full = McpClient::spawn_profile(Some("transport-review-model-correct.json"), &[], None);
+    full.initialize();
+    let rejected = full.request(
+        "tools/call",
+        json!({ "name": "review_model", "arguments": { "baseRevision": 7 } }),
+    );
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unknown tool")),
+        "review_model is compact-only: {rejected}"
+    );
+    full.finish();
+}
+
+#[test]
+fn compact_review_model_mid_review_race_and_stale_pin_abort_stale() {
+    let mut stale = McpClient::spawn_profile(
+        Some("transport-review-model-stale.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    stale.initialize();
+    let raced = stale.call_tool("review_model", json!({"baseRevision": 7}));
+    assert_eq!(raced["isError"], true);
+    assert_eq!(raced["structuredContent"]["code"], "stale-revision");
+    assert!(raced["structuredContent"].get("facts").is_none());
+    assert_text_matches_structured(&raced);
+    stale.finish();
+
+    let mut mismatch = McpClient::spawn_profile(
+        Some("transport-review-model-correct.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    mismatch.initialize();
+    let pinned = mismatch.call_tool("review_model", json!({"baseRevision": 6}));
     assert_eq!(pinned["isError"], true);
     assert_eq!(pinned["structuredContent"]["code"], "stale-revision");
     mismatch.finish();

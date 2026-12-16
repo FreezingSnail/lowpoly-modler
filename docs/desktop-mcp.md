@@ -189,8 +189,8 @@ array, for example in `opencode.json`:
 ```
 
 The compact catalog advertises the same thirteen full-profile tool names and
-annotations plus explicit compact-only adapters (16 tools total: `create_part`,
-`render_preview` and `inspect_object`) with concise inline `inputSchema`
+annotations plus explicit compact-only adapters (17 tools total: `create_part`,
+`render_preview`, `inspect_object` and `review_model`) with concise inline `inputSchema`
 objects and one minimal request in each tool's `examples` array. It uses no
 nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host that drops nested schema
 combinators can still see the required edit fields (`dslVersion`,
@@ -214,7 +214,13 @@ revision-pinned native spatial plus contact-graph read for a part or group
 (world/local frames, mesh vs world bounds, centre/size/extents, +Y top/bottom,
 touching ids, gaps/isolation and truncation) without mesh rows; `selection:true`
 resolves selected part/group/face ids only through one internal inspection
-and rejects a changed revision instead of mixing rows. The full profile stays at
+and rejects a changed revision instead of mixing rows. `review_model` combines
+bounded revision-pinned summary, intersections, contact-graph, geometry,
+materials, parts and per-part spatial reads with an optional same-revision
+`render_preview` contact sheet; it reports measured facts, explicit target
+pass/partial/fail tolerances, heuristic gap/isolation flags, incomplete checks,
+affected ids and suggested next actions, and never edits or repairs the scene.
+The full profile stays at
 thirteen tools. The compact schemas are host hints only: the sidecar forwards
 batches unchanged and native editor validation remains authoritative, so
 unknown fields, unsafe batches, duplicate ids and stale revisions are rejected
@@ -226,9 +232,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 24,342 | −334,712 bytes (−93.22%) |
+| compact | 26,529 | −332,525 bytes (−92.61%) |
 
-The compact catalog artifact itself is 43,708 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 47,292 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

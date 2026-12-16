@@ -1,0 +1,26 @@
+{
+  "kind": "intersections",
+  "revision": 7,
+  "items": [
+    {
+      "pairId": "part-post::part-cap",
+      "partIds": [
+        "part-post",
+        "part-cap"
+      ],
+      "status": "intersecting",
+      "aabbOverlap": true,
+      "triangleIntersections": 4,
+      "point": {
+        "x": 0,
+        "y": 1.95,
+        "z": 0
+      },
+      "penetration": {
+        "axis": "y",
+        "depth": 0.2
+      }
+    }
+  ],
+  "nextCursor": null
+}

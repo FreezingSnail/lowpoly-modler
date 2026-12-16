@@ -1412,6 +1412,109 @@
           }
         ]
       }
+    },
+    {
+      "name": "review_model",
+      "title": "Review model measurements and findings",
+      "description": "Read-only revision-pinned review combining bounded spatial, contact-graph, intersections, geometry, materials and parts reads with optional render_preview. Reports measured dimensions, components, gaps, intersections and counts, heuristic gap/isolation flags, incomplete checks, affected ids, target comparisons and next actions; never edits or repairs.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "baseRevision"
+        ],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision pin from inspect_scene; every query and the optional preview must match it."
+          },
+          "includePreview": {
+            "type": "boolean",
+            "default": false,
+            "description": "Also render one preset contact sheet at the same pinned revision; false returns text only."
+          },
+          "views": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 9,
+            "items": {
+              "type": "string",
+              "enum": [
+                "front",
+                "side",
+                "left",
+                "right",
+                "three-quarter",
+                "back",
+                "top"
+              ]
+            },
+            "description": "Preview view presets when includePreview is true; defaults front, side and three-quarter."
+          },
+          "gapTolerance": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 0,
+            "description": "Contact tolerance in meters passed to contact-graph; gaps within it count as contact."
+          },
+          "nearGap": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 0.05,
+            "description": "Near-gap threshold in meters passed to contact-graph; must be >= gapTolerance."
+          },
+          "target": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "description": "Optional world-meter extents to compare with measured dimensions; results are pass/partial/fail facts, not quality scores.",
+            "properties": {
+              "width": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000000
+              },
+              "height": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000000
+              },
+              "depth": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000000
+              },
+              "absoluteTolerance": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000,
+                "default": 0.05
+              },
+              "relativeTolerance": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "default": 0.02
+              }
+            }
+          }
+        },
+        "examples": [
+          {
+            "baseRevision": 7
+          }
+        ]
+      }
     }
   ]
 }

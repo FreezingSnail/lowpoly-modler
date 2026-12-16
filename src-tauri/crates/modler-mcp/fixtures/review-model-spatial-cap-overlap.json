@@ -1,0 +1,150 @@
+{
+  "kind": "spatial",
+  "revision": 7,
+  "clipId": null,
+  "frame": null,
+  "nodeId": "part-cap",
+  "nodeKind": "part",
+  "name": "Cap",
+  "parentGroupId": "group-root",
+  "local": {
+    "position": {
+      "x": 0,
+      "y": 1.95,
+      "z": 0
+    },
+    "rotation": {
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "scale": {
+      "x": 1.5,
+      "y": 0.3,
+      "z": 1.5
+    },
+    "pivot": {
+      "x": 0,
+      "y": 0,
+      "z": 0
+    }
+  },
+  "parentMatrix": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1
+  ],
+  "worldMatrix": [
+    1.5,
+    0,
+    0,
+    0,
+    0,
+    0.3,
+    0,
+    0,
+    0,
+    0,
+    1.5,
+    0,
+    0,
+    1.95,
+    0,
+    1
+  ],
+  "worldPivot": {
+    "x": 0,
+    "y": 1.95,
+    "z": 0
+  },
+  "basis": {
+    "x": {
+      "x": 1,
+      "y": 0,
+      "z": 0
+    },
+    "y": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+    },
+    "z": {
+      "x": 0,
+      "y": 0,
+      "z": 1
+    }
+  },
+  "determinant": 0.6749999999999999,
+  "worldTrs": {
+    "position": {
+      "x": 0,
+      "y": 1.95,
+      "z": 0
+    },
+    "rotation": {
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "scale": {
+      "x": 1.5,
+      "y": 0.3,
+      "z": 1.5
+    }
+  },
+  "worldTrsDiagnostic": null,
+  "bounds": {
+    "local": {
+      "min": {
+        "x": -0.5,
+        "y": -0.5,
+        "z": -0.5
+      },
+      "max": {
+        "x": 0.5,
+        "y": 0.5,
+        "z": 0.5
+      },
+      "size": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      }
+    },
+    "world": {
+      "min": {
+        "x": -0.75,
+        "y": 1.8,
+        "z": -0.75
+      },
+      "max": {
+        "x": 0.75,
+        "y": 2.1,
+        "z": 0.75
+      },
+      "size": {
+        "x": 1.5,
+        "y": 0.3,
+        "z": 1.5
+      }
+    },
+    "oriented": null,
+    "orientedDiagnostic": null,
+    "vertexCount": 8
+  }
+}

@@ -280,6 +280,7 @@ describe('generated MCP apply_edits schema', () => {
       'create_part',
       'render_preview',
       'inspect_object',
+      'review_model',
     ])
     expect(readFileSync(compactCatalogPath, 'utf8')).toBe(
       `${JSON.stringify(compact, null, 2)}\n`,
@@ -315,7 +316,9 @@ describe('generated MCP apply_edits schema', () => {
       expect(examples).toHaveLength(1)
       expect(typeof examples[0]).toBe('object')
     })
-    const inspectObject = compact.tools.at(-1)!
+    const inspectObject = compact.tools.find(
+      (tool) => tool.name === 'inspect_object',
+    )!
     expect(inspectObject.name).toBe('inspect_object')
     expect(inspectObject.annotations).toEqual({
       readOnlyHint: true,
@@ -330,6 +333,32 @@ describe('generated MCP apply_edits schema', () => {
     expect(inspectObject.inputSchema.examples).toEqual([
       { nodeId: 'part-1' },
     ])
+
+    const reviewModel = compact.tools.at(-1)!
+    expect(reviewModel.name).toBe('review_model')
+    expect(reviewModel.title).toBe('Review model measurements and findings')
+    expect(reviewModel.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    })
+    expect(reviewModel.description.length).toBeLessThanOrEqual(420)
+    assertNoCombinators(reviewModel.inputSchema, reviewModel.name)
+    expect(reviewModel.inputSchema.type).toBe('object')
+    expect(reviewModel.inputSchema.additionalProperties).toBe(false)
+    expect(reviewModel.inputSchema.required).toEqual(['baseRevision'])
+    expect(
+      Object.keys(reviewModel.inputSchema.properties as Record<string, unknown>),
+    ).toEqual([
+      'baseRevision',
+      'includePreview',
+      'views',
+      'gapTolerance',
+      'nearGap',
+      'target',
+    ])
+    expect(reviewModel.inputSchema.examples).toEqual([{ baseRevision: 7 }])
 
     const createPart = compact.tools.find(
       (tool) => tool.name === 'create_part',

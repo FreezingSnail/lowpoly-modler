@@ -1,0 +1,41 @@
+{
+  "kind": "materials",
+  "revision": 7,
+  "items": [
+    {
+      "id": "material-main",
+      "name": "Main",
+      "color": [
+        180,
+        180,
+        180,
+        255
+      ],
+      "unlit": null,
+      "emissive": null,
+      "mapTint": null,
+      "alphaMode": null,
+      "alphaCutoff": null,
+      "faceCount": 18,
+      "partCount": 3
+    },
+    {
+      "id": "material-unused",
+      "name": "Unused",
+      "color": [
+        90,
+        90,
+        90,
+        255
+      ],
+      "unlit": null,
+      "emissive": null,
+      "mapTint": null,
+      "alphaMode": null,
+      "alphaCutoff": null,
+      "faceCount": 0,
+      "partCount": 0
+    }
+  ],
+  "nextCursor": null
+}
