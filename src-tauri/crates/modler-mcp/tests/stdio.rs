@@ -1205,6 +1205,7 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         "rotationOrder",
         "color",
         "name",
+        "placement",
     ] {
         assert!(create_schema["properties"][field].is_object(), "{field}");
     }
@@ -1212,6 +1213,11 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         create_schema["properties"]["rotationOrder"]["enum"],
         json!(["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"])
     );
+    let placement_schema = &create_schema["properties"]["placement"];
+    assert_eq!(placement_schema["required"], json!(["relativeTo"]));
+    for field in ["relativeTo", "face", "side", "align", "gap", "axis"] {
+        assert!(placement_schema["properties"][field].is_object(), "{field}");
+    }
     assert!(create_schema["examples"][0]["dimensions"].is_object());
     assert_eq!(create_schema["examples"][0]["partId"], "crate-1");
 
@@ -1258,6 +1264,21 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     assert_eq!(repeat_schema["properties"]["count"]["maximum"], json!(256));
     assert_eq!(repeat_schema["examples"][0]["kind"], "linear");
     assert_eq!(repeat_schema["examples"][0]["partId"], "post-1");
+    let assemble = tools
+        .iter()
+        .find(|tool| tool["name"] == "assemble")
+        .expect("compact catalog advertises assemble");
+    let assemble_schema = &assemble["inputSchema"];
+    assert!(assemble_schema.get("$ref").is_none());
+    assert!(assemble_schema.get("oneOf").is_none());
+    assert!(assemble_schema.get("anyOf").is_none());
+    assert!(assemble_schema.get("$defs").is_none());
+    assert_eq!(
+        assemble_schema["required"],
+        json!(["baseRevision", "partId", "placement"])
+    );
+    assert!(assemble_schema["properties"]["placement"]["properties"]["face"].is_object());
+    assert!(assemble_schema["examples"][0]["placement"].is_object());
 
     let inspect = client.call_tool("inspect_scene", json!({}));
     assert_eq!(inspect["isError"], true);
@@ -1296,6 +1317,14 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
                 "count": 4,
                 "offset": { "x": 2, "y": 0, "z": 0 },
                 "idPrefix": "posts"
+            }),
+        ),
+        (
+            "assemble",
+            json!({
+                "baseRevision": 7,
+                "partId": "cap-1",
+                "placement": { "relativeTo": "building-1", "face": "top", "gap": 0.25 }
             }),
         ),
     ] {
@@ -1383,6 +1412,16 @@ fn compact_create_part_serves_valid_shapes_over_fixture_transport() {
             "rotationDegrees": { "x": 0, "y": 90, "z": 0 },
             "rotationOrder": "XYZ"
         }),
+        json!({
+            "baseRevision": 7,
+            "partId": "roof-1",
+            "primitive": "box",
+            "dimensions": { "x": 2, "y": 1, "z": 2 },
+            "placement": {
+                "relativeTo": "building-1",
+                "face": "top"
+            }
+        }),
     ];
     for arguments in cases {
         let result = client.call_tool("create_part", arguments.clone());
@@ -1444,6 +1483,20 @@ fn compact_create_part_serves_valid_shapes_over_fixture_transport() {
                 "dimensions": { "x": 1 }
             }),
             "primitive",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "part-placement",
+                "primitive": "box",
+                "dimensions": { "x": 1 },
+                "placement": {
+                    "relativeTo": "building-1",
+                    "face": "top",
+                    "align": ["x", "y", "z"]
+                }
+            }),
+            "placement.align",
         ),
     ] {
         let result = client.call_tool("create_part", arguments.clone());
@@ -1645,6 +1698,142 @@ fn compact_repeat_serves_valid_shapes_and_preserves_native_errors() {
             "pivot": { "x": 0, "y": 0, "z": 0 },
             "sweepDegrees": 360,
             "idPrefix": "ring"
+        }),
+    );
+    assert_eq!(invalid_result["isError"], true);
+    assert_eq!(
+        invalid_result["structuredContent"],
+        fixture("apply-invalid-result.json")
+    );
+    assert_text_matches_structured(&invalid_result);
+    invalid.finish();
+}
+
+#[test]
+fn compact_assemble_serves_valid_shapes_over_fixture_transport() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-success.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let expected = fixture("apply-success-result.json");
+    for arguments in [
+        json!({
+            "baseRevision": 7,
+            "partId": "cap-1",
+            "placement": {
+                "relativeTo": "building-1",
+                "face": "top",
+                "gap": 0.25
+            }
+        }),
+        json!({
+            "baseRevision": 7,
+            "partId": "cap-1",
+            "placement": {
+                "relativeTo": "building-1",
+                "side": "on-top",
+                "align": ["x", "z"]
+            }
+        }),
+        json!({
+            "baseRevision": 7,
+            "partId": "cap-1",
+            "placement": {
+                "relativeTo": "building-1",
+                "align": ["y"]
+            }
+        }),
+    ] {
+        let result = client.call_tool("assemble", arguments.clone());
+        assert_eq!(result["isError"], false, "{arguments}");
+        assert_eq!(result["structuredContent"], expected, "{arguments}");
+        assert_text_matches_structured(&result);
+    }
+    for (arguments, path) in [
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "cap-1",
+                "placement": {
+                    "relativeTo": "building-1",
+                    "face": "top",
+                    "side": "on-top"
+                }
+            }),
+            "placement",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "cap-1",
+                "placement": {
+                    "relativeTo": "building-1",
+                    "face": "top",
+                    "gap": -0.5
+                }
+            }),
+            "placement.gap",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "cap-1",
+                "placement": { "relativeTo": "building-1" }
+            }),
+            "placement",
+        ),
+    ] {
+        let result = client.call_tool("assemble", arguments.clone());
+        assert_eq!(result["isError"], true, "{arguments}");
+        assert_eq!(
+            result["structuredContent"]["code"], "invalid-arguments",
+            "{arguments}"
+        );
+        assert_eq!(
+            result["structuredContent"]["details"]["path"], path,
+            "{arguments}"
+        );
+        assert_text_matches_structured(&result);
+    }
+    client.finish();
+}
+
+#[test]
+fn compact_assemble_preserves_native_stale_and_duplicate_errors() {
+    let mut stale = McpClient::spawn_profile(
+        Some("transport-stale.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    stale.initialize();
+    let stale_result = stale.call_tool(
+        "assemble",
+        json!({
+            "baseRevision": 7,
+            "partId": "cap-1",
+            "placement": { "relativeTo": "building-1", "face": "top" }
+        }),
+    );
+    assert_eq!(stale_result["isError"], true);
+    assert_eq!(stale_result["structuredContent"]["code"], "stale-revision");
+    assert_eq!(stale_result["structuredContent"]["path"], "baseRevision");
+    assert_text_matches_structured(&stale_result);
+    stale.finish();
+
+    let mut invalid = McpClient::spawn_profile(
+        Some("transport-invalid.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    invalid.initialize();
+    let invalid_result = invalid.call_tool(
+        "assemble",
+        json!({
+            "baseRevision": 7,
+            "partId": "cap-1",
+            "placement": { "relativeTo": "building-1", "face": "top" }
         }),
     );
     assert_eq!(invalid_result["isError"], true);
@@ -1862,7 +2051,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
         compact_listed["result"]["tools"].as_array().unwrap().len(),
         modler_mcp::COMPACT_TOOL_NAMES.len()
     );
-    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 17);
+    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 18);
     let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
     compact.finish();
 

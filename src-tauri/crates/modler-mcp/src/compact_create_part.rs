@@ -11,6 +11,7 @@ use crate::compact_adapter::{
     parse_stable_id, parse_vec3, quaternion_value, reject_unknown_fields, vec3_value,
     CompactArgumentError,
 };
+use crate::compact_assemble::{parse_placement, placement_commands, PLACEMENT_GUIDANCE};
 
 pub(crate) const PRIMITIVE_KINDS: [&str; 9] = [
     "box",
@@ -24,7 +25,7 @@ pub(crate) const PRIMITIVE_KINDS: [&str; 9] = [
     "car-body",
 ];
 
-const ALLOWED_FIELDS: [&str; 10] = [
+const ALLOWED_FIELDS: [&str; 11] = [
     "baseRevision",
     "partId",
     "primitive",
@@ -35,9 +36,10 @@ const ALLOWED_FIELDS: [&str; 10] = [
     "rotationOrder",
     "color",
     "name",
+    "placement",
 ];
 
-const FIELDS_GUIDANCE: &str = "Allowed fields: baseRevision, partId, primitive, dimensions, position, parentGroupId, rotationDegrees, rotationOrder, color, name.";
+const FIELDS_GUIDANCE: &str = "Allowed fields: baseRevision, partId, primitive, dimensions, position, parentGroupId, rotationDegrees, rotationOrder, color, name, placement.";
 const REVISION_GUIDANCE: &str =
     "Use the nonnegative integer revision from inspect_scene; stale revisions reject unchanged. Example: {\"baseRevision\":0}.";
 const ID_GUIDANCE: &str = "Use a stable id of 1-128 characters: a letter or digit followed by letters, digits, dot, underscore or hyphen. Example: \"crate-1\".";
@@ -207,6 +209,7 @@ pub(crate) fn compile_create_part(
         native,
     )?;
 
+    let position_provided = arguments.contains_key("position");
     let position = match arguments.get("position") {
         Some(value) => parse_vec3(value, "position", "position", POSITION_GUIDANCE)?,
         None => [0.0, 0.0, 0.0],
@@ -266,6 +269,26 @@ pub(crate) fn compile_create_part(
         Some(value) => Some(parse_name(value, "name", NAME_GUIDANCE)?),
         None => None,
     };
+    let placement = match arguments.get("placement") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_placement(value)?),
+    };
+    if let Some(placement) = &placement {
+        if position_provided {
+            return Err(CompactArgumentError::new(
+                "placement",
+                "placement cannot be combined with an explicit position",
+                PLACEMENT_GUIDANCE,
+            ));
+        }
+        if placement.has_face() && arguments.contains_key("rotationDegrees") {
+            return Err(CompactArgumentError::new(
+                "placement",
+                "face placement cannot be combined with explicit rotationDegrees",
+                PLACEMENT_GUIDANCE,
+            ));
+        }
+    }
 
     let mut add_part = Map::new();
     add_part.insert("type".to_owned(), json!("add-part"));
@@ -290,11 +313,13 @@ pub(crate) fn compile_create_part(
     set_dimensions.insert("partId".to_owned(), json!(part_id));
     set_dimensions.insert("dimensions".to_owned(), dimensions.to_value());
 
-    Ok(build_edit_batch(
-        base_revision,
-        vec![
-            Value::Object(add_part),
-            Value::Object(set_dimensions),
-        ],
-    ))
+    let mut commands = vec![
+        Value::Object(add_part),
+        Value::Object(set_dimensions),
+    ];
+    if let Some(placement) = &placement {
+        commands.extend(placement_commands(&part_id, placement));
+    }
+
+    Ok(build_edit_batch(base_revision, commands))
 }
