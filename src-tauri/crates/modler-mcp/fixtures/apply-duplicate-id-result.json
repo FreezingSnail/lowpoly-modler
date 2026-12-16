@@ -1,0 +1,14 @@
+{
+  "ok": false,
+  "code": "invalid-batch",
+  "revision": 7,
+  "issues": [
+    {
+      "code": "duplicate-id",
+      "path": "commands[0].partId",
+      "commandIndex": 0,
+      "field": "partId",
+      "message": "duplicate part id"
+    }
+  ]
+}

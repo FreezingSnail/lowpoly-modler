@@ -636,4 +636,191 @@ describe('set-dimensions planner', () => {
     expect(after.rotation).toBe(wheel.rotation)
     expect(after.mesh).toBe(wheel.mesh)
   })
+
+  it('compact create_part equivalent: box, non-unit primitive and rotated child match exact dimensions', () => {
+    const parent = createGroup({
+      id: 'group-cargo',
+      name: 'Cargo',
+      transform: transform({ position: { x: 2, y: 0, z: 0 } }),
+    })
+    const start = createProject({ groups: [parent] })
+    const { session, api } = setup(start)
+    const result = api.execute(
+      batchOf([
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 1, y: 0.5, z: -2 },
+          partId: 'crate-1',
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          name: 'Crate',
+          baseColor: [200, 150, 60, 255],
+          parentGroupId: 'group-cargo',
+        },
+        {
+          type: 'set-dimensions',
+          partId: 'crate-1',
+          dimensions: { x: 1.2, y: 0.8, z: 1 },
+        },
+      ]),
+    )
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.revision).toBe(1)
+    expect(session.revision).toBe(1)
+    const box = findPart(session.document, 'crate-1')
+    expect(box.parentGroupId).toBe('group-cargo')
+    expect(box.name).toBe('Crate')
+    expect(box.position).toEqual({ x: 1, y: 0.5, z: -2 })
+    expect(box.rotation).toEqual({ x: 0, y: 0, z: 0, w: 1 })
+    expect(box.mesh.faces.every((face) => face.baseColor.join(',') === '200,150,60,255')).toBe(true)
+    expectLength(session.document, 'crate-1', 'x', 1.2)
+    expectLength(session.document, 'crate-1', 'y', 0.8)
+    expectLength(session.document, 'crate-1', 'z', 1)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    const nonUnitStart = createProject()
+    const nonUnit = setup(nonUnitStart)
+    expect(
+      nonUnit.api.execute(
+        batchOf([
+          {
+            type: 'add-part',
+            primitive: 'car-body',
+            position: { x: 0, y: 0, z: 0 },
+            partId: 'vehicle-body',
+            baseColor: [10, 20, 30, 255],
+          },
+          {
+            type: 'set-dimensions',
+            partId: 'vehicle-body',
+            dimensions: { x: 1.6, y: 1.34, z: 2.92 },
+          },
+        ]),
+      ).ok,
+    ).toBe(true)
+    expectLength(nonUnit.session.document, 'vehicle-body', 'x', 1.6)
+    expectLength(nonUnit.session.document, 'vehicle-body', 'y', 1.34)
+    expectLength(nonUnit.session.document, 'vehicle-body', 'z', 2.92)
+
+    const childStart = createProject({ groups: [parent] })
+    const child = setup(childStart)
+    expect(
+      child.api.execute(
+        batchOf([
+          {
+            type: 'add-part',
+            primitive: 'wedge',
+            position: { x: 0.5, y: 1, z: -0.25 },
+            partId: 'roof-child',
+            parentGroupId: 'group-cargo',
+            rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+          },
+          {
+            type: 'set-dimensions',
+            partId: 'roof-child',
+            dimensions: { x: 2, y: 1, z: 3 },
+          },
+        ]),
+      ).ok,
+    ).toBe(true)
+    const roof = findPart(child.session.document, 'roof-child')
+    expect(roof.parentGroupId).toBe('group-cargo')
+    expect(roof.rotation.y).toBeCloseTo(Math.SQRT1_2, 12)
+    expect(roof.rotation.w).toBeCloseTo(Math.SQRT1_2, 12)
+    expectLength(child.session.document, 'roof-child', 'x', 2)
+    expectLength(child.session.document, 'roof-child', 'y', 1)
+    expectLength(child.session.document, 'roof-child', 'z', 3)
+  })
+
+  it('compact create_part equivalent: flat-axis sizing, stale revision and duplicate id leave the document unchanged', () => {
+    const start = createProject()
+    const flat = setup(start)
+    const flatResult = flat.api.execute(
+      batchOf([
+        {
+          type: 'add-part',
+          primitive: 'plane',
+          position: { x: 0, y: 0, z: 0 },
+          partId: 'ground-plane',
+        },
+        {
+          type: 'set-dimensions',
+          partId: 'ground-plane',
+          dimensions: { x: 2, y: 1, z: 2 },
+        },
+      ]),
+    )
+    expect(flatResult.ok).toBe(false)
+    if (!flatResult.ok) {
+      expect(
+        flatResult.issues.some(
+          (entry) =>
+            entry.code === 'zero-extent' &&
+            entry.path === 'commands[1].dimensions.y',
+        ),
+      ).toBe(true)
+    }
+    expect(flat.session.document).toBe(start)
+    expect(flat.session.revision).toBe(0)
+    expect(flat.session.canUndo).toBe(false)
+
+    const stale = setup(start)
+    const staleResult = stale.api.execute(
+      batchOf(
+        [
+          {
+            type: 'add-part',
+            primitive: 'box',
+            position: { x: 0, y: 0, z: 0 },
+            partId: 'fresh-box',
+          },
+          {
+            type: 'set-dimensions',
+            partId: 'fresh-box',
+            dimensions: { x: 1 },
+          },
+        ],
+        99,
+      ),
+    )
+    expect(staleResult).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(stale.session.document).toBe(start)
+    expect(stale.session.revision).toBe(0)
+    expect(stale.session.canUndo).toBe(false)
+
+    const duplicateStart = createProject({
+      parts: [boxPart('taken-part')],
+    })
+    const duplicate = setup(duplicateStart)
+    const duplicateResult = duplicate.api.execute(
+      batchOf([
+        {
+          type: 'add-part',
+          primitive: 'box',
+          position: { x: 0, y: 0, z: 0 },
+          partId: 'taken-part',
+        },
+        {
+          type: 'set-dimensions',
+          partId: 'taken-part',
+          dimensions: { x: 1 },
+        },
+      ]),
+    )
+    expect(duplicateResult.ok).toBe(false)
+    if (!duplicateResult.ok) {
+      expect(
+        duplicateResult.issues.some(
+          (entry) =>
+            entry.code === 'duplicate-id' &&
+            entry.path === 'commands[0].partId',
+        ),
+      ).toBe(true)
+    }
+    expect(duplicate.session.document).toBe(duplicateStart)
+    expect(duplicate.session.revision).toBe(0)
+    expect(duplicate.session.canUndo).toBe(false)
+  })
 })

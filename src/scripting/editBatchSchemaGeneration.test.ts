@@ -274,9 +274,11 @@ describe('generated MCP apply_edits schema', () => {
       }>
     }
     expect(compact.serverName).toBe(full.serverName)
-    expect(compact.tools.map((tool) => tool.name)).toEqual(
-      full.tools.map((tool) => tool.name),
-    )
+    expect(full.tools).toHaveLength(13)
+    expect(compact.tools.map((tool) => tool.name)).toEqual([
+      ...full.tools.map((tool) => tool.name),
+      'create_part',
+    ])
     expect(readFileSync(compactCatalogPath, 'utf8')).toBe(
       `${JSON.stringify(compact, null, 2)}\n`,
     )
@@ -299,7 +301,7 @@ describe('generated MCP apply_edits schema', () => {
       }
     }
 
-    compact.tools.forEach((tool, index) => {
+    compact.tools.slice(0, full.tools.length).forEach((tool, index) => {
       const fullTool = full.tools[index]
       expect(tool.title).toBe(fullTool.title)
       expect(tool.annotations).toEqual(fullTool.annotations)
@@ -309,6 +311,48 @@ describe('generated MCP apply_edits schema', () => {
       const examples = tool.inputSchema.examples as unknown[]
       expect(examples).toHaveLength(1)
       expect(typeof examples[0]).toBe('object')
+    })
+
+    const createPart = compact.tools.find(
+      (tool) => tool.name === 'create_part',
+    )!
+    expect(createPart.title).toBe('Create a primitive part with dimensions')
+    expect(createPart.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    })
+    assertNoCombinators(createPart.inputSchema, 'create_part')
+    expect(createPart.inputSchema.type).toBe('object')
+    expect(createPart.inputSchema.additionalProperties).toBe(false)
+    expect(createPart.inputSchema.required).toEqual([
+      'baseRevision',
+      'partId',
+      'primitive',
+      'dimensions',
+    ])
+    const createProps = createPart.inputSchema.properties as Record<
+      string,
+      any
+    >
+    expect(createProps.dimensions.required).toBeUndefined()
+    expect(createProps.dimensions.minProperties).toBe(1)
+    expect(createProps.dimensions.properties.x.exclusiveMinimum).toBe(0)
+    expect(createProps.rotationOrder.enum).toEqual([
+      'XYZ',
+      'XZY',
+      'YXZ',
+      'YZX',
+      'ZXY',
+      'ZYX',
+    ])
+    expect(createProps.color.pattern).toContain('#')
+    expect(createPart.inputSchema.examples as unknown[]).toHaveLength(1)
+    expect((createPart.inputSchema.examples as any[])[0]).toMatchObject({
+      partId: 'crate-1',
+      primitive: 'box',
+      rotationOrder: 'XYZ',
     })
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
