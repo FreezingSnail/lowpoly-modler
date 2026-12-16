@@ -3488,19 +3488,22 @@ fn snapshot_result(value: Value) -> CallToolResult {
 /// instead of repeating tool/query detail inline.
 const SERVER_INSTRUCTIONS: &str = "Lowpoly Modler scene tools. Creation workflow: blockout \
 (stable ids, parent-local placement) -> silhouette -> paint -> motion -> delivery. \
-Start summary first: inspect_scene {query:{kind:\"summary\"}} gives revision and totals \
-with no face rows; pin every edit, render and export to an inspected revision — \
-apply_edits never infers revision, never coerces input, and never retries an edit. \
-Conventions: +Y up, +Z front, parent-local placement, XYZW quaternions; \
-get_modeling_reference topic=primitives publishes exact axes and dimensions. \
-Look up details offline instead of guessing: topic=primitives, topic=query recipes, \
-topic=examples (fetch rotate-child-group to spin a child group on a named clip), \
-topic=command and topic=index. Render early to check the silhouette; render_scene \
-can sample clip poses for motion review. inspect_scene is read-only. \
-Preserve unsaved projects: save and snapshot are revision-pinned and save returns no path. \
-After scene-reset or project-replaced, reconnect with a fresh summary (no cursor) or a query-free full inspect_scene. \
-Prefer the summary for large scenes: verify identity, reacquire the revision, and inspect any uncertain edits before writing. \
-Never replay the previous write or reuse prior ids. Open one project window to connect automatically as the same local user.";
+Start summary first: inspect_scene {query:{kind:\"summary\"}} gives revision, identity, totals; \
+for named targets use scoped parts/faces reads, not blanket full inspect_scene({}). \
+Summary selection has counts only; resolve selected ids with full inspect_scene({}). \
+Scale guidance to request/tools; keep inspections and advice read-only. \
+Pin every edit, render and export to an inspected revision — apply_edits never infers \
+revision, never coerces input, and never retries an edit; on stale-revision or \
+uncertain writes reinspect and recompute, never replay. \
+Conventions: +Y up, +Z front, parent-local placement, XYZW quaternions; scale and \
+palette from request. Reference: get_modeling_reference topic=primitives (axes), \
+topic=query, topic=examples (rotate-child-group), topic=command, topic=index. \
+Render early to check silhouette; add repetition/detail, then final contact and \
+appearance checks. Paint a known unmapped face in one undoable batch: \
+make-face-paintable then fill-face. Preserve unsaved projects: save/snapshot \
+revision-pinned, save returns no path. After project-replaced/scene-reset reconnect \
+with fresh summary (no cursor) or query-free full inspect_scene; verify identity, \
+reacquire revision, inspect uncertain edits. Never replay prior ids.";
 
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
@@ -9173,6 +9176,72 @@ mod tests {
             "read-only",
         ] {
             assert!(instructions.contains(marker), "guide keeps rule: {marker}");
+        }
+        for marker in [
+            "scoped parts/faces",
+            "selection has counts only",
+            "resolve selected ids",
+            "stale-revision",
+            "uncertain writes",
+            "make-face-paintable",
+            "fill-face",
+            "undoable batch",
+            "final contact",
+        ] {
+            assert!(
+                instructions.contains(marker),
+                "guide teaches compact reads: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn scene_instructions_align_with_compact_workflow_and_recovery() {
+        let acp = include_str!("../../../src/acp/scene-instructions.md");
+        let acp_lower = acp.to_ascii_lowercase();
+        // The old blanket-full-read instructions must not return.
+        assert!(!acp.contains("Start each scene task with `inspect_scene({})`"));
+        assert!(!acp.contains("Inspect the full scene with `inspect_scene({})`"));
+        for marker in [
+            "inspect_scene({query:{kind:\"summary\"}})",
+            "scoped",
+            "instead of a blanket",
+            "full read",
+            "counts only",
+            "resolve the selected ids",
+            "read-only",
+            "baserevision",
+            "scale and palette",
+            "silhouette",
+            "render early",
+            "repetition and detail",
+            "final contact and appearance checks",
+            "make-face-paintable",
+            "fill-face",
+            "one undoable",
+            "stale-revision",
+            "uncertain",
+            "never automatically replay",
+            "get_modeling_reference",
+        ] {
+            assert!(
+                acp_lower.contains(marker),
+                "ACP scene instructions missing guidance: {marker}"
+            );
+        }
+        for marker in [
+            "make-face-paintable",
+            "fill-face",
+            "undoable batch",
+            "final contact",
+            "get_modeling_reference",
+            "never replay",
+            "scoped parts/faces",
+        ] {
+            assert!(
+                SERVER_INSTRUCTIONS.contains(marker),
+                "server creation guide missing aligned marker: {marker}"
+            );
         }
     }
 

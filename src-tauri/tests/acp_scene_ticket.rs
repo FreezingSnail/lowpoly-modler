@@ -302,6 +302,45 @@ fn scene_event(lines: &[serde_json::Value], name: &str) -> serde_json::Value {
         .clone()
 }
 
+fn assert_scene_guidance(text: &str) {
+    let lower = text.to_ascii_lowercase();
+    for marker in [
+        "inspect_scene({query:{kind:\"summary\"}})",
+        "scoped",
+        "instead of a blanket",
+        "full read",
+        "counts only",
+        "resolve the selected ids",
+        "read-only",
+        "baserevision",
+        "scale and palette",
+        "silhouette",
+        "render early",
+        "repetition and detail",
+        "final contact and appearance checks",
+        "make-face-paintable",
+        "fill-face",
+        "one undoable",
+        "stale-revision",
+        "uncertain",
+        "never automatically replay",
+        "get_modeling_reference",
+    ] {
+        assert!(
+            lower.contains(marker),
+            "scene guidance missing marker: {marker}"
+        );
+    }
+    assert!(
+        !lower.contains("start each scene task with `inspect_scene({})`"),
+        "scene guidance must not require a blanket full read"
+    );
+    assert!(
+        !lower.contains("inspect the full scene with `inspect_scene({})`"),
+        "paint guidance must not repeat full inspection"
+    );
+}
+
 #[test]
 fn lazy_acp_session_claims_the_standard_mcp_entry_after_ready() {
     let dir = TestDir::new("lazy");
@@ -340,6 +379,10 @@ fn lazy_acp_session_claims_the_standard_mcp_entry_after_ready() {
             },
         ])
     );
+    let injected = prompt["params"]["prompt"][1]["text"]
+        .as_str()
+        .expect("assistant-context text is present");
+    assert_scene_guidance(injected);
     let scene = scene_event(&lines, "scene");
     assert_eq!(scene["params"]["state"], "approved");
     assert_eq!(scene["params"]["revision"], 7);
@@ -382,6 +425,10 @@ fn capable_agent_receives_scene_instructions_as_an_appended_system_prompt() {
             "content": [{ "type": "text", "text": include_str!("../src/acp/scene-instructions.md") }],
         })
     );
+    let injected = session_new["params"]["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .expect("appended system prompt text is present");
+    assert_scene_guidance(injected);
     let prompt = lines
         .iter()
         .find(|entry| entry["method"] == "session/prompt")
