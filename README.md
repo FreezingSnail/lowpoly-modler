@@ -1,32 +1,83 @@
 # Lowpoly Modler
 
-Client-side low-poly 3D modeler built with React, Three.js, and Vite, with an optional Tauri desktop shell.
+A client-side low-poly 3D modeler for the web, with an optional Tauri desktop shell. Build editable models from primitives, paint pixel textures directly on the mesh, add normal-map relief, keyframe rigid animation, and export self-contained `.lowpoly` projects or glTF binary (`.glb`) assets.
 
-## Web version
+**Live web app:** <https://freezingsnail.github.io/lowpoly-modler/>
 
-Live at https://freezingsnail.github.io/lowpoly-modler/
+![The Last Pulse](<The Last Pulse/Hero.png>)
 
-## Development
+## Features
 
-```bash
+- **Modeling** — Box, chamfered box, plane, cylinder, tube, sphere, wedge, pyramid and car-body primitives; editable corners and faces; inset, bevel, cut, join, weld and simplify operations; groups, pivots, duplication, mirroring and linked copies.
+- **Procedural tools** — Radial arrays, sweeps, revolves, mirroring and seeded part scattering with deterministic IDs.
+- **Painting and textures** — 3D and 2D pixel painting, brush/eraser/shape tools, automatic UV allocation, shared multi-page atlases, per-copy paint overrides, texture sheet packing and PS1-style ordered dithering.
+- **Normal maps and relief** — Assign tangent-space normal PNGs or author editable grayscale height fields per texture page, seed height from paint, bake mesh detail to normals, and preview under a movable light with a temporary lit view.
+- **Animation** — Rigid part/group animation at 24 fps with position, rotation and scale keys, loop flags, Shared Rigs for reusable clip libraries and animated GLB export.
+- **Import/export** — Self-contained `.lowpoly` ZIP archives, glTF/GLB import, bundled/model-only/animation-library GLB export, animated GIF recording and turntable sprite sheets.
+- **Desktop extras** — Native file dialogs and in-place saves, bundled stdio MCP helper with 13 scene tools, an in-app agent panel, and a live Aseprite texture link.
+
+Sample scenes live in [`Meridian/`](Meridian), [`The Last Pulse/`](The%20Last%20Pulse) and the root `Resolute-808*.lowpoly` files.
+
+## Web vs desktop
+
+The same Vite/React/Three.js bundle runs in a browser and inside the Tauri WebView. Host capabilities differ:
+
+| | Web | Desktop |
+| --- | --- | --- |
+| Project open/save | File picker; saves download a new file | Native dialogs; save back to the active file |
+| GLB / GIF / sprite export | Browser downloads | Native save dialogs |
+| Aseprite live texture link | — | Supported |
+| Agent access | Browser `window.lowpolyEditorApi`, plus optional localhost bridge | Bundled MCP helper (stdio), scene socket and in-app agent session |
+| Offline use | Cached/static assets only | Installed app and local project files |
+
+The browser API and MCP tool contracts share the versioned editing DSL; see [Edit DSL](docs/edit-dsl.md), [Live editor API](docs/live-editor-api.md) and [Desktop MCP workflow](docs/desktop-mcp.md).
+
+## Getting started
+
+Requirements: Node.js 22+ and npm. Desktop builds additionally require the Rust toolchain and [Tauri v2 platform prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+```sh
 npm install
-npm run dev
+npm run dev          # Vite dev server
+npm run build        # typecheck + production bundle in dist/
+npm run desktop:dev  # run the Tauri desktop app
+npm run desktop:build
 ```
 
-Desktop shell:
+### Useful scripts
 
-```bash
-npm run desktop:dev
-```
+| Command | Purpose |
+| --- | --- |
+| `npm test` | Run the Vitest suite |
+| `npm run typecheck` | Strict TypeScript check |
+| `npm run mcp:schema:check` | Verify generated edit-batch/MCP schemas are current |
+| `npm run bridge` | Start the legacy loopback bridge for browser agent access |
+| `npm run godot:roundtrip` | Run the glTF/Godot round-trip checker |
+| `cd src-tauri && cargo test` | Run the Rust desktop/scene/MCP test suites |
 
-## Build
+Desktop flow, packaged-app and browser regression scripts are listed in `package.json` and [`test/desktop/README.md`](test/desktop/README.md). Generated test evidence is written under `evidence/`, which is ignored by git.
 
-```bash
-npm run build
-```
+## Repository layout
 
-## Tests
+| Path | Contents |
+| --- | --- |
+| `src/editor/` | Plain TypeScript document model, `EditorSession`, project lifecycle, primitives and modeling/procedural actions |
+| `src/viewport/` | Three.js scene, picking, camera and lighting |
+| `src/ui/` | React panels, toolbar, timeline, paint UI and dialogs |
+| `src/paint/` | Painter, UV atlas allocation, texture sheets, height/normal maps and native normal baking |
+| `src/scripting/` | Edit DSL, live editor API, MCP scene transport and schemas |
+| `src/import/`, `src/export/`, `src/storage/` | glTF/GLB pipelines, GIF/sprite rendering and `.lowpoly` archive codecs |
+| `src/desktop/` | Adapters for native dialogs, file I/O and Aseprite |
+| `src-tauri/` | Tauri shell, scene socket server, MCP stdio helper and IPC crates |
+| `test/`, `scripts/` | Desktop browser/WebDriver flows, permanent fixtures and tooling |
 
-```bash
-npm test
-```
+## Documentation
+
+- [Design spec](docs/design-spec.md) — product scope, document model and editor conventions
+- [Project archive](docs/project-archive.md) — `.lowpoly` manifest, versioning and ZIP layout
+- [glTF import](docs/gltf-import.md) and [Godot animation workflows](docs/godot-animation.md)
+- [Normal maps and relief](docs/normal-maps.md)
+- [Edit DSL](docs/edit-dsl.md) and [Live editor API](docs/live-editor-api.md)
+- [Desktop MCP workflow](docs/desktop-mcp.md) and [local browser bridge](docs/local-bridge.md)
+- [Aseprite live texture link](docs/aseprite-link.md)
+- [Codebase map](docs/codebase-map.html)
