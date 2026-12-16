@@ -1051,7 +1051,7 @@ describe('export/import roundtrips (7t3.7)', () => {
 
   it('reopens the 7t3.6 evidence GLBs with both relief bindings retained', async () => {
     const read = (name: string) =>
-      readFileSync(new URL(`../../evidence/lowpoly-modler-7t3.6/${name}`, import.meta.url))
+      readFileSync(new URL(`../../test/fixtures/normal-map/${name}`, import.meta.url))
 
     const pngModel = await importGlbBuffer(read('png-source.glb'), 'evidence-png')
     const pngTextures = pngModel.textures.filter((t) => t.normalMap !== undefined)

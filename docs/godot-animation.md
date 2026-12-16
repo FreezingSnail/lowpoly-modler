@@ -15,9 +15,9 @@ There are two supported ways to use those clips in Godot 4:
 
 Both workflows are verified end to end for the chest-hinge, rigid-robot-walk,
 whole-object bob-and-spin, and two-variant shared-car fixtures. The
-reproducible evidence (Godot 4.7.2 headless, Three.js `GLTFLoader`, Khronos
-validation, DSL/MCP-authored equivalents) lives in
-[`evidence/lowpoly-modler-kbu.6/`](../evidence/lowpoly-modler-kbu.6/summary.md).
+reproducible verification runs (Godot 4.7.2 headless, Three.js `GLTFLoader`,
+Khronos validation, DSL/MCP-authored equivalents) were recorded under
+`evidence/lowpoly-modler-kbu.6/` (historical artifacts are not tracked).
 
 ## Before you export
 
@@ -46,7 +46,7 @@ explicit `clipIds` list) pinned to the inspected revision; see
 
 Apply the same settings to every model GLB and to the library GLB. The
 verified set (Godot 4.7.2 effective `.import` parameters, also recorded in
-`evidence/lowpoly-modler-kbu.6/report.json`) is:
+the historical acceptance run) is:
 
 | Setting | Value | Why |
 | --- | --- | --- |
@@ -229,10 +229,10 @@ Everything above can be produced without the editor UI:
 
 ```sh
 npx vitest run src/export/godotAnimationWorkflow.test.ts   # editor/DSL/archive surfaces, no Godot needed
-GODOT=/path/to/Godot node evidence/lowpoly-modler-kbu.6/verify.mjs
 ```
 
-`verify.mjs` defaults the Godot executable to the standard macOS app path,
+The full Godot acceptance harness was stored with historical bead evidence and
+is not tracked. It defaulted the Godot executable to the standard macOS app path,
 rebuilds all fixture GLBs, validates them, samples them in Three.js and in a
 clean headless Godot project (Scene + Animation Library imports), and writes
 `report.json`, `three-runtime.json` and `godot-runtime.json`. It needs no

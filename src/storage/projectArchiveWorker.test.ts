@@ -1,7 +1,7 @@
 import { encode as encodePng } from 'fast-png'
 import { strToU8, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
-import v1PaintedFixtureDataUrl from '../../evidence/kgd.3/fixture/storefront.lowpoly?inline'
+import v1PaintedFixtureDataUrl from '../../test/fixtures/storefront.lowpoly?inline'
 import type { ProjectDocument } from '../editor/document'
 import { createSampleDocument } from '../editor/document.fixtures'
 import { captureSharedRig } from '../editor/sharedRig'

@@ -4,7 +4,7 @@ The first pass should make the active mode, target, and preview state visible wh
 
 ## P1 · Keep the camera and mode controls reachable
 
-The 1024 px desktop capture cuts the camera row off at the right edge. Quick views and framing share a nonwrapping group with camera creation, replacement, deletion, background, lighting, and Undo. The mode group exposes Shape, Paint, and Animate. Returning to Object requires toggling the current mode or selecting a transform tool, which can also change the active tool. [1024 px capture](../../evidence/lowpoly-modler-z50/z50-point-light-panel-open.png) · [Toolbar code](../../src/App.tsx#L7499) · [Toolbar layout](../../src/App.css#L157)
+The 1024 px desktop capture cuts the camera row off at the right edge. Quick views and framing share a nonwrapping group with camera creation, replacement, deletion, background, lighting, and Undo. The mode group exposes Shape, Paint, and Animate. Returning to Object requires toggling the current mode or selecting a transform tool, which can also change the active tool. 1024 px capture · [Toolbar code](../../src/App.tsx#L7499) · [Toolbar layout](../../src/App.css#L157)
 
 Give Object, Shape, Paint, and Animate explicit mode buttons. Keep framing, quick views, and Undo reachable. Move saved-camera management behind the camera picker and consolidate export formats under Export. Keep the existing shortcuts and make them visible in the corresponding controls. At 1024 × 700, 1280 × 800, and 1440 × 900, all actions should remain reachable by keyboard and pointer with no horizontal page scroll. Test with a long saved-camera name and both Paint and Animate controls visible in their respective modes.
 

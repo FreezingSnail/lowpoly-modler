@@ -29,7 +29,7 @@ const MERIDIAN = path.join(
   ROOT,
   'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
 )
-const SMALL = path.join(ROOT, 'evidence/kgd.3/fixture/storefront.lowpoly')
+const SMALL = path.join(ROOT, 'test/fixtures/storefront.lowpoly')
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'

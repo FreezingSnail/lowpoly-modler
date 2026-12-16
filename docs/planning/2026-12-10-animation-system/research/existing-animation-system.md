@@ -32,7 +32,7 @@ flowchart LR
 ## Verification
 
 - Ran seven existing Vitest files covering the sampler, animation edits, scale authoring, rig edits, workspace, timeline, and animated GLB export. All 82 tests passed. Animated export tests cover rest transforms, nested pivots, duplicate labels, clip bounds, scale, and playback via Three.js. [Animated export tests](../../../../src/export/animatedExport.test.ts)
-- Earlier repository evidence records a painted hinge and a nested two-joint arm authored in the UI and played in Godot and Three.js. A later fixture also verifies animated scale against both engines. These checks establish the bundled export baseline. [Beginner workflow report](../../../../evidence/lowpoly-modler-9dr/summary.md), [Scale conformance report](../../../../evidence/lowpoly-modler-55z.2/godot-recheck-20261210/conformance.json)
+- Earlier repository evidence records a painted hinge and a nested two-joint arm authored in the UI and played in Godot and Three.js. A later fixture also verifies animated scale against both engines. These checks establish the bundled export baseline. Beginner workflow report and scale conformance report were historical evidence artifacts (no longer tracked).
 
 ## Questions for design
 

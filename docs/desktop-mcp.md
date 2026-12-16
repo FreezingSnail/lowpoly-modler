@@ -2594,8 +2594,8 @@ A cold packaged launch has been measured repeatedly with one helper, an
 isolated `MODLER_SCENE_SOCKET` and no previous grant: the listener appeared
 within 0.2-0.4 s, pre-registration attempts returned `app-unavailable` in
 3-64 ms, and the first empty inspection completed within 0.3-0.6 s of process
-start. No `timeout` was observed. The probe and raw results are in
-[`evidence/lowpoly-modler-fvo/`](../evidence/lowpoly-modler-fvo/).
+start. No `timeout` was observed. The probe and raw results were recorded under
+`evidence/lowpoly-modler-fvo/` (historical artifacts are not tracked).
 
 If a normal launch reports `timeout` while startup is still in progress, first
 check that the call reached the intended app instance. Only one Modler process
@@ -2634,10 +2634,9 @@ invent a path or run the editor without the helper.
 It starts the real native listener with no registered renderer, drives the real
 stdio helper to the prompt `app-unavailable` result, then registers an Unsaved
 `Untitled project` and asserts the first inspection is an empty revision-0
-snapshot. `evidence/lowpoly-modler-fvo/cold-start-probe.mjs` records the same
-sequence against a packaged foreground app, including LaunchServices (`open`)
-and direct-executable launches; `cold-start.json`, `cold-start-open.json` and
-`repeatability.json` hold the raw timings.
+snapshot. A packaged foreground probe recorded the same sequence, including
+LaunchServices (`open`) and direct-executable launches, under
+`evidence/lowpoly-modler-fvo/` (historical artifacts are not tracked).
 
 ### Painted-hinge and DSL smoke
 
@@ -2690,8 +2689,8 @@ point `LOWPOLY_WDIO_APP` at an installed bundle whose app and helper are both
 that build. The helper child receives the same `MODLER_SCENE_SOCKET` value as
 the app. Without the variable both use the production default.
 
-The historical ticket evidence lives in
-[`evidence/lowpoly-modler-300.4/`](../evidence/lowpoly-modler-300.4/):
+The historical ticket artifacts were recorded under
+`evidence/lowpoly-modler-300.4/` (not tracked):
 
 - `opencode-flow.json` / `opencode-flow.log` — real OpenCode v2.3.2
   `inspect_scene` → approval → one `apply_edits` → `inspect_scene`, revision

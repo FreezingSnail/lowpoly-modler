@@ -454,7 +454,7 @@ describe.skipIf(process.env.LOWPOLY_GODOT_LIT_E2E !== '1')(
           spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { encoding: 'utf8' }).status === 0,
       })
       const { createSystemRunner } = await import('./runner.mjs')
-      const input = fileURLToPath(new URL('../../evidence/lowpoly-modler-7t3.6/height-source.glb', import.meta.url))
+      const input = fileURLToPath(new URL('../../test/fixtures/normal-map/height-source.glb', import.meta.url))
       const outcome = await runRoundtrip(
         { input, out: null, keep: false, direct: true, normals: true },
         { godotBin, runCommand: createSystemRunner() },

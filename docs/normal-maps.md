@@ -85,9 +85,8 @@ one-pixel halo.
 - Repeated replace / undo / project-switch / capture-teardown cycles
   dispose each normal texture exactly once and return allocation
   counts to baseline.
-- Release measurements (before/after, cycles, DOM flow) live in
-  [`evidence/lowpoly-modler-7t3.10/`](../evidence/lowpoly-modler-7t3.10/measurements.json);
-  the colocated suite is
+- Historical acceptance measurements were recorded under
+  `evidence/lowpoly-modler-7t3.10/` (not tracked); the colocated suite is
   `src/viewport/normalMemoryLifecycle.test.ts`.
 
 ## MCP examples

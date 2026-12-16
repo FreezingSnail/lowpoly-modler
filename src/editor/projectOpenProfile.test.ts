@@ -45,10 +45,7 @@ const COLONY_PATH = fileURLToPath(
 const COLONY_SHA256 =
   '729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028'
 const PROFILE_EVIDENCE_PATH = fileURLToPath(
-  new URL(
-    '../../evidence/lowpoly-modler-x1b/open-profile.json',
-    import.meta.url,
-  ),
+  new URL('../../coverage/project-open-profile.json', import.meta.url),
 )
 
 const WARM_RUNS = 7
@@ -324,7 +321,7 @@ describe('project open phase profile (x1b)', () => {
       ],
     }
     console.log(`x1b project-open profile:\n${JSON.stringify(profile, null, 2)}`)
-    mkdirSync(fileURLToPath(new URL('../../evidence/lowpoly-modler-x1b', import.meta.url)), {
+    mkdirSync(fileURLToPath(new URL('../../coverage', import.meta.url)), {
       recursive: true,
     })
     writeFileSync(PROFILE_EVIDENCE_PATH, `${JSON.stringify(profile, null, 2)}\n`)

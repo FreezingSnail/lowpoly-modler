@@ -16,9 +16,8 @@ src-tauri/target/
 src-tauri/gen/schemas/
 src-tauri/binaries/
 
-# Local runtime, browser profiles and manual import scratch
-evidence/**/runtime/
-evidence/**/chrome-profile*/
+# Generated test/acceptance run artifacts
+/evidence/
 imports/
 opencode.json
 weevil.png
