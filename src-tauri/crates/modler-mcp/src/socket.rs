@@ -7,15 +7,16 @@
 //! `edit-outcome-unknown` until a later inspection succeeds.
 
 use std::io;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use modler_scene_ipc::endpoint::{require_same_user, resolve_socket_path};
 use modler_scene_ipc::{
-    codes, encode_frame, read_envelope, AttachmentState, Envelope, ErrorFrame, HelloFrame,
-    RequestAction, RequestFrame, RequestPayload, ResultFrame, MAX_REQUEST_BYTES,
+    codes, encode_frame, is_recovery_inspection, read_envelope, AttachmentState, Envelope,
+    ErrorFrame, FrameError, HelloFrame, RequestAction, RequestFrame, RequestPayload, ResultFrame,
+    INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYTES, MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{Map, Value};
@@ -39,28 +40,46 @@ struct ClientState {
     connection: Option<Connection>,
     terminal: Option<SceneTransportError>,
     unknown_outcome: bool,
-    /// Set only after Modler positively identifies a project replacement.
-    /// A full `inspect_scene({})` may open a fresh grant; every other request
-    /// stays rejected so an edit or a revoke can never be replayed by accident.
-    replacement_pending: bool,
+    /// A confirmed lifecycle change requires an inspection before more work.
+    recovery: Option<SceneChange>,
     next_request: u64,
 }
 
-/// Recovery guidance surfaced when a project replacement is identified
-/// (D09): only a query-free full inspection re-establishes the grant;
-/// detail/summary queries and edits before it fail closed, and the
-/// interrupted write is never replayed.
-const PROJECT_REPLACED_GUIDANCE: &str = "The project was replaced. Run a full inspect_scene (no query) to establish the replacement grant, verify the new identity and revision, return to summary queries, then edit. Never replay the previous write or reuse prior ids.";
+const PROJECT_REPLACED_GUIDANCE: &str = "The project was replaced. Run a fresh inspect_scene summary (no cursor) or a query-free full inspection. Verify the new identity and revision before editing. Never replay the previous write or reuse prior ids.";
 
-/// Guidance when an in-flight edit may have committed before replacement.
-const EDIT_OUTCOME_UNKNOWN_GUIDANCE: &str = "The edit may have committed before the project was replaced. Run a full inspect_scene (no query) successfully, verify identity and revision, then edit again; never replay the lost edit.";
+const SCENE_RESET_GUIDANCE: &str = "The Modler editor session changed. Inspect the active project to reconnect and verify its current revision before editing.";
+
+#[derive(Clone, Copy)]
+enum SceneChange {
+    ProjectReplaced,
+    SceneReset,
+}
+
+impl SceneChange {
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            codes::PROJECT_REPLACED => Some(Self::ProjectReplaced),
+            codes::SCENE_RESET => Some(Self::SceneReset),
+            _ => None,
+        }
+    }
+
+    fn error(self) -> SceneTransportError {
+        match self {
+            Self::ProjectReplaced => {
+                SceneTransportError::new(codes::PROJECT_REPLACED, PROJECT_REPLACED_GUIDANCE)
+            }
+            Self::SceneReset => SceneTransportError::new(codes::SCENE_RESET, SCENE_RESET_GUIDANCE),
+        }
+    }
+}
 
 /// What an idle connection check found before a request is written.
 enum ExistingConnection {
     /// The socket is still open and holds no pending frame.
     Usable,
-    /// A project-replaced end signal was consumed; the connection is gone.
-    Replaced,
+    /// A lifecycle end signal was consumed; the connection is gone.
+    Changed(SceneChange),
 }
 
 /// Socket-backed transport used by the production stdio command.
@@ -91,7 +110,7 @@ impl SocketTransport {
                 connection: None,
                 terminal: None,
                 unknown_outcome: false,
-                replacement_pending: false,
+                recovery: None,
                 next_request: 0,
             }),
         }
@@ -119,23 +138,20 @@ impl SocketTransport {
     fn connect(
         &self,
         state: &mut ClientState,
-        allow_replacement_reattach: bool,
+        recovery_inspect: bool,
     ) -> Result<(), SceneTransportError> {
         if let Some(error) = &state.terminal {
             return Err(error.clone());
         }
 
         if state.connection.is_some() {
-            if let ExistingConnection::Usable = self.check_existing(state)? {
-                return Ok(());
-            }
+            self.check_existing(state)?;
         }
 
-        if state.replacement_pending && !allow_replacement_reattach {
-            return Err(SceneTransportError::new(
-                codes::PROJECT_REPLACED,
-                PROJECT_REPLACED_GUIDANCE,
-            ));
+        if let Some(change) = state.recovery {
+            if !recovery_inspect {
+                return Err(change.error());
+            }
         }
 
         if state.connection.is_some() {
@@ -187,15 +203,19 @@ impl SocketTransport {
                             .unwrap_or_else(|| "The user denied this scene connection.".to_owned()),
                     ),
                 )),
-                AttachmentState::Ended => Err(self.terminal(
+                AttachmentState::Ended => Err(self.end_request(
                     state,
-                    SceneTransportError::new(
-                        codes::SESSION_ENDED,
-                        "The scene attachment ended.".to_owned(),
-                    ),
+                    RequestAction::Inspect,
+                    Envelope::Attachment(attachment),
                 )),
             },
-            Envelope::Error(error) => Err(self.from_error(state, error)),
+            Envelope::Error(error) => {
+                if SceneChange::from_code(&error.code).is_some() {
+                    Err(self.end_request(state, RequestAction::Inspect, Envelope::Error(error)))
+                } else {
+                    Err(self.from_error(state, error))
+                }
+            }
             _ => Err(self.terminal(
                 state,
                 SceneTransportError::new(
@@ -208,26 +228,21 @@ impl SocketTransport {
 
     /// Inspect an already-open connection without sending anything.
     ///
-    /// An idle replacement leaves an `Ended` attachment frame buffered on the
+    /// A lifecycle change leaves an `Ended` attachment frame buffered on the
     /// socket before the shutdown. Reading it here keeps the machine-readable
     /// reason available across the idle path. A bare EOF has no reason and is
-    /// therefore treated as a terminal session end, never as a replacement.
-    fn check_existing(
-        &self,
-        state: &mut ClientState,
-    ) -> Result<ExistingConnection, SceneTransportError> {
-        let Some(mut connection) = state.connection.take() else {
-            return Ok(ExistingConnection::Replaced);
-        };
+    /// therefore treated as a terminal session end.
+    fn check_existing(&self, state: &mut ClientState) -> Result<(), SceneTransportError> {
+        let mut connection = state.connection.take().expect("checked above");
 
         match self.probe_stream(&mut connection.stream) {
             Ok(ExistingConnection::Usable) => {
                 state.connection = Some(connection);
-                Ok(ExistingConnection::Usable)
+                Ok(())
             }
-            Ok(ExistingConnection::Replaced) => {
-                state.replacement_pending = true;
-                Ok(ExistingConnection::Replaced)
+            Ok(ExistingConnection::Changed(change)) => {
+                state.recovery = Some(change);
+                Ok(())
             }
             Err(error) => Err(self.terminal(state, error)),
         }
@@ -282,8 +297,10 @@ impl SocketTransport {
     fn classify_end(&self, envelope: Envelope) -> Result<ExistingConnection, SceneTransportError> {
         match envelope {
             Envelope::Attachment(attachment) if attachment.state == AttachmentState::Ended => {
+                if let Some(change) = attachment.code.as_deref().and_then(SceneChange::from_code) {
+                    return Ok(ExistingConnection::Changed(change));
+                }
                 match attachment.code.as_deref() {
-                    Some(codes::PROJECT_REPLACED) => Ok(ExistingConnection::Replaced),
                     Some(codes::ACCESS_DENIED) => Err(SceneTransportError::new(
                         codes::ACCESS_DENIED,
                         attachment.message.unwrap_or_else(|| {
@@ -296,10 +313,10 @@ impl SocketTransport {
                     )),
                 }
             }
-            Envelope::Error(error) if error.code == codes::PROJECT_REPLACED => {
-                Ok(ExistingConnection::Replaced)
-            }
-            Envelope::Error(error) => Err(self.convert_error(error)),
+            Envelope::Error(error) => match SceneChange::from_code(&error.code) {
+                Some(change) => Ok(ExistingConnection::Changed(change)),
+                None => Err(self.convert_error(error)),
+            },
             _ => Err(SceneTransportError::new(
                 codes::INCOMPATIBLE,
                 "Modler sent an unexpected frame on an idle scene connection.",
@@ -320,31 +337,36 @@ impl SocketTransport {
         error
     }
 
-    /// A replacement was positively identified while a request was in flight.
-    /// The request is never replayed. An apply whose result may have been lost
-    /// becomes `edit-outcome-unknown`; other actions ask for a full inspection.
-    fn handle_replacement(
+    fn end_request(
         &self,
         state: &mut ClientState,
         action: RequestAction,
-        message: Option<String>,
+        envelope: Envelope,
     ) -> SceneTransportError {
-        state.replacement_pending = true;
+        match self.classify_end(envelope) {
+            Ok(ExistingConnection::Changed(change)) => self.handle_change(state, action, change),
+            Ok(ExistingConnection::Usable) => unreachable!("an end frame cannot keep the socket"),
+            Err(error) => self.terminal(state, error),
+        }
+    }
+
+    /// The interrupted request is never replayed.
+    fn handle_change(
+        &self,
+        state: &mut ClientState,
+        action: RequestAction,
+        change: SceneChange,
+    ) -> SceneTransportError {
+        state.recovery = Some(change);
         state.connection = None;
         if action == RequestAction::Apply {
             state.unknown_outcome = true;
             SceneTransportError::new(
                 codes::EDIT_OUTCOME_UNKNOWN,
-                EDIT_OUTCOME_UNKNOWN_GUIDANCE,
+                "The edit may have committed before the scene changed. Inspect a fresh summary or full snapshot, verify the project and the edit outcome, then edit again. Never replay the lost edit.",
             )
         } else {
-            SceneTransportError::new(
-                codes::PROJECT_REPLACED,
-                message.unwrap_or_else(|| {
-                    PROJECT_REPLACED_GUIDANCE
-                        .to_owned()
-                }),
-            )
+            change.error()
         }
     }
 
@@ -381,8 +403,9 @@ impl SocketTransport {
             ));
         }
 
-        let full_inspect = action == RequestAction::Inspect && query.is_none();
-        self.connect(state, full_inspect)?;
+        let recovery_inspect =
+            action == RequestAction::Inspect && is_recovery_inspection(query.as_ref());
+        self.connect(state, recovery_inspect)?;
 
         // A bake commit (8ya.2) is a write like Apply: a lost result
         // leaves the outcome unknown until a recovery inspection.
@@ -410,8 +433,31 @@ impl SocketTransport {
             assign_normal_map: assign_normal_map.map(RequestPayload::Object),
         });
 
+        // Encoding cannot touch the socket. In particular, an oversized edit
+        // was never dispatched and must leave the attachment and revision usable.
+        let frame = encode_frame(&request, MAX_REQUEST_BYTES).map_err(|error| match error {
+            FrameError::TooLarge { .. } => SceneTransportError::new(
+                codes::SCENE_TOO_LARGE,
+                "The scene request exceeds the request limit. Split the edit or narrow the query.",
+            ),
+            _ => SceneTransportError::new(
+                codes::INCOMPATIBLE,
+                "The scene request could not be encoded.",
+            ),
+        })?;
         let mut connection = state.connection.take().expect("connected above");
-        if let Err(error) = write_envelope(&connection.stream, &request) {
+        if let Err(error) = write_frame(&connection.stream, &frame) {
+            // The editor may have signaled a lifecycle change after the idle
+            // probe and before this write. Preserve the buffered reason.
+            match self.probe_stream(&mut connection.stream) {
+                Ok(ExistingConnection::Changed(change)) => {
+                    return Err(self.handle_change(state, action, change));
+                }
+                Err(error) if error.code == codes::ACCESS_DENIED => {
+                    return Err(self.terminal(state, error));
+                }
+                _ => {}
+            }
             let error = self.terminal(
                 state,
                 SceneTransportError::new(
@@ -465,9 +511,21 @@ impl SocketTransport {
                         continue;
                     }
                     state.connection = Some(connection);
-                    if full_inspect {
+                    // An older desktop may send inspection results up to the
+                    // generic native limit. Reject them before publishing a
+                    // recovery success or forwarding them to MCP stdio.
+                    if action == RequestAction::Inspect
+                        && serde_json::to_vec(&data)
+                            .is_ok_and(|bytes| bytes.len() > MAX_INSPECTION_RESPONSE_BYTES)
+                    {
+                        return Err(SceneTransportError::new(
+                            codes::SCENE_TOO_LARGE,
+                            INSPECTION_TOO_LARGE_MESSAGE,
+                        ));
+                    }
+                    if recovery_inspect {
                         state.unknown_outcome = false;
-                        state.replacement_pending = false;
+                        state.recovery = None;
                     }
                     return Ok(Value::Object(data));
                 }
@@ -476,9 +534,8 @@ impl SocketTransport {
                         continue;
                     }
                     let converted = SceneTransportError::new(error.code, error.message);
-                    if converted.code == codes::PROJECT_REPLACED {
-                        let message = converted.message;
-                        return Err(self.handle_replacement(state, action, Some(message)));
+                    if let Some(change) = SceneChange::from_code(&converted.code) {
+                        return Err(self.handle_change(state, action, change));
                     }
                     if (action == RequestAction::Apply || bake_commit)
                         && converted.code == codes::EDIT_OUTCOME_UNKNOWN
@@ -512,19 +569,11 @@ impl SocketTransport {
                         return Err(error);
                     }
                     AttachmentState::Ended => {
-                        if attachment.code.as_deref() == Some(codes::PROJECT_REPLACED) {
-                            return Err(self.handle_replacement(state, action, attachment.message));
-                        }
-                        let error = self.terminal(
+                        return Err(self.end_request(
                             state,
-                            SceneTransportError::new(
-                                codes::SESSION_ENDED,
-                                attachment
-                                    .message
-                                    .unwrap_or_else(|| "The scene attachment ended.".to_owned()),
-                            ),
-                        );
-                        return Err(error);
+                            action,
+                            Envelope::Attachment(attachment),
+                        ));
                     }
                     AttachmentState::Pending => {}
                 },
@@ -1053,9 +1102,12 @@ fn frame_error(error: modler_scene_ipc::FrameError) -> SceneTransportError {
 fn write_envelope(stream: &UnixStream, envelope: &Envelope) -> io::Result<()> {
     let frame = encode_frame(envelope, MAX_REQUEST_BYTES)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-    use std::io::Write;
+    write_frame(stream, &frame)
+}
+
+fn write_frame(stream: &UnixStream, frame: &[u8]) -> io::Result<()> {
     let mut writer = stream;
-    writer.write_all(&frame)?;
+    writer.write_all(frame)?;
     writer.flush()
 }
 
@@ -2256,7 +2308,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_project_replacement_reattaches_only_on_a_full_inspection() {
+    async fn oversized_edit_is_rejected_locally_and_keeps_the_attachment() {
+        let fixture = EndpointFixture::new();
+        let mut requests = 0;
+        let server = spawn_server(listener(&fixture.path), move |stream, request| {
+            requests += 1;
+            assert_eq!(request.action, RequestAction::Inspect);
+            write_result(stream, request.id, 6);
+            requests == 1
+        });
+
+        let transport = transport(&fixture.path);
+        assert_eq!(transport.inspect(None).await.unwrap()["revision"], 6);
+        let error = transport
+            .apply(serde_json::json!({
+                "dslVersion": 1,
+                "baseRevision": 6,
+                "commands": [],
+                "padding": "x".repeat(MAX_REQUEST_BYTES)
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::SCENE_TOO_LARGE);
+        assert_eq!(transport.inspect(None).await.unwrap()["revision"], 6);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_project_replacement_allows_a_full_inspection_but_blocks_details_and_edits() {
         let fixture = EndpointFixture::new();
         let listener = listener(&fixture.path);
         let accepts = Arc::new(AtomicU64::new(0));
@@ -2328,7 +2407,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacement_recovery_guidance_walks_full_inspect_then_summary() {
+    async fn a_summary_recovers_after_an_oversized_replacement_inspection() {
         let fixture = EndpointFixture::new();
         let listener = listener(&fixture.path);
         let accepts = Arc::new(AtomicU64::new(0));
@@ -2379,30 +2458,37 @@ mod tests {
                 panic!("expected recovery full inspect");
             };
             assert!(full.query.is_none(), "recovery inspect must be query-free");
-            write_data(
+            // An older desktop sends a result within the general native
+            // limit but too large to safely forward over MCP.
+            modler_scene_ipc::write_envelope(
                 &mut second,
-                full.id,
-                Map::from_iter([
-                    ("revision".to_owned(), Value::from(2)),
-                    (
-                        "parts".to_owned(),
-                        Value::Array(vec![serde_json::json!({ "id": "new-part" })]),
-
-
-
-                    ),
-                ]),
-            );
+                &Envelope::Result(ResultFrame {
+                    id: full.id,
+                    data: Map::from_iter([(
+                        "faces".to_owned(),
+                        Value::String("x".repeat(MAX_INSPECTION_RESPONSE_BYTES + 1)),
+                    )]),
+                }),
+                MAX_RESPONSE_BYTES,
+            )
+            .unwrap();
             let Envelope::Request(summary) =
                 read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
             else {
                 panic!("expected summary inspect after recovery");
             };
-            assert!(summary.query.is_some(), "summary is a detail query");
+            let Some(RequestPayload::Object(query)) = summary.query else {
+                panic!("expected a summary query");
+            };
+            assert_eq!(query["kind"], "summary");
             write_data(
                 &mut second,
                 summary.id,
-                Map::from_iter([("revision".to_owned(), Value::from(2))]),
+                Map::from_iter([
+                    ("revision".to_owned(), Value::from(2)),
+                    ("projectName".to_owned(), Value::from("Replacement project")),
+                    ("generation".to_owned(), Value::from("replacement")),
+                ]),
             );
         });
 
@@ -2413,11 +2499,16 @@ mod tests {
 
         let summary_query =
             Map::from_iter([("kind".to_owned(), Value::String("summary".to_owned()))]);
-        let rejected = transport.inspect(Some(summary_query.clone())).await.unwrap_err();
+        let mut paged_summary = summary_query.clone();
+        paged_summary.insert(
+            "cursor".to_owned(),
+            serde_json::json!({"revision": 1, "offset": 1}),
+        );
+        let rejected = transport.inspect(Some(paged_summary)).await.unwrap_err();
         assert_eq!(rejected.code, codes::PROJECT_REPLACED);
         for marker in [
-            "full inspect_scene",
-            "no query",
+            "query-free",
+            "no cursor",
             "summary",
             "identity",
             "Never replay",
@@ -2429,14 +2520,22 @@ mod tests {
             );
         }
 
-        let recovered = transport.inspect(None).await.unwrap();
-        assert_eq!(recovered["revision"], 2);
         assert_eq!(
-            recovered["parts"][0]["id"], "new-part",
-            "identity rechecked from the full inspection, prior ids not reused"
+            transport.inspect(None).await.unwrap_err().code,
+            codes::SCENE_TOO_LARGE
+        );
+        assert_eq!(
+            transport
+                .apply(serde_json::json!({"dslVersion": 1}))
+                .await
+                .unwrap_err()
+                .code,
+            codes::PROJECT_REPLACED
         );
         let summary = transport.inspect(Some(summary_query)).await.unwrap();
         assert_eq!(summary["revision"], 2);
+        assert_eq!(summary["generation"], "replacement");
+        assert_eq!(summary["projectName"], "Replacement project");
         server.join().unwrap();
         assert_eq!(accepts.load(Ordering::SeqCst), 2);
     }
@@ -2472,6 +2571,10 @@ mod tests {
             else {
                 panic!("expected recovery inspect");
             };
+            let Some(RequestPayload::Object(query)) = inspect.query else {
+                panic!("expected a bounded recovery summary");
+            };
+            assert_eq!(query["kind"], "summary");
             write_result(&mut second, inspect.id, 5);
             let Envelope::Request(apply) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
             else {
@@ -2511,7 +2614,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
 
-        assert_eq!(transport.inspect(None).await.unwrap()["revision"], 5);
+        let summary = Map::from_iter([("kind".to_owned(), Value::from("summary"))]);
+        assert_eq!(
+            transport.inspect(Some(summary)).await.unwrap()["revision"],
+            5
+        );
         assert_eq!(
             transport.apply(Value::Object(batch)).await.unwrap()["ok"],
             true

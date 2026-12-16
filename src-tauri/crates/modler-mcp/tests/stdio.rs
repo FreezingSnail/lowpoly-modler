@@ -912,6 +912,32 @@ fn busy_and_timeout_errors_are_outside_the_edit_result_shape() {
 }
 
 #[test]
+fn oversized_inspection_keeps_stdio_usable() {
+    let path = std::env::temp_dir().join(format!(
+        "modler-large-inspect-{}.json",
+        std::process::id()
+    ));
+    let fixture = json!({
+        "inspect": { "data": { "faces": "x".repeat(modler_scene_ipc::MAX_INSPECTION_RESPONSE_BYTES) }},
+        "apply": { "data": { "ok": true, "revision": 1, "affected": {}}}
+    });
+    std::fs::write(&path, fixture.to_string()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+    command.env("MODLER_MCP_FIXTURE_TRANSPORT", &path);
+    let mut client = McpClient::start(command);
+    client.initialize();
+    std::fs::remove_file(path).unwrap();
+
+    let result = client.call_tool("inspect_scene", json!({}));
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["structuredContent"]["code"], "scene-too-large");
+    assert_text_matches_structured(&result);
+    assert!(client.lines.last().unwrap().len() < 1024);
+    assert!(client.request("tools/list", json!({}))["result"]["tools"].is_array());
+    client.finish();
+}
+
+#[test]
 fn inspect_bad_limit_returns_structured_details_over_stdio() {
     let mut client = McpClient::spawn(Some("transport-inspect-details.json"));
     client.initialize();

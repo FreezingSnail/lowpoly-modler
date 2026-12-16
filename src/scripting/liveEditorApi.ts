@@ -1930,6 +1930,7 @@ function sceneTotals(document: ProjectDocument): SceneSummaryTotals {
 function inspectSummary(
   document: ProjectDocument,
   revision: number,
+  generation: string,
   query: Extract<SceneInspectionQuery, { kind: 'summary' }>,
   selection: LiveEditorSelection,
 ): SummaryInspectionResult {
@@ -2008,6 +2009,8 @@ function inspectSummary(
   return {
     kind: 'summary',
     revision,
+    projectName: document.name,
+    generation,
     selection: {
       partCount: selection.partIds.length,
       groupCount: selection.groupIds.length,
@@ -27581,6 +27584,7 @@ export function createLiveEditorApi(
           return inspectSummary(
             document,
             revision,
+            currentGenerationToken(document),
             query,
             getSelection?.() ?? EMPTY_SELECTION,
           )

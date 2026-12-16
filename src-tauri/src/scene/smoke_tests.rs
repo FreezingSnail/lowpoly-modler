@@ -444,3 +444,68 @@ fn cold_listener_reports_app_unavailable_then_first_unsaved_inspection_is_revisi
     renderer.join().unwrap();
     manager.shutdown();
 }
+
+#[test]
+fn real_stdio_mcp_reconnects_to_a_new_editor_session_on_summary() {
+    let fixture = Fixture::new();
+    let manager = SceneManager::new(config(&fixture.path));
+    start_server(manager.clone()).unwrap();
+
+    let mut mcp = Mcp::spawn(&fixture.path);
+    mcp.initialize();
+    let summary = json!({ "query": { "kind": "summary" } });
+
+    let old_sink = Arc::new(Sink::default());
+    let old = manager.register("main", 1, "Old project".to_owned(), old_sink.clone());
+    let old_stop = Arc::new(AtomicBool::new(false));
+    let old_renderer = spawn_renderer(
+        manager.clone(),
+        old.registration_id.clone(),
+        old_sink,
+        Arc::new(Mutex::new(FakeScene { revision: 7, has_part: true })),
+        Arc::new(AtomicBool::new(false)),
+        old_stop.clone(),
+    );
+    let first = mcp.call("inspect_scene", summary.clone());
+    assert_eq!(first["structuredContent"]["revision"], 7);
+    let old_grant = grant_id(&manager, &old.registration_id);
+
+    // The old UI unsubscribes before the new one registers.
+    manager.unsubscribe("main", &old.registration_id).unwrap();
+    old_stop.store(true, Ordering::SeqCst);
+    old_renderer.join().unwrap();
+    let blocked = mcp.call(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{
+                "type": "resize-part", "partId": "part-sign", "axis": "y", "factor": 1.1
+            }]
+        }),
+    );
+    assert_eq!(blocked["structuredContent"]["code"], codes::SCENE_RESET);
+    let loading = mcp.call("inspect_scene", summary.clone());
+    assert_eq!(loading["structuredContent"]["code"], codes::APP_UNAVAILABLE);
+
+    let sink = Arc::new(Sink::default());
+    let current = manager.register("main", 1, "New project".to_owned(), sink.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let renderer = spawn_renderer(
+        manager.clone(),
+        current.registration_id.clone(),
+        sink,
+        Arc::new(Mutex::new(FakeScene { revision: 0, has_part: false })),
+        Arc::new(AtomicBool::new(false)),
+        stop.clone(),
+    );
+    let recovered = mcp.call("inspect_scene", summary);
+    assert_eq!(recovered["isError"], false, "{recovered}");
+    assert_eq!(recovered["structuredContent"]["revision"], 0);
+    assert_ne!(grant_id(&manager, &current.registration_id), old_grant);
+
+    mcp.finish();
+    stop.store(true, Ordering::SeqCst);
+    renderer.join().unwrap();
+    manager.shutdown();
+}

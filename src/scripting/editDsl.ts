@@ -5039,6 +5039,8 @@ export interface SceneInspectionGroupCount {
 export interface SummaryInspectionResult {
   kind: 'summary'
   revision: ProjectRevision
+  projectName: string
+  generation: string
   selection: SceneSummarySelectionCounts
   totals: SceneSummaryTotals
   groups: SceneInspectionGroupCount[]

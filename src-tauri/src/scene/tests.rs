@@ -684,7 +684,7 @@ fn unknown_edit_outcome_requires_a_successful_inspection_first() {
             .code,
         codes::EDIT_OUTCOME_UNKNOWN
     );
-    manager.confirm_full_inspect(&attachment);
+    manager.confirm_recovery_inspection(&attachment);
     assert!(manager
         .dispatch(
             &attachment,

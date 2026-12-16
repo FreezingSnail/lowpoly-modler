@@ -55,10 +55,9 @@ unsaved projects (save returns no path). Detail that used to be
 repeated inline — command constraints, primitive axes/dimensions,
 inspection recipes, and example batches such as `rotate-child-group`
 for spinning a child group on a named clip — is fetched offline via
-`get_modeling_reference` instead. On project replacement, only a
-query-free full `inspect_scene({})` clears it: verify identity,
-reacquire the revision, return to summary queries, then edit; never
-replay the previous write or reuse prior ids.
+`get_modeling_reference` instead. After a project replacement, use a fresh
+summary or a query-free full `inspect_scene({})`. Verify the new identity and
+revision before editing. Never replay an interrupted write or reuse prior ids.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -291,36 +290,30 @@ sends a machine-readable `project-replaced` end reason before the close, so the
 same helper can tell a replacement from a deliberate Disconnect or an opaque
 failure.
 
-The replacement is recovered by the next *full* inspection, following the
-returned `project-replaced` guidance step by step:
-
-1. Call `inspect_scene({})` again through the original MCP session — query-free,
-   with no `query` argument. It opens a fresh grant for the replacement window
-   and returns the new project's current `revision`, which becomes the new
-   edit basis.
-2. Verify identity from that full result: the returned revision and node ids
-   belong to the replacement project. Prior ids and revisions are stale —
-   never reuse prior ids, and never replay an interrupted write.
-3. Return to summary queries (`{query:{kind:"summary"}}`) against the new
-   revision before editing, and pin every edit/render/export to the reacquired
-   revision.
-4. A detail inspection (including a summary query), `render_scene`,
-   `export_scene` or `apply_edits` sent before that full inspection fails with
-   `project-replaced` and deliberately does not open a grant.
-5. An edit already in flight when the project is replaced is never replayed. If
-   its result may have been lost, it returns `edit-outcome-unknown`; complete a
-   successful full inspection before editing again.
+1. Call `inspect_scene({query:{kind:"summary"}})` with no cursor through the
+   original MCP session. It opens a fresh grant and reports the new project's
+   `projectName`, `generation`, and `revision`. A query-free
+   `inspect_scene({})` also works if the full result fits the inspection limit.
+2. Verify identity and reacquire any node ids through the new grant. Pin each
+   edit, render or export to the newly inspected revision. Before recovery,
+   detail queries, cursor continuations and writes fail with `project-replaced`.
+3. An interrupted edit is never replayed. If it returned
+   `edit-outcome-unknown`, complete a recovery inspection and check the
+   relevant nodes and changes before deciding what to do next.
 
 The same recovery applies after a `changes` query reports
-`resyncRequired` with reason `project-replaced`: discard cached ids, run the
-query-free full inspection above, then return to summary and recheck identity
-before editing.
+`resyncRequired` with reason `project-replaced`: discard cached ids and use
+the recovery inspection above before editing.
 
-An explicit **Disconnect** is not a replacement. It reports `access-denied` and
-stays terminal. A bare EOF or broken pipe carries no replacement reason; it is
-reported as `session-ended` and also stays terminal. For those cases replace or
-restart the helper/MCP session instead of waiting for the old grant to revive.
-The old grant never reaches the replacement project.
+When the editor window closes or registers a new session, Modler ends the
+standalone grant with `scene-reset`. Once a project window is active, the
+next summary or full inspection through the same MCP session establishes a
+fresh grant. If an edit lost its result during the transition, inspect and
+verify its outcome before making another edit.
+
+An explicit **Disconnect** reports `access-denied` and stays terminal. An
+unexplained EOF or broken pipe reports `session-ended` and requires restarting
+the helper/MCP session. The old grant never reaches the next project.
 
 ### Other MCP hosts
 
@@ -1085,6 +1078,8 @@ group counts with a cursor, counted directly from the document:
 {
   "kind": "summary",
   "revision": 3,
+  "projectName": "Building",
+  "generation": "project#1.0.1.0",
   "selection": { "partCount": 1, "groupCount": 0, "faceCount": 1 },
   "totals": {
     "partCount": 2,
@@ -1110,11 +1105,12 @@ group counts with a cursor, counted directly from the document:
 Group counts are direct-child only: a group's `partCount`, `faceCount` and
 `paintableFaceCount` cover parts parented to that group, and `groupCount`
 counts immediate subgroups; loose root parts appear in no row. Totals are
-global on every page. A summary page holds at most 64 group rows and at most
-4,000 UTF-8 bytes of serialized group rows, so the first page stays under
-5,000 bytes of structured JSON with no face rows; reuse `nextCursor` with the
+global on every page. The summary includes the project name and an opaque
+generation token and carries no face rows. It holds at most 64 group rows
+and 4,000 UTF-8 bytes of serialized group rows. Reuse `nextCursor` with the
 same query for later group pages. A cursor from another revision is
-`stale-revision`.
+`stale-revision`. The inspection response limit is 128 KiB. An inspection
+over that limit returns `scene-too-large` and leaves the session usable.
 
 Scoped `parts` and `faces` queries then read only the projected rows needed
 for the next edit, in document order:
@@ -2385,8 +2381,9 @@ Common results:
 | --- | --- | --- |
 | `access-denied` | The attachment was revoked or the in-app ticket is invalid. | Reconnect the host or start a fresh in-app agent session. |
 | `agent-starting` | An in-app ACP session reserved this ticket but is not live yet. | Retry the tool when the session panel shows **Ready**. |
-| `session-ended` | The app, project or host closed the connection with no recoverable replacement reason. | Replace or restart the MCP host/session. |
-| `project-replaced` | The open project was replaced. Only a full `inspect_scene({})` may establish the replacement grant. | Call full `inspect_scene({})` in the same MCP session, then use its returned revision. |
+| `session-ended` | The attachment ended without a recoverable lifecycle signal. | Replace or restart the MCP host/session. |
+| `scene-reset` | The editor window or registration ended a standalone attachment. | Once a project window is active, run a summary or full inspection through the same MCP session. |
+| `project-replaced` | The open project was replaced and needs a fresh grant. | Call `inspect_scene({query:{kind:"summary"}})` without a cursor, or a query-free full inspection, in the same session. |
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
@@ -2397,7 +2394,7 @@ Common results:
 | `shared-rig-changed` | The declared Shared Rig no longer matches the live hierarchy, so its stable export paths cannot be promised. | Recapture the rig under a new namespace, inspect again, then retry. |
 | `render-failed` | The offscreen renderer could not produce a PNG. | Retry; if it persists, inspect and restart the host. |
 | `export-failed` | The GLB exporter could not encode the committed document. | Retry; if it persists, inspect and restart the host. |
-| `scene-too-large` | The encoded result exceeds the scene response bound, or an oversized GLB was requested where no desktop native-delivery host is available. | Request a smaller render size, simplify the project, or run the desktop app to deliver a large GLB through the native save picker. |
+| `scene-too-large` | The request or response exceeds its size limit, or an oversized GLB has no desktop delivery host. An oversized edit request is rejected before it is sent. | Split a large edit, use summary or paged inspections, reduce a render size, or use the desktop GLB save picker. |
 | `unknown-clip` | A detail keys query, or an animation-library `clipIds` entry, names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
 | `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |
@@ -2407,7 +2404,7 @@ Common results:
 | `busy` | Another request or client is active, an in-app agent is starting, or more than one project window is open. | Wait for the request, disconnect the other client, stop the in-app agent, or leave one project window open. |
 | `incompatible` | The app could not answer a detail or full scene request. | Confirm the app and helper are the matching build, then retry. |
 | `timeout` | The app did not answer in time. | Inspect before editing again. |
-| `edit-outcome-unknown` | An apply may have committed but its result was lost. | Call full `inspect_scene({})` successfully before another apply. |
+| `edit-outcome-unknown` | An apply may have committed but its result was lost. | Read a first-page summary or full inspection successfully and check the relevant scene state before another apply. |
 
 A failed or rejected batch leaves the revision, scene and undo history
 unchanged.
@@ -2552,7 +2549,7 @@ render applies):
 ## Disconnect and project changes
 
 Use **Disconnect** in the panel to revoke the active session. The MCP client
-then gets `access-denied` or `session-ended`.
+gets `access-denied`.
 
 A grant is also invalidated when:
 
@@ -2562,20 +2559,20 @@ A grant is also invalidated when:
 
 Opening a different project ends the previous attachment with the
 machine-readable `project-replaced` reason. The same helper recovers when the
-next request is a full `inspect_scene({})`; that call establishes a fresh grant
-for the new project and returns its current revision. An explicit
-**Disconnect** is different: it revokes the grant with `access-denied`, and a
-bare EOF or broken pipe stays terminal as `session-ended`. Neither reattaches.
+next request is a first-page summary or full `inspect_scene({})`; that call establishes a fresh grant
+for the new project and returns its current revision. A normal window close
+or registration reset signals `scene-reset` for a standalone client and
+allows a fresh summary or full inspection when a project is active.
+Explicit Disconnect and an unexplained socket close stay terminal.
 
 ## Recovery
 
 ### An apply result was lost
 
 `edit-outcome-unknown` means the batch may have committed. Do not resend it
-blindly. Call full `inspect_scene({})` successfully and read the revision,
-clips, faces and texture references before deciding whether to retry. A detail
-query is useful after that acknowledgement but does not clear the unknown
-outcome by itself.
+blindly. Read a first-page summary or full inspection successfully, then check
+the revision and any nodes, clips or faces affected by the edit. Other detail
+queries do not clear the unknown outcome by themselves.
 
 ### The app is not running
 

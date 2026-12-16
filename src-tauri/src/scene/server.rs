@@ -13,9 +13,10 @@ use modler_scene_ipc::endpoint::{
     set_socket_owner_only, EndpointLock,
 };
 use modler_scene_ipc::{
-    encode_frame, read_envelope, AttachmentFrame, Envelope, ErrorFrame, FrameError, RequestAction,
-    RequestFrame, RequestPayload, ResultFrame, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
-    PROTOCOL_VERSION,
+    encode_frame, is_recovery_inspection, read_envelope, AttachmentFrame, Envelope, ErrorFrame,
+    FrameError, RequestAction, RequestFrame, RequestPayload, ResultFrame,
+    INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYTES, MAX_REQUEST_BYTES,
+    MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
 };
 
 use super::{AttachmentControl, SceneManager};
@@ -29,6 +30,9 @@ impl AttachmentControl for SocketControl {
         let message = match code {
             modler_scene_ipc::codes::PROJECT_REPLACED => {
                 "The project was replaced. A full inspection may reconnect."
+            }
+            modler_scene_ipc::codes::SCENE_RESET => {
+                "The editor session changed. Inspect the active project to reconnect."
             }
             modler_scene_ipc::codes::ACCESS_DENIED => "The scene connection was disconnected.",
             _ => "The scene attachment ended.",
@@ -188,8 +192,18 @@ enum ReplyWrite {
 /// Both `Result` and `Error` replies share this path so an oversized error
 /// cannot be silently dropped. An oversized reply becomes a small correlated
 /// `scene-too-large` error and the connection remains usable.
-fn write_reply(writer: &Arc<Mutex<UnixStream>>, request_id: &str, reply: &Envelope) -> ReplyWrite {
-    match encode_frame(reply, MAX_RESPONSE_BYTES) {
+fn write_reply(
+    writer: &Arc<Mutex<UnixStream>>,
+    request_id: &str,
+    action: RequestAction,
+    reply: &Envelope,
+) -> ReplyWrite {
+    let (limit, size_error) = if action == RequestAction::Inspect {
+        (MAX_INSPECTION_RESPONSE_BYTES, INSPECTION_TOO_LARGE_MESSAGE)
+    } else {
+        (MAX_RESPONSE_BYTES, "The scene response exceeds the response bound.")
+    };
+    match encode_frame(reply, limit) {
         Ok(frame) => match write_frame(writer, &frame) {
             Ok(()) => ReplyWrite::Written,
             Err(_) => ReplyWrite::Failed,
@@ -199,7 +213,7 @@ fn write_reply(writer: &Arc<Mutex<UnixStream>>, request_id: &str, reply: &Envelo
                 writer,
                 Some(request_id.to_owned()),
                 modler_scene_ipc::codes::SCENE_TOO_LARGE,
-                "The scene response exceeds the response bound.",
+                size_error,
             );
             ReplyWrite::TooLarge
         }
@@ -412,7 +426,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         import_model,
                         insert_component,
                         assign_normal_map,
-                        full_inspect,
+                        recovery_inspect,
                     ) = match action {
                             RequestAction::Inspect => {
                                 if batch.is_some() {
@@ -464,8 +478,8 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         continue;
                                     }
                                 };
-                                let full_inspect = query.is_none();
-                                (None, query, None, None, None, None, None, None, None, None, None, full_inspect)
+                                let recovery_inspect = is_recovery_inspection(query.as_ref());
+                                (None, query, None, None, None, None, None, None, None, None, None, recovery_inspect)
                             }
                             RequestAction::Apply => {
                                 if query.is_some() {
@@ -950,7 +964,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         import_model,
                         insert_component,
                         assign_normal_map,
-                        full_inspect,
+                        recovery_inspect,
                     )
                 }
                 Envelope::Hello(_) => {
@@ -987,7 +1001,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 import_model,
                 insert_component,
                 assign_normal_map,
-                full_inspect,
+                recovery_inspect,
             ) = request;
             let expires_at = super::now_millis() + call_timeout.as_millis() as u64;
             // A timed-out bake commit (8ya.2) may have applied: report the
@@ -1021,6 +1035,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     if matches!(
                         error.code,
                         modler_scene_ipc::codes::SESSION_ENDED
+                            | modler_scene_ipc::codes::SCENE_RESET
                             | modler_scene_ipc::codes::PROJECT_REPLACED
                     ) {
                         return Ok(());
@@ -1035,12 +1050,12 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         id: request_id.clone(),
                         data,
                     });
-                    if write_reply(&writer, &request_id, &envelope) == ReplyWrite::Written
-                        && full_inspect
+                    if write_reply(&writer, &request_id, action, &envelope) == ReplyWrite::Written
+                        && recovery_inspect
                     {
-                        // Only a written full, query-free success releases the
-                        // unknown edit barrier. Detail or oversized replies do not.
-                        manager.confirm_full_inspect(&attachment_id);
+                        // Only a written recovery success releases the unknown
+                        // edit barrier. Detail or oversized replies do not.
+                        manager.confirm_recovery_inspection(&attachment_id);
                     }
                 }
                 Ok(super::ReplyOutcome::Error {
@@ -1051,6 +1066,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     let terminal = matches!(
                         code.as_str(),
                         modler_scene_ipc::codes::SESSION_ENDED
+                            | modler_scene_ipc::codes::SCENE_RESET
                             | modler_scene_ipc::codes::PROJECT_REPLACED
                     );
                     let envelope = Envelope::Error(ErrorFrame {
@@ -1059,7 +1075,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         message,
                         details,
                     });
-                    let _ = write_reply(&writer, &request_id, &envelope);
+                    let _ = write_reply(&writer, &request_id, action, &envelope);
                     if terminal {
                         return Ok(());
                     }
@@ -1951,7 +1967,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_full_inspect_reply_returns_scene_too_large_and_keeps_the_barrier() {
+    fn oversized_inspection_keeps_the_barrier_until_a_summary_succeeds() {
         let fixture = Fixture::new();
         let manager = manager(&fixture.path);
         let sink = Arc::new(Sink::default());
@@ -2031,7 +2047,7 @@ mod tests {
                 super::super::SceneReplyPayload::Result {
                     data: serde_json::Map::from_iter([(
                         "blob".to_owned(),
-                        serde_json::Value::String("x".repeat(MAX_RESPONSE_BYTES + 128)),
+                        serde_json::Value::String("x".repeat(MAX_INSPECTION_RESPONSE_BYTES + 128)),
                     )]),
                 },
             )
@@ -2074,7 +2090,7 @@ mod tests {
                 "inspect-huge-error",
                 super::super::SceneReplyPayload::Error {
                     code: modler_scene_ipc::codes::INCOMPATIBLE.to_owned(),
-                    message: "x".repeat(MAX_RESPONSE_BYTES + 128),
+                    message: "x".repeat(MAX_INSPECTION_RESPONSE_BYTES + 128),
                     details: None,
                 },
             )
@@ -2115,14 +2131,17 @@ mod tests {
         assert_eq!(error.id.as_deref(), Some("apply-blocked"));
         assert_eq!(error.code, modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN);
 
-        // A small full inspection recovers, and the socket stays usable.
+        // A first-page summary recovers, and the socket stays usable.
         write_envelope(
             &mut stream,
             &Envelope::Request(RequestFrame {
                 id: "inspect-small".to_owned(),
                 action: RequestAction::Inspect,
                 batch: None,
-                query: None,
+                query: Some(RequestPayload::Object(serde_json::Map::from_iter([(
+                    "kind".to_owned(),
+                    serde_json::Value::from("summary"),
+                )]))),
                 render: None,
                 export: None,
                 save: None,

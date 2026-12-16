@@ -945,11 +945,25 @@ describe('live editor api lighting inspection (M01)', () => {
     expect(Object.keys(summary)).toEqual([
       'kind',
       'revision',
+      'projectName',
+      'generation',
       'selection',
       'totals',
       'groups',
       'nextCursor',
     ])
+  })
+
+  it('identifies a replacement document in a fresh summary', () => {
+    const session = new EditorSession(createProject({ id: 'same-id', name: 'First' }))
+    const api = createLiveEditorApi({ session })
+    const first = detail<SummaryInspectionResult>(api.inspectDetails({ kind: 'summary' }))
+    session.replaceDocument(createProject({ id: 'same-id', name: 'Replacement' }))
+    const next = detail<SummaryInspectionResult>(api.inspectDetails({ kind: 'summary' }))
+    expect(first.projectName).toBe('First')
+    expect(next.projectName).toBe('Replacement')
+    expect(next.generation).not.toBe(first.generation)
+    expect(next.revision).toBeGreaterThan(first.revision)
   })
 })
 

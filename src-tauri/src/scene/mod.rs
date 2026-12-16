@@ -363,6 +363,12 @@ impl Router {
         let Some(attachment) = self.attachments.remove(attachment_id) else {
             return;
         };
+        // An in-app ticket belongs to the specific editor and agent session.
+        let reason = if reason == codes::SCENE_RESET && attachment.acp_session_id.is_some() {
+            codes::SESSION_ENDED
+        } else {
+            reason
+        };
         // Tell the helper why this attachment ended before the socket is torn
         // down. The signal is written for idle and in-flight shutdown alike so
         // a positively identified replacement stays recoverable and a revoke
@@ -530,7 +536,7 @@ impl SceneManager {
             .map(|(id, _)| id.clone())
             .collect();
         for id in stale {
-            router.invalidate_registration(&id, codes::SESSION_ENDED);
+            router.invalidate_registration(&id, codes::SCENE_RESET);
         }
 
         let id = router.id("registration");
@@ -550,7 +556,7 @@ impl SceneManager {
     pub fn unsubscribe(&self, label: &str, registration_id: &str) -> Result<(), String> {
         self.sender_matches(registration_id, label)?;
         let mut router = self.lock();
-        router.invalidate_registration(registration_id, codes::SESSION_ENDED);
+        router.invalidate_registration(registration_id, codes::SCENE_RESET);
         Ok(())
     }
 
@@ -564,7 +570,7 @@ impl SceneManager {
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
-            router.invalidate_registration(&id, codes::SESSION_ENDED);
+            router.invalidate_registration(&id, codes::SCENE_RESET);
         }
     }
 
@@ -698,13 +704,16 @@ impl SceneManager {
 
         if let Some(attachment) = router.attachments.get_mut(&dispatch.attachment_id) {
             attachment.in_flight = false;
-            // A successful full inspection only clears the unknown-outcome
-            // barrier after its reply frame was written; `confirm_full_inspect`
+            // A successful recovery inspection only clears the unknown-outcome
+            // barrier after its reply frame was written; the server
             // owns that transition so an oversized result cannot recover.
-            if let SceneReplyPayload::Error { code, .. } = &payload {
-                if (dispatch.action == RequestAction::Apply || dispatch.may_commit)
-                    && (code == codes::TIMEOUT || code == codes::EDIT_OUTCOME_UNKNOWN)
-                {
+            if (dispatch.action == RequestAction::Apply || dispatch.may_commit)
+                && matches!(&payload, SceneReplyPayload::Error { .. })
+            {
+                let SceneReplyPayload::Error { code, .. } = &payload else {
+                    unreachable!()
+                };
+                if code == codes::TIMEOUT || code == codes::EDIT_OUTCOME_UNKNOWN {
                     attachment.unknown_outcome = true;
                 }
             }
@@ -726,10 +735,9 @@ impl SceneManager {
         Ok(())
     }
 
-    /// Acknowledge a full, query-free inspection only after its result frame was
-    /// successfully written to the socket. Detail inspections and oversized
-    /// results never reach this method, so they cannot recover a lost edit.
-    pub fn confirm_full_inspect(&self, attachment_id: &str) {
+    /// Acknowledge a first-page summary or full inspection only after its
+    /// result frame was written. Detail and oversized replies do not recover.
+    pub fn confirm_recovery_inspection(&self, attachment_id: &str) {
         let mut router = self.lock();
         if let Some(attachment) = router.attachments.get_mut(attachment_id) {
             attachment.unknown_outcome = false;
@@ -1452,7 +1460,7 @@ impl SceneManager {
             let mut router = self.lock();
             let attachments: Vec<_> = router.attachments.keys().cloned().collect();
             for attachment_id in attachments {
-                router.close_attachment(&attachment_id, codes::SESSION_ENDED);
+                router.close_attachment(&attachment_id, codes::SCENE_RESET);
             }
             router.registrations.clear();
         }

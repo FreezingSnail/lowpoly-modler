@@ -26,6 +26,24 @@ pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
 /// Largest accepted response payload, in bytes.
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Keep inspections small enough to forward over MCP as both structured JSON
+/// and escaped text. Binary asset tools keep the separate native response limit.
+pub const MAX_INSPECTION_RESPONSE_BYTES: usize = 128 * 1024;
+
+pub const INSPECTION_TOO_LARGE_MESSAGE: &str =
+    "The inspection exceeds the response limit. Use a summary or paged detail query.";
+
+/// Only an explicit full inspection or first-page summary can establish a
+/// fresh scene identity. A cursor or other detail can refer to an old scene.
+pub fn is_recovery_inspection(query: Option<&Map<String, Value>>) -> bool {
+    match query {
+        None => true,
+        Some(query) => {
+            query.len() == 1 && query.get("kind").and_then(Value::as_str) == Some("summary")
+        }
+    }
+}
+
 /// Bytes in the big-endian payload length prefix.
 pub const FRAME_HEADER_BYTES: usize = 4;
 
@@ -389,8 +407,11 @@ pub mod codes {
     pub const APPROVAL_REQUIRED: &str = "approval-required";
     pub const ACCESS_DENIED: &str = "access-denied";
     pub const SESSION_ENDED: &str = "session-ended";
+    /// The standalone grant ended with its editor window or registration.
+    /// A new read can establish a grant for the next active project.
+    pub const SCENE_RESET: &str = "scene-reset";
     /// The project was replaced. Unlike a deliberate disconnect or an opaque
-    /// transport failure, a later explicitly requested full inspection may
+    /// transport failure, a later explicitly requested recovery inspection may
     /// establish a fresh grant for the replacement.
     pub const PROJECT_REPLACED: &str = "project-replaced";
     pub const BUSY: &str = "busy";
@@ -1050,6 +1071,7 @@ mod tests {
         assert_eq!(codes::APPROVAL_REQUIRED, "approval-required");
         assert_eq!(codes::ACCESS_DENIED, "access-denied");
         assert_eq!(codes::SESSION_ENDED, "session-ended");
+        assert_eq!(codes::SCENE_RESET, "scene-reset");
         assert_eq!(codes::PROJECT_REPLACED, "project-replaced");
         assert_eq!(codes::BUSY, "busy");
         assert_eq!(codes::INCOMPATIBLE, "incompatible");

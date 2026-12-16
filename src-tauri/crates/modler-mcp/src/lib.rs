@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 pub use modler_scene_ipc::codes;
+use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYTES};
 
 pub mod diagnose;
 
@@ -2117,7 +2118,13 @@ impl SceneServer {
         };
 
         match self.transport.inspect(query).await {
-            Ok(value) => tool_result(value, false),
+            Ok(value) => {
+                let text = compact_json(&value);
+                if text.len() > MAX_INSPECTION_RESPONSE_BYTES {
+                    return tool_error(codes::SCENE_TOO_LARGE, INSPECTION_TOO_LARGE_MESSAGE);
+                }
+                tool_result_with_text(value, text, false)
+            }
             Err(error) => transport_error_result(error),
         }
     }
@@ -2557,6 +2564,10 @@ fn inspect_query(
 
 fn tool_result(value: Value, is_error: bool) -> CallToolResult {
     let text = compact_json(&value);
+    tool_result_with_text(value, text, is_error)
+}
+
+fn tool_result_with_text(value: Value, text: String, is_error: bool) -> CallToolResult {
     let mut result = CallToolResult::structured(value);
     result.content = vec![ContentBlock::text(text)];
     result.is_error = Some(is_error);
@@ -3320,7 +3331,8 @@ topic=examples (fetch rotate-child-group to spin a child group on a named clip),
 topic=command and topic=index. Render early to check the silhouette; render_scene \
 can sample clip poses for motion review. inspect_scene is read-only. \
 Preserve unsaved projects: save and snapshot are revision-pinned and save returns no path. \
-On project-replaced, only a query-free full inspect_scene clears it: verify identity, reacquire the revision, return to summary, then edit. \
+After scene-reset or project-replaced, reconnect with a fresh summary (no cursor) or a query-free full inspect_scene. \
+Prefer the summary for large scenes: verify identity, reacquire the revision, and inspect any uncertain edits before writing. \
 Never replay the previous write or reuse prior ids. Open one project window to connect automatically as the same local user.";
 
 impl ServerHandler for SceneServer {
