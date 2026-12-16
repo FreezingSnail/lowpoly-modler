@@ -189,9 +189,9 @@ array, for example in `opencode.json`:
 ```
 
 The compact catalog advertises the same thirteen shared tool names and
-annotations plus one compact-only `create_part` adapter (14 tools total) with
-concise inline `inputSchema` objects and one minimal request in each tool's
-`examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host
+annotations plus two compact-only adapters, `create_part` and `repeat` (15
+tools total), with concise inline `inputSchema` objects and one minimal
+request in each tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`: a host
 that drops nested schema combinators can still see the required edit fields
 (`dslVersion`, `baseRevision`, `commands`), the inline `type` command enum (all
 121 generated command types), and a valid sample batch. It keeps
@@ -204,7 +204,21 @@ an inspected `baseRevision`, stable `partId`, primitive, actual local
 `dimensions` in meters, optional parent/position, explicit Euler
 `rotationDegrees`/`rotationOrder`, `name` and hex or RGBA `color`; it compiles
 to one atomic native `add-part` plus `set-dimensions` batch forwarded through
-the same transport and planner. The full profile stays at thirteen tools. The
+the same transport and planner. The compact-only `repeat` tool takes an
+inspected `baseRevision`, `kind` (`linear`, `radial` or `mirror`), one stored
+`partId` or `groupId`, `idPrefix` and the kind fields (`count`, `offset`,
+`axis`, `pivot`, `sweepDegrees`/`phaseDegrees` in degrees, `alignRotation`,
+`includeSource`, optional mirror `name`); it compiles one native
+`linear-array`, `radial-array`, `radial-group-array`, `mirror-group` or
+mirrored `duplicate-part` command with compact counts requested
+(`includeCompactResult: true`). Source inclusion defaults to true (step 0 is
+the existing source with its id; `count` includes it), ±360° radial sweeps
+divide by total slots so no copy duplicates the seam, and generated ids are
+`${idPrefix}-${k}` for part arrays, `${idPrefix}-${k}-${sourceId}` for group
+arrays, and `${idPrefix}-${sourceId}` for mirrors. Locked sources, generated-id
+collisions and expansion budgets reject atomically through the native planner
+with its exact preflight cost in the issue message, and each accepted repeat
+is one Undo step. The full profile stays at thirteen tools. The
 compact schemas are host hints only: the sidecar forwards batches unchanged
 and native editor validation remains authoritative, so unknown fields, unsafe
 batches, duplicate ids and stale revisions are rejected exactly as in the full
@@ -216,9 +230,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 21,290 | −337,764 bytes (−94.07%) |
+| compact | 25,119 | −333,935 bytes (−93.00%) |
 
-The compact catalog artifact itself is 38,873 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 44,671 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

@@ -31,6 +31,7 @@ pub mod diagnose;
 
 mod compact_adapter;
 mod compact_create_part;
+mod compact_repeat;
 mod socket;
 
 pub use socket::SocketTransport;
@@ -74,6 +75,8 @@ pub const ASSIGN_NORMAL_MAP: &str = "assign_normal_map";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
 /// Compact-profile-only write adapter: not part of the released full catalog.
 pub const CREATE_PART: &str = "create_part";
+/// Compact-profile-only repeat adapter over native array and mirror commands.
+pub const REPEAT: &str = "repeat";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
@@ -97,7 +100,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
 /// names here (and to the compact catalog source) instead of being inferred
 /// from the full catalog. The released full catalog and [`EXPECTED_TOOL_NAMES`]
 /// stay unchanged; compact-only adapters append after the shared tools.
-pub const COMPACT_TOOL_NAMES: [&str; 14] = [
+pub const COMPACT_TOOL_NAMES: [&str; 15] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -112,6 +115,7 @@ pub const COMPACT_TOOL_NAMES: [&str; 14] = [
     ASSIGN_NORMAL_MAP,
     GET_MODELING_REFERENCE,
     CREATE_PART,
+    REPEAT,
 ];
 
 /// Catalog profile selected for one sidecar process. `full` is the default
@@ -165,7 +169,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 21_290;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 25_119;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -4641,6 +4645,9 @@ impl SceneServer {
             CREATE_PART if self.catalog_profile == CatalogProfile::Compact => {
                 Ok(self.create_part_value(arguments).await.into())
             }
+            REPEAT if self.catalog_profile == CatalogProfile::Compact => {
+                Ok(self.repeat_value(arguments).await.into())
+            }
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -4735,6 +4742,19 @@ impl SceneServer {
 
     async fn create_part_value(&self, arguments: JsonObject) -> CallToolResult {
         let batch = match compact_create_part::compile_create_part(&arguments) {
+            Ok(batch) => batch,
+            Err(error) => {
+                return tool_argument_error(&error.message, error.path, &error.guidance);
+            }
+        };
+        match self.transport.apply(batch).await {
+            Ok(value) => apply_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn repeat_value(&self, arguments: JsonObject) -> CallToolResult {
+        let batch = match compact_repeat::compile_repeat(&arguments) {
             Ok(batch) => batch,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
@@ -12656,7 +12676,7 @@ mod tests {
             .collect();
         assert_eq!(names, COMPACT_TOOL_NAMES);
         assert_eq!(full_tools.len(), 13);
-        assert_eq!(compact_tools.len(), full_tools.len() + 1);
+        assert_eq!(compact_tools.len(), full_tools.len() + 2);
         assert_eq!(
             &names[..full_tools.len()],
             full_tools
@@ -12665,6 +12685,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(names[full_tools.len()], CREATE_PART);
+        assert_eq!(names[full_tools.len() + 1], REPEAT);
         assert!(
             COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
             "compact catalog artifact must be much smaller (compact {} vs full {})",
@@ -12753,14 +12774,77 @@ mod tests {
         assert_eq!(create_example["primitive"], "box");
         assert!(create_example["dimensions"].is_object());
 
-        // Full catalog identity stays byte-compatible: create_part is not
-        // advertised by the released full profile.
+        let repeat = compact_tools
+            .iter()
+            .find(|tool| tool["name"] == REPEAT)
+            .expect("compact catalog advertises repeat");
+        assert_eq!(repeat["title"], "Repeat a part or group as a row, ring or mirror");
+        assert_eq!(repeat["annotations"]["readOnlyHint"], false);
+        assert_eq!(repeat["annotations"]["destructiveHint"], false);
+        let repeat_desc = repeat["description"].as_str().unwrap();
+        assert!(repeat_desc.len() <= 420);
+        let repeat_schema = &repeat["inputSchema"];
+        assert_no_nested_schema_combinators(repeat_schema, REPEAT);
+        assert_eq!(repeat_schema["type"], "object");
+        assert_eq!(
+            repeat_schema["required"],
+            json!(["baseRevision", "kind", "idPrefix"])
+        );
+        for field in [
+            "baseRevision",
+            "kind",
+            "partId",
+            "groupId",
+            "idPrefix",
+            "count",
+            "includeSource",
+            "offset",
+            "axis",
+            "pivot",
+            "sweepDegrees",
+            "phaseDegrees",
+            "alignRotation",
+            "name",
+        ] {
+            assert!(
+                repeat_schema["properties"][field].is_object(),
+                "repeat schema missing {field}"
+            );
+        }
+        assert_eq!(
+            repeat_schema["properties"]["kind"]["enum"],
+            json!(["linear", "radial", "mirror"])
+        );
+        assert_eq!(
+            repeat_schema["properties"]["axis"]["enum"],
+            json!(["x", "y", "z"])
+        );
+        assert_eq!(repeat_schema["properties"]["count"]["minimum"], json!(1));
+        assert_eq!(repeat_schema["properties"]["count"]["maximum"], json!(256));
+        assert_eq!(
+            repeat_schema["properties"]["sweepDegrees"]["minimum"],
+            json!(-360)
+        );
+        assert_eq!(
+            repeat_schema["properties"]["sweepDegrees"]["maximum"],
+            json!(360)
+        );
+        let repeat_example = &repeat_schema["examples"][0];
+        assert!(repeat_example["baseRevision"].as_u64().is_some());
+        assert_eq!(repeat_example["kind"], "linear");
+        assert_eq!(repeat_example["partId"], "post-1");
+        assert_eq!(repeat_example["count"], 4);
+        assert!(repeat_example["offset"].is_object());
+
+        // Full catalog identity stays byte-compatible: compact-only adapters
+        // are not advertised by the released full profile.
         let full_names: Vec<_> = full_tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert_eq!(full_names, EXPECTED_TOOL_NAMES);
         assert!(!full_names.contains(&CREATE_PART));
+        assert!(!full_names.contains(&REPEAT));
 
         let apply_compact = compact_tools
             .iter()
@@ -13285,6 +13369,593 @@ mod tests {
                     "partId": "part-box",
                     "primitive": "box",
                     "dimensions": { "x": 1 }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("unknown tool"));
+        assert!(transport.batch.lock().unwrap().is_none());
+    }
+
+    async fn dispatch_repeat(server: &SceneServer, arguments: Value) -> CallToolResult {
+        let response = server
+            .dispatch(REPEAT, arguments.as_object().unwrap().clone())
+            .await
+            .unwrap();
+        complete_result(response)
+    }
+
+    #[tokio::test]
+    async fn compact_repeat_compiles_linear_row_to_exact_native_batch() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "kind": "linear",
+                "partId": "post-1",
+                "count": 4,
+                "offset": { "x": 2, "y": 0, "z": 0 },
+                "idPrefix": "posts"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result), &json_of(SUCCESS));
+        let expected = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "includeCompactResult": true,
+            "commands": [{
+                "type": "linear-array",
+                "partId": "post-1",
+                "offset": { "x": 2.0, "y": 0.0, "z": 0.0 },
+                "count": 4,
+                "idPrefix": "posts"
+            }]
+        });
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&expected),
+            "linear repeat compiles to one linear-array command"
+        );
+
+        let explicit = Arc::new(RecordingTransport::default());
+        let explicit_server =
+            SceneServer::with_profile(explicit.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &explicit_server,
+            json!({
+                "baseRevision": 7,
+                "kind": "linear",
+                "partId": "post-1",
+                "count": 2,
+                "offset": { "x": 0, "y": 0, "z": 0 },
+                "idPrefix": "stack",
+                "includeSource": false
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let forwarded = explicit.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            forwarded["commands"],
+            json!([{
+                "type": "linear-array",
+                "partId": "post-1",
+                "offset": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "count": 2,
+                "idPrefix": "stack",
+                "includeSource": false
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_repeat_compiles_radial_ring_and_group_ring() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &server,
+            json!({
+                "baseRevision": 4,
+                "kind": "radial",
+                "partId": "panel-1",
+                "count": 8,
+                "idPrefix": "ring",
+                "axis": "y",
+                "pivot": { "x": 0, "y": 0, "z": 0 },
+                "sweepDegrees": 360,
+                "phaseDegrees": 15,
+                "alignRotation": false,
+                "includeSource": false
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["baseRevision"], 4);
+        assert_eq!(forwarded["includeCompactResult"], true);
+        assert_eq!(
+            forwarded["commands"],
+            json!([{
+                "type": "radial-array",
+                "partId": "panel-1",
+                "axis": "y",
+                "pivot": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "sweepDegrees": 360.0,
+                "count": 8,
+                "idPrefix": "ring",
+                "phaseDegrees": 15.0,
+                "alignRotation": false,
+                "includeSource": false
+            }])
+        );
+
+        let group_transport = Arc::new(RecordingTransport::default());
+        let group_server =
+            SceneServer::with_profile(group_transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &group_server,
+            json!({
+                "baseRevision": 4,
+                "kind": "radial",
+                "groupId": "group-panel",
+                "count": 6,
+                "idPrefix": "spokes",
+                "axis": "z",
+                "pivot": { "x": 0, "y": 1, "z": 0 },
+                "sweepDegrees": 360
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let forwarded = group_transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            forwarded["commands"],
+            json!([{
+                "type": "radial-group-array",
+                "groupId": "group-panel",
+                "axis": "z",
+                "pivot": { "x": 0.0, "y": 1.0, "z": 0.0 },
+                "sweepDegrees": 360.0,
+                "count": 6,
+                "idPrefix": "spokes"
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_repeat_compiles_mirror_through_shared_native_helpers() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &server,
+            json!({
+                "baseRevision": 2,
+                "kind": "mirror",
+                "groupId": "group-wing",
+                "axis": "x",
+                "idPrefix": "mir",
+                "name": "Right wing"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["includeCompactResult"], true);
+        assert_eq!(
+            forwarded["commands"],
+            json!([{
+                "type": "mirror-group",
+                "groupId": "group-wing",
+                "axis": "x",
+                "idPrefix": "mir",
+                "name": "Right wing"
+            }])
+        );
+        assert_eq!(
+            forwarded["commands"][0],
+            compact_adapter::mirror_group_command("group-wing", "x", "mir", Some("Right wing"))
+        );
+
+        let part_transport = Arc::new(RecordingTransport::default());
+        let part_server =
+            SceneServer::with_profile(part_transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &part_server,
+            json!({
+                "baseRevision": 2,
+                "kind": "mirror",
+                "partId": "post-1",
+                "axis": "z",
+                "idPrefix": "mir"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let forwarded = part_transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            forwarded["commands"],
+            json!([{
+                "type": "duplicate-part",
+                "partId": "post-1",
+                "newPartId": "mir-post-1",
+                "mirrorAxis": "z"
+            }])
+        );
+        assert_eq!(
+            forwarded["commands"][0],
+            compact_adapter::mirror_part_command("post-1", "z", "mir", None)
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_repeat_preserves_native_compact_result_shaping() {
+        let transport = Arc::new(RecordingTransport::default());
+        let reply = json!({
+            "ok": true,
+            "revision": 8,
+            "affected": {
+                "partIds": ["posts-1", "posts-2", "posts-3"],
+                "faceIds": []
+            },
+            "label": null,
+            "compact": {
+                "revision": 8,
+                "createdPartIds": ["posts-1", "posts-2", "posts-3"],
+                "createdGroupIds": [],
+                "createdClipIds": [],
+                "removedPartIds": [],
+                "removedGroupIds": [],
+                "removedClipIds": [],
+                "added": { "partCount": 3, "groupCount": 0, "faceCount": 18, "clipCount": 0 },
+                "removed": { "partCount": 0, "groupCount": 0, "faceCount": 0, "clipCount": 0 },
+                "faceDelta": 18,
+                "totals": { "partCount": 4, "groupCount": 0, "faceCount": 24, "clipCount": 0 },
+                "truncated": false
+            }
+        });
+        *transport.reply.lock().unwrap() = Some(reply.clone());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "kind": "linear",
+                "partId": "post-1",
+                "count": 4,
+                "offset": { "x": 2, "y": 0, "z": 0 },
+                "idPrefix": "posts"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result), &reply);
+        assert_eq!(text_of(&result), compact_json(&reply));
+        assert_eq!(
+            structured(&result)["compact"]["added"]["partCount"],
+            json!(3)
+        );
+        assert_eq!(
+            structured(&result)["compact"]["createdPartIds"],
+            json!(["posts-1", "posts-2", "posts-3"])
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_repeat_rejects_invalid_arguments_without_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let base = json!({
+            "baseRevision": 7,
+            "kind": "linear",
+            "partId": "post-1",
+            "count": 4,
+            "offset": { "x": 2, "y": 0, "z": 0 },
+            "idPrefix": "posts"
+        });
+        let mutate = |changes: Value, remove: &str| {
+            let mut value = base.clone();
+            let object = value.as_object_mut().unwrap();
+            if let Some(changes) = changes.as_object() {
+                for (key, entry) in changes {
+                    object.insert(key.clone(), entry.clone());
+                }
+            }
+            object.remove(remove);
+            value
+        };
+        let cases = [
+            (mutate(json!({}), "kind"), "kind"),
+            (mutate(json!({"kind": "spiral"}), ""), "kind"),
+            (mutate(json!({}), "offset"), "offset"),
+            (mutate(json!({}), "count"), "count"),
+            (mutate(json!({"count": 0}), ""), "count"),
+            (mutate(json!({"count": 257}), ""), "count"),
+            (mutate(json!({"count": 1.5}), ""), "count"),
+            (mutate(json!({"count": "4"}), ""), "count"),
+            (mutate(json!({"offset": {"x": 1, "y": 0}}), ""), "offset"),
+            (
+                mutate(json!({"offset": {"x": "1.23456", "y": 0, "z": 0}}), ""),
+                "offset",
+            ),
+            (mutate(json!({"groupId": "group-1"}), ""), "groupId"),
+            (mutate(json!({"axis": "y"}), ""), "axis"),
+            (mutate(json!({"includeSource": "yes"}), ""), "includeSource"),
+            (mutate(json!({"idPrefix": "bad prefix"}), ""), "idPrefix"),
+            (
+                mutate(json!({"secret-field": "secret-value"}), ""),
+                "arguments",
+            ),
+            (mutate(json!({"baseRevision": -1}), ""), "baseRevision"),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "groupId": "group-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360
+                }),
+                "axis",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "w",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360
+                }),
+                "axis",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360.5
+                }),
+                "sweepDegrees",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": "360"
+                }),
+                "sweepDegrees",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "sweepDegrees": 360
+                }),
+                "pivot",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360,
+                    "phaseDegrees": "x"
+                }),
+                "phaseDegrees",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360,
+                    "alignRotation": 1
+                }),
+                "alignRotation",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "groupId": "group-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360
+                }),
+                "groupId",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360
+                }),
+                "partId",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "radial",
+                    "partId": "panel-1",
+                    "count": 8,
+                    "idPrefix": "ring",
+                    "axis": "y",
+                    "pivot": { "x": 0, "y": 0, "z": 0 },
+                    "sweepDegrees": 360,
+                    "name": "Ring"
+                }),
+                "name",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "mirror",
+                    "groupId": "group-1",
+                    "axis": "x",
+                    "idPrefix": "mir",
+                    "count": 4
+                }),
+                "count",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "mirror",
+                    "groupId": "group-1",
+                    "idPrefix": "mir"
+                }),
+                "axis",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "mirror",
+                    "groupId": "group-1",
+                    "axis": "x",
+                    "idPrefix": "mir",
+                    "name": "   "
+                }),
+                "name",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "kind": "mirror",
+                    "axis": "x",
+                    "idPrefix": "mir"
+                }),
+                "partId",
+            ),
+        ];
+        for (arguments, path) in cases {
+            let result = dispatch_repeat(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments", "{arguments}");
+            assert_eq!(value["details"]["path"], path, "{arguments}");
+            let text = text_of(&result);
+            assert!(!text.contains("secret"), "no input echo in {text}");
+            assert!(!text.contains("1.23456"), "no input echo in {text}");
+        }
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "pre-apply rejections never forward a batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_repeat_forwards_native_preflight_cost_and_stale_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let budget = json!({
+            "ok": false,
+            "code": "invalid-batch",
+            "revision": 7,
+            "issues": [{
+                "code": "expansion-budget-exceeded",
+                "path": "commands[0].count",
+                "commandIndex": 0,
+                "field": "count",
+                "message": "linear-array would generate 4100 faces, exceeding the per-command cap of 4096"
+            }]
+        });
+        *transport.reply.lock().unwrap() = Some(budget.clone());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_repeat(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "kind": "linear",
+                "partId": "post-1",
+                "count": 5,
+                "offset": { "x": 2, "y": 0, "z": 0 },
+                "idPrefix": "posts"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result), &budget);
+        assert_eq!(text_of(&result), compact_json(&budget));
+        assert!(structured(&result)["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("4100 faces"));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["commands"][0]["count"], 5);
+
+        *transport.reply.lock().unwrap() = Some(json_of(STALE));
+        let stale = dispatch_repeat(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "kind": "mirror",
+                "groupId": "group-1",
+                "axis": "x",
+                "idPrefix": "mir"
+            }),
+        )
+        .await;
+        assert_eq!(stale.is_error, Some(true));
+        let stale_value = structured(&stale);
+        assert_eq!(stale_value["code"], "stale-revision");
+        assert_eq!(stale_value["path"], "baseRevision");
+        assert!(stale_value["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("inspect_scene"));
+    }
+
+    #[tokio::test]
+    async fn compact_only_repeat_is_hidden_from_full_dispatch() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Full);
+        let error = server
+            .dispatch(
+                REPEAT,
+                json!({
+                    "baseRevision": 7,
+                    "kind": "linear",
+                    "partId": "post-1",
+                    "count": 4,
+                    "offset": { "x": 2, "y": 0, "z": 0 },
+                    "idPrefix": "posts"
                 })
                 .as_object()
                 .unwrap()

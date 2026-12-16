@@ -278,6 +278,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(compact.tools.map((tool) => tool.name)).toEqual([
       ...full.tools.map((tool) => tool.name),
       'create_part',
+      'repeat',
     ])
     expect(readFileSync(compactCatalogPath, 'utf8')).toBe(
       `${JSON.stringify(compact, null, 2)}\n`,
@@ -353,6 +354,39 @@ describe('generated MCP apply_edits schema', () => {
       partId: 'crate-1',
       primitive: 'box',
       rotationOrder: 'XYZ',
+    })
+
+    const repeat = compact.tools.find((tool) => tool.name === 'repeat')!
+    expect(repeat.title).toBe('Repeat a part or group as a row, ring or mirror')
+    expect(repeat.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    })
+    assertNoCombinators(repeat.inputSchema, 'repeat')
+    expect(repeat.inputSchema.type).toBe('object')
+    expect(repeat.inputSchema.additionalProperties).toBe(false)
+    expect(repeat.inputSchema.required).toEqual([
+      'baseRevision',
+      'kind',
+      'idPrefix',
+    ])
+    const repeatProps = repeat.inputSchema.properties as Record<string, any>
+    expect(repeatProps.kind.enum).toEqual(['linear', 'radial', 'mirror'])
+    expect(repeatProps.axis.enum).toEqual(['x', 'y', 'z'])
+    expect(repeatProps.count.minimum).toBe(1)
+    expect(repeatProps.count.maximum).toBe(256)
+    expect(repeatProps.sweepDegrees.minimum).toBe(-360)
+    expect(repeatProps.sweepDegrees.maximum).toBe(360)
+    expect(repeatProps.offset.required).toEqual(['x', 'y', 'z'])
+    expect(repeatProps.pivot.required).toEqual(['x', 'y', 'z'])
+    expect(repeat.inputSchema.examples as unknown[]).toHaveLength(1)
+    expect((repeat.inputSchema.examples as any[])[0]).toMatchObject({
+      kind: 'linear',
+      partId: 'post-1',
+      count: 4,
+      idPrefix: 'posts',
     })
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!

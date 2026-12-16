@@ -1191,6 +1191,50 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     assert!(create_schema["examples"][0]["dimensions"].is_object());
     assert_eq!(create_schema["examples"][0]["partId"], "crate-1");
 
+    let repeat = tools
+        .iter()
+        .find(|tool| tool["name"] == "repeat")
+        .expect("compact catalog advertises repeat");
+    let repeat_schema = &repeat["inputSchema"];
+    assert!(repeat_schema.get("$ref").is_none());
+    assert!(repeat_schema.get("oneOf").is_none());
+    assert!(repeat_schema.get("anyOf").is_none());
+    assert!(repeat_schema.get("$defs").is_none());
+    assert_eq!(
+        repeat_schema["required"],
+        json!(["baseRevision", "kind", "idPrefix"])
+    );
+    for field in [
+        "baseRevision",
+        "kind",
+        "partId",
+        "groupId",
+        "idPrefix",
+        "count",
+        "includeSource",
+        "offset",
+        "axis",
+        "pivot",
+        "sweepDegrees",
+        "phaseDegrees",
+        "alignRotation",
+        "name",
+    ] {
+        assert!(repeat_schema["properties"][field].is_object(), "{field}");
+    }
+    assert_eq!(
+        repeat_schema["properties"]["kind"]["enum"],
+        json!(["linear", "radial", "mirror"])
+    );
+    assert_eq!(
+        repeat_schema["properties"]["axis"]["enum"],
+        json!(["x", "y", "z"])
+    );
+    assert_eq!(repeat_schema["properties"]["count"]["minimum"], json!(1));
+    assert_eq!(repeat_schema["properties"]["count"]["maximum"], json!(256));
+    assert_eq!(repeat_schema["examples"][0]["kind"], "linear");
+    assert_eq!(repeat_schema["examples"][0]["partId"], "post-1");
+
     let inspect = client.call_tool("inspect_scene", json!({}));
     assert_eq!(inspect["isError"], true);
     assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
@@ -1216,6 +1260,17 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
                 "partId": "crate-1",
                 "primitive": "box",
                 "dimensions": { "x": 1, "y": 1, "z": 1 }
+            }),
+        ),
+        (
+            "repeat",
+            json!({
+                "baseRevision": 7,
+                "kind": "linear",
+                "partId": "post-1",
+                "count": 4,
+                "offset": { "x": 2, "y": 0, "z": 0 },
+                "idPrefix": "posts"
             }),
         ),
     ] {
@@ -1246,6 +1301,21 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         .as_str()
         .unwrap()
         .contains("123.456"));
+    // Compact repeat validates malformed request shapes before transport.
+    let bad_count = client.call_tool(
+        "repeat",
+        json!({
+            "baseRevision": 7,
+            "kind": "linear",
+            "partId": "post-1",
+            "count": 0,
+            "offset": { "x": 2, "y": 0, "z": 0 },
+            "idPrefix": "posts"
+        }),
+    );
+    assert_eq!(bad_count["isError"], true);
+    assert_eq!(bad_count["structuredContent"]["code"], "invalid-arguments");
+    assert_eq!(bad_count["structuredContent"]["details"]["path"], "count");
     client.finish();
 }
 
@@ -1364,6 +1434,201 @@ fn compact_create_part_serves_valid_shapes_over_fixture_transport() {
         assert_text_matches_structured(&result);
     }
     client.finish();
+}
+
+#[test]
+fn compact_repeat_serves_valid_shapes_and_preserves_native_errors() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-success.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let expected = fixture("apply-success-result.json");
+    let cases = [
+        json!({
+            "baseRevision": 7,
+            "kind": "linear",
+            "partId": "post-1",
+            "count": 4,
+            "offset": { "x": 2, "y": 0, "z": 0 },
+            "idPrefix": "posts"
+        }),
+        json!({
+            "baseRevision": 7,
+            "kind": "radial",
+            "partId": "panel-1",
+            "count": 8,
+            "idPrefix": "ring",
+            "axis": "y",
+            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "sweepDegrees": 360
+        }),
+        json!({
+            "baseRevision": 7,
+            "kind": "radial",
+            "groupId": "group-panel",
+            "count": 6,
+            "idPrefix": "spokes",
+            "axis": "z",
+            "pivot": { "x": 0, "y": 1, "z": 0 },
+            "sweepDegrees": 360,
+            "alignRotation": false,
+            "includeSource": false
+        }),
+        json!({
+            "baseRevision": 7,
+            "kind": "mirror",
+            "groupId": "group-wing",
+            "axis": "x",
+            "idPrefix": "mir",
+            "name": "Right wing"
+        }),
+        json!({
+            "baseRevision": 7,
+            "kind": "mirror",
+            "partId": "post-1",
+            "axis": "z",
+            "idPrefix": "mir"
+        }),
+    ];
+    for arguments in cases {
+        let result = client.call_tool("repeat", arguments.clone());
+        assert_eq!(result["isError"], false, "{arguments}");
+        assert_eq!(result["structuredContent"], expected, "{arguments}");
+        assert_text_matches_structured(&result);
+    }
+
+    for (arguments, path) in [
+        (
+            json!({
+                "baseRevision": 7,
+                "kind": "radial",
+                "partId": "panel-1",
+                "count": 8,
+                "axis": "y",
+                "pivot": { "x": 0, "y": 0, "z": 0 },
+                "sweepDegrees": 361,
+                "idPrefix": "ring"
+            }),
+            "sweepDegrees",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "kind": "mirror",
+                "groupId": "group-wing",
+                "axis": "x",
+                "idPrefix": "mir",
+                "count": 2
+            }),
+            "count",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "kind": "linear",
+                "partId": "post-1",
+                "groupId": "group-1",
+                "count": 4,
+                "offset": { "x": 2, "y": 0, "z": 0 },
+                "idPrefix": "posts"
+            }),
+            "groupId",
+        ),
+    ] {
+        let result = client.call_tool("repeat", arguments.clone());
+        assert_eq!(result["isError"], true, "{arguments}");
+        assert_eq!(
+            result["structuredContent"]["code"], "invalid-arguments",
+            "{arguments}"
+        );
+        assert_eq!(
+            result["structuredContent"]["details"]["path"], path,
+            "{arguments}"
+        );
+        assert_text_matches_structured(&result);
+    }
+    client.finish();
+
+    let mut stale = McpClient::spawn_profile(
+        Some("transport-stale.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    stale.initialize();
+    let stale_result = stale.call_tool(
+        "repeat",
+        json!({
+            "baseRevision": 7,
+            "kind": "linear",
+            "partId": "post-1",
+            "count": 4,
+            "offset": { "x": 2, "y": 0, "z": 0 },
+            "idPrefix": "posts"
+        }),
+    );
+    assert_eq!(stale_result["isError"], true);
+    assert_eq!(stale_result["structuredContent"]["code"], "stale-revision");
+    assert_eq!(stale_result["structuredContent"]["revision"], 9);
+    assert_eq!(stale_result["structuredContent"]["path"], "baseRevision");
+    assert_text_matches_structured(&stale_result);
+    stale.finish();
+
+    let mut duplicate = McpClient::spawn_profile(
+        Some("transport-duplicate-id.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    duplicate.initialize();
+    let duplicate_result = duplicate.call_tool(
+        "repeat",
+        json!({
+            "baseRevision": 7,
+            "kind": "mirror",
+            "groupId": "group-wing",
+            "axis": "x",
+            "idPrefix": "mir"
+        }),
+    );
+    assert_eq!(duplicate_result["isError"], true);
+    assert_eq!(
+        duplicate_result["structuredContent"],
+        fixture("apply-duplicate-id-result.json")
+    );
+    assert_eq!(
+        duplicate_result["structuredContent"]["issues"][0]["code"],
+        "duplicate-id"
+    );
+    assert_text_matches_structured(&duplicate_result);
+    duplicate.finish();
+
+    let mut invalid = McpClient::spawn_profile(
+        Some("transport-invalid.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    invalid.initialize();
+    let invalid_result = invalid.call_tool(
+        "repeat",
+        json!({
+            "baseRevision": 7,
+            "kind": "radial",
+            "partId": "panel-1",
+            "count": 4,
+            "axis": "y",
+            "pivot": { "x": 0, "y": 0, "z": 0 },
+            "sweepDegrees": 360,
+            "idPrefix": "ring"
+        }),
+    );
+    assert_eq!(invalid_result["isError"], true);
+    assert_eq!(
+        invalid_result["structuredContent"],
+        fixture("apply-invalid-result.json")
+    );
+    assert_text_matches_structured(&invalid_result);
+    invalid.finish();
 }
 
 #[test]
@@ -1510,6 +1775,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
         .collect();
     assert_eq!(full_names, modler_mcp::EXPECTED_TOOL_NAMES);
     assert!(!full_names.contains(&"create_part"));
+    assert!(!full_names.contains(&"repeat"));
     let full_bytes = full.lines.last().expect("full tools/list line").len();
     full.finish();
 

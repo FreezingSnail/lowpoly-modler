@@ -227,6 +227,46 @@ pub(crate) fn quaternion_value(values: [f64; 4]) -> Value {
     json!({ "x": values[0], "y": values[1], "z": values[2], "w": values[3] })
 }
 
+pub(crate) fn parse_axis(
+    value: &Value,
+    path: &'static str,
+    guidance: &'static str,
+) -> Result<&'static str, CompactArgumentError> {
+    let Some(text) = value.as_str() else {
+        return Err(CompactArgumentError::new(
+            path,
+            "axis must be one of x, y, z",
+            guidance,
+        ));
+    };
+    match text {
+        "x" => Ok("x"),
+        "y" => Ok("y"),
+        "z" => Ok("z"),
+        _ => Err(CompactArgumentError::new(
+            path,
+            "axis must be one of x, y, z",
+            guidance,
+        )),
+    }
+}
+
+pub(crate) fn parse_boolean(
+    value: &Value,
+    path: &'static str,
+    what: &str,
+    guidance: &'static str,
+) -> Result<bool, CompactArgumentError> {
+    let Some(flag) = value.as_bool() else {
+        return Err(CompactArgumentError::new(
+            path,
+            format!("{what} must be a boolean"),
+            guidance,
+        ));
+    };
+    Ok(flag)
+}
+
 pub(crate) fn parse_rotation_order(
     value: &Value,
     path: &'static str,
@@ -407,4 +447,60 @@ pub(crate) fn build_edit_batch(base_revision: u64, commands: Vec<Value>) -> Valu
         "baseRevision": base_revision,
         "commands": commands,
     })
+}
+
+/// Native edit batch that asks the planner for the bounded compact diff
+/// (`compact.added` counts, bounded id lists and totals). Used by compact
+/// repeat-style adapters whose result needs exact returned counts.
+pub(crate) fn build_compact_edit_batch(base_revision: u64, commands: Vec<Value>) -> Value {
+    json!({
+        "dslVersion": 1,
+        "baseRevision": base_revision,
+        "includeCompactResult": true,
+        "commands": commands,
+    })
+}
+
+/// Shared native `mirror-group` command builder. Compact `repeat` mirrors
+/// groups through this helper and future `assemble` symmetry can append the
+/// same command inside its own transaction, so both share one native
+/// expansion, lock, collision and Undo path.
+pub(crate) fn mirror_group_command(
+    group_id: &str,
+    axis: &str,
+    id_prefix: &str,
+    name: Option<&str>,
+) -> Value {
+    let mut command = Map::new();
+    command.insert("type".to_owned(), json!("mirror-group"));
+    command.insert("groupId".to_owned(), json!(group_id));
+    command.insert("axis".to_owned(), json!(axis));
+    command.insert("idPrefix".to_owned(), json!(id_prefix));
+    if let Some(name) = name {
+        command.insert("name".to_owned(), json!(name));
+    }
+    Value::Object(command)
+}
+
+/// Shared native single-part mirror command builder (`duplicate-part` with
+/// `mirrorAxis`). The mirrored copy keeps the source id behind the prefix:
+/// source `post` with prefix `mir` becomes `mir-post`.
+pub(crate) fn mirror_part_command(
+    part_id: &str,
+    axis: &str,
+    id_prefix: &str,
+    name: Option<&str>,
+) -> Value {
+    let mut command = Map::new();
+    command.insert("type".to_owned(), json!("duplicate-part"));
+    command.insert("partId".to_owned(), json!(part_id));
+    command.insert(
+        "newPartId".to_owned(),
+        json!(format!("{id_prefix}-{part_id}")),
+    );
+    command.insert("mirrorAxis".to_owned(), json!(axis));
+    if let Some(name) = name {
+        command.insert("name".to_owned(), json!(name));
+    }
+    Value::Object(command)
 }
