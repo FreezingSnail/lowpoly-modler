@@ -125,7 +125,7 @@ This is an independent starting point. Start in src-tauri/crates/modler-mcp/src/
 
 Add a portable public-client run specification with the full original prompt, a separate scoring sheet and an event recorder for tool names, revisions, byte counts, errors and elapsed times. Omit payloads and private paths.
 
-This is an independent starting point. Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, Meridian/Meridian.lowpoly.
+This is an independent starting point. Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, example/meridian/Meridian.lowpoly.
 
 **Test and demo** — Record an example run and print comparable call, failure, first-render and delivery metrics. Unknown historical values print unavailable.
 
@@ -281,7 +281,7 @@ Integrate after R02 (`lowpoly-modler-xmg.3.3`). Start in src/scripting/sceneRend
 
 Drive a disposable blank project through discovered MCP examples using stable IDs, a painted octagon, a rotating group and static marker. Capture two cameras, snapshot and GLB.
 
-Integrate after B01 (`lowpoly-modler-xmg.9.1`), D06 (`lowpoly-modler-xmg.1.6`), N03 (`lowpoly-modler-xmg.2.3`), R03 (`lowpoly-modler-xmg.3.4`). Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, Meridian/Meridian.lowpoly.
+Integrate after B01 (`lowpoly-modler-xmg.9.1`), D06 (`lowpoly-modler-xmg.1.6`), N03 (`lowpoly-modler-xmg.2.3`), R03 (`lowpoly-modler-xmg.3.4`). Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, example/meridian/Meridian.lowpoly.
 
 **Test and demo** — One repeatable run reports costs and verifies the marker, animation, paint and depth. Refuse to replace a dirty project.
 
@@ -633,7 +633,7 @@ Integrate after I01 (`lowpoly-modler-xmg.7.1`). Start in src/editor/componentIns
 
 Add a report command for a public-client creation session. Collect camera images, silhouettes, counts, endpoint equality, signed clip targets, native and GLB proof and reviewer scores.
 
-Integrate after B02 (`lowpoly-modler-xmg.9.2`), V02 (`lowpoly-modler-xmg.4.3`), V04 (`lowpoly-modler-xmg.4.5`), P03 (`lowpoly-modler-xmg.5.3`), M01 (`lowpoly-modler-xmg.6.1`), I02 (`lowpoly-modler-xmg.7.2`). Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, Meridian/Meridian.lowpoly.
+Integrate after B02 (`lowpoly-modler-xmg.9.2`), V02 (`lowpoly-modler-xmg.4.3`), V04 (`lowpoly-modler-xmg.4.5`), P03 (`lowpoly-modler-xmg.5.3`), M01 (`lowpoly-modler-xmg.6.1`), I02 (`lowpoly-modler-xmg.7.2`). Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, example/meridian/Meridian.lowpoly.
 
 **Test and demo** — Report separates measured evidence from human signoff. Missing or clipped fighters and an animated battle group are flagged.
 
@@ -1241,7 +1241,7 @@ Integrate after R16 (`lowpoly-modler-xmg.3.10`). Start in src/viewport/cameraCon
 
 Author the final public modeling walkthrough against a fresh client and the original brief. Save the measured report and rendered evidence, including any remaining limitations. Use the official tools without the repo or a custom viewer during creation.
 
-Integrate after B03 (`lowpoly-modler-xmg.9.3`), D08 (`lowpoly-modler-xmg.1.8`), D09 (`lowpoly-modler-xmg.1.9`), N06 (`lowpoly-modler-xmg.2.6`), N10 (`lowpoly-modler-xmg.2.10`), N11 (`lowpoly-modler-xmg.2.11`), N12 (`lowpoly-modler-xmg.2.12`), N13 (`lowpoly-modler-xmg.2.13`), N14 (`lowpoly-modler-xmg.2.14`), N15 (`lowpoly-modler-xmg.2.15`), N16 (`lowpoly-modler-xmg.2.16`), R08 (`lowpoly-modler-xmg.3.11`), V05 (`lowpoly-modler-xmg.4.6`), V08 (`lowpoly-modler-xmg.4.9`), P09 (`lowpoly-modler-xmg.5.9`), M06 (`lowpoly-modler-xmg.6.7`), M07 (`lowpoly-modler-xmg.6.8`), M11 (`lowpoly-modler-xmg.6.12`), I09 (`lowpoly-modler-xmg.7.11`), G03 (`lowpoly-modler-xmg.8.3`), G05 (`lowpoly-modler-xmg.8.5`), G06 (`lowpoly-modler-xmg.8.6`), G07 (`lowpoly-modler-xmg.8.7`), G08 (`lowpoly-modler-xmg.8.8`). Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, Meridian/Meridian.lowpoly.
+Integrate after B03 (`lowpoly-modler-xmg.9.3`), D08 (`lowpoly-modler-xmg.1.8`), D09 (`lowpoly-modler-xmg.1.9`), N06 (`lowpoly-modler-xmg.2.6`), N10 (`lowpoly-modler-xmg.2.10`), N11 (`lowpoly-modler-xmg.2.11`), N12 (`lowpoly-modler-xmg.2.12`), N13 (`lowpoly-modler-xmg.2.13`), N14 (`lowpoly-modler-xmg.2.14`), N15 (`lowpoly-modler-xmg.2.15`), N16 (`lowpoly-modler-xmg.2.16`), R08 (`lowpoly-modler-xmg.3.11`), V05 (`lowpoly-modler-xmg.4.6`), V08 (`lowpoly-modler-xmg.4.9`), P09 (`lowpoly-modler-xmg.5.9`), M06 (`lowpoly-modler-xmg.6.7`), M07 (`lowpoly-modler-xmg.6.8`), M11 (`lowpoly-modler-xmg.6.12`), I09 (`lowpoly-modler-xmg.7.11`), G03 (`lowpoly-modler-xmg.8.3`), G05 (`lowpoly-modler-xmg.8.5`), G06 (`lowpoly-modler-xmg.8.6`), G07 (`lowpoly-modler-xmg.8.7`), G08 (`lowpoly-modler-xmg.8.8`). Start in docs/desktop-mcp.md, scripts/bridge/protocol-selftest.mjs, test/desktop/specs/, example/meridian/Meridian.lowpoly.
 
 **Test and demo** — A second operator can follow the published instructions. Compare the new run to the historical baseline, show every required view and verify native reload and GLB motion.
 

@@ -62,7 +62,7 @@ describe('Meridian benchmark assets', () => {
 
     const specText = JSON.stringify(spec)
     expect(specText).not.toMatch(/\/(Users|home|private|tmp|var)\//)
-    expect(specText).not.toContain('Meridian/Meridian.lowpoly')
+    expect(specText).not.toContain('example/meridian/Meridian.lowpoly')
     // Scoring lives in its own sheet, never inside the run spec.
     expect(specText.toLowerCase()).not.toContain('pass, partial')
     expect(spec.scoring).toBeUndefined()

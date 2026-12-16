@@ -6,7 +6,7 @@ The findings and source line references below describe the code before F01–F09
 
 ## Reproduced findings
 
-Read-only probes used the local Resolute-808.lowpoly recovery, Node v26.0.0 on Darwin arm64, 836 parts, 12 groups, 13,178 faces, zero named materials and three texture pages. CPU timing used two warmups and nine samples in one process. Compare timings as hints only. Different probes are not additive.
+Read-only probes used the local example/resolute-808/Resolute-808.lowpoly recovery, Node v26.0.0 on Darwin arm64, 836 parts, 12 groups, 13,178 faces, zero named materials and three texture pages. CPU timing used two warmups and nine samples in one process. Compare timings as hints only. Different probes are not additive.
 
 | Step | Observation | Implication |
 |---|---|---|
@@ -36,7 +36,7 @@ import {inspectIntersections} from './src/scripting/sceneIntersections.ts'
 import {sceneMathStats} from './src/scene/sceneMath.ts'
 import {Texture} from 'three'
 import {createCylinderMesh} from './src/editor/primitives.ts'
-const d=decodeProjectArchive(readFileSync('Resolute-808.lowpoly')),sc=new DocumentScene(),sum=(arr,f)=>arr.reduce((a,x)=>a+f(x),0)
+const d=decodeProjectArchive(readFileSync('example/resolute-808/Resolute-808.lowpoly')),sc=new DocumentScene(),sum=(arr,f)=>arr.reduce((a,x)=>a+f(x),0)
 const measure=(name,fn)=>{for(let j=0;j<2;j++)fn();const ms=[];for(let i=0;i<9;i++){let t=performance.now();fn();ms.push(+(performance.now()-t).toFixed(2))}console.log(name,ms.sort((a,b)=>a-b))}
 console.log(process.version,process.platform,process.arch,d.parts.length,d.groups.length,d.materials?.length,d.textures.length,sum(d.parts,p=>p.mesh.faces.length))
 sc.sync(d)
@@ -100,7 +100,7 @@ import {DocumentScene,partRenderKey} from './src/viewport/sceneObjects.ts'
 import {createLiveEditorApi} from './src/scripting/liveEditorApi.ts'
 import {EditorSession} from './src/editor/session.ts'
 import {sceneMathStats} from './src/scene/sceneMath.ts'
-const d=decodeProjectArchive(readFileSync('Resolute-808.lowpoly'))
+const d=decodeProjectArchive(readFileSync('example/resolute-808/Resolute-808.lowpoly'))
 const part=d.parts[0],p={...part,mesh:{...part.mesh,faces:part.mesh.faces.map(f=>({...f,materialId:'steel'}))}}
 const a=[{id:'steel',name:'Steel',color:[100,110,120,255],emissive:[1,2,3]}],b=[{...a[0],metallic:0.7,roughness:0.3,emissiveStrength:2}]
 console.log('physical key equal?',partRenderKey(p,a)===partRenderKey(p,b))

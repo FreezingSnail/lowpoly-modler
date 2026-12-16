@@ -16,7 +16,7 @@ A client-side low-poly 3D modeler for the web, with an optional Tauri desktop sh
 - **Import/export** — Self-contained `.lowpoly` ZIP archives, glTF/GLB import, bundled/model-only/animation-library GLB export, animated GIF recording and turntable sprite sheets.
 - **Desktop extras** — Native file dialogs and in-place saves, bundled stdio MCP helper with 13 scene tools, an in-app agent panel, and a live Aseprite texture link.
 
-Sample scenes live in [`Meridian/`](Meridian), [`The Last Pulse/`](The%20Last%20Pulse) and the root `Resolute-808*.lowpoly` files.
+Examples live in [`example/`](example): the [Meridian](example/meridian) station scene, [The Last Pulse](example/the-last-pulse), [Resolute-808](example/resolute-808) and the standalone [Heliograph](example/heliograph) viewer.
 
 ## Web vs desktop
 

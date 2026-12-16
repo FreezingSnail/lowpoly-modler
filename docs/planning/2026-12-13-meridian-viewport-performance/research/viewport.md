@@ -2,7 +2,7 @@
 
 ## Reproducing the baseline
 
-Use the archived [Meridian Colony](meridian-colony.lowpoly) with SHA-256 `729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028`. The archive has 57 groups after removal of the empty approach socket. The live review had 58. Both have 1,592 visible parts, 34,814 faces and 65,940 triangles. The older [Meridian example](../../../../Meridian/Meridian.lowpoly) contains 435 parts.
+Use the archived [Meridian Colony](meridian-colony.lowpoly) with SHA-256 `729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028`. The archive has 57 groups after removal of the empty approach socket. The live review had 58. Both have 1,592 visible parts, 34,814 faces and 65,940 triangles. The older [Meridian example](../../../../example/meridian/Meridian.lowpoly) contains 435 parts.
 
 Decode the archive with [decodeProjectArchive](../../../../src/storage/projectArchive.ts), call [DocumentScene.sync](../../../../src/viewport/sceneObjects.ts#L1566) and collect visible mesh groups at rest. Use `meridian-camera-hero` at 1024 × 730 with fixed DPR 1. For CPU pose cost, resolve the clip once, sample consecutive frames 1–115 with [sampleClipPose](../../../../src/editor/animationPose.ts#L379), call `applyPose` and discard the first 15 samples. In a separate WebGL run record the host, renderer, resolution, DPR and enabled effects. Warm up first, then compare identical orbit and playback sequences. Include p50 and p95 frame intervals and actual renderer calls and triangles per rendered frame. Identify overlays separately. Record GPU timer data only when available.
 
