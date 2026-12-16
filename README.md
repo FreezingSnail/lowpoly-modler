@@ -4,7 +4,7 @@ A client-side low-poly 3D modeler for the web, with an optional Tauri desktop sh
 
 **Live web app:** <https://freezingsnail.github.io/lowpoly-modler/>
 
-![The Last Pulse](<The Last Pulse/Hero.png>)
+![Lowpoly Modler space station scene with lighting](docs/images/station-retro-lighting.gif)
 
 ## Features
 
