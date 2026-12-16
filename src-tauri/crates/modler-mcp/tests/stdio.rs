@@ -1157,6 +1157,40 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     assert!(inspect_schema["properties"]["query"].get("oneOf").is_none());
     assert_eq!(inspect_schema["examples"][0], json!({"query":{"kind":"summary"}}));
 
+    let create_part = tools
+        .iter()
+        .find(|tool| tool["name"] == "create_part")
+        .expect("compact catalog advertises create_part");
+    let create_schema = &create_part["inputSchema"];
+    assert!(create_schema.get("$ref").is_none());
+    assert!(create_schema.get("oneOf").is_none());
+    assert!(create_schema.get("anyOf").is_none());
+    assert!(create_schema.get("$defs").is_none());
+    assert_eq!(
+        create_schema["required"],
+        json!(["baseRevision", "partId", "primitive", "dimensions"])
+    );
+    for field in [
+        "baseRevision",
+        "partId",
+        "primitive",
+        "dimensions",
+        "position",
+        "parentGroupId",
+        "rotationDegrees",
+        "rotationOrder",
+        "color",
+        "name",
+    ] {
+        assert!(create_schema["properties"][field].is_object(), "{field}");
+    }
+    assert_eq!(
+        create_schema["properties"]["rotationOrder"]["enum"],
+        json!(["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"])
+    );
+    assert!(create_schema["examples"][0]["dimensions"].is_object());
+    assert_eq!(create_schema["examples"][0]["partId"], "crate-1");
+
     let inspect = client.call_tool("inspect_scene", json!({}));
     assert_eq!(inspect["isError"], true);
     assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
@@ -1175,6 +1209,15 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         ("export_scene", json!({"baseRevision": 7})),
         ("save_project", json!({"baseRevision": 7})),
         ("snapshot_project", json!({"baseRevision": 7})),
+        (
+            "create_part",
+            json!({
+                "baseRevision": 7,
+                "partId": "crate-1",
+                "primitive": "box",
+                "dimensions": { "x": 1, "y": 1, "z": 1 }
+            }),
+        ),
     ] {
         let result = client.call_tool(name, arguments);
         assert_eq!(result["isError"], true, "{name}");
@@ -1183,7 +1226,214 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
             "{name} stays reachable disconnected"
         );
     }
+    // Compact create_part validates unsafe request shapes before transport.
+    let flat = client.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": 7,
+            "partId": "ground",
+            "primitive": "plane",
+            "dimensions": { "x": 2, "y": 123.456, "z": 2 }
+        }),
+    );
+    assert_eq!(flat["isError"], true);
+    assert_eq!(flat["structuredContent"]["code"], "invalid-arguments");
+    assert_eq!(
+        flat["structuredContent"]["details"]["path"],
+        "dimensions.y"
+    );
+    assert!(!flat["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("123.456"));
     client.finish();
+}
+
+#[test]
+fn compact_create_part_serves_valid_shapes_over_fixture_transport() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-success.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let expected = fixture("apply-success-result.json");
+    let cases = [
+        json!({
+            "baseRevision": 7,
+            "partId": "crate-1",
+            "primitive": "box",
+            "dimensions": { "x": 1.2, "y": 0.8, "z": 1 },
+            "position": { "x": 1, "y": 0.5, "z": -2 },
+            "parentGroupId": "group-cargo",
+            "rotationDegrees": { "x": 0, "y": 0, "z": 0 },
+            "rotationOrder": "XYZ",
+            "color": "#c8963c",
+            "name": "Crate"
+        }),
+        json!({
+            "baseRevision": 7,
+            "partId": "vehicle-body",
+            "primitive": "car-body",
+            "dimensions": { "x": 1.6, "y": 1.34, "z": 2.92 },
+            "color": [10, 20, 30, 255]
+        }),
+        json!({
+            "baseRevision": 7,
+            "partId": "roof-child",
+            "primitive": "wedge",
+            "dimensions": { "x": 2, "y": 1, "z": 3 },
+            "position": { "x": 0.5, "y": 1, "z": -0.25 },
+            "parentGroupId": "group-cargo",
+            "rotationDegrees": { "x": 0, "y": 90, "z": 0 },
+            "rotationOrder": "XYZ"
+        }),
+    ];
+    for arguments in cases {
+        let result = client.call_tool("create_part", arguments.clone());
+        assert_eq!(result["isError"], false, "{arguments}");
+        assert_eq!(result["structuredContent"], expected, "{arguments}");
+        assert_eq!(
+            result["structuredContent"]["revision"], 8,
+            "one batch advances baseRevision 7 by one revision"
+        );
+        assert_text_matches_structured(&result);
+    }
+
+    // Invalid request shapes reject before forwarding; the fixture transport
+    // would otherwise have returned success.
+    for (arguments, path) in [
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "part-plane",
+                "primitive": "plane",
+                "dimensions": { "x": 2, "y": 1.5, "z": 2 }
+            }),
+            "dimensions.y",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "part-zero",
+                "primitive": "box",
+                "dimensions": { "x": 0, "y": 1, "z": 1 }
+            }),
+            "dimensions.x",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "part-rot",
+                "primitive": "box",
+                "dimensions": { "x": 1 },
+                "rotationDegrees": { "x": 0, "y": 45, "z": 0 }
+            }),
+            "rotationOrder",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "part-color",
+                "primitive": "box",
+                "dimensions": { "x": 1 },
+                "color": "#12"
+            }),
+            "color",
+        ),
+        (
+            json!({
+                "baseRevision": 7,
+                "partId": "part-unknown",
+                "primitive": "blob",
+                "dimensions": { "x": 1 }
+            }),
+            "primitive",
+        ),
+    ] {
+        let result = client.call_tool("create_part", arguments.clone());
+        assert_eq!(result["isError"], true, "{arguments}");
+        assert_eq!(
+            result["structuredContent"]["code"], "invalid-arguments",
+            "{arguments}"
+        );
+        assert_eq!(
+            result["structuredContent"]["details"]["path"], path,
+            "{arguments}"
+        );
+        assert_text_matches_structured(&result);
+    }
+    client.finish();
+}
+
+#[test]
+fn compact_create_part_preserves_native_stale_and_duplicate_errors() {
+    let mut stale = McpClient::spawn_profile(
+        Some("transport-stale.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    stale.initialize();
+    let stale_result = stale.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": 7,
+            "partId": "fresh-box",
+            "primitive": "box",
+            "dimensions": { "x": 1, "y": 1, "z": 1 }
+        }),
+    );
+    assert_eq!(stale_result["isError"], true);
+    assert_eq!(
+        stale_result["structuredContent"]["ok"],
+        fixture("apply-stale-result.json")["ok"]
+    );
+    assert_eq!(
+        stale_result["structuredContent"]["code"], "stale-revision"
+    );
+    assert_eq!(stale_result["structuredContent"]["revision"], 9);
+    assert_eq!(
+        stale_result["structuredContent"]["path"], "baseRevision"
+    );
+    assert!(stale_result["structuredContent"]["guidance"]
+        .as_str()
+        .unwrap()
+        .contains("inspect_scene"));
+    assert_eq!(
+        stale_result["structuredContent"]["reference"],
+        "inspect_scene {\"query\":{\"kind\":\"summary\"}}"
+    );
+    assert_text_matches_structured(&stale_result);
+    stale.finish();
+
+    let mut duplicate = McpClient::spawn_profile(
+        Some("transport-duplicate-id.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    duplicate.initialize();
+    let duplicate_result = duplicate.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": 7,
+            "partId": "taken-part",
+            "primitive": "box",
+            "dimensions": { "x": 1, "y": 1, "z": 1 }
+        }),
+    );
+    assert_eq!(duplicate_result["isError"], true);
+    let expected = fixture("apply-duplicate-id-result.json");
+    assert_eq!(duplicate_result["structuredContent"], expected);
+    assert_eq!(
+        duplicate_result["structuredContent"]["issues"][0]["code"],
+        "duplicate-id"
+    );
+    assert_eq!(
+        duplicate_result["structuredContent"]["issues"][0]["path"],
+        "commands[0].partId"
+    );
+    assert_text_matches_structured(&duplicate_result);
+    duplicate.finish();
 }
 
 #[test]
@@ -1252,7 +1502,14 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     let mut full = McpClient::spawn_profile(None, &[], None);
     full.initialize();
     let full_listed = full.request("tools/list", json!({}));
-    assert_eq!(full_listed["result"]["tools"].as_array().unwrap().len(), 13);
+    let full_tools = full_listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(full_tools.len(), 13);
+    let full_names: Vec<_> = full_tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(full_names, modler_mcp::EXPECTED_TOOL_NAMES);
+    assert!(!full_names.contains(&"create_part"));
     let full_bytes = full.lines.last().expect("full tools/list line").len();
     full.finish();
 
@@ -1261,7 +1518,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     let compact_listed = compact.request("tools/list", json!({}));
     assert_eq!(
         compact_listed["result"]["tools"].as_array().unwrap().len(),
-        13
+        modler_mcp::COMPACT_TOOL_NAMES.len()
     );
     let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
     compact.finish();

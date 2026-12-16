@@ -29,6 +29,8 @@ use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYT
 
 pub mod diagnose;
 
+mod compact_adapter;
+mod compact_create_part;
 mod socket;
 
 pub use socket::SocketTransport;
@@ -70,6 +72,8 @@ pub const INSERT_COMPONENT: &str = "insert_component";
 pub const BAKE_SURFACE_NORMALS: &str = "bake_surface_normals";
 pub const ASSIGN_NORMAL_MAP: &str = "assign_normal_map";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
+/// Compact-profile-only write adapter: not part of the released full catalog.
+pub const CREATE_PART: &str = "create_part";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
@@ -91,8 +95,24 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
 
 /// Explicit compact catalog tool registry. Later compact tools add their
 /// names here (and to the compact catalog source) instead of being inferred
-/// from the full catalog.
-pub const COMPACT_TOOL_NAMES: [&str; 13] = EXPECTED_TOOL_NAMES;
+/// from the full catalog. The released full catalog and [`EXPECTED_TOOL_NAMES`]
+/// stay unchanged; compact-only adapters append after the shared tools.
+pub const COMPACT_TOOL_NAMES: [&str; 14] = [
+    INSPECT_SCENE,
+    APPLY_EDITS,
+    RENDER_SCENE,
+    EXPORT_SCENE,
+    SAVE_PROJECT,
+    SNAPSHOT_PROJECT,
+    NEW_PROJECT,
+    OPEN_PROJECT,
+    IMPORT_MODEL,
+    INSERT_COMPONENT,
+    BAKE_SURFACE_NORMALS,
+    ASSIGN_NORMAL_MAP,
+    GET_MODELING_REFERENCE,
+    CREATE_PART,
+];
 
 /// Catalog profile selected for one sidecar process. `full` is the default
 /// and byte-compatible with the released catalog; `compact` serves the
@@ -145,7 +165,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 18_229;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 21_290;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -4618,6 +4638,9 @@ impl SceneServer {
             // schema without touching the transport, so it works with no
             // app running and can never trigger a recovery write.
             GET_MODELING_REFERENCE => Ok(self.modeling_reference_value(arguments).into()),
+            CREATE_PART if self.catalog_profile == CatalogProfile::Compact => {
+                Ok(self.create_part_value(arguments).await.into())
+            }
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -4704,6 +4727,19 @@ impl SceneServer {
 
     async fn apply_value(&self, arguments: JsonObject) -> CallToolResult {
         let batch = Value::Object(arguments);
+        match self.transport.apply(batch).await {
+            Ok(value) => apply_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn create_part_value(&self, arguments: JsonObject) -> CallToolResult {
+        let batch = match compact_create_part::compile_create_part(&arguments) {
+            Ok(batch) => batch,
+            Err(error) => {
+                return tool_argument_error(&error.message, error.path, &error.guidance);
+            }
+        };
         match self.transport.apply(batch).await {
             Ok(value) => apply_result(value),
             Err(error) => transport_error_result(error),
@@ -12619,7 +12655,16 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(names, COMPACT_TOOL_NAMES);
-        assert_eq!(compact_tools.len(), full_tools.len());
+        assert_eq!(full_tools.len(), 13);
+        assert_eq!(compact_tools.len(), full_tools.len() + 1);
+        assert_eq!(
+            &names[..full_tools.len()],
+            full_tools
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(names[full_tools.len()], CREATE_PART);
         assert!(
             COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
             "compact catalog artifact must be much smaller (compact {} vs full {})",
@@ -12627,7 +12672,7 @@ mod tests {
             SCENE_TOOLS_SCHEMA.len()
         );
 
-        for (index, compact_tool) in compact_tools.iter().enumerate() {
+        for (index, compact_tool) in compact_tools.iter().take(full_tools.len()).enumerate() {
             let name = compact_tool["name"].as_str().unwrap();
             let full_tool = &full_tools[index];
             assert_eq!(full_tool["name"], compact_tool["name"]);
@@ -12660,6 +12705,62 @@ mod tests {
             assert_eq!(examples.len(), 1, "{name} has one minimal request sample");
             assert!(examples[0].is_object(), "{name} example is an argument object");
         }
+
+        let create_part = compact_tools
+            .iter()
+            .find(|tool| tool["name"] == CREATE_PART)
+            .expect("compact catalog advertises create_part");
+        assert_eq!(create_part["title"], "Create a primitive part with dimensions");
+        assert_eq!(create_part["annotations"]["readOnlyHint"], false);
+        assert_eq!(create_part["annotations"]["destructiveHint"], false);
+        let create_desc = create_part["description"].as_str().unwrap();
+        assert!(create_desc.len() <= 420);
+        let create_schema = &create_part["inputSchema"];
+        assert_no_nested_schema_combinators(create_schema, CREATE_PART);
+        assert_eq!(create_schema["type"], "object");
+        assert_eq!(
+            create_schema["required"],
+            json!(["baseRevision", "partId", "primitive", "dimensions"])
+        );
+        for field in [
+            "baseRevision",
+            "partId",
+            "primitive",
+            "dimensions",
+            "position",
+            "parentGroupId",
+            "rotationDegrees",
+            "rotationOrder",
+            "color",
+            "name",
+        ] {
+            assert!(
+                create_schema["properties"][field].is_object(),
+                "create_part schema missing {field}"
+            );
+        }
+        assert_eq!(
+            create_schema["properties"]["dimensions"]["properties"]["x"]["exclusiveMinimum"],
+            json!(0)
+        );
+        assert_eq!(
+            create_schema["properties"]["rotationOrder"]["enum"],
+            json!(["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"])
+        );
+        let create_example = &create_schema["examples"][0];
+        assert!(create_example["baseRevision"].as_u64().is_some());
+        assert_eq!(create_example["partId"], "crate-1");
+        assert_eq!(create_example["primitive"], "box");
+        assert!(create_example["dimensions"].is_object());
+
+        // Full catalog identity stays byte-compatible: create_part is not
+        // advertised by the released full profile.
+        let full_names: Vec<_> = full_tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(full_names, EXPECTED_TOOL_NAMES);
+        assert!(!full_names.contains(&CREATE_PART));
 
         let apply_compact = compact_tools
             .iter()
@@ -12763,5 +12864,435 @@ mod tests {
         let result = complete_result(result);
         assert_eq!(result.is_error, Some(true));
         assert_eq!(result.structured_content.as_ref().unwrap()["code"], "invalid-batch");
+    }
+
+    async fn dispatch_create_part(
+        server: &SceneServer,
+        arguments: Value,
+    ) -> CallToolResult {
+        let response = server
+            .dispatch(CREATE_PART, arguments.as_object().unwrap().clone())
+            .await
+            .unwrap();
+        complete_result(response)
+    }
+
+    #[tokio::test]
+    async fn compact_create_part_compiles_box_to_exact_native_batch() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_create_part(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "partId": "crate-1",
+                "primitive": "box",
+                "dimensions": { "x": 1.2, "y": 0.8, "z": 1 },
+                "position": { "x": 1, "y": 0.5, "z": -2 },
+                "parentGroupId": "group-cargo",
+                "rotationDegrees": { "x": 0, "y": 0, "z": 0 },
+                "rotationOrder": "XYZ",
+                "color": "#c8963c",
+                "name": "Crate"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result), &json_of(SUCCESS));
+        let expected = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [
+                {
+                    "type": "add-part",
+                    "primitive": "box",
+                    "position": { "x": 1.0, "y": 0.5, "z": -2.0 },
+                    "partId": "crate-1",
+                    "rotation": { "x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0 },
+                    "name": "Crate",
+                    "baseColor": [200, 150, 60, 255],
+                    "parentGroupId": "group-cargo"
+                },
+                {
+                    "type": "set-dimensions",
+                    "partId": "crate-1",
+                    "dimensions": { "x": 1.2, "y": 0.8, "z": 1.0 }
+                }
+            ]
+        });
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&expected),
+            "create_part compiles to add-part plus set-dimensions"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_create_part_uses_native_extents_and_rgba() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_create_part(
+            &server,
+            json!({
+                "baseRevision": 3,
+                "partId": "vehicle-body",
+                "primitive": "car-body",
+                "dimensions": { "x": 1.6, "y": 1.34, "z": 2.92 },
+                "color": [10, 20, 30, 255]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let expected = json!({
+            "dslVersion": 1,
+            "baseRevision": 3,
+            "commands": [
+                {
+                    "type": "add-part",
+                    "primitive": "car-body",
+                    "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "partId": "vehicle-body",
+                    "baseColor": [10, 20, 30, 255]
+                },
+                {
+                    "type": "set-dimensions",
+                    "partId": "vehicle-body",
+                    "dimensions": { "x": 1.6, "y": 1.34, "z": 2.92 }
+                }
+            ]
+        });
+        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&expected));
+
+        // Flat plane succeeds when only its nonzero native axes are sized.
+        let plane_transport = Arc::new(RecordingTransport::default());
+        let plane_server =
+            SceneServer::with_profile(plane_transport.clone(), CatalogProfile::Compact);
+        let plane = dispatch_create_part(
+            &plane_server,
+            json!({
+                "baseRevision": 3,
+                "partId": "ground-plane",
+                "primitive": "plane",
+                "dimensions": { "x": 2, "y": 1, "z": 2 }
+            }),
+        )
+        .await;
+        let plane_text = text_of(&plane);
+        assert_eq!(plane.is_error, Some(true));
+        let plane_structured = structured(&plane);
+        assert_eq!(plane_structured["code"], "invalid-arguments");
+        assert_eq!(plane_structured["details"]["path"], "dimensions.y");
+        assert!(plane_structured["details"]["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("zero native extent"));
+        assert!(!plane_text.contains("1.23456"));
+        assert!(plane_transport.batch.lock().unwrap().is_none());
+
+        let flat_ok_transport = Arc::new(RecordingTransport::default());
+        let flat_ok_server =
+            SceneServer::with_profile(flat_ok_transport.clone(), CatalogProfile::Compact);
+        let flat_ok = dispatch_create_part(
+            &flat_ok_server,
+            json!({
+                "baseRevision": 3,
+                "partId": "ground-plane",
+                "primitive": "plane",
+                "dimensions": { "x": 2, "z": 2 }
+            }),
+        )
+        .await;
+        assert_eq!(flat_ok.is_error, Some(false));
+        let forwarded = flat_ok_transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            forwarded["commands"][1]["dimensions"],
+            json!({ "x": 2.0, "z": 2.0 })
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_create_part_rotated_child_uses_explicit_euler_order() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_create_part(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "partId": "roof-child",
+                "primitive": "wedge",
+                "dimensions": { "x": 2, "y": 1, "z": 3 },
+                "position": { "x": 0.5, "y": 1, "z": -0.25 },
+                "parentGroupId": "group-building",
+                "rotationDegrees": { "x": 0, "y": 90, "z": 0 },
+                "rotationOrder": "XYZ"
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["baseRevision"], 7);
+        assert_eq!(forwarded["commands"][0]["type"], "add-part");
+        assert_eq!(forwarded["commands"][0]["partId"], "roof-child");
+        assert_eq!(forwarded["commands"][0]["primitive"], "wedge");
+        assert_eq!(forwarded["commands"][0]["parentGroupId"], "group-building");
+        assert_eq!(
+            forwarded["commands"][0]["position"],
+            json!({ "x": 0.5, "y": 1.0, "z": -0.25 })
+        );
+        let rotation = forwarded["commands"][0]["rotation"].as_object().unwrap();
+        let y = rotation["y"].as_f64().unwrap();
+        let w = rotation["w"].as_f64().unwrap();
+        assert!((y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert!((w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert!(rotation["x"].as_f64().unwrap().abs() < 1e-12);
+        assert!(rotation["z"].as_f64().unwrap().abs() < 1e-12);
+        assert_eq!(
+            forwarded["commands"][1],
+            json!({
+                "type": "set-dimensions",
+                "partId": "roof-child",
+                "dimensions": { "x": 2.0, "y": 1.0, "z": 3.0 }
+            })
+        );
+
+        // Every advertised order yields a finite unit quaternion.
+        for order in ["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"] {
+            let quaternion = compact_adapter::euler_degrees_to_quaternion(
+                [10.0, 20.0, 30.0],
+                order,
+                "rotationDegrees",
+                "guidance",
+            )
+            .unwrap();
+            let norm = (quaternion[0] * quaternion[0]
+                + quaternion[1] * quaternion[1]
+                + quaternion[2] * quaternion[2]
+                + quaternion[3] * quaternion[3])
+                .sqrt();
+            assert!((norm - 1.0).abs() < 1e-12, "{order} norm {norm}");
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_create_part_rejects_invalid_arguments_without_forwarding() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let cases = [
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-plane",
+                    "primitive": "plane",
+                    "dimensions": { "x": 2, "y": 1.23456, "z": 2 }
+                }),
+                "dimensions.y",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-zero",
+                    "primitive": "box",
+                    "dimensions": { "x": 0 }
+                }),
+                "dimensions.x",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-empty",
+                    "primitive": "box",
+                    "dimensions": {}
+                }),
+                "dimensions",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-unknown-dim",
+                    "primitive": "box",
+                    "dimensions": { "x": 1, "w": 2 }
+                }),
+                "dimensions",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "secret-id",
+                    "primitive": "secret-primitive",
+                    "dimensions": { "x": 1 }
+                }),
+                "primitive",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-rot",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "rotationDegrees": { "x": 0, "y": 45, "z": 0 }
+                }),
+                "rotationOrder",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-rot",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "rotationOrder": "XYZ"
+                }),
+                "rotationOrder",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-rot",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "rotationDegrees": { "x": 0, "y": 45, "z": 0 },
+                    "rotationOrder": "ABC"
+                }),
+                "rotationOrder",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-color",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "color": "#12345"
+                }),
+                "color",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "bad id!",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 }
+                }),
+                "partId",
+            ),
+            (
+                json!({
+                    "baseRevision": -1,
+                    "partId": "part-rev",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 }
+                }),
+                "baseRevision",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-name",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "name": "   "
+                }),
+                "name",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-extra",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 },
+                    "secret-field": "secret-value"
+                }),
+                "arguments",
+            ),
+        ];
+        for (arguments, path) in cases {
+            let result = dispatch_create_part(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments", "{arguments}");
+            assert_eq!(value["details"]["path"], path, "{arguments}");
+            let text = text_of(&result);
+            assert!(!text.contains("secret"), "no input echo in {text}");
+            assert!(!text.contains("1.23456"), "no input echo in {text}");
+        }
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "pre-apply rejections never forward a batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_create_part_forwards_native_validation_failure_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let duplicate = json!({
+            "ok": false,
+            "code": "invalid-batch",
+            "revision": 7,
+            "issues": [{
+                "code": "duplicate-id",
+                "path": "commands[0].partId",
+                "commandIndex": 0,
+                "field": "partId",
+                "message": "duplicate id \"taken\""
+            }]
+        });
+        *transport.reply.lock().unwrap() = Some(duplicate.clone());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_create_part(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "partId": "taken",
+                "primitive": "box",
+                "dimensions": { "x": 1 }
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result), &duplicate);
+        assert_eq!(text_of(&result), compact_json(&duplicate));
+        let forwarded = transport.batch.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["commands"][0]["partId"], "taken");
+
+        *transport.reply.lock().unwrap() = Some(json_of(STALE));
+        let stale = dispatch_create_part(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "partId": "fresh",
+                "primitive": "box",
+                "dimensions": { "x": 1 }
+            }),
+        )
+        .await;
+        assert_eq!(stale.is_error, Some(true));
+        let stale_value = structured(&stale);
+        assert_eq!(stale_value["code"], "stale-revision");
+        assert_eq!(stale_value["path"], "baseRevision");
+        assert!(stale_value["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("inspect_scene"));
+    }
+
+    #[tokio::test]
+    async fn compact_only_create_part_is_hidden_from_full_dispatch() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Full);
+        let error = server
+            .dispatch(
+                CREATE_PART,
+                json!({
+                    "baseRevision": 7,
+                    "partId": "part-box",
+                    "primitive": "box",
+                    "dimensions": { "x": 1 }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("unknown tool"));
+        assert!(transport.batch.lock().unwrap().is_none());
     }
 }

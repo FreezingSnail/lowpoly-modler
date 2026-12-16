@@ -123,6 +123,114 @@ function commandTypesFromCatalog(fullCatalog) {
   return names
 }
 
+function primitiveKindsFromCatalog(fullCatalog) {
+  const apply = fullCatalog.tools.find((tool) => tool.name === 'apply_edits')
+  const kinds = apply?.inputSchema?.$defs?.addPart?.properties?.primitive?.enum
+  if (
+    !Array.isArray(kinds) ||
+    kinds.length === 0 ||
+    !kinds.every((kind) => typeof kind === 'string')
+  ) {
+    throw new Error('full apply_edits schema has no add-part primitive enum')
+  }
+  return kinds
+}
+
+function createPartSchema(primitiveKinds) {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['baseRevision', 'partId', 'primitive', 'dimensions'],
+    properties: {
+      baseRevision: int({
+        description: 'Revision from inspect_scene; stale pins reject unchanged.',
+      }),
+      partId: string({
+        maxLength: 128,
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+        description: 'Stable id for the new part, unique across parts and groups.',
+      }),
+      primitive: {
+        type: 'string',
+        enum: primitiveKinds,
+        description:
+          'Native primitive kind; dimensions are actual local lengths in meters.',
+      },
+      dimensions: {
+        type: 'object',
+        additionalProperties: false,
+        minProperties: 1,
+        description:
+          'Actual local part lengths in meters (native extent × scale), before parent transforms. Omitted axes keep native size; a flat axis cannot be sized.',
+        properties: {
+          x: { type: 'number', exclusiveMinimum: 0 },
+          y: { type: 'number', exclusiveMinimum: 0 },
+          z: { type: 'number', exclusiveMinimum: 0 },
+        },
+      },
+      position: vec3(
+        'Parent-local pivot position {x,y,z} in meters; defaults to the origin.',
+      ),
+      parentGroupId: string({
+        description: 'Existing parent group id; omitted means the scene root.',
+      }),
+      rotationDegrees: vec3(
+        'Euler angles in degrees; requires rotationOrder and becomes a native quaternion.',
+      ),
+      rotationOrder: {
+        type: 'string',
+        enum: ['XYZ', 'XZY', 'YXZ', 'YZX', 'ZXY', 'ZYX'],
+        description:
+          'Explicit Euler order for rotationDegrees, using the editor fixed Euler convention (XYZ = X*Y*Z quaternion).',
+      },
+      color: {
+        type: ['string', 'array'],
+        pattern:
+          '^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$',
+        minItems: 4,
+        maxItems: 4,
+        items: { type: 'integer', minimum: 0, maximum: 255 },
+        description:
+          'Solid base colour as a hex string (#rgb, #rgba, #rrggbb, #rrggbbaa) or [r,g,b,a] integers 0-255.',
+      },
+      name: string({
+        maxLength: 120,
+        description: 'Optional nonblank display name, at most 120 code points.',
+      }),
+    },
+    examples: [
+      {
+        baseRevision: 7,
+        partId: 'crate-1',
+        primitive: 'box',
+        dimensions: { x: 1.2, y: 0.8, z: 1 },
+        position: { x: 0, y: 0.4, z: 0 },
+        rotationDegrees: { x: 0, y: 45, z: 0 },
+        rotationOrder: 'XYZ',
+        color: '#c8963c',
+        name: 'Crate',
+      },
+    ],
+  }
+}
+
+function compactOnlyToolSchemas(primitiveKinds) {
+  return {
+    create_part: {
+      title: 'Create a primitive part with dimensions',
+      description:
+        'Create one native primitive part at a caller-supplied stable id using actual local dimensions in meters, optional parent/position, explicit Euler order, name and hex or RGBA colour. Compiles to one atomic add-part plus set-dimensions batch; native validation, locks, budgets and Undo stay authoritative. Fetch get_modeling_reference topic=primitives for axes.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: createPartSchema(primitiveKinds),
+    },
+  }
+}
+
 function applyEditsSchema(commandTypes) {
   const commandItem = {
     type: 'object',
@@ -508,7 +616,9 @@ export function buildCompactCatalog(fullCatalog) {
     throw new Error('full catalog must carry a tools array')
   }
   const commandTypes = commandTypesFromCatalog(fullCatalog)
+  const primitiveKinds = primitiveKindsFromCatalog(fullCatalog)
   const schemas = compactToolSchemas(commandTypes)
+  const compactOnly = compactOnlyToolSchemas(primitiveKinds)
   const compactNames = new Set(Object.keys(schemas))
   const seen = new Set()
   const tools = fullCatalog.tools.map((fullTool) => {
@@ -533,6 +643,23 @@ export function buildCompactCatalog(fullCatalog) {
     if (!seen.has(name)) {
       throw new Error(`compact tool ${name} is not present in the full catalog`)
     }
+  }
+  for (const [name, override] of Object.entries(compactOnly)) {
+    if (seen.has(name)) {
+      throw new Error(`compact-only tool ${name} collides with a full catalog tool`)
+    }
+    seen.add(name)
+    tools.push(
+      JSON.parse(
+        JSON.stringify({
+          name,
+          title: override.title,
+          description: override.description,
+          annotations: override.annotations,
+          inputSchema: override.inputSchema,
+        }),
+      ),
+    )
   }
   return {
     serverName: fullCatalog.serverName,
