@@ -913,10 +913,8 @@ fn busy_and_timeout_errors_are_outside_the_edit_result_shape() {
 
 #[test]
 fn oversized_inspection_keeps_stdio_usable() {
-    let path = std::env::temp_dir().join(format!(
-        "modler-large-inspect-{}.json",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("modler-large-inspect-{}.json", std::process::id()));
     let fixture = json!({
         "inspect": { "data": { "faces": "x".repeat(modler_scene_ipc::MAX_INSPECTION_RESPONSE_BYTES) }},
         "apply": { "data": { "ok": true, "revision": 1, "affected": {}}}

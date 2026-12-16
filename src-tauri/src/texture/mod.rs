@@ -121,7 +121,9 @@ pub struct TextureStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TextureEvent {
-    Status { status: TextureStatus },
+    Status {
+        status: TextureStatus,
+    },
     Frame {
         session_id: String,
         seq: u64,
@@ -130,7 +132,10 @@ pub enum TextureEvent {
         byte_length: usize,
         checksum: u32,
     },
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 pub trait TextureEventSink: Send + Sync {
@@ -150,7 +155,9 @@ impl ChannelSink {
 
 impl TextureEventSink for ChannelSink {
     fn send(&self, event: &TextureEvent) -> Result<(), String> {
-        self.channel.send(event.clone()).map_err(|error| error.to_string())
+        self.channel
+            .send(event.clone())
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -210,7 +217,10 @@ pub(crate) enum ServerCommand {
     Pause(String),
     /// End the session with an explicit terminal status (paused or
     /// disconnected) and published fault, e.g. layout-changed.
-    EndSession { state: String, reason: String },
+    EndSession {
+        state: String,
+        reason: String,
+    },
     Stop,
 }
 
@@ -365,7 +375,10 @@ impl TextureManager {
         }
 
         let mut inner = self.inner.lock().map_err(|_| "texture state poisoned")?;
-        if !matches!(inner.phase, LinkPhase::Pairing { .. } | LinkPhase::Connected) {
+        if !matches!(
+            inner.phase,
+            LinkPhase::Pairing { .. } | LinkPhase::Connected
+        ) {
             return Err("No Aseprite pairing is waiting for a texture".to_owned());
         }
         if inner.expected.is_some() {
@@ -570,11 +583,7 @@ impl TextureManager {
     }
 
     pub(crate) fn emit(&self, event: TextureEvent) {
-        let sink = self
-            .inner
-            .lock()
-            .ok()
-            .and_then(|inner| inner.sink.clone());
+        let sink = self.inner.lock().ok().and_then(|inner| inner.sink.clone());
         if let Some(sink) = sink {
             let _ = sink.send(&event);
         }
@@ -696,9 +705,6 @@ pub fn texture_ack_update(
 }
 
 #[tauri::command]
-pub fn texture_subscribe(
-    manager: State<'_, TextureManager>,
-    channel: Channel<TextureEvent>,
-) {
+pub fn texture_subscribe(manager: State<'_, TextureManager>, channel: Channel<TextureEvent>) {
     manager.set_sink(Arc::new(ChannelSink::new(channel)));
 }

@@ -325,8 +325,7 @@ impl SocketTransport {
     }
 
     fn convert_error(&self, error: ErrorFrame) -> SceneTransportError {
-        let mut transport =
-            SceneTransportError::new(error.code, error.message);
+        let mut transport = SceneTransportError::new(error.code, error.message);
         transport.details = error.details;
         transport
     }
@@ -1289,10 +1288,7 @@ mod tests {
         let error = connect_error(&denied);
         assert_eq!(error.code, codes::APP_UNAVAILABLE);
         assert_ne!(error.code, codes::ACCESS_DENIED);
-        assert!(
-            error.message.contains("access was denied"),
-            "{error:?}"
-        );
+        assert!(error.message.contains("access was denied"), "{error:?}");
         assert!(error.message.contains("local IPC"), "{error:?}");
         assert!(error.message.contains("sandbox permissions"), "{error:?}");
         assert!(!error.message.contains("not running"), "{error:?}");
@@ -1333,8 +1329,7 @@ mod tests {
         // platform/user ignores directory permissions (e.g. root), the
         // raw probe cannot produce PermissionDenied and this integration
         // case is not applicable; the pure classifier test above covers it.
-        std::fs::set_permissions(&fixture.dir, std::fs::Permissions::from_mode(0o000))
-            .unwrap();
+        std::fs::set_permissions(&fixture.dir, std::fs::Permissions::from_mode(0o000)).unwrap();
         let probe = UnixStream::connect(&fixture.path);
         let applicable = matches!(&probe, Err(error) if is_access_denied(error));
         let result = if applicable {
@@ -1342,8 +1337,7 @@ mod tests {
         } else {
             None
         };
-        std::fs::set_permissions(&fixture.dir, std::fs::Permissions::from_mode(0o700))
-            .unwrap();
+        std::fs::set_permissions(&fixture.dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         drop(probe);
         let Some(result) = result else {
             return;
@@ -1991,20 +1985,14 @@ mod tests {
                     id: request.id,
                     data: Map::from_iter([
                         ("ok".to_owned(), Value::Bool(true)),
-                        (
-                            "outcome".to_owned(),
-                            Value::String("pending".to_owned()),
-                        ),
+                        ("outcome".to_owned(), Value::String("pending".to_owned())),
                         ("revision".to_owned(), Value::from(7)),
                         (
                             "generation".to_owned(),
                             Value::String("project#1.1.session.0".to_owned()),
                         ),
                         ("dirty".to_owned(), Value::Bool(false)),
-                        (
-                            "requestId".to_owned(),
-                            Value::String("open-1".to_owned()),
-                        ),
+                        ("requestId".to_owned(), Value::String("open-1".to_owned())),
                     ]),
                 }),
             )
@@ -2049,10 +2037,7 @@ mod tests {
                     id: request.id,
                     data: Map::from_iter([
                         ("ok".to_owned(), Value::Bool(true)),
-                        (
-                            "outcome".to_owned(),
-                            Value::String("pending".to_owned()),
-                        ),
+                        ("outcome".to_owned(), Value::String("pending".to_owned())),
                         ("kind".to_owned(), Value::String("import".to_owned())),
                         ("revision".to_owned(), Value::from(7)),
                         (
@@ -2060,10 +2045,7 @@ mod tests {
                             Value::String("project#1.1.session.0".to_owned()),
                         ),
                         ("dirty".to_owned(), Value::Bool(false)),
-                        (
-                            "requestId".to_owned(),
-                            Value::String("import-1".to_owned()),
-                        ),
+                        ("requestId".to_owned(), Value::String("import-1".to_owned())),
                     ]),
                 }),
             )
@@ -2109,10 +2091,7 @@ mod tests {
                     id: request.id,
                     data: Map::from_iter([
                         ("ok".to_owned(), Value::Bool(true)),
-                        (
-                            "outcome".to_owned(),
-                            Value::String("pending".to_owned()),
-                        ),
+                        ("outcome".to_owned(), Value::String("pending".to_owned())),
                         ("kind".to_owned(), Value::String("component".to_owned())),
                         ("revision".to_owned(), Value::from(7)),
                         (
@@ -2170,10 +2149,7 @@ mod tests {
                     id: request.id,
                     data: Map::from_iter([
                         ("ok".to_owned(), Value::Bool(true)),
-                        (
-                            "outcome".to_owned(),
-                            Value::String("pending".to_owned()),
-                        ),
+                        ("outcome".to_owned(), Value::String("pending".to_owned())),
                         ("kind".to_owned(), Value::String("normal-map".to_owned())),
                         ("revision".to_owned(), Value::from(7)),
                         (
@@ -2229,10 +2205,7 @@ mod tests {
                     data: Map::from_iter([
                         ("ok".to_owned(), Value::Bool(true)),
                         ("action".to_owned(), Value::String("start".to_owned())),
-                        (
-                            "jobId".to_owned(),
-                            Value::String("bake-job-1".to_owned()),
-                        ),
+                        ("jobId".to_owned(), Value::String("bake-job-1".to_owned())),
                         ("status".to_owned(), Value::String("running".to_owned())),
                         ("revision".to_owned(), Value::from(7)),
                     ]),
@@ -2414,11 +2387,7 @@ mod tests {
         let accepts_by_server = accepts.clone();
         let server = std::thread::spawn(move || {
             let write_data = |stream: &mut UnixStream, id: String, data: Map<String, Value>| {
-                write_envelope(
-                    stream,
-                    &Envelope::Result(ResultFrame { id, data }),
-                )
-                .unwrap();
+                write_envelope(stream, &Envelope::Result(ResultFrame { id, data })).unwrap();
             };
             let (mut first, _) = listener.accept().unwrap();
             accepts_by_server.fetch_add(1, Ordering::SeqCst);
@@ -2436,9 +2405,6 @@ mod tests {
                     (
                         "parts".to_owned(),
                         Value::Array(vec![serde_json::json!({ "id": "old-part" })]),
-
-
-
                     ),
                 ]),
             );
@@ -2472,8 +2438,7 @@ mod tests {
                 MAX_RESPONSE_BYTES,
             )
             .unwrap();
-            let Envelope::Request(summary) =
-                read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
+            let Envelope::Request(summary) = read_envelope(&mut second, MAX_REQUEST_BYTES).unwrap()
             else {
                 panic!("expected summary inspect after recovery");
             };

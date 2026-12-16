@@ -187,7 +187,10 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, &'static str> {
     }
 }
 
-fn required_string(object: &serde_json::Map<String, Value>, key: &str) -> Result<String, &'static str> {
+fn required_string(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<String, &'static str> {
     let value = object
         .get(key)
         .and_then(Value::as_str)
@@ -199,7 +202,10 @@ fn required_string(object: &serde_json::Map<String, Value>, key: &str) -> Result
 }
 
 fn required_u64(object: &serde_json::Map<String, Value>, key: &str) -> Result<u64, &'static str> {
-    object.get(key).and_then(Value::as_u64).ok_or(FAULT_BAD_MESSAGE)
+    object
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or(FAULT_BAD_MESSAGE)
 }
 
 /// Checked `width * height * 4` for positive dimensions.
@@ -229,7 +235,11 @@ pub struct ProtocolLimits {
 
 /// `{"type":"welcome",...}` sent once after a valid `hello`, immediately
 /// before the binary seed bytes.
-pub fn welcome_message(session_id: &str, texture: &WelcomeTexture, limits: ProtocolLimits) -> String {
+pub fn welcome_message(
+    session_id: &str,
+    texture: &WelcomeTexture,
+    limits: ProtocolLimits,
+) -> String {
     json!({
         "type": "welcome",
         "version": PROTOCOL_VERSION,
@@ -378,7 +388,10 @@ mod tests {
 
     #[test]
     fn oversized_json_is_frame_too_large_at_the_codec_boundary() {
-        let oversized = format!(r#"{{"type":"ready","sessionId":"{}"}}"#, "x".repeat(MAX_JSON_BYTES));
+        let oversized = format!(
+            r#"{{"type":"ready","sessionId":"{}"}}"#,
+            "x".repeat(MAX_JSON_BYTES)
+        );
         assert_eq!(parse_client_message(&oversized), Err(FAULT_FRAME_TOO_LARGE));
     }
 

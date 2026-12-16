@@ -49,8 +49,7 @@ pub const SCENE_TOOLS_SCHEMA: &str = include_str!("../schema/scene-tools.schema.
 /// `scripts/generate-edit-batch-schema.mjs`. The generator also splices this
 /// schema into [`SCENE_TOOLS_SCHEMA`]'s `apply_edits.inputSchema`, so tool
 /// discovery advertises the generated output; tests pin the two together.
-pub const APPLY_EDITS_GENERATED_SCHEMA: &str =
-    include_str!("../schema/apply-edits.generated.json");
+pub const APPLY_EDITS_GENERATED_SCHEMA: &str = include_str!("../schema/apply-edits.generated.json");
 
 /// Stable tool names exposed by this release.
 pub const INSPECT_SCENE: &str = "inspect_scene";
@@ -95,18 +94,20 @@ const REFERENCE_TOPIC_COMMAND: &str = "command";
 const REFERENCE_TOPIC_PRIMITIVES: &str = "primitives";
 const REFERENCE_TOPIC_QUERY: &str = "query";
 const REFERENCE_TOPIC_EXAMPLES: &str = "examples";
+const REFERENCE_TOPIC_INTENT: &str = "intent";
 
 /// Checked-in modeling-example registry (validated against the DSL at
 /// schema-generation time by `scripts/generate-edit-batch-schema.mjs`
 /// and by the TypeScript validator tests).
-const MODELING_EXAMPLES_REGISTRY: &str =
-    include_str!("../fixtures/modeling-examples.json");
+const MODELING_EXAMPLES_REGISTRY: &str = include_str!("../fixtures/modeling-examples.json");
 const REFERENCE_PAGE_MAX_ROWS: usize = 32;
 const REFERENCE_PAGE_MAX_BYTES: usize = 16 * 1024;
 const REFERENCE_CURSOR_MAX_LEN: usize = 128;
 const REFERENCE_NAME_MAX_LEN: usize = 128;
+const REFERENCE_INTENT_MAX_LEN: usize = 128;
+const REFERENCE_INTENT_MAX_MATCHES: usize = 4;
 const REFERENCE_INVALID_ARGUMENTS: &str =
-    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name, { topic: \"primitives\" } or { topic: \"query\" } with no other fields, or { topic: \"examples\" } with an optional example name";
+    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name or curated command alias, { topic: \"primitives\" } or { topic: \"query\" } with no other fields, { topic: \"examples\" } with an optional example name, or { topic: \"intent\", intent } with non-empty intent text of at most 128 bytes";
 const REFERENCE_UNKNOWN_EXAMPLE: &str =
     "get_modeling_reference unknown example name; use the suggestion field when present";
 const REFERENCE_CURSOR_INVALID: &str =
@@ -154,8 +155,7 @@ impl SceneTransportError {
     fn as_value(&self) -> Value {
         let mut value = json!({ "code": self.code, "message": self.message });
         if let Some(details) = &self.details {
-            value["details"] = serde_json::to_value(details)
-                .expect("error details must serialize");
+            value["details"] = serde_json::to_value(details).expect("error details must serialize");
         }
         value
     }
@@ -740,25 +740,109 @@ struct ReferenceRow {
 /// drift marker: tests require every generated command to be classified.
 fn reference_category(name: &str) -> &'static str {
     match name {
-        "add-part" | "transform-part" | "set-world-transform" | "rotate-node" | "look-at" | "offset-along-axis" | "fit-between" | "place-on-face" | "distribute-along-axis" | "rotate-around-point" | "align-axis" | "resize-part" | "set-part" | "set-pivot"
-        | "delete-part" | "duplicate-part" | "move-vertices" | "randomize-vertices" | "taper-part" | "bend-part" | "twist-part" | "shear-part" | "smooth-part" | "displace-part" | "subdivide-part" | "shell-part" | "conform-part" | "bridge-loops" | "pull-face" | "inset-face"
-        | "align-parts" | "set-dimensions" | "simplify-parts" | "set-primitive-segments"
-        | "transform-parts" | "weld-parts" | "bulk-edit-parts" => "part",
-        "create-group" | "reparent-node" | "transform-group" | "rotate-group" | "duplicate-group" | "instance-group" | "make-unique" | "refresh-instances" | "set-instance-material-override" | "set-group-pivot"
-        | "group-parts" | "mirror-group" | "create-socket" | "snap-sockets" | "attach-to-node" | "delete-group" => "group",
-        "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key"
-        | "delete-key" | "close-loop" | "animate-rotation" | "animate-orbit"
-        | "animate-oscillate" | "animate-pulse" => "animation",
-        "fill-face" | "make-face-paintable" | "draw-face-shape" | "draw-face-shapes" | "paint-pattern" | "industrial-panels" | "allocate-face-region" | "recolor-faces"
-        | "paint-gradient" | "paint-stripes" | "create-paint-sheet" | "pack-parts" | "set-instance-paint-override" | "clear-instance-paint-override"
-        | "generate-height-from-paint" | "draw-height-shape" | "set-relief-strength" | "set-relief-enabled" | "remove-relief" => "paint",
+        "add-part"
+        | "transform-part"
+        | "set-world-transform"
+        | "rotate-node"
+        | "look-at"
+        | "offset-along-axis"
+        | "fit-between"
+        | "place-on-face"
+        | "distribute-along-axis"
+        | "rotate-around-point"
+        | "align-axis"
+        | "resize-part"
+        | "set-part"
+        | "set-pivot"
+        | "delete-part"
+        | "duplicate-part"
+        | "move-vertices"
+        | "randomize-vertices"
+        | "taper-part"
+        | "bend-part"
+        | "twist-part"
+        | "shear-part"
+        | "smooth-part"
+        | "displace-part"
+        | "subdivide-part"
+        | "shell-part"
+        | "conform-part"
+        | "bridge-loops"
+        | "pull-face"
+        | "inset-face"
+        | "align-parts"
+        | "set-dimensions"
+        | "simplify-parts"
+        | "set-primitive-segments"
+        | "transform-parts"
+        | "weld-parts"
+        | "bulk-edit-parts" => "part",
+        "create-group"
+        | "reparent-node"
+        | "transform-group"
+        | "rotate-group"
+        | "duplicate-group"
+        | "instance-group"
+        | "make-unique"
+        | "refresh-instances"
+        | "set-instance-material-override"
+        | "set-group-pivot"
+        | "group-parts"
+        | "mirror-group"
+        | "create-socket"
+        | "snap-sockets"
+        | "attach-to-node"
+        | "delete-group" => "group",
+        "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key" | "delete-key"
+        | "close-loop" | "animate-rotation" | "animate-orbit" | "animate-oscillate"
+        | "animate-pulse" => "animation",
+        "fill-face"
+        | "make-face-paintable"
+        | "draw-face-shape"
+        | "draw-face-shapes"
+        | "paint-pattern"
+        | "industrial-panels"
+        | "allocate-face-region"
+        | "recolor-faces"
+        | "paint-gradient"
+        | "paint-stripes"
+        | "create-paint-sheet"
+        | "pack-parts"
+        | "set-instance-paint-override"
+        | "clear-instance-paint-override"
+        | "generate-height-from-paint"
+        | "draw-height-shape"
+        | "set-relief-strength"
+        | "set-relief-enabled"
+        | "remove-relief" => "paint",
         "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
-        "linear-array" | "radial-array" | "radial-group-array" | "scatter-parts" | "create-arc" | "lathe-profile"
-        | "sweep-profile" | "extrude-profile" | "panelize-quad" | "wrap-around" | "distribute-details" | "connect-points" | "loft-profile" | "add-mesh" | "create-shape" | "update-annular-recipe" | "bake-recipe" | "update-radial-assembly" | "create-surface" | "detail-preset" | "save-camera" => "creation",
+        "linear-array"
+        | "radial-array"
+        | "radial-group-array"
+        | "scatter-parts"
+        | "create-arc"
+        | "lathe-profile"
+        | "sweep-profile"
+        | "extrude-profile"
+        | "panelize-quad"
+        | "wrap-around"
+        | "distribute-details"
+        | "connect-points"
+        | "loft-profile"
+        | "add-mesh"
+        | "create-shape"
+        | "update-annular-recipe"
+        | "bake-recipe"
+        | "update-radial-assembly"
+        | "create-surface"
+        | "detail-preset"
+        | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
         "capture-shared-rig" | "clear-shared-rig" => "rig",
-        "set-metadata" | "set-asset-profile" | "set-sheet-layout" | "set-presentation" => "metadata",
+        "set-metadata" | "set-asset-profile" | "set-sheet-layout" | "set-presentation" => {
+            "metadata"
+        }
         "project-uv" | "transform-uv" => "uv",
         _ => "edit",
     }
@@ -833,7 +917,9 @@ fn reference_index_rows() -> Vec<ReferenceRow> {
             let name = definition["properties"]["type"]["const"].as_str();
             let description = definition["description"].as_str();
             if let (Some(name), Some(description)) = (name, description) {
-                descriptions.entry(name.to_owned()).or_insert_with(|| description.to_owned());
+                descriptions
+                    .entry(name.to_owned())
+                    .or_insert_with(|| description.to_owned());
             }
         }
     }
@@ -922,7 +1008,9 @@ fn reference_cursor_offset(
 /// serialized UTF-8 bytes, splitting only between rows. Purely offline:
 /// every row comes from the embedded generated schema.
 fn modeling_reference_index(arguments: &Map<String, Value>) -> Result<Value, &'static str> {
-    let keys_valid = arguments.keys().all(|key| key == "topic" || key == "cursor")
+    let keys_valid = arguments
+        .keys()
+        .all(|key| key == "topic" || key == "cursor")
         && arguments.contains_key("topic");
     let topic_valid = matches!(
         arguments.get("topic"),
@@ -1114,9 +1202,9 @@ fn reference_command_variants(generated: &Value, name: &str) -> Vec<Value> {
             variants.push(definition.clone());
         } else if let Some(one_of) = definition["oneOf"].as_array() {
             if !one_of.is_empty()
-                && one_of.iter().all(|variant| {
-                    variant["properties"]["type"]["const"].as_str() == Some(name)
-                })
+                && one_of
+                    .iter()
+                    .all(|variant| variant["properties"]["type"]["const"].as_str() == Some(name))
             {
                 variants.extend(one_of.iter().cloned());
             }
@@ -1151,13 +1239,1567 @@ fn reference_nearest_command(name: &str, canonical: &[String]) -> Option<String>
     for candidate in canonical {
         let candidate_chars: Vec<char> = candidate.chars().collect();
         let distance = reference_levenshtein(&lowered_chars, &candidate_chars);
-        if best.as_ref().is_none_or(|(best_distance, _)| distance < *best_distance) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_distance, _)| distance < *best_distance)
+        {
             best = Some((distance, candidate.clone()));
         }
     }
     let (distance, candidate) = best?;
     let close = distance <= 2 || (lowered_chars.len() >= 8 && distance * 3 <= lowered_chars.len());
     close.then_some(candidate)
+}
+
+/// One prerequisite command with the curated guidance and a schema-valid
+/// minimal example command.
+struct ReferencePrerequisite {
+    command: &'static str,
+    when: &'static str,
+    minimal: &'static str,
+}
+
+/// Curated alias for a common guessed command name. Aliases are bounded,
+/// checked-in strings; request text is never echoed back as an alias.
+struct ReferenceCommandAlias {
+    alias: &'static str,
+    canonical: &'static str,
+    note: &'static str,
+}
+
+/// One curated intent route: language, keywords, purpose explanation,
+/// a minimal command and an optional validated example lookup.
+struct ReferenceIntent {
+    command: &'static str,
+    phrases: &'static [&'static str],
+    keywords: &'static [&'static str],
+    when: &'static str,
+    minimal: &'static str,
+    example: Option<&'static str>,
+    prerequisites: &'static [ReferencePrerequisite],
+}
+
+const REFERENCE_PREREQ_MAKE_PAINTABLE: &[ReferencePrerequisite] = &[ReferencePrerequisite {
+    command: "make-face-paintable",
+    when: "Solid faces must be made paintable before fill-face or draw-face-shape writes mapped texels; skip this step when inspect_scene faces already reports paintable:true or the face is mapped. faceRef {partId,name} resolves primitive suffixes such as front or side-0.",
+    minimal: r#"{"type":"make-face-paintable","faceRef":{"partId":"part-1","name":"front"}}"#,
+}];
+
+const REFERENCE_PREREQ_CREATE_SPIN_CLIP: &[ReferencePrerequisite] = &[ReferencePrerequisite {
+    command: "create-clip",
+    when: "Animate commands bake keys into an existing clip; create it first with create-clip (or reuse an existing clipId) and keep the range within endFrame.",
+    minimal: r#"{"type":"create-clip","clipId":"clip-spin","name":"Spin","endFrame":24,"loop":true}"#,
+}];
+
+const REFERENCE_PREREQ_CREATE_ORBIT_CLIP: &[ReferencePrerequisite] = &[ReferencePrerequisite {
+    command: "create-clip",
+    when: "Create the target clip first with create-clip (or reuse an existing clipId); animate-orbit bakes keys into that clip.",
+    minimal: r#"{"type":"create-clip","clipId":"clip-orbit","name":"Orbit","endFrame":24,"loop":true}"#,
+}];
+
+const REFERENCE_PREREQ_CREATE_MOVE_CLIP: &[ReferencePrerequisite] = &[ReferencePrerequisite {
+    command: "create-clip",
+    when: "Create the target clip first with create-clip (or reuse an existing clipId); this animate command bakes keys into that clip.",
+    minimal: r#"{"type":"create-clip","clipId":"clip-move","name":"Move","endFrame":24,"loop":true}"#,
+}];
+
+const REFERENCE_PREREQ_CREATE_PULSE_CLIP: &[ReferencePrerequisite] = &[ReferencePrerequisite {
+    command: "create-clip",
+    when: "Create the target clip first with create-clip (or reuse an existing clipId); animate-pulse bakes scale keys into that clip.",
+    minimal: r#"{"type":"create-clip","clipId":"clip-pulse","name":"Pulse","endFrame":24,"loop":true}"#,
+}];
+
+/// Common guessed command names mapped to canonical catalog commands.
+const REFERENCE_COMMAND_ALIASES: &[ReferenceCommandAlias] = &[
+    ReferenceCommandAlias {
+        alias: "add-box",
+        canonical: "add-part",
+        note: "Use add-part with primitive \"box\"; add-part also creates chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid and car-body.",
+    },
+    ReferenceCommandAlias {
+        alias: "add-cube",
+        canonical: "add-part",
+        note: "Use add-part with primitive \"box\"; a cube is the unit box primitive.",
+    },
+    ReferenceCommandAlias {
+        alias: "add-sphere",
+        canonical: "add-part",
+        note: "Use add-part with primitive \"sphere\".",
+    },
+    ReferenceCommandAlias {
+        alias: "add-cylinder",
+        canonical: "add-part",
+        note: "Use add-part with primitive \"cylinder\".",
+    },
+    ReferenceCommandAlias {
+        alias: "add-plane",
+        canonical: "add-part",
+        note: "Use add-part with primitive \"plane\".",
+    },
+    ReferenceCommandAlias {
+        alias: "add-primitive",
+        canonical: "add-part",
+        note: "Use add-part with one of the nine native primitives.",
+    },
+    ReferenceCommandAlias {
+        alias: "make-box",
+        canonical: "add-part",
+        note: "Use add-part with primitive \"box\" and a parent-local position.",
+    },
+    ReferenceCommandAlias {
+        alias: "create-part",
+        canonical: "add-part",
+        note: "Use add-part; it creates a primitive part with an optional stable partId.",
+    },
+    ReferenceCommandAlias {
+        alias: "move-part",
+        canonical: "transform-part",
+        note: "Use transform-part with a position for a parent-local move; rotation and scale are optional.",
+    },
+    ReferenceCommandAlias {
+        alias: "translate-part",
+        canonical: "transform-part",
+        note: "Use transform-part with position; to move along a local axis use offset-along-axis.",
+    },
+    ReferenceCommandAlias {
+        alias: "reposition-part",
+        canonical: "transform-part",
+        note: "Use transform-part with position.",
+    },
+    ReferenceCommandAlias {
+        alias: "rotate-part",
+        canonical: "rotate-node",
+        note: "Use rotate-node with the part id as nodeId, an axis and signed degrees; transform-part also accepts a quaternion rotation.",
+    },
+    ReferenceCommandAlias {
+        alias: "spin-part",
+        canonical: "rotate-node",
+        note: "Use rotate-node for a static angle in degrees; use create-clip then animate-rotation for an animated spin.",
+    },
+    ReferenceCommandAlias {
+        alias: "turn-part",
+        canonical: "rotate-node",
+        note: "Use rotate-node with the part id as nodeId, an axis and signed degrees.",
+    },
+    ReferenceCommandAlias {
+        alias: "paint-face",
+        canonical: "fill-face",
+        note: "Use fill-face for a solid colour on a face; make a solid face paintable first with make-face-paintable. Use draw-face-shape for lines, rectangles or ellipses.",
+    },
+    ReferenceCommandAlias {
+        alias: "color-face",
+        canonical: "fill-face",
+        note: "Use fill-face with an RGBA color after make-face-paintable.",
+    },
+    ReferenceCommandAlias {
+        alias: "colour-face",
+        canonical: "fill-face",
+        note: "Use fill-face with an RGBA color after make-face-paintable.",
+    },
+    ReferenceCommandAlias {
+        alias: "move-group",
+        canonical: "transform-group",
+        note: "Use transform-group with position; group ids are stable ids.",
+    },
+    ReferenceCommandAlias {
+        alias: "position-group",
+        canonical: "transform-group",
+        note: "Use transform-group with position.",
+    },
+    ReferenceCommandAlias {
+        alias: "spin-group",
+        canonical: "rotate-group",
+        note: "Use rotate-group for a static angle in degrees, transform-group for an absolute pose, or create-clip then animate-rotation for an animated spin.",
+    },
+    ReferenceCommandAlias {
+        alias: "copy-part",
+        canonical: "duplicate-part",
+        note: "Use duplicate-part with partId and a fresh newPartId; add mirrorAxis to mirror.",
+    },
+    ReferenceCommandAlias {
+        alias: "copy-group",
+        canonical: "duplicate-group",
+        note: "Use duplicate-group with groupId and a fresh idPrefix.",
+    },
+    ReferenceCommandAlias {
+        alias: "make-clip",
+        canonical: "create-clip",
+        note: "Use create-clip with a stable clipId, name, endFrame and loop flag.",
+    },
+    ReferenceCommandAlias {
+        alias: "new-clip",
+        canonical: "create-clip",
+        note: "Use create-clip with a stable clipId, name, endFrame and loop flag.",
+    },
+    ReferenceCommandAlias {
+        alias: "make-material",
+        canonical: "create-material",
+        note: "Use create-material with a stable materialId, name and RGBA color; assign faces with assign-material.",
+    },
+    ReferenceCommandAlias {
+        alias: "new-material",
+        canonical: "create-material",
+        note: "Use create-material with a stable materialId, name and RGBA color.",
+    },
+    ReferenceCommandAlias {
+        alias: "apply-material",
+        canonical: "assign-material",
+        note: "Use assign-material with a selector and materialId; create the material first with create-material.",
+    },
+    ReferenceCommandAlias {
+        alias: "set-keyframe",
+        canonical: "set-key",
+        note: "Use set-key with clipId, nodeId, frame, absolute position and XYZW rotation.",
+    },
+    ReferenceCommandAlias {
+        alias: "orbit-part",
+        canonical: "animate-orbit",
+        note: "Create a clip first, then bake the orbit with animate-orbit using nodeIds, axis, pivot and cycles.",
+    },
+    ReferenceCommandAlias {
+        alias: "make-row",
+        canonical: "linear-array",
+        note: "Use linear-array with partId, offset, count and idPrefix.",
+    },
+    ReferenceCommandAlias {
+        alias: "paint-shape",
+        canonical: "draw-face-shape",
+        note: "Use draw-face-shape after make-face-paintable, with faceId or faceRef and kind line/rectangle/filled-rectangle/filled-ellipse.",
+    },
+    ReferenceCommandAlias {
+        alias: "map-face",
+        canonical: "make-face-paintable",
+        note: "Use make-face-paintable with faceId or faceRef to allocate the face's mapped paint slot.",
+    },
+    ReferenceCommandAlias {
+        alias: "put-on-face",
+        canonical: "place-on-face",
+        note: "Use place-on-face with nodeId and faceId or faceRef to place a node flush on a target face.",
+    },
+    ReferenceCommandAlias {
+        alias: "make-group",
+        canonical: "create-group",
+        note: "Use create-group with stable groupId and name, or group-parts to group existing sibling parts.",
+    },
+    ReferenceCommandAlias {
+        alias: "move-parts",
+        canonical: "transform-parts",
+        note: "Use transform-parts with partIds and a translation, rotation or scale delta about their shared centre.",
+    },
+];
+
+const REFERENCE_INTENTS: &[ReferenceIntent] = &[
+    ReferenceIntent {
+        command: "add-part",
+        phrases: &[
+            "add a box",
+            "add box",
+            "create a box",
+            "make a box",
+            "add a part",
+            "create a part",
+            "add a primitive",
+            "new part",
+            "add a cube",
+            "add a sphere",
+            "add a cylinder",
+            "make a model part",
+        ],
+        keywords: &[
+            "add", "create", "make", "new", "part", "primitive", "box", "cube", "sphere",
+            "cylinder", "plane", "tube", "wedge", "pyramid", "car", "body", "geometry",
+        ],
+        when: "Creates one new primitive part at a parent-local position with an optional stable partId, rotation, scale, name, baseColor, segments and parentGroupId. Primitive choices are box, chamfered-box, plane, cylinder, tube, sphere, wedge, pyramid and car-body; use transform-part or rotate-node afterwards to place it.",
+        minimal: r#"{"type":"add-part","partId":"part-1","primitive":"box","position":{"x":0,"y":0,"z":0}}"#,
+        example: Some("stable-id-part"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "transform-part",
+        phrases: &[
+            "move a part",
+            "move part",
+            "move the box",
+            "position a part",
+            "place a part",
+            "translate a part",
+            "scale a part",
+            "set part position",
+            "move object",
+        ],
+        keywords: &[
+            "move", "translate", "position", "place", "locate", "scale", "part", "object",
+            "box", "parent", "local",
+        ],
+        when: "Sets a part's parent-local position, rotation quaternion or scale; include at least one of position, rotation or scale. Rotation is an XYZW quaternion, not degrees; use rotate-node for axis/degree rotation.",
+        minimal: r#"{"type":"transform-part","partId":"part-1","position":{"x":1,"y":0,"z":0}}"#,
+        example: Some("stable-id-part"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "rotate-node",
+        phrases: &[
+            "rotate a part",
+            "rotate part",
+            "turn a part",
+            "spin a part",
+            "tilt a part",
+            "rotate the box",
+        ],
+        keywords: &[
+            "rotate", "turn", "spin", "tilt", "part", "node", "degrees", "axis", "pivot",
+        ],
+        when: "Rotates one part or group (nodeId) about its pivot by a signed angle in degrees around a local or world axis, keeping the pivot fixed. Use rotate-group when addressing a group id, or transform-part for quaternion rotation.",
+        minimal: r#"{"type":"rotate-node","nodeId":"part-1","axis":{"x":0,"y":1,"z":0},"degrees":90}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "rotate-group",
+        phrases: &[
+            "rotate a group",
+            "rotate group",
+            "spin a group",
+            "turn a group",
+            "rotate the group",
+            "spin group",
+            "rotate assembly",
+        ],
+        keywords: &[
+            "rotate", "turn", "spin", "group", "assembly", "degrees", "axis", "pivot",
+        ],
+        when: "Static rotation of one group about its pivot by a signed angle in degrees around a local or world axis. For motion over a clip use create-clip then animate-rotation; transform-group sets an absolute parent-local pose.",
+        minimal: r#"{"type":"rotate-group","groupId":"group-1","axis":{"x":0,"y":1,"z":0},"degrees":90}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "transform-group",
+        phrases: &[
+            "move a group",
+            "move group",
+            "position a group",
+            "place a group",
+            "scale a group",
+            "transform a group",
+            "spin a group",
+            "rotate a group",
+            "set group transform",
+        ],
+        keywords: &[
+            "move", "translate", "position", "place", "scale", "transform", "rotate", "spin",
+            "group",
+        ],
+        when: "Sets a group's parent-local position, rotation quaternion or scale; include at least one field. Use rotate-group for axis/degrees rotation or create-clip then animate-rotation for motion over a clip.",
+        minimal: r#"{"type":"transform-group","groupId":"group-1","position":{"x":0,"y":1,"z":0}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "animate-rotation",
+        phrases: &[
+            "spin a group",
+            "spin group",
+            "make a group spin",
+            "make it spin",
+            "animate a spin",
+            "animated rotation",
+            "rotate over time",
+            "spin an object animation",
+            "keyframe rotation",
+            "animate rotation",
+            "spin a part continuously",
+            "rotating animation",
+        ],
+        keywords: &[
+            "spin", "rotating", "rotation", "animate", "animation", "keyframe", "clip",
+            "turns", "over", "time", "group",
+        ],
+        when: "Bakes a signed procedural spin of one part or group about a local x, y or z axis into pose keys on an existing clip. Create the clip first with create-clip; integer turns close seamlessly on a looping clip.",
+        minimal: r#"{"type":"animate-rotation","clipId":"clip-spin","nodeId":"group-1","axis":"y","turns":1,"startFrame":0,"endFrame":24}"#,
+        example: Some("rotate-child-group"),
+        prerequisites: REFERENCE_PREREQ_CREATE_SPIN_CLIP,
+    },
+    ReferenceIntent {
+        command: "linear-array",
+        phrases: &[
+            "make a row",
+            "create a row",
+            "make a row of parts",
+            "repeat in a row",
+            "repeat along a line",
+            "array a part",
+            "linear array",
+            "row of copies",
+            "copy in a row",
+            "line up copies",
+            "space copies in a row",
+            "duplicate in a row",
+            "repeat a part",
+            "copy a part many times in a line",
+        ],
+        keywords: &[
+            "row", "line", "array", "linear", "repeat", "copy", "copies", "space", "along",
+            "offset", "duplicate",
+        ],
+        when: "Repeats one existing part into a bounded row of editable copies at source + k*offset in parent space. Count includes the source by default (includeSource true); the whole array is one undo step.",
+        minimal: r#"{"type":"linear-array","partId":"part-1","offset":{"x":1,"y":0,"z":0},"count":4,"idPrefix":"row"}"#,
+        example: Some("linear-array-row"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "place-on-face",
+        phrases: &[
+            "put a roof on a building",
+            "put a roof on a house",
+            "roof on a building",
+            "place on a face",
+            "place a part on a face",
+            "put a part on a face",
+            "put on top of a building",
+            "put on top of another part",
+            "attach to a face",
+            "mount on a face",
+            "mount on top",
+            "snap to face",
+            "stack on a face",
+            "place flush on a face",
+            "place something on a surface",
+            "put something on top",
+            "roof on top",
+            "set on face",
+        ],
+        keywords: &[
+            "roof", "building", "house", "face", "put", "place", "mount", "attach", "flush",
+            "surface", "top", "onto", "stick", "snap", "rest",
+        ],
+        when: "Places one existing node flush on a target face, using faceId or faceRef {partId,name} plus optional contact axis and clearance gap. Create and position the roof part first, then place-on-face aligns it to the building top; inspect_scene faces or primitives suffix names find the target face.",
+        minimal: r#"{"type":"place-on-face","nodeId":"part-roof","faceRef":{"partId":"part-building","name":"top"}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "fill-face",
+        phrases: &[
+            "paint a face",
+            "paint face",
+            "paint the face",
+            "colour a face",
+            "color a face",
+            "fill a face",
+            "fill face with color",
+            "solid paint a face",
+            "paint a side",
+            "paint a surface solid",
+            "paint for solid face",
+            "change face color",
+        ],
+        keywords: &[
+            "paint", "face", "color", "colour", "fill", "solid", "recolor", "surface", "texel",
+        ],
+        when: "Fills the mapped texture pixels inside one face with solid RGBA colour; baseColor is left untouched. Make a solid face paintable first with make-face-paintable (faceRef resolves primitive suffixes like top or side-0); use draw-face-shape for shapes.",
+        minimal: r#"{"type":"fill-face","faceRef":{"partId":"part-1","name":"top"},"color":[200,50,50,255]}"#,
+        example: Some("painted-face"),
+        prerequisites: REFERENCE_PREREQ_MAKE_PAINTABLE,
+    },
+    ReferenceIntent {
+        command: "make-face-paintable",
+        phrases: &[
+            "make face paintable",
+            "make a face paintable",
+            "allocate face paint",
+            "map a face for painting",
+            "create face mapping",
+            "enable painting on a face",
+            "initialize face paint",
+        ],
+        keywords: &[
+            "make", "face", "paintable", "allocate", "map", "mapping", "paint", "texture",
+            "slot", "initialize",
+        ],
+        when: "Allocates the shared atlas paint slot for one globally unique face so fill-face or draw-face-shape can paint it; already mapped faces are a no-op. This is the face mapping prerequisite before painting solid faces.",
+        minimal: r#"{"type":"make-face-paintable","faceRef":{"partId":"part-1","name":"top"}}"#,
+        example: Some("painted-face"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "draw-face-shape",
+        phrases: &[
+            "draw on a face",
+            "draw a shape on a face",
+            "draw a line on a face",
+            "paint a stripe on a face",
+            "draw a rectangle on a face",
+            "draw an ellipse on a face",
+            "paint a shape",
+            "draw pixels on face",
+            "paint detail on a face",
+        ],
+        keywords: &[
+            "draw", "shape", "line", "rectangle", "ellipse", "stripe", "paint", "face",
+            "detail", "pixel", "pattern",
+        ],
+        when: "Rasterizes one line or rectangle/ellipse shape into a mapped face's paint window; use space face for 0..1 face coordinates or image for texel coordinates. Make solid faces paintable first with make-face-paintable.",
+        minimal: r#"{"type":"draw-face-shape","faceRef":{"partId":"part-1","name":"top"},"kind":"line","space":"face","start":{"x":0,"y":0},"end":{"x":1,"y":1},"color":[255,255,255,255]}"#,
+        example: Some("painted-face"),
+        prerequisites: REFERENCE_PREREQ_MAKE_PAINTABLE,
+    },
+    ReferenceIntent {
+        command: "recolor-faces",
+        phrases: &[
+            "recolor faces",
+            "recolour faces",
+            "paint multiple faces",
+            "change many face colors",
+            "color a group of faces",
+        ],
+        keywords: &[
+            "recolor", "recolour", "faces", "paint", "color", "colour", "selector", "multiple",
+        ],
+        when: "Recolours every face matched by a bounded selector (faceIds or scoped groupId/partId filters) in one atomic command; solid faces take baseColor and mapped faces are filled like fill-face.",
+        minimal: r#"{"type":"recolor-faces","selector":{"partId":"part-1"},"color":[200,50,50,255]}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "paint-stripes",
+        phrases: &[
+            "paint stripes",
+            "striped paint",
+            "add stripes",
+            "paint a striped pattern",
+            "banded paint",
+        ],
+        keywords: &[
+            "stripes", "stripe", "striped", "bands", "paint", "pattern", "period", "colors",
+        ],
+        when: "Paints repeating faceted stripes over selected faces from a color palette in one atomic command, using a part-local direction and period in u units.",
+        minimal: r#"{"type":"paint-stripes","selector":{"partId":"part-1"},"direction":{"x":1,"y":0,"z":0},"colors":[[200,50,50,255],[50,50,200,255]],"period":0.5}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "create-group",
+        phrases: &[
+            "create a group",
+            "make a group",
+            "new group",
+            "group objects",
+            "parent objects",
+            "organize into a group",
+        ],
+        keywords: &[
+            "create", "make", "new", "group", "organize", "hierarchy", "parent",
+        ],
+        when: "Creates a named empty group with a stable id; use group-parts to group existing sibling parts, or pass parentGroupId when adding new parts.",
+        minimal: r#"{"type":"create-group","groupId":"group-1","name":"Group 1"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "group-parts",
+        phrases: &[
+            "group parts",
+            "group existing parts",
+            "put parts in a group",
+            "combine parts into a group",
+            "group selected parts",
+        ],
+        keywords: &["group", "parts", "combine", "put", "into", "existing", "siblings"],
+        when: "Groups existing sibling parts under a new caller-supplied group centred on their combined bounds while preserving world placement.",
+        minimal: r#"{"type":"group-parts","partIds":["part-1","part-2"],"groupId":"group-1","name":"Group 1"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "reparent-node",
+        phrases: &[
+            "parent a part",
+            "reparent a part",
+            "move a part to another group",
+            "change parent",
+            "put in group hierarchy",
+        ],
+        keywords: &[
+            "parent", "reparent", "child", "hierarchy", "move", "group", "attach",
+        ],
+        when: "Moves one part or group under a new parent group, preserving world placement by default; parentGroupId null detaches to the scene root.",
+        minimal: r#"{"type":"reparent-node","nodeId":"part-1","parentGroupId":"group-1"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "duplicate-part",
+        phrases: &[
+            "copy a part",
+            "duplicate a part",
+            "clone a part",
+            "copy part",
+            "make a copy",
+            "mirror a part",
+        ],
+        keywords: &[
+            "copy", "duplicate", "clone", "mirror", "part", "newPartId",
+        ],
+        when: "Copies one part with fresh ids and independent textures, or mirrors it across a parent-origin axis when mirrorAxis is x, y or z; the copy starts without animation tracks.",
+        minimal: r#"{"type":"duplicate-part","partId":"part-1","newPartId":"part-1-copy"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "radial-array",
+        phrases: &[
+            "make a ring",
+            "make a circle of parts",
+            "circular array",
+            "radial array",
+            "arrange around a circle",
+            "ring of copies",
+            "repeat around a circle",
+            "circular pattern",
+            "ring of parts",
+        ],
+        keywords: &[
+            "ring", "circle", "circular", "radial", "array", "around", "repeat", "copies",
+            "pattern", "pivot",
+        ],
+        when: "Repeats one part around a parent-local axis through a pivot; sweepDegrees 360 makes a seam-free complete circle and partial sweeps make an arc.",
+        minimal: r#"{"type":"radial-array","partId":"part-1","axis":"y","pivot":{"x":0,"y":0,"z":0},"sweepDegrees":360,"count":8,"idPrefix":"ring"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "radial-group-array",
+        phrases: &[
+            "array a group in a circle",
+            "circular array of group",
+            "ring of groups",
+            "radial array of group",
+        ],
+        keywords: &[
+            "radial", "circular", "array", "ring", "group", "around",
+        ],
+        when: "Repeats a group subtree around a parent-local axis through a pivot; linked:true records instance links and recipe:true persists a radial assembly recipe.",
+        minimal: r#"{"type":"radial-group-array","groupId":"group-1","axis":"y","pivot":{"x":0,"y":0,"z":0},"sweepDegrees":360,"count":6,"idPrefix":"ring"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "mirror-group",
+        phrases: &[
+            "mirror a group",
+            "mirror model",
+            "reflect a group",
+            "make mirrored copy",
+            "symmetry copy",
+        ],
+        keywords: &[
+            "mirror", "reflect", "symmetry", "group", "copy", "axis",
+        ],
+        when: "Duplicates one group subtree across a parent-origin axis plane as an editable mirrored hierarchy with fresh ids and reversed face loops.",
+        minimal: r#"{"type":"mirror-group","groupId":"group-1","axis":"x","idPrefix":"mir"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "duplicate-group",
+        phrases: &[
+            "copy a group",
+            "duplicate a group",
+            "clone a group",
+            "copy whole group",
+            "duplicate hierarchy",
+        ],
+        keywords: &[
+            "copy", "duplicate", "clone", "group", "hierarchy", "subtree",
+        ],
+        when: "Deep-copies one group subtree with fresh ids and independent textures; pass offset to shift the copied root in parent space.",
+        minimal: r#"{"type":"duplicate-group","groupId":"group-1","idPrefix":"copy"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "scatter-parts",
+        phrases: &[
+            "scatter parts",
+            "scatter copies",
+            "random copies",
+            "spread parts randomly",
+            "distribute randomly",
+            "scatter objects",
+            "random placement",
+        ],
+        keywords: &[
+            "scatter", "random", "spread", "distribute", "copies", "seed", "parts", "objects",
+            "placement",
+        ],
+        when: "Creates a bounded deterministic seeded scatter of editable copies inside parent-local bounds; the same seed reproduces identical placements.",
+        minimal: r#"{"type":"scatter-parts","partId":"part-1","idPrefix":"scatter","seed":1,"bounds":{"min":{"x":-1,"y":0,"z":-1},"max":{"x":1,"y":0,"z":1}},"count":4}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "animate-orbit",
+        phrases: &[
+            "orbit a part",
+            "orbit around a point",
+            "make a part orbit",
+            "orbit animation",
+            "revolve around",
+            "moving in a circle over time",
+        ],
+        keywords: &[
+            "orbit", "revolve", "around", "animation", "animate", "clip", "cycles", "pivot",
+        ],
+        when: "Bakes a pivot orbit for one or more nodes into pose keys on an existing clip; create the clip first with create-clip.",
+        minimal: r#"{"type":"animate-orbit","clipId":"clip-orbit","nodeIds":["part-1"],"axis":"y","pivot":{"x":0,"y":0,"z":0},"cycles":1,"startFrame":0,"endFrame":24}"#,
+        example: Some("orbit-part"),
+        prerequisites: REFERENCE_PREREQ_CREATE_ORBIT_CLIP,
+    },
+    ReferenceIntent {
+        command: "animate-oscillate",
+        phrases: &[
+            "oscillate a part",
+            "make a part bounce",
+            "back and forth motion",
+            "vibrate animation",
+            "shake animation",
+            "wobble",
+        ],
+        keywords: &[
+            "oscillate", "bounce", "shake", "vibrate", "wobble", "back", "forth", "animation",
+            "clip",
+        ],
+        when: "Bakes a positional sine oscillation for one or more nodes into pose keys on an existing clip, along a normalized parent-local direction.",
+        minimal: r#"{"type":"animate-oscillate","clipId":"clip-move","nodeIds":["part-1"],"direction":{"x":0,"y":1,"z":0},"amplitude":0.2,"cycles":2,"startFrame":0,"endFrame":24}"#,
+        example: None,
+        prerequisites: REFERENCE_PREREQ_CREATE_MOVE_CLIP,
+    },
+    ReferenceIntent {
+        command: "animate-pulse",
+        phrases: &[
+            "pulse a part",
+            "scale pulse animation",
+            "grow and shrink",
+            "pulsing animation",
+            "breathing animation",
+            "throb",
+        ],
+        keywords: &[
+            "pulse", "scale", "grow", "shrink", "breathe", "throb", "animation", "clip",
+        ],
+        when: "Bakes a scale pulse for one or more nodes into pose keys on an existing clip.",
+        minimal: r#"{"type":"animate-pulse","clipId":"clip-pulse","nodeIds":["part-1"],"amplitude":0.2,"cycles":2,"startFrame":0,"endFrame":24}"#,
+        example: None,
+        prerequisites: REFERENCE_PREREQ_CREATE_PULSE_CLIP,
+    },
+    ReferenceIntent {
+        command: "create-clip",
+        phrases: &[
+            "create a clip",
+            "make a clip",
+            "new animation clip",
+            "create animation",
+            "start animation",
+            "new clip",
+        ],
+        keywords: &[
+            "create", "make", "new", "clip", "animation", "timeline", "loop", "endFrame",
+        ],
+        when: "Creates an empty animation clip with a stable id, name, endFrame and loop flag. Animate commands such as animate-rotation require an existing clip.",
+        minimal: r#"{"type":"create-clip","clipId":"clip-1","name":"Clip 1","endFrame":24,"loop":true}"#,
+        example: Some("rotate-child-group"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "update-clip",
+        phrases: &[
+            "rename a clip",
+            "change clip length",
+            "make clip loop",
+            "set clip end frame",
+            "update animation clip",
+        ],
+        keywords: &[
+            "clip", "rename", "length", "loop", "endFrame", "duration", "animation",
+        ],
+        when: "Patches a clip's name, endFrame or loop flag; enable looping before close-loop and keep animated ranges within endFrame.",
+        minimal: r#"{"type":"update-clip","clipId":"clip-1","loop":true}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "set-key",
+        phrases: &[
+            "set a keyframe",
+            "keyframe a pose",
+            "set pose at frame",
+            "insert animation key",
+            "key a transform",
+        ],
+        keywords: &[
+            "key", "keyframe", "frame", "pose", "animation", "insert", "set", "transform",
+            "rotation", "position",
+        ],
+        when: "Upserts one absolute pose key (parent-space pivot position and XYZW quaternion rotation) on an existing clip and node.",
+        minimal: r#"{"type":"set-key","clipId":"clip-1","nodeId":"part-1","frame":0,"position":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0,"w":1}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "create-material",
+        phrases: &[
+            "create a material",
+            "new material",
+            "make a material",
+            "emissive material",
+            "glowing material",
+            "unlit material",
+            "translucent material",
+            "glass material",
+        ],
+        keywords: &[
+            "material", "create", "make", "new", "emissive", "glow", "unlit", "translucent",
+            "glass", "alpha", "color",
+        ],
+        when: "Creates a named reusable material with an optional appearance: unlit, emissive, emissiveStrength, mapTint, alphaMode, alphaCutoff, metallic, roughness and doubleSided. Assign faces with assign-material.",
+        minimal: r#"{"type":"create-material","materialId":"mat-1","name":"Material 1","color":[200,200,200,255]}"#,
+        example: Some("named-material"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "assign-material",
+        phrases: &[
+            "assign a material",
+            "apply material",
+            "give part a material",
+            "paint with material",
+            "set face material",
+            "use material on part",
+        ],
+        keywords: &[
+            "material", "assign", "apply", "paint", "face", "part", "use", "set",
+        ],
+        when: "Assigns one named material to every face matched by a bounded selector in one atomic command; create the material first with create-material and assign through selector.partId or faceIds.",
+        minimal: r#"{"type":"assign-material","selector":{"partId":"part-1"},"materialId":"mat-1"}"#,
+        example: Some("named-material"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "resize-part",
+        phrases: &[
+            "resize a part",
+            "scale a part along an axis",
+            "make a part wider",
+            "make a part taller",
+            "stretch a part",
+        ],
+        keywords: &[
+            "resize", "scale", "factor", "axis", "wider", "taller", "stretch", "part",
+        ],
+        when: "Scales one part along one axis by a positive factor from 0.001 through 1000; use set-dimensions when you know the exact target length.",
+        minimal: r#"{"type":"resize-part","partId":"part-1","axis":"x","factor":2}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "set-dimensions",
+        phrases: &[
+            "set exact dimensions",
+            "set part size",
+            "make a part two meters wide",
+            "exact part length",
+            "set width height depth",
+        ],
+        keywords: &[
+            "dimensions", "size", "width", "height", "depth", "length", "exact", "meters",
+            "part",
+        ],
+        when: "Sets exact part-local lengths on requested x, y or z axes by adjusting only local scale; target values must be finite and greater than zero.",
+        minimal: r#"{"type":"set-dimensions","partId":"part-1","dimensions":{"x":2}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "set-part",
+        phrases: &[
+            "rename a part",
+            "change part color",
+            "set base color",
+            "set part name",
+            "color a part",
+        ],
+        keywords: &[
+            "rename", "name", "color", "colour", "baseColor", "part", "set",
+        ],
+        when: "Renames a part and/or sets its solid baseColor; mapped faces keep their texture and baseColor is untouched on mapped faces.",
+        minimal: r#"{"type":"set-part","partId":"part-1","name":"Renamed","baseColor":[100,100,100,255]}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "delete-part",
+        phrases: &[
+            "delete a part",
+            "remove a part",
+            "delete part",
+            "remove object",
+            "get rid of a part",
+        ],
+        keywords: &["delete", "remove", "part", "object", "erase"],
+        when: "Removes one part and its keyed tracks; textures still used elsewhere keep a valid owner. Deletion is destructive and requires the inspected baseRevision.",
+        minimal: r#"{"type":"delete-part","partId":"part-1"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "transform-parts",
+        phrases: &[
+            "move multiple parts",
+            "transform several parts",
+            "scale a group of parts",
+            "rotate multiple parts together",
+        ],
+        keywords: &[
+            "transform", "move", "rotate", "scale", "multiple", "parts", "together", "delta",
+        ],
+        when: "Applies one world-space translation, rotation or scale delta about the combined world-bounds centre of the listed parts.",
+        minimal: r#"{"type":"transform-parts","partIds":["part-1","part-2"],"translation":{"x":1,"y":0,"z":0}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "align-parts",
+        phrases: &[
+            "align parts",
+            "line up parts",
+            "align to anchor",
+            "make parts level",
+        ],
+        keywords: &[
+            "align", "line", "anchor", "axis", "parts", "level",
+        ],
+        when: "Aligns listed parts so their world-bounds centre coordinate on one axis matches the anchor part's, without changing rotations, scales or pivots.",
+        minimal: r#"{"type":"align-parts","partIds":["part-1","part-2"],"anchorId":"part-1","axis":"x"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "distribute-along-axis",
+        phrases: &[
+            "distribute parts evenly",
+            "space parts evenly",
+            "spread nodes between points",
+            "evenly space objects",
+        ],
+        keywords: &[
+            "distribute", "evenly", "space", "nodes", "between", "points", "spacing",
+        ],
+        when: "Distributes ordered node ids evenly between two world points; nodeIds[0] lands on from and the last on to.",
+        minimal: r#"{"type":"distribute-along-axis","nodeIds":["part-1","part-2"],"from":{"x":0,"y":0,"z":0},"to":{"x":2,"y":0,"z":0}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "offset-along-axis",
+        phrases: &[
+            "move along an axis",
+            "nudge a part",
+            "offset a part along its axis",
+            "shift by distance",
+        ],
+        keywords: &[
+            "offset", "along", "axis", "distance", "shift", "nudge", "move",
+        ],
+        when: "Translates one node a signed distance along a node-local axis; world displacement follows the parent transform.",
+        minimal: r#"{"type":"offset-along-axis","nodeId":"part-1","axis":{"x":0,"y":1,"z":0},"distance":1}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "fit-between",
+        phrases: &[
+            "fit between two points",
+            "stretch between points",
+            "span two points",
+            "connect two points with a beam",
+        ],
+        keywords: &[
+            "fit", "between", "stretch", "span", "points", "beam", "endpoints",
+        ],
+        when: "Stretches and aims a centred part so its long axis spans two world endpoints.",
+        minimal: r#"{"type":"fit-between","nodeId":"part-1","axis":{"x":1,"y":0,"z":0},"from":{"x":0,"y":0,"z":0},"to":{"x":2,"y":0,"z":0}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "look-at",
+        phrases: &[
+            "look at a point",
+            "aim a part at a target",
+            "point at something",
+            "face a target",
+            "orient toward target",
+        ],
+        keywords: &[
+            "look", "aim", "point", "face", "toward", "target", "forward", "orient",
+        ],
+        when: "Aims a node's signed local forward axis at a world target point or another node's world pivot while keeping the pivot fixed.",
+        minimal: r#"{"type":"look-at","nodeId":"part-1","forward":{"x":1,"y":0,"z":0},"target":{"x":0,"y":0,"z":5}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "rotate-around-point",
+        phrases: &[
+            "orbit statically around point",
+            "rotate around a point",
+            "swing around a pivot",
+            "turn around a center",
+        ],
+        keywords: &[
+            "rotate", "around", "point", "center", "pivot", "swing", "static",
+        ],
+        when: "Orbits a node about a chosen world point by an angle in degrees, moving both pivot and orientation while preserving orbit radius.",
+        minimal: r#"{"type":"rotate-around-point","nodeId":"part-1","axis":{"x":0,"y":1,"z":0},"degrees":90,"center":{"x":0,"y":0,"z":0}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "align-axis",
+        phrases: &[
+            "align an axis",
+            "point local axis at direction",
+            "orient axis toward world direction",
+        ],
+        keywords: &[
+            "align", "axis", "direction", "orient", "local", "world",
+        ],
+        when: "Aligns one node's signed local axis to a desired world direction, pivot fixed.",
+        minimal: r#"{"type":"align-axis","nodeId":"part-1","axis":{"x":1,"y":0,"z":0},"target":{"x":0,"y":0,"z":1}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "set-pivot",
+        phrases: &[
+            "set a pivot",
+            "move pivot",
+            "change origin of a part",
+            "set rotation pivot",
+        ],
+        keywords: &[
+            "pivot", "origin", "set", "move", "rotation", "part",
+        ],
+        when: "Moves a part's node-local pivot while preserving its resting world pose; send set-pivot before set-key because keyed parts reject the change.",
+        minimal: r#"{"type":"set-pivot","partId":"part-1","pivot":{"x":0,"y":0,"z":0}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "make-unique",
+        phrases: &[
+            "make instance unique",
+            "detach linked instance",
+            "unlink an instance",
+            "break instance link",
+        ],
+        keywords: &[
+            "unique", "detach", "unlink", "instance", "linked", "copy", "link",
+        ],
+        when: "Clears only the linked-instance record for one copy, leaving meshes, transforms and texels exactly in place.",
+        minimal: r#"{"type":"make-unique","copyRootId":"group-copy"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "delete-group",
+        phrases: &[
+            "delete a group",
+            "remove a group",
+            "delete group subtree",
+        ],
+        keywords: &[
+            "delete", "remove", "group", "subtree", "empty",
+        ],
+        when: "Removes one group. Empty-only by default; subtree:true removes the whole group subtree and requires previewRevision from the delete-group-preview query.",
+        minimal: r#"{"type":"delete-group","groupId":"group-1"}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "create-shape",
+        phrases: &[
+            "create a capsule",
+            "create a dome",
+            "create a rounded box",
+            "create a parametric shape",
+            "make a superellipsoid",
+            "create an airfoil",
+            "create a helix",
+            "create a frustum",
+            "create an ogive",
+        ],
+        keywords: &[
+            "create", "make", "shape", "parametric", "capsule", "dome", "rounded", "box",
+            "superellipsoid", "airfoil", "helix", "frustum", "ogive", "annular", "sector",
+        ],
+        when: "Creates one editable parametric solid through a strict shape discriminator (superellipsoid, rounded-box, corner-wedge, capsule, dome, ogive, frustum, airfoil, helix or annular-sector). Fetch this command's detail page for the per-variant fields and ranges.",
+        minimal: r#"{"type":"create-shape","shape":"capsule","partId":"part-1","position":{"x":0,"y":0,"z":0},"bottomRadius":1,"topRadius":1,"height":4,"segments":8,"steps":4}"#,
+        example: Some("gallery-capsule"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "set-face-shading",
+        phrases: &[
+            "smooth shading",
+            "make faces smooth",
+            "change face shading",
+            "flat shading",
+        ],
+        keywords: &[
+            "smooth", "shading", "flat", "face", "faces", "normals",
+        ],
+        when: "Sets or clears the authored smooth-shading flag on named faceIds or on every face of one part when faceIds is omitted.",
+        minimal: r#"{"type":"set-face-shading","partId":"part-1","smoothShading":true}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "subdivide-part",
+        phrases: &[
+            "subdivide a part",
+            "add edge loops",
+            "slice a straight extrusion",
+            "create segments on a box",
+        ],
+        keywords: &[
+            "subdivide", "segments", "loops", "slice", "extrusion", "axis",
+        ],
+        when: "Subdivides a straight prism extrusion at shared axial planes between 2 and 64 segments along one part-local axis.",
+        minimal: r#"{"type":"subdivide-part","partId":"part-1","axis":"x","segments":4}"#,
+        example: Some("subdivide-bend-rail"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "bend-part",
+        phrases: &[
+            "bend a part",
+            "curve a rail",
+            "make a bent pipe",
+            "arc a beam",
+        ],
+        keywords: &[
+            "bend", "bent", "curve", "arc", "rail", "beam", "angle",
+        ],
+        when: "Bends one part as a circular arc along a longitudinal axis with a transverse axis and signed angle in degrees.",
+        minimal: r#"{"type":"bend-part","partId":"part-1","axis":"x","transverseAxis":"y","angleDegrees":60}"#,
+        example: Some("subdivide-bend-rail"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "twist-part",
+        phrases: &[
+            "twist a part",
+            "twist a beam",
+            "spin a mesh along its axis",
+        ],
+        keywords: &[
+            "twist", "twisted", "angle", "axial", "beam",
+        ],
+        when: "Twists one part about a part-local axis with an angle in degrees, optionally gated by a falloff region.",
+        minimal: r#"{"type":"twist-part","partId":"part-1","axis":"y","angleDegrees":30}"#,
+        example: Some("native-hull-conduit"),
+        prerequisites: &[],
+    },
+];
+
+fn reference_curated_json(text: &str) -> Value {
+    serde_json::from_str(text).expect("curated modeling-reference JSON must parse")
+}
+
+fn reference_intent_normalize(text: &str) -> String {
+    let mut normalized = String::new();
+    let mut pending_space = false;
+    for character in text.chars() {
+        if character.is_alphanumeric() {
+            if pending_space && !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            pending_space = false;
+            for lowered in character.to_lowercase() {
+                normalized.push(lowered);
+            }
+        } else {
+            pending_space = true;
+        }
+    }
+    normalized
+}
+
+fn reference_intent_stem(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() > 4 && token.ends_with("ies") {
+        let mut stem: String = token.chars().take(chars.len() - 3).collect();
+        stem.push('y');
+        stem
+    } else if chars.len() > 3 && token.ends_with('s') && !token.ends_with("ss") {
+        token.chars().take(chars.len() - 1).collect()
+    } else {
+        token.to_owned()
+    }
+}
+
+fn reference_intent_stopword(token: &str) -> bool {
+    matches!(
+        token,
+        "a" | "an"
+            | "the"
+            | "to"
+            | "of"
+            | "in"
+            | "into"
+            | "onto"
+            | "on"
+            | "for"
+            | "with"
+            | "it"
+            | "my"
+            | "this"
+            | "that"
+            | "and"
+            | "or"
+            | "is"
+            | "be"
+            | "at"
+            | "as"
+            | "by"
+            | "from"
+            | "some"
+            | "something"
+            | "please"
+            | "can"
+            | "you"
+            | "i"
+            | "we"
+            | "want"
+            | "need"
+    )
+}
+
+fn reference_intent_tokens(text: &str) -> Vec<String> {
+    reference_intent_normalize(text)
+        .split_whitespace()
+        .map(reference_intent_stem)
+        .collect()
+}
+
+fn reference_intent_content_tokens(text: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = reference_intent_tokens(text)
+        .into_iter()
+        .filter(|token| !token.is_empty() && !reference_intent_stopword(token))
+        .collect();
+    tokens.sort();
+    tokens.dedup();
+    tokens
+}
+
+fn reference_intent_contains_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.is_empty() {
+        return false;
+    }
+    let padded_haystack = format!(" {haystack} ");
+    let padded_needle = format!(" {needle} ");
+    padded_haystack.contains(&padded_needle)
+}
+
+fn reference_command_alias(name: &str) -> Option<&'static ReferenceCommandAlias> {
+    let normalized = reference_intent_normalize(name);
+    if normalized.is_empty() {
+        return None;
+    }
+    REFERENCE_COMMAND_ALIASES
+        .iter()
+        .find(|alias| reference_intent_normalize(alias.alias) == normalized)
+}
+
+fn reference_prerequisite_values(prerequisites: &[ReferencePrerequisite]) -> Vec<Value> {
+    prerequisites
+        .iter()
+        .map(|prerequisite| {
+            json!({
+                "command": prerequisite.command,
+                "when": prerequisite.when,
+                "minimal": reference_curated_json(prerequisite.minimal),
+                "detailLookup": {
+                    "topic": REFERENCE_TOPIC_COMMAND,
+                    "name": prerequisite.command,
+                },
+            })
+        })
+        .collect()
+}
+
+fn reference_command_prerequisites(command: &str) -> Vec<Value> {
+    REFERENCE_INTENTS
+        .iter()
+        .find(|entry| entry.command == command)
+        .map(|entry| reference_prerequisite_values(entry.prerequisites))
+        .unwrap_or_default()
+}
+
+/// Curated intent search over checked-in language, canonical command
+/// purposes and validated example lookups. Offline and bounded: matches
+/// are ranked, capped to [`REFERENCE_INTENT_MAX_MATCHES`] and held under
+/// the 16 KiB reference bound. Unknown or ambiguous input returns static
+/// fallbacks and never echoes request text.
+fn modeling_reference_intent(arguments: &Map<String, Value>) -> Result<Value, Value> {
+    let invalid = || {
+        json!({
+            "code": "invalid-arguments",
+            "message": REFERENCE_INVALID_ARGUMENTS,
+        })
+    };
+    let keys_valid = arguments
+        .keys()
+        .all(|key| key == "topic" || key == "intent")
+        && arguments.contains_key("topic")
+        && arguments.contains_key("intent");
+    let intent = match arguments.get("intent") {
+        Some(Value::String(intent))
+            if !intent.trim().is_empty() && intent.len() <= REFERENCE_INTENT_MAX_LEN =>
+        {
+            intent.clone()
+        }
+        _ => return Err(invalid()),
+    };
+    let topic_valid = matches!(
+        arguments.get("topic"),
+        Some(Value::String(topic)) if topic == REFERENCE_TOPIC_INTENT
+    );
+    if !keys_valid || !topic_valid {
+        return Err(invalid());
+    }
+
+    let query_norm = reference_intent_normalize(&intent);
+    let query_content: Vec<String> = reference_intent_content_tokens(&query_norm);
+    let query_set: std::collections::BTreeSet<String> = query_content.iter().cloned().collect();
+
+    struct Candidate {
+        index: usize,
+        score: i64,
+        strong: bool,
+        matched: Option<String>,
+    }
+
+    let fallback = |status: &str| {
+        let message = match status {
+            "unknown" => "No curated intent matched; browse topic \"index\" for canonical command names and purposes, or topic \"examples\" for validated batches, then fetch topic \"command\" or topic \"examples\" by name.",
+            "ambiguous" => "Multiple commands may fit; compare the ranked choices and fetch topic \"command\" for full constraints and defaults or topic \"examples\" for a named validated batch.",
+            _ => "Fetch topic \"command\" for full constraints and defaults, or topic \"examples\" for the named validated batch.",
+        };
+        json!({
+            "message": message,
+            "calls": [
+                { "topic": REFERENCE_TOPIC_INDEX },
+                { "topic": REFERENCE_TOPIC_EXAMPLES },
+                { "topic": REFERENCE_TOPIC_PRIMITIVES },
+            ],
+        })
+    };
+
+    let build_response = |status: &str, matches: Vec<Value>| {
+        json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_INTENT,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "status": status,
+            "matches": matches,
+            "fallback": fallback(status),
+        })
+    };
+
+    if query_set.is_empty() {
+        return Ok(build_response("unknown", Vec::new()));
+    }
+
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for (index, entry) in REFERENCE_INTENTS.iter().enumerate() {
+        let mut score: i64 = 0;
+        let mut strong = false;
+        let mut matched: Option<String> = None;
+        let command_norm = reference_intent_normalize(entry.command);
+        if query_norm == command_norm {
+            score += 1000;
+            strong = true;
+            matched = Some(entry.command.to_owned());
+        } else if reference_intent_contains_phrase(&query_norm, &command_norm) {
+            score += 150;
+            strong = true;
+            matched = Some(entry.command.to_owned());
+        } else {
+            let command_tokens = reference_intent_content_tokens(entry.command);
+            let matched_tokens = command_tokens
+                .iter()
+                .filter(|token| query_set.contains(*token))
+                .count();
+            if matched_tokens > 0 {
+                score += matched_tokens as i64 * 8;
+                if command_tokens.len() >= 2 && matched_tokens == command_tokens.len() {
+                    score += 20;
+                    strong = true;
+                    matched = Some(entry.command.to_owned());
+                }
+            }
+        }
+
+        let mut alias_score: i64 = 0;
+        let mut alias_label: Option<String> = None;
+        for alias in REFERENCE_COMMAND_ALIASES
+            .iter()
+            .filter(|alias| alias.canonical == entry.command)
+        {
+            let alias_norm = reference_intent_normalize(alias.alias);
+            if query_norm == alias_norm {
+                if 1000 > alias_score {
+                    alias_score = 1000;
+                    alias_label = Some(alias.alias.to_owned());
+                }
+            } else if reference_intent_contains_phrase(&query_norm, &alias_norm) {
+                let candidate_score = 160 + alias_norm.split_whitespace().count() as i64 * 5;
+                if candidate_score > alias_score {
+                    alias_score = candidate_score;
+                    alias_label = Some(alias.alias.to_owned());
+                }
+            }
+        }
+        if alias_score > 0 {
+            score += alias_score;
+            strong = true;
+            if matched.is_none() {
+                matched = alias_label;
+            }
+        }
+
+        let mut phrase_score: i64 = 0;
+        let mut phrase_label: Option<&'static str> = None;
+        for phrase in entry.phrases {
+            let phrase_norm = reference_intent_normalize(phrase);
+            if phrase_norm.is_empty() {
+                continue;
+            }
+            let content = reference_intent_content_tokens(&phrase_norm);
+            let content_len = content.len() as i64;
+            let candidate_score = if query_norm == phrase_norm {
+                Some(220 + content_len * 5)
+            } else if reference_intent_contains_phrase(&query_norm, &phrase_norm) {
+                Some(150 + content_len * 5)
+            } else if content.len() >= 2 && content.iter().all(|token| query_set.contains(token)) {
+                Some(40 + content_len * 5)
+            } else {
+                None
+            };
+            if let Some(candidate_score) = candidate_score {
+                if candidate_score > phrase_score {
+                    phrase_score = candidate_score;
+                    phrase_label = Some(phrase);
+                }
+            }
+        }
+        if phrase_score > 0 {
+            score += phrase_score;
+            strong = true;
+            if matched.is_none() {
+                matched = phrase_label.map(str::to_owned);
+            }
+        }
+
+        let mut keyword_tokens: std::collections::BTreeSet<String> = Default::default();
+        for keyword in entry.keywords {
+            for token in reference_intent_content_tokens(keyword) {
+                keyword_tokens.insert(token);
+            }
+        }
+        let matched_keywords = keyword_tokens
+            .iter()
+            .filter(|token| query_set.contains(*token))
+            .count();
+        score += matched_keywords as i64 * 4;
+
+        if score > 0 {
+            candidates.push(Candidate {
+                index,
+                score,
+                strong,
+                matched,
+            });
+        }
+    }
+
+    if candidates.is_empty() {
+        return Ok(build_response("unknown", Vec::new()));
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then(left.index.cmp(&right.index))
+    });
+    let top_score = candidates[0].score;
+    let selected: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|candidate| candidate.score >= 4 && candidate.score * 4 >= top_score)
+        .take(REFERENCE_INTENT_MAX_MATCHES)
+        .collect();
+    if selected.is_empty() {
+        return Ok(build_response("unknown", Vec::new()));
+    }
+    let status = if selected[0].strong || (selected.len() == 1 && selected[0].score >= 8) {
+        "matched"
+    } else {
+        "ambiguous"
+    };
+
+    let rows = reference_index_rows();
+    let mut matches: Vec<Value> = Vec::new();
+    for candidate in &selected {
+        let entry = &REFERENCE_INTENTS[candidate.index];
+        let Some(row) = rows.iter().find(|row| row.name == entry.command) else {
+            continue;
+        };
+        let example = match entry.example {
+            Some(name) => json!(name),
+            None => Value::Null,
+        };
+        let example_lookup = match entry.example {
+            Some(name) => json!({ "topic": REFERENCE_TOPIC_EXAMPLES, "name": name }),
+            None => Value::Null,
+        };
+        matches.push(json!({
+            "command": entry.command,
+            "category": row.category,
+            "purpose": row.purpose,
+            "when": entry.when,
+            "matched": candidate.matched,
+            "minimal": reference_curated_json(entry.minimal),
+            "detailLookup": { "topic": REFERENCE_TOPIC_COMMAND, "name": entry.command },
+            "example": example,
+            "exampleLookup": example_lookup,
+            "prerequisites": reference_prerequisite_values(entry.prerequisites),
+        }));
+    }
+    let status = if matches.is_empty() {
+        "unknown"
+    } else {
+        status
+    };
+    loop {
+        let response = build_response(status, matches.clone());
+        if compact_json(&response).len() <= REFERENCE_PAGE_MAX_BYTES || matches.len() <= 1 {
+            return Ok(response);
+        }
+        matches.pop();
+    }
 }
 
 /// Serve one bounded `topic=command` detail: the command's schema
@@ -1175,9 +2817,7 @@ fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, V
         && arguments.contains_key("topic")
         && arguments.contains_key("name");
     let name = match arguments.get("name") {
-        Some(Value::String(name))
-            if !name.is_empty() && name.len() <= REFERENCE_NAME_MAX_LEN =>
-        {
+        Some(Value::String(name)) if !name.is_empty() && name.len() <= REFERENCE_NAME_MAX_LEN => {
             name.clone()
         }
         _ => return Err(invalid()),
@@ -1192,7 +2832,22 @@ fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, V
 
     let rows = reference_index_rows();
     let canonical: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
-    if !canonical.iter().any(|candidate| candidate == &name) {
+    let resolved_alias = if canonical.iter().any(|candidate| candidate == &name) {
+        None
+    } else {
+        reference_command_alias(&name).filter(|alias| {
+            canonical
+                .iter()
+                .any(|candidate| candidate == alias.canonical)
+        })
+    };
+    let canonical_name = resolved_alias
+        .map(|alias| alias.canonical.to_owned())
+        .unwrap_or_else(|| name.clone());
+    if !canonical
+        .iter()
+        .any(|candidate| candidate == &canonical_name)
+    {
         let suggestion = reference_nearest_command(&name, &canonical)
             .map(Value::String)
             .unwrap_or(Value::Null);
@@ -1207,11 +2862,11 @@ fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, V
     }
     let row = rows
         .iter()
-        .find(|row| row.name == name)
+        .find(|row| row.name == canonical_name)
         .expect("canonical name came from the index rows");
     let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
         .expect("checked-in generated apply_edits schema must parse");
-    let variants = reference_command_variants(&generated, &name);
+    let variants = reference_command_variants(&generated, &canonical_name);
     let empty_defs: Map<String, Value> = Map::new();
     let defs = generated["inputSchema"]["$defs"]
         .as_object()
@@ -1220,9 +2875,18 @@ fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, V
     let defaults = reference_defaults_for(&variants);
     let related: Vec<String> = rows
         .iter()
-        .filter(|candidate| candidate.category == row.category && candidate.name != name)
+        .filter(|candidate| candidate.category == row.category && candidate.name != canonical_name)
         .map(|candidate| candidate.name.clone())
         .collect();
+    let prerequisites = reference_command_prerequisites(&canonical_name);
+    let alias = match resolved_alias {
+        Some(alias) => json!({
+            "name": alias.alias,
+            "canonical": alias.canonical,
+            "note": alias.note,
+        }),
+        None => Value::Null,
+    };
     Ok(json!({
         "ok": true,
         "topic": REFERENCE_TOPIC_COMMAND,
@@ -1234,6 +2898,8 @@ fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, V
         "defaults": defaults,
         "definitions": Value::Object(definitions),
         "related": related,
+        "alias": alias,
+        "prerequisites": prerequisites,
     }))
 }
 
@@ -1277,8 +2943,8 @@ fn reference_primitive_vertices(kind: &str) -> Vec<[f64; 3]> {
                             let corner = [sx, sy, sz];
                             let mut position = [0.0; 3];
                             for component in 0..3 {
-                                position[component] = corner[component]
-                                    * if component == axis { 0.5 } else { 0.42 };
+                                position[component] =
+                                    corner[component] * if component == axis { 0.5 } else { 0.42 };
                             }
                             vertices.push(position);
                         }
@@ -1319,8 +2985,7 @@ fn reference_primitive_vertices(kind: &str) -> Vec<[f64; 3]> {
                     0.0
                 } else {
                     -std::f64::consts::FRAC_PI_4
-                        + ring as f64 * (std::f64::consts::FRAC_PI_2)
-                            / (ring_count - 1) as f64
+                        + ring as f64 * (std::f64::consts::FRAC_PI_2) / (ring_count - 1) as f64
                 };
                 let y = latitude.sin() * 0.5;
                 let radius = latitude.cos() * 0.5;
@@ -1331,7 +2996,11 @@ fn reference_primitive_vertices(kind: &str) -> Vec<[f64; 3]> {
             vertices.push([0.0, -0.5, 0.0]);
             vertices
         }
-        "wedge" => [unit_base.as_slice(), &[[-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]][..]].concat(),
+        "wedge" => [
+            unit_base.as_slice(),
+            &[[-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]][..],
+        ]
+        .concat(),
         "pyramid" => [unit_base.as_slice(), &[[0.0, 0.5, 0.0]][..]].concat(),
         "car-body" => {
             let mut vertices = Vec::new();
@@ -1432,10 +3101,7 @@ fn reference_primitive_faces(kind: &str) -> Vec<String> {
 
 fn reference_primitive_axis_orientation(kind: &str) -> (Option<&'static str>, &'static str) {
     match kind {
-        "box" => (
-            None,
-            "centred unit cube with faces on +/-X, +/-Y and +/-Z",
-        ),
+        "box" => (None, "centred unit cube with faces on +/-X, +/-Y and +/-Z"),
         "chamfered-box" => (
             None,
             "centred unit cube with bevelled edges; major faces on +/-X, +/-Y and +/-Z",
@@ -1570,8 +3236,22 @@ fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value
 /// the canonical result shapes in `src/scripting/editDsl.ts`.
 fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
     match kind {
-        "face-paint" => vec!["kind", "revision", "faceId", "partId", "texture", "paintBounds"],
-        "part-topology" => vec!["kind", "revision", "partId", "element", "items", "nextCursor"],
+        "face-paint" => vec![
+            "kind",
+            "revision",
+            "faceId",
+            "partId",
+            "texture",
+            "paintBounds",
+        ],
+        "part-topology" => vec![
+            "kind",
+            "revision",
+            "partId",
+            "element",
+            "items",
+            "nextCursor",
+        ],
         "export-budget" => vec![
             "kind",
             "revision",
@@ -1797,16 +3477,12 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
         return Err(invalid());
     }
 
-    let catalog: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA)
-        .expect("checked-in scene tool catalog must parse");
+    let catalog: Value =
+        serde_json::from_str(SCENE_TOOLS_SCHEMA).expect("checked-in scene tool catalog must parse");
     let empty: Map<String, Value> = Map::new();
     let inspect = catalog["tools"]
         .as_array()
-        .and_then(|tools| {
-            tools
-                .iter()
-                .find(|tool| tool["name"] == INSPECT_SCENE)
-        })
+        .and_then(|tools| tools.iter().find(|tool| tool["name"] == INSPECT_SCENE))
         .expect("catalog must carry inspect_scene");
     let defs = inspect["inputSchema"]["$defs"]
         .as_object()
@@ -1827,9 +3503,7 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
                         .and_then(|text| text.strip_prefix("#/$defs/"))
                 })
                 .filter_map(|name| defs.get(name))
-                .filter_map(|definition| {
-                    definition["properties"]["kind"]["const"].as_str()
-                })
+                .filter_map(|definition| definition["properties"]["kind"]["const"].as_str())
                 .map(|kind| json!(kind))
                 .collect()
         })
@@ -1856,43 +3530,52 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
         .map(|field| json!(field))
         .collect();
 
-    let recipes: Vec<Value> = ["face-paint", "part-topology", "export-budget", "materials", "relief-pages", "changes", "geometry", "contact-graph", "lighting"]
-        .iter()
-        .filter_map(|kind| {
-            let variant = variant_of(kind)?;
-            let properties = variant["properties"].as_object()?;
-            let required_names: Vec<&str> = variant["required"]
-                .as_array()
-                .map(|fields| {
-                    fields
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .filter(|field| *field != "kind")
-                        .collect()
-                })
-                .unwrap_or_default();
-            let required: Vec<Value> =
-                required_names.iter().map(|field| json!(field)).collect();
-            let optional: Vec<Value> = properties
-                .keys()
-                .filter(|field| *field != "kind" && !required_names.contains(&field.as_str()))
-                .map(|field| json!(field))
-                .collect();
-            let fields: Map<String, Value> = properties
-                .iter()
-                .filter(|(field, _)| *field != "kind")
-                .map(|(field, schema)| (field.clone(), reference_query_field_summary(schema)))
-                .collect();
-            Some(json!({
-                "kind": kind,
-                "required": required,
-                "optional": optional,
-                "fields": Value::Object(fields),
-                "resultFields": reference_query_result_fields(kind),
-                "example": reference_query_example(kind),
-            }))
-        })
-        .collect();
+    let recipes: Vec<Value> = [
+        "face-paint",
+        "part-topology",
+        "export-budget",
+        "materials",
+        "relief-pages",
+        "changes",
+        "geometry",
+        "contact-graph",
+        "lighting",
+    ]
+    .iter()
+    .filter_map(|kind| {
+        let variant = variant_of(kind)?;
+        let properties = variant["properties"].as_object()?;
+        let required_names: Vec<&str> = variant["required"]
+            .as_array()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|field| *field != "kind")
+                    .collect()
+            })
+            .unwrap_or_default();
+        let required: Vec<Value> = required_names.iter().map(|field| json!(field)).collect();
+        let optional: Vec<Value> = properties
+            .keys()
+            .filter(|field| *field != "kind" && !required_names.contains(&field.as_str()))
+            .map(|field| json!(field))
+            .collect();
+        let fields: Map<String, Value> = properties
+            .iter()
+            .filter(|(field, _)| *field != "kind")
+            .map(|(field, schema)| (field.clone(), reference_query_field_summary(schema)))
+            .collect();
+        Some(json!({
+            "kind": kind,
+            "required": required,
+            "optional": optional,
+            "fields": Value::Object(fields),
+            "resultFields": reference_query_result_fields(kind),
+            "example": reference_query_example(kind),
+        }))
+    })
+    .collect();
 
     Ok(json!({
         "ok": true,
@@ -1931,9 +3614,7 @@ fn modeling_reference_examples(arguments: &Map<String, Value>) -> Result<Value, 
             "message": REFERENCE_INVALID_ARGUMENTS,
         })
     };
-    let keys_valid = arguments
-        .keys()
-        .all(|key| key == "topic" || key == "name")
+    let keys_valid = arguments.keys().all(|key| key == "topic" || key == "name")
         && matches!(
             arguments.get("topic"),
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_EXAMPLES
@@ -2105,6 +3786,16 @@ impl SceneServer {
                 Err(error) => tool_result(error, true),
             };
         }
+        let is_intent = matches!(
+            arguments.get("topic"),
+            Some(Value::String(topic)) if topic == REFERENCE_TOPIC_INTENT
+        );
+        if is_intent {
+            return match modeling_reference_intent(&arguments) {
+                Ok(value) => tool_result(value, false),
+                Err(error) => tool_result(error, true),
+            };
+        }
         match modeling_reference_index(&arguments) {
             Ok(value) => tool_result(value, false),
             Err(message) => tool_error("invalid-arguments", message),
@@ -2264,11 +3955,7 @@ fn bake_request(arguments: &Map<String, Value>) -> Result<(), String> {
             .all(|id| id.as_str().is_some_and(|s| !s.trim().is_empty()))
     }
     fn id_list(value: Option<&Value>) -> bool {
-        value.is_none_or(|entry| {
-            entry
-                .as_array()
-                .is_some_and(|ids| ids_ok(ids))
-        })
+        value.is_none_or(|entry| entry.as_array().is_some_and(|ids| ids_ok(ids)))
     }
     fn nonempty_id_list(value: Option<&Value>) -> bool {
         value.is_some_and(|entry| {
@@ -2291,7 +3978,9 @@ fn bake_request(arguments: &Map<String, Value>) -> Result<(), String> {
                 Some(Value::Number(number)) if number.as_f64().is_some_and(|d| d.is_finite() && d > 0.0)
             );
             let strength_ok = arguments.get("normalStrength").is_none_or(|value| {
-                value.as_f64().is_some_and(|strength| strength.is_finite() && (0.0..=4.0).contains(&strength))
+                value
+                    .as_f64()
+                    .is_some_and(|strength| strength.is_finite() && (0.0..=4.0).contains(&strength))
             });
             let receivers_ok = nonempty_id_list(arguments.get("receiverPartIds"))
                 || nonempty_id_list(arguments.get("receiverFaceIds"));
@@ -2392,10 +4081,7 @@ fn new_project_request(arguments: &Map<String, Value>) -> Result<(), String> {
 /// `{ baseRevision }` to start, plus an optional string `requestId` to
 /// poll. No path or destination fields are accepted; the editor mints
 /// request ids and decides unknown/mismatched polls.
-fn open_project_request(
-    arguments: &Map<String, Value>,
-    tool: &'static str,
-) -> Result<(), String> {
+fn open_project_request(arguments: &Map<String, Value>, tool: &'static str) -> Result<(), String> {
     let keys_ok = arguments.len() == 1 && arguments.contains_key("baseRevision")
         || arguments.len() == 2
             && arguments.contains_key("baseRevision")
@@ -2407,9 +4093,7 @@ fn open_project_request(
     );
     let valid_request_id = match arguments.get("requestId") {
         None => true,
-        Some(Value::String(request_id)) => {
-            !request_id.is_empty() && request_id.len() <= 128
-        }
+        Some(Value::String(request_id)) => !request_id.is_empty() && request_id.len() <= 128,
         Some(_) => false,
     };
     if keys_ok && valid_revision && valid_request_id {
@@ -2497,15 +4181,12 @@ fn render_projection_request(arguments: &Map<String, Value>) -> Result<(), Strin
             .is_some_and(|fov| fov.is_finite() && fov > 0.0 && fov < 180.0),
         Some(_) => false,
     };
-    let incompatible = fov.is_some()
-        && matches!(projection, Some(Value::String(p)) if p == "orthographic");
+    let incompatible =
+        fov.is_some() && matches!(projection, Some(Value::String(p)) if p == "orthographic");
     if projection_valid && fov_valid && !incompatible {
         Ok(())
     } else if incompatible {
-        Err(
-            "render_scene fovDegrees is incompatible with projection orthographic"
-                .to_owned(),
-        )
+        Err("render_scene fovDegrees is incompatible with projection orthographic".to_owned())
     } else {
         Err(
             "render_scene projection must be perspective or orthographic and fovDegrees must be a finite number > 0 and < 180"
@@ -2587,7 +4268,10 @@ fn transport_error_result(error: SceneTransportError) -> CallToolResult {
         error.code.clone(),
         modler_scene_ipc::sanitize_error_message(&error.message),
     );
-    sanitized.details = error.details.clone().and_then(|details| details.sanitized());
+    sanitized.details = error
+        .details
+        .clone()
+        .and_then(|details| details.sanitized());
     tool_result(sanitized.as_value(), true)
 }
 
@@ -2984,8 +4668,7 @@ fn export_delivery_result(value: &Value, outcome: &str) -> CallToolResult {
     let revision = value.get("revision").and_then(Value::as_u64);
     let generation = value.get("generation").and_then(Value::as_str);
     let request_id = value.get("requestId").and_then(Value::as_str);
-    let (Some(revision), Some(generation), Some(request_id)) =
-        (revision, generation, request_id)
+    let (Some(revision), Some(generation), Some(request_id)) = (revision, generation, request_id)
     else {
         return tool_error(
             codes::INCOMPATIBLE,
@@ -3001,7 +4684,10 @@ fn export_delivery_result(value: &Value, outcome: &str) -> CallToolResult {
 
     if outcome == "busy" {
         let kind = value.get("kind").and_then(Value::as_str);
-        if !matches!(kind, Some("open" | "import" | "component" | "normal-map" | "export")) {
+        if !matches!(
+            kind,
+            Some("open" | "import" | "component" | "normal-map" | "export")
+        ) {
             return tool_error(
                 codes::INCOMPATIBLE,
                 "The Modler app returned an unexpected export delivery result.",
@@ -3036,8 +4722,7 @@ fn export_delivery_result(value: &Value, outcome: &str) -> CallToolResult {
     let filename = value.get("filename").and_then(Value::as_str);
     let media_type = value.get("mediaType").and_then(Value::as_str);
     let byte_length = value.get("byteLength").and_then(Value::as_u64);
-    let (Some(filename), Some(media_type), Some(byte_length)) =
-        (filename, media_type, byte_length)
+    let (Some(filename), Some(media_type), Some(byte_length)) = (filename, media_type, byte_length)
     else {
         return tool_error(
             codes::INCOMPATIBLE,
@@ -3095,13 +4780,7 @@ fn insert_component_result(value: Value) -> CallToolResult {
     let outcome_valid = matches!(
         outcome,
         Some(
-            "pending"
-                | "inserted"
-                | "canceled"
-                | "stale"
-                | "failed"
-                | "busy"
-                | "unsupported-host"
+            "pending" | "inserted" | "canceled" | "stale" | "failed" | "busy" | "unsupported-host"
         )
     );
     if !outcome_valid || revision.is_none() || generation.is_none() {
@@ -3128,13 +4807,7 @@ fn assign_normal_map_result(value: Value) -> CallToolResult {
     let outcome_valid = matches!(
         outcome,
         Some(
-            "pending"
-                | "assigned"
-                | "canceled"
-                | "stale"
-                | "failed"
-                | "busy"
-                | "unsupported-host"
+            "pending" | "assigned" | "canceled" | "stale" | "failed" | "busy" | "unsupported-host"
         )
     );
     if !outcome_valid || revision.is_none() || generation.is_none() {
@@ -3161,13 +4834,7 @@ fn import_model_result(value: Value) -> CallToolResult {
     let outcome_valid = matches!(
         outcome,
         Some(
-            "pending"
-                | "imported"
-                | "canceled"
-                | "stale"
-                | "failed"
-                | "busy"
-                | "unsupported-host"
+            "pending" | "imported" | "canceled" | "stale" | "failed" | "busy" | "unsupported-host"
         )
     );
     if !outcome_valid || revision.is_none() || generation.is_none() {
@@ -3690,7 +5357,10 @@ mod tests {
         let schema = &bake["inputSchema"];
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("action")]);
+        assert_eq!(
+            schema["required"].as_array().unwrap(),
+            &vec![json!("action")]
+        );
         assert_eq!(
             schema["properties"]["action"]["enum"],
             json!(["start", "status", "cancel", "commit"])
@@ -3770,10 +5440,7 @@ mod tests {
             serde_json::json!({ "action": "status" }),
         ] {
             let result = server
-                .dispatch(
-                    BAKE_SURFACE_NORMALS,
-                    arguments.as_object().unwrap().clone(),
-                )
+                .dispatch(BAKE_SURFACE_NORMALS, arguments.as_object().unwrap().clone())
                 .await
                 .unwrap();
             let call = complete_result(result);
@@ -3812,11 +5479,24 @@ mod tests {
         let schema = &reference["inputSchema"];
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["required"].as_array().unwrap(), &vec![json!("topic")]);
+        assert_eq!(
+            schema["required"].as_array().unwrap(),
+            &vec![json!("topic")]
+        );
         assert_eq!(
             schema["properties"]["topic"]["enum"],
-            json!(["index", "command", "primitives", "query", "examples"])
+            json!([
+                "index",
+                "command",
+                "primitives",
+                "query",
+                "examples",
+                "intent"
+            ])
         );
+        assert_eq!(schema["properties"]["intent"]["type"], "string");
+        assert_eq!(schema["properties"]["intent"]["minLength"], json!(1));
+        assert_eq!(schema["properties"]["intent"]["maxLength"], json!(128));
         assert_eq!(schema["properties"]["name"]["type"], "string");
         assert_eq!(schema["properties"]["name"]["minLength"], json!(1));
         assert_eq!(schema["properties"]["name"]["maxLength"], json!(128));
@@ -3824,10 +5504,7 @@ mod tests {
             schema["properties"]["cursor"]["$ref"],
             "#/$defs/referenceCursor"
         );
-        assert_eq!(
-            schema["$defs"]["referenceCursor"]["maxLength"],
-            json!(128)
-        );
+        assert_eq!(schema["$defs"]["referenceCursor"]["maxLength"], json!(128));
         assert!(reference["description"]
             .as_str()
             .unwrap()
@@ -3873,18 +5550,12 @@ mod tests {
             render["inputSchema"]["properties"]["padding"]["maximum"],
             10
         );
-        assert_eq!(
-            render["inputSchema"]["properties"]["padding"]["minimum"],
-            0
-        );
+        assert_eq!(render["inputSchema"]["properties"]["padding"]["minimum"], 0);
         assert_eq!(
             render["inputSchema"]["properties"]["zoom"]["exclusiveMinimum"],
             0
         );
-        assert_eq!(
-            render["inputSchema"]["properties"]["zoom"]["maximum"],
-            1000
-        );
+        assert_eq!(render["inputSchema"]["properties"]["zoom"]["maximum"], 1000);
         assert_eq!(
             render["inputSchema"]["properties"]["view"]["enum"],
             json!(["front", "back", "left", "right", "three-quarter", "top"])
@@ -3933,10 +5604,7 @@ mod tests {
             render["inputSchema"]["properties"]["outline"]["type"],
             "boolean"
         );
-        assert!(render["description"]
-            .as_str()
-            .unwrap()
-            .contains("outline"));
+        assert!(render["description"].as_str().unwrap().contains("outline"));
         assert_eq!(
             render["inputSchema"]["properties"]["cameraId"]["type"],
             "string"
@@ -3953,18 +5621,16 @@ mod tests {
             render["inputSchema"]["properties"]["previewBatch"]["type"],
             "object"
         );
-        let preview_batch_description = render["inputSchema"]["properties"]
-            ["previewBatch"]["description"]
+        let preview_batch_description = render["inputSchema"]["properties"]["previewBatch"]
+            ["description"]
             .as_str()
             .unwrap();
         assert!(preview_batch_description.contains("add-part/create-group"));
         assert!(preview_batch_description.contains("add-part/create-group/add-mesh"));
         assert!(preview_batch_description.contains("previewDigest"));
         assert!(preview_batch_description.contains("weld-parts"));
-        assert!(preview_batch_description
-            .contains("transform-part/transform-group, additive"));
-        assert!(!preview_batch_description
-            .contains("transform-part/transform-group only"));
+        assert!(preview_batch_description.contains("transform-part/transform-group, additive"));
+        assert!(!preview_batch_description.contains("transform-part/transform-group only"));
         assert!(!preview_batch_description.contains("Pure synchronous transform,"));
         assert!(render["description"].as_str().unwrap().contains(
             "transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key"
@@ -4043,10 +5709,7 @@ mod tests {
             render["inputSchema"]["properties"]["visiblePixelTargets"]["maxItems"],
             json!(16)
         );
-        assert!(render["description"]
-            .as_str()
-            .unwrap()
-            .contains("camera"));
+        assert!(render["description"].as_str().unwrap().contains("camera"));
         let fixed_camera = &render["inputSchema"]["properties"]["camera"];
         assert_eq!(fixed_camera["type"], "object");
         assert_eq!(fixed_camera["additionalProperties"], false);
@@ -4058,14 +5721,8 @@ mod tests {
             fixed_camera["properties"]["position"]["$ref"],
             "#/$defs/vec3"
         );
-        assert_eq!(
-            fixed_camera["properties"]["target"]["$ref"],
-            "#/$defs/vec3"
-        );
-        assert_eq!(
-            fixed_camera["properties"]["up"]["$ref"],
-            "#/$defs/vec3"
-        );
+        assert_eq!(fixed_camera["properties"]["target"]["$ref"], "#/$defs/vec3");
+        assert_eq!(fixed_camera["properties"]["up"]["$ref"], "#/$defs/vec3");
         assert_eq!(
             fixed_camera["properties"]["projection"]["enum"],
             json!(["perspective", "orthographic"])
@@ -4218,10 +5875,7 @@ mod tests {
             "boolean"
         );
         let topology = &defs["partTopologyQuery"];
-        assert_eq!(
-            topology["properties"]["kind"]["const"],
-            "part-topology"
-        );
+        assert_eq!(topology["properties"]["kind"]["const"], "part-topology");
         assert_eq!(topology["additionalProperties"], false);
         assert_eq!(
             topology["required"].as_array().unwrap(),
@@ -4252,8 +5906,14 @@ mod tests {
         assert_eq!(
             parts["properties"]["fields"]["items"]["enum"],
             json!([
-                "id", "name", "parentGroupId", "position", "rotation", "scale",
-                "pivot", "bounds"
+                "id",
+                "name",
+                "parentGroupId",
+                "position",
+                "rotation",
+                "scale",
+                "pivot",
+                "bounds"
             ])
         );
         assert_eq!(
@@ -4289,14 +5949,8 @@ mod tests {
             changes["required"].as_array().unwrap(),
             &vec![json!("kind"), json!("sinceRevision")]
         );
-        assert_eq!(
-            changes["properties"]["sinceRevision"]["type"],
-            "integer"
-        );
-        assert_eq!(
-            changes["properties"]["sinceRevision"]["minimum"],
-            json!(0)
-        );
+        assert_eq!(changes["properties"]["sinceRevision"]["type"], "integer");
+        assert_eq!(changes["properties"]["sinceRevision"]["minimum"], json!(0));
         assert_eq!(
             changes["properties"]["sinceRevision"]["maximum"],
             json!(9007199254740991u64)
@@ -4316,7 +5970,10 @@ mod tests {
         let geometry = &defs["geometryQuery"];
         assert_eq!(geometry["properties"]["kind"]["const"], "geometry");
         assert_eq!(geometry["additionalProperties"], false);
-        assert_eq!(geometry["required"].as_array().unwrap(), &vec![json!("kind")]);
+        assert_eq!(
+            geometry["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
         assert_eq!(
             geometry["properties"]["groupId"]["$ref"],
             "#/$defs/referenceId"
@@ -4325,7 +5982,10 @@ mod tests {
             geometry["properties"]["partId"]["$ref"],
             "#/$defs/referenceId"
         );
-        assert_eq!(geometry["properties"]["includeDescendants"]["type"], "boolean");
+        assert_eq!(
+            geometry["properties"]["includeDescendants"]["type"],
+            "boolean"
+        );
         assert_eq!(
             geometry["properties"]["rankBy"]["enum"],
             json!(["triangles", "polygons", "vertices"])
@@ -4339,7 +5999,10 @@ mod tests {
             .unwrap()
             .contains("geometry query"));
         let export_budget = &defs["exportBudgetQuery"];
-        assert_eq!(export_budget["properties"]["kind"]["const"], "export-budget");
+        assert_eq!(
+            export_budget["properties"]["kind"]["const"],
+            "export-budget"
+        );
         assert_eq!(export_budget["additionalProperties"], false);
         assert_eq!(
             export_budget["required"].as_array().unwrap(),
@@ -4358,7 +6021,10 @@ mod tests {
             .unwrap()
             .contains("export-budget query"));
         let node_metadata = &defs["nodeMetadataQuery"];
-        assert_eq!(node_metadata["properties"]["kind"]["const"], "node-metadata");
+        assert_eq!(
+            node_metadata["properties"]["kind"]["const"],
+            "node-metadata"
+        );
         assert_eq!(node_metadata["additionalProperties"], false);
         assert_eq!(
             node_metadata["required"].as_array().unwrap(),
@@ -4594,7 +6260,10 @@ mod tests {
             .unwrap()
             .contains("instances"));
         let face_paint_query = &defs["facePaintQuery"];
-        assert_eq!(face_paint_query["properties"]["kind"]["const"], "face-paint");
+        assert_eq!(
+            face_paint_query["properties"]["kind"]["const"],
+            "face-paint"
+        );
         assert_eq!(face_paint_query["additionalProperties"], false);
         assert_eq!(
             face_paint_query["required"].as_array().unwrap(),
@@ -4707,8 +6376,7 @@ mod tests {
             .iter()
             .find(|tool| tool.name.as_ref() == INSPECT_SCENE)
             .expect("tool discovery must advertise inspect_scene");
-        let discovered_schema =
-            Value::Object((*discovered.input_schema).clone());
+        let discovered_schema = Value::Object((*discovered.input_schema).clone());
         assert_eq!(discovered_schema, *schema);
     }
 
@@ -4877,7 +6545,10 @@ mod tests {
             generate_height["properties"]["scope"]["enum"],
             json!(["page", "face", "rect"])
         );
-        assert_eq!(generate_height["properties"]["strength"]["maximum"], json!(4));
+        assert_eq!(
+            generate_height["properties"]["strength"]["maximum"],
+            json!(4)
+        );
         let draw_height = &generated_defs["drawHeightShape"];
         assert_eq!(
             draw_height["oneOf"].as_array().unwrap().len(),
@@ -4943,10 +6614,9 @@ mod tests {
         );
         assert_eq!(ambient_variants[0]["additionalProperties"], json!(false));
         assert_eq!(ambient_variants[1]["type"], json!("null"));
-        let directional_variants =
-            set_presentation["properties"]["directional"]["oneOf"]
-                .as_array()
-                .unwrap();
+        let directional_variants = set_presentation["properties"]["directional"]["oneOf"]
+            .as_array()
+            .unwrap();
         assert_eq!(
             directional_variants[0]["required"].as_array().unwrap(),
             &vec![json!("color"), json!("intensity"), json!("direction")]
@@ -4964,12 +6634,30 @@ mod tests {
             &vec![json!("cellPx"), json!("strength"), json!("bands")]
         );
         assert_eq!(grain_variants[0]["additionalProperties"], json!(false));
-        assert_eq!(grain_variants[0]["properties"]["cellPx"]["minimum"], json!(1));
-        assert_eq!(grain_variants[0]["properties"]["cellPx"]["maximum"], json!(6));
-        assert_eq!(grain_variants[0]["properties"]["strength"]["maximum"], json!(1));
-        assert_eq!(grain_variants[0]["properties"]["bands"]["type"], json!("integer"));
-        assert_eq!(grain_variants[0]["properties"]["bands"]["minimum"], json!(2));
-        assert_eq!(grain_variants[0]["properties"]["bands"]["maximum"], json!(16));
+        assert_eq!(
+            grain_variants[0]["properties"]["cellPx"]["minimum"],
+            json!(1)
+        );
+        assert_eq!(
+            grain_variants[0]["properties"]["cellPx"]["maximum"],
+            json!(6)
+        );
+        assert_eq!(
+            grain_variants[0]["properties"]["strength"]["maximum"],
+            json!(1)
+        );
+        assert_eq!(
+            grain_variants[0]["properties"]["bands"]["type"],
+            json!("integer")
+        );
+        assert_eq!(
+            grain_variants[0]["properties"]["bands"]["minimum"],
+            json!(2)
+        );
+        assert_eq!(
+            grain_variants[0]["properties"]["bands"]["maximum"],
+            json!(16)
+        );
         assert_eq!(grain_variants[1]["type"], json!("null"));
         let space_variants = set_presentation["properties"]["directionSpace"]["oneOf"]
             .as_array()
@@ -5024,10 +6712,12 @@ mod tests {
             simplify_parts["properties"]["previewRevision"]["maximum"],
             json!(9007199254740991u64)
         );
-        assert!(simplify_parts["properties"]["previewRevision"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("stale-preview"));
+        assert!(
+            simplify_parts["properties"]["previewRevision"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("stale-preview")
+        );
         let set_primitive_segments = &generated_defs["setPrimitiveSegments"];
         assert_eq!(
             set_primitive_segments["properties"]["type"]["const"],
@@ -5045,10 +6735,12 @@ mod tests {
             set_primitive_segments["properties"]["previewRevision"]["maximum"],
             json!(9007199254740991u64)
         );
-        assert!(set_primitive_segments["properties"]["previewRevision"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("stale-preview"));
+        assert!(
+            set_primitive_segments["properties"]["previewRevision"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("stale-preview")
+        );
         let move_vertices = &generated_defs["moveVertices"];
         assert_eq!(
             move_vertices["properties"]["type"]["const"],
@@ -5088,10 +6780,7 @@ mod tests {
             .unwrap()
             .contains("part-locked"));
         let pull_face = &generated_defs["pullFace"];
-        assert_eq!(
-            pull_face["properties"]["type"]["const"],
-            json!("pull-face")
-        );
+        assert_eq!(pull_face["properties"]["type"]["const"], json!("pull-face"));
         assert_eq!(
             pull_face["required"].as_array().unwrap(),
             &vec![
@@ -5142,14 +6831,8 @@ mod tests {
                 json!("axis")
             ]
         );
-        assert_eq!(
-            align_parts["properties"]["partIds"]["minItems"],
-            json!(2)
-        );
-        assert_eq!(
-            align_parts["properties"]["partIds"]["maxItems"],
-            json!(64)
-        );
+        assert_eq!(align_parts["properties"]["partIds"]["minItems"], json!(2));
+        assert_eq!(align_parts["properties"]["partIds"]["maxItems"], json!(64));
         assert_eq!(
             align_parts["properties"]["axis"]["enum"],
             json!(["x", "y", "z"])
@@ -5196,10 +6879,7 @@ mod tests {
             loft_profile["required"].as_array().unwrap(),
             &vec![json!("type"), json!("position"), json!("stations")]
         );
-        assert_eq!(
-            loft_profile["properties"]["stations"]["minItems"],
-            json!(2)
-        );
+        assert_eq!(loft_profile["properties"]["stations"]["minItems"], json!(2));
         assert_eq!(
             loft_profile["properties"]["stations"]["maxItems"],
             json!(32)
@@ -5231,11 +6911,12 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("flat")));
-        assert!(loft_profile["properties"]["capEnd"]["anyOf"][1]["properties"]["steps"]
-            ["maximum"]
-            .as_u64()
-            .unwrap()
-            == 8);
+        assert!(
+            loft_profile["properties"]["capEnd"]["anyOf"][1]["properties"]["steps"]["maximum"]
+                .as_u64()
+                .unwrap()
+                == 8
+        );
         assert!(loft_profile["description"]
             .as_str()
             .unwrap()
@@ -5287,10 +6968,7 @@ mod tests {
             set_metadata["properties"]["extras"]["oneOf"][1]["type"],
             json!("null")
         );
-        assert_eq!(
-            generated_defs["extrasRecord"]["type"],
-            json!("object")
-        );
+        assert_eq!(generated_defs["extrasRecord"]["type"], json!("object"));
         let project_uv = &generated_defs["projectUv"];
         assert_eq!(
             project_uv["properties"]["type"]["const"],
@@ -5307,10 +6985,7 @@ mod tests {
                 json!("rect")
             ]
         );
-        assert_eq!(
-            project_uv["properties"]["faceIds"]["maxItems"],
-            json!(256)
-        );
+        assert_eq!(project_uv["properties"]["faceIds"]["maxItems"], json!(256));
         assert_eq!(
             project_uv["properties"]["plane"]["enum"],
             json!(["XY", "XZ", "ZY"])
@@ -5379,10 +7054,7 @@ mod tests {
             set_asset_profile["properties"]["units"]["enum"],
             json!(["meters"])
         );
-        assert_eq!(
-            set_asset_profile["properties"]["up"]["enum"],
-            json!(["+Y"])
-        );
+        assert_eq!(set_asset_profile["properties"]["up"]["enum"], json!(["+Y"]));
         assert_eq!(
             set_asset_profile["properties"]["forward"]["enum"],
             json!(["+X", "-X", "+Z", "-Z"])
@@ -5446,7 +7118,10 @@ mod tests {
             ]
         );
         let weld_parts = &generated_defs["weldParts"];
-        assert_eq!(weld_parts["properties"]["type"]["const"], json!("weld-parts"));
+        assert_eq!(
+            weld_parts["properties"]["type"]["const"],
+            json!("weld-parts")
+        );
         assert_eq!(
             weld_parts["required"].as_array().unwrap(),
             &vec![json!("type"), json!("partIds"), json!("destinationId")]
@@ -5455,10 +7130,7 @@ mod tests {
             weld_parts["properties"]["destinationId"]["$ref"],
             json!("#/$defs/referenceId")
         );
-        assert_eq!(
-            weld_parts["properties"]["partIds"]["minItems"],
-            json!(1)
-        );
+        assert_eq!(weld_parts["properties"]["partIds"]["minItems"], json!(1));
         assert!(weld_parts["description"]
             .as_str()
             .unwrap()
@@ -5617,7 +7289,10 @@ mod tests {
             scatter_parts["properties"]["idPrefix"]["$ref"],
             json!("#/$defs/stableId")
         );
-        assert_eq!(scatter_parts["properties"]["seed"]["type"], json!("integer"));
+        assert_eq!(
+            scatter_parts["properties"]["seed"]["type"],
+            json!("integer")
+        );
         assert_eq!(scatter_parts["properties"]["seed"]["minimum"], json!(0));
         assert_eq!(
             scatter_parts["properties"]["seed"]["maximum"],
@@ -5631,10 +7306,7 @@ mod tests {
             scatter_parts["properties"]["bounds"]["properties"]["max"]["$ref"],
             json!("#/$defs/vec3")
         );
-        assert_eq!(
-            scatter_parts["properties"]["count"]["maximum"],
-            json!(256)
-        );
+        assert_eq!(scatter_parts["properties"]["count"]["maximum"], json!(256));
         assert_eq!(
             scatter_parts["properties"]["exclusions"]["maxItems"],
             json!(32)
@@ -5681,17 +7353,23 @@ mod tests {
             create_arc["properties"]["spanDegrees"]["maximum"],
             json!(360)
         );
-        assert_eq!(create_arc["properties"]["arcSegments"]["maximum"], json!(256));
-        assert_eq!(create_arc["properties"]["tubeSegments"]["minimum"], json!(3));
-        assert_eq!(create_arc["properties"]["tubeSegments"]["maximum"], json!(64));
+        assert_eq!(
+            create_arc["properties"]["arcSegments"]["maximum"],
+            json!(256)
+        );
+        assert_eq!(
+            create_arc["properties"]["tubeSegments"]["minimum"],
+            json!(3)
+        );
+        assert_eq!(
+            create_arc["properties"]["tubeSegments"]["maximum"],
+            json!(64)
+        );
         assert!(create_arc["description"]
             .as_str()
             .unwrap()
             .contains("expansion-budget-exceeded"));
-        assert!(create_arc["description"]
-            .as_str()
-            .unwrap()
-            .contains("seam"));
+        assert!(create_arc["description"].as_str().unwrap().contains("seam"));
 
         let lathe_profile = &generated_defs["latheProfile"];
         assert_eq!(
@@ -5711,18 +7389,12 @@ mod tests {
             lathe_profile["properties"]["position"]["$ref"],
             json!("#/$defs/vec3")
         );
-        assert_eq!(
-            lathe_profile["properties"]["segments"]["minimum"],
-            json!(3)
-        );
+        assert_eq!(lathe_profile["properties"]["segments"]["minimum"], json!(3));
         assert_eq!(
             lathe_profile["properties"]["segments"]["maximum"],
             json!(256)
         );
-        assert_eq!(
-            lathe_profile["properties"]["profile"]["minItems"],
-            json!(2)
-        );
+        assert_eq!(lathe_profile["properties"]["profile"]["minItems"], json!(2));
         assert_eq!(
             lathe_profile["properties"]["profile"]["maxItems"],
             json!(64)
@@ -5754,18 +7426,9 @@ mod tests {
             sweep_profile["properties"]["position"]["$ref"],
             json!("#/$defs/vec3")
         );
-        assert_eq!(
-            sweep_profile["properties"]["path"]["minItems"],
-            json!(2)
-        );
-        assert_eq!(
-            sweep_profile["properties"]["path"]["maxItems"],
-            json!(64)
-        );
-        assert_eq!(
-            sweep_profile["properties"]["section"]["minItems"],
-            json!(3)
-        );
+        assert_eq!(sweep_profile["properties"]["path"]["minItems"], json!(2));
+        assert_eq!(sweep_profile["properties"]["path"]["maxItems"], json!(64));
+        assert_eq!(sweep_profile["properties"]["section"]["minItems"], json!(3));
         assert_eq!(
             sweep_profile["properties"]["section"]["maxItems"],
             json!(32)
@@ -5816,8 +7479,7 @@ mod tests {
             .iter()
             .find(|tool| tool.name.as_ref() == APPLY_EDITS)
             .expect("tool discovery must advertise apply_edits");
-        let discovered_schema =
-            Value::Object((*discovered_apply.input_schema).clone());
+        let discovered_schema = Value::Object((*discovered_apply.input_schema).clone());
         assert_eq!(
             discovered_schema, *generated_schema,
             "discovered apply_edits schema must match the generated schema"
@@ -5878,14 +7540,9 @@ mod tests {
             "commands": [{ "type": "delete-part", "partId": "part-b" }]
         });
 
-        let result = server
-            .apply_value(batch.as_object().unwrap().clone())
-            .await;
+        let result = server.apply_value(batch.as_object().unwrap().clone()).await;
 
-        assert_eq!(
-            transport.batch.lock().unwrap().as_ref(),
-            Some(&batch)
-        );
+        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&batch));
         assert_eq!(result.is_error, Some(false));
     }
 
@@ -5946,7 +7603,10 @@ mod tests {
             },
         }));
         assert_eq!(framed.is_error, Some(false));
-        assert_eq!(structured(&framed)["framing"]["center"], json!([1.0, 2.0, 3.0]));
+        assert_eq!(
+            structured(&framed)["framing"]["center"],
+            json!([1.0, 2.0, 3.0])
+        );
         assert_eq!(structured(&framed)["framing"]["distance"], json!(9.5));
 
         let malformed = render_result(json!({
@@ -7154,11 +8814,7 @@ mod tests {
         assert_eq!(mode["type"], "string");
         assert_eq!(
             mode["enum"],
-            json!([
-                "model-with-animations",
-                "model-only",
-                "animation-library"
-            ])
+            json!(["model-with-animations", "model-only", "animation-library"])
         );
         let clip_ids = &properties["clipIds"];
         assert_eq!(clip_ids["type"], "array");
@@ -7180,8 +8836,7 @@ mod tests {
             .iter()
             .find(|tool| tool.name.as_ref() == EXPORT_SCENE)
             .expect("tool discovery must advertise export_scene");
-        let discovered_schema =
-            Value::Object((*discovered.input_schema).clone());
+        let discovered_schema = Value::Object((*discovered.input_schema).clone());
         assert_eq!(discovered_schema, *schema);
     }
 
@@ -7348,10 +9003,7 @@ mod tests {
     #[test]
     fn transport_errors_never_surface_secret_laden_messages() {
         let secret = "failure at /Users/example-user/secret-token-xyz\u{1}value";
-        let result = transport_error_result(SceneTransportError::new(
-            "invalid-arguments",
-            secret,
-        ));
+        let result = transport_error_result(SceneTransportError::new("invalid-arguments", secret));
         assert_eq!(result.is_error, Some(true));
         let value = structured(&result).clone();
         assert_eq!(value["code"], "invalid-arguments");
@@ -7442,16 +9094,10 @@ mod tests {
                 "cursor": { "revision": 7, "offset": 64 }
             }),
         ] {
-            let arguments = Map::from_iter([(
-                "query".to_owned(),
-                query.clone(),
-            )]);
+            let arguments = Map::from_iter([("query".to_owned(), query.clone())]);
             let result = server.inspect_value(arguments).await;
             assert_eq!(result.is_error, Some(false));
-            assert_eq!(
-                *transport.query.lock().unwrap(),
-                Some(Some(query))
-            );
+            assert_eq!(*transport.query.lock().unwrap(), Some(Some(query)));
         }
     }
 
@@ -7601,7 +9247,10 @@ mod tests {
                     purpose, "Applies the edit command.",
                     "row purpose is the unclassified fallback: {row}"
                 );
-                assert!(!purpose.contains('\n'), "row purpose must be one line: {row}");
+                assert!(
+                    !purpose.contains('\n'),
+                    "row purpose must be one line: {row}"
+                );
                 names.push(row["name"].as_str().unwrap().to_owned());
             }
             match &page["nextCursor"] {
@@ -7619,7 +9268,10 @@ mod tests {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let first = complete_result(
             server
-                .dispatch("get_modeling_reference", json!({ "topic": "index" }).as_object().unwrap().clone())
+                .dispatch(
+                    "get_modeling_reference",
+                    json!({ "topic": "index" }).as_object().unwrap().clone(),
+                )
                 .await
                 .expect("index first page must dispatch"),
         );
@@ -7706,11 +9358,8 @@ mod tests {
     async fn modeling_reference_command_describes_add_part_and_draw_face_shape() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
 
-        let add = reference_command(
-            &server,
-            json!({ "topic": "command", "name": "add-part" }),
-        )
-        .await;
+        let add =
+            reference_command(&server, json!({ "topic": "command", "name": "add-part" })).await;
         assert_eq!(add.is_error, Some(false));
         let add = structured(&add).clone();
         assert_eq!(add["ok"], true);
@@ -7727,7 +9376,17 @@ mod tests {
         let properties = &variants[0]["properties"];
         assert_eq!(
             properties["primitive"]["enum"],
-            json!(["box", "chamfered-box", "plane", "cylinder", "tube", "sphere", "wedge", "pyramid", "car-body"])
+            json!([
+                "box",
+                "chamfered-box",
+                "plane",
+                "cylinder",
+                "tube",
+                "sphere",
+                "wedge",
+                "pyramid",
+                "car-body"
+            ])
         );
         assert_eq!(properties["segments"]["enum"], json!([8, 16, 32]));
         let defaults = add["defaults"].as_array().unwrap();
@@ -7758,13 +9417,29 @@ mod tests {
         let draw = structured(&draw).clone();
         assert_eq!(draw["name"], "draw-face-shape");
         let variants = draw["variants"].as_array().unwrap();
-        assert_eq!(variants.len(), 2, "both coordinate spaces must be described");
+        assert_eq!(
+            variants.len(),
+            2,
+            "both coordinate spaces must be described"
+        );
         assert_eq!(variants[0]["properties"]["space"]["const"], "image");
-        assert_eq!(variants[0]["properties"]["start"]["$ref"], "#/$defs/imagePoint");
-        assert_eq!(variants[0]["properties"]["end"]["$ref"], "#/$defs/imagePoint");
+        assert_eq!(
+            variants[0]["properties"]["start"]["$ref"],
+            "#/$defs/imagePoint"
+        );
+        assert_eq!(
+            variants[0]["properties"]["end"]["$ref"],
+            "#/$defs/imagePoint"
+        );
         assert_eq!(variants[1]["properties"]["space"]["const"], "face");
-        assert_eq!(variants[1]["properties"]["start"]["$ref"], "#/$defs/facePoint");
-        assert_eq!(variants[1]["properties"]["end"]["$ref"], "#/$defs/facePoint");
+        assert_eq!(
+            variants[1]["properties"]["start"]["$ref"],
+            "#/$defs/facePoint"
+        );
+        assert_eq!(
+            variants[1]["properties"]["end"]["$ref"],
+            "#/$defs/facePoint"
+        );
         let image_required = variants[0]["required"].as_array().unwrap();
         let face_required = variants[1]["required"].as_array().unwrap();
         assert!(!image_required.contains(&json!("space")));
@@ -7781,7 +9456,10 @@ mod tests {
         );
         let definitions = draw["definitions"].as_object().unwrap();
         for key in ["imagePoint", "facePoint", "color", "referenceId"] {
-            assert!(definitions.contains_key(key), "draw-face-shape resolves {key}");
+            assert!(
+                definitions.contains_key(key),
+                "draw-face-shape resolves {key}"
+            );
         }
         assert!(
             !definitions.contains_key("vec3"),
@@ -7796,11 +9474,8 @@ mod tests {
     #[tokio::test]
     async fn modeling_reference_command_unknown_name_suggests_nearest_without_echoing() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
-        let near = reference_command(
-            &server,
-            json!({ "topic": "command", "name": "add-prt" }),
-        )
-        .await;
+        let near =
+            reference_command(&server, json!({ "topic": "command", "name": "add-prt" })).await;
         assert_eq!(near.is_error, Some(true));
         let near_value = structured(&near).clone();
         assert_eq!(near_value["code"], "unknown-command");
@@ -7811,11 +9486,7 @@ mod tests {
         );
 
         let secret = "/Users/example-user/secret-token-xyz";
-        let far = reference_command(
-            &server,
-            json!({ "topic": "command", "name": secret }),
-        )
-        .await;
+        let far = reference_command(&server, json!({ "topic": "command", "name": secret })).await;
         assert_eq!(far.is_error, Some(true));
         let far_value = structured(&far).clone();
         assert_eq!(far_value["code"], "unknown-command");
@@ -7836,11 +9507,8 @@ mod tests {
             .collect();
         let server = SceneServer::new(Arc::new(DetachedTransport));
         for name in &canonical {
-            let result = reference_command(
-                &server,
-                json!({ "topic": "command", "name": name }),
-            )
-            .await;
+            let result =
+                reference_command(&server, json!({ "topic": "command", "name": name })).await;
             assert_eq!(result.is_error, Some(false), "command {name}");
             let value = structured(&result).clone();
             assert_eq!(value["name"], json!(name));
@@ -7892,14 +9560,14 @@ mod tests {
             assert!(text.contains(guidance), "reference carries {guidance}");
         }
         // The torus pointer stays in the command reference.
-        let arc = reference_command(
-            &server,
-            json!({ "topic": "command", "name": "create-arc" }),
-        )
-        .await;
+        let arc =
+            reference_command(&server, json!({ "topic": "command", "name": "create-arc" })).await;
         assert_eq!(arc.is_error, Some(false));
         let arc_text = compact_json(&structured(&arc));
-        assert!(arc_text.contains("spanDegrees"), "create-arc reference published");
+        assert!(
+            arc_text.contains("spanDegrees"),
+            "create-arc reference published"
+        );
     }
 
     #[tokio::test]
@@ -8032,7 +9700,10 @@ mod tests {
             .iter()
             .map(|entry| entry["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, kinds, "one entry per native primitive kind, in order");
+        assert_eq!(
+            names, kinds,
+            "one entry per native primitive kind, in order"
+        );
 
         for kind in ["cylinder", "wedge", "plane", "car-body", "pyramid"] {
             let entry = primitives
@@ -8080,7 +9751,14 @@ mod tests {
         assert!(faces_of("wedge").contains(&"slope".to_owned()));
         assert!(faces_of("pyramid").contains(&"front".to_owned()));
         let car_faces = faces_of("car-body");
-        for face in ["front", "hood", "roof", "windshield", "rear-window", "front-bottom"] {
+        for face in [
+            "front",
+            "hood",
+            "roof",
+            "windshield",
+            "rear-window",
+            "front-bottom",
+        ] {
             assert!(car_faces.contains(&face.to_owned()), "car-body face {face}");
         }
 
@@ -8097,7 +9775,11 @@ mod tests {
             .iter()
             .filter(|face| face.starts_with("side-"))
             .collect();
-        assert_eq!(side_faces.len(), 8, "octagonal default has eight side faces");
+        assert_eq!(
+            side_faces.len(),
+            8,
+            "octagonal default has eight side faces"
+        );
         let ring_positions: std::collections::BTreeSet<(i64, i64)> =
             expected_primitive_vertices("cylinder")
                 .iter()
@@ -8172,12 +9854,10 @@ mod tests {
             .map(|field| field.as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(scope_fields, ["groupId", "partId", "includeDescendants"]);
-        assert!(
-            value["cursorScope"]["note"]
-                .as_str()
-                .unwrap()
-                .contains("nextCursor")
-        );
+        assert!(value["cursorScope"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("nextCursor"));
 
         let available: Vec<&str> = value["availableKinds"]
             .as_array()
@@ -8189,8 +9869,20 @@ mod tests {
             available.len() >= 6,
             "availableKinds must list catalog inspection variants: {available:?}"
         );
-        for expected in ["face-paint", "part-topology", "export-budget", "materials", "changes", "geometry", "contact-graph", "lighting"] {
-            assert!(available.contains(&expected), "availableKinds contains {expected}");
+        for expected in [
+            "face-paint",
+            "part-topology",
+            "export-budget",
+            "materials",
+            "changes",
+            "geometry",
+            "contact-graph",
+            "lighting",
+        ] {
+            assert!(
+                available.contains(&expected),
+                "availableKinds contains {expected}"
+            );
         }
 
         let recipes = value["recipes"].as_array().unwrap();
@@ -8200,7 +9892,17 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["face-paint", "part-topology", "export-budget", "materials", "relief-pages", "changes", "geometry", "contact-graph", "lighting"]
+            [
+                "face-paint",
+                "part-topology",
+                "export-budget",
+                "materials",
+                "relief-pages",
+                "changes",
+                "geometry",
+                "contact-graph",
+                "lighting"
+            ]
         );
 
         for recipe in recipes {
@@ -8229,23 +9931,31 @@ mod tests {
                 .collect();
             for field in &optional {
                 assert!(properties.contains_key(*field), "{kind} optional {field}");
-                assert!(!required.contains(field), "{kind} optional {field} required");
+                assert!(
+                    !required.contains(field),
+                    "{kind} optional {field} required"
+                );
             }
             for field in properties.keys() {
                 if field == "kind" {
                     continue;
                 }
                 assert!(
-                    required.contains(&field.as_str())
-                        || optional.contains(&field.as_str()),
+                    required.contains(&field.as_str()) || optional.contains(&field.as_str()),
                     "{kind} field {field} classified"
                 );
-                assert!(recipe["fields"][field].is_object(), "{kind} field {field} summary");
+                assert!(
+                    recipe["fields"][field].is_object(),
+                    "{kind} field {field} summary"
+                );
             }
             // Every published example query must validate against the
             // catalog variant: known fields only, never a `limit` field.
             let example_query = recipe["example"]["query"].as_object().unwrap();
-            assert!(!example_query.contains_key("limit"), "{kind} example has no limit");
+            assert!(
+                !example_query.contains_key("limit"),
+                "{kind} example has no limit"
+            );
             for field in example_query.keys() {
                 assert!(
                     properties.contains_key(field),
@@ -8474,7 +10184,10 @@ mod tests {
         );
         assert_eq!(applied.is_error, Some(false));
         let recorded = transport.batch.lock().unwrap().clone().unwrap();
-        assert_eq!(recorded, batch, "transport executes the fetched batch verbatim");
+        assert_eq!(
+            recorded, batch,
+            "transport executes the fetched batch verbatim"
+        );
     }
 
     #[tokio::test]
@@ -8607,11 +10320,8 @@ mod tests {
         let mut seen: Vec<String> = Vec::new();
         for shape in shapes {
             let name = format!("gallery-{shape}");
-            let fetched = reference_command(
-                &server,
-                json!({ "topic": "examples", "name": name }),
-            )
-            .await;
+            let fetched =
+                reference_command(&server, json!({ "topic": "examples", "name": name })).await;
             assert_eq!(fetched.is_error, Some(false), "{name}");
             let example = structured(&fetched).clone();
             assert_eq!(example["name"], name);
@@ -8660,11 +10370,8 @@ mod tests {
             ("unlit-bolts", "example-bolt-metal", "unlit"),
             ("translucent-glass", "example-glass", "alphaMode"),
         ] {
-            let fetched = reference_command(
-                &server,
-                json!({ "topic": "examples", "name": name }),
-            )
-            .await;
+            let fetched =
+                reference_command(&server, json!({ "topic": "examples", "name": name })).await;
             assert_eq!(fetched.is_error, Some(false), "{name}");
             let example = structured(&fetched).clone();
             assert_eq!(example["name"], name);
@@ -8674,13 +10381,20 @@ mod tests {
                 .iter()
                 .map(|command| command["type"].as_str().unwrap())
                 .collect();
-            assert_eq!(types, ["add-part", "create-material", "assign-material"], "{name}");
+            assert_eq!(
+                types,
+                ["add-part", "create-material", "assign-material"],
+                "{name}"
+            );
             let create = commands
                 .iter()
                 .find(|command| command["type"] == "create-material")
                 .unwrap();
             assert_eq!(create["materialId"], material_id, "{name}");
-            assert!(create.get(field).is_some_and(|value| !value.is_null()), "{name}");
+            assert!(
+                create.get(field).is_some_and(|value| !value.is_null()),
+                "{name}"
+            );
             let assign = commands
                 .iter()
                 .find(|command| command["type"] == "assign-material")
@@ -8739,11 +10453,8 @@ mod tests {
             .map(|example| example["name"].as_str().unwrap().to_owned())
             .collect();
         for name in &names {
-            let fetched = reference_command(
-                &server,
-                json!({ "topic": "examples", "name": name }),
-            )
-            .await;
+            let fetched =
+                reference_command(&server, json!({ "topic": "examples", "name": name })).await;
             assert_eq!(fetched.is_error, Some(false), "example {name}");
             let value = structured(&fetched).clone();
             assert!(
@@ -8752,7 +10463,541 @@ mod tests {
             );
             for command in value["batch"]["commands"].as_array().unwrap() {
                 let kind = command["type"].as_str().unwrap();
-                assert!(canonical.contains(kind), "example {name} command {kind} canonical");
+                assert!(
+                    canonical.contains(kind),
+                    "example {name} command {kind} canonical"
+                );
+            }
+        }
+    }
+
+    fn reference_test_value_matches(
+        value: &Value,
+        schema: &Value,
+        defs: &Map<String, Value>,
+        depth: usize,
+    ) -> bool {
+        if depth > 40 {
+            return false;
+        }
+        let Some(object) = schema.as_object() else {
+            return true;
+        };
+        if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+            let Some(name) = reference.strip_prefix("#/$defs/") else {
+                return false;
+            };
+            return defs.get(name).is_some_and(|definition| {
+                reference_test_value_matches(value, definition, defs, depth + 1)
+            });
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(variants) = object.get(key).and_then(Value::as_array) {
+                if !variants
+                    .iter()
+                    .any(|variant| reference_test_value_matches(value, variant, defs, depth + 1))
+                {
+                    return false;
+                }
+            }
+        }
+        if let Some(negative) = object.get("not") {
+            if reference_test_value_matches(value, negative, defs, depth + 1) {
+                return false;
+            }
+        }
+        if let Some(constant) = object.get("const") {
+            if value != constant {
+                return false;
+            }
+        }
+        if let Some(allowed) = object.get("enum").and_then(Value::as_array) {
+            if !allowed.iter().any(|entry| entry == value) {
+                return false;
+            }
+        }
+        let type_name = object.get("type").and_then(Value::as_str);
+        let has_properties = object.contains_key("properties");
+        if type_name == Some("object") || (type_name.is_none() && has_properties) {
+            let Some(map) = value.as_object() else {
+                return false;
+            };
+            if let Some(required) = object.get("required").and_then(Value::as_array) {
+                if required
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|field| !map.contains_key(field))
+                {
+                    return false;
+                }
+            }
+            let properties = object.get("properties").and_then(Value::as_object);
+            for (key, item) in map {
+                if let Some(property_schema) = properties.and_then(|props| props.get(key)) {
+                    if !reference_test_value_matches(item, property_schema, defs, depth + 1) {
+                        return false;
+                    }
+                } else if object.get("additionalProperties") == Some(&json!(false)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        match type_name {
+            Some("array") => {
+                let Some(items) = value.as_array() else {
+                    return false;
+                };
+                if let Some(minimum) = object.get("minItems").and_then(Value::as_u64) {
+                    if items.len() < minimum as usize {
+                        return false;
+                    }
+                }
+                if let Some(maximum) = object.get("maxItems").and_then(Value::as_u64) {
+                    if items.len() > maximum as usize {
+                        return false;
+                    }
+                }
+                if let Some(item_schema) = object.get("items") {
+                    return items.iter().all(|item| {
+                        reference_test_value_matches(item, item_schema, defs, depth + 1)
+                    });
+                }
+                true
+            }
+            Some("string") => {
+                let Some(text) = value.as_str() else {
+                    return false;
+                };
+                if let Some(minimum) = object.get("minLength").and_then(Value::as_u64) {
+                    if text.chars().count() < minimum as usize {
+                        return false;
+                    }
+                }
+                if let Some(maximum) = object.get("maxLength").and_then(Value::as_u64) {
+                    if text.chars().count() > maximum as usize {
+                        return false;
+                    }
+                }
+                true
+            }
+            Some("integer") => {
+                let Some(number) = value.as_f64() else {
+                    return false;
+                };
+                if !number.is_finite() || number.fract() != 0.0 {
+                    return false;
+                }
+                if let Some(minimum) = object.get("minimum").and_then(Value::as_f64) {
+                    if number < minimum {
+                        return false;
+                    }
+                }
+                if let Some(maximum) = object.get("maximum").and_then(Value::as_f64) {
+                    if number > maximum {
+                        return false;
+                    }
+                }
+                true
+            }
+            Some("number") => {
+                let Some(number) = value.as_f64() else {
+                    return false;
+                };
+                if !number.is_finite() {
+                    return false;
+                }
+                if let Some(minimum) = object.get("minimum").and_then(Value::as_f64) {
+                    if number < minimum {
+                        return false;
+                    }
+                }
+                if let Some(maximum) = object.get("maximum").and_then(Value::as_f64) {
+                    if number > maximum {
+                        return false;
+                    }
+                }
+                if let Some(minimum) = object.get("exclusiveMinimum").and_then(Value::as_f64) {
+                    if number <= minimum {
+                        return false;
+                    }
+                }
+                true
+            }
+            Some("boolean") => value.is_boolean(),
+            Some(_) => true,
+            None => true,
+        }
+    }
+
+    fn reference_test_command_matches(generated: &Value, minimal: &Value) -> bool {
+        let Some(command) = minimal.get("type").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(defs) = generated["inputSchema"]["$defs"].as_object() else {
+            return false;
+        };
+        let mut candidates: Vec<&Value> = Vec::new();
+        for definition in defs.values() {
+            if definition["properties"]["type"]["const"].as_str() == Some(command) {
+                candidates.push(definition);
+            }
+            if let Some(one_of) = definition["oneOf"].as_array() {
+                let matching: Vec<&Value> = one_of
+                    .iter()
+                    .filter(|variant| {
+                        variant["properties"]["type"]["const"].as_str() == Some(command)
+                    })
+                    .collect();
+                if !matching.is_empty() && matching.len() == one_of.len() {
+                    candidates.extend(matching);
+                }
+            }
+        }
+        candidates
+            .iter()
+            .any(|candidate| reference_test_value_matches(minimal, candidate, defs, 0))
+    }
+
+    #[test]
+    fn modeling_reference_intent_catalog_is_canonical_and_minimal_commands_validate() {
+        let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA).unwrap();
+        let canonical: std::collections::BTreeSet<String> = generated["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| command.as_str().unwrap().to_owned())
+            .collect();
+        let registry = json_of(MODELING_EXAMPLES_REGISTRY);
+        let example_names: std::collections::BTreeSet<String> = registry["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|example| example["name"].as_str().unwrap().to_owned())
+            .collect();
+        for alias in REFERENCE_COMMAND_ALIASES {
+            assert!(
+                canonical.contains(alias.canonical),
+                "alias {} targets canonical command {}",
+                alias.alias,
+                alias.canonical
+            );
+            assert_ne!(alias.alias, alias.canonical);
+            assert!(
+                !alias.note.trim().is_empty(),
+                "alias {} needs a note",
+                alias.alias
+            );
+        }
+        for entry in REFERENCE_INTENTS {
+            assert!(
+                canonical.contains(entry.command),
+                "intent command {} must be canonical",
+                entry.command
+            );
+            assert!(!entry.phrases.is_empty(), "{} needs phrases", entry.command);
+            assert!(
+                !entry.keywords.is_empty(),
+                "{} needs keywords",
+                entry.command
+            );
+            assert!(
+                !entry.when.trim().is_empty(),
+                "{} needs when guidance",
+                entry.command
+            );
+            if let Some(example) = entry.example {
+                assert!(
+                    example_names.contains(example),
+                    "{} example {example} must exist in the registry",
+                    entry.command
+                );
+            }
+            let minimal = reference_curated_json(entry.minimal);
+            assert_eq!(minimal["type"], json!(entry.command));
+            assert!(
+                reference_test_command_matches(&generated, &minimal),
+                "{} minimal command must validate against the generated schema: {minimal}",
+                entry.command
+            );
+            for prerequisite in entry.prerequisites {
+                assert!(
+                    canonical.contains(prerequisite.command),
+                    "{} prerequisite {} must be canonical",
+                    entry.command,
+                    prerequisite.command
+                );
+                let minimal = reference_curated_json(prerequisite.minimal);
+                assert_eq!(minimal["type"], json!(prerequisite.command));
+                assert!(
+                    reference_test_command_matches(&generated, &minimal),
+                    "{} prerequisite minimal command must validate: {minimal}",
+                    entry.command
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_intent_routes_curated_phrases_offline() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+
+        let roof = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "put a roof on a building" }),
+        )
+        .await;
+        assert_eq!(roof.is_error, Some(false));
+        let roof_value = structured(&roof).clone();
+        assert_eq!(roof_value["ok"], true);
+        assert_eq!(roof_value["topic"], "intent");
+        assert_eq!(roof_value["status"], "matched");
+        assert!(
+            compact_json(&roof_value).len() <= 16 * 1024,
+            "intent response exceeds the 16 KiB bound"
+        );
+        let roof_matches = roof_value["matches"].as_array().unwrap();
+        assert!(!roof_matches.is_empty() && roof_matches.len() <= 4);
+        assert_eq!(roof_matches[0]["command"], "place-on-face");
+        assert_eq!(roof_matches[0]["minimal"]["type"], "place-on-face");
+        assert_eq!(
+            roof_matches[0]["detailLookup"],
+            json!({ "topic": "command", "name": "place-on-face" })
+        );
+        assert!(!roof_matches[0]["when"].as_str().unwrap().trim().is_empty());
+
+        let row = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "make a row" }),
+        )
+        .await;
+        assert_eq!(row.is_error, Some(false));
+        let row_value = structured(&row).clone();
+        assert_eq!(row_value["status"], "matched");
+        let row_matches = row_value["matches"].as_array().unwrap();
+        assert!(row_matches.len() <= 4);
+        assert_eq!(row_matches[0]["command"], "linear-array");
+        assert_eq!(row_matches[0]["minimal"]["type"], "linear-array");
+        assert_eq!(row_matches[0]["example"], "linear-array-row");
+        assert_eq!(
+            row_matches[0]["exampleLookup"],
+            json!({ "topic": "examples", "name": "linear-array-row" })
+        );
+        assert!(
+            compact_json(&row_value).len() <= 16 * 1024,
+            "intent response exceeds the 16 KiB bound"
+        );
+
+        let spin = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "spin a group" }),
+        )
+        .await;
+        assert_eq!(spin.is_error, Some(false));
+        let spin_value = structured(&spin).clone();
+        assert_eq!(spin_value["status"], "matched");
+        let spin_matches = spin_value["matches"].as_array().unwrap();
+        let spin_commands: Vec<&str> = spin_matches
+            .iter()
+            .map(|entry| entry["command"].as_str().unwrap())
+            .collect();
+        assert!(
+            spin_commands
+                .iter()
+                .any(|command| matches!(*command, "rotate-group" | "transform-group")),
+            "spin must offer a static choice: {spin_commands:?}"
+        );
+        assert!(
+            spin_commands.contains(&"animate-rotation"),
+            "spin must offer an animated choice: {spin_commands:?}"
+        );
+        for entry in spin_matches {
+            assert_eq!(entry["minimal"]["type"], entry["command"]);
+            assert_eq!(
+                entry["detailLookup"]["topic"], "command",
+                "every hit has a direct detail lookup"
+            );
+        }
+        let animated = spin_matches
+            .iter()
+            .find(|entry| entry["command"] == "animate-rotation")
+            .unwrap();
+        assert_eq!(animated["example"], "rotate-child-group");
+        let prerequisites = animated["prerequisites"].as_array().unwrap();
+        assert!(prerequisites
+            .iter()
+            .any(|prerequisite| prerequisite["command"] == "create-clip"));
+        assert!(
+            compact_json(&spin_value).len() <= 16 * 1024,
+            "intent response exceeds the 16 KiB bound"
+        );
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_command_aliases_resolve_and_include_paint_prerequisites() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        for (alias, canonical) in [
+            ("add-box", "add-part"),
+            ("move-part", "transform-part"),
+            ("rotate-part", "rotate-node"),
+            ("paint-face", "fill-face"),
+        ] {
+            let detail =
+                reference_command(&server, json!({ "topic": "command", "name": alias })).await;
+            assert_eq!(detail.is_error, Some(false), "alias {alias}");
+            let value = structured(&detail).clone();
+            assert_eq!(value["name"], canonical, "alias {alias}");
+            assert_eq!(value["alias"]["name"], alias);
+            assert_eq!(value["alias"]["canonical"], canonical);
+            assert!(!value["alias"]["note"].as_str().unwrap().trim().is_empty());
+            assert!(
+                compact_json(&value).len() <= 16 * 1024,
+                "alias detail {alias} exceeds the 16 KiB bound"
+            );
+
+            let intent =
+                reference_command(&server, json!({ "topic": "intent", "intent": alias })).await;
+            assert_eq!(intent.is_error, Some(false), "intent alias {alias}");
+            let value = structured(&intent).clone();
+            let matches = value["matches"].as_array().unwrap();
+            assert_eq!(matches[0]["command"], canonical, "intent alias {alias}");
+            assert_eq!(matches[0]["minimal"]["type"], canonical);
+        }
+
+        let paint =
+            reference_command(&server, json!({ "topic": "command", "name": "paint-face" })).await;
+        let paint_text = compact_json(structured(&paint));
+        assert!(paint_text.contains("make-face-paintable"), "{paint_text}");
+        assert!(paint_text.contains("prerequisites"), "{paint_text}");
+        let paint_value = structured(&paint).clone();
+        let prerequisites = paint_value["prerequisites"].as_array().unwrap();
+        assert!(prerequisites
+            .iter()
+            .any(|entry| entry["command"] == "make-face-paintable"
+                && entry["minimal"]["type"] == "make-face-paintable"));
+
+        let intent = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "paint-face" }),
+        )
+        .await;
+        let intent_value = structured(&intent).clone();
+        let fill = &intent_value["matches"][0];
+        assert_eq!(fill["command"], "fill-face");
+        assert!(fill["prerequisites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["command"] == "make-face-paintable"));
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_intent_unknown_and_ambiguous_are_bounded_without_echo() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let sentinel = "/Users/example-user/secret-token-xyz";
+        for input in [sentinel, "do something nice", "zxqv plonk"] {
+            let result =
+                reference_command(&server, json!({ "topic": "intent", "intent": input })).await;
+            assert_eq!(result.is_error, Some(false), "unknown intent {input}");
+            let value = structured(&result).clone();
+            assert_eq!(value["ok"], true);
+            assert_eq!(value["topic"], "intent");
+            assert_eq!(value["status"], "unknown");
+            assert_eq!(value["matches"], json!([]));
+            let calls = value["fallback"]["calls"].as_array().unwrap();
+            assert!(calls.len() <= 4, "fallback calls must stay bounded");
+            assert!(calls.iter().any(|call| call["topic"] == "index"));
+            assert!(calls.iter().any(|call| call["topic"] == "examples"));
+            let text = text_of(&result);
+            assert!(!text.contains("secret-token-xyz"), "{text}");
+            assert!(!text.contains("example-user"), "{text}");
+            assert!(!text.contains("plonk"), "{text}");
+            assert!(text.len() <= 16 * 1024, "unknown response exceeds bound");
+        }
+
+        let ambiguous =
+            reference_command(&server, json!({ "topic": "intent", "intent": "move-xqzv" })).await;
+        assert_eq!(ambiguous.is_error, Some(false));
+        let value = structured(&ambiguous).clone();
+        assert_eq!(value["status"], "ambiguous");
+        let matches = value["matches"].as_array().unwrap();
+        assert!(matches.len() <= 4 && !matches.is_empty());
+        assert!(
+            compact_json(&value).len() <= 16 * 1024,
+            "ambiguous response exceeds bound"
+        );
+        let text = text_of(&ambiguous);
+        assert!(
+            !text.contains("xqzv"),
+            "ambiguous response must not echo input"
+        );
+        for entry in matches {
+            assert!(
+                entry["minimal"].is_object() || entry["example"].is_string(),
+                "every ambiguous hit needs a minimal input or example: {entry}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_intent_rejects_bad_arguments_without_echoing() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let long_secret = format!("/Users/example-user/secret-token-xyz-{}", "x".repeat(140));
+        for arguments in [
+            json!({ "topic": "intent" }),
+            json!({ "topic": "intent", "intent": 7 }),
+            json!({ "topic": "intent", "intent": "" }),
+            json!({ "topic": "intent", "intent": "   " }),
+            json!({ "topic": "intent", "intent": long_secret }),
+            json!({ "topic": "intent", "intent": "add-box", "name": "add-part" }),
+            json!({ "topic": "intent", "intent": "add-box", "cursor": "abc" }),
+            json!({ "topic": "intent", "intent": "add-box", "extra": true }),
+            json!({ "topic": "intents", "intent": "add-box" }),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert!(!text_of(&result).contains("secret-token-xyz"));
+            assert!(!text_of(&result).contains("example-user"));
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_intent_every_curated_route_is_bounded_and_has_minimal_or_example() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let mut queries: Vec<String> = Vec::new();
+        for entry in REFERENCE_INTENTS {
+            queries.extend(entry.phrases.iter().map(|phrase| (*phrase).to_owned()));
+        }
+        for alias in REFERENCE_COMMAND_ALIASES {
+            queries.push(alias.alias.to_owned());
+        }
+        for query in queries {
+            let result =
+                reference_command(&server, json!({ "topic": "intent", "intent": query })).await;
+            assert_eq!(result.is_error, Some(false), "query {query}");
+            let value = structured(&result).clone();
+            assert_eq!(value["topic"], "intent");
+            assert!(
+                compact_json(&value).len() <= 16 * 1024,
+                "query {query} exceeds the 16 KiB bound"
+            );
+            let matches = value["matches"].as_array().unwrap();
+            assert!(
+                matches.len() <= 4,
+                "query {query} returned too many matches"
+            );
+            assert!(
+                value["status"] == "matched" || value["status"] == "ambiguous",
+                "curated query {query} should find a route: {value}"
+            );
+            for entry in matches {
+                assert_eq!(entry["minimal"]["type"], entry["command"], "query {query}");
+                assert_eq!(
+                    entry["detailLookup"],
+                    json!({ "topic": "command", "name": entry["command"] }),
+                    "query {query}"
+                );
             }
         }
     }
@@ -8809,9 +11054,7 @@ mod tests {
             .find("### Recover after a project replacement")
             .expect("docs carry the replacement recovery section");
         let rest = &docs[start..];
-        let end = rest
-            .find("\n### ")
-            .unwrap_or(rest.len());
+        let end = rest.find("\n### ").unwrap_or(rest.len());
         let section = &rest[..end];
         for marker in [
             "inspect_scene({})",
@@ -8820,7 +11063,10 @@ mod tests {
             "never replayed",
             "resyncRequired",
         ] {
-            assert!(section.contains(marker), "docs recovery section mentions {marker}");
+            assert!(
+                section.contains(marker),
+                "docs recovery section mentions {marker}"
+            );
         }
         for marker in ["query-free", "identity", "reacquire", "prior ids"] {
             assert!(

@@ -39,10 +39,14 @@ stdio MCP helper. The helper exposes thirteen scene tools:
   geometry baking (never a caller-supplied path or image bytes).
 - `get_modeling_reference` — offline reference served from the embedded
   schema without opening the editor: `topic=index` (paged command
-  index), `topic=command` (one command's constraints/defaults),
-  `topic=primitives` (geometry/transform conventions),
-  `topic=query` (inspection recipes), and `topic=examples` (validated
-  example batches, fetched by name).
+  index), `topic=command` (one command's constraints/defaults, including
+  curated aliases such as `add-box`, `move-part`, `rotate-part` and
+  `paint-face` with face-mapping prerequisites), `topic=primitives`
+  (geometry/transform conventions), `topic=query` (inspection recipes),
+  `topic=examples` (validated example batches, fetched by name), and
+  `topic=intent` (bounded plain-language/modeling-intent search returning
+  ranked canonical commands, when-to-use guidance, a minimal valid input
+  and direct example lookups, with bounded static fallbacks).
 
 The server instructions are a short creation guide rather than a
 repetition of every tool description: workflow stages are blockout →

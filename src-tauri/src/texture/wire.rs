@@ -154,9 +154,7 @@ pub fn accept_key(key: &str) -> String {
 
 /// Reject an upgrade without pretending it succeeded.
 pub fn reject_handshake(stream: &mut TcpStream, status: &str) {
-    let response = format!(
-        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    );
+    let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
 }
@@ -246,9 +244,9 @@ impl MessageReader {
 
 fn finish_message(was_text: bool, data: Vec<u8>) -> Result<ClientFrame, FrameError> {
     if was_text {
-        Ok(ClientFrame::Text(String::from_utf8(data).map_err(|_| {
-            FrameError::Protocol("text frame is not utf-8")
-        })?))
+        Ok(ClientFrame::Text(String::from_utf8(data).map_err(
+            |_| FrameError::Protocol("text frame is not utf-8"),
+        )?))
     } else {
         Ok(ClientFrame::Binary(data))
     }
@@ -496,15 +494,15 @@ mod tests {
         assert_eq!(
             sha1(b"abc"),
             [
-                0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78,
-                0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d
+                0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78, 0x50,
+                0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d
             ]
         );
         assert_eq!(
             sha1(b""),
             [
-                0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d, 0x32, 0x55, 0xbf, 0xef, 0x95,
-                0x60, 0x18, 0x90, 0xaf, 0xd8, 0x07, 0x09
+                0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d, 0x32, 0x55, 0xbf, 0xef, 0x95, 0x60,
+                0x18, 0x90, 0xaf, 0xd8, 0x07, 0x09
             ]
         );
     }

@@ -318,9 +318,7 @@ fn save_and_snapshot_dispatch_require_their_payloads_and_forward_them() {
             3,
             &attachment,
             "save-1",
-            SceneReplyPayload::Result {
-                data: Map::new(),
-            },
+            SceneReplyPayload::Result { data: Map::new() },
         )
         .unwrap();
     let _receiver = manager

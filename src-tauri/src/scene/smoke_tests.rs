@@ -462,7 +462,10 @@ fn real_stdio_mcp_reconnects_to_a_new_editor_session_on_summary() {
         manager.clone(),
         old.registration_id.clone(),
         old_sink,
-        Arc::new(Mutex::new(FakeScene { revision: 7, has_part: true })),
+        Arc::new(Mutex::new(FakeScene {
+            revision: 7,
+            has_part: true,
+        })),
         Arc::new(AtomicBool::new(false)),
         old_stop.clone(),
     );
@@ -495,7 +498,10 @@ fn real_stdio_mcp_reconnects_to_a_new_editor_session_on_summary() {
         manager.clone(),
         current.registration_id.clone(),
         sink,
-        Arc::new(Mutex::new(FakeScene { revision: 0, has_part: false })),
+        Arc::new(Mutex::new(FakeScene {
+            revision: 0,
+            has_part: false,
+        })),
         Arc::new(AtomicBool::new(false)),
         stop.clone(),
     );

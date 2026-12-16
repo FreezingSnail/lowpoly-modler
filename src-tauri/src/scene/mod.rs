@@ -128,7 +128,9 @@ pub struct SceneRequestEvent {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SceneReplyPayload {
-    Result { data: Map<String, Value> },
+    Result {
+        data: Map<String, Value>,
+    },
     Error {
         code: String,
         message: String,
