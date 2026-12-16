@@ -264,12 +264,17 @@ describe('MCP scene tool schema', () => {
     expect(reference.inputSchema.required).toEqual(['topic'])
     expect(reference.inputSchema.additionalProperties).toBe(false)
     const properties = object(reference.inputSchema.properties)
-    expect(Object.keys(properties)).toEqual(['topic', 'cursor', 'name'])
+    expect(Object.keys(properties)).toEqual(['topic', 'cursor', 'name', 'intent'])
     expect(object(properties.topic)).toMatchObject({
       type: 'string',
-      enum: ['index', 'command', 'primitives', 'query', 'examples'],
+      enum: ['index', 'command', 'primitives', 'query', 'examples', 'intent'],
     })
     expect(object(properties.name)).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+    })
+    expect(object(properties.intent)).toMatchObject({
       type: 'string',
       minLength: 1,
       maxLength: 128,
@@ -290,7 +295,7 @@ describe('MCP scene tool schema', () => {
     expect(reference.description).toContain('24 fps')
     expect(reference.description).toContain('topic=query')
     expect(reference.description).toContain('topic=examples')
-    expect(reference.description.length).toBeLessThan(2000)
+    expect(reference.description.length).toBeLessThan(2600)
   })
 
   it('publishes a bounded async import_model contract with no path input', () => {
@@ -2424,10 +2429,12 @@ describe('MCP scene tool schema', () => {
   })
 
   it('parses every published modeling example with the actual DSL validator', () => {
-    const registry = modelingExamples as unknown as {
+    let registry = modelingExamples as unknown as {
+      usage?: string
       examples: Array<{ name: string; commands: unknown[] }>
     }
-    expect(registry.examples.length).toBe(26)
+    expect(registry.usage).toContain('baseRevision')
+    expect(registry.examples.length).toBe(36)
     for (const recipe of ['emissive-engine', 'unlit-bolts', 'translucent-glass']) {
       expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
     }
@@ -2443,6 +2450,20 @@ describe('MCP scene tool schema', () => {
     expect(registry.examples.map((example) => example.name)).toContain(
       'native-hull-conduit',
     )
+    for (const recipe of [
+      'dimensioned-cabinet',
+      'lamp-on-table-face',
+      'fit-brace-between-posts',
+      'mirror-wing-detail',
+      'radial-bolts-ring',
+      'painted-panel-fill',
+      'window-pattern-wall',
+      'gradient-and-stripes-panels',
+      'material-coat-update',
+      'pose-world-rotate-lookat',
+    ]) {
+      expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
+    }
     for (const galleryName of [
       'gallery-superellipsoid',
       'gallery-capsule',
@@ -2487,6 +2508,20 @@ describe('MCP scene tool schema', () => {
       'add-mesh',
       'create-shape',
       'create-arc',
+      'set-dimensions',
+      'resize-part',
+      'place-on-face',
+      'fit-between',
+      'mirror-group',
+      'radial-array',
+      'fill-face',
+      'paint-pattern',
+      'paint-gradient',
+      'paint-stripes',
+      'update-material',
+      'set-world-transform',
+      'rotate-node',
+      'look-at',
     ]) {
       expect(covered.has(required), required).toBe(true)
     }

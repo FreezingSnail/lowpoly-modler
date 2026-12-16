@@ -1,4 +1,5 @@
 {
+  "usage": "Examples are served with baseRevision 0 and caller-supplied stable ids such as example-*; substitute the project's current revision before apply_edits and choose unique ids that do not collide. Existing named example lookups stay unchanged.",
   "examples": [
     {
       "name": "rotate-child-group",
@@ -622,6 +623,330 @@
           "spanDegrees": 360,
           "arcSegments": 12,
           "tubeSegments": 6
+        }
+      ]
+    },
+    {
+      "name": "dimensioned-cabinet",
+      "title": "Create a stable-id box and size it exactly",
+      "description": "Create one stable-id cabinet box, set exact local lengths with set-dimensions (x 2, y 2, z 1), then halve its height with resize-part (y factor 0.5); omitted axes keep their scale and position stays unchanged.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-cabinet",
+          "primitive": "box",
+          "name": "Example cabinet",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "set-dimensions",
+          "partId": "example-cabinet",
+          "dimensions": { "x": 2, "y": 2, "z": 1 }
+        },
+        {
+          "type": "resize-part",
+          "partId": "example-cabinet",
+          "axis": "y",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "lamp-on-table-face",
+      "title": "Place a lamp flush on a named face with faceRef",
+      "description": "Create stable-id table and lamp boxes, then place-on-face the lamp flush on the table's named top face using a semantic faceRef and contact axis -Y instead of a generated face id.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-table",
+          "primitive": "box",
+          "name": "Example table",
+          "position": { "x": 0, "y": 0.5, "z": 0 },
+          "scale": { "x": 2, "y": 1, "z": 2 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-lamp",
+          "primitive": "box",
+          "name": "Example lamp",
+          "position": { "x": 0, "y": 4, "z": 0 },
+          "scale": { "x": 0.5, "y": 0.5, "z": 0.5 }
+        },
+        {
+          "type": "place-on-face",
+          "nodeId": "example-lamp",
+          "faceRef": { "partId": "example-table", "name": "top" },
+          "axis": { "x": 0, "y": -1, "z": 0 }
+        }
+      ]
+    },
+    {
+      "name": "fit-brace-between-posts",
+      "title": "Stretch a brace between two world endpoints",
+      "description": "Create stable-id posts at both span ends and a centered brace box, then fit-between the brace so its pivot lands on the midpoint and its local +X axis meets both world endpoints.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-post-a",
+          "primitive": "box",
+          "name": "Example post A",
+          "position": { "x": -2, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-post-b",
+          "primitive": "box",
+          "name": "Example post B",
+          "position": { "x": 2, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-brace",
+          "primitive": "box",
+          "name": "Example brace",
+          "position": { "x": 0, "y": 1.5, "z": 0 },
+          "scale": { "x": 1, "y": 0.25, "z": 0.25 }
+        },
+        {
+          "type": "fit-between",
+          "nodeId": "example-brace",
+          "axis": { "x": 1, "y": 0, "z": 0 },
+          "from": { "x": -2, "y": 0.5, "z": 0 },
+          "to": { "x": 2, "y": 0.5, "z": 0 }
+        }
+      ]
+    },
+    {
+      "name": "mirror-wing-detail",
+      "title": "Mirror a group subtree across the X plane",
+      "description": "Create a stable-id wing group with a winglet offset on +X, then mirror-group the subtree across the X axis plane using idPrefix example-mirror; mirrored ids are example-mirror-example-wing and example-mirror-example-winglet.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-wing",
+          "name": "Example wing"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-winglet",
+          "primitive": "box",
+          "name": "Example winglet",
+          "position": { "x": 1.5, "y": 0.5, "z": 0 },
+          "scale": { "x": 0.5, "y": 0.25, "z": 1 },
+          "parentGroupId": "example-wing"
+        },
+        {
+          "type": "mirror-group",
+          "groupId": "example-wing",
+          "axis": "x",
+          "idPrefix": "example-mirror",
+          "name": "Example mirrored wing"
+        }
+      ]
+    },
+    {
+      "name": "radial-bolts-ring",
+      "title": "Repeat a bolt around a pivot with radial-array",
+      "description": "Create one stable-id bolt on +X, then radial-array it about the Y axis through the origin with a complete 360-degree sweep and count 4; copy ids are example-bolt-ring-1 through example-bolt-ring-3 while the source stays example-bolt.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-bolt",
+          "primitive": "box",
+          "name": "Example bolt",
+          "position": { "x": 2, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "radial-array",
+          "partId": "example-bolt",
+          "axis": "y",
+          "pivot": { "x": 0, "y": 0, "z": 0 },
+          "sweepDegrees": 360,
+          "count": 4,
+          "idPrefix": "example-bolt-ring"
+        }
+      ]
+    },
+    {
+      "name": "painted-panel-fill",
+      "title": "Allocate a face slot and fill it solid with fill-face",
+      "description": "Create one stable-id panel box, allocate its front face through a semantic faceRef with make-face-paintable, then fill the mapped face with a solid colour using fill-face and the same faceRef.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-panel",
+          "primitive": "box",
+          "name": "Example panel",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "make-face-paintable",
+          "faceRef": { "partId": "example-panel", "name": "front" }
+        },
+        {
+          "type": "fill-face",
+          "faceRef": { "partId": "example-panel", "name": "front" },
+          "color": [220, 50, 50, 255]
+        }
+      ]
+    },
+    {
+      "name": "window-pattern-wall",
+      "title": "Allocate a face slot and paint a window-grid pattern",
+      "description": "Create one stable-id wall box, allocate its front face with make-face-paintable via faceRef, then paint alternating window panes on that mapped face with paint-pattern (window-grid, 2 columns by 2 rows).",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-wall",
+          "primitive": "box",
+          "name": "Example wall",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "make-face-paintable",
+          "faceRef": { "partId": "example-wall", "name": "front" }
+        },
+        {
+          "type": "paint-pattern",
+          "faceRef": { "partId": "example-wall", "name": "front" },
+          "pattern": "window-grid",
+          "color": [200, 40, 40, 255],
+          "columns": 2,
+          "rows": 2
+        }
+      ]
+    },
+    {
+      "name": "gradient-and-stripes-panels",
+      "title": "Paint a faceted gradient and repeating stripes",
+      "description": "Create two stable-id boxes, paint the first with paint-gradient over a part selector along +X, and paint the second with paint-stripes using a two-colour 0.5-period palette; solid faces take the computed baseColor without allocating texture slots.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-gradient-box",
+          "primitive": "box",
+          "name": "Example gradient box",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-stripe-box",
+          "primitive": "box",
+          "name": "Example stripe box",
+          "position": { "x": 3, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "paint-gradient",
+          "selector": { "partId": "example-gradient-box" },
+          "direction": { "x": 1, "y": 0, "z": 0 },
+          "stops": [
+            { "offset": 0, "color": [20, 20, 20, 255] },
+            { "offset": 1, "color": [240, 240, 240, 255] }
+          ]
+        },
+        {
+          "type": "paint-stripes",
+          "selector": { "partId": "example-stripe-box" },
+          "direction": { "x": 1, "y": 0, "z": 0 },
+          "colors": [
+            [230, 180, 20, 255],
+            [40, 40, 40, 255]
+          ],
+          "period": 0.5
+        }
+      ]
+    },
+    {
+      "name": "material-coat-update",
+      "title": "Create, assign and patch a named material",
+      "description": "Create one stable-id crate box, create the named material example-coat, assign it to every face of the crate, then patch its name, colour, metallic 0.6 and roughness 0.3 with update-material so assigned faces resolve the update.",
+      "commands": [
+        {
+          "type": "add-part",
+          "partId": "example-crate",
+          "primitive": "box",
+          "name": "Example crate",
+          "position": { "x": 0, "y": 0.5, "z": 0 }
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-coat",
+          "name": "Example coat",
+          "color": [160, 160, 170, 255]
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-crate" },
+          "materialId": "example-coat"
+        },
+        {
+          "type": "update-material",
+          "materialId": "example-coat",
+          "name": "Example coat patched",
+          "color": [40, 120, 220, 255],
+          "metallic": 0.6,
+          "roughness": 0.3
+        }
+      ]
+    },
+    {
+      "name": "pose-world-rotate-lookat",
+      "title": "Set a world pose, spin a part and aim another at a node",
+      "description": "Under a stable-id rig group, place a child by world pivot with set-world-transform, spin a turret part 90 degrees about Y with rotate-node, and aim a pointer's local +X at a target part with look-at; verify world pivots and basis vectors with spatial queries.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-rig",
+          "name": "Example rig",
+          "position": { "x": 5, "y": 0, "z": 0 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-arm",
+          "primitive": "box",
+          "name": "Example arm",
+          "position": { "x": 1, "y": 0, "z": 0 },
+          "parentGroupId": "example-rig"
+        },
+        {
+          "type": "set-world-transform",
+          "nodeId": "example-arm",
+          "position": { "x": 10, "y": 2, "z": -3 },
+          "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+          "scale": { "x": 2, "y": 1, "z": 1 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-turret",
+          "primitive": "box",
+          "name": "Example turret",
+          "position": { "x": 0, "y": 1, "z": 0 }
+        },
+        {
+          "type": "rotate-node",
+          "nodeId": "example-turret",
+          "axis": { "x": 0, "y": 1, "z": 0 },
+          "degrees": 90
+        },
+        {
+          "type": "add-part",
+          "partId": "example-pointer",
+          "primitive": "box",
+          "name": "Example pointer",
+          "position": { "x": 0, "y": 1, "z": 0 }
+        },
+        {
+          "type": "add-part",
+          "partId": "example-target",
+          "primitive": "box",
+          "name": "Example target",
+          "position": { "x": 0, "y": 1, "z": -5 }
+        },
+        {
+          "type": "look-at",
+          "nodeId": "example-pointer",
+          "forward": { "x": 1, "y": 0, "z": 0 },
+          "targetNodeId": "example-target"
         }
       ]
     }
