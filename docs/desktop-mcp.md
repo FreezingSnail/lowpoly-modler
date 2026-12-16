@@ -188,30 +188,39 @@ array, for example in `opencode.json`:
 }
 ```
 
-The compact catalog advertises the same thirteen tool names and annotations
-with concise inline `inputSchema` objects and one minimal request in each
-tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or `$defs`:
-a host that drops nested schema combinators can still see the required edit
-fields (`dslVersion`, `baseRevision`, `commands`), the inline `type` command
-enum (all 121 generated command types), and a valid sample batch. It keeps
-`inspect_scene` summary and scoped/preflight queries, `get_modeling_reference`
-lookup, the revision-pinned `apply_edits` envelope, rendering and delivery
-reachable; long command variants, field constraints and recipes live behind
-`get_modeling_reference` (`topic=index`, `topic=command`, `topic=query`,
-`topic=examples`, `topic=intent`). The compact schemas are host hints only:
-the sidecar forwards batches unchanged and native editor validation remains
-authoritative, so unknown fields, unsafe batches and stale revisions are
-rejected exactly as in the full profile.
+The compact catalog advertises the same thirteen full-profile tool names and
+annotations plus one explicit compact-only `render_preview` tool (14 tools
+total) with concise inline `inputSchema` objects and one minimal request in
+each tool's `examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or
+`$defs`: a host that drops nested schema combinators can still see the required
+edit fields (`dslVersion`, `baseRevision`, `commands`), the inline `type`
+command enum (all 121 generated command types), and a valid sample batch. It
+keeps `inspect_scene` summary and scoped/preflight queries,
+`get_modeling_reference` lookup, the revision-pinned `apply_edits` envelope,
+rendering and delivery reachable; long command variants, field constraints and
+recipes live behind `get_modeling_reference` (`topic=index`, `topic=command`,
+`topic=query`, `topic=examples`, `topic=intent`). The compact schemas are host
+hints only: the sidecar forwards batches unchanged and native editor
+validation remains authoritative, so unknown fields, unsafe batches and stale
+revisions are rejected exactly as in the full profile.
+`render_preview` is compact-only and omitted from the full catalog: it pins
+`baseRevision`, composes front, side and three-quarter preset views (or
+selected presets/columns) into one labeled PNG contact sheet through the
+native render path, and adds compact cell/framing metadata. Optional
+`targetPartIds`/`targetGroupIds`, `padding`, `zoom` and physical
+`isolateNodeIds` focus the sheet; it never changes the authored camera,
+lighting, selection, document or Undo state, and stale or unavailable errors
+pass through unchanged.
 
 Measured `tools/list` wire bytes (UTF-8 bytes of the complete JSON-RPC response
 line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 358,071 | baseline |
-| compact | 18,229 | −339,842 bytes (−94.91%) |
+| full | 359,054 | baseline |
+| compact | 20,149 | −338,905 bytes (−94.39%) |
 
-The compact catalog artifact itself is 33,447 bytes vs 536,489 bytes for the
+The compact catalog artifact itself is 36,757 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
