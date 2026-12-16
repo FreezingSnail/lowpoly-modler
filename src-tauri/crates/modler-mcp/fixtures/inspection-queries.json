@@ -426,6 +426,522 @@
           "nameFilter": { "kind": "contains", "value": "Vent" }
         }
       }
+    },
+    {
+      "name": "recipe-summary-example",
+      "query": {
+        "kind": "summary"
+      }
+    },
+    {
+      "name": "recipe-summary-next-page",
+      "query": {
+        "kind": "summary",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-clips-example",
+      "query": {
+        "kind": "clips",
+        "includeLibraryEligibility": true
+      }
+    },
+    {
+      "name": "recipe-clips-next-page",
+      "query": {
+        "kind": "clips",
+        "includeLibraryEligibility": true,
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-keys-example",
+      "query": {
+        "kind": "keys",
+        "clipId": "clip-idle"
+      }
+    },
+    {
+      "name": "recipe-keys-next-page",
+      "query": {
+        "kind": "keys",
+        "clipId": "clip-idle",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-face-paint-example",
+      "query": {
+        "kind": "face-paint",
+        "faceId": "part-sign-face-front"
+      }
+    },
+    {
+      "name": "recipe-sheet-layout-example",
+      "query": {
+        "kind": "sheet-layout",
+        "textureId": "texture-main"
+      }
+    },
+    {
+      "name": "recipe-uv-layout-example",
+      "query": {
+        "kind": "uv-layout",
+        "textureId": "texture-main"
+      }
+    },
+    {
+      "name": "recipe-uv-layout-next-page",
+      "query": {
+        "kind": "uv-layout",
+        "textureId": "texture-main",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-intersections-example",
+      "query": {
+        "kind": "intersections",
+        "nodeIds": [
+          "part-sign",
+          "part-wall"
+        ]
+      }
+    },
+    {
+      "name": "recipe-intersections-next-page",
+      "query": {
+        "kind": "intersections",
+        "nodeIds": [
+          "part-sign",
+          "part-wall"
+        ],
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-contact-graph-example",
+      "query": {
+        "kind": "contact-graph",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "anchorIds": [
+          "part-sign"
+        ],
+        "tolerance": 0.001,
+        "nearGap": 0.05
+      }
+    },
+    {
+      "name": "recipe-contact-graph-next-page",
+      "query": {
+        "kind": "contact-graph",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "anchorIds": [
+          "part-sign"
+        ],
+        "tolerance": 0.001,
+        "nearGap": 0.05,
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-shared-rig-example",
+      "query": {
+        "kind": "shared-rig"
+      }
+    },
+    {
+      "name": "recipe-shared-rig-next-page",
+      "query": {
+        "kind": "shared-rig",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-part-topology-example",
+      "query": {
+        "kind": "part-topology",
+        "partId": "part-wall",
+        "element": "vertices"
+      }
+    },
+    {
+      "name": "recipe-part-topology-next-page",
+      "query": {
+        "kind": "part-topology",
+        "partId": "part-wall",
+        "element": "vertices",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-parts-example",
+      "query": {
+        "kind": "parts",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "fields": [
+          "name",
+          "position"
+        ]
+      }
+    },
+    {
+      "name": "recipe-parts-next-page",
+      "query": {
+        "kind": "parts",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "fields": [
+          "name",
+          "position"
+        ],
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-faces-example",
+      "query": {
+        "kind": "faces",
+        "partId": "part-sign",
+        "fields": [
+          "baseColor",
+          "textureId",
+          "paintable"
+        ]
+      }
+    },
+    {
+      "name": "recipe-faces-next-page",
+      "query": {
+        "kind": "faces",
+        "partId": "part-sign",
+        "fields": [
+          "baseColor",
+          "textureId",
+          "paintable"
+        ],
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-changes-example",
+      "query": {
+        "kind": "changes",
+        "sinceRevision": 0
+      }
+    },
+    {
+      "name": "recipe-changes-next-page",
+      "query": {
+        "kind": "changes",
+        "sinceRevision": 0,
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-geometry-example",
+      "query": {
+        "kind": "geometry",
+        "rankBy": "triangles"
+      }
+    },
+    {
+      "name": "recipe-geometry-next-page",
+      "query": {
+        "kind": "geometry",
+        "rankBy": "triangles",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-simplify-preview-example",
+      "query": {
+        "kind": "simplify-preview",
+        "partId": "part-wall"
+      }
+    },
+    {
+      "name": "recipe-simplify-preview-next-page",
+      "query": {
+        "kind": "simplify-preview",
+        "partId": "part-wall",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-pack-preview-example",
+      "query": {
+        "kind": "pack-preview",
+        "partId": "part-wall",
+        "solidIslandSize": 16,
+        "gutter": 1
+      }
+    },
+    {
+      "name": "recipe-pack-preview-next-page",
+      "query": {
+        "kind": "pack-preview",
+        "partId": "part-wall",
+        "solidIslandSize": 16,
+        "gutter": 1,
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-delete-group-preview-example",
+      "query": {
+        "kind": "delete-group-preview",
+        "groupId": "group-building",
+        "subtree": true
+      }
+    },
+    {
+      "name": "recipe-socket-fit-example",
+      "query": {
+        "kind": "socket-fit",
+        "movingRootId": "group-shuttle",
+        "movingSocketId": "socket-shuttle-hitch",
+        "targetSocketId": "socket-dock-mount",
+        "rollDegrees": 90,
+        "offset": {
+          "x": 0,
+          "y": 0.05,
+          "z": 0
+        }
+      }
+    },
+    {
+      "name": "recipe-primitive-segments-preview-example",
+      "query": {
+        "kind": "primitive-segments-preview",
+        "partId": "part-wall",
+        "segments": 16
+      }
+    },
+    {
+      "name": "recipe-primitive-segments-preview-next-page",
+      "query": {
+        "kind": "primitive-segments-preview",
+        "partId": "part-wall",
+        "segments": 16,
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-export-budget-example",
+      "query": {
+        "kind": "export-budget"
+      }
+    },
+    {
+      "name": "recipe-node-metadata-example",
+      "query": {
+        "kind": "node-metadata",
+        "nodeId": "part-wall"
+      }
+    },
+    {
+      "name": "recipe-asset-check-example",
+      "query": {
+        "kind": "asset-check",
+        "rootGroupId": "root-splitter",
+        "limits": {
+          "maxSpanM": 1.8,
+          "maxMeshes": 64,
+          "maxSurfaces": 256
+        }
+      }
+    },
+    {
+      "name": "recipe-materials-example",
+      "query": {
+        "kind": "materials"
+      }
+    },
+    {
+      "name": "recipe-materials-next-page",
+      "query": {
+        "kind": "materials",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-relief-pages-example",
+      "query": {
+        "kind": "relief-pages"
+      }
+    },
+    {
+      "name": "recipe-relief-pages-next-page",
+      "query": {
+        "kind": "relief-pages",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-spatial-example",
+      "query": {
+        "kind": "spatial",
+        "groupId": "group-building",
+        "includeDescendants": true
+      }
+    },
+    {
+      "name": "recipe-spatial-next-page",
+      "query": {
+        "kind": "spatial",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-cameras-example",
+      "query": {
+        "kind": "cameras"
+      }
+    },
+    {
+      "name": "recipe-cameras-next-page",
+      "query": {
+        "kind": "cameras",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-screen-layout-example",
+      "query": {
+        "kind": "screen-layout",
+        "nodeIds": [
+          "part-sign",
+          "part-wall"
+        ],
+        "camera": {
+          "position": {
+            "x": 0,
+            "y": 2,
+            "z": 8
+          },
+          "target": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "projection": "perspective",
+          "fovDegrees": 45
+        },
+        "width": 512,
+        "height": 512
+      }
+    },
+    {
+      "name": "recipe-instances-example",
+      "query": {
+        "kind": "instances"
+      }
+    },
+    {
+      "name": "recipe-instances-next-page",
+      "query": {
+        "kind": "instances",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-lighting-example",
+      "query": {
+        "kind": "lighting"
+      }
+    },
+    {
+      "name": "recipe-bulk-edit-preview-example",
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": {
+          "partIds": [
+            "part-sign",
+            "part-wall"
+          ]
+        }
+      }
+    },
+    {
+      "name": "recipe-edit-batch-preflight-example",
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "group-note",
+            "name": "Note"
+          }
+        ]
+      }
     }
   ],
   "invalid": [
