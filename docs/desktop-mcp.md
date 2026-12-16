@@ -208,10 +208,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 358,071 | baseline |
-| compact | 18,229 | −339,842 bytes (−94.91%) |
+| full | 359,054 | baseline |
+| compact | 18,229 | −340,825 bytes (−94.92%) |
 
-The compact catalog artifact itself is 33,447 bytes vs 536,489 bytes for the
+The compact catalog artifact itself is 33,447 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
