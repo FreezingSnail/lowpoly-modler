@@ -1,0 +1,18 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "review-model-summary.json"
+    },
+    {
+      "query": {
+        "kind": "intersections"
+      },
+      "result": "review-model-intersections-stale.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

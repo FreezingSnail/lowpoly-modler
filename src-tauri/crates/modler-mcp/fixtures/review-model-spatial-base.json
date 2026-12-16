@@ -1,0 +1,150 @@
+{
+  "kind": "spatial",
+  "revision": 7,
+  "clipId": null,
+  "frame": null,
+  "nodeId": "part-base",
+  "nodeKind": "part",
+  "name": "Base",
+  "parentGroupId": "group-root",
+  "local": {
+    "position": {
+      "x": 0,
+      "y": 0.25,
+      "z": 0
+    },
+    "rotation": {
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "scale": {
+      "x": 2,
+      "y": 0.5,
+      "z": 2
+    },
+    "pivot": {
+      "x": 0,
+      "y": 0,
+      "z": 0
+    }
+  },
+  "parentMatrix": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1
+  ],
+  "worldMatrix": [
+    2,
+    0,
+    0,
+    0,
+    0,
+    0.5,
+    0,
+    0,
+    0,
+    0,
+    2,
+    0,
+    0,
+    0.25,
+    0,
+    1
+  ],
+  "worldPivot": {
+    "x": 0,
+    "y": 0.25,
+    "z": 0
+  },
+  "basis": {
+    "x": {
+      "x": 1,
+      "y": 0,
+      "z": 0
+    },
+    "y": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+    },
+    "z": {
+      "x": 0,
+      "y": 0,
+      "z": 1
+    }
+  },
+  "determinant": 2,
+  "worldTrs": {
+    "position": {
+      "x": 0,
+      "y": 0.25,
+      "z": 0
+    },
+    "rotation": {
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "scale": {
+      "x": 2,
+      "y": 0.5,
+      "z": 2
+    }
+  },
+  "worldTrsDiagnostic": null,
+  "bounds": {
+    "local": {
+      "min": {
+        "x": -0.5,
+        "y": -0.5,
+        "z": -0.5
+      },
+      "max": {
+        "x": 0.5,
+        "y": 0.5,
+        "z": 0.5
+      },
+      "size": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      }
+    },
+    "world": {
+      "min": {
+        "x": -1,
+        "y": 0,
+        "z": -1
+      },
+      "max": {
+        "x": 1,
+        "y": 0.5,
+        "z": 1
+      },
+      "size": {
+        "x": 2,
+        "y": 0.5,
+        "z": 2
+      }
+    },
+    "oriented": null,
+    "orientedDiagnostic": null,
+    "vertexCount": 8
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "ok": true,
+  "revision": 7,
+  "width": 512,
+  "height": 256,
+  "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIUlEQVR4XmP438DwnxLMQIlmkN5RA0bDYDQdQDLhwOcFAIAAfh8jLniJAAAAAElFTkSuQmCC",
+  "framing": {
+    "center": [
+      0,
+      1.15,
+      0
+    ],
+    "distance": 8,
+    "radius": 1.5,
+    "yawDegrees": 0,
+    "tiltDegrees": -20
+  },
+  "columns": 2,
+  "cells": [
+    {
+      "index": 0,
+      "column": 0,
+      "row": 0,
+      "x": 0,
+      "y": 0,
+      "width": 256,
+      "height": 256,
+      "view": "front",
+      "renderHeadingDegrees": 0,
+      "framing": {
+        "center": [
+          0,
+          1.15,
+          0
+        ],
+        "distance": 8,
+        "radius": 1.5
+      }
+    },
+    {
+      "index": 1,
+      "column": 1,
+      "row": 0,
+      "x": 256,
+      "y": 0,
+      "width": 256,
+      "height": 256,
+      "view": "top",
+      "renderHeadingDegrees": 0,
+      "framing": {
+        "center": [
+          0,
+          1.15,
+          0
+        ],
+        "distance": 8,
+        "radius": 1.5
+      }
+    }
+  ]
+}

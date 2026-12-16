@@ -1,0 +1,69 @@
+{
+  "kind": "geometry",
+  "revision": 7,
+  "scope": {
+    "groupId": null,
+    "partId": null,
+    "includeDescendants": false
+  },
+  "rankBy": "triangles",
+  "totals": {
+    "partCount": 3,
+    "groupCount": 1,
+    "polygonCount": 18,
+    "triangleCount": 18,
+    "vertexCount": 24,
+    "uniqueEdgeCount": 36,
+    "hiddenPartCount": 0
+  },
+  "parts": [
+    {
+      "partId": "part-base",
+      "name": "Base",
+      "parentGroupId": "group-root",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "part-post",
+      "name": "Post",
+      "parentGroupId": "group-root",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "part-cap",
+      "name": "Cap",
+      "parentGroupId": "group-root",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "group-root",
+      "name": "Root",
+      "parentGroupId": null,
+      "partCount": 3,
+      "polygonCount": 18,
+      "triangleCount": 18,
+      "vertexCount": 24,
+      "hiddenPartCount": 0
+    }
+  ],
+  "candidates": [],
+  "totalCandidateCount": 0,
+  "candidatesTruncated": false,
+  "pairChecksPerformed": 3,
+  "searchTruncated": false,
+  "nextCursor": null
+}

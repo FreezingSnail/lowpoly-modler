@@ -4,8 +4,9 @@
  * Built deterministically from the full scene-tools catalog so every compact
  * full-profile tool keeps the same name, order, title and annotations, while
  * its description and inputSchema are a small inline core contract. Explicit
- * compact-only tools (create_part, render_preview, inspect_object) are appended
- * after the full-parity tools without changing the released full catalog. No
+ * compact-only tools (create_part, render_preview, inspect_object, review_model)
+ * are appended after the full-parity tools without changing the released full
+ * catalog. No
  * compact schema uses `$ref`, `oneOf`, `anyOf` or `$defs`: a host that drops
  * nested schema combinators still sees the required fields and one valid
  * minimal request per tool. Variants and recipes stay behind
@@ -995,6 +996,101 @@ function inspectObjectToolSchema() {
   }
 }
 
+function reviewModelSchema() {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['baseRevision'],
+    properties: {
+      baseRevision: int({
+        description:
+          'Revision pin from inspect_scene; every query and the optional preview must match it.',
+      }),
+      includePreview: {
+        type: 'boolean',
+        default: false,
+        description:
+          'Also render one preset contact sheet at the same pinned revision; false returns text only.',
+      },
+      views: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 9,
+        items: {
+          type: 'string',
+          enum: [
+            'front',
+            'side',
+            'left',
+            'right',
+            'three-quarter',
+            'back',
+            'top',
+          ],
+        },
+        description:
+          'Preview view presets when includePreview is true; defaults front, side and three-quarter.',
+      },
+      gapTolerance: number({
+        minimum: 0,
+        maximum: 1000,
+        default: 0,
+        description:
+          'Contact tolerance in meters passed to contact-graph; gaps within it count as contact.',
+      }),
+      nearGap: number({
+        minimum: 0,
+        maximum: 1000,
+        default: 0.05,
+        description:
+          'Near-gap threshold in meters passed to contact-graph; must be >= gapTolerance.',
+      }),
+      target: {
+        type: 'object',
+        additionalProperties: false,
+        minProperties: 1,
+        description:
+          'Optional world-meter extents to compare with measured dimensions; results are pass/partial/fail facts, not quality scores.',
+        properties: {
+          width: { type: 'number', exclusiveMinimum: 0, maximum: 1000000 },
+          height: { type: 'number', exclusiveMinimum: 0, maximum: 1000000 },
+          depth: { type: 'number', exclusiveMinimum: 0, maximum: 1000000 },
+          absoluteTolerance: {
+            type: 'number',
+            minimum: 0,
+            maximum: 1000,
+            default: 0.05,
+          },
+          relativeTolerance: {
+            type: 'number',
+            minimum: 0,
+            maximum: 1,
+            default: 0.02,
+          },
+        },
+      },
+    },
+    examples: [{ baseRevision: 7 }],
+  }
+}
+
+function reviewModelToolSchema() {
+  return {
+    review_model: {
+      title: 'Review model measurements and findings',
+      description:
+        'Read-only revision-pinned review combining bounded spatial, contact-graph, intersections, geometry, materials and parts reads with optional render_preview. Reports measured dimensions, components, gaps, intersections and counts, heuristic gap/isolation flags, incomplete checks, affected ids, target comparisons and next actions; never edits or repairs.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: reviewModelSchema(),
+    },
+  }
+}
+
 function compactToolSchemas(commandTypes) {
   return {
     inspect_scene: {
@@ -1086,6 +1182,7 @@ export function buildCompactCatalog(fullCatalog) {
   const schemas = compactToolSchemas(commandTypes)
   const compactOnly = compactOnlyToolSchemas(primitiveKinds)
   const inspectOnly = inspectObjectToolSchema()
+  const reviewOnly = reviewModelToolSchema()
   const compactNames = new Set(Object.keys(schemas))
   const fullNames = new Set(fullCatalog.tools.map((tool) => tool.name))
   for (const name of compactNames) {
@@ -1093,7 +1190,11 @@ export function buildCompactCatalog(fullCatalog) {
       throw new Error(`compact tool ${name} is not present in the full catalog`)
     }
   }
-  for (const name of [...Object.keys(compactOnly), ...Object.keys(inspectOnly)]) {
+  for (const name of [
+    ...Object.keys(compactOnly),
+    ...Object.keys(inspectOnly),
+    ...Object.keys(reviewOnly),
+  ]) {
     if (fullNames.has(name)) {
       throw new Error(`compact-only tool ${name} collides with the full catalog`)
     }
@@ -1141,22 +1242,24 @@ export function buildCompactCatalog(fullCatalog) {
     seen.add(tool.name)
     tools.push(JSON.parse(JSON.stringify(tool)))
   }
-  for (const [name, override] of Object.entries(inspectOnly)) {
-    if (seen.has(name)) {
-      throw new Error(`duplicate compact tool ${name}`)
+  for (const overrideMap of [inspectOnly, reviewOnly]) {
+    for (const [name, override] of Object.entries(overrideMap)) {
+      if (seen.has(name)) {
+        throw new Error(`duplicate compact tool ${name}`)
+      }
+      seen.add(name)
+      tools.push(
+        JSON.parse(
+          JSON.stringify({
+            name,
+            title: override.title,
+            description: override.description,
+            annotations: override.annotations,
+            inputSchema: override.inputSchema,
+          }),
+        ),
+      )
     }
-    seen.add(name)
-    tools.push(
-      JSON.parse(
-        JSON.stringify({
-          name,
-          title: override.title,
-          description: override.description,
-          annotations: override.annotations,
-          inputSchema: override.inputSchema,
-        }),
-      ),
-    )
   }
   return {
     serverName: fullCatalog.serverName,

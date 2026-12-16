@@ -36,6 +36,7 @@ mod compact_create_part;
 mod compact_inspect_object;
 mod compact_repeat;
 mod compact_style_parts;
+mod compact_review_model;
 mod socket;
 
 pub use socket::SocketTransport;
@@ -89,6 +90,8 @@ pub const INSPECT_OBJECT: &str = "inspect_object";
 pub const ASSEMBLE: &str = "assemble";
 /// Compact-profile-only styling adapter: not part of the released full catalog.
 pub const STYLE_PARTS: &str = "style_parts";
+/// Compact-only revision-pinned model review tool; absent from the full catalog.
+pub const REVIEW_MODEL: &str = "review_model";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
@@ -110,7 +113,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
 
 /// Explicit compact catalog tool registry. Full-catalog tools keep their
 /// released order; compact-only tools are listed explicitly after them.
-pub const COMPACT_TOOL_NAMES: [&str; 19] = [
+pub const COMPACT_TOOL_NAMES: [&str; 20] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -130,6 +133,7 @@ pub const COMPACT_TOOL_NAMES: [&str; 19] = [
     STYLE_PARTS,
     RENDER_PREVIEW,
     INSPECT_OBJECT,
+    REVIEW_MODEL,
 ];
 
 /// Catalog profile selected for one sidecar process. `full` is the default
@@ -183,7 +187,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 37_633;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 39_820;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -4727,6 +4731,11 @@ impl SceneServer {
             }
             INSPECT_OBJECT if self.catalog_profile == CatalogProfile::Compact => Ok(
                 compact_inspect_object::inspect_object_value(self, arguments)
+                    .await
+                    .into(),
+            ),
+            REVIEW_MODEL if self.catalog_profile == CatalogProfile::Compact => Ok(
+                compact_review_model::review_model_value(self, arguments)
                     .await
                     .into(),
             ),
@@ -12958,13 +12967,13 @@ mod tests {
         assert_eq!(compact_tools.len(), COMPACT_TOOL_NAMES.len());
         assert_eq!(
             compact_tools.len(),
-            full_tools.len() + 6,
+            full_tools.len() + 7,
             "compact catalog keeps every full tool plus explicit compact-only additions"
         );
         assert_eq!(&names[..full_tools.len()], full_names.as_slice());
         assert_eq!(
             &names[full_tools.len()..],
-            [CREATE_PART, REPEAT, ASSEMBLE, STYLE_PARTS, RENDER_PREVIEW, INSPECT_OBJECT]
+            [CREATE_PART, REPEAT, ASSEMBLE, STYLE_PARTS, RENDER_PREVIEW, INSPECT_OBJECT, REVIEW_MODEL]
         );
         assert_eq!(names[full_tools.len()], CREATE_PART);
         assert_eq!(names[full_tools.len()], CREATE_PART);
@@ -13313,6 +13322,39 @@ mod tests {
         );
         assert!(!full_names.iter().any(|name| name.as_str() == INSPECT_OBJECT));
         assert!(!full_names.iter().any(|name| name.as_str() == ASSEMBLE));
+        let review_model = compact_tools
+            .iter()
+            .find(|tool| tool["name"] == REVIEW_MODEL)
+            .expect("compact catalog advertises review_model");
+        assert_eq!(review_model["annotations"]["readOnlyHint"], true);
+        assert_eq!(review_model["annotations"]["destructiveHint"], false);
+        let review_desc = review_model["description"].as_str().unwrap();
+        assert!(review_desc.len() <= 420);
+        assert_no_nested_schema_combinators(&review_model["inputSchema"], REVIEW_MODEL);
+        assert_eq!(review_model["inputSchema"]["type"], "object");
+        assert_eq!(review_model["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            review_model["inputSchema"]["required"],
+            json!(["baseRevision"])
+        );
+        let review_props = review_model["inputSchema"]["properties"]
+            .as_object()
+            .unwrap();
+        for field in [
+            "baseRevision",
+            "includePreview",
+            "views",
+            "gapTolerance",
+            "nearGap",
+            "target",
+        ] {
+            assert!(
+                review_props.contains_key(field),
+                "review_model missing {field}"
+            );
+        }
+        assert_eq!(review_model["inputSchema"]["examples"][0], json!({ "baseRevision": 7 }));
+        assert!(!full_names.iter().any(|name| name.as_str() == REVIEW_MODEL));
 
         let apply_compact = compact_tools
             .iter()

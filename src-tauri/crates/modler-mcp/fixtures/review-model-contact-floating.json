@@ -1,0 +1,126 @@
+{
+  "kind": "contact-graph",
+  "revision": 7,
+  "scope": {
+    "groupId": null,
+    "partId": null,
+    "includeDescendants": false
+  },
+  "pose": {
+    "clipId": null,
+    "frame": null
+  },
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "anchors": {
+    "provided": false,
+    "anchorIds": [],
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0,
+    "unanchoredComponentCount": 0,
+    "unanchoredPartIds": [],
+    "unanchoredPartIdsTruncated": false
+  },
+  "measurements": {
+    "measured": true,
+    "scopedPartCount": 3,
+    "hiddenPartCount": 0,
+    "polygonCount": 18,
+    "triangleCount": 18,
+    "vertexCount": 24,
+    "candidatePairCount": 2,
+    "contactPairCount": 1,
+    "nearGapPairCount": 1,
+    "clearancePairCount": 0,
+    "isolatedPartCount": 1,
+    "componentCount": 2,
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0
+  },
+  "estimate": {
+    "label": "estimated-submission",
+    "measured": false,
+    "basis": "geometry-counts",
+    "partCount": 3,
+    "faceCount": 18,
+    "triangleCount": 18,
+    "vertexCount": 24
+  },
+  "search": {
+    "pairChecksPerformed": 2,
+    "triangleChecksPerformed": 8,
+    "pairCheckBudget": 512,
+    "triangleCheckBudget": 250000,
+    "truncated": false,
+    "incompleteReason": null
+  },
+  "pairs": [
+    {
+      "pairId": "part-base::part-post",
+      "partIds": [
+        "part-base",
+        "part-post"
+      ],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": {
+        "x": 0,
+        "y": 0.5,
+        "z": 0
+      },
+      "hiddenPartIds": [],
+      "complete": true
+    },
+    {
+      "pairId": "part-post::part-cap",
+      "partIds": [
+        "part-post",
+        "part-cap"
+      ],
+      "relation": "near-gap",
+      "boundsOverlap": false,
+      "gap": 0.04,
+      "contactPoint": {
+        "x": 0,
+        "y": 2.02,
+        "z": 0
+      },
+      "hiddenPartIds": [],
+      "complete": true
+    }
+  ],
+  "assemblies": [],
+  "components": [
+    {
+      "componentId": "part-base",
+      "partIds": [
+        "part-base",
+        "part-post"
+      ],
+      "partCount": 2,
+      "contactPairCount": 1,
+      "anchored": false,
+      "partIdsTruncated": false
+    },
+    {
+      "componentId": "part-cap",
+      "partIds": [
+        "part-cap"
+      ],
+      "partCount": 1,
+      "contactPairCount": 0,
+      "anchored": false,
+      "partIdsTruncated": false
+    }
+  ],
+  "totalComponentCount": 2,
+  "componentsTruncated": false,
+  "isolatedPartIds": [
+    "part-cap"
+  ],
+  "isolatedPartIdsTruncated": false,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "nextCursor": null
+}

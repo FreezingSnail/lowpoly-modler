@@ -1,0 +1,21 @@
+{
+  "kind": "parts",
+  "revision": 7,
+  "scope": {
+    "groupId": null,
+    "partId": null,
+    "includeDescendants": false
+  },
+  "items": [
+    {
+      "id": "part-base"
+    },
+    {
+      "id": "part-post"
+    },
+    {
+      "id": "part-cap"
+    }
+  ],
+  "nextCursor": null
+}
