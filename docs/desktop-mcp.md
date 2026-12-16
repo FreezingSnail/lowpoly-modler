@@ -3183,6 +3183,64 @@ compares fixture runs against the pinned fixture baseline or available model
 entries against their captured baseline. An unavailable model baseline reports
 `baseline-unavailable` with `matches: null` rather than inventing a comparison.
 
+#### Paired Terra vs stronger-model full/compact comparison
+
+`five-prompt-paired.mjs` pairs each model (Terra and a stronger comparison
+model) across the five fixed briefs with the full-profile control and the
+integrated compact profile. Prompt hashes, model identity, budgets, fresh
+starting state and host are checked per model+brief+profile pair; mismatched
+helper profile, catalog profile, helper binary SHA-256, host or server/model
+version drift are flagged (`identity-mismatch`, `version-drift`,
+`input-mismatch`) and never attributed to the profile. Build/connection
+failures (`timeout`, `gateway-unavailable`, `app-unavailable`, ...) are
+attributed separately from model failures. Per-task deltas cover completion,
+invalid calls, retries, request/response/payload bytes, duration, spatial
+defects, visual scores and per-brief check passes; token cost is explicitly
+`unavailable` with a reason instead of being estimated. Standardized render
+evidence references the matched `front`, `three-quarter` and `side-or-top`
+hashes at 512px and is `partial`/`unavailable` when any view is missing.
+
+- `five-prompt-paired-fixture.json` and `five-prompt-paired-sample-report.json`
+  are deterministic synthetic fixtures (`synthetic: true`, `evidenceStatus:
+  "synthetic-fixture"`) containing both improvements and regressions, one
+  build/connection failure and missing telemetry; they are never Terra or
+  stronger-model runs and claim no win.
+- `five-prompt-paired-unavailable.json` and `five-prompt-paired-report.json`
+  are the published redacted paired report. All four Terra/stronger-model arms
+  are explicitly `status: "unavailable"` with `attemptedRealCalls: 0` and
+  `evidenceStatus: "unavailable"` because no verified model sessions were
+  configured. Helper identity probes are recorded separately: full and compact
+  are served by the same release binary SHA-256, full initialize identity
+  matches this checkout, and compact reports catalog fingerprint drift
+  (`f2dec2ae048bd4ab` advertised versus `d7cfb47ddcdd8944` expected) so no
+  profile effect is claimed until the helper and checkout agree.
+- Reproducible paired commands:
+
+```sh
+node scripts/benchmark/five-prompt-paired.mjs --example \
+  --out scripts/benchmark/five-prompt-paired-sample-report.json
+node scripts/benchmark/five-prompt-paired.mjs --check-fixtures
+node scripts/benchmark/five-prompt-paired.mjs \
+  --paired scripts/benchmark/five-prompt-paired-unavailable.json \
+  --out scripts/benchmark/five-prompt-paired-report.json
+node scripts/benchmark/five-prompt-paired.mjs --probe <helper> \
+  --label release-bundle-compact --catalog-profile compact \
+  --helper-arg --profile --helper-arg compact \
+  --expected-catalog-fingerprint d7cfb47ddcdd8944
+npx vitest run scripts/benchmark/event-recorder.test.mjs \
+  scripts/benchmark/five-prompt-benchmark.test.mjs \
+  scripts/benchmark/five-prompt-paired.test.mjs
+```
+
+The paired report lists `improvements` and `regressions` only from comparable
+pairs, discloses sample size (`repeatedSamplesPerCell: 1`, no repeated
+samples), and records explicit missing-data paths. Real paired runs require
+fresh configured Terra and stronger-model sessions with matched full/compact
+helper binaries and hosts; record their events in the same schema instead of
+substituting deterministic fixtures. Follow-up `lowpoly-modler-dtw.19` tracks
+capturing those blocked real model runs after the helper is rebuilt from the
+same checkout for both catalog profiles.
+
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.

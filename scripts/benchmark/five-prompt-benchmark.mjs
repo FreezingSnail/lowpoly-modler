@@ -332,6 +332,24 @@ function normalizeHelper(input) {
       max: 160,
     })
   }
+  if (helper.catalogProfile !== undefined && helper.catalogProfile !== null) {
+    if (!['full', 'compact'].includes(helper.catalogProfile)) {
+      fail('invalid helper catalog profile')
+    }
+    normalized.catalogProfile = helper.catalogProfile
+  }
+  if (helper.binarySha256 !== undefined && helper.binarySha256 !== null) {
+    if (typeof helper.binarySha256 !== 'string' || !HEX64.test(helper.binarySha256)) {
+      fail('invalid helper binary sha256')
+    }
+    normalized.binarySha256 = helper.binarySha256
+  }
+  if (helper.toolsListWireBytes !== undefined && helper.toolsListWireBytes !== null) {
+    if (!Number.isSafeInteger(helper.toolsListWireBytes) || helper.toolsListWireBytes < 0) {
+      fail('invalid helper tools list wire bytes')
+    }
+    normalized.toolsListWireBytes = helper.toolsListWireBytes
+  }
   return normalized
 }
 
@@ -741,13 +759,23 @@ export function scoreVisualReview(sheet, review) {
 }
 
 function helperIdentityOf(helper) {
-  return {
+  const identity = {
     buildId: helper.buildId,
     profile: helper.profile,
     catalogFingerprint: helper.catalogFingerprint,
     schemaFingerprint: helper.schemaFingerprint,
     verified: helper.verified,
   }
+  if (helper.catalogProfile !== undefined) {
+    identity.catalogProfile = helper.catalogProfile
+  }
+  if (helper.binarySha256 !== undefined) {
+    identity.binarySha256 = helper.binarySha256
+  }
+  if (helper.toolsListWireBytes !== undefined) {
+    identity.toolsListWireBytes = helper.toolsListWireBytes
+  }
+  return identity
 }
 
 function summarizeRunForBaseline(run) {
