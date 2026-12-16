@@ -264,10 +264,15 @@ describe('MCP scene tool schema', () => {
     expect(reference.inputSchema.required).toEqual(['topic'])
     expect(reference.inputSchema.additionalProperties).toBe(false)
     const properties = object(reference.inputSchema.properties)
-    expect(Object.keys(properties)).toEqual(['topic', 'cursor', 'name', 'intent'])
+    expect(Object.keys(properties)).toEqual(['topic', 'cursor', 'kind', 'name', 'intent'])
     expect(object(properties.topic)).toMatchObject({
       type: 'string',
       enum: ['index', 'command', 'primitives', 'query', 'examples', 'intent'],
+    })
+    expect(object(properties.kind)).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
     })
     expect(object(properties.name)).toMatchObject({
       type: 'string',
@@ -847,7 +852,7 @@ describe('MCP scene tool schema', () => {
     )
     expect(
       object(object(object(facesQuery.properties).fields).items).enum,
-    ).toEqual(['id', 'partId', 'baseColor', 'textureId', 'paintable'])
+    ).toEqual(['id', 'partId', 'baseColor', 'textureId', 'paintable', 'materialId'])
     expect(object(object(facesQuery.properties).cursor).$ref).toBe(
       '#/$defs/inspectionCursor',
     )

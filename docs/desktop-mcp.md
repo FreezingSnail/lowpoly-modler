@@ -42,7 +42,12 @@ stdio MCP helper. The helper exposes thirteen scene tools:
   index), `topic=command` (one command's constraints/defaults, including
   curated aliases such as `add-box`, `move-part`, `rotate-part` and
   `paint-face` with face-mapping prerequisites), `topic=primitives`
-  (geometry/transform conventions), `topic=query` (inspection recipes),
+  (geometry/transform conventions), `topic=query` (bounded paged
+  discovery of every advertised inspection query kind, or one kind's
+  complete recipe with required/optional fields, projection allowlist,
+  result fields, units/scope/continuation rules and a validated example;
+  `edit-batch-preflight` is a read-only query distinct from the
+  `apply_edits` write envelope),
   `topic=examples` (validated example batches, fetched by name), and
   `topic=intent` (bounded plain-language/modeling-intent search returning
   ranked canonical commands, when-to-use guidance, a minimal valid input

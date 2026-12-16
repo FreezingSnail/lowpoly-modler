@@ -1,0 +1,383 @@
+/**
+ * Published inspection-query recipes (lowpoly-modler-dtw.4): every example in
+ * the shared `query-recipe-examples.json` fixture must validate with the real
+ * TypeScript query parser and execute read-only against a seeded fixture for
+ * that kind. The edit-batch-preflight example is demonstrated as a read-only
+ * query followed by a write of the unchanged commands and revision.
+ */
+import { describe, expect, it, vi } from 'vitest'
+import {
+  createGroup,
+  createIdentityTransform,
+  createPart,
+  createProject,
+  type AnimationClip,
+  type GroupRecord,
+  type PartRecord,
+  type ProjectDocument,
+  type Rgba,
+  type TextureRecord,
+} from '../editor/document'
+import { EditorSession } from '../editor/session'
+import { createPartViewState } from '../editor/editability'
+import { createPrimitivePart } from '../editor/primitives'
+import { validateEditBatch, validateInspectionQuery } from './editDsl'
+import { createLiveEditorApi } from './liveEditorApi'
+import recipeExamples from '../../src-tauri/crates/modler-mcp/fixtures/query-recipe-examples.json'
+import sceneToolsSchema from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
+
+const IDENTITY = createIdentityTransform()
+const PAGINATED = new Set([
+  'summary',
+  'clips',
+  'keys',
+  'uv-layout',
+  'intersections',
+  'contact-graph',
+  'shared-rig',
+  'part-topology',
+  'parts',
+  'faces',
+  'changes',
+  'geometry',
+  'simplify-preview',
+  'pack-preview',
+  'primitive-segments-preview',
+  'materials',
+  'relief-pages',
+  'spatial',
+  'cameras',
+  'instances',
+])
+
+function advertisedKinds(): string[] {
+  const tools = sceneToolsSchema.tools as Array<Record<string, unknown>>
+  const inspect = tools.find((tool) => tool.name === 'inspect_scene') as {
+    inputSchema: {
+      $defs: Record<string, { properties: { kind: { const: string } } }>
+      properties: { query: { oneOf: Array<{ $ref: string }> } }
+    }
+  }
+  return inspect.inputSchema.properties.query.oneOf.map((ref) => {
+    const name = ref.$ref.replace('#/$defs/', '')
+    return inspect.inputSchema.$defs[name].properties.kind.const
+  })
+}
+
+function socketGroup(
+  id: string,
+  name: string,
+  role: 'mount' | 'hitch' | 'ground-contact' | 'placement',
+  parentGroupId: string | null,
+  position: { x: number; y: number; z: number },
+  spanM?: number,
+): GroupRecord {
+  return createGroup({
+    id,
+    name,
+    parentGroupId,
+    transform: { ...IDENTITY, position },
+    extras: {
+      socket: {
+        version: 1,
+        name,
+        role,
+        ...(spanM === undefined ? {} : { spanM }),
+      },
+    },
+  })
+}
+
+function quadPart(
+  id: string,
+  name: string,
+  parentGroupId: string | null,
+  faceId: string,
+  mappedTextureId: string | null,
+  color: Rgba,
+): PartRecord {
+  return createPart({
+    id,
+    name,
+    parentGroupId,
+    transform: IDENTITY,
+    mesh: {
+      vertices: [
+        { id: `${id}-v0`, position: { x: -0.5, y: -0.5, z: 0 } },
+        { id: `${id}-v1`, position: { x: 0.5, y: -0.5, z: 0 } },
+        { id: `${id}-v2`, position: { x: 0.5, y: 0.5, z: 0 } },
+        { id: `${id}-v3`, position: { x: -0.5, y: 0.5, z: 0 } },
+      ],
+      faces: [
+        mappedTextureId === null
+          ? {
+              id: faceId,
+              vertexIds: [`${id}-v0`, `${id}-v1`, `${id}-v2`, `${id}-v3`],
+              baseColor: color,
+              textureId: null,
+              slot: null,
+              uvs: null,
+            }
+          : {
+              id: faceId,
+              vertexIds: [`${id}-v0`, `${id}-v1`, `${id}-v2`, `${id}-v3`],
+              baseColor: color,
+              textureId: mappedTextureId,
+              slot: 0,
+              uvs: [
+                { u: 0, v: 0 },
+                { u: 1, v: 0 },
+                { u: 1, v: 1 },
+                { u: 0, v: 1 },
+              ],
+            },
+      ],
+    },
+  })
+}
+
+function seededDocument(): ProjectDocument {
+  const texture: TextureRecord = {
+    id: 'texture-main',
+    ownerPartId: 'part-sign',
+    width: 8,
+    height: 8,
+    pixels: new Uint8Array(8 * 8 * 4).fill(200),
+    layout: { regions: [], locked: false },
+  }
+  const clip: AnimationClip = {
+    id: 'clip-idle',
+    name: 'Idle',
+    endFrame: 24,
+    loop: false,
+    tracks: [
+      {
+        nodeId: 'part-sign',
+        keys: [
+          {
+            frame: 0,
+            position: { x: 0, y: 0, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+          },
+        ],
+      },
+    ],
+  }
+  const partWall = createPrimitivePart({
+    id: 'part-wall',
+    name: 'Wall',
+    kind: 'cylinder',
+    segments: 8,
+    parentGroupId: 'group-building',
+    transform: { ...IDENTITY, position: { x: 0, y: 1, z: 2 } },
+  })
+  return createProject({
+    id: 'project-query-recipes',
+    name: 'Query recipes',
+    groups: [
+      createGroup({ id: 'group-building', name: 'Building' }),
+      createGroup({
+        id: 'root-splitter',
+        name: 'Splitter',
+        extras: {
+          assetProfile: {
+            version: 1,
+            assetId: 'splitter',
+            family: 'aero',
+            units: 'meters',
+            up: '+Y',
+            forward: '+X',
+            right: '+Z',
+            origin: { position: [0, 0, 0], label: 'origin' },
+          },
+        },
+      }),
+      socketGroup('socket-ground-l', 'contact-l', 'ground-contact', 'root-splitter', {
+        x: -1,
+        y: 0,
+        z: 0,
+      }),
+      socketGroup('socket-ground-r', 'contact-r', 'ground-contact', 'root-splitter', {
+        x: 1,
+        y: 0,
+        z: 0,
+      }),
+      socketGroup('socket-mount', 'mount-main', 'mount', 'root-splitter', { x: 0, y: 0.4, z: 0 }, 1.8),
+      createGroup({
+        id: 'group-shuttle',
+        name: 'Shuttle',
+        transform: { ...IDENTITY, position: { x: 2, y: 0, z: 0 } },
+      }),
+      socketGroup('socket-shuttle-hitch', 'hitch-main', 'hitch', 'group-shuttle', { x: 0, y: 1, z: 0 }, 1.2),
+      createGroup({ id: 'group-dock', name: 'Dock' }),
+      socketGroup('socket-dock-mount', 'mount-dock', 'mount', 'group-dock', { x: 0, y: 0.4, z: 0 }, 1.8),
+    ],
+    parts: [
+      quadPart(
+        'part-sign',
+        'Sign',
+        'group-building',
+        'part-sign-face-front',
+        'texture-main',
+        [235, 180, 60, 255],
+      ),
+      partWall,
+      createPrimitivePart({
+        id: 'part-body',
+        name: 'Body',
+        kind: 'box',
+        parentGroupId: 'root-splitter',
+        transform: { ...IDENTITY, position: { x: 0, y: 0.5, z: 0 } },
+      }),
+    ],
+    textures: [texture],
+    clips: [clip],
+    materials: [
+      {
+        id: 'material-main',
+        name: 'Main',
+        color: [200, 200, 200, 255],
+      },
+    ],
+  })
+}
+
+function setup(document: ProjectDocument = seededDocument()) {
+  const session = new EditorSession(document)
+  const selection = { partIds: ['part-sign'], groupIds: [], faceIds: [] }
+  const getSelection = vi.fn(() => selection)
+  const api = createLiveEditorApi({
+    session,
+    getSelection,
+    getPartViewState: () => createPartViewState({ hiddenPartIds: [], lockedPartIds: [] }),
+  })
+  return { api, session, getSelection }
+}
+
+const examples = (
+  recipeExamples as unknown as {
+    examples: Record<string, { query: Record<string, unknown>; result: Record<string, unknown> }>
+  }
+).examples
+
+describe('published inspection query recipes', () => {
+  it('covers every advertised kind with parser-valid examples and next pages', () => {
+    const kinds = advertisedKinds()
+    expect(kinds.length).toBe(31)
+    expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
+    for (const kind of kinds) {
+      const example = examples[kind]
+      expect(example, kind).toBeDefined()
+      expect(validateInspectionQuery(example.query), kind).toEqual([])
+      expect(example.query.kind, kind).toBe(kind)
+      expect(example.result.kind, kind).toBe(kind)
+      if (PAGINATED.has(kind)) {
+        expect(
+          validateInspectionQuery({
+            ...example.query,
+            cursor: { revision: 3, offset: 64 },
+          }),
+          `${kind} next page`,
+        ).toEqual([])
+      }
+    }
+  })
+
+  it('executes every example read-only against a seeded fixture', () => {
+    const { api, session, getSelection } = setup()
+    const document = session.document
+    const revision = session.revision
+    const selection = getSelection()
+    getSelection.mockClear()
+    expect(revision).toBe(0)
+    // Preflight is validated separately as it needs a matching baseRevision;
+    // every other example reads the seeded revision 0 scene.
+    for (const kind of advertisedKinds()) {
+      const example = examples[kind]
+      const result = api.inspectDetails(example.query) as { kind: string; revision?: number }
+      expect(result.kind, kind).toBe(kind)
+      if ('revision' in result) {
+        expect(result.revision, kind).toBe(revision)
+      }
+      expect(session.document, kind).toBe(document)
+      expect(session.revision, kind).toBe(revision)
+      expect(session.canUndo, kind).toBe(false)
+    }
+    expect(getSelection).toHaveBeenCalled()
+    expect(selection).toEqual({ partIds: ['part-sign'], groupIds: [], faceIds: [] })
+
+    const socketFit = api.inspectDetails(examples['socket-fit'].query) as {
+      ok: boolean
+      code?: string
+    }
+    expect(socketFit.ok, socketFit.code).toBe(true)
+    const assetCheck = api.inspectDetails(examples['asset-check'].query) as {
+      rootGroupId: string
+      pass: boolean
+    }
+    expect(assetCheck.rootGroupId).toBe('root-splitter')
+    expect(assetCheck.pass).toBe(true)
+    const facePaint = api.inspectDetails(examples['face-paint'].query) as {
+      faceId: string
+      partId: string
+      texture: { textureId: string } | null
+    }
+    expect(facePaint.faceId).toBe('part-sign-face-front')
+    expect(facePaint.partId).toBe('part-sign')
+    expect(facePaint.texture?.textureId).toBe('texture-main')
+  })
+
+  it('demonstrates edit-batch-preflight then apply with unchanged commands and revision and no write during preflight', () => {
+    const { api, session, getSelection } = setup()
+    const document = session.document
+    const revision = session.revision
+    const selectionBefore = { ...getSelection() }
+    const preflightQuery = examples['edit-batch-preflight'].query as {
+      baseRevision: number
+      commands: unknown[]
+    }
+    expect(preflightQuery.baseRevision).toBe(revision)
+    expect('dslVersion' in preflightQuery).toBe(false)
+    expect('label' in preflightQuery).toBe(false)
+
+    const preflight = api.inspectDetails(preflightQuery) as {
+      kind: string
+      ok: boolean
+      complete: boolean
+      revision: number
+      planned: { groupCount: number }
+      affected: { groupCount: number }
+    }
+    expect(preflight.kind).toBe('edit-batch-preflight')
+    expect(preflight.ok).toBe(true)
+    expect(preflight.complete).toBe(true)
+    expect(preflight.revision).toBe(revision)
+    expect(preflight.planned.groupCount).toBe(document.groups.length + 1)
+    expect(preflight.affected.groupCount).toBe(1)
+
+    // Read-only: no document, revision, history, dirty or selection change.
+    expect(session.document).toBe(document)
+    expect(session.committedDocument).toBe(document)
+    expect(session.revision).toBe(revision)
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(false)
+    expect(getSelection()).toEqual(selectionBefore)
+
+    // Apply the unchanged commands at the same unchanged revision in the
+    // separate write envelope; no kind field, dslVersion 1 added by apply.
+    const applyEnvelope = {
+      dslVersion: 1,
+      baseRevision: preflightQuery.baseRevision,
+      commands: preflightQuery.commands,
+    }
+    expect(validateEditBatch(applyEnvelope)).toEqual([])
+    const applied = api.execute(applyEnvelope)
+    expect(applied.ok).toBe(true)
+    if (!applied.ok) return
+    expect(applied.revision).toBe(revision + 1)
+    expect(session.revision).toBe(revision + 1)
+    expect(session.canUndo).toBe(true)
+    expect(session.document.groups.some((group) => group.id === 'group-note')).toBe(true)
+    expect(applied.affected.groupIds).toContain('group-note')
+  })
+})

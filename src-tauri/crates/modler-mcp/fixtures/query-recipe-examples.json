@@ -1,0 +1,907 @@
+{
+  "examples": {
+    "summary": {
+      "query": { "kind": "summary" },
+      "result": {
+        "kind": "summary",
+        "revision": 3,
+        "projectName": "Harbor",
+        "generation": "project#p1.0.session.0",
+        "selection": { "partCount": 0, "groupCount": 0, "faceCount": 0 },
+        "totals": {
+          "partCount": 2,
+          "groupCount": 1,
+          "faceCount": 12,
+          "paintableFaceCount": 1,
+          "clipCount": 1,
+          "materialCount": 0
+        },
+        "groups": [
+          {
+            "groupId": "group-building",
+            "parentGroupId": null,
+            "partCount": 2,
+            "groupCount": 0,
+            "faceCount": 12,
+            "paintableFaceCount": 1
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "clips": {
+      "query": { "kind": "clips", "includeLibraryEligibility": true },
+      "result": {
+        "kind": "clips",
+        "revision": 3,
+        "fps": 24,
+        "items": [
+          {
+            "clipId": "clip-idle",
+            "name": "Idle",
+            "endFrame": 24,
+            "loop": false,
+            "trackCount": 1,
+            "loopClosed": null,
+            "loopMismatches": [],
+            "libraryEligibility": { "eligible": true }
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "keys": {
+      "query": { "kind": "keys", "clipId": "clip-idle" },
+      "result": {
+        "kind": "keys",
+        "revision": 3,
+        "clipId": "clip-idle",
+        "items": [
+          {
+            "nodeId": "part-sign",
+            "frame": 0,
+            "position": { "x": 0, "y": 1, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "scale": { "x": 1, "y": 1, "z": 1 }
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "face-paint": {
+      "query": { "kind": "face-paint", "faceId": "part-sign-face-front" },
+      "result": {
+        "kind": "face-paint",
+        "revision": 3,
+        "faceId": "part-sign-face-front",
+        "partId": "part-sign",
+        "texture": {
+          "textureId": "texture-main",
+          "width": 256,
+          "height": 256,
+          "kind": "atlas",
+          "slot": 2
+        },
+        "paintBounds": { "x": 16, "y": 32, "width": 64, "height": 64 }
+      }
+    },
+    "sheet-layout": {
+      "query": { "kind": "sheet-layout", "textureId": "texture-main" },
+      "result": {
+        "kind": "sheet-layout",
+        "revision": 3,
+        "textureId": "texture-main",
+        "layout": { "regions": [], "locked": false },
+        "digest": "b8d3f4e1a2c9"
+      }
+    },
+    "uv-layout": {
+      "query": { "kind": "uv-layout", "textureId": "texture-main" },
+      "result": {
+        "kind": "uv-layout",
+        "revision": 3,
+        "textureId": "texture-main",
+        "width": 256,
+        "height": 256,
+        "layout": { "regions": [], "locked": false },
+        "digest": "b8d3f4e1a2c9",
+        "totals": {
+          "faceCount": 1,
+          "outOfRangeCount": 0,
+          "degenerateCount": 0,
+          "overlapPairCount": 0,
+          "pairsChecked": 0,
+          "truncated": false
+        },
+        "faces": [
+          {
+            "partId": "part-sign",
+            "faceId": "part-sign-face-front",
+            "outOfRange": false,
+            "degenerate": false,
+            "texelsPerWorldUnit": 128
+          }
+        ],
+        "overlaps": [],
+        "nextCursor": null
+      }
+    },
+    "intersections": {
+      "query": {
+        "kind": "intersections",
+        "nodeIds": ["part-sign", "part-wall"]
+      },
+      "result": {
+        "kind": "intersections",
+        "revision": 3,
+        "items": [
+          {
+            "pairId": "part-sign::part-wall",
+            "partIds": ["part-sign", "part-wall"],
+            "status": "aabb-only",
+            "aabbOverlap": true,
+            "triangleIntersections": 0,
+            "point": null,
+            "penetration": null
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "contact-graph": {
+      "query": {
+        "kind": "contact-graph",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "anchorIds": ["part-sign"],
+        "tolerance": 0.001,
+        "nearGap": 0.05
+      },
+      "result": {
+        "kind": "contact-graph",
+        "revision": 3,
+        "scope": {
+          "groupId": "group-building",
+          "partId": null,
+          "includeDescendants": true
+        },
+        "pose": { "clipId": null, "frame": null },
+        "tolerance": 0.001,
+        "nearGap": 0.05,
+        "anchors": {
+          "provided": true,
+          "anchorIds": ["part-sign"],
+          "anchoredPartCount": 1,
+          "unanchoredPartCount": 1,
+          "unanchoredComponentCount": 1,
+          "unanchoredPartIds": ["part-wall"],
+          "unanchoredPartIdsTruncated": false
+        },
+        "measurements": {
+          "measured": true,
+          "scopedPartCount": 2,
+          "hiddenPartCount": 0,
+          "polygonCount": 12,
+          "triangleCount": 20,
+          "vertexCount": 16,
+          "candidatePairCount": 1,
+          "contactPairCount": 0,
+          "nearGapPairCount": 1,
+          "clearancePairCount": 0,
+          "isolatedPartCount": 2,
+          "componentCount": 2,
+          "anchoredPartCount": 1,
+          "unanchoredPartCount": 1
+        },
+        "estimate": {
+          "label": "estimated-submission",
+          "measured": false,
+          "basis": "geometry-counts",
+          "partCount": 2,
+          "faceCount": 12,
+          "triangleCount": 20,
+          "vertexCount": 16
+        },
+        "search": {
+          "pairChecksPerformed": 1,
+          "triangleChecksPerformed": 0,
+          "pairCheckBudget": 200000,
+          "triangleCheckBudget": 400000,
+          "truncated": false,
+          "incompleteReason": null
+        },
+        "pairs": [
+          {
+            "pairId": "part-sign::part-wall",
+            "partIds": ["part-sign", "part-wall"],
+            "relation": "near-gap",
+            "boundsOverlap": false,
+            "gap": 0.04,
+            "contactPoint": { "x": 0, "y": 0, "z": 0 },
+            "hiddenPartIds": [],
+            "complete": true
+          }
+        ],
+        "assemblies": [],
+        "components": [],
+        "totalComponentCount": 2,
+        "componentsTruncated": false,
+        "isolatedPartIds": ["part-sign", "part-wall"],
+        "isolatedPartIdsTruncated": false,
+        "hiddenPartIds": [],
+        "hiddenPartIdsTruncated": false,
+        "nextCursor": null
+      }
+    },
+    "shared-rig": {
+      "query": { "kind": "shared-rig" },
+      "result": {
+        "kind": "shared-rig",
+        "revision": 3,
+        "rig": null,
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    "part-topology": {
+      "query": {
+        "kind": "part-topology",
+        "partId": "part-wall",
+        "element": "vertices"
+      },
+      "result": {
+        "kind": "part-topology",
+        "revision": 3,
+        "partId": "part-wall",
+        "element": "vertices",
+        "items": [
+          {
+            "vertexId": "part-wall-v0",
+            "position": { "x": 0, "y": 0, "z": 0 }
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "parts": {
+      "query": {
+        "kind": "parts",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "fields": ["name", "position"]
+      },
+      "result": {
+        "kind": "parts",
+        "revision": 3,
+        "scope": {
+          "groupId": "group-building",
+          "partId": null,
+          "includeDescendants": true
+        },
+        "items": [
+          {
+            "id": "part-wall",
+            "name": "Wall",
+            "position": { "x": 0, "y": 1, "z": 2 }
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "faces": {
+      "query": {
+        "kind": "faces",
+        "partId": "part-sign",
+        "fields": ["baseColor", "textureId", "paintable"]
+      },
+      "result": {
+        "kind": "faces",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": "part-sign",
+          "includeDescendants": false
+        },
+        "items": [
+          {
+            "id": "part-sign-face-front",
+            "partId": "part-sign",
+            "baseColor": [235, 180, 60, 255],
+            "textureId": "texture-main",
+            "paintable": true
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "changes": {
+      "query": { "kind": "changes", "sinceRevision": 0 },
+      "result": {
+        "kind": "changes",
+        "revision": 3,
+        "generation": "project#p1.0.session.0",
+        "sinceRevision": 0,
+        "resyncRequired": false,
+        "reason": null,
+        "createdPartIds": ["part-sign"],
+        "modifiedPartIds": [],
+        "removedPartIds": [],
+        "createdGroupIds": [],
+        "modifiedGroupIds": [],
+        "removedGroupIds": [],
+        "createdClipIds": [],
+        "modifiedClipIds": [],
+        "removedClipIds": [],
+        "createdFaceIds": [],
+        "modifiedFaceIds": [],
+        "removedFaceIds": [],
+        "createdTextureIds": [],
+        "modifiedTextureIds": [],
+        "removedTextureIds": [],
+        "paintChanges": [],
+        "keyChanges": [],
+        "sharedRigChanged": false,
+        "totals": {
+          "createdPartCount": 1,
+          "modifiedPartCount": 0,
+          "removedPartCount": 0,
+          "createdGroupCount": 0,
+          "modifiedGroupCount": 0,
+          "removedGroupCount": 0,
+          "createdClipCount": 0,
+          "modifiedClipCount": 0,
+          "removedClipCount": 0,
+          "createdFaceCount": 0,
+          "modifiedFaceCount": 0,
+          "removedFaceCount": 0,
+          "createdTextureCount": 0,
+          "modifiedTextureCount": 0,
+          "removedTextureCount": 0,
+          "paintChangeCount": 0,
+          "keyChangeCount": 0
+        },
+        "nextCursor": null
+      }
+    },
+    "geometry": {
+      "query": { "kind": "geometry", "rankBy": "triangles" },
+      "result": {
+        "kind": "geometry",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": null,
+          "includeDescendants": false
+        },
+        "rankBy": "triangles",
+        "totals": {
+          "partCount": 2,
+          "groupCount": 1,
+          "polygonCount": 12,
+          "triangleCount": 20,
+          "vertexCount": 16,
+          "uniqueEdgeCount": 36,
+          "hiddenPartCount": 0
+        },
+        "parts": [
+          {
+            "partId": "part-wall",
+            "name": "Wall",
+            "parentGroupId": "group-building",
+            "hidden": false,
+            "polygonCount": 10,
+            "triangleCount": 16,
+            "vertexCount": 14,
+            "uniqueEdgeCount": 28
+          }
+        ],
+        "groups": [
+          {
+            "groupId": "group-building",
+            "name": "Building",
+            "parentGroupId": null,
+            "partCount": 2,
+            "polygonCount": 12,
+            "triangleCount": 20,
+            "vertexCount": 16,
+            "hiddenPartCount": 0
+          }
+        ],
+        "candidates": [],
+        "totalCandidateCount": 0,
+        "candidatesTruncated": false,
+        "pairChecksPerformed": 0,
+        "searchTruncated": false,
+        "nextCursor": null
+      }
+    },
+    "simplify-preview": {
+      "query": { "kind": "simplify-preview", "partId": "part-wall" },
+      "result": {
+        "kind": "simplify-preview",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": "part-wall",
+          "includeDescendants": false
+        },
+        "rows": [
+          {
+            "partId": "part-wall",
+            "name": "Wall",
+            "status": "unchanged",
+            "before": {
+              "polygons": 10,
+              "triangles": 16,
+              "vertices": 14,
+              "uniqueEdges": 28
+            },
+            "after": {
+              "polygons": 10,
+              "triangles": 16,
+              "vertices": 14,
+              "uniqueEdges": 28
+            },
+            "savedTriangles": 0
+          }
+        ],
+        "totals": {
+          "beforeTriangles": 16,
+          "afterTriangles": 16,
+          "savedTriangles": 0,
+          "simplifiableCount": 0,
+          "skippedCount": 0,
+          "unchangedCount": 1
+        },
+        "nextCursor": null
+      }
+    },
+    "pack-preview": {
+      "query": {
+        "kind": "pack-preview",
+        "partId": "part-wall",
+        "solidIslandSize": 16,
+        "gutter": 1
+      },
+      "result": {
+        "kind": "pack-preview",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": "part-wall",
+          "includeDescendants": false
+        },
+        "options": {
+          "solidIslandSize": 16,
+          "gutter": 1,
+          "maxAxis": 1024,
+          "maxPixels": 1048576
+        },
+        "status": "ready",
+        "sheet": {
+          "width": 64,
+          "height": 64,
+          "usedWidth": 50,
+          "usedHeight": 50,
+          "usedArea": 1024,
+          "sheetArea": 4096,
+          "sourceRegions": 0,
+          "solidIslands": 4
+        },
+        "required": null,
+        "blockedTextureIds": [],
+        "affected": {
+          "partIds": ["part-wall"],
+          "faceIds": [],
+          "textureIds": [],
+          "removedTextureIds": [],
+          "retainedTextureIds": [],
+          "partCount": 1,
+          "faceCount": 0,
+          "textureCount": 0,
+          "truncated": false
+        },
+        "rows": [
+          {
+            "partId": "part-wall",
+            "name": "Wall",
+            "status": "eligible",
+            "faceCount": 10,
+            "mappedFaceCount": 0,
+            "solidFaceCount": 10
+          }
+        ],
+        "message": null,
+        "nextCursor": null
+      }
+    },
+    "delete-group-preview": {
+      "query": {
+        "kind": "delete-group-preview",
+        "groupId": "group-building",
+        "subtree": true
+      },
+      "result": {
+        "kind": "delete-group-preview",
+        "revision": 3,
+        "groupId": "group-building",
+        "subtree": true,
+        "groupCount": 1,
+        "partCount": 2,
+        "faceCount": 12,
+        "textureCount": 0,
+        "clipCount": 0,
+        "trackCount": 0,
+        "keyCount": 0,
+        "lockedNodeIds": [],
+        "lockedNodeCount": 0,
+        "blockers": [],
+        "deletable": true
+      }
+    },
+    "socket-fit": {
+      "query": {
+        "kind": "socket-fit",
+        "movingRootId": "group-shuttle",
+        "movingSocketId": "socket-shuttle-hitch",
+        "targetSocketId": "socket-dock-mount",
+        "rollDegrees": 90,
+        "offset": { "x": 0, "y": 0.05, "z": 0 }
+      },
+      "result": {
+        "kind": "socket-fit",
+        "revision": 3,
+        "ok": true,
+        "movingRootId": "group-shuttle",
+        "movingSocketId": "socket-shuttle-hitch",
+        "targetSocketId": "socket-dock-mount",
+        "movingRole": "hitch",
+        "targetRole": "mount",
+        "distanceM": 1.25,
+        "angleDegrees": 45,
+        "span": { "moving": 1.2, "target": 1.8, "difference": -0.6 },
+        "rollDegrees": 90,
+        "plan": {
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+          "scale": { "x": 1, "y": 1, "z": 1 }
+        },
+        "changed": true,
+        "residual": { "distanceM": 0, "angleDegrees": 0 }
+      }
+    },
+    "primitive-segments-preview": {
+      "query": {
+        "kind": "primitive-segments-preview",
+        "partId": "part-wall",
+        "segments": 16
+      },
+      "result": {
+        "kind": "primitive-segments-preview",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": "part-wall",
+          "includeDescendants": false
+        },
+        "rows": [
+          {
+            "partId": "part-wall",
+            "name": "Wall",
+            "status": "eligible",
+            "primitiveKind": "cylinder",
+            "currentSegments": 8,
+            "before": { "polygons": 10, "triangles": 16, "vertices": 14 },
+            "after": { "polygons": 18, "triangles": 32, "vertices": 30 },
+            "savedTriangles": -16
+          }
+        ],
+        "totals": {
+          "beforeTriangles": 16,
+          "afterTriangles": 32,
+          "savedTriangles": -16,
+          "eligibleCount": 1,
+          "skippedCount": 0,
+          "unchangedCount": 0
+        },
+        "nextCursor": null
+      }
+    },
+    "export-budget": {
+      "query": { "kind": "export-budget" },
+      "result": {
+        "kind": "export-budget",
+        "revision": 3,
+        "mode": "model-only",
+        "meshes": 2,
+        "primitives": 12,
+        "triangles": 20,
+        "materials": 0,
+        "textures": 1,
+        "textureBytes": 262144
+      }
+    },
+    "node-metadata": {
+      "query": { "kind": "node-metadata", "nodeId": "part-wall" },
+      "result": {
+        "kind": "node-metadata",
+        "revision": 3,
+        "nodeId": "part-wall",
+        "nodeKind": "part",
+        "name": "Wall",
+        "extras": null
+      }
+    },
+    "asset-check": {
+      "query": {
+        "kind": "asset-check",
+        "rootGroupId": "root-splitter",
+        "limits": { "maxSpanM": 1.8, "maxMeshes": 64, "maxSurfaces": 256 }
+      },
+      "result": {
+        "kind": "asset-check",
+        "revision": 3,
+        "rootGroupId": "root-splitter",
+        "assetId": "splitter",
+        "pass": true,
+        "checks": [
+          {
+            "id": "ground-contacts",
+            "status": "pass",
+            "message": "ground contacts lie on the declared plane",
+            "nodeIds": [],
+            "totalCount": 0
+          }
+        ],
+        "diagnostics": []
+      }
+    },
+    "materials": {
+      "query": { "kind": "materials" },
+      "result": {
+        "kind": "materials",
+        "revision": 3,
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    "relief-pages": {
+      "query": { "kind": "relief-pages" },
+      "result": {
+        "kind": "relief-pages",
+        "revision": 3,
+        "pages": [
+          {
+            "textureId": "texture-main",
+            "name": "texture-main",
+            "width": 256,
+            "height": 256,
+            "sourceKind": "height",
+            "enabled": true,
+            "strength": 1.5,
+            "referencedPartCount": 1,
+            "referencedFaceCount": 1,
+            "authoredBytes": 4096,
+            "runtimeNormalBytes": 262144,
+            "colorBytes": 262144
+          }
+        ],
+        "totalPageCount": 1,
+        "reliefPageCount": 1,
+        "nextCursor": null
+      }
+    },
+    "spatial": {
+      "query": {
+        "kind": "spatial",
+        "groupId": "group-building",
+        "includeDescendants": true
+      },
+      "result": {
+        "kind": "spatial",
+        "revision": 3,
+        "scope": {
+          "groupId": "group-building",
+          "includeDescendants": true
+        },
+        "clipId": null,
+        "frame": null,
+        "items": [
+          {
+            "nodeId": "part-wall",
+            "nodeKind": "part",
+            "name": "Wall",
+            "parentGroupId": "group-building",
+            "local": {
+              "position": { "x": 0, "y": 1, "z": 2 },
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+              "scale": { "x": 1, "y": 1, "z": 1 },
+              "pivot": { "x": 0, "y": 0, "z": 0 }
+            },
+            "parentMatrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 2, 1],
+            "worldMatrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 2, 4, 1],
+            "worldPivot": { "x": 0, "y": 2, "z": 4 },
+            "basis": {
+              "x": { "x": 1, "y": 0, "z": 0 },
+              "y": { "x": 0, "y": 1, "z": 0 },
+              "z": { "x": 0, "y": 0, "z": 1 }
+            },
+            "determinant": 1,
+            "worldTrs": {
+              "position": { "x": 0, "y": 2, "z": 4 },
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+              "scale": { "x": 1, "y": 1, "z": 1 }
+            },
+            "worldTrsDiagnostic": null,
+            "bounds": null
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "cameras": {
+      "query": { "kind": "cameras" },
+      "result": {
+        "kind": "cameras",
+        "revision": 3,
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    "screen-layout": {
+      "query": {
+        "kind": "screen-layout",
+        "nodeIds": ["part-sign", "part-wall"],
+        "camera": {
+          "position": { "x": 0, "y": 2, "z": 8 },
+          "target": { "x": 0, "y": 0, "z": 0 },
+          "projection": "perspective",
+          "fovDegrees": 45
+        },
+        "width": 512,
+        "height": 512
+      },
+      "result": {
+        "kind": "screen-layout",
+        "revision": 3,
+        "sampleSize": { "width": 512, "height": 512 },
+        "clipId": null,
+        "frame": null,
+        "items": [
+          {
+            "nodeId": "part-sign",
+            "nodeKind": "part",
+            "rect": { "x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5 },
+            "clipped": false
+          },
+          {
+            "nodeId": "part-wall",
+            "nodeKind": "part",
+            "rect": null,
+            "clipped": true
+          }
+        ]
+      }
+    },
+    "instances": {
+      "query": { "kind": "instances" },
+      "result": {
+        "kind": "instances",
+        "revision": 3,
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    "lighting": {
+      "query": { "kind": "lighting" },
+      "result": {
+        "kind": "lighting",
+        "revision": 3,
+        "authored": {},
+        "effective": {
+          "enabled": true,
+          "grain": null,
+          "space": "world",
+          "direction": { "x": 0, "y": 0, "z": 1 },
+          "directional": {
+            "color": [255, 255, 255],
+            "intensity": 1
+          },
+          "ambient": {
+            "color": [255, 255, 255],
+            "intensity": 0
+          },
+          "ambientFloor": 0.24,
+          "pointLights": [],
+          "glow": false
+        }
+      }
+    },
+    "bulk-edit-preview": {
+      "query": {
+        "kind": "bulk-edit-preview",
+        "scope": { "partIds": ["part-sign", "part-wall"] }
+      },
+      "result": {
+        "kind": "bulk-edit-preview",
+        "revision": 3,
+        "partCount": 2,
+        "partIds": ["part-sign", "part-wall"],
+        "faceCount": 12,
+        "mappedFaceCount": 1,
+        "hiddenPartIds": [],
+        "hiddenPartCount": 0,
+        "lockedPartIds": [],
+        "lockedPartCount": 0
+      }
+    },
+    "edit-batch-preflight": {
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 0,
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "group-note",
+            "name": "Note"
+          }
+        ]
+      },
+      "result": {
+        "kind": "edit-batch-preflight",
+        "ok": true,
+        "complete": true,
+        "revision": 0,
+        "commandCount": 1,
+        "limits": {
+          "maxCommands": 64,
+          "maxChunks": 4,
+          "maxExpansionFacesPerCommand": 4096,
+          "maxGeneratedParts": 256,
+          "maxGeneratedFaces": 4096,
+          "maxExpansionWork": 8192,
+          "maxSmoothWork": 2000000,
+          "maxConformWork": 2000000
+        },
+        "before": {
+          "partCount": 0,
+          "groupCount": 0,
+          "faceCount": 0,
+          "vertexCount": 0,
+          "clipCount": 0,
+          "textureCount": 0,
+          "materialCount": 0,
+          "textureBytes": 0
+        },
+        "planned": {
+          "partCount": 0,
+          "groupCount": 1,
+          "faceCount": 0,
+          "vertexCount": 0,
+          "clipCount": 0,
+          "textureCount": 0,
+          "materialCount": 0,
+          "textureBytes": 0
+        },
+        "expansion": {
+          "generatedParts": 0,
+          "generatedFaces": 0,
+          "generatedVertices": 0,
+          "work": 0
+        },
+        "modifierWork": 0,
+        "affected": {
+          "partCount": 0,
+          "faceCount": 0,
+          "groupCount": 1,
+          "clipCount": 0,
+          "textureCount": 0,
+          "materialCount": 0,
+          "cameraCount": 0,
+          "vertexCount": 0,
+          "sharedRigChanged": false
+        }
+      }
+    }
+  }
+}

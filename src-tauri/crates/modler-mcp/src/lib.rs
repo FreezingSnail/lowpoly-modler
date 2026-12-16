@@ -100,20 +100,26 @@ const REFERENCE_TOPIC_INTENT: &str = "intent";
 /// schema-generation time by `scripts/generate-edit-batch-schema.mjs`
 /// and by the TypeScript validator tests).
 const MODELING_EXAMPLES_REGISTRY: &str = include_str!("../fixtures/modeling-examples.json");
+/// Worked inspection-query examples shared with the TypeScript query
+/// parser tests (`fixtures/query-recipe-examples.json`).
+const QUERY_RECIPE_EXAMPLES: &str = include_str!("../fixtures/query-recipe-examples.json");
 const REFERENCE_PAGE_MAX_ROWS: usize = 32;
+const REFERENCE_QUERY_DISCOVERY_PAGE_ROWS: usize = 10;
 const REFERENCE_PAGE_MAX_BYTES: usize = 16 * 1024;
 const REFERENCE_CURSOR_MAX_LEN: usize = 128;
 const REFERENCE_NAME_MAX_LEN: usize = 128;
 const REFERENCE_INTENT_MAX_LEN: usize = 128;
 const REFERENCE_INTENT_MAX_MATCHES: usize = 4;
 const REFERENCE_INVALID_ARGUMENTS: &str =
-    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name or curated command alias, { topic: \"primitives\" } or { topic: \"query\" } with no other fields, { topic: \"examples\" } with an optional example name, or { topic: \"intent\", intent } with non-empty intent text of at most 128 bytes";
+    "get_modeling_reference accepts exactly { topic: \"index\" } with an optional opaque cursor from an earlier index page, { topic: \"command\", name } with one canonical command name or curated command alias, { topic: \"primitives\" } with no other fields, { topic: \"query\" } with an optional opaque discovery cursor or { topic: \"query\", kind } with one advertised inspection query kind, { topic: \"examples\" } with an optional example name, or { topic: \"intent\", intent } with non-empty intent text of at most 128 bytes";
 const REFERENCE_UNKNOWN_EXAMPLE: &str =
     "get_modeling_reference unknown example name; use the suggestion field when present";
 const REFERENCE_CURSOR_INVALID: &str =
     "get_modeling_reference cursor is invalid for this catalog version and topic; restart with topic \"index\" and no cursor";
 const REFERENCE_UNKNOWN_COMMAND: &str =
     "get_modeling_reference unknown command name; use the suggestion field when present";
+const REFERENCE_UNKNOWN_QUERY_KIND: &str =
+    "get_modeling_reference unknown query kind; use the suggestion field when present";
 
 /// MCP protocol version this helper negotiates, as pinned by the stdio
 /// tests. Diagnostics request this version during `initialize`.
@@ -3300,10 +3306,28 @@ fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value
     }))
 }
 
-/// Result field lists for the published inspection recipes, matching
-/// the canonical result shapes in `src/scripting/editDsl.ts`.
+/// Result field lists for every advertised inspection recipe, matching the
+/// canonical result shapes in `src/scripting/editDsl.ts`.
 fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
     match kind {
+        "summary" => vec![
+            "kind",
+            "revision",
+            "projectName",
+            "generation",
+            "selection",
+            "totals",
+            "groups",
+            "nextCursor",
+        ],
+        "clips" => vec!["kind", "revision", "fps", "items", "nextCursor"],
+        "keys" => vec![
+            "kind",
+            "revision",
+            "clipId",
+            "items",
+            "nextCursor",
+        ],
         "face-paint" => vec![
             "kind",
             "revision",
@@ -3312,6 +3336,50 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "texture",
             "paintBounds",
         ],
+        "sheet-layout" => vec![
+            "kind",
+            "revision",
+            "textureId",
+            "layout",
+            "digest",
+        ],
+        "uv-layout" => vec![
+            "kind",
+            "revision",
+            "textureId",
+            "width",
+            "height",
+            "layout",
+            "digest",
+            "totals",
+            "faces",
+            "overlaps",
+            "nextCursor",
+        ],
+        "intersections" => vec!["kind", "revision", "items", "nextCursor"],
+        "contact-graph" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "pose",
+            "tolerance",
+            "nearGap",
+            "anchors",
+            "measurements",
+            "estimate",
+            "search",
+            "pairs",
+            "assemblies",
+            "components",
+            "totalComponentCount",
+            "componentsTruncated",
+            "isolatedPartIds",
+            "isolatedPartIdsTruncated",
+            "hiddenPartIds",
+            "hiddenPartIdsTruncated",
+            "nextCursor",
+        ],
+        "shared-rig" => vec!["kind", "revision", "rig", "items", "nextCursor"],
         "part-topology" => vec![
             "kind",
             "revision",
@@ -3320,27 +3388,20 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "items",
             "nextCursor",
         ],
-        "export-budget" => vec![
+        "parts" => vec![
             "kind",
             "revision",
-            "mode",
-            "meshes",
-            "primitives",
-            "triangles",
-            "materials",
-            "textures",
-            "textureBytes",
-        ],
-        "materials" | "instances" => vec!["kind", "revision", "items", "nextCursor"],
-        "relief-pages" => vec![
-            "kind",
-            "revision",
-            "pages",
-            "totalPageCount",
-            "reliefPageCount",
+            "scope",
+            "items",
             "nextCursor",
         ],
-        "lighting" => vec!["kind", "revision", "authored", "effective"],
+        "faces" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "items",
+            "nextCursor",
+        ],
         "changes" => vec![
             "kind",
             "revision",
@@ -3369,6 +3430,176 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "totals",
             "nextCursor",
         ],
+        "geometry" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "rankBy",
+            "totals",
+            "parts",
+            "groups",
+            "candidates",
+            "totalCandidateCount",
+            "candidatesTruncated",
+            "pairChecksPerformed",
+            "searchTruncated",
+            "nextCursor",
+        ],
+        "simplify-preview" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "batched",
+            "scopePartCount",
+            "rows",
+            "totals",
+            "nextCursor",
+        ],
+        "pack-preview" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "options",
+            "status",
+            "sheet",
+            "failurePartId",
+            "failureFaceId",
+            "required",
+            "blockedTextureIds",
+            "affected",
+            "rows",
+            "message",
+            "nextCursor",
+        ],
+        "delete-group-preview" => vec![
+            "kind",
+            "revision",
+            "groupId",
+            "subtree",
+            "groupCount",
+            "partCount",
+            "faceCount",
+            "textureCount",
+            "clipCount",
+            "trackCount",
+            "keyCount",
+            "lockedNodeIds",
+            "lockedNodeCount",
+            "blockers",
+            "deletable",
+        ],
+        "socket-fit" => vec![
+            "kind",
+            "revision",
+            "ok",
+            "movingRootId",
+            "movingSocketId",
+            "targetSocketId",
+            "movingRole",
+            "targetRole",
+            "distanceM",
+            "angleDegrees",
+            "span",
+            "rollDegrees",
+            "plan",
+            "changed",
+            "residual",
+            "code",
+            "field",
+            "message",
+        ],
+        "primitive-segments-preview" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "batched",
+            "scopePartCount",
+            "rows",
+            "totals",
+            "nextCursor",
+        ],
+        "export-budget" => vec![
+            "kind",
+            "revision",
+            "mode",
+            "meshes",
+            "primitives",
+            "triangles",
+            "materials",
+            "textures",
+            "textureBytes",
+        ],
+        "node-metadata" => vec![
+            "kind",
+            "revision",
+            "nodeId",
+            "nodeKind",
+            "name",
+            "extras",
+        ],
+        "asset-check" => vec![
+            "kind",
+            "revision",
+            "rootGroupId",
+            "assetId",
+            "pass",
+            "checks",
+            "diagnostics",
+        ],
+        "materials" => vec!["kind", "revision", "items", "nextCursor"],
+        "relief-pages" => vec![
+            "kind",
+            "revision",
+            "pages",
+            "totalPageCount",
+            "reliefPageCount",
+            "nextCursor",
+        ],
+        "spatial" => vec![
+            "kind",
+            "revision",
+            "clipId",
+            "frame",
+            "nodeId",
+            "nodeKind",
+            "name",
+            "parentGroupId",
+            "local",
+            "parentMatrix",
+            "worldMatrix",
+            "worldPivot",
+            "basis",
+            "determinant",
+            "worldTrs",
+            "worldTrsDiagnostic",
+            "bounds",
+            "scope",
+            "items",
+            "nextCursor",
+        ],
+        "cameras" => vec!["kind", "revision", "items", "nextCursor"],
+        "screen-layout" => vec![
+            "kind",
+            "revision",
+            "sampleSize",
+            "clipId",
+            "frame",
+            "items",
+        ],
+        "instances" => vec!["kind", "revision", "items", "nextCursor"],
+        "lighting" => vec!["kind", "revision", "authored", "effective"],
+        "bulk-edit-preview" => vec![
+            "kind",
+            "revision",
+            "partCount",
+            "partIds",
+            "faceCount",
+            "mappedFaceCount",
+            "hiddenPartIds",
+            "hiddenPartCount",
+            "lockedPartIds",
+            "lockedPartCount",
+        ],
         "edit-batch-preflight" => vec![
             "kind",
             "ok",
@@ -3386,45 +3617,386 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "issues",
             "unsupported",
         ],
-        "geometry" => vec![
-            "kind",
-            "revision",
-            "scope",
-            "rankBy",
-            "totals",
-            "parts",
-            "groups",
-            "candidates",
-            "totalCandidateCount",
-            "candidatesTruncated",
-            "pairChecksPerformed",
-            "searchTruncated",
-            "nextCursor",
-        ],
-        "contact-graph" => vec![
-            "kind",
-            "revision",
-            "scope",
-            "pose",
-            "tolerance",
-            "nearGap",
-            "anchors",
-            "measurements",
-            "estimate",
-            "search",
-            "pairs",
-            "assemblies",
-            "components",
-            "totalComponentCount",
-            "componentsTruncated",
-            "isolatedPartIds",
-            "isolatedPartIdsTruncated",
-            "hiddenPartIds",
-            "hiddenPartIdsTruncated",
-            "nextCursor",
-        ],
         _ => Vec::new(),
     }
+}
+
+struct ReferenceQueryMeta {
+    title: &'static str,
+    units: &'static str,
+    scope: &'static str,
+    continuation: &'static str,
+    notes: &'static [&'static str],
+    paginated: bool,
+    projection: Option<(&'static [&'static str], &'static [&'static str], &'static str)>,
+}
+
+const PART_PROJECTION_FIELDS: &[&str] = &[
+    "id",
+    "name",
+    "parentGroupId",
+    "position",
+    "rotation",
+    "scale",
+    "pivot",
+    "bounds",
+];
+const FACE_PROJECTION_FIELDS: &[&str] = &[
+    "id",
+    "partId",
+    "baseColor",
+    "textureId",
+    "paintable",
+    "materialId",
+];
+
+fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
+    let meta = match kind {
+        "summary" => ReferenceQueryMeta {
+            title: "Compact scene summary",
+            units: "Counts are integers; revision is the committed scene revision; geometry, positions and face rows are not returned.",
+            scope: "Whole committed scene; no scope fields. `groups` is one bounded page of direct-child group counts (root-level parts appear in no group row). Selection reports counts only; resolve selected ids with a fresh full inspect_scene({}).",
+            continuation: "Omit cursor for the first page; reuse nextCursor verbatim as cursor with the same kind until nextCursor is null. Cursors are pinned to revision; a mismatch rejects stale-revision.",
+            notes: &[
+                "totals are global on every page and groups pages at most 64 rows and 4000 UTF-8 bytes.",
+                "A fresh summary after a project replacement recovers the new identity and revision.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "clips" => ReferenceQueryMeta {
+            title: "Page project clips",
+            units: "fps is 24; frame indices are integers in 0..endFrame; clip fields carry no geometry units.",
+            scope: "Whole project clips in document order; no scope fields. includeLibraryEligibility true adds libraryEligibility ({eligible:true} or {eligible:false, reason, nodeId?}) computed with the animation-library export checks; absent or false preserves the legacy clip row shape.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind and includeLibraryEligibility until nextCursor is null. Cursors are pinned to revision; a mismatch rejects stale-revision.",
+            notes: &["No scope or limit field; extra or unknown fields reject invalid-arguments. Rows are capped at 64 per page and 4000 UTF-8 bytes."],
+            paginated: true,
+            projection: None,
+        },
+        "keys" => ReferenceQueryMeta {
+            title: "Page authored keys for one clip",
+            units: "Frames are integer 0..endFrame; positions/scales are parent-local in world units (meters); rotations are XYZW quaternions.",
+            scope: "One existing clip named by required clipId; unknown clips reject unknown-clip. Rows are authored keys in clip/track order with effective absolute local pose.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same clipId until nextCursor is null. Cursors are pinned to revision; a mismatch rejects stale-revision.",
+            notes: &["No scope, limit or field-projection fields are accepted."],
+            paginated: true,
+            projection: None,
+        },
+        "face-paint" => ReferenceQueryMeta {
+            title: "Resolve one face's texture mapping and paint bounds",
+            units: "texture width/height and paintBounds x/y/width/height are integer pixels with an upper-left origin; UVs are 0..1 with v down; pixels are sRGB bytes.",
+            scope: "Exactly one target: stored faceId xor semantic faceRef {partId, name}. faceRef name is the exact builder face suffix after `${partId}-face-` (for example front or side-0), resolved against the current mesh at command time; both targets reject invalid-face-reference and unknown/edited suffixes reject unknown-face.",
+            continuation: "Not paginated; no cursor. The mapping is from the committed document at the returned revision.",
+            notes: &[
+                "texture and paintBounds are null when the face is unmapped.",
+                "Use faces or part-topology to find a face id, or faceRef when the builder suffix is known; both work with make-face-paintable/fill-face face references.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "sheet-layout" => ReferenceQueryMeta {
+            title: "Read one texture's named sheet layout",
+            units: "Layout region/width/height values are integer sheet pixels; digest is a hex layout digest excluding pixels and the lock flag.",
+            scope: "One existing texture named by required textureId; unknown textures reject missing-texture. layout is null when the texture has no named layout; digest is computed whenever the texture exists.",
+            continuation: "Not paginated; no cursor.",
+            notes: &["Read-only; named regions and the locked flag are returned without pixel payloads."],
+            paginated: false,
+            projection: None,
+        },
+        "uv-layout" => ReferenceQueryMeta {
+            title: "Analyze one texture's UV layout",
+            units: "width/height are sheet pixels; texelsPerWorldUnit is texels per world meter (null when degenerate); areaPx is square pixels; geometry/world units are meters.",
+            scope: "One existing texture named by required textureId; unknown textures reject missing-texture. faces rows are UV face mappings; overlaps are positive-area UV overlap pairs.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same textureId until nextCursor is null; cursors are pinned to revision and reject stale-revision.",
+            notes: &[
+                "totals are global on every page; faces page at most 64 rows and 4000 bytes; truncated means the overlap scan hit its budget.",
+                "flags report outOfRange and degenerate faces; no pixel buffers are returned.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "intersections" => ReferenceQueryMeta {
+            title: "Find world-space part intersections",
+            units: "World-space meters; pairId/partIds identify parts in document order; point and penetration depth are in meters; triangleIntersections is a count.",
+            scope: "Optional nodeIds list of stored part ids checked against the whole scene (including the other listed parts); omit nodeIds for every part pair. Returned pairs are unique and ordered by document part order.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same nodeIds until nextCursor is null; cursors are pinned to revision and reject stale-revision.",
+            notes: &[
+                "status is intersecting only when triangle-level tests confirm; aabb-only rows overlap only by world AABB and do not prove contact.",
+                "Rows page at most 64 per page and 4000 UTF-8 bytes; no scope or limit fields.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "contact-graph" => ReferenceQueryMeta {
+            title: "Contact graph and per-assembly cost ranking",
+            units: "World-space meters; tolerance and nearGap are nonnegative world-unit distances with nearGap >= tolerance; gap and contactPoint are meters; estimates are labeled geometry-derived, never measured.",
+            scope: "Scoped like parts/faces: omit groupId and partId for the whole scene, partId for one part, or groupId for direct children (includeDescendants:true folds descendant subgroups). anchorIds holds at most 64 scoped part ids. clipId requires frame; frame alone samples every clip; neither samples the rest pose.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope, thresholds, anchors and sampled pose until nextCursor is null; cursors are pinned to revision and reject stale-revision.",
+            notes: &[
+                "contact rows are confirmed graph edges, near-gap rows are candidates and clearance rows are intentional gaps.",
+                "Search truncation is explicit via search.truncated and incompleteReason; isolated/hidden lists carry exact totals.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "shared-rig" => ReferenceQueryMeta {
+            title: "Read the declared Shared Rig",
+            units: "Declaration metadata and diagnostics only; no measured geometry units.",
+            scope: "Whole project; rig is null when no Shared Rig is declared. items list declared controls with carrier paths, rest poses and diagnostics, in document order.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision.",
+            notes: &["Read-only; capture-shared-rig and clear-shared-rig commands change the declaration."],
+            paginated: true,
+            projection: None,
+        },
+        "part-topology" => ReferenceQueryMeta {
+            title: "Page one part's mesh topology",
+            units: "Vertex positions and edge lengths are part-local meters; ids are stable vertex/face ids; no world transforms are returned.",
+            scope: "Required stored partId and element (vertices, edges or faces); unknown parts reject unknown-part. vertices rows are mesh order; edges are canonical unique undirected pairs with incident faceIds; faces rows carry ordered vertex loops plus shading/sidedness flags.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same partId and element until nextCursor is null; cursors are pinned to revision and reject stale-revision.",
+            notes: &["A shared edge appears once listing both incident faceIds; effectivelyTwoSided is the effective sidedness under the part-level rule."],
+            paginated: true,
+            projection: None,
+        },
+        "parts" => ReferenceQueryMeta {
+            title: "Page scoped part records with field projection",
+            units: "TRS is parent-local in meters with XYZW quaternions and unitless scale; bounds is a part-local meter AABB (present when the part has vertices); revision is the committed scene revision.",
+            scope: "Omit both scope ids for every part, set partId for one part, or set groupId for direct-child parts (includeDescendants:true folds descendant subgroups). groupId and partId together, includeDescendants without groupId, and blank/unknown ids reject invalid-arguments/unknown-part/unknown-group.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope and fields until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes of items; there is no limit field.",
+            notes: &[
+                "fields allowlist: id, name, parentGroupId, position, rotation, scale, pivot, bounds. Omit fields for every field; [] returns ids only; id is always returned even when unlisted; unknown or duplicate fields reject invalid-arguments.",
+                "Rows are in document order, not ranked.",
+            ],
+            paginated: true,
+            projection: Some((
+                PART_PROJECTION_FIELDS,
+                &["id"],
+                "Omit fields for all allowlisted fields; [] returns ids only (id is always returned). Unknown or duplicate fields reject invalid-arguments.",
+            )),
+        },
+        "faces" => ReferenceQueryMeta {
+            title: "Page scoped face records with field projection",
+            units: "baseColor is [r,g,b,a] sRGB bytes 0..255; textureId/materialId are nullable ids; paintable is boolean; no geometry units are returned.",
+            scope: "Omit both scope ids for every face, set partId for one part's faces, or set groupId for faces of direct-child parts (includeDescendants:true folds descendant subgroups). Rows are in document order: parts in document order, then mesh order. groupId and partId together, includeDescendants without groupId, and blank ids reject invalid-arguments.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope and fields until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes of items; there is no limit field.",
+            notes: &[
+                "fields allowlist: id, partId, baseColor, textureId, paintable, materialId. Omit fields for every field; [] returns ids only; id and partId are always returned even when unlisted; unknown or duplicate fields reject invalid-arguments.",
+                "Use face-paint for one face's texture mapping/paint bounds and part-topology for vertex loops and edge topology.",
+            ],
+            paginated: true,
+            projection: Some((
+                FACE_PROJECTION_FIELDS,
+                &["id", "partId"],
+                "Omit fields for all allowlisted fields; [] returns ids only (id and partId are always returned). Unknown or duplicate fields reject invalid-arguments.",
+            )),
+        },
+        "changes" => ReferenceQueryMeta {
+            title: "Read bounded net changes since a cached revision",
+            units: "Revisions and frames are nonnegative safe integers; counts are integers; no geometry units are returned.",
+            scope: "Whole-project journal delta from required sinceRevision to the current revision. Echo the generation token from an earlier changes result so a replaced project or reused revision number resyncs instead of leaking ids.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same sinceRevision and generation until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes; totals are exact and global on every page.",
+            notes: &[
+                "resyncRequired true with reason project-replaced, evicted-history or unknown-revision returns empty lists and the current revision/generation to resync from; rows are the net effect across the window.",
+                "sinceRevision equal to the current revision in the same generation is an empty delta; sinceRevision ahead of the current revision is an unknown-revision resync.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "geometry" => ReferenceQueryMeta {
+            title: "Ranked geometry budgets and redundant-mesh candidates",
+            units: "polygon/triangle/vertex/unique-edge counts are integers; triangles are fan-equivalent max(0, vertices-2) per face; candidate bounds are world-space meters; volumeRatio is unitless.",
+            scope: "Scoped like parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct children (includeDescendants:true folds descendant subgroups). rankBy is triangles, polygons or vertices (default triangles); part rows rank descending with document-order ties; group rows always rank by triangles with subtree-inclusive scoped rollups.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope and rankBy until nextCursor is null; one cursor offset pages ranked parts and groups lists in parallel (at most 64 rows and 4000 UTF-8 bytes per list). candidates and totalCandidateCount repeat on every page; cursors are pinned to revision.",
+            notes: &[
+                "Read-only; never mutates, deletes or simplifies. candidates are duplicate-mesh sets, hidden parts and enclosed parts, capped at 64 per page with exact totalCandidateCount.",
+                "The enclosed-part search caps at 100000 document-order world-AABB pair checks and flags searchTruncated; sphere-in-aabb is stronger evidence than plain aabb, and intersecting visible neighbours demote confidence.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "simplify-preview" => ReferenceQueryMeta {
+            title: "Preview coplanar simplify savings for a scope",
+            units: "All counts are integers; savedTriangles = before.triangles - after.triangles (negative when increasing); scopePartCount is the exact full-scope part count in batched mode.",
+            scope: "Scoped like parts/faces (omit both ids whole scene, partId one part, groupId direct children with includeDescendants:true folding descendants). Default mode classifies at most 512 scoped parts or rejects simplify-scope-too-large; batched:true traverses any scope size in 64-part batches with page-local totals and exact scopePartCount. Rows are in document order, never ranked, with status simplifiable, skipped (skipReason locked, hidden, nonuniform-material, nonuniform-appearance or unsupported) or unchanged.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope and batched value until nextCursor is null; cursors are pinned to revision. batched continuations require an opaque cursor.token pinning revision, query and project identity (changed query rejects invalid-arguments, project/revision mismatch stale-revision); ordinary cursors reject token. Pages hold at most 64 rows and 4000 UTF-8 bytes.",
+            notes: &[
+                "Read-only; never mutates, deletes or simplifies. Echo the returned revision as previewRevision on simplify-parts; the apply keeps its own 512-part cap and re-derives classification.",
+                "Default totals cover the full non-skipped scope on every page; batched totals cover only returned page rows (sum across pages). skipReasonCounts appears when skippedCount > 0 and explains zero predicted savings alongside unchangedCount.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "pack-preview" => ReferenceQueryMeta {
+            title: "Preview paint-sheet packing for a scope",
+            units: "solidIslandSize, gutter, width, height, usedWidth, usedHeight are sheet pixels; usedArea and sheetArea are square pixels; maxAxis/maxPixels are planner limits; counts are integers.",
+            scope: "Scoped like parts/faces; at most 512 scoped parts or rejects pack-scope-too-large. solidIslandSize is an integer 2..256 (default 32); gutter is an integer 0..8 (default 1). status is ready, blocked, overflow, unsupported-uv or no-scope; per-part status is eligible or skipped with skipReason hidden, locked, linked-instance or layout-locked.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope and options until nextCursor is null; cursors are pinned to revision. rows page at most 64 rows and 4000 UTF-8 bytes; sheet, affected, required, blockedTextureIds, options and status cover the full scope on every page.",
+            notes: &[
+                "Read-only; no sheet pixels are allocated and revision/selection/undo history never move. Echo the returned revision as previewRevision on pack-parts.",
+                "affected id lists are capped at 512 with exact counts and a truncated flag; blockedTextureIds is sorted.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "delete-group-preview" => ReferenceQueryMeta {
+            title: "Preview deleting one group subtree",
+            units: "Counts are integers (groups, parts, faces, owned textures, unique clips, removed tracks, authored keys); no geometry units.",
+            scope: "One existing group named by required groupId; unknown groups reject unknown-group. subtree false or omitted mirrors the empty-only delete-group default and reports a group-not-empty blocker for a populated group; subtree true inventories the entire descendant subtree. lockedNodeIds is bounded to 64 with exact lockedNodeCount; deletable is true only with no blockers and no locks.",
+            continuation: "Not paginated; no cursor.",
+            notes: &[
+                "Read-only; never mutates the document, revision, selection or undo history. Echo the returned revision as previewRevision on a subtree delete-group.",
+                "blocker codes: group-not-empty, keyed-target, delete-group-rig-member, linked-instance, part-locked.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "socket-fit" => ReferenceQueryMeta {
+            title: "Preview mating a moving socket assembly to a target socket",
+            units: "distanceM and residual are meters; angleDegrees is degrees 0..180; rollDegrees is degrees; offset and plan.position are meters (offset in target socket local axes); span values are authored spanM in meters with difference moving minus target or null; plan.rotation is XYZW quaternion and scale is unitless.",
+            scope: "Required stored ids: movingRootId (part or group moving assembly), movingSocketId (validated extras.socket group inside movingRootId), targetSocketId (validated extras.socket group outside the moving subtree). Roles must mate: mount/hitch pair or placement/ground-contact with the same role. Socket local +Y is the mating axis; frames mate anti-parallel; rollDegrees 0 aligns +X; offset clears in target socket axes. Keyed frames reject animated-target; locked moving assembly rejects part-locked; mirrored/sheared/singular frames reject transform-not-representable.",
+            continuation: "Not paginated; no cursor.",
+            notes: &[
+                "Read-only; never mutates the document, revision, selection or undo history. Echo the returned revision as fitRevision on snap-sockets.",
+                "Failure results still carry kind socket-fit and the current revision, with ok:false and code/field/message; success carries ok:true, changed and the verified residual.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "primitive-segments-preview" => ReferenceQueryMeta {
+            title: "Preview round-primitive radial segment changes",
+            units: "segments is the target radial segment enum 8, 16 or 32; polygon/triangle/vertex counts are integers; savedTriangles is the difference (negative when increasing); scopePartCount is exact in batched mode.",
+            scope: "Same scope rules as simplify-preview: omit both ids whole scene, partId one part, groupId direct children with includeDescendants:true folding descendants. Rows in document order with status eligible, skipped (skipReason hidden, locked, mapped-paint, nonuniform-material, painted-mesh, nonuniform-appearance, unsupported-kind, edited-mesh or segments-out-of-range) or unchanged, primitiveKind and currentSegments when recognized. Default mode caps at 512 scoped parts or rejects primitive-segments-scope-too-large; batched:true traverses any scope size in 64-part batches.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope, segments and batched value until nextCursor is null; cursors are pinned to revision. batched continuations require a cursor.token pinning revision, query and project identity (changed query rejects invalid-arguments, project/revision mismatch stale-revision); ordinary cursors reject token. Pages hold at most 64 rows and 4000 UTF-8 bytes.",
+            notes: &[
+                "Read-only; never mutates/deletes. Echo the returned revision as previewRevision on set-primitive-segments; the apply keeps its 512-part cap and re-derives classification.",
+                "Default totals cover the full scope on every page; batched totals cover only page rows. skipReasonCounts appears when skippedCount > 0 to separate skipped geometry from unchangedCount.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "export-budget" => ReferenceQueryMeta {
+            title: "Count decoded model-only export budget",
+            units: "primitives is a surface cost proxy, not measured draw calls; triangles/mesh/texture/material counts are integers; textureBytes is the sum of width*height*4 (unencoded RGBA bytes) over used textures.",
+            scope: "Whole committed document; exact query {kind:\"export-budget\"} only with no scope, cursor or extra fields.",
+            continuation: "Not paginated; no cursor.",
+            notes: &[
+                "Counts equal the decoded model-only GLB; unreferenced textures are excluded. Read-only.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "node-metadata" => ReferenceQueryMeta {
+            title: "Read one node's cloned extras metadata",
+            units: "Metadata only; extras JSON is bounded to depth 8 and 16 KiB serialized; no geometry units.",
+            scope: "One stored part or group named by required nodeId; unknown nodes reject unknown-node. nodeKind is part or group and name is the stored display name; extras is cloned or null when absent.",
+            continuation: "Not paginated; no cursor.",
+            notes: &["Read-only; exact query {kind:\"node-metadata\", nodeId} only."],
+            paginated: false,
+            projection: None,
+        },
+        "asset-check" => ReferenceQueryMeta {
+            title: "Validate placement and export fit of one asset root",
+            units: "Ground-contact tolerance is 1 mm; maxSpanM and footprint are meters; maxMeshes and maxSurfaces are nonnegative integers; asset profile units are meters with +Y up.",
+            scope: "One existing asset root group named by required rootGroupId. Optional limits {maxSpanM>0, maxMeshes>=0, maxSurfaces>=0}. Checks needing the asset profile report skipped with an absent-metadata diagnostic when the profile is absent.",
+            continuation: "Not paginated; no cursor.",
+            notes: &[
+                "Read-only; never edits. checks have id, pass/fail/skipped status, message, nodeIds and totalCount; diagnostics carry code/message/nodeIds.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "materials" => ReferenceQueryMeta {
+            title: "Page named materials with effective appearance",
+            units: "color is [r,g,b,a] and emissive/mapTint are RGB sRGB byte triples 0..255; metallic, roughness, alphaCutoff and emissiveStrength are unitless; counts are integers.",
+            scope: "Whole project named materials sorted by id ascending; effective flags resolve over material defaults (unlit, emissive, emissiveStrength, mapTint, alphaMode, alphaCutoff, metallic, roughness, doubleSided) plus faceCount and partCount usage.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes; no limit field.",
+            notes: &["No scope or field-projection fields."],
+            paginated: true,
+            projection: None,
+        },
+        "relief-pages" => ReferenceQueryMeta {
+            title: "Page paint-page relief summaries",
+            units: "width/height are pixels; enabled/strength are null when flat; authoredBytes is stored PNG byte length; runtimeNormalBytes is width*height*4 decoded RGBA bytes when lit else 0; colorBytes is width*height*4; counts are integers.",
+            scope: "Whole project textures in document order; no pixel or PNG payloads are returned. sourceKind is none, height or png; referencedPartCount/referencedFaceCount count mapped faces.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes; totalPageCount and reliefPageCount are global on every page.",
+            notes: &["No scope or field-projection fields."],
+            paginated: true,
+            projection: None,
+        },
+        "spatial" => ReferenceQueryMeta {
+            title: "Read rest-pose or sampled world transforms and bounds",
+            units: "Positions/pivots/axes/half-extents/bounds are meters; rotations are XYZW quaternions; parentMatrix/worldMatrix are 16 column-major numbers; determinant/scale are unitless; frame is an integer 0..clip endFrame.",
+            scope: "Exactly one of nodeId (single node) or groupId (group rows). includeDescendants is group-only: it measures descendant vertices into bounds and includes descendant rows; it rejects part nodes (invalid-arguments). clipId requires frame; frame alone samples every clip (render semantics); neither samples the rest pose. Unknown or ambiguous ids reject unknown-node.",
+            continuation: "Single-node mode is not paginated and rejects cursor. Group-rows mode: reuse nextCursor verbatim as cursor (spatial cursor {revision,offset,frame?,clipId?}) with the same groupId, includeDescendants, clipId and frame until nextCursor is null; replaying a cursor at another frame, clip or revision rejects stale-revision.",
+            notes: &[
+                "worldTrs and bounds.oriented are null with a diagnostic under shear or degeneracy; no rotation is fabricated, and axis-aligned bounds are still returned.",
+                "bounds is null when the measured node set has no vertices; a bare group with includeDescendants false has null bounds.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "cameras" => ReferenceQueryMeta {
+            title: "Page saved named cameras",
+            units: "position/target/up are world-space meters; fovDegrees is degrees >0 and <180; orthoHeight is meters; lens fields are null when inapplicable.",
+            scope: "Whole project saved camera records in stable order; a fresh project returns an empty page. isDefault is false until a default-camera mechanism designates one; projection is perspective or orthographic.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision when expired.",
+            notes: &["No scope or field-projection fields."],
+            paginated: true,
+            projection: None,
+        },
+        "screen-layout" => ReferenceQueryMeta {
+            title: "Measure normalized screen rectangles for explicit nodes",
+            units: "rect values are normalized 0..1 with a top-left origin (x/y top-left of rect, width/height fractions of sampleSize); sampleSize width/height are integer pixels 16..1024 (default 512); fovDegrees is degrees; orthoHeight and camera/world positions are meters.",
+            scope: "Required nodeIds: 1..64 distinct existing part/group ids. Exactly one cameraId (saved camera) xor camera {position, target, up?, projection?, fovDegrees?, orthoHeight?}; perspective uses fovDegrees 0..180, orthographic uses orthoHeight>0 and rejects fovDegrees. Optional clipId+frame sampling: clipId requires frame; frame alone samples every clip; neither samples the rest pose. Behind-camera nodes return rect null; nodes crossing the frustum report clipped true.",
+            continuation: "Not paginated; no cursor.",
+            notes: &["Read-only; triangles clip in homogeneous space. Missing/unknown cameras reject unknown-camera."],
+            paginated: false,
+            projection: None,
+        },
+        "instances" => ReferenceQueryMeta {
+            title: "Page linked instances",
+            units: "nodeCount/faceCount/paintOverrideCount are integer counts; no geometry units are returned.",
+            scope: "Whole project linked-instance records sorted by copyRootId: sourceGroupId, current/stale/broken status against the stored source signature, correspondence counts, paint override counts and sorted override source part ids.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes.",
+            notes: &["No scope or field-projection fields."],
+            paginated: true,
+            projection: None,
+        },
+        "lighting" => ReferenceQueryMeta {
+            title: "Read authored and effective lighting",
+            units: "Colours are sRGB byte triples 0..255; intensities/strength/ambientFloor are unitless; direction is normalized in the selected space; grain cellPx is pixels, strength 0..1, bands integer 2..16.",
+            scope: "Whole project; exact query {kind:\"lighting\"} only with no scope, cursor or extra fields. authored is present-only cloned stored lighting; effective resolves legacy defaults (enabled true, grain null, space world, white ambient x0 with ambientFloor 0.24, directional white x1, glow false).",
+            continuation: "Not paginated; no cursor.",
+            notes: &["Reply is bounded by the authored light list (at most eight point lights) and independent of geometry size."],
+            paginated: false,
+            projection: None,
+        },
+        "bulk-edit-preview" => ReferenceQueryMeta {
+            title: "Preview a filtered bulk part scope before editing",
+            units: "Counts are integers (partCount, faceCount, mappedFaceCount, hidden/locked totals); no geometry units.",
+            scope: "Required scope: exactly one of partIds (1..256 unique stored ids) or groupId, with includeDescendants only alongside groupId and an optional case-sensitive nameFilter {kind: exact|prefix|suffix|contains, value 1..120}. Matches resolve in document order; unknown ids reject unknown-part, unknown groups unknown-group, and more than 256 matches part-scope-too-large. Hidden/locked flags come from host view state.",
+            continuation: "Not paginated; no cursor. partIds, hiddenPartIds and lockedPartIds are each capped at 64 with exact partCount/hiddenPartCount/lockedPartCount.",
+            notes: &[
+                "Read-only; never mutates the document, revision, selection or undo history. Echo the returned revision as previewRevision on bulk-edit-parts.",
+                "mappedFaceCount counts matched mapped faces that a set-part recolor would skip.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "edit-batch-preflight" => ReferenceQueryMeta {
+            title: "Validate and plan an edit batch without writing",
+            units: "Counts are integers (parts/groups/faces/vertices/clips/textures/materials/cameras); textureBytes is decoded RGBA bytes width*height*4 over all textures; expansion.work = generatedParts+generatedFaces+generatedVertices; modifierWork is cumulative planner work units.",
+            scope: "Read-only query against the current committed revision: baseRevision must equal the current revision (an older value returns complete:false code stale-revision with the current revision and no issues). Exactly one of commands (legacy batch, 1..64) or chunks (transaction, 1..4 chunks of 1..64 commands sharing one revision pin, working document and aggregate budgets). Command shape is deferred to the same validator/planner as apply, so issues keep paths commands[i]... or chunks[c].commands[j]... with the global command index. Planning runs on a discarded working document; busy editor returns editor-busy; worker-only weld-parts returns complete:false with an unsupported list carrying the chunk path. Never mutates the document, revision, selection, caches, undo history or dirty state.",
+            continuation: "Not paginated; no cursor. One-shot preview; rerun after any revision change.",
+            notes: &[
+                "This is an inspect_scene read-only query, not a write envelope: the query has kind:\"edit-batch-preflight\", baseRevision and commands/chunks, with no dslVersion or label. To apply after complete:true, send the unchanged commands or chunks in an apply_edits envelope {dslVersion:1, baseRevision, commands|chunks} pinned to the same unchanged revision. Do not pass the preflight query object to apply_edits and do not add dslVersion/label to the query.",
+                "If the revision changed after preflight, reinspect and re-preflight instead of replaying. On success complete:true reports limits, before/planned counts, expansion, modifierWork and affected totals; on failure complete:false returns the exact apply issues and code.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        _ => return None,
+    };
+    Some(meta)
 }
 
 /// Derive a continuation query from the original query by replacing only
@@ -3449,91 +4021,27 @@ fn reference_query_paging(note: &str, query: &Value) -> Value {
     })
 }
 
-/// Worked examples per recipe. The face-paint example is a complete
-/// result so an agent can find a face's texture slot and paint bounds
-/// from the published recipe alone, without unpacking a snapshot.
-fn reference_query_example(kind: &str) -> Value {
-    match kind {
-        "face-paint" => json!({
-            "query": { "kind": "face-paint", "faceId": "part-sign-face-front" },
-            "result": {
-                "kind": "face-paint",
-                "revision": 3,
-                "faceId": "part-sign-face-front",
-                "partId": "part-sign",
-                "texture": {
-                    "textureId": "texture-main",
-                    "width": 256,
-                    "height": 256,
-                    "kind": "atlas",
-                    "slot": 2,
-                },
-                "paintBounds": { "x": 16, "y": 32, "width": 64, "height": 64 },
-            },
-        }),
-        "part-topology" => {
-            let query = json!({
-                "kind": "part-topology",
-                "partId": "part-sign",
-                "element": "vertices",
-            });
-            json!({
-                "query": query,
-                "paging": reference_query_paging(
-                    "Reuse each returned nextCursor verbatim as cursor with the same partId and element until nextCursor is null; cursors are pinned to the revision they were minted at. faces rows carry the ordered vertexIds loop per face; edges rows name the incident faceIds, so one shared edge appears once listing both faces.",
-                    &query,
-                ),
-            })
-        }
-        "changes" => json!({
-            "query": { "kind": "changes", "sinceRevision": 2 },
-        }),
-        "geometry" => json!({
-            "query": { "kind": "geometry", "rankBy": "triangles" },
-        }),
-        "contact-graph" => {
-            let query = json!({
-                "kind": "contact-graph",
-                "groupId": "group-building",
-                "includeDescendants": true,
-                "anchorIds": ["part-sign"],
-                "tolerance": 0.001,
-                "nearGap": 0.05,
-            });
-            json!({
-                "query": query,
-                "paging": reference_query_paging(
-                    "Reuse each returned nextCursor verbatim as cursor with the same scope, thresholds and sampled pose until nextCursor is null; cursors are pinned to the revision they were minted at. contact rows connect the graph, near-gap rows are candidates and clearance rows are intentional-looking gaps.",
-                    &query,
-                ),
-            })
-        }
-        "relief-pages" => json!({
-            "query": { "kind": "relief-pages" },
-            "result": {
-                "kind": "relief-pages",
-                "revision": 3,
-                "pages": [{
-                    "textureId": "texture-main",
-                    "name": "texture-main",
-                    "width": 256,
-                    "height": 256,
-                    "sourceKind": "height",
-                    "enabled": true,
-                    "strength": 1.5,
-                    "referencedPartCount": 2,
-                    "referencedFaceCount": 3,
-                    "authoredBytes": 4096,
-                    "runtimeNormalBytes": 262144,
-                    "colorBytes": 262144,
-                }],
-                "totalPageCount": 1,
-                "reliefPageCount": 1,
-                "nextCursor": null,
-            },
-        }),
-        other => json!({ "query": { "kind": other } }),
+/// Worked examples per recipe come from the shared fixture validated by both
+/// the Rust contract tests and the real TypeScript query parser.
+fn reference_query_example(
+    kind: &str,
+    examples: &Map<String, Value>,
+    meta: &ReferenceQueryMeta,
+) -> Option<Value> {
+    let source = examples.get(kind)?.as_object()?;
+    let query = source.get("query")?.clone();
+    let mut example = Map::new();
+    example.insert("query".to_owned(), query.clone());
+    if let Some(result) = source.get("result") {
+        example.insert("result".to_owned(), result.clone());
     }
+    if meta.paginated {
+        example.insert(
+            "paging".to_owned(),
+            reference_query_paging(meta.continuation, &query),
+        );
+    }
+    Some(Value::Object(example))
 }
 
 /// Compact summary of one query-variant property schema: the raw schema
@@ -3546,11 +4054,25 @@ fn reference_query_field_summary(schema: &Value) -> Value {
     summary
 }
 
-/// Serve `topic=query`: inspection recipes backed by the embedded
-/// catalog's `inspect_scene` query variants (kind, required/optional
-/// keys and field constraints derived from those variants), the shared
-/// cursor/scope rules, and worked examples. Offline and bounded;
-/// invalid shapes never echo request text.
+/// Viewport/query conventions shared by every inspection recipe.
+fn reference_query_conventions() -> Value {
+    json!({
+        "units": "meters",
+        "up": "+Y",
+        "front": "+Z",
+        "quaternionOrder": "XYZW",
+        "matrices": "column-major 16 numbers",
+        "colors": "sRGB bytes; RGBA or RGB triples 0..255",
+        "frameRateFps": 24,
+        "pagination": "There is no limit field. List pages hold at most 64 rows and 4000 UTF-8 bytes. Reuse each returned nextCursor verbatim as cursor with the same query fields; ordinary cursors are revision-pinned and reject stale-revision.",
+    })
+}
+
+/// Serve `topic=query`: a bounded paged discovery list of every advertised
+/// `inspect_scene` query kind, or one kind's complete recipe (required and
+/// optional fields, schema field summaries, resolved definitions, projection
+/// allowlist, result fields, units/scope/continuation rules and a validated
+/// example). Offline and bounded; unknown shapes never echo request text.
 fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Value> {
     let invalid = || {
         json!({
@@ -3558,12 +4080,17 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
             "message": REFERENCE_INVALID_ARGUMENTS,
         })
     };
-    let keys_valid = arguments.len() == 1 && arguments.contains_key("topic");
+    let invalid_cursor = || {
+        json!({
+            "code": "invalid-arguments",
+            "message": REFERENCE_CURSOR_INVALID,
+        })
+    };
     let topic_valid = matches!(
         arguments.get("topic"),
         Some(Value::String(topic)) if topic == REFERENCE_TOPIC_QUERY
     );
-    if !keys_valid || !topic_valid {
+    if !topic_valid {
         return Err(invalid());
     }
 
@@ -3583,7 +4110,7 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
             .cloned()
     };
 
-    let available_kinds: Vec<Value> = inspect["inputSchema"]["properties"]["query"]["oneOf"]
+    let available_kinds: Vec<String> = inspect["inputSchema"]["properties"]["query"]["oneOf"]
         .as_array()
         .map(|refs| {
             refs.iter()
@@ -3594,7 +4121,7 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
                 })
                 .filter_map(|name| defs.get(name))
                 .filter_map(|definition| definition["properties"]["kind"]["const"].as_str())
-                .map(|kind| json!(kind))
+                .map(str::to_owned)
                 .collect()
         })
         .unwrap_or_default();
@@ -3620,21 +4147,56 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
         .map(|field| json!(field))
         .collect();
 
-    let recipes: Vec<Value> = [
-        "face-paint",
-        "part-topology",
-        "export-budget",
-        "materials",
-        "relief-pages",
-        "changes",
-        "geometry",
-        "contact-graph",
-        "lighting",
-    ]
-    .iter()
-    .filter_map(|kind| {
-        let variant = variant_of(kind)?;
-        let properties = variant["properties"].as_object()?;
+    let examples_registry: Value =
+        serde_json::from_str(QUERY_RECIPE_EXAMPLES).expect("checked-in query recipe examples must parse");
+    let examples = examples_registry["examples"]
+        .as_object()
+        .expect("query recipe examples must carry an examples object");
+
+    let has_kind = arguments.contains_key("kind");
+    let has_cursor = arguments.contains_key("cursor");
+    let other_keys = arguments
+        .keys()
+        .any(|key| !matches!(key.as_str(), "topic" | "kind" | "cursor"));
+    if other_keys || (has_kind && has_cursor) {
+        return Err(invalid());
+    }
+
+    if has_kind {
+        let kind = match arguments.get("kind") {
+            Some(Value::String(kind))
+                if !kind.is_empty() && kind.len() <= REFERENCE_NAME_MAX_LEN =>
+            {
+                kind.clone()
+            }
+            _ => return Err(invalid()),
+        };
+        let Some(variant) = variant_of(&kind) else {
+            let suggestion = reference_nearest_command(&kind, &available_kinds)
+                .map(Value::String)
+                .unwrap_or(Value::Null);
+            return Err(json!({
+                "ok": false,
+                "code": "unknown-kind",
+                "topic": REFERENCE_TOPIC_QUERY,
+                "catalogVersion": REFERENCE_CATALOG_VERSION,
+                "suggestion": suggestion,
+                "message": REFERENCE_UNKNOWN_QUERY_KIND,
+            }));
+        };
+        let Some(meta) = reference_query_meta(&kind) else {
+            return Err(json!({
+                "ok": false,
+                "code": "unknown-kind",
+                "topic": REFERENCE_TOPIC_QUERY,
+                "catalogVersion": REFERENCE_CATALOG_VERSION,
+                "suggestion": Value::Null,
+                "message": REFERENCE_UNKNOWN_QUERY_KIND,
+            }));
+        };
+        let Some(properties) = variant["properties"].as_object() else {
+            return Err(invalid());
+        };
         let required_names: Vec<&str> = variant["required"]
             .as_array()
             .map(|fields| {
@@ -3646,9 +4208,14 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
             })
             .unwrap_or_default();
         let required: Vec<Value> = required_names.iter().map(|field| json!(field)).collect();
-        let optional: Vec<Value> = properties
+        let mut optional_names: Vec<&str> = properties
             .keys()
             .filter(|field| *field != "kind" && !required_names.contains(&field.as_str()))
+            .map(String::as_str)
+            .collect();
+        optional_names.sort_unstable();
+        let optional: Vec<Value> = optional_names
+            .iter()
             .map(|field| json!(field))
             .collect();
         let fields: Map<String, Value> = properties
@@ -3656,33 +4223,140 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
             .filter(|(field, _)| *field != "kind")
             .map(|(field, schema)| (field.clone(), reference_query_field_summary(schema)))
             .collect();
-        Some(json!({
+        let definitions = reference_resolved_definitions(defs, &[variant.clone()]);
+        let projection = meta
+            .projection
+            .map(|(allowed, always_returned, detail)| {
+                json!({
+                    "allowed": allowed,
+                    "alwaysReturned": always_returned,
+                    "detail": detail,
+                })
+            })
+            .unwrap_or(Value::Null);
+        let summary = variant["description"]
+            .as_str()
+            .map(reference_purpose)
+            .unwrap_or_else(|| meta.title.to_owned());
+        let Some(example) = reference_query_example(&kind, examples, &meta) else {
+            return Err(invalid());
+        };
+        return Ok(json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_QUERY,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
             "kind": kind,
+            "title": meta.title,
+            "summary": summary,
             "required": required,
             "optional": optional,
             "fields": Value::Object(fields),
-            "resultFields": reference_query_result_fields(kind),
-            "example": reference_query_example(kind),
-        }))
-    })
-    .collect();
-
-    Ok(json!({
-        "ok": true,
-        "topic": REFERENCE_TOPIC_QUERY,
-        "catalogVersion": REFERENCE_CATALOG_VERSION,
-        "availableKinds": available_kinds,
-        "cursorScope": {
-            "cursor": {
-                "required": cursor_required,
-                "fields": cursor_fields,
+            "definitions": Value::Object(definitions),
+            "projection": projection,
+            "resultFields": reference_query_result_fields(&kind),
+            "rules": {
+                "units": meta.units,
+                "scope": meta.scope,
+                "continuation": meta.continuation,
+                "notes": meta.notes,
             },
-            "scopeFields": scope_fields,
-            "note": "Reuse the returned nextCursor verbatim as cursor with the same kind and scope; cursors are pinned to the revision they were minted at. There is no limit field: page size is server-bounded.",
-        },
-        "recipes": recipes,
-    }))
+            "example": example,
+        }));
+    }
+
+    // Discovery mode: `{topic:"query"}` or `{topic:"query", cursor}`.
+    let mut rows: Vec<Value> = Vec::new();
+    for kind in &available_kinds {
+        let Some(variant) = variant_of(kind) else {
+            continue;
+        };
+        let Some(meta) = reference_query_meta(kind) else {
+            continue;
+        };
+        let properties = variant["properties"].as_object().cloned().unwrap_or_default();
+        let required_names: Vec<&str> = variant["required"]
+            .as_array()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|field| *field != "kind")
+                    .collect()
+            })
+            .unwrap_or_default();
+        let required: Vec<Value> = required_names.iter().map(|field| json!(field)).collect();
+        let mut optional_names: Vec<&str> = properties
+            .keys()
+            .filter(|field| *field != "kind" && !required_names.contains(&field.as_str()))
+            .map(String::as_str)
+            .collect();
+        optional_names.sort_unstable();
+        let optional: Vec<Value> = optional_names.iter().map(|field| json!(field)).collect();
+        let summary = variant["description"]
+            .as_str()
+            .map(reference_purpose)
+            .unwrap_or_else(|| meta.title.to_owned());
+        rows.push(json!({
+            "kind": kind,
+            "title": meta.title,
+            "summary": summary,
+            "required": required,
+            "optional": optional,
+            "paginated": meta.paginated,
+            "detailLookup": { "topic": REFERENCE_TOPIC_QUERY, "kind": kind },
+        }));
+    }
+    let fingerprint = reference_fnv1a(
+        0xcbf2_9ce4_8422_2325,
+        compact_json(&Value::Array(rows.clone())).as_bytes(),
+    );
+    let offset = match arguments.get("cursor") {
+        None => 0,
+        Some(Value::String(cursor))
+            if !cursor.is_empty() && cursor.len() <= REFERENCE_CURSOR_MAX_LEN =>
+        {
+            reference_cursor_offset(cursor, REFERENCE_TOPIC_QUERY, fingerprint, rows.len())
+                .ok_or_else(invalid_cursor)?
+        }
+        Some(_) => return Err(invalid_cursor()),
+    };
+    let build_page = |end: usize| {
+        let page_rows: Vec<Value> = rows[offset..end].to_vec();
+        let next_cursor = if end < rows.len() {
+            Value::String(reference_cursor(REFERENCE_TOPIC_QUERY, end, fingerprint))
+        } else {
+            Value::Null
+        };
+        json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_QUERY,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "total": rows.len(),
+            "kindCount": rows.len(),
+            "availableKinds": available_kinds,
+            "conventions": reference_query_conventions(),
+            "cursorScope": {
+                "cursor": {
+                    "required": cursor_required,
+                    "fields": cursor_fields,
+                },
+                "scopeFields": scope_fields,
+                "note": "Query cursors are separate from discovery cursors. For list recipes, reuse the returned nextCursor verbatim as cursor with the same query kind and scope; cursors are pinned to the revision they were minted at. There is no limit field: page size is server-bounded (at most 64 rows and 4000 UTF-8 bytes). Pass a discovery nextCursor as cursor with topic=query and no kind.",
+            },
+            "recipes": page_rows,
+            "nextCursor": next_cursor,
+        })
+    };
+    let mut end = rows.len().min(offset + REFERENCE_QUERY_DISCOVERY_PAGE_ROWS);
+    loop {
+        let page = build_page(end);
+        if compact_json(&page).len() <= REFERENCE_PAGE_MAX_BYTES || end - offset <= 1 {
+            return Ok(page);
+        }
+        end -= 1;
+    }
 }
+
 
 fn reference_examples_entries() -> Vec<Value> {
     let registry: Value = serde_json::from_str(MODELING_EXAMPLES_REGISTRY)
@@ -6045,7 +6719,7 @@ mod tests {
         assert_eq!(faces["properties"]["includeDescendants"]["type"], "boolean");
         assert_eq!(
             faces["properties"]["fields"]["items"]["enum"],
-            json!(["id", "partId", "baseColor", "textureId", "paintable"])
+            json!(["id", "partId", "baseColor", "textureId", "paintable", "materialId"])
         );
         assert_eq!(
             faces["properties"]["cursor"]["$ref"],
@@ -9945,81 +10619,59 @@ mod tests {
             .clone()
     }
 
+    fn catalog_available_query_kinds() -> Vec<String> {
+        let catalog: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let inspect = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == INSPECT_SCENE)
+            .unwrap();
+        let defs = inspect["inputSchema"]["$defs"].as_object().unwrap();
+        inspect["inputSchema"]["properties"]["query"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|reference| {
+                reference["$ref"]
+                    .as_str()
+                    .and_then(|text| text.strip_prefix("#/$defs/"))
+                    .and_then(|name| defs.get(name))
+                    .and_then(|definition| definition["properties"]["kind"]["const"].as_str())
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn modeling_reference_query_publishes_recipes_with_face_uv_example() {
+    async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
-        let result = reference_command(&server, json!({ "topic": "query" })).await;
-        assert_eq!(result.is_error, Some(false));
-        let value = structured(&result).clone();
-        assert_eq!(value["ok"], true);
-        assert_eq!(value["topic"], "query");
-        assert!(
-            compact_json(&value).len() <= 16 * 1024,
-            "query detail exceeds the 16 KiB bound"
-        );
+        let available = catalog_available_query_kinds();
+        assert_eq!(available.len(), 31, "every advertised query kind is covered");
+        let examples_registry: Value =
+            serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
+        let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
+        let valid_fixtures = fixture["valid"].as_array().unwrap();
 
-        let cursor = &value["cursorScope"]["cursor"];
-        assert_eq!(cursor["required"], json!(["revision", "offset"]));
-        let scope_fields = value["cursorScope"]["scopeFields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|field| field.as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(scope_fields, ["groupId", "partId", "includeDescendants"]);
-        assert!(value["cursorScope"]["note"]
-            .as_str()
-            .unwrap()
-            .contains("nextCursor"));
-
-        let available: Vec<&str> = value["availableKinds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|kind| kind.as_str().unwrap())
-            .collect();
-        assert!(
-            available.len() >= 6,
-            "availableKinds must list catalog inspection variants: {available:?}"
-        );
-        for expected in [
-            "face-paint",
-            "part-topology",
-            "export-budget",
-            "materials",
-            "changes",
-            "geometry",
-            "contact-graph",
-            "lighting",
-        ] {
+        for kind in &available {
+            let result = reference_command(
+                &server,
+                json!({ "topic": "query", "kind": kind }),
+            )
+            .await;
+            assert_eq!(result.is_error, Some(false), "kind {kind}: {result:?}");
+            let value = structured(&result).clone();
+            assert_eq!(value["ok"], true);
+            assert_eq!(value["topic"], "query");
+            assert_eq!(value["kind"], json!(kind));
             assert!(
-                available.contains(&expected),
-                "availableKinds contains {expected}"
+                compact_json(&value).len() <= 16 * 1024,
+                "{kind} recipe exceeds the 16 KiB bound ({} bytes)",
+                compact_json(&value).len()
             );
-        }
+            assert!(value["title"].as_str().unwrap().len() > 0, "{kind} title");
+            assert!(value["summary"].as_str().unwrap().len() > 0, "{kind} summary");
 
-        let recipes = value["recipes"].as_array().unwrap();
-        let kinds: Vec<&str> = recipes
-            .iter()
-            .map(|recipe| recipe["kind"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                "face-paint",
-                "part-topology",
-                "export-budget",
-                "materials",
-                "relief-pages",
-                "changes",
-                "geometry",
-                "contact-graph",
-                "lighting"
-            ]
-        );
-
-        for recipe in recipes {
-            let kind = recipe["kind"].as_str().unwrap();
             let variant = catalog_query_variant(kind);
             let properties = variant["properties"].as_object().unwrap();
             let required: Vec<&str> = variant["required"]
@@ -10029,14 +10681,14 @@ mod tests {
                 .map(|field| field.as_str().unwrap())
                 .filter(|field| *field != "kind")
                 .collect();
-            let own_required: Vec<&str> = recipe["required"]
+            let own_required: Vec<&str> = value["required"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|field| field.as_str().unwrap())
                 .collect();
             assert_eq!(own_required, required, "{kind} required keys");
-            let optional: Vec<&str> = recipe["optional"]
+            let optional: Vec<&str> = value["optional"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -10044,10 +10696,7 @@ mod tests {
                 .collect();
             for field in &optional {
                 assert!(properties.contains_key(*field), "{kind} optional {field}");
-                assert!(
-                    !required.contains(field),
-                    "{kind} optional {field} required"
-                );
+                assert!(!required.contains(field), "{kind} optional {field} required");
             }
             for field in properties.keys() {
                 if field == "kind" {
@@ -10058,17 +10707,44 @@ mod tests {
                     "{kind} field {field} classified"
                 );
                 assert!(
-                    recipe["fields"][field].is_object(),
+                    value["fields"][field].is_object(),
                     "{kind} field {field} summary"
                 );
             }
-            // Every published example query must validate against the
-            // catalog variant: known fields only, never a `limit` field.
-            let example_query = recipe["example"]["query"].as_object().unwrap();
             assert!(
-                !example_query.contains_key("limit"),
-                "{kind} example has no limit"
+                value["definitions"].is_object(),
+                "{kind} resolved definitions object"
             );
+            let result_fields: Vec<&str> = value["resultFields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap())
+                .collect();
+            assert!(!result_fields.is_empty(), "{kind} resultFields");
+            let mut unique = result_fields.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), result_fields.len(), "{kind} resultFields unique");
+            assert!(
+                !result_fields.iter().any(|field| *field == "limit"),
+                "{kind} result fields must not invent limit"
+            );
+            for rule in ["units", "scope", "continuation"] {
+                let text = value["rules"][rule].as_str().unwrap();
+                assert!(text.len() > 20, "{kind} rules.{rule} must explain the contract");
+            }
+            assert!(
+                value["rules"]["notes"].as_array().is_some_and(|notes| !notes.is_empty()),
+                "{kind} notes"
+            );
+
+            let example = &value["example"];
+            let example_registry_entry = &examples_registry["examples"][kind];
+            assert_eq!(example["query"], example_registry_entry["query"], "{kind} query");
+            assert_eq!(example["result"], example_registry_entry["result"], "{kind} result");
+            let example_query = example["query"].as_object().unwrap();
+            assert!(!example_query.contains_key("limit"), "{kind} example has no limit");
             for field in example_query.keys() {
                 assert!(
                     properties.contains_key(field),
@@ -10076,150 +10752,277 @@ mod tests {
                 );
             }
             assert_eq!(example_query["kind"], json!(kind));
-            if let Some(paging) = recipe["example"].get("paging") {
-                let mut expected = example_query.clone();
-                expected.insert("cursor".to_owned(), paging["nextQuery"]["cursor"].clone());
-                assert_eq!(
-                    paging["nextQuery"],
-                    Value::Object(expected),
-                    "{kind} nextQuery must change only cursor"
-                );
-                for field in example_query.keys() {
-                    if field == "cursor" {
-                        continue;
-                    }
-                    assert_eq!(
-                        paging["nextQuery"][field], example_query[field],
-                        "{kind} nextQuery retains {field}"
-                    );
-                }
-            } else {
+            for field in required {
                 assert!(
-                    !kind.eq("part-topology") && !kind.eq("contact-graph"),
-                    "{kind} is paginated and must publish a paging example"
+                    example_query.contains_key(field),
+                    "{kind} example supplies required {field}"
                 );
             }
+            let result_keys = example["result"].as_object().unwrap();
+            assert_eq!(result_keys["kind"], json!(kind), "{kind} example result kind");
+            for field in result_keys.keys() {
+                assert!(
+                    result_fields.contains(&field.as_str()),
+                    "{kind} example result field {field} must be a published result field"
+                );
+            }
+            let example_fixture = format!("recipe-{kind}-example");
             assert!(
-                !recipe["resultFields"]
+                valid_fixtures
+                    .iter()
+                    .any(|fixture| fixture["name"] == json!(example_fixture) && fixture["query"] == example["query"]),
+                "{kind} example must be the checked-in valid fixture {example_fixture}"
+            );
+
+            if let Some(paging) = example.get("paging") {
+                let next_query = &paging["nextQuery"];
+                let mut expected = example_query.clone();
+                expected.insert("cursor".to_owned(), json!({ "revision": 3, "offset": 64 }));
+                assert_eq!(
+                    next_query,
+                    &Value::Object(expected),
+                    "{kind} nextQuery must change only cursor"
+                );
+                let next_fixture = format!("recipe-{kind}-next-page");
+                assert!(
+                    valid_fixtures
+                        .iter()
+                        .any(|fixture| fixture["name"] == json!(next_fixture) && fixture["query"] == *next_query),
+                    "{kind} nextQuery must be the checked-in valid fixture {next_fixture}"
+                );
+                assert!(
+                    paging["note"]
+                        .as_str()
+                        .unwrap()
+                        .contains("nextCursor verbatim"),
+                    "{kind} paging note explains cursor reuse"
+                );
+            } else {
+                assert!(
+                    !value["rules"]["continuation"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Reuse nextCursor"),
+                    "{kind} non-paginated recipe must not advertise paging"
+                );
+            }
+
+            let projection = &value["projection"];
+            if kind == "parts" || kind == "faces" {
+                let allowed: Vec<&str> = projection["allowed"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|field| field == "limit"),
-                "{kind} result fields must not invent limit"
-            );
-        }
-
-        // Every derived continuation query is also a checked-in valid
-        // fixture, so the TypeScript contract validates the exact page-two
-        // query an agent would send.
-        let query_fixtures: Value = json_of(include_str!("../fixtures/inspection-queries.json"));
-        for recipe in recipes {
-            if let Some(next_query) = recipe["example"]
-                .get("paging")
-                .map(|paging| &paging["nextQuery"])
-            {
-                assert!(
-                    query_fixtures["valid"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|fixture| &fixture["query"] == next_query),
-                    "{} nextQuery must be a checked-in valid fixture",
-                    recipe["kind"]
-                );
+                    .map(|field| field.as_str().unwrap())
+                    .collect();
+                let schema_allowed: Vec<&str> = properties["fields"]["items"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|field| field.as_str().unwrap())
+                    .collect();
+                assert_eq!(allowed, schema_allowed, "{kind} projection allowlist");
+                let always: Vec<&str> = projection["alwaysReturned"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|field| field.as_str().unwrap())
+                    .collect();
+                if kind == "parts" {
+                    assert_eq!(always, ["id"]);
+                } else {
+                    assert_eq!(always, ["id", "partId"]);
+                }
+                assert!(projection["detail"].as_str().unwrap().len() > 20);
+            } else {
+                assert!(projection.is_null(), "{kind} has no field projection");
             }
         }
 
-        let face_paint = recipes
-            .iter()
-            .find(|recipe| recipe["kind"] == "face-paint")
-            .unwrap();
-        assert_eq!(face_paint["required"], json!([]));
-        assert!(
-            face_paint["fields"]["faceRef"].is_object(),
-            "face-paint recipe derives faceRef from the catalog variant"
-        );
-        assert_eq!(
-            face_paint["fields"]["faceRef"]["required"],
-            json!(["partId", "name"])
-        );
-        let example = &face_paint["example"];
-        assert_eq!(
-            example["query"],
-            json!({ "kind": "face-paint", "faceId": "part-sign-face-front" })
-        );
-        let found = &example["result"];
-        assert_eq!(found["faceId"], "part-sign-face-front");
-        assert_eq!(found["partId"], "part-sign");
-        assert_eq!(found["texture"]["slot"], json!(2));
-        assert!(found["texture"]["textureId"].as_str().unwrap().len() > 0);
-        for bound_field in ["x", "y", "width", "height"] {
-            assert!(
-                found["paintBounds"][bound_field].is_number(),
-                "paintBounds.{bound_field} published"
-            );
-        }
-
-        let topology = recipes
-            .iter()
-            .find(|recipe| recipe["kind"] == "part-topology")
-            .unwrap();
-        assert_eq!(topology["required"], json!(["partId", "element"]));
-        assert_eq!(
-            topology["fields"]["element"]["enum"],
-            json!(["vertices", "edges", "faces"])
-        );
-        assert_eq!(topology["example"]["query"]["element"], json!("vertices"));
-        assert_eq!(
-            topology["example"]["paging"]["nextQuery"],
-            json!({
-                "kind": "part-topology",
-                "partId": "part-sign",
-                "element": "vertices",
-                "cursor": { "revision": 3, "offset": 64 },
-            })
-        );
-        assert!(topology["example"]["paging"]["note"]
+        let summary = reference_command(&server, json!({ "topic": "query", "kind": "summary" })).await;
+        let summary_value = structured(&summary);
+        assert!(summary_value["rules"]["continuation"]
             .as_str()
             .unwrap()
             .contains("nextCursor verbatim"));
-        let contact_graph = recipes
-            .iter()
-            .find(|recipe| recipe["kind"] == "contact-graph")
-            .unwrap();
         assert_eq!(
-            contact_graph["example"]["paging"]["nextQuery"],
-            json!({
-                "kind": "contact-graph",
-                "groupId": "group-building",
-                "includeDescendants": true,
-                "anchorIds": ["part-sign"],
-                "tolerance": 0.001,
-                "nearGap": 0.05,
-                "cursor": { "revision": 3, "offset": 64 },
-            })
+            summary_value["example"]["query"],
+            json!({ "kind": "summary" })
         );
-        assert!(contact_graph["example"]["paging"]["note"]
-            .as_str()
+
+        let face_paint = reference_command(
+            &server,
+            json!({ "topic": "query", "kind": "face-paint" }),
+        )
+        .await;
+        let face_value = structured(&face_paint);
+        assert!(
+            face_value["fields"]["faceRef"].is_object(),
+            "face-paint recipe derives faceRef from the catalog variant"
+        );
+        assert_eq!(
+            face_value["fields"]["faceRef"]["required"],
+            json!(["partId", "name"])
+        );
+        assert_eq!(
+            face_value["example"]["query"],
+            json!({ "kind": "face-paint", "faceId": "part-sign-face-front" })
+        );
+        assert_eq!(face_value["example"]["result"]["texture"]["slot"], json!(2));
+
+        let preflight = reference_command(
+            &server,
+            json!({ "topic": "query", "kind": "edit-batch-preflight" }),
+        )
+        .await;
+        let preflight_value = structured(&preflight);
+        let notes = preflight_value["rules"]["notes"]
+            .as_array()
             .unwrap()
-            .contains("same scope, thresholds and sampled pose"));
-        let budget = recipes
             .iter()
-            .find(|recipe| recipe["kind"] == "export-budget")
-            .unwrap();
-        assert_eq!(budget["required"], json!([]));
-        assert_eq!(budget["optional"], json!([]));
-        let lighting = recipes
-            .iter()
-            .find(|recipe| recipe["kind"] == "lighting")
-            .unwrap();
-        assert_eq!(lighting["required"], json!([]));
-        assert_eq!(lighting["optional"], json!([]));
+            .map(|note| note.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notes.contains("read-only query"));
+        assert!(notes.contains("apply_edits"));
+        assert!(notes.contains("unchanged commands or chunks"));
         assert_eq!(
-            lighting["resultFields"],
-            json!(["kind", "revision", "authored", "effective"])
+            preflight_value["example"]["query"]["commands"][0]["type"],
+            json!("create-group")
         );
-        assert_eq!(lighting["example"]["query"], json!({ "kind": "lighting" }));
+        assert!(preflight_value["example"]["query"].get("dslVersion").is_none());
+        assert!(preflight_value["example"]["query"].get("kind").is_some());
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_query_discovery_is_bounded_paged_and_cursor_scoped() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let available = catalog_available_query_kinds();
+        let mut kinds: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0usize;
+        let mut page_cursors: Vec<String> = Vec::new();
+        loop {
+            pages += 1;
+            assert!(pages <= 8, "query discovery paging must terminate");
+            let arguments = match &cursor {
+                None => json!({ "topic": "query" }),
+                Some(cursor) => json!({ "topic": "query", "cursor": cursor }),
+            };
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(false), "arguments: {arguments}");
+            let page = structured(&result).clone();
+            assert_eq!(page["ok"], true);
+            assert_eq!(page["topic"], "query");
+            assert_eq!(page["total"], json!(available.len()));
+            assert_eq!(page["kindCount"], json!(available.len()));
+            assert_eq!(page["availableKinds"], json!(available));
+            assert!(
+                compact_json(&page).len() <= 16 * 1024,
+                "query discovery page exceeds the 16 KiB bound"
+            );
+            let rows = page["recipes"].as_array().unwrap();
+            assert!(!rows.is_empty());
+            assert!(rows.len() <= REFERENCE_QUERY_DISCOVERY_PAGE_ROWS);
+            for row in rows {
+                let kind = row["kind"].as_str().unwrap().to_owned();
+                assert!(available.contains(&kind));
+                assert_eq!(row["detailLookup"], json!({ "topic": "query", "kind": kind }));
+                assert!(row["title"].as_str().unwrap().len() > 0);
+                assert!(row["summary"].as_str().unwrap().len() > 0);
+                assert!(row["required"].is_array());
+                assert!(row["optional"].is_array());
+                assert!(row["paginated"].is_boolean());
+                kinds.push(kind);
+            }
+            match &page["nextCursor"] {
+                Value::Null => break,
+                Value::String(next) => {
+                    if let Some(previous) = &cursor {
+                        page_cursors.push(previous.clone());
+                    }
+                    cursor = Some(next.clone());
+                }
+                other => panic!("nextCursor must be a string or null, got {other:?}"),
+            }
+        }
+        assert!(pages > 1, "discovery must be paged");
+        assert_eq!(kinds, available, "discovery lists each advertised kind once in order");
+
+        // Reusing a returned discovery cursor is deterministic and returns the
+        // same next page without changing the cursor.
+        let first_cursor = &page_cursors[0];
+        let reused_a = reference_command(
+            &server,
+            json!({ "topic": "query", "cursor": first_cursor }),
+        )
+        .await;
+        let reused_b = reference_command(
+            &server,
+            json!({ "topic": "query", "cursor": first_cursor }),
+        )
+        .await;
+        assert_eq!(structured(&reused_a), structured(&reused_b));
+
+        // A discovery cursor is only valid for query discovery, not detail or
+        // the index topic; an index cursor is not valid for query discovery.
+        for arguments in [
+            json!({ "topic": "query", "kind": "summary", "cursor": first_cursor }),
+            json!({ "topic": "index", "cursor": first_cursor }),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "arguments: {arguments}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            assert!(!text_of(&result).contains(first_cursor));
+        }
+        let index_page = reference_command(&server, json!({ "topic": "index" })).await;
+        let index_cursor = structured(&index_page)["nextCursor"].as_str().unwrap();
+        let crossed = reference_command(
+            &server,
+            json!({ "topic": "query", "cursor": index_cursor }),
+        )
+        .await;
+        assert_eq!(crossed.is_error, Some(true));
+        assert_eq!(structured(&crossed)["code"], "invalid-arguments");
+        assert!(!text_of(&crossed).contains(index_cursor));
+
+        let mut forged = first_cursor.clone();
+        forged.push('x');
+        let rejected = reference_command(
+            &server,
+            json!({ "topic": "query", "cursor": forged }),
+        )
+        .await;
+        assert_eq!(rejected.is_error, Some(true));
+        assert_eq!(structured(&rejected)["code"], "invalid-arguments");
+        assert!(!text_of(&rejected).contains(&forged));
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_query_unknown_kind_suggests_without_echoing() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let near = reference_command(
+            &server,
+            json!({ "topic": "query", "kind": "summry" }),
+        )
+        .await;
+        assert_eq!(near.is_error, Some(true));
+        let value = structured(&near);
+        assert_eq!(value["code"], "unknown-kind");
+        assert_eq!(value["suggestion"], json!("summary"));
+        assert!(!text_of(&near).contains("summry"));
+
+        let secret = "/Users/example-user/secret-token-xyz";
+        let far = reference_command(
+            &server,
+            json!({ "topic": "query", "kind": secret }),
+        )
+        .await;
+        assert_eq!(far.is_error, Some(true));
+        assert_eq!(structured(&far)["code"], "unknown-kind");
+        assert!(structured(&far)["suggestion"].is_null());
+        assert!(!text_of(&far).contains("secret-token-xyz"));
+        assert!(!text_of(&far).contains("example-user"));
     }
 
     #[tokio::test]
@@ -10229,6 +11032,10 @@ mod tests {
             json!({ "topic": "query", "name": "add-part" }),
             json!({ "topic": "query", "limit": 5 }),
             json!({ "topic": "query", "cursor": "abc" }),
+            json!({ "topic": "query", "kind": "" }),
+            json!({ "topic": "query", "kind": 7 }),
+            json!({ "topic": "query", "kind": "summary", "extra": true }),
+            json!({ "topic": "query", "kind": "summary", "cursor": "abc" }),
             json!({ "topic": "query", "name": "/Users/example-user/secret-token-xyz" }),
             json!({ "topic": "queries" }),
         ] {
