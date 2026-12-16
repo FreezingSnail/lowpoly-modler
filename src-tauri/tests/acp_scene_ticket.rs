@@ -176,6 +176,15 @@ struct Harness {
 }
 
 fn harness(dir: &TestDir, scenario: &str, mode: &str) -> Harness {
+    harness_with_mcp_args(dir, scenario, mode, Vec::new())
+}
+
+fn harness_with_mcp_args(
+    dir: &TestDir,
+    scenario: &str,
+    mode: &str,
+    mcp_args: Vec<String>,
+) -> Harness {
     let scene = SceneManager::new(scene_config(&dir.socket()));
     let scene_sink = Arc::new(SceneSink::default());
     let snapshot = scene.register("main", 1, "Test project".to_owned(), scene_sink.clone());
@@ -186,9 +195,9 @@ fn harness(dir: &TestDir, scenario: &str, mode: &str) -> Harness {
     config.cancel_timeout = Duration::from_secs(2);
     config.permission_timeout = Duration::from_secs(2);
     config.scene = Some(scene.clone());
-    config.mcp_setup = Arc::new(|| McpSetupResult::Ready {
+    config.mcp_setup = Arc::new(move || McpSetupResult::Ready {
         executable: "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp".to_owned(),
-        args: Vec::new(),
+        args: mcp_args.clone(),
         development: false,
     });
     let manager = AcpManager::new(
@@ -403,6 +412,41 @@ fn lazy_acp_session_claims_the_standard_mcp_entry_after_ready() {
         .unwrap()
         .active_grant
         .is_none());
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}
+
+#[test]
+fn in_app_compact_profile_args_reach_the_mcp_session_entry() {
+    let dir = TestDir::new("compact-profile-args");
+    let harness = harness_with_mcp_args(
+        &dir,
+        "lazy",
+        "normal",
+        vec!["--profile".to_owned(), "compact".to_owned()],
+    );
+    let lines = logged_lines(&dir);
+    let session_new = lines
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .expect("session/new logged");
+    let server = &session_new["params"]["mcpServers"][0];
+    assert_eq!(server["name"], ACP_SERVER_NAME);
+    assert_eq!(
+        server["args"],
+        serde_json::json!(["--profile", "compact"]),
+        "in-app ACP sessions launch the helper with the explicit compact catalog selection"
+    );
+    assert_eq!(server["env"][0]["value"], "[redacted]");
+    harness
+        .manager
+        .stop(
+            "main",
+            &harness.registration_id,
+            harness.generation,
+            &harness.session_id,
+        )
+        .unwrap();
     harness.manager.shutdown();
     harness.scene.shutdown();
 }

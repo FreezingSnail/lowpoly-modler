@@ -19,9 +19,15 @@
  *      leaving every other byte of the catalog untouched
  *      (`--catalog <path>` overrides its destination).
  *
+ * A third artifact, the opt-in compact catalog
+ * `src-tauri/crates/modler-mcp/schema/compact-tools.schema.json`, is built
+ * deterministically from the full catalog plus the compact inline sources in
+ * `scripts/compact-mcp-catalog.mjs` (`--compact <path>` overrides its
+ * destination). No compact schema depends on nested `$ref`/`oneOf`.
+ *
  * Usage:
- *   node scripts/generate-edit-batch-schema.mjs [--file <path>] [--catalog <path>] [--examples <path>]
- *   node scripts/generate-edit-batch-schema.mjs --check [--file <path>] [--catalog <path>] [--examples <path>]
+ *   node scripts/generate-edit-batch-schema.mjs [--file <path>] [--catalog <path>] [--compact <path>] [--examples <path>]
+ *   node scripts/generate-edit-batch-schema.mjs --check [--file <path>] [--catalog <path>] [--compact <path>] [--examples <path>]
  *   node scripts/generate-edit-batch-schema.mjs --stdout
  *
  * Generation and check modes also validate the modeling-example
@@ -32,6 +38,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { buildCompactCatalog } from './compact-mcp-catalog.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const declarationsPath = join(repoRoot, 'src/scripting/editBatchDeclarations.ts')
@@ -42,6 +49,10 @@ const defaultArtifact = join(
 const defaultCatalog = join(
   repoRoot,
   'src-tauri/crates/modler-mcp/schema/scene-tools.schema.json',
+)
+const defaultCompactCatalog = join(
+  repoRoot,
+  'src-tauri/crates/modler-mcp/schema/compact-tools.schema.json',
 )
 const defaultExamples = join(
   repoRoot,
@@ -57,9 +68,11 @@ function flagValue(name) {
 }
 const fileArg = flagValue('--file')
 const catalogArg = flagValue('--catalog')
+const compactArg = flagValue('--compact')
 const examplesArg = flagValue('--examples')
 const target = fileArg ? resolve(fileArg) : defaultArtifact
 const catalogTarget = catalogArg ? resolve(catalogArg) : defaultCatalog
+const compactTarget = compactArg ? resolve(compactArg) : defaultCompactCatalog
 const examplesTarget = examplesArg ? resolve(examplesArg) : defaultExamples
 
 function loadBuilder() {
@@ -387,6 +400,10 @@ const catalogText = existsSync(catalogTarget)
   : null
 const expectedCatalogText =
   catalogText === null ? null : buildExpectedCatalog(catalogText, generatedSchema)
+const expectedCompactText =
+  expectedCatalogText === null
+    ? null
+    : `${JSON.stringify(buildCompactCatalog(JSON.parse(expectedCatalogText)), null, 2)}\n`
 
 function display(path) {
   return relative(repoRoot, path) || path
@@ -402,6 +419,15 @@ if (check) {
       `Published MCP catalog apply_edits schema is stale: ${display(catalogTarget)}`,
     )
   }
+  if (
+    expectedCompactText === null ||
+    !existsSync(compactTarget) ||
+    readFileSync(compactTarget, 'utf8') !== expectedCompactText
+  ) {
+    stale.push(
+      `Published compact MCP catalog is stale: ${display(compactTarget)}`,
+    )
+  }
   if (stale.length > 0) {
     console.error(
       stale.join('\n') +
@@ -410,7 +436,7 @@ if (check) {
     process.exit(1)
   }
   console.log(
-    `Generated MCP apply_edits schema is current: ${display(target)} and ${display(catalogTarget)}`,
+    `Generated MCP apply_edits schema is current: ${display(target)}, ${display(catalogTarget)} and ${display(compactTarget)}`,
   )
 } else if (stdout) {
   process.stdout.write(generatedText)
@@ -418,11 +444,18 @@ if (check) {
   mkdirSync(dirname(target), { recursive: true })
   writeFileSync(target, generatedText)
   console.log(`Wrote generated MCP apply_edits schema: ${display(target)}`)
-  if (catalogText !== null) {
+  if (expectedCatalogText !== null) {
     mkdirSync(dirname(catalogTarget), { recursive: true })
     writeFileSync(catalogTarget, expectedCatalogText)
     console.log(
       `Spliced generated apply_edits schema into published catalog: ${display(catalogTarget)}`,
+    )
+  }
+  if (expectedCompactText !== null) {
+    mkdirSync(dirname(compactTarget), { recursive: true })
+    writeFileSync(compactTarget, expectedCompactText)
+    console.log(
+      `Wrote published compact MCP catalog: ${display(compactTarget)}`,
     )
   }
 }

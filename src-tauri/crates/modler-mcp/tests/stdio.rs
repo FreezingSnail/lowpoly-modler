@@ -31,9 +31,27 @@ impl McpClient {
 
     fn spawn_binary(binary: &Path, transport_fixture: Option<&str>) -> Self {
         let mut command = Command::new(binary);
+        command.env_remove("MODLER_MCP_PROFILE");
         if let Some(name) = transport_fixture {
             command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
         }
+        Self::start(command)
+    }
+
+    fn spawn_profile(
+        transport_fixture: Option<&str>,
+        args: &[&str],
+        env_profile: Option<&str>,
+    ) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+        command.env_remove("MODLER_MCP_PROFILE");
+        if let Some(profile) = env_profile {
+            command.env("MODLER_MCP_PROFILE", profile);
+        }
+        if let Some(name) = transport_fixture {
+            command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
+        }
+        command.args(args);
         Self::start(command)
     }
 
@@ -231,6 +249,7 @@ fn initialize_publishes_stable_build_and_catalog_identity() {
     let first_meta = &first_init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
     assert_eq!(first_meta["buildId"], expected.build_id);
     assert_eq!(first_meta["profile"], expected.profile);
+    assert_eq!(first_meta["catalogProfile"], "full");
     assert_eq!(
         first_meta["catalogFingerprint"],
         expected.catalog_fingerprint
@@ -1012,4 +1031,221 @@ fn inspect_bad_limit_returns_structured_details_over_stdio() {
         .contains("query.limit"));
     assert_text_matches_structured(&result);
     client.finish();
+}
+
+#[test]
+fn startup_selects_catalog_profile_from_flag_or_environment() {
+    // Environment selects compact when no flag is present.
+    let mut env_compact = McpClient::spawn_profile(None, &[], Some("compact"));
+    let init = env_compact.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(meta["catalogProfile"], "compact");
+    assert_eq!(
+        meta["buildId"],
+        modler_mcp::embedded_build_identity_for(modler_mcp::CatalogProfile::Compact).build_id
+    );
+    env_compact.finish();
+
+    // Explicit --profile compact selects compact without the environment.
+    let mut flag_compact =
+        McpClient::spawn_profile(None, &["--profile", "compact"], Some("full"));
+    let init = flag_compact.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(meta["catalogProfile"], "compact");
+    flag_compact.finish();
+
+    // --profile=full overrides a compact environment back to the default.
+    let mut flag_full =
+        McpClient::spawn_profile(None, &["--profile=full"], Some("compact"));
+    let init = flag_full.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(meta["catalogProfile"], "full");
+    assert_eq!(meta["catalogFingerprint"], modler_mcp::expected_catalog_fingerprint());
+    flag_full.finish();
+
+    // Invalid profiles fail closed before any MCP frame.
+    for (args, env_value) in [
+        (vec!["--profile", "tiny"], None),
+        (vec!["--profile"], None),
+        (vec![], Some("tiny")),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+        command
+            .args(&args)
+            .env_remove("MODLER_MCP_FIXTURE_TRANSPORT")
+            .env_remove("MODLER_MCP_PROFILE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(value) = env_value {
+            command.env("MODLER_MCP_PROFILE", value);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "args {args:?}");
+        assert!(output.stdout.is_empty(), "invalid selection writes no MCP frames");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("full or compact") || stderr.contains("catalog profile"),
+            "stderr explains selection: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
+    let mut client = McpClient::spawn_profile(None, &["--profile", "compact"], None);
+    let init = client.initialize();
+    let expected = modler_mcp::embedded_build_identity_for(modler_mcp::CatalogProfile::Compact);
+    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(meta["catalogProfile"], "compact");
+    assert_eq!(meta["buildId"], expected.build_id);
+    assert_eq!(meta["catalogFingerprint"], expected.catalog_fingerprint);
+
+    let listed = client.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    let apply = tools.iter().find(|tool| tool["name"] == "apply_edits").unwrap();
+    assert!(apply["inputSchema"].get("$defs").is_none());
+    assert!(apply["inputSchema"]["properties"]["commands"]["items"]
+        .get("oneOf")
+        .is_none());
+    assert_eq!(
+        apply["inputSchema"]["required"],
+        json!(["dslVersion", "baseRevision", "commands"])
+    );
+    assert!(apply["inputSchema"]["examples"][0]["commands"].is_array());
+    let inspect_schema = &tools.iter().find(|tool| tool["name"] == "inspect_scene").unwrap()
+        ["inputSchema"];
+    assert!(inspect_schema["properties"]["query"].get("oneOf").is_none());
+    assert_eq!(inspect_schema["examples"][0], json!({"query":{"kind":"summary"}}));
+
+    let inspect = client.call_tool("inspect_scene", json!({}));
+    assert_eq!(inspect["isError"], true);
+    assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
+    assert_text_matches_structured(&inspect);
+
+    let reference = client.call_tool("get_modeling_reference", json!({"topic":"index"}));
+    assert_eq!(reference["isError"], false);
+    assert_eq!(reference["structuredContent"]["topic"], "index");
+    assert!(!reference["structuredContent"]["commands"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    for (name, arguments) in [
+        ("render_scene", json!({"baseRevision": 7})),
+        ("export_scene", json!({"baseRevision": 7})),
+        ("save_project", json!({"baseRevision": 7})),
+        ("snapshot_project", json!({"baseRevision": 7})),
+    ] {
+        let result = client.call_tool(name, arguments);
+        assert_eq!(result["isError"], true, "{name}");
+        assert_eq!(
+            result["structuredContent"]["code"], "app-unavailable",
+            "{name} stays reachable disconnected"
+        );
+    }
+    client.finish();
+}
+
+#[test]
+fn both_profiles_serve_fixture_transport_calls_over_stdio() {
+    let batches = [all_four_command_batch()];
+    for args in [vec!["--profile", "full"], vec!["--profile", "compact"]] {
+        let mut client =
+            McpClient::spawn_profile(Some("transport-success.json"), &args, None);
+        client.initialize();
+        let inspect = client.call_tool("inspect_scene", json!({}));
+        assert_eq!(inspect["isError"], false);
+        assert_eq!(inspect["structuredContent"], fixture("scene-inspection.json"));
+        let applied = client.call_tool("apply_edits", batches[0].clone());
+        assert_eq!(applied["isError"], false);
+        assert_eq!(
+            applied["structuredContent"],
+            fixture("apply-success-result.json")
+        );
+        client.finish();
+
+        let mut render =
+            McpClient::spawn_profile(Some("transport-render.json"), &args, None);
+        render.initialize();
+        let rendered = render.call_tool("render_scene", json!({"baseRevision": 7}));
+        assert_eq!(rendered["isError"], false);
+        assert_eq!(rendered["content"][0]["type"], "image");
+        render.finish();
+
+        let mut export =
+            McpClient::spawn_profile(Some("transport-export.json"), &args, None);
+        export.initialize();
+        let exported = export.call_tool("export_scene", json!({"baseRevision": 7}));
+        assert_eq!(exported["isError"], false);
+        assert_eq!(exported["content"][0]["type"], "resource");
+        export.finish();
+    }
+}
+
+#[test]
+fn compact_and_full_profiles_reject_unsafe_batches_unchanged() {
+    let unsafe_batch = json!({
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [
+            { "type": "transform-part", "partId": "part-sign", "scale": { "x": -1, "y": 1, "z": 1 } },
+            { "type": "set-metadata", "nodeId": "__proto__", "extras": { "x": 1 } }
+        ],
+        "force": true,
+        "path": "/tmp/unsafe.lowpoly"
+    });
+    let expected = fixture("apply-invalid-result.json");
+    for args in [vec!["--profile", "full"], vec!["--profile", "compact"]] {
+        let mut client =
+            McpClient::spawn_profile(Some("transport-invalid.json"), &args, None);
+        client.initialize();
+        let rejected = client.call_tool("apply_edits", unsafe_batch.clone());
+        assert_eq!(rejected["isError"], true);
+        assert_eq!(rejected["structuredContent"], expected);
+        assert_text_matches_structured(&rejected);
+        client.finish();
+    }
+}
+
+#[test]
+fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
+    let mut full = McpClient::spawn_profile(None, &[], None);
+    full.initialize();
+    let full_listed = full.request("tools/list", json!({}));
+    assert_eq!(full_listed["result"]["tools"].as_array().unwrap().len(), 13);
+    let full_bytes = full.lines.last().expect("full tools/list line").len();
+    full.finish();
+
+    let mut compact = McpClient::spawn_profile(None, &["--profile", "compact"], None);
+    compact.initialize();
+    let compact_listed = compact.request("tools/list", json!({}));
+    assert_eq!(
+        compact_listed["result"]["tools"].as_array().unwrap().len(),
+        13
+    );
+    let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
+    compact.finish();
+
+    assert_eq!(
+        full_bytes,
+        modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
+        "full tools/list wire bytes match the recorded regression baseline"
+    );
+    assert_eq!(
+        compact_bytes,
+        modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
+        "compact tools/list wire bytes match the recorded regression baseline"
+    );
+    assert!(
+        compact_bytes * 10 < full_bytes,
+        "compact tools/list must stay under 10% of full bytes ({compact_bytes} vs {full_bytes})"
+    );
+    let reduction_percent = (full_bytes - compact_bytes) * 100 / full_bytes;
+    assert!(reduction_percent >= 90, "reduction {reduction_percent}%");
 }

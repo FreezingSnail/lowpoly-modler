@@ -48,7 +48,8 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    BuildIdentity, APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA, BUILD_IDENTITY_META_KEY,
+    BuildIdentity, CatalogProfile, APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA,
+    BUILD_IDENTITY_META_KEY, COMPACT_TOOLS_SCHEMA, DEFAULT_CATALOG_PROFILE,
     MCP_PROTOCOL_VERSION, SCENE_TOOLS_SCHEMA,
 };
 
@@ -80,10 +81,14 @@ pub struct DiagnoseOptions {
     pub helper_args: Vec<String>,
     /// Optional host-reported tool names, compared in a separate section.
     pub host_tools: Option<Vec<String>>,
-    /// Optional checkout schema directory (`scene-tools.schema.json` plus
-    /// `apply-edits.generated.json`). `None` uses the build-time embedded
-    /// artifacts.
+    /// Optional checkout schema directory (`scene-tools.schema.json`,
+    /// `compact-tools.schema.json` plus `apply-edits.generated.json`).
+    /// `None` uses the build-time embedded artifacts.
     pub expected_schema_dir: Option<PathBuf>,
+    /// Catalog profile the helper is expected to serve (`full` default or
+    /// `compact`). Set from the helper argv/env by callers such as
+    /// `verify-configured-mcp.mjs`.
+    pub catalog_profile: CatalogProfile,
 }
 
 impl Default for DiagnoseOptions {
@@ -95,6 +100,7 @@ impl Default for DiagnoseOptions {
             helper_args: Vec::new(),
             host_tools: None,
             expected_schema_dir: None,
+            catalog_profile: DEFAULT_CATALOG_PROFILE,
         }
     }
 }
@@ -243,50 +249,80 @@ pub struct ExpectedContract {
     pub catalog_fingerprint: String,
     /// `embedded` or `checkout`.
     pub source: String,
+    /// Catalog profile this contract was loaded for.
+    pub catalog_profile: CatalogProfile,
 }
 
 impl ExpectedContract {
-    /// Compile-time embedded checked-in artifacts.
-    pub fn embedded() -> Self {
-        let catalog: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA)
+    /// Compile-time embedded checked-in artifacts for one catalog profile.
+    pub fn embedded(catalog_profile: CatalogProfile) -> Self {
+        let catalog_text = match catalog_profile {
+            CatalogProfile::Full => SCENE_TOOLS_SCHEMA,
+            CatalogProfile::Compact => COMPACT_TOOLS_SCHEMA,
+        };
+        let catalog: Value = serde_json::from_str(catalog_text)
             .expect("checked-in scene tool schema must parse");
-        let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
-            .expect("checked-in generated apply_edits schema must parse");
-        let catalog_fingerprint = schema_fingerprint(&catalog);
-        Self {
-            tool_names: catalog_tool_names(&catalog)
-                .expect("embedded scene tool catalog must list tool names"),
-            apply_edits_schema: generated
-                .get("inputSchema")
-                .cloned()
-                .expect("embedded generated apply_edits schema must have an inputSchema"),
-            catalog_fingerprint,
-            source: "embedded".to_owned(),
-        }
-    }
-
-    /// Read the checkout schema JSONs instead of the embedded copies.
-    pub fn from_checkout_dir(dir: &Path) -> Result<Self, DiagnoseError> {
-        let catalog = read_json_file(dir, "scene-tools.schema.json")?;
-        let generated = read_json_file(dir, "apply-edits.generated.json")?;
-        let tool_names =
-            catalog_tool_names(&catalog).map_err(|message| DiagnoseError::ExpectedContract {
-                stage: "scene-tools.schema.json",
-                message,
-            })?;
-        let apply_edits_schema = generated.get("inputSchema").cloned().ok_or_else(|| {
-            DiagnoseError::ExpectedContract {
-                stage: "apply-edits.generated.json",
-                message: "inputSchema member is missing".to_owned(),
-            }
-        })?;
-        if let Some(published) = catalog
+        let apply_edits_schema = catalog
             .get("tools")
             .and_then(Value::as_array)
             .and_then(|tools| tools.iter().find(|tool| tool["name"] == APPLY_EDITS))
             .and_then(|tool| tool.get("inputSchema"))
-        {
-            if canonical_json(published) != canonical_json(&apply_edits_schema) {
+            .cloned()
+            .expect("embedded catalog must advertise apply_edits inputSchema");
+        if catalog_profile == CatalogProfile::Full {
+            let generated: Value = serde_json::from_str(APPLY_EDITS_GENERATED_SCHEMA)
+                .expect("checked-in generated apply_edits schema must parse");
+            let generated_schema = generated
+                .get("inputSchema")
+                .cloned()
+                .expect("embedded generated apply_edits schema must have an inputSchema");
+            if canonical_json(&generated_schema) != canonical_json(&apply_edits_schema) {
+                panic!("embedded full catalog apply_edits schema is stale against generated artifact");
+            }
+        }
+        let catalog_fingerprint = schema_fingerprint(&catalog);
+        Self {
+            tool_names: catalog_tool_names(&catalog)
+                .expect("embedded scene tool catalog must list tool names"),
+            apply_edits_schema,
+            catalog_fingerprint,
+            source: "embedded".to_owned(),
+            catalog_profile,
+        }
+    }
+
+    /// Read the checkout schema JSONs instead of the embedded copies for one
+    /// selected catalog profile.
+    pub fn from_checkout_dir(dir: &Path, catalog_profile: CatalogProfile) -> Result<Self, DiagnoseError> {
+        let catalog_name = match catalog_profile {
+            CatalogProfile::Full => "scene-tools.schema.json",
+            CatalogProfile::Compact => "compact-tools.schema.json",
+        };
+        let catalog = read_json_file(dir, catalog_name)?;
+        let tool_names =
+            catalog_tool_names(&catalog).map_err(|message| DiagnoseError::ExpectedContract {
+                stage: catalog_name,
+                message,
+            })?;
+        if catalog_profile == CatalogProfile::Full {
+            let generated = read_json_file(dir, "apply-edits.generated.json")?;
+            let generated_schema = generated.get("inputSchema").cloned().ok_or_else(|| {
+                DiagnoseError::ExpectedContract {
+                    stage: "apply-edits.generated.json",
+                    message: "inputSchema member is missing".to_owned(),
+                }
+            })?;
+            let published = catalog
+                .get("tools")
+                .and_then(Value::as_array)
+                .and_then(|tools| tools.iter().find(|tool| tool["name"] == APPLY_EDITS))
+                .and_then(|tool| tool.get("inputSchema"))
+                .cloned()
+                .ok_or_else(|| DiagnoseError::ExpectedContract {
+                    stage: catalog_name,
+                    message: "apply_edits inputSchema member is missing".to_owned(),
+                })?;
+            if canonical_json(&published) != canonical_json(&generated_schema) {
                 return Err(DiagnoseError::ExpectedContract {
                     stage: "checkout schema",
                     message: "scene-tools.schema.json apply_edits.inputSchema is stale against \
@@ -295,12 +331,23 @@ impl ExpectedContract {
                 });
             }
         }
+        let apply_edits_schema = catalog
+            .get("tools")
+            .and_then(Value::as_array)
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == APPLY_EDITS))
+            .and_then(|tool| tool.get("inputSchema"))
+            .cloned()
+            .ok_or_else(|| DiagnoseError::ExpectedContract {
+                stage: catalog_name,
+                message: "apply_edits inputSchema member is missing".to_owned(),
+            })?;
         let catalog_fingerprint = schema_fingerprint(&catalog);
         Ok(Self {
             tool_names,
             apply_edits_schema,
             catalog_fingerprint,
             source: "checkout".to_owned(),
+            catalog_profile,
         })
     }
 }
@@ -360,6 +407,8 @@ pub struct DiagnosticReport {
     pub helper_build_identity: Option<BuildIdentity>,
     /// Expected canonical catalog fingerprint from the intended build artifact.
     pub expected_catalog_fingerprint: String,
+    /// Expected catalog profile (`full` or `compact`).
+    pub expected_catalog_profile: String,
     /// `match` | `drift` | `missing` | `malformed`.
     pub identity_status: String,
     /// Static or validated identity explanation when identity is not a match.
@@ -494,6 +543,29 @@ fn command_definitions(schema: &Value) -> BTreeMap<String, (String, Value)> {
     else {
         return commands;
     };
+    // Compact catalogs advertise one inline object with a command-type enum
+    // instead of `$ref` variants. Keep capability names comparable without
+    // consulting `$defs`.
+    if let Some(names) = items
+        .get("properties")
+        .and_then(|properties| properties.get("type"))
+        .and_then(|discriminator| discriminator.get("enum"))
+        .and_then(Value::as_array)
+    {
+        for name in names.iter().filter_map(Value::as_str) {
+            commands.insert(
+                name.to_owned(),
+                (
+                    String::new(),
+                    json!({
+                        "type": "object",
+                        "properties": { "type": { "const": name } }
+                    }),
+                ),
+            );
+        }
+        return commands;
+    }
     let Some(variants) = items
         .get("oneOf")
         .or_else(|| items.get("anyOf"))
@@ -829,6 +901,11 @@ fn valid_profile(value: &Value) -> Option<String> {
     matches!(text, "debug" | "release").then(|| text.to_owned())
 }
 
+fn valid_catalog_profile(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    CatalogProfile::parse(text).map(|profile| profile.as_str().to_owned())
+}
+
 /// Read identity from initialize metadata without echoing arbitrary helper
 /// strings: only bounded, validated tokens are retained.
 fn observe_build_identity(init: &Value) -> IdentityObservation {
@@ -850,10 +927,20 @@ fn observe_build_identity(init: &Value) -> IdentityObservation {
     let Some(catalog_fingerprint) = object.get("catalogFingerprint").and_then(valid_hex16) else {
         return IdentityObservation::Malformed;
     };
+    // Older helpers omit catalogProfile; treat them as full for legacy
+    // compatibility, while compact helpers must publish the field.
+    let catalog_profile = match object.get("catalogProfile") {
+        None => DEFAULT_CATALOG_PROFILE.as_str().to_owned(),
+        Some(value) => match valid_catalog_profile(value) {
+            Some(profile) => profile,
+            None => return IdentityObservation::Malformed,
+        },
+    };
     IdentityObservation::Present(BuildIdentity {
         build_id,
         profile,
         catalog_fingerprint,
+        catalog_profile,
     })
 }
 
@@ -865,8 +952,8 @@ pub fn run_diagnostic(
     opts: &DiagnoseOptions,
 ) -> Result<DiagnosticReport, DiagnoseError> {
     let contract = match &opts.expected_schema_dir {
-        Some(dir) => ExpectedContract::from_checkout_dir(dir)?,
-        None => ExpectedContract::embedded(),
+        Some(dir) => ExpectedContract::from_checkout_dir(dir, opts.catalog_profile)?,
+        None => ExpectedContract::embedded(opts.catalog_profile),
     };
     let deadline = Instant::now() + opts.timeout;
     let mut command = Command::new(helper);
@@ -1198,15 +1285,30 @@ fn run_handshake(
         };
     let missing_tools = set_diff(&expected, &advertised);
     let expected_catalog_fingerprint = contract.catalog_fingerprint.clone();
+    let expected_catalog_profile = contract.catalog_profile.as_str().to_owned();
     let (helper_build_identity, identity_status, identity_diagnostic) = match identity_observation {
         IdentityObservation::Present(identity) => {
-            if identity.catalog_fingerprint == expected_catalog_fingerprint {
+            let fingerprint_match = identity.catalog_fingerprint == expected_catalog_fingerprint;
+            let profile_match = identity.catalog_profile == expected_catalog_profile;
+            if fingerprint_match && profile_match {
                 (Some(identity), "match".to_owned(), None)
             } else {
+                let mut reasons = Vec::new();
+                if !fingerprint_match {
+                    reasons.push(format!(
+                        "catalog fingerprint {} differs from expected {}",
+                        identity.catalog_fingerprint, expected_catalog_fingerprint
+                    ));
+                }
+                if !profile_match {
+                    reasons.push(format!(
+                        "catalog profile {} differs from expected {}",
+                        identity.catalog_profile, expected_catalog_profile
+                    ));
+                }
                 let diagnostic = format!(
-                    "helper build identity catalog fingerprint {} differs from expected {}; \
-                     restage the helper",
-                    identity.catalog_fingerprint, expected_catalog_fingerprint
+                    "helper build identity {}; restage the helper or select the matching profile",
+                    reasons.join(" and ")
                 );
                 (Some(identity), "drift".to_owned(), Some(diagnostic))
             }
@@ -1231,18 +1333,36 @@ fn run_handshake(
     };
     if identity_status == "drift" {
         if let Some(identity) = &helper_build_identity {
-            mismatches.insert(
-                0,
-                CapabilityMismatch {
-                    kind: "catalog-fingerprint".to_owned(),
-                    target: format!(
-                        "initialize._meta.{BUILD_IDENTITY_META_KEY}.catalogFingerprint"
-                    ),
-                    field: None,
-                    expected: expected_catalog_fingerprint.clone(),
-                    actual: identity.catalog_fingerprint.clone(),
-                },
-            );
+            let mut insert_at = 0usize;
+            if identity.catalog_fingerprint != expected_catalog_fingerprint {
+                mismatches.insert(
+                    insert_at,
+                    CapabilityMismatch {
+                        kind: "catalog-fingerprint".to_owned(),
+                        target: format!(
+                            "initialize._meta.{BUILD_IDENTITY_META_KEY}.catalogFingerprint"
+                        ),
+                        field: None,
+                        expected: expected_catalog_fingerprint.clone(),
+                        actual: identity.catalog_fingerprint.clone(),
+                    },
+                );
+                insert_at += 1;
+            }
+            if identity.catalog_profile != expected_catalog_profile {
+                mismatches.insert(
+                    insert_at,
+                    CapabilityMismatch {
+                        kind: "catalog-profile".to_owned(),
+                        target: format!(
+                            "initialize._meta.{BUILD_IDENTITY_META_KEY}.catalogProfile"
+                        ),
+                        field: None,
+                        expected: expected_catalog_profile.clone(),
+                        actual: identity.catalog_profile.clone(),
+                    },
+                );
+            }
         }
     } else if identity_status == "malformed" {
         mismatches.insert(
@@ -1279,6 +1399,7 @@ fn run_handshake(
         protocol_version,
         helper_build_identity,
         expected_catalog_fingerprint,
+        expected_catalog_profile,
         identity_status,
         identity_diagnostic,
         advertised_tools: advertised.iter().cloned().collect(),
@@ -1325,8 +1446,8 @@ pub fn format_human(report: &DiagnosticReport) -> String {
     match &report.helper_build_identity {
         Some(identity) => {
             out.push_str(&format!(
-                "helper build: {} (profile {})\n",
-                identity.build_id, identity.profile
+                "helper build: {} (profile {}, catalog {})\n",
+                identity.build_id, identity.profile, identity.catalog_profile
             ));
             out.push_str(&format!(
                 "helper catalog fingerprint: {}\n",
@@ -1338,6 +1459,10 @@ pub fn format_human(report: &DiagnosticReport) -> String {
     out.push_str(&format!(
         "expected catalog fingerprint: {}\n",
         report.expected_catalog_fingerprint
+    ));
+    out.push_str(&format!(
+        "expected catalog profile: {}\n",
+        report.expected_catalog_profile
     ));
     out.push_str(&format!("build identity: {}\n", report.identity_status));
     if let Some(diagnostic) = &report.identity_diagnostic {
@@ -1484,8 +1609,9 @@ mod tests {
 
     #[test]
     fn expected_tools_match_crate_constants() {
-        let contract = ExpectedContract::embedded();
+        let contract = ExpectedContract::embedded(CatalogProfile::Full);
         assert_eq!(contract.source, "embedded");
+        assert_eq!(contract.catalog_profile, CatalogProfile::Full);
         let mut names = contract.tool_names.clone();
         names.sort();
         let mut constants: Vec<String> = EXPECTED_TOOL_NAMES
@@ -1499,9 +1625,12 @@ mod tests {
 
     #[test]
     fn checkout_contract_matches_embedded_artifacts() {
-        let embedded = ExpectedContract::embedded();
-        let checkout =
-            ExpectedContract::from_checkout_dir(&checkout_schema_dir()).expect("checkout schema");
+        let embedded = ExpectedContract::embedded(CatalogProfile::Full);
+        let checkout = ExpectedContract::from_checkout_dir(
+            &checkout_schema_dir(),
+            CatalogProfile::Full,
+        )
+        .expect("checkout schema");
         assert_eq!(checkout.source, "checkout");
         let mut checkout_names = checkout.tool_names.clone();
         checkout_names.sort();
@@ -1520,9 +1649,41 @@ mod tests {
     }
 
     #[test]
+    fn compact_checkout_contract_matches_embedded_artifact() {
+        let embedded = ExpectedContract::embedded(CatalogProfile::Compact);
+        assert_eq!(embedded.catalog_profile, CatalogProfile::Compact);
+        let checkout = ExpectedContract::from_checkout_dir(
+            &checkout_schema_dir(),
+            CatalogProfile::Compact,
+        )
+        .expect("compact checkout schema");
+        assert_eq!(checkout.source, "checkout");
+        assert_eq!(
+            canonical_json(&checkout.apply_edits_schema),
+            canonical_json(&embedded.apply_edits_schema)
+        );
+        assert_eq!(
+            checkout.catalog_fingerprint,
+            schema_fingerprint(
+                &serde_json::from_str::<Value>(crate::COMPACT_TOOLS_SCHEMA).unwrap()
+            )
+        );
+        let capabilities = extract_capabilities(&embedded.apply_edits_schema);
+        assert_eq!(capabilities.command_count, 121);
+        assert_eq!(capabilities.command_count, capabilities.command_types.len());
+        assert!(capabilities
+            .command_types
+            .iter()
+            .any(|command| command == "add-part"));
+    }
+
+    #[test]
     fn missing_checkout_dir_is_a_contract_failure() {
-        let error = ExpectedContract::from_checkout_dir(Path::new("no-such-schema-directory-here"))
-            .unwrap_err();
+        let error = ExpectedContract::from_checkout_dir(
+            Path::new("no-such-schema-directory-here"),
+            CatalogProfile::Full,
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), "expected-contract-invalid");
         assert!(matches!(error, DiagnoseError::ExpectedContract { .. }));
         assert!(

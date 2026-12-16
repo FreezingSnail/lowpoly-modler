@@ -119,62 +119,73 @@ function verifyStagedHelper(stagedFile, { profile, target }) {
   // this checkout so the comparison cannot use stale embedded artifacts.
   buildDiagnose(target, profile)
 
-  const result = spawnSync(
-    diagnose,
-    [
-      '--json',
-      '--timeout-secs',
-      '20',
-      '--expected-schema-dir',
-      SCHEMA_DIR,
-      '--helper',
-      stagedFile,
-    ],
-    { cwd: ROOT, encoding: 'utf8' },
-  )
-  if (result.error) throw result.error
-  const stdout = (result.stdout ?? '').trim()
-  if (!stdout) {
-    throw new Error(
-      `diagnose produced no report (status ${result.status}): ${(result.stderr ?? '').trim()}`,
+  function verifyCatalog(catalogProfile) {
+    const extra = catalogProfile === 'compact'
+      ? ['--catalog-profile', 'compact', '--helper-arg', '--profile', '--helper-arg', 'compact']
+      : []
+    const result = spawnSync(
+      diagnose,
+      [
+        '--json',
+        '--timeout-secs',
+        '20',
+        '--expected-schema-dir',
+        SCHEMA_DIR,
+        ...extra,
+        '--helper',
+        stagedFile,
+      ],
+      { cwd: ROOT, encoding: 'utf8' },
     )
-  }
-  const report = JSON.parse(stdout)
-  if (result.status === 2 || report.ok === false) {
-    throw new Error(
-      `diagnose failed (${report.errorKind ?? 'unknown'}): ${report.error ?? stdout}`,
-    )
-  }
-  if (result.status !== 0 || report.compatible === false) {
-    const lines = [`staged helper does not match this checkout: ${stagedFile}`]
-    for (const tool of report.missingTools ?? []) {
-      lines.push(`  - missing tool: ${tool}`)
-    }
-    for (const mismatch of report.capabilityMismatches ?? []) {
-      lines.push(describeMismatch(mismatch))
-    }
-    if (report.capabilityMismatchesTruncated) {
-      lines.push('  - (capability mismatch list truncated)')
-    }
-    if (!(report.capabilityMismatches ?? []).length && !(report.missingTools ?? []).length) {
-      lines.push(
-        `  - apply_edits schema ${report.schemaStatus}: advertised ${report.advertisedSchemaFingerprint ?? '(none)'}, expected ${report.expectedSchemaFingerprint}`,
+    if (result.error) throw result.error
+    const stdout = (result.stdout ?? '').trim()
+    if (!stdout) {
+      throw new Error(
+        `diagnose produced no report (status ${result.status}): ${(result.stderr ?? '').trim()}`,
       )
     }
-    const steps = report.remediation
-      ? {
-          restage: report.remediation.restageCommand,
-          restart: report.remediation.restartInstruction,
-        }
-      : remedy(stagedFile, profile)
-    lines.push(`restage: ${steps.restage}`)
-    lines.push(`restart: ${steps.restart}`)
-    throw new Error(lines.join('\n'))
+    const report = JSON.parse(stdout)
+    if (result.status === 2 || report.ok === false) {
+      throw new Error(
+        `diagnose failed (${report.errorKind ?? 'unknown'}): ${report.error ?? stdout}`,
+      )
+    }
+    if (result.status !== 0 || report.compatible === false) {
+      const lines = [
+        `staged helper does not match this checkout (${catalogProfile} catalog): ${stagedFile}`,
+      ]
+      for (const tool of report.missingTools ?? []) {
+        lines.push(`  - missing tool: ${tool}`)
+      }
+      for (const mismatch of report.capabilityMismatches ?? []) {
+        lines.push(describeMismatch(mismatch))
+      }
+      if (report.capabilityMismatchesTruncated) {
+        lines.push('  - (capability mismatch list truncated)')
+      }
+      if (!(report.capabilityMismatches ?? []).length && !(report.missingTools ?? []).length) {
+        lines.push(
+          `  - apply_edits schema ${report.schemaStatus}: advertised ${report.advertisedSchemaFingerprint ?? '(none)'}, expected ${report.expectedSchemaFingerprint}`,
+        )
+      }
+      const steps = report.remediation
+        ? {
+            restage: report.remediation.restageCommand,
+            restart: report.remediation.restartInstruction,
+          }
+        : remedy(stagedFile, profile)
+      lines.push(`restage: ${steps.restage}`)
+      lines.push(`restart: ${steps.restart}`)
+      throw new Error(lines.join('\n'))
+    }
+    const commands = report.advertisedCapabilities?.commandCount ?? 0
+    process.stdout.write(
+      `verified ${stagedFile} (${catalogProfile} catalog): ${commands} commands, ${report.advertisedTools?.length ?? 0} tools, apply_edits schema ${report.schemaStatus}\n`,
+    )
   }
-  const commands = report.advertisedCapabilities?.commandCount ?? 0
-  process.stdout.write(
-    `verified ${stagedFile}: ${commands} commands, ${report.advertisedTools?.length ?? 0} tools, apply_edits schema ${report.schemaStatus}\n`,
-  )
+
+  verifyCatalog('full')
+  verifyCatalog('compact')
 }
 
 function main() {

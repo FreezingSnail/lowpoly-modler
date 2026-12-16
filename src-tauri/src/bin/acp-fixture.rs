@@ -623,6 +623,11 @@ fn capture_scene_registration(state: &mut State, params: Option<&Value>) {
         .and_then(|entry| entry.get("value"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let args = server
+        .get("args")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     state.scene_ticket = ticket.clone();
     log_event(
         state,
@@ -632,6 +637,7 @@ fn capture_scene_registration(state: &mut State, params: Option<&Value>) {
         Some(&json!({
             "name": "lowpoly-modler",
             "command": state.scene_command.clone(),
+            "args": args,
             "ticketPresent": ticket.is_some(),
         })),
     );

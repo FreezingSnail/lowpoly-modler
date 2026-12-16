@@ -151,6 +151,74 @@ fn full_real_helper_matches_expected_capabilities() {
 }
 
 #[test]
+fn compact_real_helper_matches_compact_expected_contract() {
+    let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
+    opts.catalog_profile = modler_mcp::CatalogProfile::Compact;
+    opts.helper_args = vec!["--profile".to_owned(), "compact".to_owned()];
+    let report = run_diagnostic(&real_helper(), &opts).expect("compact helper answers");
+    assert_eq!(report.expected_catalog_profile, "compact");
+    assert_eq!(
+        report.expected_catalog_fingerprint,
+        modler_mcp::expected_catalog_fingerprint_for(modler_mcp::CatalogProfile::Compact)
+    );
+    let identity = report
+        .helper_build_identity
+        .as_ref()
+        .expect("compact helper publishes identity");
+    assert_eq!(identity.catalog_profile, "compact");
+    assert_eq!(identity.catalog_fingerprint, report.expected_catalog_fingerprint);
+    assert_eq!(report.identity_status, "match");
+    assert!(report.identity_diagnostic.is_none());
+    assert_eq!(report.advertised_tools, report.expected_tools);
+    assert_eq!(report.schema_status, "match");
+    assert!(report.matches_expected());
+    assert!(report.capability_mismatches.is_empty());
+    assert_eq!(report.expected_capabilities.command_count, 121);
+    assert_eq!(
+        report.expected_capabilities.command_types,
+        report.advertised_capabilities.as_ref().unwrap().command_types
+    );
+
+    // Checkout schema directory selects compact-tools.schema.json.
+    opts.expected_schema_dir = Some(checkout_schema_dir());
+    let checkout = run_diagnostic(&real_helper(), &opts).expect("compact checkout diagnostic");
+    assert_eq!(checkout.expected_source, "checkout");
+    assert!(checkout.matches_expected());
+    let human = format_human(&checkout);
+    assert!(human.contains("expected catalog profile: compact"));
+    assert!(human.contains("catalog compact"));
+}
+
+#[test]
+fn wrong_catalog_profile_is_drift_with_profile_and_fingerprint_mismatches() {
+    let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
+    opts.catalog_profile = modler_mcp::CatalogProfile::Compact;
+    // Helper launches with its default full profile.
+    let report = run_diagnostic(&real_helper(), &opts).expect("full helper answers");
+    assert_eq!(report.expected_catalog_profile, "compact");
+    let identity = report
+        .helper_build_identity
+        .as_ref()
+        .expect("full helper publishes identity");
+    assert_eq!(identity.catalog_profile, "full");
+    assert_eq!(report.identity_status, "drift");
+    assert!(report
+        .identity_diagnostic
+        .as_deref()
+        .unwrap()
+        .contains("catalog profile"));
+    assert!(!report.matches_expected());
+    assert!(report
+        .capability_mismatches
+        .iter()
+        .any(|mismatch| mismatch.kind == "catalog-profile"));
+    assert!(report
+        .capability_mismatches
+        .iter()
+        .any(|mismatch| mismatch.kind == "catalog-fingerprint"));
+}
+
+#[test]
 fn checkout_schema_dir_is_the_comparison_source() {
     let opts = DiagnoseOptions {
         expected_schema_dir: Some(checkout_schema_dir()),
@@ -534,6 +602,46 @@ fn cli_binary_exit_codes_and_json_shape() {
         ])
     );
     assert_eq!(report["missingTools"], serde_json::json!([]));
+
+    // Compact profile: the CLI passes the flag to the helper and selects the
+    // compact expected contract.
+    let out = Command::new(diagnose)
+        .args([
+            "--json",
+            "--timeout-secs",
+            "10",
+            "--catalog-profile",
+            "compact",
+            "--helper-arg",
+            "--profile",
+            "--helper-arg",
+            "compact",
+            "--helper",
+        ])
+        .arg(&real_helper())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let compact_report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(compact_report["expectedCatalogProfile"], "compact");
+    assert_eq!(compact_report["schemaStatus"], "match");
+    assert_eq!(compact_report["identityStatus"], "match");
+    assert_eq!(compact_report["compatible"], true);
+    assert_eq!(
+        compact_report["expectedCatalogFingerprint"],
+        serde_json::json!(modler_mcp::expected_catalog_fingerprint_for(
+            modler_mcp::CatalogProfile::Compact
+        ))
+    );
+    assert_eq!(
+        compact_report["helperBuildIdentity"]["catalogProfile"],
+        "compact"
+    );
 
     // Four-tool fixture helper: drift, exit 1, with precise mismatches and
     // matching restage/restart instructions.
