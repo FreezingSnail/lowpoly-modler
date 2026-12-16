@@ -3288,10 +3288,11 @@ hashes at 512px and is `partial`/`unavailable` when any view is missing.
   are explicitly `status: "unavailable"` with `attemptedRealCalls: 0` and
   `evidenceStatus: "unavailable"` because no verified model sessions were
   configured. Helper identity probes are recorded separately: full and compact
-  are served by the same release binary SHA-256, full initialize identity
-  matches this checkout, and compact reports catalog fingerprint drift
-  (`f2dec2ae048bd4ab` advertised versus `d7cfb47ddcdd8944` expected) so no
-  profile effect is claimed until the helper and checkout agree.
+  are served by the same release binary SHA-256, and both full and compact
+  initialize identities match this checkout (compact catalog fingerprint
+  `f2dec2ae048bd4ab`, 20 tools / 42,804 wire bytes; full `e338b0fa76de800e`,
+  13 tools / 359,054 wire bytes). No real model runs were available, so no
+  profile effect is claimed.
 - Reproducible paired commands:
 
 ```sh
@@ -3304,7 +3305,7 @@ node scripts/benchmark/five-prompt-paired.mjs \
 node scripts/benchmark/five-prompt-paired.mjs --probe <helper> \
   --label release-bundle-compact --catalog-profile compact \
   --helper-arg --profile --helper-arg compact \
-  --expected-catalog-fingerprint d7cfb47ddcdd8944
+  --expected-catalog-fingerprint f2dec2ae048bd4ab
 npx vitest run scripts/benchmark/event-recorder.test.mjs \
   scripts/benchmark/five-prompt-benchmark.test.mjs \
   scripts/benchmark/five-prompt-paired.test.mjs

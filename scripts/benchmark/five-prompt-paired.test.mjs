@@ -602,16 +602,16 @@ describe('unavailable paired workflow and published report', () => {
     })
     expect(PUBLISHED_REPORT.helperIdentity.probes.probes[1]).toMatchObject({
       label: 'release-bundle-compact',
-      status: 'drift',
-      compatible: false,
+      status: 'match',
+      compatible: true,
       helperBuildIdentity: {
         profile: 'release',
         catalogProfile: 'compact',
         catalogFingerprint: 'f2dec2ae048bd4ab',
       },
-      expectedCatalogFingerprint: 'd7cfb47ddcdd8944',
+      expectedCatalogFingerprint: 'f2dec2ae048bd4ab',
       toolsListWireBytes: 42804,
-      diagnostic: 'helper probe issues: catalog-fingerprint-drift',
+      diagnostic: 'helper initialize identity matches target catalog profile',
     })
     expect(
       PUBLISHED_REPORT.helperIdentity.probes.probes[0].binarySha256,

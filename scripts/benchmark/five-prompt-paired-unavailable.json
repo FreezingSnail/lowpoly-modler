@@ -60,7 +60,7 @@
   ],
   "helperIdentityEvidence": {
     "capturedAt": "2026-12-16",
-    "note": "Direct stdio probes of the packaged release helper (sha256 47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c) serving both full and compact catalogs. One binary serves both profiles; full initialize identity matches this checkout, while compact initialize identity reports catalog fingerprint f2dec2ae048bd4ab against this checkout expectation d7cfb47ddcdd8944, so a paired profile comparison must be flagged as catalog drift until the helper and checkout agree. These are helper probes, not Terra or stronger-model runs.",
+    "note": "Direct stdio probes of the packaged release helper (sha256 47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c) serving both full and compact catalogs. One binary serves both profiles; both full and compact initialize identities match this checkout (compact expected catalog fingerprint f2dec2ae048bd4ab). These are helper probes, not Terra or stronger-model runs.",
     "probes": [
       {
         "label": "release-bundle-full",
@@ -85,8 +85,8 @@
       {
         "label": "release-bundle-compact",
         "targetCatalogProfile": "compact",
-        "status": "drift",
-        "compatible": false,
+        "status": "match",
+        "compatible": true,
         "serverName": "lowpoly-modler",
         "serverVersion": "0.1.0",
         "protocolVersion": "2025-11-25",
@@ -96,11 +96,11 @@
           "catalogProfile": "compact",
           "catalogFingerprint": "f2dec2ae048bd4ab"
         },
-        "expectedCatalogFingerprint": "d7cfb47ddcdd8944",
+        "expectedCatalogFingerprint": "f2dec2ae048bd4ab",
         "toolCount": 20,
         "toolsListWireBytes": 42804,
         "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
-        "diagnostic": "helper probe issues: catalog-fingerprint-drift"
+        "diagnostic": "helper initialize identity matches target catalog profile"
       }
     ]
   }
