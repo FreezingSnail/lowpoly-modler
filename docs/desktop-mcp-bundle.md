@@ -69,7 +69,22 @@ npm run desktop:stage-mcp -- --check
 ```
 
 The first macOS target is `aarch64-apple-darwin`, which is also Apple Silicon's
-`rustc` host triple. For an explicit target:
+`rustc` host triple.
+
+To check the helper that an OpenCode configuration actually launches (for
+example one copied into an app bundle outside the checkout), without committing
+that machine-specific path:
+
+```sh
+npm run mcp:verify -- --config opencode.json
+npm run mcp:verify -- --helper "$HOME/Applications/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+```
+
+`mcp:verify` runs `modler-mcp-diagnose --expected-schema-dir
+src-tauri/crates/modler-mcp/schema` and reports either a stale helper with its
+rebuild command (`npm run desktop:build` for a bundled app) and host reload
+steps, or a cached host catalog when the helper is current but the host session
+still shows fewer tools. For an explicit target:
 
 ```sh
 npm run desktop:stage-mcp -- --profile release --target aarch64-apple-darwin
@@ -131,6 +146,9 @@ npm run typecheck && npm test
 # Inspect the emitted sidecar
 file "src-tauri/target/release/bundle/macos/Lowpoly Modler.app/Contents/MacOS/Lowpoly Modler"
 file "src-tauri/target/release/bundle/macos/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+
+# Verify the helper configured in the ignored local opencode.json
+npm run mcp:verify -- --config opencode.json
 
 # Drive the moved helper as a generic stdio MCP client without Node on PATH
 MODLER_MCP_BUNDLED_PATH="$MOVED_APP/Contents/MacOS/modler-mcp" \
