@@ -47,17 +47,27 @@ stdio MCP helper. The helper exposes thirteen scene tools:
 The server instructions are a short creation guide rather than a
 repetition of every tool description: workflow stages are blockout →
 silhouette → paint → motion → delivery; start with the compact
-`inspect_scene` summary, pin every edit/render/export to an inspected
-revision (`apply_edits` never infers revision, coerces input, or
-retries an edit), use +Y up / +Z front / parent-local placement /
-XYZW quaternions, render early to check the silhouette, and preserve
-unsaved projects (save returns no path). Detail that used to be
-repeated inline — command constraints, primitive axes/dimensions,
-inspection recipes, and example batches such as `rotate-child-group`
-for spinning a child group on a named clip — is fetched offline via
+`inspect_scene` summary `{query:{kind:"summary"}}`, then use only scoped
+`parts`/`faces` reads for named targets instead of a blanket full
+`inspect_scene({})` (the summary's `selection` carries counts only, so
+resolve selected IDs with a full read only when a request relies on
+selection). Scale the guidance to the request and the tools actually
+available, and keep inspection/advice read-only. Pin every
+edit/render/export to an inspected revision (`apply_edits` never infers
+revision, coerces input, or retries an edit), use +Y up / +Z front /
+parent-local placement / XYZW quaternions, derive scale and palette from
+the request, render early to check the silhouette, add repetition and
+detail, make final contact and appearance checks, and preserve unsaved
+projects (save returns no path). Paint a known unmapped face in one
+undoable batch (`make-face-paintable`, then `fill-face`). Detail that used
+to be repeated inline — command constraints, primitive axes/dimensions,
+inspection recipes, and example batches such as `rotate-child-group` for
+spinning a child group on a named clip — is fetched offline via
 `get_modeling_reference` instead. After a project replacement, use a fresh
 summary or a query-free full `inspect_scene({})`. Verify the new identity and
-revision before editing. Never replay an interrupted write or reuse prior ids.
+revision before editing. On `stale-revision` or an uncertain write,
+reinspect and recompute rather than automatically replaying. Never replay an
+interrupted write or reuse prior ids.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
