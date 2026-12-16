@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fake helper advertising all eleven tools but a mutated apply_edits schema.
+# Fake helper advertising all thirteen tools but a mutated apply_edits schema.
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)

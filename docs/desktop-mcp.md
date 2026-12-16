@@ -169,6 +169,61 @@ A healthy entry looks like:
 ✓ lowpoly_modler  connected
 ```
 
+### Environment-specific configuration
+
+`opencode.json` is ignored by this repository because its `command[0]` is an
+absolute path on one machine. Never commit a developer path. Copy the starter
+JSON from the **Agent access** panel in the app, or point at a helper path with
+placeholders in examples:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "lowpoly_modler": {
+        "type": "local",
+        "command": [
+          "/path/to/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+        ],
+        "codemode": false
+      }
+    }
+  }
+}
+```
+
+After building or moving the app, verify the executable that the configuration
+actually launches before starting a session:
+
+```sh
+npm run mcp:verify -- --config opencode.json
+npm run mcp:verify -- --helper "/path/to/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+npm run mcp:verify -- --config opencode.json \
+  --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,get_modeling_reference
+```
+
+The script reads `mcp.servers.lowpoly_modler.command[0]` and runs
+`modler-mcp-diagnose --expected-schema-dir src-tauri/crates/modler-mcp/schema`
+(override the server key with `--server`, or pass `--diagnose <path>` to use an
+already built diagnostic binary). Exit code `0` means the configured helper
+matches this checkout; exit code `1` means the helper is stale and prints the
+matching `npm run desktop:build` (bundled app) or `npm run desktop:stage-mcp`
+(development sidecar) rebuild command plus the host reload instruction; exit
+code `2` means the diagnostic could not run. When the helper matches but the
+host-reported tool list is short, the script reports a cached host catalog
+instead of a stale helper: reload OpenCode and start a fresh session rather
+than rebuilding. Rebuild and reload sequence for configs that point at a copied
+app bundle:
+
+```sh
+npm run desktop:build
+cp -R "src-tauri/target/release/bundle/macos/Lowpoly Modler.app" "$HOME/Applications/"
+open "$HOME/Applications/Lowpoly Modler.app"
+opencode reload
+opencode mcp list
+```
+
 OpenCode v2.3.2 loads a project location and its MCP catalog lazily. The first
 `opencode mcp list` for a fresh location, and the first one immediately after
 `opencode reload` or a service restart, can print `No MCP servers configured`
@@ -186,7 +241,7 @@ Use these checks in order to separate the four boundaries. The commands assume
 | --- | --- | --- |
 | `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
 | Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
-| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with ten tool names without an app project. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with thirteen tool names without an app project. |
 | Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
 
 Direct helper probe (no app socket required):
@@ -209,15 +264,18 @@ edits; `buildId` combines that fingerprint with the profile and crate version.
 Neither field contains a filesystem path or ticket id. Hosts that ignore `_meta`
 keep working unchanged.
 
-The response names `inspect_scene`, `apply_edits`, `render_scene`,
-`export_scene`, `save_project`, `snapshot_project`, `new_project`,
-`open_project` and `import_model`; diagnostics go to stderr. With
-`codemode: false` the session exposes them as
+The response names all thirteen tools: `inspect_scene`, `apply_edits`,
+`render_scene`, `export_scene`, `save_project`, `snapshot_project`,
+`new_project`, `open_project`, `import_model`, `insert_component`,
+`bake_surface_normals`, `assign_normal_map` and `get_modeling_reference`;
+diagnostics go to stderr. With `codemode: false` the session exposes them as
 `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
 `lowpoly_modler_render_scene`, `lowpoly_modler_export_scene`,
 `lowpoly_modler_save_project`, `lowpoly_modler_snapshot_project`,
-`lowpoly_modler_new_project`, `lowpoly_modler_open_project` and
-`lowpoly_modler_import_model`. With no app
+`lowpoly_modler_new_project`, `lowpoly_modler_open_project`,
+`lowpoly_modler_import_model`, `lowpoly_modler_insert_component`,
+`lowpoly_modler_bake_surface_normals`, `lowpoly_modler_assign_normal_map` and
+`lowpoly_modler_get_modeling_reference`. With no app
 project, a scene call returns the structured `app-unavailable` error; that is a
 transport result, not a missing tool.
 
@@ -232,8 +290,11 @@ one helper directly over stdio:
 ```sh
 modler-mcp-diagnose --helper "<command[0]>" \
   --expected-schema-dir src-tauri/crates/modler-mcp/schema \
-  --host-tools inspect_scene,apply_edits,render_scene,export_scene
+  --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,get_modeling_reference
 ```
+
+`npm run mcp:verify -- --config opencode.json` wraps this check for the
+configured executable; see [Environment-specific configuration](#environment-specific-configuration).
 
 It runs `initialize` + paginated `tools/list` with bounded stdout (1 MiB /
 512 records), an eight-page cursor cap and a 10s overall deadline, reaps the
@@ -270,15 +331,20 @@ the helper, `2` diagnostic failure (spawn, handshake, timeout, oversized
 output, unreadable checkout schema). On helper drift the report adds
 `remediation.restageCommand` and `remediation.restartInstruction`, matching
 the helper path (for a staged sidecar, `npm run desktop:stage-mcp -- --profile
-debug`, or `--profile release` for a packaged app).
+debug`, or `--profile release` for a packaged app; for a helper inside
+`Lowpoly Modler.app/Contents/MacOS/` or `bundle/macos/`, `npm run
+desktop:build`, followed by replacing any copied app bundle). The human
+report labels these as `rebuild/restage helper:` and `reload/restart host:`.
 
 `--host-tools` takes a comma-separated list of tool names the host reported
 (copy them from the host yourself). That comparison is reported in a separate
-section and never changes the helper verdict: with the four-name list above
-against a current helper, the report shows `save_project` and
-`snapshot_project` as missing **from the host list only**, with the helper
-section clean — reload the host and start a fresh session rather than
-rebuilding the helper.
+section and never changes the helper verdict. With a stale four-name list such
+as `inspect_scene,apply_edits,render_scene,export_scene` against a current
+helper, the report keeps the helper section clean and lists the other nine
+tools — `save_project`, `snapshot_project`, `new_project`, `open_project`,
+`import_model`, `insert_component`, `bake_surface_normals`, `assign_normal_map`
+and `get_modeling_reference` — as missing **from the host list only**: reload
+the host and start a fresh session rather than rebuilding the helper.
 
 The desktop staging command runs the same comparison after copying the helper,
 including its build identity, and fails with the precise mismatch plus
@@ -364,9 +430,11 @@ context. The helper itself does not read the current directory.
 The **Agent session** panel can host a local ACP harness (OpenCode) inside the
 app. It passes the same bundled `modler-mcp` executable to the harness through
 the standard ACP `session/new` `mcpServers` field, so the embedded session and
-the standalone setup above expose the same `inspect_scene`, `apply_edits`,
-`render_scene`, `export_scene`, `save_project` and `snapshot_project`
-implementations.
+the standalone setup above expose the same thirteen tools: `inspect_scene`,
+`apply_edits`, `render_scene`, `export_scene`, `save_project`,
+`snapshot_project`, `new_project`, `open_project`, `import_model`,
+`insert_component`, `bake_surface_normals`, `assign_normal_map` and
+`get_modeling_reference`.
 
 1. Open or create a project. The panel shows the selected harness executable.
 2. Tick **Allow OpenCode to inspect and edit <project>** for the exact open

@@ -780,8 +780,9 @@ fn set_diff(expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> Vec<Strin
     expected.difference(actual).cloned().collect()
 }
 
-/// Restage and restart guidance for a helper whose catalog differs from the
-/// intended build artifact.
+/// Restage/rebuild and restart guidance for a helper whose catalog differs
+/// from the intended build artifact. A helper inside an app bundle needs the
+/// bundled app rebuilt, not just the Tauri sidecar input staged.
 pub fn remediation_for(helper: &Path) -> Remediation {
     let display = helper.to_string_lossy();
     let profile = if display.contains("release") {
@@ -789,11 +790,20 @@ pub fn remediation_for(helper: &Path) -> Remediation {
     } else {
         "debug"
     };
+    let packaged = display.contains(".app/Contents/MacOS/")
+        || display.contains("/bundle/macos/");
+    let restage_command = if packaged {
+        "npm run desktop:build".to_owned()
+    } else {
+        format!("npm run desktop:stage-mcp -- --profile {profile}")
+    };
     Remediation {
-        restage_command: format!("npm run desktop:stage-mcp -- --profile {profile}"),
-        restart_instruction: "restart the desktop app, or run `opencode reload` (or \
-                              `opencode service restart`) in OpenCode, then start a fresh \
-                              session so the host re-reads tools/list; keep the same helper path"
+        restage_command,
+        restart_instruction: "restart the desktop app (reinstall the rebuilt app bundle \
+                              when the configured helper lives in a copied app), or run \
+                              `opencode reload` (or `opencode service restart`) in OpenCode, \
+                              then start a fresh session so the host re-reads tools/list; \
+                              keep the same helper path"
             .to_owned(),
     }
 }
@@ -1397,8 +1407,11 @@ pub fn format_human(report: &DiagnosticReport) -> String {
     ));
     if let Some(remediation) = &report.remediation {
         out.push_str("remediation:\n");
-        out.push_str(&format!("  restage: {}\n", remediation.restage_command));
-        out.push_str(&format!("  restart: {}\n", remediation.restart_instruction));
+        out.push_str(&format!(
+            "  rebuild/restage helper: {}\n",
+            remediation.restage_command
+        ));
+        out.push_str(&format!("  reload/restart host: {}\n", remediation.restart_instruction));
     }
     match &report.host {
         Some(host) => {
@@ -1714,6 +1727,7 @@ mod tests {
             "npm run desktop:stage-mcp -- --profile release"
         );
         assert!(remediation.restart_instruction.contains("opencode reload"));
+        assert!(remediation.restart_instruction.contains("fresh session"));
         let debug = remediation_for(Path::new(
             "src-tauri/binaries/modler-mcp-aarch64-apple-darwin",
         ));
@@ -1721,5 +1735,18 @@ mod tests {
             debug.restage_command,
             "npm run desktop:stage-mcp -- --profile debug"
         );
+    }
+
+    #[test]
+    fn remediation_rebuilds_a_bundled_app_for_a_packaged_helper() {
+        for path in [
+            "/Users/you/Applications/Lowpoly Modler.app/Contents/MacOS/modler-mcp",
+            "src-tauri/target/release/bundle/macos/Lowpoly Modler.app/Contents/MacOS/modler-mcp",
+        ] {
+            let remediation = remediation_for(Path::new(path));
+            assert_eq!(remediation.restage_command, "npm run desktop:build");
+            assert!(remediation.restart_instruction.contains("opencode reload"));
+            assert!(remediation.restart_instruction.contains("fresh session"));
+        }
     }
 }

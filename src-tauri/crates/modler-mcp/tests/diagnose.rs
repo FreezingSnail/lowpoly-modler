@@ -98,7 +98,7 @@ fn full_real_helper_matches_expected_capabilities() {
     assert!(report.identity_diagnostic.is_none());
     assert_eq!(
         report.advertised_tools, report.expected_tools,
-        "helper advertises exactly the expected twelve tools"
+        "helper advertises exactly the expected thirteen tools"
     );
     assert!(report.missing_tools.is_empty());
     assert!(report.extra_tools.is_empty());
@@ -272,6 +272,24 @@ fn four_tool_fixture_reports_missing_save_snapshot_and_new() {
     );
     assert_eq!(report.schema_status, "drift", "placeholder schema diverges");
     assert!(!report.matches_expected());
+    let remediation = report
+        .remediation
+        .as_ref()
+        .expect("stale fixture names recovery steps");
+    assert_eq!(
+        remediation.restage_command,
+        "npm run desktop:stage-mcp -- --profile debug"
+    );
+    assert!(remediation.restart_instruction.contains("opencode reload"));
+    assert!(remediation.restart_instruction.contains("fresh session"));
+    let human = format_human(&report);
+    assert!(human.contains("DRIFT detected"));
+    assert!(human.contains("rebuild/restage helper:"));
+    assert!(human.contains("reload/restart host:"));
+    assert!(human.contains("opencode reload"));
+    assert!(human.contains("assign_normal_map"));
+    assert!(human.contains("bake_surface_normals"));
+    assert!(human.contains("get_modeling_reference"));
 }
 
 #[test]
@@ -279,7 +297,7 @@ fn stale_schema_fixture_is_drift_without_missing_tools() {
     let report = run_diagnostic(&fixture("stale-schema.sh"), &fast_opts()).unwrap();
     assert!(
         report.missing_tools.is_empty(),
-        "all twelve tools advertised: {:#?}",
+        "all thirteen tools advertised: {:#?}",
         report.missing_tools
     );
     assert_eq!(report.schema_status, "drift");
@@ -549,7 +567,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     assert_eq!(
         report["capabilityMismatchesTruncated"],
         serde_json::json!(true),
-        "107 missing commands exceed the bounded mismatch list"
+        "121 missing commands exceed the bounded mismatch list"
     );
     assert_eq!(
         report["remediation"]["restageCommand"],
