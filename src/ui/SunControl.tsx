@@ -77,8 +77,13 @@ export interface SunControlProps {
 
 interface DragSession {
   pointerId: number
+  handle: HTMLButtonElement
   startX: number
   startY: number
+  grabOffsetX: number
+  grabOffsetY: number
+  lastX: number
+  lastY: number
   startAngles: SunAngles
 }
 
@@ -103,6 +108,10 @@ export default function SunControl({
   >({})
   const gestureTokenRef = useRef<LightGestureToken | null>(null)
   const dragRef = useRef<DragSession | null>(null)
+  const [dragPosition, setDragPosition] = useState<{
+    x: number
+    y: number
+  } | null>(null)
   // Azimuth held at the poles: updated whenever the sun is off-pole so a
   // direction straight up/down still displays (and drags from) it.
   const lastAzimuthRef = useRef<number>(
@@ -118,10 +127,19 @@ export default function SunControl({
   }
   const angles = draftAngles ?? committedAngles
 
+  const endDrag = (): void => {
+    const drag = dragRef.current
+    dragRef.current = null
+    setDragPosition(null)
+    if (drag?.handle.hasPointerCapture(drag.pointerId)) {
+      drag.handle.releasePointerCapture(drag.pointerId)
+    }
+  }
+
   const cancelGesture = (): void => {
     const token = gestureTokenRef.current
     gestureTokenRef.current = null
-    dragRef.current = null
+    endDrag()
     setDraftAngles(null)
     if (token !== null) lightGesture?.cancel(token)
   }
@@ -139,7 +157,9 @@ export default function SunControl({
   // Window blur / pointercancel / unmount abort any in-flight preview.
   useEffect(() => {
     const onBlur = (): void => cancelRef.current()
-    const onPointerCancel = (): void => cancelRef.current()
+    const onPointerCancel = (event: PointerEvent): void => {
+      if (dragRef.current?.pointerId === event.pointerId) cancelRef.current()
+    }
     window.addEventListener('blur', onBlur)
     window.addEventListener('pointercancel', onPointerCancel)
     return () => {
@@ -148,6 +168,12 @@ export default function SunControl({
       cancelRef.current()
     }
   }, [])
+
+  useEffect(() => {
+    if (dragRef.current !== null && (disabled || helpersVisible === false)) {
+      cancelRef.current()
+    }
+  }, [disabled, helpersVisible])
 
   /**
    * Stage one sampled sun position. Returns false when the gesture
@@ -197,7 +223,7 @@ export default function SunControl({
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
     if (event.key === 'Escape') {
-      if (gestureTokenRef.current !== null) {
+      if (dragRef.current !== null || gestureTokenRef.current !== null) {
         event.preventDefault()
         event.stopPropagation()
         cancelGesture()
@@ -208,6 +234,7 @@ export default function SunControl({
     if (next === null) return
     event.preventDefault()
     event.stopPropagation()
+    if (dragRef.current !== null) return
     setTextDrafts({})
     stepAngles(next)
   }
@@ -217,19 +244,52 @@ export default function SunControl({
   const onHandlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     event.stopPropagation()
     event.preventDefault()
-    if (disabled) return
-    event.currentTarget.focus()
+    if (disabled || event.button !== 0 || dragRef.current !== null) return
+    const handle = event.currentTarget
+    handle.focus()
+    if (lightGesture) {
+      const token = lightGesture.begin(SUN_GESTURE_OWNER)
+      if (token === null) return
+      gestureTokenRef.current = token
+    }
+    const rect = handle.getBoundingClientRect()
+    const centerX = rect.left + rect.width / 2
+    const centerY = rect.top + rect.height / 2
     try {
-      event.currentTarget.setPointerCapture(event.pointerId)
+      handle.setPointerCapture(event.pointerId)
     } catch {
       // Capture unavailable (synthetic events): drag still tracks moves.
     }
     dragRef.current = {
       pointerId: event.pointerId,
+      handle,
       startX: event.clientX,
       startY: event.clientY,
+      grabOffsetX: centerX - event.clientX,
+      grabOffsetY: centerY - event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
       startAngles: angles,
     }
+    setDragPosition({ x: centerX, y: centerY })
+  }
+
+  const sampleDrag = (drag: DragSession, x: number, y: number): boolean => {
+    if (x === drag.lastX && y === drag.lastY) return true
+    const accepted = sampleAngles(
+      sunAnglesFromDrag(
+        drag.startAngles,
+        x - drag.startX,
+        y - drag.startY,
+      ),
+    )
+    if (!accepted) {
+      cancelGesture()
+      return false
+    }
+    drag.lastX = x
+    drag.lastY = y
+    return true
   }
 
   const onHandlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -237,13 +297,12 @@ export default function SunControl({
     if (drag === null || drag.pointerId !== event.pointerId) return
     event.stopPropagation()
     event.preventDefault()
-    sampleAngles(
-      sunAnglesFromDrag(
-        drag.startAngles,
-        event.clientX - drag.startX,
-        event.clientY - drag.startY,
-      ),
-    )
+    if (sampleDrag(drag, event.clientX, event.clientY)) {
+      setDragPosition({
+        x: event.clientX + drag.grabOffsetX,
+        y: event.clientY + drag.grabOffsetY,
+      })
+    }
   }
 
   const onHandlePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -251,7 +310,16 @@ export default function SunControl({
     if (drag === null || drag.pointerId !== event.pointerId) return
     event.stopPropagation()
     event.preventDefault()
-    dragRef.current = null
+    if (
+      lightGesture &&
+      event.clientX === drag.startX &&
+      event.clientY === drag.startY
+    ) {
+      cancelGesture()
+      return
+    }
+    if (!sampleDrag(drag, event.clientX, event.clientY)) return
+    endDrag()
     commitGesture()
   }
 
@@ -362,10 +430,18 @@ export default function SunControl({
             aria-label={`Sun direction: azimuth ${azimuthText} degrees, elevation ${elevationText} degrees. Drag to orbit the sun, or use arrow keys.`}
             title="Drag to orbit the sun · Arrow keys adjust (Shift = 10°)"
             disabled={disabled}
-            style={{
-              left: `calc(50% + ${handleOffsetX}px)`,
-              top: `calc(50% + ${handleOffsetY}px)`,
-            }}
+            style={
+              dragPosition === null
+                ? {
+                    left: `calc(50% + ${handleOffsetX}px)`,
+                    top: `calc(50% + ${handleOffsetY}px)`,
+                  }
+                : {
+                    position: 'fixed',
+                    left: dragPosition.x,
+                    top: dragPosition.y,
+                  }
+            }
             onPointerDown={onHandlePointerDown}
             onPointerMove={onHandlePointerMove}
             onPointerUp={onHandlePointerUp}

@@ -1475,12 +1475,13 @@ async function runLightingMode(context) {
   // ------------------------------------------------------------------
   // (3) Continuous sunlight-handle drag (completed)
   // ------------------------------------------------------------------
-  const sunPoint = await evaluate(`(() => {
+  const readSunHandleCenter = () => evaluate(`(() => {
     const handle = document.querySelector('[data-sun-handle]')
     if (handle === null) return null
     const rect = handle.getBoundingClientRect()
-    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: rect.width, height: rect.height }
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
   })()`)
+  const sunPoint = await readSunHandleCenter()
   if (sunPoint === null) throw new Error('sun handle missing')
   const sunBefore = await readCounters()
   const sunMonitorBefore = await monitorSnapshot()
@@ -1488,10 +1489,16 @@ async function runLightingMode(context) {
   const sunGpuStart = await gpuTimerEventIndex()
   await startUiObserver(['.viewport-sun-overlay'])
   await startSampler({ trackSelector: '[data-sun-direction]', trackKind: 'text' })
-  await mouseDown(sunPoint.x, sunPoint.y)
+  const sunGrab = { x: sunPoint.x - 5, y: sunPoint.y + 3 }
+  await mouseDown(sunGrab.x, sunGrab.y)
   await sleep(60)
-  const sunTo = { x: sunPoint.x + 170, y: sunPoint.y - 60 }
-  await movePointerDrag(sunPoint, sunTo, { durationMs: PHASE_MS })
+  const sunTo = { x: sunGrab.x + 170, y: sunGrab.y - 60 }
+  await movePointerDrag(sunGrab, sunTo, { durationMs: PHASE_MS })
+  const sunHandleCenter = await readSunHandleCenter()
+  checks.sunHandleFollowsPointer =
+    sunHandleCenter !== null &&
+    Math.abs(sunHandleCenter.x - (sunTo.x + 5)) < 2 &&
+    Math.abs(sunHandleCenter.y - (sunTo.y - 3)) < 2
   const sunMotionSamples = await stopSamplerRaw()
   const sunGpuTimer = await readGpuTimerSlice(sunGpuStart)
   const sunMotionAfter = await readCounters()
@@ -1520,10 +1527,10 @@ async function runLightingMode(context) {
   phases.sunDrag = {
     durationMs: PHASE_MS,
     drag: {
-      from: sunPoint,
+      from: sunGrab,
       to: sunTo,
-      dx: sunTo.x - sunPoint.x,
-      dy: sunTo.y - sunPoint.y,
+      dx: sunTo.x - sunGrab.x,
+      dy: sunTo.y - sunGrab.y,
     },
     motion: {
       ...summarizeSamples(sunMotionSamples),
@@ -1571,11 +1578,13 @@ async function runLightingMode(context) {
   const sunCancelMonitorBefore = await monitorSnapshot()
   const sunCancelEventsLength = sunCancelMonitorBefore.hostEventsLength
   const sunCancelGpuStart = await gpuTimerEventIndex()
+  const sunCancelFrom = await readSunHandleCenter()
+  if (sunCancelFrom === null) throw new Error('sun handle missing after release')
   await startSampler({ trackSelector: '[data-sun-direction]', trackKind: 'text' })
-  await mouseDown(sunPoint.x, sunPoint.y)
+  await mouseDown(sunCancelFrom.x, sunCancelFrom.y)
   await sleep(60)
-  const sunCancelTo = { x: sunPoint.x - 120, y: sunPoint.y + 50 }
-  await movePointerDrag(sunPoint, sunCancelTo, { durationMs: 900 })
+  const sunCancelTo = { x: sunCancelFrom.x - 120, y: sunCancelFrom.y + 50 }
+  await movePointerDrag(sunCancelFrom, sunCancelTo, { durationMs: 900 })
   const sunCancelMotionSamples = await stopSamplerRaw()
   const sunCancelGpuTimer = await readGpuTimerSlice(sunCancelGpuStart)
   const sunCancelMid = await readCounters()
@@ -1586,7 +1595,7 @@ async function runLightingMode(context) {
   const sunCancelAfter = await readCounters()
   const sunCancelMonitorAfter = await monitorSnapshot()
   phases.sunCancel = {
-    drag: { from: sunPoint, to: sunCancelTo },
+    drag: { from: sunCancelFrom, to: sunCancelTo },
     motion: {
       ...summarizeSamples(sunCancelMotionSamples),
       gpuTimer: sunCancelGpuTimer,
@@ -1614,6 +1623,11 @@ async function runLightingMode(context) {
   checks.sunCancelPreviews = phases.sunCancel.counters.previewDelta > 0
   checks.sunCancelRestoredDirection =
     JSON.stringify(sunCancelBefore.directional) === JSON.stringify(sunCancelAfter.directional)
+  const sunRestoredCenter = await readSunHandleCenter()
+  checks.sunCancelRestoredHandle =
+    sunRestoredCenter !== null &&
+    Math.abs(sunRestoredCenter.x - sunCancelFrom.x) < 2 &&
+    Math.abs(sunRestoredCenter.y - sunCancelFrom.y) < 2
 
   // ------------------------------------------------------------------
   // (5) Add one temporary point light via the Lighting panel
