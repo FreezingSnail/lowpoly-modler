@@ -1175,6 +1175,42 @@ describe('desktop scene client', () => {
     )
   })
 
+  it('explains a faces projection field rejection with allowed values and no leaked text', async () => {
+    const { client, inspectDetails, emit, calls } = setup()
+    inspectDetails.mockImplementationOnce(() => {
+      throw new InspectionError(
+        'invalid-arguments',
+        'raw failure at /Users/example-user/secret-token-xyz',
+      )
+    })
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        query: { kind: 'faces', fields: ['/Users/example-user/secret-value-xyz'] },
+      }),
+    )
+    await flush()
+
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    const result = reply?.args.result as {
+      code: string
+      message: string
+      details?: { path: string; guidance: string; allowedFields: string[] }
+    }
+    expect(result.code).toBe('invalid-arguments')
+    expect(result.details?.path).toBe('query.fields[0]')
+    expect(result.details?.allowedFields).toContain('fields')
+    expect(result.details?.guidance).toContain('baseColor')
+    expect(result.details?.guidance).toContain('materialId')
+    expect(result.details?.guidance).toContain('get_modeling_reference')
+    expect(result.message).toContain('query.fields[0]')
+    expect(result.message).toContain('baseColor')
+    const serialized = JSON.stringify(result)
+    expect(serialized).not.toContain('secret-token-xyz')
+    expect(serialized).not.toContain('secret-value-xyz')
+    expect(serialized).not.toContain('example-user')
+  })
+
   it('never echoes secret-laden unknown field names, values, or kinds', async () => {
     const secretKey = '/Users/example-user/secret-token-xyz'
     for (const query of [

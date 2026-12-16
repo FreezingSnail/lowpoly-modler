@@ -1,0 +1,9 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": {
+    "error": {
+      "code": "edit-outcome-unknown",
+      "message": "The edit may have committed at /Users/example-user/secret-token-xyz; inspect before editing again."
+    }
+  }
+}

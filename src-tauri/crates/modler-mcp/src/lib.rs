@@ -4581,7 +4581,9 @@ impl SceneServer {
     async fn inspect_value(&self, arguments: JsonObject) -> CallToolResult {
         let query = match inspect_query(&arguments) {
             Ok(query) => query,
-            Err(message) => return tool_error("invalid-arguments", message),
+            Err(error) => {
+                return tool_argument_error(&error.message, error.path, &error.guidance);
+            }
         };
 
         match self.transport.inspect(query).await {
@@ -4605,8 +4607,8 @@ impl SceneServer {
     }
 
     async fn render_value(&self, arguments: JsonObject) -> CallToolResult {
-        if let Err(message) = render_projection_request(&arguments) {
-            return tool_error("invalid-arguments", &message);
+        if let Err(error) = render_projection_request(&arguments) {
+            return tool_argument_error(&error.message, error.path, &error.guidance);
         }
         let request = Value::Object(arguments);
         match self.transport.render(request).await {
@@ -4935,21 +4937,33 @@ fn assign_normal_map_request(arguments: &Map<String, Value>) -> Result<(), Strin
     }
 }
 
+/// One bounded outer-argument rejection with a safe path and next step.
+struct ToolArgumentError {
+    path: &'static str,
+    message: String,
+    guidance: String,
+}
+
 /// Validate only the additive `render_scene` projection fields before
 /// any transport call: `projection` must be perspective/orthographic
 /// when present, `fovDegrees` must be finite with 0 < fov < 180, and the
 /// two are incompatible (fov has no orthographic meaning). All other
 /// render fields keep their existing schema/editor validation layers.
-fn render_projection_request(arguments: &Map<String, Value>) -> Result<(), String> {
+fn render_projection_request(
+    arguments: &Map<String, Value>,
+) -> Result<(), ToolArgumentError> {
     let projection = arguments.get("projection");
     let fov = arguments.get("fovDegrees");
-    let projection_valid = match projection {
-        None => true,
-        Some(Value::String(projection)) => {
-            projection == "perspective" || projection == "orthographic"
+    let projection_text = match projection {
+        None => None,
+        Some(Value::String(projection))
+            if projection == "perspective" || projection == "orthographic" =>
+        {
+            Some(projection.as_str())
         }
-        Some(_) => false,
+        Some(_) => Some("invalid"),
     };
+    let projection_valid = projection_text != Some("invalid");
     let fov_valid = match fov {
         None => true,
         Some(Value::Number(number)) => number
@@ -4960,15 +4974,27 @@ fn render_projection_request(arguments: &Map<String, Value>) -> Result<(), Strin
     let incompatible =
         fov.is_some() && matches!(projection, Some(Value::String(p)) if p == "orthographic");
     if projection_valid && fov_valid && !incompatible {
-        Ok(())
-    } else if incompatible {
-        Err("render_scene fovDegrees is incompatible with projection orthographic".to_owned())
-    } else {
-        Err(
-            "render_scene projection must be perspective or orthographic and fovDegrees must be a finite number > 0 and < 180"
-                .to_owned(),
-        )
+        return Ok(());
     }
+    if incompatible {
+        return Err(ToolArgumentError {
+            path: "fovDegrees",
+            message: "render_scene fovDegrees is incompatible with projection orthographic (offending path: fovDegrees). Omit fovDegrees for orthographic, or use projection perspective. Example: {\"baseRevision\":0,\"projection\":\"orthographic\"}.".to_owned(),
+            guidance: "Omit fovDegrees when projection is orthographic; fovDegrees has no orthographic meaning. Example: {\"baseRevision\":0,\"projection\":\"orthographic\"}.".to_owned(),
+        });
+    }
+    if !projection_valid {
+        return Err(ToolArgumentError {
+            path: "projection",
+            message: "render_scene projection must be perspective or orthographic (offending path: projection). Allowed values: perspective, orthographic. Example: {\"baseRevision\":0,\"projection\":\"perspective\"}.".to_owned(),
+            guidance: "Allowed values: perspective, orthographic. Example: {\"baseRevision\":0,\"projection\":\"perspective\"}.".to_owned(),
+        });
+    }
+    Err(ToolArgumentError {
+        path: "fovDegrees",
+        message: "render_scene fovDegrees must be a finite number greater than 0 and less than 180 (offending path: fovDegrees). Example: {\"baseRevision\":0,\"projection\":\"perspective\",\"fovDegrees\":45}.".to_owned(),
+        guidance: "fovDegrees must be a finite number greater than 0 and less than 180. Example: {\"baseRevision\":0,\"projection\":\"perspective\",\"fovDegrees\":45}.".to_owned(),
+    })
 }
 
 /// Validate only the additive scoped-export field before any transport
@@ -5006,16 +5032,25 @@ fn compact_json(value: &Value) -> String {
 /// rejected as `invalid-arguments`.
 fn inspect_query(
     arguments: &Map<String, Value>,
-) -> Result<Option<Map<String, Value>>, &'static str> {
+) -> Result<Option<Map<String, Value>>, ToolArgumentError> {
     if arguments.is_empty() {
         return Ok(None);
     }
+    let guidance = "Example: {\"query\":{\"kind\":\"summary\"}}. Reference: get_modeling_reference {\"topic\":\"query\"}.".to_owned();
     if arguments.len() != 1 || !arguments.contains_key("query") {
-        return Err("inspect_scene accepts only an empty object or exactly { query }");
+        return Err(ToolArgumentError {
+            path: "query",
+            message: "inspect_scene accepts only an empty object or exactly { query } (offending path: query). Example: {\"query\":{\"kind\":\"summary\"}}.".to_owned(),
+            guidance,
+        });
     }
     match arguments.get("query") {
         Some(Value::Object(query)) => Ok(Some(query.clone())),
-        _ => Err("inspect_scene.query must be an inspection query object"),
+        _ => Err(ToolArgumentError {
+            path: "query",
+            message: "inspect_scene.query must be an inspection query object (offending path: query). Example: {\"query\":{\"kind\":\"summary\"}}.".to_owned(),
+            guidance,
+        }),
     }
 }
 
@@ -5035,6 +5070,34 @@ fn tool_error(code: &str, message: &str) -> CallToolResult {
     tool_result(json!({ "code": code, "message": message }), true)
 }
 
+/// Safe outer-argument rejection carrying allowlisted path/reason/guidance
+/// details (same sanitized vocabulary as editor inspection failures).
+fn tool_argument_error(
+    message: &str,
+    path: &'static str,
+    guidance: &str,
+) -> CallToolResult {
+    let mut value = json!({ "code": "invalid-arguments", "message": message });
+    let details = modler_scene_ipc::ErrorDetails {
+        path: path.to_owned(),
+        reason: "invalid-field".to_owned(),
+        allowed_fields: Vec::new(),
+        guidance: Some(guidance.to_owned()),
+    }
+    .sanitized();
+    if let Some(details) = details {
+        value["details"] =
+            serde_json::to_value(details).expect("error details must serialize");
+    }
+    tool_result(value, true)
+}
+
+const STALE_REVISION_REFERENCE: &str =
+    "inspect_scene {\"query\":{\"kind\":\"summary\"}}";
+const STALE_REVISION_GUIDANCE: &str = "The batch was not applied because baseRevision does not match the current revision. Call inspect_scene to read the current revision, then resubmit with baseRevision set to it; nothing was applied.";
+const EDIT_OUTCOME_UNKNOWN_REFERENCE: &str = "inspect_scene {}";
+const EDIT_OUTCOME_UNKNOWN_GUIDANCE: &str = "The edit outcome is uncertain; do not replay the batch. Inspect the whole scene with inspect_scene {} to recover the current revision, then recompute the edit.";
+
 fn transport_error_result(error: SceneTransportError) -> CallToolResult {
     // Editor/transport messages are surfaced only after the shared IPC
     // sanitizer: safe text passes verbatim, anything carrying paths,
@@ -5048,12 +5111,43 @@ fn transport_error_result(error: SceneTransportError) -> CallToolResult {
         .details
         .clone()
         .and_then(|details| details.sanitized());
-    tool_result(sanitized.as_value(), true)
+    let mut value = sanitized.as_value();
+    if sanitized.code == codes::EDIT_OUTCOME_UNKNOWN {
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "guidance".to_owned(),
+                Value::String(EDIT_OUTCOME_UNKNOWN_GUIDANCE.to_owned()),
+            );
+            object.insert(
+                "reference".to_owned(),
+                Value::String(EDIT_OUTCOME_UNKNOWN_REFERENCE.to_owned()),
+            );
+        }
+    }
+    tool_result(value, true)
 }
 
 fn apply_result(value: Value) -> CallToolResult {
     match value.get("ok").and_then(Value::as_bool) {
-        Some(ok) => tool_result(value, !ok),
+        Some(ok) => {
+            let mut value = value;
+            if !ok
+                && value.get("code").and_then(Value::as_str) == Some("stale-revision")
+            {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("path".to_owned(), json!("baseRevision"));
+                    object.insert(
+                        "guidance".to_owned(),
+                        Value::String(STALE_REVISION_GUIDANCE.to_owned()),
+                    );
+                    object.insert(
+                        "reference".to_owned(),
+                        Value::String(STALE_REVISION_REFERENCE.to_owned()),
+                    );
+                }
+            }
+            tool_result(value, !ok)
+        }
         None => tool_error(
             codes::INCOMPATIBLE,
             "The Modler app returned an unexpected edit result.",
@@ -8335,13 +8429,54 @@ mod tests {
 
     #[test]
     fn apply_result_marks_stale_and_invalid_batches_as_tool_errors() {
-        for fixture in [STALE, INVALID] {
-            let original = json_of(fixture);
-            let result = apply_result(original.clone());
-            assert_eq!(result.is_error, Some(true));
-            assert_eq!(structured(&result), &original);
-            assert_eq!(text_of(&result), compact_json(&original));
-        }
+        let stale_original = json_of(STALE);
+        let stale = apply_result(stale_original.clone());
+        assert_eq!(stale.is_error, Some(true));
+        let stale_structured = structured(&stale);
+        assert_eq!(stale_structured["ok"], stale_original["ok"]);
+        assert_eq!(stale_structured["code"], stale_original["code"]);
+        assert_eq!(stale_structured["revision"], stale_original["revision"]);
+        assert_eq!(stale_structured["issues"], stale_original["issues"]);
+        assert_eq!(stale_structured["path"], "baseRevision");
+        assert!(stale_structured["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("inspect_scene"));
+        assert_eq!(
+            stale_structured["reference"],
+            "inspect_scene {\"query\":{\"kind\":\"summary\"}}"
+        );
+        assert_eq!(text_of(&stale), compact_json(stale_structured));
+
+        let invalid_original = json_of(INVALID);
+        let invalid = apply_result(invalid_original.clone());
+        assert_eq!(invalid.is_error, Some(true));
+        assert_eq!(structured(&invalid), &invalid_original);
+        assert_eq!(text_of(&invalid), compact_json(&invalid_original));
+    }
+
+    #[test]
+    fn apply_result_preserves_issue_repair_guidance() {
+        let original = json!({
+            "ok": false,
+            "code": "invalid-batch",
+            "revision": 7,
+            "issues": [{
+                "code": "unknown-command",
+                "path": "commands[0].type",
+                "commandIndex": 0,
+                "field": "type",
+                "message": "unknown command type (use canonical)",
+                "guidance": "Use the canonical command type \"add-part\" instead.",
+                "suggestion": "add-part",
+                "example": "{\"type\":\"add-part\",\"partId\":\"part-1\",\"primitive\":\"box\",\"position\":{\"x\":0,\"y\":0,\"z\":0}}",
+                "reference": "get_modeling_reference {\"topic\":\"command\",\"name\":\"add-part\"}"
+            }]
+        });
+        let result = apply_result(original.clone());
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result), &original);
+        assert_eq!(text_of(&result), compact_json(&original));
     }
 
     #[test]
@@ -9715,36 +9850,70 @@ mod tests {
         let transport = Arc::new(RecordingTransport::default());
         let server = SceneServer::new(transport.clone());
 
-        for arguments in [
-            Map::from_iter([
-                ("baseRevision".to_owned(), json!(9)),
-                ("projection".to_owned(), json!("isometric")),
-            ]),
-            Map::from_iter([
-                ("baseRevision".to_owned(), json!(9)),
-                ("projection".to_owned(), json!(3)),
-            ]),
-            Map::from_iter([
-                ("baseRevision".to_owned(), json!(9)),
-                ("fovDegrees".to_owned(), json!(0)),
-            ]),
-            Map::from_iter([
-                ("baseRevision".to_owned(), json!(9)),
-                ("fovDegrees".to_owned(), json!(180)),
-            ]),
-            Map::from_iter([
-                ("baseRevision".to_owned(), json!(9)),
-                ("fovDegrees".to_owned(), json!(-10)),
-            ]),
-            Map::from_iter([
-                ("baseRevision".to_owned(), json!(9)),
-                ("projection".to_owned(), json!("orthographic")),
-                ("fovDegrees".to_owned(), json!(45)),
-            ]),
+        for (arguments, expected_path) in [
+            (
+                Map::from_iter([
+                    ("baseRevision".to_owned(), json!(9)),
+                    ("projection".to_owned(), json!("isometric")),
+                ]),
+                "projection",
+            ),
+            (
+                Map::from_iter([
+                    ("baseRevision".to_owned(), json!(9)),
+                    ("projection".to_owned(), json!(3)),
+                ]),
+                "projection",
+            ),
+            (
+                Map::from_iter([
+                    ("baseRevision".to_owned(), json!(9)),
+                    ("fovDegrees".to_owned(), json!(0)),
+                ]),
+                "fovDegrees",
+            ),
+            (
+                Map::from_iter([
+                    ("baseRevision".to_owned(), json!(9)),
+                    ("fovDegrees".to_owned(), json!(180)),
+                ]),
+                "fovDegrees",
+            ),
+            (
+                Map::from_iter([
+                    ("baseRevision".to_owned(), json!(9)),
+                    ("fovDegrees".to_owned(), json!(-10)),
+                ]),
+                "fovDegrees",
+            ),
+            (
+                Map::from_iter([
+                    ("baseRevision".to_owned(), json!(9)),
+                    ("projection".to_owned(), json!("orthographic")),
+                    ("fovDegrees".to_owned(), json!(45)),
+                ]),
+                "fovDegrees",
+            ),
         ] {
             let result = server.render_value(arguments).await;
             assert_eq!(result.is_error, Some(true));
-            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments");
+            assert_eq!(value["details"]["path"], expected_path);
+            assert_eq!(value["details"]["reason"], "invalid-field");
+            let message = value["message"].as_str().unwrap();
+            let guidance = value["details"]["guidance"].as_str().unwrap();
+            if expected_path == "projection" {
+                assert!(message.contains("perspective, orthographic"), "{message}");
+                assert!(message.contains("{\"baseRevision\":0,\"projection\":\"perspective\"}"));
+                assert!(guidance.contains("perspective, orthographic"));
+            } else {
+                assert!(message.contains("fovDegrees"), "{message}");
+                assert!(guidance.contains("fovDegrees"));
+                assert!(message.contains(r#""baseRevision":0"#), "{message}");
+            }
+            let serialized = compact_json(value);
+            assert!(!serialized.contains("isometric"), "{serialized}");
         }
         assert!(transport.render.lock().unwrap().is_none());
     }
@@ -9785,6 +9954,28 @@ mod tests {
         assert_eq!(value["code"], codes::BUSY);
         assert!(value.get("ok").is_none());
         assert!(value.get("revision").is_none());
+    }
+
+    #[test]
+    fn edit_outcome_unknown_guides_inspection_without_replay() {
+        let secret = "lost reply at /Users/example-user/secret-token-xyz";
+        let result = transport_error_result(SceneTransportError::new(
+            codes::EDIT_OUTCOME_UNKNOWN,
+            secret,
+        ));
+        assert_eq!(result.is_error, Some(true));
+        let value = structured(&result);
+        assert_eq!(value["code"], codes::EDIT_OUTCOME_UNKNOWN);
+        assert_eq!(value["message"], modler_scene_ipc::GENERIC_ERROR_MESSAGE);
+        let guidance = value["guidance"].as_str().unwrap();
+        assert!(guidance.contains("do not replay"), "{guidance}");
+        assert!(guidance.contains("inspect_scene"), "{guidance}");
+        assert_eq!(value["reference"], "inspect_scene {}");
+        assert!(value.get("ok").is_none());
+        assert!(value.get("revision").is_none());
+        let serialized = compact_json(value);
+        assert!(!serialized.contains("secret-token-xyz"), "{serialized}");
+        assert!(!serialized.contains("example-user"), "{serialized}");
     }
 
     #[test]
@@ -9903,8 +10094,15 @@ mod tests {
             Map::from_iter([("query".to_owned(), json!(1))]),
         ] {
             let result = server.inspect_value(arguments).await;
-            assert_eq!(structured(&result)["code"], "invalid-arguments");
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments");
             assert_eq!(result.is_error, Some(true));
+            assert_eq!(value["details"]["path"], "query");
+            assert!(value["message"].as_str().unwrap().contains("Example:"));
+            assert!(value["details"]["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("get_modeling_reference"));
         }
         assert!(transport.query.lock().unwrap().is_none());
     }
