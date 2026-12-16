@@ -479,10 +479,7 @@ mod tests {
     #[test]
     fn keeps_a_suggested_gif_name_and_adds_the_extension_when_missing() {
         assert_eq!(
-            keep_extension(
-                PathBuf::from("/tmp/model-walk.gif"),
-                GIF_EXTENSION
-            ),
+            keep_extension(PathBuf::from("/tmp/model-walk.gif"), GIF_EXTENSION),
             PathBuf::from("/tmp/model-walk.gif")
         );
         assert_eq!(

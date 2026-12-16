@@ -92,9 +92,7 @@ fn valid_open_project_payload(payload: &serde_json::Map<String, serde_json::Valu
         )
         && match payload.get("requestId") {
             None => true,
-            Some(Value::String(request_id)) => {
-                !request_id.is_empty() && request_id.len() <= 128
-            }
+            Some(Value::String(request_id)) => !request_id.is_empty() && request_id.len() <= 128,
             Some(_) => false,
         }
 }
@@ -201,7 +199,10 @@ fn write_reply(
     let (limit, size_error) = if action == RequestAction::Inspect {
         (MAX_INSPECTION_RESPONSE_BYTES, INSPECTION_TOO_LARGE_MESSAGE)
     } else {
-        (MAX_RESPONSE_BYTES, "The scene response exceeds the response bound.")
+        (
+            MAX_RESPONSE_BYTES,
+            "The scene response exceeds the response bound.",
+        )
     };
     match encode_frame(reply, limit) {
         Ok(frame) => match write_frame(writer, &frame) {
@@ -428,528 +429,641 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                         assign_normal_map,
                         recovery_inspect,
                     ) = match action {
-                            RequestAction::Inspect => {
-                                if batch.is_some() {
-                                    send_error(
-                                        &writer,
-                                        Some(id),
-                                        modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "inspect_scene does not accept a batch.",
-                                    );
-                                    continue;
-                                }
-                                if render.is_some() {
-                                    send_error(
-                                        &writer,
-                                        Some(id),
-                                        modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "inspect_scene does not accept a render request.",
-                                    );
-                                    continue;
-                                }
-                                if export.is_some() {
-                                    send_error(
-                                        &writer,
-                                        Some(id),
-                                        modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "inspect_scene does not accept an export request.",
-                                    );
-                                    continue;
-                                }
-                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() || assign_normal_map.is_some() {
-                                    send_error(
+                        RequestAction::Inspect => {
+                            if batch.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "inspect_scene does not accept a batch.",
+                                );
+                                continue;
+                            }
+                            if render.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "inspect_scene does not accept a render request.",
+                                );
+                                continue;
+                            }
+                            if export.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "inspect_scene does not accept an export request.",
+                                );
+                                continue;
+                            }
+                            if save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "inspect_scene does not accept a save, snapshot or new project or open project or import model or insert component request.",
                                 );
-                                    continue;
-                                }
-                                let query = match query {
-                                    None => None,
-                                    Some(RequestPayload::Object(query)) => Some(query),
-                                    Some(RequestPayload::Null) => {
-                                        send_error(
-                                            &writer,
-                                            Some(id),
-                                            modler_scene_ipc::codes::INCOMPATIBLE,
-                                            "The inspection query must be an object.",
-                                        );
-                                        continue;
-                                    }
-                                };
-                                let recovery_inspect = is_recovery_inspection(query.as_ref());
-                                (None, query, None, None, None, None, None, None, None, None, None, recovery_inspect)
+                                continue;
                             }
-                            RequestAction::Apply => {
-                                if query.is_some() {
+                            let query = match query {
+                                None => None,
+                                Some(RequestPayload::Object(query)) => Some(query),
+                                Some(RequestPayload::Null) => {
                                     send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "apply_edits does not accept an inspection query.",
+                                        "The inspection query must be an object.",
                                     );
                                     continue;
                                 }
-                                if render.is_some() {
-                                    send_error(
-                                        &writer,
-                                        Some(id),
-                                        modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "apply_edits does not accept a render request.",
-                                    );
-                                    continue;
-                                }
-                                if export.is_some() {
-                                    send_error(
-                                        &writer,
-                                        Some(id),
-                                        modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "apply_edits does not accept an export request.",
-                                    );
-                                    continue;
-                                }
-                                if save.is_some() || snapshot.is_some() || new_project.is_some() || open_project.is_some() || import_model.is_some() || insert_component.is_some() || assign_normal_map.is_some() {
-                                    send_error(
+                            };
+                            let recovery_inspect = is_recovery_inspection(query.as_ref());
+                            (
+                                None,
+                                query,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                recovery_inspect,
+                            )
+                        }
+                        RequestAction::Apply => {
+                            if query.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept an inspection query.",
+                                );
+                                continue;
+                            }
+                            if render.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept a render request.",
+                                );
+                                continue;
+                            }
+                            if export.is_some() {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "apply_edits does not accept an export request.",
+                                );
+                                continue;
+                            }
+                            if save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "apply_edits does not accept a save, snapshot or new project or open project or import model or insert component request.",
                                 );
+                                continue;
+                            }
+                            let batch = match batch {
+                                Some(RequestPayload::Object(batch)) => batch,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "apply_edits requires an edit batch.",
+                                    );
                                     continue;
                                 }
-                                let batch = match batch {
-                                    Some(RequestPayload::Object(batch)) => batch,
-                                    _ => {
-                                        send_error(
-                                            &writer,
-                                            Some(id),
-                                            modler_scene_ipc::codes::INCOMPATIBLE,
-                                            "apply_edits requires an edit batch.",
-                                        );
-                                        continue;
-                                    }
-                                };
-                                (Some(batch), None, None, None, None, None, None, None, None, None, None, false)
-                            }
-                            RequestAction::Render => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                            };
+                            (
+                                Some(batch),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::Render => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "render_scene does not accept a batch, inspection query, export, save, snapshot or new project or open project or import model or insert component request.",
                                 );
+                                continue;
+                            }
+                            let render = match render {
+                                Some(RequestPayload::Object(render)) => render,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "render_scene requires a render request.",
+                                    );
                                     continue;
                                 }
-                                let render = match render {
-                                    Some(RequestPayload::Object(render)) => render,
-                                    _ => {
-                                        send_error(
-                                            &writer,
-                                            Some(id),
-                                            modler_scene_ipc::codes::INCOMPATIBLE,
-                                            "render_scene requires a render request.",
-                                        );
-                                        continue;
-                                    }
-                                };
-                                (None, None, Some(render), None, None, None, None, None, None, None, None, false)
-                            }
-                            RequestAction::Export => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                            };
+                            (
+                                None,
+                                None,
+                                Some(render),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::Export => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "export_scene does not accept a batch, inspection query, render, save, snapshot or new project or open project or import model or insert component request.",
                                 );
+                                continue;
+                            }
+                            let export = match export {
+                                Some(RequestPayload::Object(export)) => export,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "export_scene requires an export request.",
+                                    );
                                     continue;
                                 }
-                                let export = match export {
-                                    Some(RequestPayload::Object(export)) => export,
-                                    _ => {
-                                        send_error(
-                                            &writer,
-                                            Some(id),
-                                            modler_scene_ipc::codes::INCOMPATIBLE,
-                                            "export_scene requires an export request.",
-                                        );
-                                        continue;
-                                    }
-                                };
-                                (None, None, None, Some(export), None, None, None, None, None, None, None, false)
-                            }
-                            RequestAction::SaveProject => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                Some(export),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::SaveProject => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "save_project does not accept a batch, inspection query, render, export, snapshot or new project or open project or import model or insert component request.",
                                 );
+                                continue;
+                            }
+                            let save = match save {
+                                Some(RequestPayload::Object(save)) => save,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "save_project requires a save request.",
+                                    );
                                     continue;
                                 }
-                                let save = match save {
-                                    Some(RequestPayload::Object(save)) => save,
-                                    _ => {
-                                        send_error(
-                                            &writer,
-                                            Some(id),
-                                            modler_scene_ipc::codes::INCOMPATIBLE,
-                                            "save_project requires a save request.",
-                                        );
-                                        continue;
-                                    }
-                                };
-                                (None, None, None, None, Some(save), None, None, None, None, None, None, false)
-                            }
-                            RequestAction::SnapshotProject => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(save),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::SnapshotProject => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "snapshot_project does not accept a batch, inspection query, render, export, save or new project or open project or import model or insert component request.",
                                 );
+                                continue;
+                            }
+                            let snapshot = match snapshot {
+                                Some(RequestPayload::Object(snapshot)) => snapshot,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "snapshot_project requires a snapshot request.",
+                                    );
                                     continue;
                                 }
-                                let snapshot = match snapshot {
-                                    Some(RequestPayload::Object(snapshot)) => snapshot,
-                                    _ => {
-                                        send_error(
-                                            &writer,
-                                            Some(id),
-                                            modler_scene_ipc::codes::INCOMPATIBLE,
-                                            "snapshot_project requires a snapshot request.",
-                                        );
-                                        continue;
-                                    }
-                                };
-                                (None, None, None, None, None, Some(snapshot), None, None, None, None, None, false)
-                            }
-                            RequestAction::NewProject => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(snapshot),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::NewProject => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                     &writer,
                                     Some(id),
                                     modler_scene_ipc::codes::INCOMPATIBLE,
                                     "new_project does not accept a batch, inspection query, render, export, save, snapshot or open project or import model or insert component request.",
                                 );
-                                    continue;
+                                continue;
+                            }
+                            let new_project = match new_project {
+                                Some(RequestPayload::Object(new_project))
+                                    if valid_new_project_payload(&new_project) =>
+                                {
+                                    new_project
                                 }
-                                let new_project = match new_project {
-                                    Some(RequestPayload::Object(new_project))
-                                        if valid_new_project_payload(&new_project) =>
-                                    {
-                                        new_project
-                                    }
-                                    _ => {
-                                        send_error(
+                                _ => {
+                                    send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
                                         "new_project requires exactly {baseRevision, template} with a built-in template.",
                                     );
-                                        continue;
-                                    }
-                                };
-                                (None, None, None, None, None, None, Some(new_project), None, None, None, None, false)
-                            }
-                            RequestAction::OpenProject => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                                    continue;
+                                }
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(new_project),
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::OpenProject => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
                                         "open_project does not accept a batch, inspection query, render, export, save, snapshot, new project or import model or insert component request.",
                                     );
-                                    continue;
+                                continue;
+                            }
+                            let open_project = match open_project {
+                                Some(RequestPayload::Object(open_project))
+                                    if valid_open_project_payload(&open_project) =>
+                                {
+                                    open_project
                                 }
-                                let open_project = match open_project {
-                                    Some(RequestPayload::Object(open_project))
-                                        if valid_open_project_payload(&open_project) =>
-                                    {
-                                        open_project
-                                    }
-                                    _ => {
-                                        send_error(
+                                _ => {
+                                    send_error(
                                             &writer,
                                             Some(id),
                                             modler_scene_ipc::codes::INCOMPATIBLE,
                                             "open_project requires {baseRevision} with an optional string requestId.",
                                         );
-                                        continue;
-                                    }
-                                };
-                                (
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    Some(open_project),
-                                    None,
-                                    None,
-                                    None,
-                                    false,
-                                )
-                            }
-                            RequestAction::ImportModel => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                                    continue;
+                                }
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(open_project),
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::ImportModel => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
                                         "import_model does not accept a batch, inspection query, render, export, save, snapshot, new project, open project or insert component request.",
                                     );
-                                    continue;
+                                continue;
+                            }
+                            let import_model = match import_model {
+                                Some(RequestPayload::Object(import_model))
+                                    if valid_open_project_payload(&import_model) =>
+                                {
+                                    import_model
                                 }
-                                let import_model = match import_model {
-                                    Some(RequestPayload::Object(import_model))
-                                        if valid_open_project_payload(&import_model) =>
-                                    {
-                                        import_model
-                                    }
-                                    _ => {
-                                        send_error(
+                                _ => {
+                                    send_error(
                                             &writer,
                                             Some(id),
                                             modler_scene_ipc::codes::INCOMPATIBLE,
                                             "import_model requires {baseRevision} with an optional string requestId.",
                                         );
-                                        continue;
-                                    }
-                                };
-                                (
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    Some(import_model),
-                                    None,
-                                    None,
-                                    false,
-                                )
-                            }
-                            RequestAction::BakeNormals => {
-                                if batch.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some() || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                                    continue;
+                                }
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(import_model),
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::BakeNormals => {
+                            if batch.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
                                         "bake_surface_normals does not accept a batch, render, export, save, snapshot, new project, open project, import model or insert component request.",
                                     );
+                                continue;
+                            }
+                            let bake = match query {
+                                Some(RequestPayload::Object(bake)) => bake,
+                                _ => {
+                                    send_error(
+                                        &writer,
+                                        Some(id),
+                                        modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "bake_surface_normals requires a bake job request object.",
+                                    );
                                     continue;
                                 }
-                                let bake = match query {
-                                    Some(RequestPayload::Object(bake)) => bake,
-                                    _ => {
-                                        send_error(
-                                            &writer,
-                                            Some(id),
-                                            modler_scene_ipc::codes::INCOMPATIBLE,
-                                            "bake_surface_normals requires a bake job request object.",
-                                        );
-                                        continue;
-                                    }
-                                };
-                                (
-                                    None,
-                                    Some(bake),
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    false,
-                                )
-                            }
-                            RequestAction::InsertComponent => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || assign_normal_map.is_some()
-                                {
-                                    send_error(
+                            };
+                            (
+                                None,
+                                Some(bake),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::InsertComponent => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
                                         "insert_component does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or assign normal map request.",
                                     );
-                                    continue;
+                                continue;
+                            }
+                            let insert_component = match insert_component {
+                                Some(RequestPayload::Object(insert_component))
+                                    if valid_open_project_payload(&insert_component) =>
+                                {
+                                    insert_component
                                 }
-                                let insert_component = match insert_component {
-                                    Some(RequestPayload::Object(insert_component))
-                                        if valid_open_project_payload(&insert_component) =>
-                                    {
-                                        insert_component
-                                    }
-                                    _ => {
-                                        send_error(
+                                _ => {
+                                    send_error(
                                             &writer,
                                             Some(id),
                                             modler_scene_ipc::codes::INCOMPATIBLE,
                                             "insert_component requires {baseRevision} with an optional string requestId.",
                                         );
-                                        continue;
-                                    }
-                                };
-                                (
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    Some(insert_component),
-                                    None,
-                                    false,
-                                )
-                            }
-                            RequestAction::AssignNormalMap => {
-                                if batch.is_some()
-                                    || query.is_some()
-                                    || render.is_some()
-                                    || export.is_some()
-                                    || save.is_some()
-                                    || snapshot.is_some()
-                                    || new_project.is_some()
-                                    || open_project.is_some()
-                                    || import_model.is_some()
-                                    || insert_component.is_some()
-                                {
-                                    send_error(
+                                    continue;
+                                }
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(insert_component),
+                                None,
+                                false,
+                            )
+                        }
+                        RequestAction::AssignNormalMap => {
+                            if batch.is_some()
+                                || query.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                            {
+                                send_error(
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
                                         "assign_normal_map does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or insert component request.",
                                     );
-                                    continue;
+                                continue;
+                            }
+                            let assign_normal_map = match assign_normal_map {
+                                Some(RequestPayload::Object(assign_normal_map))
+                                    if valid_assign_normal_map_payload(&assign_normal_map) =>
+                                {
+                                    assign_normal_map
                                 }
-                                let assign_normal_map = match assign_normal_map {
-                                    Some(RequestPayload::Object(assign_normal_map))
-                                        if valid_assign_normal_map_payload(&assign_normal_map) =>
-                                    {
-                                        assign_normal_map
-                                    }
-                                    _ => {
-                                        send_error(
+                                _ => {
+                                    send_error(
                                             &writer,
                                             Some(id),
                                             modler_scene_ipc::codes::INCOMPATIBLE,
                                             "assign_normal_map requires {baseRevision, textureId} to start or {baseRevision, requestId} to poll, with optional directXInput, strength (0-4) and enabled.",
                                         );
-                                        continue;
-                                    }
-                                };
-                                (
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    Some(assign_normal_map),
-                                    false,
-                                )
-                            }
-                        };
+                                    continue;
+                                }
+                            };
+                            (
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(assign_normal_map),
+                                false,
+                            )
+                        }
+                    };
                     (
                         id,
                         action,
@@ -1135,16 +1249,17 @@ mod tests {
     #[test]
     fn open_project_payload_requires_exact_fields_and_string_request_id() {
         use serde_json::json;
-        let valid = |value: serde_json::Value| {
-            valid_open_project_payload(value.as_object().unwrap())
-        };
+        let valid =
+            |value: serde_json::Value| valid_open_project_payload(value.as_object().unwrap());
         assert!(valid(json!({ "baseRevision": 7 })));
         assert!(valid(json!({ "baseRevision": 7, "requestId": "open-1" })));
         assert!(!valid(json!({})));
         assert!(!valid(json!({ "requestId": "open-1" })));
         assert!(!valid(json!({ "baseRevision": 7, "requestId": 42 })));
         assert!(!valid(json!({ "baseRevision": 7, "requestId": "" })));
-        assert!(!valid(json!({ "baseRevision": 7, "path": "/tmp/x.lowpoly" })));
+        assert!(!valid(
+            json!({ "baseRevision": 7, "path": "/tmp/x.lowpoly" })
+        ));
         assert!(!valid(json!({ "baseRevision": -1 })));
         assert!(!valid(json!({ "baseRevision": 7.5 })));
     }
@@ -1152,22 +1267,31 @@ mod tests {
     #[test]
     fn assign_normal_map_payload_requires_start_or_poll_shape() {
         use serde_json::json;
-        let valid = |value: serde_json::Value| {
-            valid_assign_normal_map_payload(value.as_object().unwrap())
-        };
+        let valid =
+            |value: serde_json::Value| valid_assign_normal_map_payload(value.as_object().unwrap());
         assert!(valid(json!({ "baseRevision": 7, "textureId": "page" })));
         assert!(valid(json!({
             "baseRevision": 7, "textureId": "page", "directXInput": true,
             "strength": 1.5, "enabled": false
         })));
-        assert!(valid(json!({ "baseRevision": 7, "requestId": "normal-map-1" })));
+        assert!(valid(
+            json!({ "baseRevision": 7, "requestId": "normal-map-1" })
+        ));
         assert!(!valid(json!({ "baseRevision": 7 })));
         assert!(!valid(json!({ "textureId": "page" })));
         assert!(!valid(json!({ "baseRevision": 7, "textureId": "  " })));
-        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "path": "/tmp/x.png" })));
-        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "bytes": [1] })));
-        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "strength": 5 })));
-        assert!(!valid(json!({ "baseRevision": 7, "textureId": "page", "directXInput": "yes" })));
+        assert!(!valid(
+            json!({ "baseRevision": 7, "textureId": "page", "path": "/tmp/x.png" })
+        ));
+        assert!(!valid(
+            json!({ "baseRevision": 7, "textureId": "page", "bytes": [1] })
+        ));
+        assert!(!valid(
+            json!({ "baseRevision": 7, "textureId": "page", "strength": 5 })
+        ));
+        assert!(!valid(
+            json!({ "baseRevision": 7, "textureId": "page", "directXInput": "yes" })
+        ));
         assert!(!valid(json!({
             "baseRevision": 7, "requestId": "normal-map-1", "textureId": "page"
         })));
@@ -1830,7 +1954,7 @@ mod tests {
                     open_project: None,
                     import_model: None,
                     insert_component: None,
-                assign_normal_map: None,
+                    assign_normal_map: None,
                 }),
                 MAX_REQUEST_BYTES,
             )
@@ -1869,7 +1993,7 @@ mod tests {
                     open_project: None,
                     import_model: None,
                     insert_component: None,
-                assign_normal_map: None,
+                    assign_normal_map: None,
                 }),
                 MAX_REQUEST_BYTES,
             )

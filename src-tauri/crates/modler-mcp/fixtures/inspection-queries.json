@@ -114,6 +114,18 @@
       }
     },
     {
+      "name": "contact-graph-recipe-next-page",
+      "query": {
+        "kind": "contact-graph",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "anchorIds": ["part-sign"],
+        "tolerance": 0.001,
+        "nearGap": 0.05,
+        "cursor": { "revision": 3, "offset": 64 }
+      }
+    },
+    {
       "name": "part-topology-vertices",
       "query": { "kind": "part-topology", "partId": "part-wall", "element": "vertices" }
     },
@@ -132,6 +144,15 @@
         "partId": "part-wall",
         "element": "edges",
         "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "part-topology-recipe-next-page",
+      "query": {
+        "kind": "part-topology",
+        "partId": "part-sign",
+        "element": "vertices",
+        "cursor": { "revision": 3, "offset": 64 }
       }
     },
     {
