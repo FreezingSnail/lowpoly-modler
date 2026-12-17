@@ -3,24 +3,29 @@
 The helper supports an opt-in, host-owned specialist workflow contract in
 `lowpoly-modler-ej2.1`, role-specific compact catalogs in
 `lowpoly-modler-ej2.2`, dispatch-time role enforcement in
-`lowpoly-modler-ej2.3`, director/blockout prompts in `lowpoly-modler-ej2.5`
-and surface prompt guidance in `lowpoly-modler-ej2.8`. Unconfigured helpers keep the exact full (13-tool) and
-compact (21-tool) catalogs, their `tools/list` wire bytes, their catalog
-fingerprints and their server instructions. Nothing in this contract is part of
-the default full or compact catalog.
+`lowpoly-modler-ej2.3`, director/blockout prompts in `lowpoly-modler-ej2.5`,
+surface prompt guidance in `lowpoly-modler-ej2.8` and guided single-context
+staged modeling (benchmark arm B) in `lowpoly-modler-ej2.10`. Unconfigured
+helpers keep the exact full (13-tool) and compact (21-tool) catalogs, their
+`tools/list` wire bytes, their catalog fingerprints and their server
+instructions. Nothing in this contract is part of the default full or compact
+catalog.
 
 ## Choose the level of guidance
 
 | Workflow | Host configuration | Effect |
 | --- | --- | --- |
-| Standard (default) | Run the usual full or compact helper without specialist configuration | One agent can work across the whole model. No roles or handoffs are required. |
-| Guided | Supply a brief and omit the top-level `role` | The agent can use stages and handoffs while keeping its usual tools and commands. |
-| Restricted specialist | Supply a brief and an explicit top-level `role` | The helper enforces the selected role's permissions on both profiles. Compact also narrows discovery. |
+| Standard (default) | Run the usual full or compact helper without specialist configuration | One agent can work across the whole model. No specialist tools, stage guidance or handoffs are advertised; one brief completes directly. |
+| Guided single-context (mode B) | Supply a brief and omit the top-level `role` | Opt-in staged prompts and shared brief/handoff guide one context through the stages while keeping the ordinary full or compact catalog and tool access unchanged. No permission transitions. |
+| Restricted specialist | Supply a brief and an explicit top-level `role` | The helper enforces only the trusted-configuration role's permissions on both profiles. Compact also narrows discovery. |
 
-Use guided or restricted sessions when a smaller model benefits from extra
-structure. The helper never selects a mode based on model identity. A change
-to `brief.stage` or a handoff cannot change permissions. Existing editor
-grants, locks, revision checks and validation apply in every mode.
+Use guided single-context sessions when a smaller model benefits from extra
+structure without separate contexts or role restrictions. Explicit
+role-filtered sessions stay separate and opt-in through trusted configuration.
+The helper never selects a mode based on model identity. A change to
+`brief.stage`, a handoff, stage prompt or returned finding text cannot change
+permissions. Existing editor grants, locks, revision checks and validation
+apply in every mode.
 
 ## Enable
 
@@ -254,6 +259,104 @@ The shared project boundary coordinates delegated sessions as follows:
 Bounded ownership errors are static (`write-ownership-conflict`,
 `write-ownership-lost`, `stale-revision`, `edit-outcome-unknown`) and never
 echo paths, secrets, caller text or ids.
+
+## Guided single-context staged workflow (mode B)
+
+Supplying a trusted brief without a top-level `"role"` opts into the staged
+single-context workflow used as benchmark arm B. It is guidance only in one
+context:
+
+```json
+{
+  "version": 1,
+  "brief": { "version": 1, "stage": "blockout" }
+}
+```
+
+- **Same tool access throughout.** The helper advertises and dispatches the
+  ordinary full or compact catalog (plus the four opt-in specialist tools);
+  `tools/list`, catalog fingerprint, server instructions and scene grants stay
+  unchanged across every stage and handoff. Nothing is filtered or lost when
+  the active stage advances. There is no role dispatch policy.
+- **Stage prompt.** `specialist_brief` returns the immutable host brief and a
+  bounded prompt for the active stage with additive guided fields:
+  `workflow: "staged-single-context"`, `guidanceOnly: true`,
+  `permissionsRestricted: false`, `toolAccessUnchanged: true`,
+  `stageSequence`, `stageIndex`, `nextStage` and `stageGuidance` (same bounded
+  rules, `stagePromptTool: "specialist_brief"`, `handoffTool:
+  "specialist_handoff"`). `sections.plan` lists the forward stage sequence with
+  the active stage marked; `sections.stageGuidance` states that handoffs never
+  narrow tools, commands, permissions or approvals, and that corrective passes
+  may return to `geometry` or `surface` for iterative review. The bounded text
+  starts with `STAGE ... (staged single-context guidance only; permissions and
+  tool access stay from the ordinary profile and scene grants...)` and labels
+  the capability matrix entries as stage-recommended guidance, not a
+  permission filter. The prompt still uses the same 4,096-byte cap and
+  explicit truncation flag.
+- **Shared brief and handoff.** `specialist_handoff` validates the fresh
+  summary and advances only the active guidance stage. In guided mode its
+  result adds `workflow`, `guidanceOnly`, `permissionsRestricted: false`,
+  `toolAccessUnchanged: true`, `stageSequence`, `stageIndex`, `nextStage`,
+  `stagePromptTool` and `stageGuidance`. The next `specialist_brief` call
+  returns the new stage prompt (for example geometry form guidance, surface
+  palette/bake guidance, reviewer read-only guidance) in the same context with
+  identical tool access. Reviewer or surface work can hand back to `geometry`
+  (or `surface`) for a corrective pass and return to review; the stage prompt
+  follows the active stage and approvals never change. Stale revisions,
+  replaced projects, invalid fields and oversized inputs fail closed exactly as
+  before.
+- **Prompt text cannot grant permissions or approvals.** Stage, handoff,
+  brief and finding text is data only. `permissionsRestricted` remains false
+  and `approvalChanged` remains false; `approvedCheckpointIds` comes only from
+  trusted host configuration. Even an injected brief cannot add tools, role
+  filters, export authority or approvals.
+- **Role filters stay separate.** Configured role prompts are unchanged: they
+  keep `roleConfigured: true` and do not publish the guided `workflow` or
+  `guidanceOnly` fields. Only an explicit trusted-config `"role"` enables the
+  capability matrix, compact catalog filtering, reference filtering and
+  dispatch-time `role-not-allowed` enforcement from `ej2.2`/`ej2.3`.
+
+### Deterministic guided single-context demonstration
+
+No live model run is claimed. The contract is replayed over packaged compact
+stdio with disposable native fixtures:
+
+- `fixtures/specialist-config-guided-single-context.json` — trusted brief with
+  no top-level role.
+- `fixtures/transport-specialist-kiosk-guided.json` — scripted summary,
+  deterministic kiosk blockout/geometry/surface batches and two approved
+  `front`/`three-quarter` previews at revisions 8, 9 and 10.
+- `fixtures/specialist-kiosk-blockout-handoff.json`,
+  `fixtures/specialist-kiosk-geometry-handoff.json`,
+  `fixtures/specialist-kiosk-guided-review-handoff.json`,
+  `fixtures/specialist-kiosk-guided-corrective-handoff.json`,
+  `fixtures/specialist-kiosk-guided-geometry-review-handoff.json` and
+  `fixtures/specialist-kiosk-guided-complete-handoff.json` — stage handoffs
+  including the reviewer-to-geometry corrective pass and final completion.
+
+`tests/stdio.rs::ordinary_session_completes_brief_without_handoffs_or_stage_guidance_over_stdio`
+proves an unconfigured ordinary compact session has no specialist tools,
+metadata or stage guidance and completes inspect → edit → render directly.
+`tests/stdio.rs::guided_single_context_completes_brief_across_stages_without_losing_tool_access_over_stdio`
+completes one brief in one guided compact context across blockout → geometry →
+surface → reviewer → corrective geometry → reviewer → director, checks the
+guided prompt/handoff fields and stage prompt switches, verifies the
+`tools/list` result is identical before and after all stages, and confirms
+brief/approvals and tool access remain unchanged. In the same test an explicit
+role-filtered compact session separately keeps its filtered catalog and
+`role-not-allowed` dispatch denial. Durable native tests in
+`src-tauri/crates/modler-mcp/src/specialist.rs` cover guided prompt bounds and
+escalation attempts without permission or approval changes.
+
+Measured guided compact bytes (debug helper stdio UTF-8 JSON-RPC response line
+without trailing newline; unconfigured compact `tools/list` stays 57,435 bytes
+and full stays 365,479 bytes): guided compact `tools/list` 66,747 bytes
+(21 base + 4 specialist tools, identical across stages), initial guided
+`specialist_brief` line 24,004 bytes, prompt `textBytes` 2,630, prompt JSON
+10,560 bytes and prompt `sections` JSON 5,424 bytes. Guided stage prompt text
+bytes stay complete under the 4,096-byte cap: geometry 3,970, surface 4,019,
+reviewer 2,068. Configured surface prompt measurements (33,812-byte line,
+3,525-byte text, 15,364-byte prompt JSON, 10,376-byte sections) are unchanged.
 
 ## Host configuration and modeling brief
 
@@ -786,9 +889,14 @@ Configured surface prompt byte snapshots (compact stdio, fixture
 `specialist-config-role-surface.json` with the kiosk brief, UTF-8 JSON-RPC
 response line without trailing newline): `specialist_brief` line 33,812 bytes,
 prompt `textBytes` 3,525 (`truncated: false`, ceiling 4,096), prompt JSON
-15,364 bytes and prompt `sections` JSON 10,376 bytes. Unconfigured full
-(365,479) and compact (57,435) tool-list wire bytes, role tool-list bytes and
-role reference bytes above are unchanged.
+15,364 bytes and prompt `sections` JSON 10,376 bytes. Guided single-context
+compact measurements are recorded in
+[Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
+`tools/list` 66,747 bytes, initial `specialist_brief` line 24,004 bytes and
+guided prompt text bytes 2,630/3,970/4,019/2,068 for
+blockout/geometry/surface/reviewer. Unconfigured full (365,479) and compact
+(57,435) tool-list wire bytes, role tool-list bytes and role reference bytes
+above are unchanged.
 
 ## Verification
 
@@ -810,12 +918,16 @@ Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src/scripting/specialistSurfaceKiosk.test.ts`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
 `specialist-config-role-*.json`, `specialist-config-kiosk-reviewer.json`,
+`specialist-config-guided-single-context.json`,
 `specialist-config-invalid-role.json`,
 `specialist-config-malformed-role.json`,
 `specialist-config-prompt-escalation.json`,
-`specialist-kiosk-blockout-*.json`,
+`specialist-kiosk-blockout-*.json`, `specialist-kiosk-guided-*.json`,
 `specialist-review-evidence-*.json`, `specialist-review-verdict-*.json` and
-`transport-specialist-*`. Independent reviewer tests cover obstruction →
+`transport-specialist-*`. Ordinary unconfigured, guided single-context and
+explicit role-filtered stdio tests cover direct work without handoffs, guided
+stage transitions with unchanged tool access, corrective passes and separate
+opt-in role filtering. Independent reviewer tests cover obstruction →
 geometry routing, paint mismatch → surface routing, same-view recheck after
 repair, missing images/incomplete coverage never succeeding, fresh-context
 exclusion of author self-assessment/handoff transcripts, measured-basis

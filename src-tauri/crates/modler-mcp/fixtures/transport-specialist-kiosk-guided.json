@@ -1,0 +1,45 @@
+{
+  "inspect": "specialist-summary.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary-fresh.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-geometry-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    }
+  ],
+  "apply": "specialist-kiosk-blockout-apply-result.json",
+  "applyScript": [
+    "specialist-kiosk-blockout-apply-result.json",
+    "specialist-kiosk-geometry-apply-result.json",
+    "specialist-kiosk-surface-apply-result.json"
+  ],
+  "render": "specialist-kiosk-blockout-preview.json",
+  "renderScript": [
+    "specialist-kiosk-blockout-preview.json",
+    "specialist-kiosk-geometry-preview.json",
+    "specialist-kiosk-surface-preview.json"
+  ]
+}

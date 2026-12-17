@@ -1012,8 +1012,8 @@
         "contextMode": "single-context",
         "stageSpecific": true,
         "independentReview": false,
-        "catalogMode": "stage-specific",
-        "definition": "Stage-specific prompts and tools in one shared context with same-context review."
+        "catalogMode": "compact-guidance",
+        "definition": "Guided staged prompts and shared brief/handoff in one context with the same full compact catalog/tool access and same-context review; guidance only, no permission transitions."
       },
       "simulated": true,
       "model": {

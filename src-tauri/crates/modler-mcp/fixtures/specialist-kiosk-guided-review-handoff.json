@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "fromRole": "surface",
+  "nextRole": "reviewer",
+  "baseline": {
+    "projectName": "Kiosk",
+    "generation": "project#1.1.session.0",
+    "revision": 10
+  },
+  "changes": [
+    {
+      "targetId": "case",
+      "kind": "updated",
+      "summary": "Applied host palette named materials and mapped/painted the case and front window in one surface batch."
+    },
+    {
+      "targetId": "part-window",
+      "kind": "preserved",
+      "summary": "Protected window bounds, hierarchy, silhouette and keys are unchanged; approved front and three-quarter views rendered after surface work."
+    }
+  ],
+  "outstandingFindings": [
+    {
+      "code": "palette-markings",
+      "severity": "info",
+      "subjectId": "part-window",
+      "summary": "Approved front and three-quarter renders show consistent palette and markings; route review to the reviewer stage for a read-only check."
+    }
+  ]
+}

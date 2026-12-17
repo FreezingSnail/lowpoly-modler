@@ -4,7 +4,7 @@
  *
  * Compares three arms on one matched disposable-project brief:
  *   A ordinary compact (single context)
- *   B stage-specific prompts/tools in one context
+ *   B staged single-context guidance (same compact catalog/tool access)
  *   C same stages across fresh contexts with independent review
  *
  * Deterministic fixtures are always labelled simulated/synthetic and are
@@ -65,9 +65,9 @@ export const SPECIALIST_ARMS = [
     contextMode: 'single-context',
     stageSpecific: true,
     independentReview: false,
-    catalogMode: 'stage-specific',
+    catalogMode: 'compact-guidance',
     definition:
-      'Stage-specific prompts and tools in one shared context with same-context review.',
+      'Guided staged prompts and shared brief/handoff in one context with the same full compact catalog/tool access and same-context review; guidance only, no permission transitions.',
   },
   {
     armId: 'C',

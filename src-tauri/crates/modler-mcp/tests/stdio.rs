@@ -7103,3 +7103,381 @@ fn kiosk_loop_profiles_keep_full_and_compact_contracts() {
         client.finish();
     }
 }
+
+#[test]
+fn ordinary_session_completes_brief_without_handoffs_or_stage_guidance_over_stdio() {
+    // Ordinary unconfigured compact session: no specialist tools, metadata,
+    // handoffs or stage prompts; one direct brief through inspect -> edit -> render.
+    let mut client = McpClient::spawn_profile(
+        Some("transport-specialist-kiosk-blockout.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    let init = client.initialize();
+    assert!(
+        init["result"]["_meta"]
+            .get(modler_mcp::specialist::SPECIALIST_META_KEY)
+            .is_none(),
+        "ordinary session publishes no specialist metadata"
+    );
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(!instructions.contains("specialist_brief"));
+    assert!(!instructions.contains("staged"));
+    let listed = client.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert!(!names.iter().any(|name| name.starts_with("specialist_")));
+
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    assert_eq!(summary["structuredContent"]["revision"], 7);
+    let batch: Value = fixture("specialist-kiosk-blockout-batch.json");
+    let applied = client.call_tool("apply_edits", batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 8);
+    let preview = client.call_tool(
+        "render_preview",
+        json!({ "baseRevision": 8, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    assert_eq!(preview["structuredContent"]["revision"], 8);
+    assert_eq!(
+        preview["structuredContent"]["views"],
+        json!(["front", "three-quarter"])
+    );
+    let unknown = client.request(
+        "tools/call",
+        json!({ "name": "specialist_brief", "arguments": {} }),
+    );
+    assert!(unknown["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("unknown tool")));
+    client.finish();
+}
+
+#[test]
+fn guided_single_context_completes_brief_across_stages_without_losing_tool_access_over_stdio() {
+    // Deterministic fixture contract for staged single-context guidance
+    // (lowpoly-modler-ej2.10, benchmark arm B): one compact helper without a
+    // configured role completes the brief across blockout, geometry, surface,
+    // reviewer and a corrective geometry pass with the same full compact tool
+    // catalog throughout. No live model run is claimed.
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-kiosk-guided.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-guided-single-context.json",
+    );
+    let init = client.initialize();
+    assert_eq!(
+        init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY]["catalogProfile"],
+        "compact"
+    );
+    assert_eq!(
+        init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY]["catalogFingerprint"],
+        modler_mcp::expected_catalog_fingerprint_for(modler_mcp::CatalogProfile::Compact)
+    );
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "blockout");
+    assert_eq!(meta["roleConfigured"], false);
+    assert_eq!(meta["catalogFiltered"], false);
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("specialist_brief"));
+    assert!(!instructions.contains("capability filter"));
+    assert!(!instructions.contains("Role blockout capability filter"));
+
+    let listed = client.request("tools/list", json!({}));
+    let initial_list_bytes = client.lines.last().expect("guided tools/list line").len();
+    let initial_names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    let mut expected_names: Vec<&str> = modler_mcp::COMPACT_TOOL_NAMES.to_vec();
+    expected_names.extend([
+        "specialist_brief",
+        "specialist_handoff",
+        "specialist_resume",
+        "specialist_review",
+    ]);
+    assert_eq!(initial_names, expected_names);
+    for wrapper in [
+        "apply_edits",
+        "create_part",
+        "repeat",
+        "assemble",
+        "style_parts",
+        "build_assembly",
+        "render_preview",
+        "inspect_object",
+        "review_model",
+        "bake_surface_normals",
+        "assign_normal_map",
+        "export_scene",
+    ] {
+        assert!(initial_names.contains(&wrapper), "guided catalog keeps {wrapper}");
+    }
+
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    assert_text_matches_structured(&brief);
+    let initial_brief_line_bytes = client.lines.last().expect("guided brief line").len();
+    let brief_value = &brief["structuredContent"];
+    let brief_before = brief_value["brief"].clone();
+    let prompt = &brief_value["prompt"];
+    assert_eq!(prompt["workflow"], "staged-single-context");
+    assert_eq!(prompt["roleConfigured"], false);
+    assert_eq!(prompt["guidanceOnly"], true);
+    assert_eq!(prompt["toolAccessUnchanged"], true);
+    assert_eq!(prompt["permissionsRestricted"], false);
+    assert_eq!(prompt["activeRole"], "blockout");
+    assert_eq!(
+        prompt["stageSequence"],
+        json!(["blockout", "geometry", "surface", "reviewer"])
+    );
+    assert_eq!(prompt["stageIndex"], 0);
+    assert_eq!(prompt["nextStage"], "geometry");
+    let initial_prompt_text_bytes = prompt["textBytes"].as_u64().unwrap();
+    let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
+    let initial_sections_bytes =
+        serde_json::to_string(&prompt["sections"]).unwrap().len();
+    assert_eq!(initial_list_bytes, 66_747);
+    assert_eq!(initial_brief_line_bytes, 24_004);
+    assert_eq!(initial_prompt_text_bytes, 2_630);
+    assert_eq!(initial_prompt_json_bytes, 10_560);
+    assert_eq!(initial_sections_bytes, 5_424);
+    assert!(prompt["text"].as_str().unwrap().len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
+    assert_eq!(prompt["truncated"], false);
+    assert_eq!(prompt["approvalChanged"], false);
+    assert_eq!(
+        prompt["sections"]["approvalRules"]["approvedCheckpointIds"],
+        json!(["brief-approved"])
+    );
+    assert_eq!(
+        prompt["sections"]["stageGuidance"]["guidanceOnly"],
+        true
+    );
+
+    // Summary first, deterministic blockout batch, approved views.
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    assert_eq!(summary["structuredContent"]["revision"], 7);
+    let blockout_batch: Value = fixture("specialist-kiosk-blockout-batch.json");
+    let blockout = client.call_tool("apply_edits", blockout_batch);
+    assert_eq!(blockout["isError"], false, "{blockout}");
+    assert_eq!(blockout["structuredContent"]["revision"], 8);
+    let blockout_preview = client.call_tool(
+        "render_preview",
+        json!({ "baseRevision": 8, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(blockout_preview["isError"], false, "{blockout_preview}");
+    assert_eq!(blockout_preview["structuredContent"]["revision"], 8);
+
+    let handoff = client.call_tool(
+        "specialist_handoff",
+        fixture("specialist-kiosk-blockout-handoff.json"),
+    );
+    assert_eq!(handoff["isError"], false, "{handoff}");
+    let handoff_value = &handoff["structuredContent"];
+    assert_eq!(handoff_value["activeRole"], "geometry");
+    assert_eq!(handoff_value["workflow"], "staged-single-context");
+    assert_eq!(handoff_value["guidanceOnly"], true);
+    assert_eq!(handoff_value["permissionsRestricted"], false);
+    assert_eq!(handoff_value["toolAccessUnchanged"], true);
+    assert_eq!(handoff_value["stageIndex"], 1);
+    assert_eq!(handoff_value["nextStage"], "surface");
+    assert_eq!(handoff_value["approvalChanged"], false);
+    let geometry_brief = client.call_tool("specialist_brief", json!({}));
+    let geometry_prompt = &geometry_brief["structuredContent"]["prompt"];
+    assert_eq!(geometry_prompt["role"], "geometry");
+    assert_eq!(geometry_prompt["activeRole"], "geometry");
+    assert_eq!(geometry_prompt["roleConfigured"], false);
+    assert_eq!(geometry_prompt["nextStage"], "surface");
+    assert!(geometry_prompt["sections"].get("formDevelopment").is_some());
+    assert_eq!(geometry_prompt["truncated"], false);
+    assert_eq!(geometry_prompt["textBytes"], 3_970);
+
+    // Geometry stage with its own executable batch and approved views.
+    let geometry_batch: Value = fixture("specialist-kiosk-geometry-batch.json");
+    let geometry = client.call_tool("apply_edits", geometry_batch);
+    assert_eq!(geometry["isError"], false, "{geometry}");
+    assert_eq!(geometry["structuredContent"]["revision"], 9);
+    let geometry_preview = client.call_tool(
+        "render_preview",
+        json!({ "baseRevision": 9, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(geometry_preview["isError"], false, "{geometry_preview}");
+    assert_eq!(geometry_preview["structuredContent"]["revision"], 9);
+    let geometry_handoff = client.call_tool(
+        "specialist_handoff",
+        fixture("specialist-kiosk-geometry-handoff.json"),
+    );
+    assert_eq!(geometry_handoff["isError"], false, "{geometry_handoff}");
+    assert_eq!(geometry_handoff["structuredContent"]["activeRole"], "surface");
+    assert_eq!(geometry_handoff["structuredContent"]["stageIndex"], 2);
+    assert_eq!(geometry_handoff["structuredContent"]["nextStage"], "reviewer");
+    let surface_brief = client.call_tool("specialist_brief", json!({}));
+    let surface_prompt = &surface_brief["structuredContent"]["prompt"];
+    assert_eq!(surface_prompt["role"], "surface");
+    assert_eq!(surface_prompt["activeRole"], "surface");
+    assert_eq!(surface_prompt["roleConfigured"], false);
+    assert!(surface_prompt["sections"].get("paintingRecipes").is_some());
+    assert_eq!(surface_prompt["truncated"], false);
+    assert!(surface_prompt["textBytes"].as_u64().unwrap() <= 4096);
+    assert_eq!(surface_prompt["textBytes"], 4_019);
+
+    // Surface stage; same tool catalog remains available.
+    let surface_batch: Value = fixture("specialist-kiosk-surface-batch.json");
+    let surface = client.call_tool("apply_edits", surface_batch);
+    assert_eq!(surface["isError"], false, "{surface}");
+    assert_eq!(surface["structuredContent"]["revision"], 10);
+    let surface_preview = client.call_tool(
+        "render_preview",
+        json!({ "baseRevision": 10, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(surface_preview["isError"], false, "{surface_preview}");
+    assert_eq!(surface_preview["structuredContent"]["revision"], 10);
+    let surface_handoff = client.call_tool(
+        "specialist_handoff",
+        fixture("specialist-kiosk-guided-review-handoff.json"),
+    );
+    assert_eq!(surface_handoff["isError"], false, "{surface_handoff}");
+    assert_eq!(surface_handoff["structuredContent"]["activeRole"], "reviewer");
+    assert_eq!(surface_handoff["structuredContent"]["stageIndex"], 3);
+    assert!(surface_handoff["structuredContent"]["nextStage"].is_null());
+    let reviewer_brief = client.call_tool("specialist_brief", json!({}));
+    let reviewer_prompt = &reviewer_brief["structuredContent"]["prompt"];
+    assert_eq!(reviewer_prompt["role"], "reviewer");
+    assert_eq!(reviewer_prompt["nextStage"], Value::Null);
+    assert_eq!(reviewer_prompt["roleConfigured"], false);
+    assert!(!reviewer_prompt["sections"]
+        .to_string()
+        .contains("export_scene"));
+    assert_eq!(reviewer_prompt["truncated"], false);
+    assert_eq!(reviewer_prompt["textBytes"], 2_068);
+
+    // Corrective pass: reviewer routes back to geometry, then back to review,
+    // then completes. Stage prompts follow the active stage with unchanged tools.
+    let corrective_handoff = client.call_tool(
+        "specialist_handoff",
+        fixture("specialist-kiosk-guided-corrective-handoff.json"),
+    );
+    assert_eq!(corrective_handoff["isError"], false, "{corrective_handoff}");
+    assert_eq!(corrective_handoff["structuredContent"]["activeRole"], "geometry");
+    assert_eq!(corrective_handoff["structuredContent"]["stageIndex"], 1);
+    assert_eq!(corrective_handoff["structuredContent"]["nextStage"], "surface");
+    let corrective_brief = client.call_tool("specialist_brief", json!({}));
+    let corrective_prompt = &corrective_brief["structuredContent"]["prompt"];
+    assert_eq!(corrective_prompt["role"], "geometry");
+    assert_eq!(corrective_prompt["activeRole"], "geometry");
+    assert_eq!(corrective_prompt["guidanceOnly"], true);
+    assert_eq!(corrective_prompt["toolAccessUnchanged"], true);
+    assert!(corrective_prompt["sections"].get("topologyImpact").is_some());
+    let geometry_review_handoff = client.call_tool(
+        "specialist_handoff",
+        fixture("specialist-kiosk-guided-geometry-review-handoff.json"),
+    );
+    assert_eq!(
+        geometry_review_handoff["isError"], false,
+        "{geometry_review_handoff}"
+    );
+    assert_eq!(
+        geometry_review_handoff["structuredContent"]["activeRole"],
+        "reviewer"
+    );
+    let complete_handoff = client.call_tool(
+        "specialist_handoff",
+        fixture("specialist-kiosk-guided-complete-handoff.json"),
+    );
+    assert_eq!(complete_handoff["isError"], false, "{complete_handoff}");
+    assert_eq!(complete_handoff["structuredContent"]["activeRole"], "director");
+    let complete_brief = client.call_tool("specialist_brief", json!({}));
+    let complete_prompt = &complete_brief["structuredContent"]["prompt"];
+    assert_eq!(complete_prompt["role"], "director");
+    assert_eq!(complete_prompt["activeRole"], "director");
+    assert_eq!(complete_prompt["nextStage"], Value::Null);
+    assert_eq!(complete_prompt["guidanceOnly"], true);
+    assert_eq!(complete_prompt["approvalChanged"], false);
+    assert_eq!(complete_brief["structuredContent"]["brief"], brief_before);
+    assert_eq!(
+        complete_prompt["sections"]["approvalRules"]["approvedCheckpointIds"],
+        json!(["brief-approved"])
+    );
+
+    // Tool access never narrowed across stages: tools/list is unchanged.
+    let listed_after = client.request("tools/list", json!({}));
+    let after_names: Vec<&str> = listed_after["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(after_names, initial_names);
+    assert_eq!(listed_after["result"], listed["result"]);
+    // Offline reference discovery still works across the same context.
+    let reference = client.call_tool(
+        "get_modeling_reference",
+        json!({ "topic": "command", "name": "fill-face" }),
+    );
+    assert_eq!(reference["isError"], false, "{reference}");
+    client.finish();
+
+    // Role filtering remains separate and opt-in via trusted configuration.
+    let mut role = McpClient::spawn_profile_with_specialist(
+        None,
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-blockout.json",
+    );
+    let role_init = role.initialize();
+    assert_eq!(
+        role_init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY]["roleConfigured"],
+        true
+    );
+    assert_eq!(
+        role_init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY]["catalogFiltered"],
+        true
+    );
+    let role_listed = role.request("tools/list", json!({}));
+    let role_names: Vec<&str> = role_listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(role_names, role_expected_tools("blockout"));
+    assert!(!role_names.contains(&"export_scene"));
+    assert!(!role_names.contains(&"style_parts"));
+    let role_brief = role.call_tool("specialist_brief", json!({}));
+    let role_prompt = &role_brief["structuredContent"]["prompt"];
+    assert_eq!(role_prompt["roleConfigured"], true);
+    assert!(role_prompt.get("workflow").is_none());
+    assert!(role_prompt.get("guidanceOnly").is_none());
+    let denied = role.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{
+                "type": "fill-face",
+                "faceId": "face-top",
+                "color": [1, 2, 3, 255]
+            }]
+        }),
+    );
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert_eq!(denied["structuredContent"]["code"], "role-not-allowed");
+    role.finish();
+}

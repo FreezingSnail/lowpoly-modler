@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "fromRole": "geometry",
+  "nextRole": "reviewer",
+  "baseline": {
+    "projectName": "Kiosk",
+    "generation": "project#1.1.session.0",
+    "revision": 10
+  },
+  "changes": [
+    {
+      "targetId": "group-crown",
+      "kind": "preserved",
+      "summary": "Corrective geometry pass preserved the approved crown silhouette, protected window and existing paint, materials and keys."
+    }
+  ],
+  "outstandingFindings": [
+    {
+      "code": "silhouette",
+      "severity": "info",
+      "subjectId": "group-crown",
+      "summary": "Same approved front and three-quarter views remain readable after the corrective pass; ready for final read-only review."
+    }
+  ]
+}

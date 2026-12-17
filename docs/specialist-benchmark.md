@@ -25,7 +25,7 @@ Arms are fixed by id:
 | Arm | Label | Context | Prompts/tools | Review |
 | --- | --- | --- | --- | --- |
 | `A` | `ordinary-compact` | one single context | ordinary compact | same context |
-| `B` | `staged-single-context` | one single context | stage-specific | same context |
+| `B` | `staged-single-context` | one single context | staged guidance prompts and shared brief/handoff; same unfiltered compact catalog/tool access, no permission transitions | same context |
 | `C` | `staged-isolated-specialists` | fresh contexts | stage-specific role-filtered | independent read-only reviewer in a fresh sibling context |
 
 `C` records a parent-child session tree; child sessions carry their own model,
@@ -59,7 +59,13 @@ The input schema (`specialist-benchmark-fixture` or
 The report keeps the existing paired/five-prompt report files unchanged. It
 adds `scripts/benchmark/specialist-benchmark-sample-report.json` (simulated
 fixture) and `scripts/benchmark/specialist-benchmark-unavailable-report.json`
-(explicitly unavailable live arms).
+(explicitly unavailable live arms). Arm B corresponds to the guided
+single-context trusted configuration (no top-level `"role"`): its recorded
+`capabilities.catalogRole` is `compact`, `roleFiltered` is `false`, and the
+same compact `tools/list` bytes apply across stages; per-stage prompts,
+catalog choice, token/cost usage and baseline/result revisions stay recorded
+for comparison with ordinary arm A and role-filtered fresh-context arm C.
+The existing paired profile reports remain unchanged.
 
 ## Child-session cost aggregation
 

@@ -578,8 +578,22 @@ and
 [specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-geometry-form-development-demonstration).
 
 For stage guidance with ordinary tool access, omit the top-level `"role"`.
-The brief stage and handoffs never impose permissions. No model requires
-specialist configuration. To opt into strict checks on either profile,
+That opts into the guided single-context staged workflow (benchmark arm B):
+one context keeps the ordinary full or compact catalog (21 base + 4
+specialist tools, unchanged `tools/list`, fingerprint and instructions) across
+blockout, geometry, surface, reviewer and corrective passes. Guided
+`specialist_brief` and `specialist_handoff` responses add
+`workflow: "staged-single-context"`, `guidanceOnly: true`,
+`permissionsRestricted: false`, `toolAccessUnchanged: true`, `stageSequence`,
+`stageIndex`, `nextStage` and `stageGuidance`; stage-recommended tools/commands
+are guidance only, never a permission filter. Handoffs advance only the active
+guidance stage, the next `specialist_brief` returns the next stage prompt, and
+corrective reviewer/surface handoffs back to geometry are supported without
+losing tool access. No stage, handoff, brief or prompt text can change role
+permissions or approvals. The brief stage and handoffs never impose
+permissions, and unconfigured ordinary sessions have no specialist tools,
+stage guidance or handoffs. No model requires specialist configuration. To opt
+into strict checks on either profile,
 the host can explicitly select a specialist `"role"` (`director`,
 `blockout`, `geometry`, `surface`, `animation` or `reviewer`). With the compact
 profile, the role filters `tools/list` to its capability matrix (base compact
@@ -638,6 +652,20 @@ A healthy entry looks like:
 ```text
 ✓ lowpoly_modler  connected
 ```
+
+### Choose ordinary, guided single-context or role-filtered
+
+- **Ordinary (default):** do not pass `--specialist-config`; a normal full or
+  compact session completes work directly with no specialist tools or
+  handoffs.
+- **Guided single-context (mode B):** pass a trusted brief configuration with
+  no top-level `"role"`. The helper keeps all ordinary tools and dispatches
+  across stages in one context; stage prompts and handoffs only guide.
+- **Explicit role-filtered:** add an explicit top-level `"role"` to the same
+  trusted configuration to opt into the role capability matrix, compact catalog
+  filtering and dispatch enforcement (`director`, `blockout`, `geometry`,
+  `surface`, `animation` or `reviewer`). Only this explicit role changes
+  permissions.
 
 ### Environment-specific configuration
 

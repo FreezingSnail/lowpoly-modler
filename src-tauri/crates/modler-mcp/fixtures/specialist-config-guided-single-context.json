@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "brief": {
+    "version": 1,
+    "userIntent": "Build a small kiosk with a readable front window and side vents.",
+    "units": {
+      "length": "meters",
+      "up": "+Y",
+      "forward": "+Z"
+    },
+    "palette": [
+      { "id": "case", "color": "#556070" },
+      { "id": "trim", "color": "#c8963c" }
+    ],
+    "stage": "blockout",
+    "objective": "Produce a neutral grouped blockout with a readable window.",
+    "protectedLandmarks": [
+      { "id": "part-window", "description": "Front window opening" }
+    ],
+    "stableIds": ["part-window", "group-kiosk"],
+    "approvedCheckpoints": [
+      { "id": "brief-approved", "label": "User brief approved" }
+    ],
+    "viewReferences": [
+      { "id": "front", "view": "front" },
+      { "id": "three-quarter", "view": "three-quarter" }
+    ],
+    "baseline": {
+      "projectName": "Kiosk",
+      "generation": "project#1.1.session.0",
+      "revision": 7
+    }
+  }
+}
