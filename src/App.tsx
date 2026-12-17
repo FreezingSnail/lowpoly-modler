@@ -393,6 +393,12 @@ import {
   startupCameraPose,
 } from './ui/namedCameraPicker'
 import { resolveLightingControlValues } from './ui/lightingControls'
+import {
+  backgroundColorPatch,
+  backgroundSelectValue,
+  planBackgroundSelect,
+  resolveBackgroundControlView,
+} from './ui/backgroundControls'
 import LightingPanel from './ui/LightingPanel'
 import SunControl from './ui/SunControl'
 import {
@@ -782,24 +788,17 @@ export default function App() {
   // Lighting controls (M11): authored presentation values or legacy defaults.
   const lightingValues = resolveLightingControlValues(presentation)
   const presentationBackground = presentation?.background
-  const presentationBackgroundValue =
-    presentationBackground === undefined || presentationBackground === 'transparent'
-      ? 'transparent'
-      : presentationBackground[0] === 0 &&
-          presentationBackground[1] === 0 &&
-          presentationBackground[2] === 0
-        ? 'black'
-        : presentationBackground[0] === 255 &&
-            presentationBackground[1] === 255 &&
-            presentationBackground[2] === 255
-          ? 'white'
-          : 'custom'
-  const presentationBackgroundHex =
-    presentationBackground !== undefined && presentationBackground !== 'transparent'
-      ? `#${presentationBackground
-          .map((channel) => channel.toString(16).padStart(2, '0'))
-          .join('')}`
-      : '#000000'
+  const presentationBackgroundValue = backgroundSelectValue(presentationBackground)
+  // Fresh Custom selection opens the picker locally until a colour commits;
+  // any committed document change (colour edit, undo, open) clears it.
+  const [customBackgroundPending, setCustomBackgroundPending] = useState(false)
+  useEffect(() => {
+    setCustomBackgroundPending(false)
+  }, [document])
+  const backgroundControl = resolveBackgroundControlView(
+    presentationBackground,
+    customBackgroundPending,
+  )
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
   // Dirty is derived from the lifecycle's saved snapshot at render time:
@@ -8408,15 +8407,12 @@ export default function App() {
                 aria-label="Project background"
                 data-background-select=""
                 disabled={session.isEditing}
-                value={presentationBackgroundValue}
+                value={backgroundControl.selectValue}
                 onChange={(event) => {
-                  const value = event.target.value
-                  if (value === 'transparent') {
-                    patchPresentation({ background: 'transparent' })
-                  } else if (value === 'black') {
-                    patchPresentation({ background: [0, 0, 0] })
-                  } else if (value === 'white') {
-                    patchPresentation({ background: [255, 255, 255] })
+                  const plan = planBackgroundSelect(event.target.value)
+                  setCustomBackgroundPending(plan.pendingCustomPicker)
+                  if (plan.patch !== null) {
+                    patchPresentation(plan.patch)
                   }
                 }}
               >
@@ -8425,22 +8421,22 @@ export default function App() {
                 <option value="white">White</option>
                 <option value="custom">Custom</option>
               </select>
-              {presentationBackgroundValue === 'custom' && (
+              {backgroundControl.showCustomPicker && (
                 <input
                   type="color"
                   aria-label="Custom background color"
                   data-background-color=""
                   disabled={session.isEditing}
-                  value={presentationBackgroundHex}
+                  value={backgroundControl.customHex}
                   onChange={(event) => {
-                    const hex = event.target.value
-                    patchPresentation({
-                      background: [
-                        parseInt(hex.slice(1, 3), 16),
-                        parseInt(hex.slice(3, 5), 16),
-                        parseInt(hex.slice(5, 7), 16),
-                      ],
-                    })
+                    const patch = backgroundColorPatch(
+                      event.target.value,
+                      presentationBackground,
+                    )
+                    if (patch !== null) {
+                      setCustomBackgroundPending(false)
+                      patchPresentation(patch)
+                    }
                   }}
                 />
               )}

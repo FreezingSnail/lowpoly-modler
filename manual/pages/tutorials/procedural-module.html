@@ -172,19 +172,12 @@ navTitle: 2. Procedural module
 <ol>
   <li>
     The final project stores a custom deep-navy background <code>#0a1424</code> (RGB 10, 20,
-    36). The toolbar <strong>Background</strong> select applies <strong>Transparent</strong>,
-    <strong>Black</strong> and <strong>White</strong> directly, and shows <strong>Custom</strong>
-    with its colour swatch only once a custom colour is stored. Set the custom colour from the
-    browser console:
-    <pre><code>const api = window.lowpolyEditorApi
-api.execute({
-  dslVersion: 1,
-  baseRevision: api.inspectDetails({ kind: 'summary' }).revision,
-  commands: [{ type: 'set-presentation', background: [10, 20, 36] }]
-})</code></pre>
-    The <strong>Background</strong> select now reads <strong>Custom</strong> and the colour
-    input labelled <strong>Custom background color</strong> appears beside it at
-    <code>#0a1424</code>; the viewport clear colour becomes deep navy.
+    36). In the toolbar <strong>Background</strong> select choose <strong>Custom</strong>; the
+    colour input labelled <strong>Custom background color</strong> appears beside it even on a
+    fresh default. Set that input to <code>#0a1424</code>. The select reads
+    <strong>Custom</strong>, the viewport clear colour becomes deep navy, and the colour is
+    stored as one undoable presentation edit. (Scripts can set the same value with
+    <code>set-presentation</code> and <code>background: [10, 20, 36]</code>.)
   </li>
   <li>
     Click <strong>Outlines</strong> once so the low-poly edge overlay turns on
