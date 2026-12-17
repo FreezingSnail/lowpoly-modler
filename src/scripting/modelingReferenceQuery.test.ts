@@ -21,12 +21,13 @@ import type { AnimationClip } from '../editor/animationTypes'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import { createPrimitivePart } from '../editor/primitives'
-import { validateEditBatch, validateInspectionQuery } from './editDsl'
+import { InspectionError, validateEditBatch, validateInspectionQuery } from './editDsl'
 import { createLiveEditorApi } from './liveEditorApi'
 import recipeExamples from '../../src-tauri/crates/modler-mcp/fixtures/query-recipe-examples.json'
 import sceneToolsSchema from '../../src-tauri/crates/modler-mcp/schema/scene-tools.schema.json'
 
 const IDENTITY = createIdentityTransform()
+const ASYNC_ONLY_QUERY_KINDS = new Set(['weld-preview'])
 const PAGINATED = new Set([
   'summary',
   'clips',
@@ -263,7 +264,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(31)
+    expect(kinds.length).toBe(32)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]
@@ -293,6 +294,7 @@ describe('published inspection query recipes', () => {
     // Preflight is validated separately as it needs a matching baseRevision;
     // every other example reads the seeded revision 0 scene.
     for (const kind of advertisedKinds()) {
+      if (ASYNC_ONLY_QUERY_KINDS.has(kind)) continue
       const example = examples[kind]
       const result = api.inspectDetails(example.query) as { kind: string; revision?: number }
       expect(result.kind, kind).toBe(kind)
@@ -303,6 +305,19 @@ describe('published inspection query recipes', () => {
       expect(session.revision, kind).toBe(revision)
       expect(session.canUndo, kind).toBe(false)
     }
+    // weld-preview shares the cancellable weld worker and cannot run on the
+    // synchronous inspection transport; it reports that limit honestly.
+    let syncWeldPreview: unknown
+    try {
+      syncWeldPreview = api.inspectDetails(examples['weld-preview'].query)
+    } catch (error) {
+      syncWeldPreview = error
+    }
+    expect(syncWeldPreview).toBeInstanceOf(InspectionError)
+    expect((syncWeldPreview as InspectionError).code).toBe('worker-unavailable')
+    expect(session.document).toBe(document)
+    expect(session.revision).toBe(revision)
+    expect(session.canUndo).toBe(false)
     expect(getSelection).toHaveBeenCalled()
     expect(selection).toEqual({ partIds: ['part-sign'], groupIds: [], faceIds: [] })
 
