@@ -11,7 +11,8 @@
 //! the request's `baseRevision`; a mid-review edit aborts with
 //! `stale-revision` instead of mixing rows from different revisions.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map, Value};
@@ -41,6 +42,12 @@ const MAX_FOCUS_IDS: usize = 16;
 const MAX_DETAIL_PAIRS: usize = 16;
 const VISIBILITY_SAMPLE_SIZE: u64 = 256;
 const MAX_VISIBILITY_SAMPLE_DIMENSION: u64 = 1024;
+const MAX_BASELINE_VIEWS: usize = 3;
+const BASELINE_VIEW_SIZE: u64 = 128;
+const MAX_BASELINE_ENTRIES: usize = 4;
+const BASELINE_TTL_MS: u64 = 30 * 60 * 1000;
+const MAX_BASELINE_BYTES: usize = 8 * 1024 * 1024;
+const BASELINE_GUIDANCE: &str = "Capture a fresh baseline with review_model {baseRevision, captureBaseline:true, visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]} using 1-3 fixed views and 1-16 stored targetIds per view before editing; baselines are immutable in memory for 30 minutes and expire on helper restart, revocation or project replacement.";
 const VISIBILITY_PRESETS: [&str; 6] = [
     "front",
     "back",
@@ -51,7 +58,7 @@ const VISIBILITY_PRESETS: [&str; 6] = [
 ];
 const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame.";
 
-const ALLOWED_FIELDS: [&str; 9] = [
+const ALLOWED_FIELDS: [&str; 10] = [
     "baseRevision",
     "includePreview",
     "views",
@@ -61,6 +68,7 @@ const ALLOWED_FIELDS: [&str; 9] = [
     "visibilityChecks",
     "focusIds",
     "detailPairs",
+    "captureBaseline",
 ];
 
 const TARGET_ALLOWED_FIELDS: [&str; 5] = [
@@ -146,6 +154,7 @@ struct ReviewRequest {
     visibility_checks: Option<Vec<VisibilityCheck>>,
     focus_ids: Vec<String>,
     detail_pairs: Vec<DetailPair>,
+    capture_baseline: bool,
 }
 
 const FOCUS_GUIDANCE: &str = "Supply focusIds as 1-16 distinct stored part id strings read before general sampling; unknown or group ids reject.";
@@ -556,7 +565,7 @@ impl ReviewRequest {
             let _ = key;
             return Err(argument_error(
                 "arguments",
-                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks, focusIds, detailPairs.",
+                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks, focusIds, detailPairs, captureBaseline.",
                 "Supply only the documented review fields; use inspect_scene or render_preview for other reads.",
             ));
         }
@@ -680,6 +689,47 @@ impl ReviewRequest {
         let visibility_checks = parse_visibility_checks(arguments.get("visibilityChecks"))?;
         let focus_ids = parse_focus_ids(arguments.get("focusIds"))?;
         let detail_pairs = parse_detail_pairs(arguments.get("detailPairs"))?;
+        let capture_baseline = match arguments.get("captureBaseline") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(argument_error(
+                    "captureBaseline",
+                    "review_model.captureBaseline must be a boolean (offending path: captureBaseline).",
+                    BASELINE_GUIDANCE,
+                ));
+            }
+        };
+        if capture_baseline {
+            let Some(checks) = &visibility_checks else {
+                return Err(argument_error(
+                    "captureBaseline",
+                    "review_model.captureBaseline requires visibilityChecks naming 1-3 fixed views with 1-16 stored targetIds per view (offending path: captureBaseline).",
+                    BASELINE_GUIDANCE,
+                ));
+            };
+            let mut view_keys: Vec<(VisibilityCamera, Option<String>, Option<u64>)> = Vec::new();
+            for check in checks {
+                let key = (
+                    check.camera.clone(),
+                    check.clip_id.clone(),
+                    check.frame,
+                );
+                if !view_keys.contains(&key) {
+                    if view_keys.len() >= MAX_BASELINE_VIEWS {
+                        return Err(argument_error(
+                            "captureBaseline",
+                            format!(
+                                "review_model.captureBaseline accepts 1 to {MAX_BASELINE_VIEWS} fixed views (distinct camera/view + clip/frame poses); this scope names {} (offending path: captureBaseline).",
+                                view_keys.len() + 1
+                            ),
+                            BASELINE_GUIDANCE,
+                        ));
+                    }
+                    view_keys.push(key);
+                }
+            }
+        }
         Ok(Self {
             base_revision,
             include_preview,
@@ -690,6 +740,7 @@ impl ReviewRequest {
             visibility_checks,
             focus_ids,
             detail_pairs,
+            capture_baseline,
         })
     }
 }
@@ -1680,6 +1731,1010 @@ fn visibility_actions(visibility: &Value) -> Vec<String> {
         }
     }
     actions
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BaselineRetirement {
+    Expired,
+    Replaced,
+    Evicted,
+    Revoked,
+}
+
+#[derive(Debug, Clone)]
+struct BaselineEntry {
+    id: String,
+    generation: String,
+    created_at_ms: u64,
+    size_bytes: usize,
+    snapshot: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BaselineCaptureError {
+    TooLarge { size_bytes: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BaselineLookupError {
+    Unknown,
+    Expired,
+    Replaced,
+    Evicted,
+    Revoked,
+}
+
+impl BaselineLookupError {
+    #[allow(dead_code)]
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown-baseline",
+            Self::Expired => "baseline-expired",
+            Self::Replaced => "baseline-replaced",
+            Self::Evicted => "baseline-evicted",
+            Self::Revoked => "baseline-revoked",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn message(&self, id: &str) -> String {
+        let reason = match self {
+            Self::Unknown => "is unknown in this helper session (it may belong to a previous helper restart or was never captured)",
+            Self::Expired => "expired after 30 minutes",
+            Self::Replaced => "belongs to a replaced project generation",
+            Self::Evicted => "was evicted from the bounded baseline cache",
+            Self::Revoked => "is no longer available because the scene session or grant ended",
+        };
+        format!("Baseline handle {id} {reason}. {BASELINE_GUIDANCE}")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BaselineInsert {
+    pub id: String,
+    pub size_bytes: usize,
+    pub stored_count: usize,
+    pub stored_bytes: usize,
+}
+
+/// Generation-scoped in-memory baseline cache (lowpoly-modler-2uz.3):
+/// at most four immutable snapshots, 30-minute TTL, 8 MiB total, oldest
+/// eviction, injectable clock, cleared on project replacement or revocation.
+pub(crate) struct BaselineCache {
+    entries: VecDeque<BaselineEntry>,
+    total_bytes: usize,
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    current_generation: Option<String>,
+    retired: VecDeque<(String, BaselineRetirement)>,
+    next_id: u64,
+}
+
+fn default_baseline_clock() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn baseline_id(generation: &str, seq: u64, now: u64) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in generation
+        .as_bytes()
+        .iter()
+        .chain(seq.to_le_bytes().iter())
+        .chain(now.to_le_bytes().iter())
+    {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("bl-{hash:016x}")
+}
+
+impl BaselineCache {
+    pub(crate) fn new() -> Self {
+        Self::with_clock(default_baseline_clock)
+    }
+
+    pub(crate) fn with_clock<F>(clock: F) -> Self
+    where
+        F: Fn() -> u64 + Send + Sync + 'static,
+    {
+        Self {
+            entries: VecDeque::new(),
+            total_bytes: 0,
+            clock: Box::new(clock),
+            current_generation: None,
+            retired: VecDeque::new(),
+            next_id: 0,
+        }
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.now()
+    }
+
+    fn record_retired(&mut self, id: &str, reason: BaselineRetirement) {
+        self.retired.push_back((id.to_owned(), reason));
+        while self.retired.len() > 64 {
+            self.retired.pop_front();
+        }
+    }
+
+    fn purge_expired(&mut self, now: u64) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let mut kept: VecDeque<BaselineEntry> = VecDeque::new();
+        while let Some(entry) = self.entries.pop_front() {
+            if now.saturating_sub(entry.created_at_ms) >= BASELINE_TTL_MS {
+                self.total_bytes = self.total_bytes.saturating_sub(entry.size_bytes);
+                self.record_retired(&entry.id, BaselineRetirement::Expired);
+            } else {
+                kept.push_back(entry);
+            }
+        }
+        self.entries = kept;
+    }
+
+    pub(crate) fn observe_generation(&mut self, generation: &str, now: u64) {
+        self.purge_expired(now);
+        match &self.current_generation {
+            Some(current) if current == generation => {}
+            Some(_) => {
+                while let Some(entry) = self.entries.pop_front() {
+                    self.total_bytes = self.total_bytes.saturating_sub(entry.size_bytes);
+                    self.record_retired(&entry.id, BaselineRetirement::Replaced);
+                }
+                self.total_bytes = 0;
+                self.current_generation = Some(generation.to_owned());
+            }
+            None => {
+                self.current_generation = Some(generation.to_owned());
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_revoked(&mut self) {
+        while let Some(entry) = self.entries.pop_front() {
+            self.total_bytes = self.total_bytes.saturating_sub(entry.size_bytes);
+            self.record_retired(&entry.id, BaselineRetirement::Revoked);
+        }
+        self.total_bytes = 0;
+    }
+
+    pub(crate) fn capture(
+        &mut self,
+        generation: &str,
+        mut snapshot: Value,
+        now: u64,
+    ) -> Result<BaselineInsert, BaselineCaptureError> {
+        self.observe_generation(generation, now);
+        self.next_id += 1;
+        let id = baseline_id(generation, self.next_id, now);
+        if let Some(object) = snapshot.as_object_mut() {
+            object.insert("baselineId".to_owned(), json!(id));
+        }
+        let size_bytes = compact_json(&snapshot).len();
+        if size_bytes > MAX_BASELINE_BYTES {
+            return Err(BaselineCaptureError::TooLarge { size_bytes });
+        }
+        while self.entries.len() >= MAX_BASELINE_ENTRIES
+            || self.total_bytes.saturating_add(size_bytes) > MAX_BASELINE_BYTES
+        {
+            let Some(entry) = self.entries.pop_front() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(entry.size_bytes);
+            self.record_retired(&entry.id, BaselineRetirement::Evicted);
+        }
+        self.entries.push_back(BaselineEntry {
+            id: id.clone(),
+            generation: generation.to_owned(),
+            created_at_ms: now,
+            size_bytes,
+            snapshot,
+        });
+        self.total_bytes = self.total_bytes.saturating_add(size_bytes);
+        Ok(BaselineInsert {
+            id,
+            size_bytes,
+            stored_count: self.entries.len(),
+            stored_bytes: self.total_bytes,
+        })
+    }
+
+    pub(crate) fn lookup(
+        &mut self,
+        generation: &str,
+        id: &str,
+    ) -> Result<Value, BaselineLookupError> {
+        let now = self.now();
+        if self
+            .current_generation
+            .as_deref()
+            .is_some_and(|current| current != generation)
+        {
+            self.observe_generation(generation, now);
+        }
+        self.purge_expired(now);
+        if let Some(entry) = self.entries.iter().find(|entry| entry.id == id) {
+            if entry.generation != generation {
+                return Err(BaselineLookupError::Replaced);
+            }
+            return Ok(entry.snapshot.clone());
+        }
+        if let Some((_, reason)) = self.retired.iter().rev().find(|(retired, _)| retired == id) {
+            return Err(match reason {
+                BaselineRetirement::Expired => BaselineLookupError::Expired,
+                BaselineRetirement::Replaced => BaselineLookupError::Replaced,
+                BaselineRetirement::Evicted => BaselineLookupError::Evicted,
+                BaselineRetirement::Revoked => BaselineLookupError::Revoked,
+            });
+        }
+        if self
+            .current_generation
+            .as_deref()
+            .is_some_and(|current| current != generation)
+        {
+            return Err(BaselineLookupError::Replaced);
+        }
+        Err(BaselineLookupError::Unknown)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stats(&self, now: u64) -> (usize, usize) {
+        let _ = now;
+        (self.entries.len(), self.total_bytes)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum BaselineCaptureFailure {
+    Unsupported(&'static str),
+    Transport { code: String, message: String },
+}
+
+fn capture_failure_reason(failure: &BaselineCaptureFailure) -> &'static str {
+    match failure {
+        BaselineCaptureFailure::Unsupported(_) => "unsupported-measurement",
+        BaselineCaptureFailure::Transport { .. } => "capture-failed",
+    }
+}
+
+fn capture_failure_message(failure: &BaselineCaptureFailure) -> String {
+    match failure {
+        BaselineCaptureFailure::Unsupported(field) => {
+            format!("The Modler app did not return the native baseline measurement field {field}.")
+        }
+        BaselineCaptureFailure::Transport { code, message } => {
+            format!("Baseline capture render failed ({code}: {message}).")
+        }
+    }
+}
+
+fn require_finite_number(value: &Value, field: &str) -> Result<f64, BaselineCaptureFailure> {
+    value
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics"))
+}
+
+fn require_u64_field(value: &Value, field: &str) -> Result<u64, BaselineCaptureFailure> {
+    value
+        .get(field)
+        .and_then(Value::as_u64)
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics"))
+}
+
+fn require_string_list(value: &Value, field: &str) -> Result<Vec<String>, BaselineCaptureFailure> {
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .filter(|items| items.iter().all(|item| item.is_string()))
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics"))
+}
+
+fn project_baseline_counts(value: &Value) -> Result<Value, BaselineCaptureFailure> {
+    let object = value
+        .as_object()
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.counts"))?;
+    let _ = object;
+    let mut projected = Map::new();
+    for field in [
+        "partCount",
+        "groupCount",
+        "faceCount",
+        "paintableFaceCount",
+        "clipCount",
+        "materialCount",
+        "vertexCount",
+        "triangleCount",
+        "mappedFaceCount",
+        "normalMappedFaceCount",
+    ] {
+        projected.insert(
+            field.to_owned(),
+            json!(require_u64_field(value, field)?),
+        );
+    }
+    Ok(Value::Object(projected))
+}
+
+fn project_baseline_surface(value: &Value) -> Result<Value, BaselineCaptureFailure> {
+    let _ = value
+        .as_object()
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.surface"))?;
+    if value.get("unit").and_then(Value::as_str) != Some("square-meters") {
+        return Err(BaselineCaptureFailure::Unsupported(
+            "baselineMetrics.surface.unit",
+        ));
+    }
+    let measured_area = require_finite_number(value, "measuredArea")?;
+    let mapped_area = require_finite_number(value, "mappedArea")?;
+    let normal_mapped_area = require_finite_number(value, "normalMappedArea")?;
+    if measured_area < 0.0 || mapped_area < 0.0 || normal_mapped_area < 0.0 {
+        return Err(BaselineCaptureFailure::Unsupported(
+            "baselineMetrics.surface.area",
+        ));
+    }
+    let fraction = |field: &str| -> Result<Value, BaselineCaptureFailure> {
+        match value.get(field) {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(entry) => {
+                let number = entry
+                    .as_f64()
+                    .filter(|number| number.is_finite() && *number >= 0.0)
+                    .ok_or(BaselineCaptureFailure::Unsupported(
+                        "baselineMetrics.surface.fraction",
+                    ))?;
+                Ok(json!(number))
+            }
+        }
+    };
+    let unmeasured_reason = match value.get("unmeasuredReason") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(reason)) if !reason.trim().is_empty() => json!(reason),
+        Some(_) => {
+            return Err(BaselineCaptureFailure::Unsupported(
+                "baselineMetrics.surface.unmeasuredReason",
+            ))
+        }
+    };
+    Ok(json!({
+        "unit": "square-meters",
+        "measuredArea": measured_area,
+        "mappedArea": mapped_area,
+        "mappedAreaFraction": fraction("mappedAreaFraction")?,
+        "normalMappedArea": normal_mapped_area,
+        "normalMappedAreaFraction": fraction("normalMappedAreaFraction")?,
+        "faceCount": require_u64_field(value, "faceCount")?,
+        "mappedFaceCount": require_u64_field(value, "mappedFaceCount")?,
+        "paintableFaceCount": require_u64_field(value, "paintableFaceCount")?,
+        "normalMappedFaceCount": require_u64_field(value, "normalMappedFaceCount")?,
+        "unmeasuredReason": unmeasured_reason,
+    }))
+}
+
+fn project_baseline_metrics(
+    render_value: &Value,
+    requested_targets: &[String],
+) -> Result<Value, BaselineCaptureFailure> {
+    let metrics = render_value
+        .get("baselineMetrics")
+        .and_then(Value::as_object)
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics"))?;
+    let _ = metrics;
+    let scope = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("scope"))
+        .and_then(Value::as_object)
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scope"))?;
+    let _ = scope;
+    let scope_value = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("scope"))
+        .expect("checked above");
+    let scope_target_ids = require_string_list(scope_value, "targetIds")?;
+    if scope_target_ids != requested_targets {
+        return Err(BaselineCaptureFailure::Unsupported(
+            "baselineMetrics.scope.targetIds",
+        ));
+    }
+    let scope_counts = project_baseline_counts(
+        scope_value
+            .get("counts")
+            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scope.counts"))?,
+    )?;
+    let scope_surface = project_baseline_surface(
+        scope_value
+            .get("surface")
+            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scope.surface"))?,
+    )?;
+
+    let scene_value = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("scene"))
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scene"))?;
+    let scene_counts = project_baseline_counts(
+        scene_value
+            .get("counts")
+            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scene.counts"))?,
+    )?;
+    let scene_surface = project_baseline_surface(
+        scene_value
+            .get("surface")
+            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scene.surface"))?,
+    )?;
+
+    let raw_targets = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("targets"))
+        .and_then(Value::as_object)
+        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.targets"))?;
+    let mut targets = Map::new();
+    for target_id in requested_targets {
+        let target = raw_targets
+            .get(target_id)
+            .and_then(Value::as_object)
+            .ok_or(BaselineCaptureFailure::Unsupported(
+                "baselineMetrics.targets",
+            ))?;
+        let _ = target;
+        let target_value = &raw_targets[target_id];
+        let kind = target_value
+            .get("kind")
+            .and_then(Value::as_str)
+            .filter(|kind| matches!(*kind, "part" | "group"))
+            .ok_or(BaselineCaptureFailure::Unsupported(
+                "baselineMetrics.targets.kind",
+            ))?;
+        let member_part_ids = require_string_list(target_value, "memberPartIds")?;
+        let counts = project_baseline_counts(
+            target_value
+                .get("counts")
+                .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.targets.counts"))?,
+        )?;
+        let surface = project_baseline_surface(
+            target_value
+                .get("surface")
+                .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.targets.surface"))?,
+        )?;
+        targets.insert(
+            target_id.clone(),
+            json!({
+                "kind": kind,
+                "memberPartIds": member_part_ids,
+                "counts": counts,
+                "surface": surface,
+            }),
+        );
+    }
+    Ok(json!({
+        "scope": {
+            "targetIds": scope_target_ids,
+            "counts": scope_counts,
+            "surface": scope_surface,
+        },
+        "targets": Value::Object(targets),
+        "scene": {
+            "counts": scene_counts,
+            "surface": scene_surface,
+        },
+    }))
+}
+
+fn expected_mask_length(sample_width: u64, sample_height: u64) -> usize {
+    let bits = sample_width.saturating_mul(sample_height);
+    let bytes = ((bits + 7) / 8) as usize;
+    ((bytes + 2) / 3) * 4
+}
+
+fn project_mask_string(
+    value: Option<&Value>,
+    expected_len: usize,
+    field: &'static str,
+) -> Result<String, BaselineCaptureFailure> {
+    let mask = value
+        .and_then(Value::as_str)
+        .filter(|mask| !mask.is_empty() && mask.len() == expected_len)
+        .ok_or(BaselineCaptureFailure::Unsupported(field))?;
+    Ok(mask.to_owned())
+}
+
+fn project_capture_view(
+    group: &VisibilityGroup,
+    render_value: &Value,
+) -> Result<Value, BaselineCaptureFailure> {
+    let width = render_value
+        .get("width")
+        .and_then(Value::as_u64)
+        .filter(|value| (16..=1024).contains(value))
+        .ok_or(BaselineCaptureFailure::Unsupported("render.width"))?;
+    let height = render_value
+        .get("height")
+        .and_then(Value::as_u64)
+        .filter(|value| (16..=1024).contains(value))
+        .ok_or(BaselineCaptureFailure::Unsupported("render.height"))?;
+    let matrix = |field: &str| -> Result<Value, BaselineCaptureFailure> {
+        let entries = render_value
+            .get(field)
+            .and_then(Value::as_array)
+            .filter(|entries| {
+                entries.len() == 16
+                    && entries
+                        .iter()
+                        .all(|entry| entry.as_f64().is_some_and(f64::is_finite))
+            })
+            .ok_or(BaselineCaptureFailure::Unsupported("render.cameraMatrices"))?;
+        Ok(Value::Array(entries.clone()))
+    };
+    let view_matrix = matrix("viewMatrix")?;
+    let projection_matrix = matrix("projectionMatrix")?;
+    let render_heading = render_value
+        .get("renderHeadingDegrees")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+        .ok_or(BaselineCaptureFailure::Unsupported("render.cameraMatrices"))?;
+    let raster_projection = render_value
+        .get("rasterProjection")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(BaselineCaptureFailure::Unsupported("render.cameraMatrices"))?;
+    let framing = render_value
+        .get("framing")
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or(BaselineCaptureFailure::Unsupported("render.framing"))?;
+    let mut camera_matrices = Map::new();
+    camera_matrices.insert("viewMatrix".to_owned(), view_matrix);
+    camera_matrices.insert("projectionMatrix".to_owned(), projection_matrix);
+    camera_matrices.insert("renderHeadingDegrees".to_owned(), json!(render_heading));
+    camera_matrices.insert("rasterProjection".to_owned(), json!(raster_projection));
+    camera_matrices.insert("framing".to_owned(), framing);
+    for field in ["fixedCamera", "camera"] {
+        if let Some(value) = render_value.get(field).filter(|value| value.is_object()) {
+            camera_matrices.insert(field.to_owned(), value.clone());
+        }
+    }
+    if let Some(camera_id) = render_value.get("cameraId").and_then(Value::as_str) {
+        camera_matrices.insert("cameraId".to_owned(), json!(camera_id));
+    }
+
+    let measurement = project_visibility_measurement(render_value, &group.target_ids)
+        .map_err(|_| BaselineCaptureFailure::Unsupported("visiblePixels"))?;
+    let visible = render_value
+        .get("visiblePixels")
+        .and_then(Value::as_object)
+        .ok_or(BaselineCaptureFailure::Unsupported("visiblePixels"))?;
+    let masks = visible
+        .get("masks")
+        .and_then(Value::as_object)
+        .ok_or(BaselineCaptureFailure::Unsupported("visiblePixels.masks"))?;
+    if masks.get("encoding").and_then(Value::as_str) != Some("bits-base64") {
+        return Err(BaselineCaptureFailure::Unsupported(
+            "visiblePixels.masks.encoding",
+        ));
+    }
+    let expected = expected_mask_length(measurement.sample_width, measurement.sample_height);
+    let scene_mask = project_mask_string(
+        masks.get("scene"),
+        expected,
+        "visiblePixels.masks.scene",
+    )?;
+    let visible_masks = masks
+        .get("visible")
+        .and_then(Value::as_object)
+        .ok_or(BaselineCaptureFailure::Unsupported(
+            "visiblePixels.masks.visible",
+        ))?;
+    let silhouette_masks = masks
+        .get("silhouette")
+        .and_then(Value::as_object)
+        .ok_or(BaselineCaptureFailure::Unsupported(
+            "visiblePixels.masks.silhouette",
+        ))?;
+
+    let metrics = project_baseline_metrics(render_value, &group.target_ids)?;
+    let mut target_rows = Map::new();
+    for id in &group.target_ids {
+        let target = measurement
+            .targets
+            .get(id)
+            .expect("requested target measured above");
+        let visible_mask = project_mask_string(
+            visible_masks.get(id),
+            expected,
+            "visiblePixels.masks.visible",
+        )?;
+        let silhouette_mask = project_mask_string(
+            silhouette_masks.get(id),
+            expected,
+            "visiblePixels.masks.silhouette",
+        )?;
+        let status = if target.silhouette_pixels == 0 {
+            "unmeasurable"
+        } else if target.visible_pixels == 0 {
+            "occluded"
+        } else if target.visible_pixels >= target.silhouette_pixels {
+            "visible"
+        } else {
+            "partial"
+        };
+        let mut row = Map::new();
+        row.insert("visiblePixels".to_owned(), json!(target.visible_pixels));
+        row.insert(
+            "silhouettePixels".to_owned(),
+            json!(target.silhouette_pixels),
+        );
+        row.insert(
+            "visibilityRatio".to_owned(),
+            match target.visibility_ratio {
+                Some(ratio) => json!(ratio),
+                None => Value::Null,
+            },
+        );
+        row.insert("approximate".to_owned(), json!(target.approximate));
+        row.insert("status".to_owned(), json!(status));
+        if status == "unmeasurable" {
+            row.insert("reason".to_owned(), json!("zero-silhouette"));
+        } else if status == "occluded" {
+            row.insert(
+                "reason".to_owned(),
+                json!("zero-visible-positive-silhouette"),
+            );
+        }
+        let caveats = visibility_target_caveats(target);
+        if !caveats.is_empty() {
+            row.insert("caveats".to_owned(), json!(caveats));
+        }
+        row.insert(
+            "masks".to_owned(),
+            json!({
+                "visible": visible_mask,
+                "silhouette": silhouette_mask,
+            }),
+        );
+        let metrics_target = &metrics["targets"][id];
+        row.insert("kind".to_owned(), metrics_target["kind"].clone());
+        row.insert(
+            "memberPartIds".to_owned(),
+            metrics_target["memberPartIds"].clone(),
+        );
+        row.insert("counts".to_owned(), metrics_target["counts"].clone());
+        row.insert("surface".to_owned(), metrics_target["surface"].clone());
+        target_rows.insert(id.clone(), Value::Object(row));
+    }
+
+    let mut camera = Map::new();
+    match &group.camera {
+        VisibilityCamera::CameraId(id) => {
+            camera.insert("cameraId".to_owned(), json!(id));
+        }
+        VisibilityCamera::View(view) => {
+            camera.insert("view".to_owned(), json!(view));
+        }
+    }
+    if let Some(clip_id) = &group.clip_id {
+        camera.insert("clipId".to_owned(), json!(clip_id));
+    }
+    if let Some(frame) = group.frame {
+        camera.insert("frame".to_owned(), json!(frame));
+    }
+    let view_key = format!(
+        "{}|clip:{}|frame:{}",
+        group.camera.selector_key(),
+        group.clip_id.as_deref().unwrap_or(""),
+        group
+            .frame
+            .map(|frame| frame.to_string())
+            .unwrap_or_default()
+    );
+    let mut view = Map::new();
+    view.insert("key".to_owned(), json!(view_key));
+    view.insert("camera".to_owned(), Value::Object(camera));
+    view.insert(
+        "pose".to_owned(),
+        json!({
+            "clipId": group.clip_id,
+            "frame": group.frame,
+            "rest": group.clip_id.is_none() && group.frame.is_none(),
+        }),
+    );
+    view.insert(
+        "viewport".to_owned(),
+        json!({
+            "width": width,
+            "height": height,
+            "sampleWidth": measurement.sample_width,
+            "sampleHeight": measurement.sample_height,
+        }),
+    );
+    view.insert(
+        "cameraMatrices".to_owned(),
+        Value::Object(camera_matrices),
+    );
+    view.insert(
+        "scope".to_owned(),
+        json!({
+            "targetIds": group.target_ids,
+            "counts": metrics["scope"]["counts"],
+            "surface": metrics["scope"]["surface"],
+        }),
+    );
+    view.insert("targets".to_owned(), Value::Object(target_rows));
+    view.insert(
+        "masks".to_owned(),
+        json!({
+            "encoding": "bits-base64",
+            "scene": scene_mask,
+        }),
+    );
+    if !measurement.caveats.is_empty() {
+        view.insert("caveats".to_owned(), json!(measurement.caveats));
+    }
+    match render_value.get("png").and_then(Value::as_str) {
+        Some(png) if !png.is_empty() && png.len() <= 512 * 1024 => {
+            view.insert(
+                "thumbnail".to_owned(),
+                json!({
+                    "included": true,
+                    "mimeType": "image/png",
+                    "width": width,
+                    "height": height,
+                    "png": png,
+                }),
+            );
+        }
+        _ => {
+            view.insert("thumbnail".to_owned(), json!({ "included": false }));
+        }
+    }
+    Ok(Value::Object(view))
+}
+
+fn baseline_receipt(snapshot: &Value, insert: &BaselineInsert) -> Value {
+    let mut views: Vec<Value> = Vec::new();
+    for view in snapshot["views"].as_array().into_iter().flatten() {
+        let mut view_summary = Map::new();
+        for field in ["key", "camera", "pose", "viewport", "cameraMatrices", "scope", "caveats"] {
+            if let Some(value) = view.get(field) {
+                view_summary.insert(field.to_owned(), value.clone());
+            }
+        }
+        let mut target_rows = Map::new();
+        for (id, row) in view["targets"].as_object().into_iter().flatten() {
+            let mut projected = row.clone();
+            if let Some(object) = projected.as_object_mut() {
+                object.remove("masks");
+                object.insert("masksStored".to_owned(), json!(true));
+            }
+            target_rows.insert(id.clone(), projected);
+        }
+        view_summary.insert("targets".to_owned(), Value::Object(target_rows));
+        view_summary.insert("masksStored".to_owned(), json!(true));
+        view_summary.insert(
+            "thumbnail".to_owned(),
+            json!({
+                "included": view["thumbnail"]["included"].as_bool().unwrap_or(false),
+                "stored": view["thumbnail"]["included"].as_bool().unwrap_or(false),
+            }),
+        );
+        views.push(Value::Object(view_summary));
+    }
+    json!({
+        "kind": "model-baseline",
+        "requested": true,
+        "captured": true,
+        "baselineId": insert.id,
+        "revision": snapshot["revision"],
+        "generation": snapshot["generation"],
+        "readOnly": true,
+        "scope": snapshot["scope"],
+        "targets": snapshot["targets"],
+        "counts": snapshot["counts"],
+        "surface": snapshot["surface"],
+        "views": Value::Array(views),
+        "cache": {
+            "maxBaselines": MAX_BASELINE_ENTRIES,
+            "ttlSeconds": BASELINE_TTL_MS / 1000,
+            "maxBytes": MAX_BASELINE_BYTES,
+            "eviction": "oldest-first",
+            "storedCount": insert.stored_count,
+            "storedBytes": insert.stored_bytes,
+            "entryBytes": insert.size_bytes,
+        },
+        "note": "Baseline stored immutably in memory for this editor session, grant and project generation; masks and optional thumbnails stay in the cache, not in this receipt. No archive or filesystem path is stored.",
+    })
+}
+
+async fn capture_baseline_snapshot(
+    transport: &dyn SceneTransport,
+    cache: &std::sync::Mutex<BaselineCache>,
+    pinned: u64,
+    generation: &str,
+    checks: &[VisibilityCheck],
+) -> Result<Result<(Value, BaselineInsert), BaselineCaptureFailure>, CallToolResult> {
+    let mut groups: Vec<VisibilityGroup> = Vec::new();
+    for check in checks {
+        if let Some(group) = groups.iter_mut().find(|group| {
+            group.camera == check.camera
+                && group.clip_id == check.clip_id
+                && group.frame == check.frame
+        }) {
+            for id in &check.target_ids {
+                if !group.target_ids.iter().any(|existing| existing == id) {
+                    group.target_ids.push(id.clone());
+                }
+            }
+        } else {
+            groups.push(VisibilityGroup {
+                camera: check.camera.clone(),
+                clip_id: check.clip_id.clone(),
+                frame: check.frame,
+                target_ids: check.target_ids.clone(),
+            });
+        }
+    }
+    if groups.is_empty() || groups.len() > MAX_BASELINE_VIEWS {
+        return Err(tool_argument_error(
+            &format!(
+                "review_model.captureBaseline accepts 1 to {MAX_BASELINE_VIEWS} fixed views from visibilityChecks (offending path: captureBaseline)."
+            ),
+            "captureBaseline",
+            BASELINE_GUIDANCE,
+        ));
+    }
+    let mut views: Vec<Value> = Vec::with_capacity(groups.len());
+    let mut first_metrics: Option<Value> = None;
+    for group in &groups {
+        let mut render_request = Map::new();
+        render_request.insert("baseRevision".to_owned(), json!(pinned));
+        render_request.insert("width".to_owned(), json!(BASELINE_VIEW_SIZE));
+        render_request.insert("height".to_owned(), json!(BASELINE_VIEW_SIZE));
+        match &group.camera {
+            VisibilityCamera::CameraId(id) => {
+                render_request.insert("cameraId".to_owned(), json!(id));
+            }
+            VisibilityCamera::View(view) => {
+                render_request.insert("view".to_owned(), json!(view));
+            }
+        }
+        if let Some(clip_id) = &group.clip_id {
+            render_request.insert("clipId".to_owned(), json!(clip_id));
+        }
+        if let Some(frame) = group.frame {
+            render_request.insert("frame".to_owned(), json!(frame));
+        }
+        render_request.insert(
+            "visiblePixelTargets".to_owned(),
+            json!(group.target_ids),
+        );
+        render_request.insert("visiblePixelMasks".to_owned(), json!(true));
+        let render_value = match transport.render(Value::Object(render_request)).await {
+            Ok(value) => value,
+            Err(error) => {
+                if matches!(
+                    error.code.as_str(),
+                    codes::ACCESS_DENIED
+                        | codes::SESSION_ENDED
+                        | codes::PROJECT_REPLACED
+                        | codes::SCENE_RESET
+                        | codes::APP_UNAVAILABLE
+                ) {
+                    if let Ok(mut cache) = cache.lock() {
+                        cache.invalidate_revoked();
+                    }
+                }
+                return Ok(Err(BaselineCaptureFailure::Transport {
+                    code: error.code,
+                    message: error.message,
+                }));
+            }
+        };
+        match render_value.get("ok").and_then(Value::as_bool) {
+            Some(true) => {}
+            Some(false) => {
+                let code = render_value
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("invalid-arguments");
+                let message = render_value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("baseline capture render failed");
+                if code == "stale-revision" {
+                    return Err(tool_error(
+                        "stale-revision",
+                        &format!(
+                            "review_model pinned revision {pinned} but baseline capture reported stale-revision; no baseline was stored. Reinspect and retry. {BASELINE_GUIDANCE}"
+                        ),
+                    ));
+                }
+                return Err(tool_error(
+                    "invalid-arguments",
+                    &format!(
+                        "Baseline capture scope is invalid ({code}: {message}); no baseline was stored. {BASELINE_GUIDANCE}"
+                    ),
+                ));
+            }
+            None => {
+                return Ok(Err(BaselineCaptureFailure::Unsupported(
+                    "render.result",
+                )))
+            }
+        }
+        let revision = response_revision(&render_value).ok_or_else(|| {
+            incompatible("The Modler app returned an unexpected baseline capture render result.")
+        })?;
+        if revision != pinned {
+            return Err(stale_revision(pinned, revision));
+        }
+        let metrics = match project_baseline_metrics(&render_value, &group.target_ids) {
+            Ok(metrics) => metrics,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let view = match project_capture_view(group, &render_value) {
+            Ok(view) => view,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if first_metrics.is_none() {
+            first_metrics = Some(metrics);
+        }
+        views.push(view);
+    }
+    let metrics = first_metrics.expect("at least one captured view");
+    let snapshot = json!({
+        "kind": "model-baseline",
+        "revision": pinned,
+        "generation": generation,
+        "readOnly": true,
+        "scope": metrics["scope"],
+        "targets": metrics["targets"],
+        "counts": metrics["scene"]["counts"],
+        "surface": metrics["scene"]["surface"],
+        "views": Value::Array(views),
+        "cachePolicy": {
+            "maxBaselines": MAX_BASELINE_ENTRIES,
+            "ttlSeconds": BASELINE_TTL_MS / 1000,
+            "maxBytes": MAX_BASELINE_BYTES,
+            "eviction": "oldest-first",
+            "scope": "editor session, grant and project generation",
+        },
+        "note": "Immutable read-only baseline stored in memory; masks are bit-packed row-major MSB-first base64 at the reported sample size. No archive or filesystem path is stored.",
+    });
+    let (insert, stored) = {
+        let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+        let now = guard.now_ms();
+        match guard.capture(generation, snapshot.clone(), now) {
+            Ok(insert) => {
+                let stored = guard
+                    .lookup(generation, &insert.id)
+                    .unwrap_or_else(|_| snapshot);
+                (insert, stored)
+            }
+            Err(BaselineCaptureError::TooLarge { size_bytes }) => {
+                return Err(tool_error(
+                    "invalid-arguments",
+                    &format!(
+                        "Baseline snapshot is {size_bytes} bytes, above the {MAX_BASELINE_BYTES}-byte per-session cache limit; reduce views or targets and capture again. {BASELINE_GUIDANCE}"
+                    ),
+                ));
+            }
+        }
+    };
+    Ok(Ok((stored, insert)))
 }
 
 #[derive(Debug, Clone)]
@@ -2945,6 +4000,49 @@ fn summarize_focus_rows(review: &Value) -> Vec<Value> {
     rows
 }
 
+fn summarize_baseline(review: &Value) -> Option<Value> {
+    let baseline = review.get("baseline")?;
+    if baseline.get("requested").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if baseline.get("captured").and_then(Value::as_bool) == Some(true) {
+        let scope = &baseline["scope"];
+        let surface = &scope["surface"];
+        let counts = &scope["counts"];
+        let views = baseline["views"].as_array().map(Vec::len).unwrap_or(0);
+        let cache = &baseline["cache"];
+        return Some(json!({
+            "captured": true,
+            "baselineId": baseline["baselineId"],
+            "views": views,
+            "targetIds": scope["targetIds"],
+            "counts": {
+                "partCount": counts["partCount"],
+                "faceCount": counts["faceCount"],
+                "triangleCount": counts["triangleCount"],
+                "mappedFaceCount": counts["mappedFaceCount"],
+            },
+            "surface": {
+                "measuredArea": surface["measuredArea"],
+                "mappedAreaFraction": surface["mappedAreaFraction"],
+                "normalMappedAreaFraction": surface["normalMappedAreaFraction"],
+                "unmeasuredReason": surface["unmeasuredReason"],
+            },
+            "cache": {
+                "storedCount": cache["storedCount"],
+                "storedBytes": cache["storedBytes"],
+                "ttlSeconds": cache["ttlSeconds"],
+            },
+        }));
+    }
+    Some(json!({
+        "captured": false,
+        "reason": baseline["reason"],
+        "detail": baseline["detail"],
+        "guidance": "Capture a fresh baseline with captureBaseline:true and 1-3 visibilityChecks views.",
+    }))
+}
+
 fn build_summary_value(
     revision: u64,
     coverage: &SummaryCoverage,
@@ -2958,6 +4056,7 @@ fn build_summary_value(
     visibility_rows: &[Value],
     total_visibility_rows: usize,
     next_calls: &[Value],
+    baseline: Option<&Value>,
 ) -> Value {
     let mut map = Map::new();
     map.insert("revision".to_owned(), json!(revision));
@@ -2992,6 +4091,9 @@ fn build_summary_value(
             json!(total_visibility_rows.saturating_sub(visibility_rows.len())),
         );
     }
+    if let Some(baseline) = baseline {
+        map.insert("baseline".to_owned(), baseline.clone());
+    }
     map.insert("next".to_owned(), Value::Array(next_calls.to_vec()));
     Value::Object(map)
 }
@@ -3012,6 +4114,7 @@ fn bounded_review_text(
     let (findings, collapsed) = summarize_findings(review, &coverage, revision);
     let focus_rows = summarize_focus_rows(review);
     let visibility_rows = summarize_visibility_rows(review);
+    let baseline_summary = summarize_baseline(review);
     let total_findings = findings.len();
     let total_focus = focus_rows.len();
     let total_visibility = visibility_rows.len();
@@ -3040,6 +4143,7 @@ fn bounded_review_text(
             &visibility_rows[..kept_visibility],
             total_visibility,
             &next_calls,
+            baseline_summary.as_ref(),
         );
         let text = compact_json(&summary);
         if text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -3148,6 +4252,7 @@ fn record_dimension_bounds(
 
 async fn execute_review(
     transport: &dyn SceneTransport,
+    cache: &std::sync::Mutex<BaselineCache>,
     request: &ReviewRequest,
 ) -> Result<CallToolResult, CallToolResult> {
     let pinned = request.base_revision;
@@ -3173,6 +4278,16 @@ async fn execute_review(
         "clipCount": totals.get("clipCount").and_then(Value::as_u64),
     });
     let total_parts = u64_field(summary.get("totals").unwrap(), "partCount")?;
+    let generation = summary
+        .get("generation")
+        .and_then(Value::as_str)
+        .filter(|generation| !generation.trim().is_empty())
+        .map(str::to_owned);
+    if let Some(generation) = &generation {
+        let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+        let now = guard.now_ms();
+        guard.observe_generation(generation, now);
+    }
 
     // 1b. Optional visibility checks: one native ID pass per distinct
     // view/pose, pinned to the same baseRevision. All occluders stay present
@@ -4614,6 +5729,47 @@ async fn execute_review(
         )
     };
 
+    let baseline = if request.capture_baseline {
+        match &generation {
+            None => json!({
+                "requested": true,
+                "captured": false,
+                "reason": "unsupported-measurement",
+                "detail": "The Modler app summary did not report a project generation token; no baseline was stored.",
+                "guidance": BASELINE_GUIDANCE,
+            }),
+            Some(generation) => {
+                let checks = request
+                    .visibility_checks
+                    .as_ref()
+                    .expect("captureBaseline scope validated at parse");
+                match capture_baseline_snapshot(
+                    transport,
+                    cache,
+                    pinned,
+                    generation,
+                    checks,
+                )
+                .await?
+                {
+                    Ok((snapshot, insert)) => baseline_receipt(&snapshot, &insert),
+                    Err(failure) => json!({
+                        "requested": true,
+                        "captured": false,
+                        "reason": capture_failure_reason(&failure),
+                        "detail": capture_failure_message(&failure),
+                        "guidance": BASELINE_GUIDANCE,
+                    }),
+                }
+            }
+        }
+    } else {
+        json!({
+            "requested": false,
+            "note": "No baseline captured; pass captureBaseline:true with 1-3 visibilityChecks fixed views before edits to store an opaque baselineId.",
+        })
+    };
+
     let incomplete = json!({
         "any": !incomplete_checks.is_empty(),
         "checks": incomplete_checks,
@@ -4696,6 +5852,7 @@ async fn execute_review(
         "incomplete": incomplete,
         "suggestedActions": actions,
         "preview": preview_value,
+        "baseline": baseline,
         "note": "Read-only review at one pinned revision using bounded native inspect_scene queries and optional render_preview; no edits, repairs or automatic fixes were attempted.",
     });
     if let Some(focus) = &focus_facts {
@@ -4717,6 +5874,34 @@ async fn execute_review(
     Ok(result)
 }
 
+/// Clear cached baselines when a transport failure reports revocation,
+/// project replacement or an ended scene session.
+fn clear_baseline_cache_on_revocation(server: &SceneServer, result: &CallToolResult) {
+    if result.is_error != Some(true) {
+        return;
+    }
+    let code = result
+        .structured_content
+        .as_ref()
+        .and_then(|value| value.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matches!(
+        code,
+        codes::ACCESS_DENIED
+            | codes::SESSION_ENDED
+            | codes::PROJECT_REPLACED
+            | codes::SCENE_RESET
+            | codes::APP_UNAVAILABLE
+    ) {
+        let mut guard = server
+            .baseline_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        guard.invalidate_revoked();
+    }
+}
+
 /// Validate and dispatch one compact-only `review_model` call.
 pub(crate) async fn review_model_value(
     server: &SceneServer,
@@ -4734,10 +5919,12 @@ pub(crate) async fn review_model_value(
             return tool_argument_error(&error.message, error.path, &error.guidance);
         }
     };
-    match execute_review(server.transport.as_ref(), &request).await {
+    let result = match execute_review(server.transport.as_ref(), &server.baseline_cache, &request).await {
         Ok(result) => result,
         Err(result) => result,
-    }
+    };
+    clear_baseline_cache_on_revocation(server, &result);
+    result
 }
 
 #[cfg(test)]
@@ -6522,6 +7709,525 @@ mod tests {
         assert_eq!(structured_visibility["posePasses"], 3);
         assert_eq!(structured_visibility["checks"].as_array().unwrap().len(), 3);
         assert_no_apply(&transport);
+    }
+
+    fn baseline_mask() -> String {
+        "A".repeat(2732)
+    }
+
+    fn baseline_reply(
+        revision: u64,
+        targets: &[(&str, u64, u64, Option<f64>, bool)],
+        with_measurements: bool,
+    ) -> Value {
+        let mask = baseline_mask();
+        let mut counts = Map::new();
+        let mut silhouettes = Map::new();
+        let mut visibility = Map::new();
+        let mut visible_masks = Map::new();
+        let mut silhouette_masks = Map::new();
+        let mut metric_targets = Map::new();
+        let mut target_ids = Vec::new();
+        let counts_value = json!({
+            "partCount": 1,
+            "groupCount": 0,
+            "faceCount": 6,
+            "paintableFaceCount": 2,
+            "clipCount": 0,
+            "materialCount": 1,
+            "vertexCount": 8,
+            "triangleCount": 12,
+            "mappedFaceCount": 1,
+            "normalMappedFaceCount": 1,
+        });
+        let surface_value = json!({
+            "unit": "square-meters",
+            "measuredArea": 12.0,
+            "mappedArea": 3.0,
+            "mappedAreaFraction": 0.25,
+            "normalMappedArea": 1.5,
+            "normalMappedAreaFraction": 0.125,
+            "faceCount": 6,
+            "mappedFaceCount": 1,
+            "paintableFaceCount": 2,
+            "normalMappedFaceCount": 1,
+            "unmeasuredReason": null,
+        });
+        for (id, visible, silhouette, ratio, approximate) in targets {
+            counts.insert((*id).to_owned(), json!(visible));
+            silhouettes.insert((*id).to_owned(), json!(silhouette));
+            visibility.insert(
+                (*id).to_owned(),
+                json!({
+                    "visiblePixels": visible,
+                    "silhouettePixels": silhouette,
+                    "visibilityRatio": match ratio {
+                        Some(value) => json!(value),
+                        None => Value::Null,
+                    },
+                    "approximate": approximate,
+                }),
+            );
+            visible_masks.insert((*id).to_owned(), json!(mask));
+            silhouette_masks.insert((*id).to_owned(), json!(mask));
+            metric_targets.insert(
+                (*id).to_owned(),
+                json!({
+                    "kind": "part",
+                    "memberPartIds": [id],
+                    "counts": counts_value,
+                    "surface": surface_value,
+                }),
+            );
+            target_ids.push(json!(id));
+        }
+        let visible_pixels = json!({
+            "sampleWidth": 128,
+            "sampleHeight": 128,
+            "counts": counts,
+            "silhouettes": silhouettes,
+            "visibility": visibility,
+            "caveats": [],
+        });
+        let mut response = json!({
+            "ok": true,
+            "revision": revision,
+            "width": 128,
+            "height": 128,
+            "png": "iVBORw0KGgo=",
+            "framing": {
+                "projection": "orthographic",
+                "center": [0.0, 0.0, 0.0],
+                "position": [0.0, 0.0, 10.0],
+                "distance": 10.0,
+                "near": 0.5,
+                "far": 20.0,
+                "radius": 2.0,
+                "rawRadius": 2.0,
+                "yawDegrees": 0.0,
+                "tiltDegrees": 0.0,
+                "padding": 0.0,
+                "zoom": 1.0,
+                "aspect": 1.0,
+                "frustumWidth": 4.0,
+                "frustumHeight": 4.0,
+                "orthoScale": 32.0,
+                "pixelsPerUnit": 32.0,
+                "projectedWidth": 2.0,
+                "projectedHeight": 2.0,
+            },
+            "rasterProjection": "orthographic",
+            "renderHeadingDegrees": 0.0,
+            "viewMatrix": [
+                1.0, 0.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                0.0, 0.0, 10.0, 1.0,
+            ],
+            "projectionMatrix": [
+                0.5, 0.0, 0.0, 0.0,
+                0.0, 0.5, 0.0, 0.0,
+                0.0, 0.0, -0.1, 0.0,
+                0.0, 0.0, -1.0, 1.0,
+            ],
+            "fixedCamera": {
+                "mode": "explicit",
+                "projection": "orthographic",
+                "position": { "x": 0.0, "y": 0.0, "z": 10.0 },
+                "target": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "up": { "x": 0.0, "y": 1.0, "z": 0.0 },
+                "aspect": 1.0,
+                "distance": 10.0,
+                "near": 0.5,
+                "far": 20.0,
+                "fovDegrees": null,
+                "orthoHeight": 4.0,
+            },
+            "cameraId": "front-camera",
+            "visiblePixels": visible_pixels,
+        });
+        if with_measurements {
+            response["visiblePixels"]["masks"] = json!({
+                "encoding": "bits-base64",
+                "scene": mask,
+                "visible": Value::Object(visible_masks),
+                "silhouette": Value::Object(silhouette_masks),
+            });
+            response["baselineMetrics"] = json!({
+                "scope": {
+                    "targetIds": target_ids,
+                    "counts": counts_value,
+                    "surface": surface_value,
+                },
+                "targets": Value::Object(metric_targets),
+                "scene": {
+                    "counts": counts_value,
+                    "surface": surface_value,
+                },
+            });
+        }
+        response
+    }
+
+    #[test]
+    fn baseline_cache_bounds_ttl_eviction_and_lifecycle_reasons() {
+        let now = Arc::new(Mutex::new(0u64));
+        let clock_now = now.clone();
+        let mut cache = BaselineCache::with_clock(move || *clock_now.lock().unwrap());
+        let generation = "project#1.1.session.0";
+        let mut ids = Vec::new();
+        for index in 0..5u64 {
+            let insert = cache
+                .capture(
+                    generation,
+                    json!({ "kind": "test", "index": index }),
+                    *now.lock().unwrap(),
+                )
+                .expect("capture fits");
+            ids.push(insert.id);
+        }
+        assert_eq!(cache.stats(0).0, 4, "at most four baselines");
+        assert!(cache.stats(0).1 <= MAX_BASELINE_BYTES);
+        assert_eq!(
+            cache.lookup(generation, &ids[0]).unwrap_err(),
+            BaselineLookupError::Evicted,
+            "oldest baseline evicted first"
+        );
+        assert!(cache.lookup(generation, &ids[4]).is_ok());
+        assert!(cache.lookup(generation, &ids[4]).is_ok());
+        let missing = cache.lookup(generation, "bl-unknown").unwrap_err();
+        assert_eq!(missing, BaselineLookupError::Unknown);
+        assert_eq!(missing.code(), "unknown-baseline");
+        assert!(missing.message("bl-unknown").contains("Capture a fresh baseline"));
+
+        // 30-minute TTL expiry with the injected clock.
+        *now.lock().unwrap() = BASELINE_TTL_MS;
+        let expired = cache.lookup(generation, &ids[4]).unwrap_err();
+        assert_eq!(expired, BaselineLookupError::Expired);
+        assert!(expired.message(&ids[4]).contains("expired after 30 minutes"));
+        assert!(expired.message(&ids[4]).contains("Capture a fresh baseline"));
+
+        // Project replacement retires handles by generation.
+        let insert = cache
+            .capture(generation, json!({ "kind": "test", "index": 9 }), 1)
+            .expect("capture fits");
+        cache.observe_generation("project#2.1.session.1", 2);
+        assert_eq!(
+            cache.lookup("project#2.1.session.1", &insert.id).unwrap_err(),
+            BaselineLookupError::Replaced
+        );
+        // Revocation expires remaining entries.
+        let insert = cache
+            .capture("project#2.1.session.1", json!({ "kind": "test" }), 3)
+            .expect("capture fits");
+        cache.invalidate_revoked();
+        assert_eq!(
+            cache.lookup("project#2.1.session.1", &insert.id).unwrap_err(),
+            BaselineLookupError::Revoked
+        );
+
+        // 8 MiB bound: oversized snapshots reject; a big entry evicts old.
+        let big = json!({ "payload": "x".repeat(MAX_BASELINE_BYTES) });
+        assert!(matches!(
+            cache.capture("project#3", big, 4),
+            Err(BaselineCaptureError::TooLarge { .. })
+        ));
+        let medium = "x".repeat(3 * 1024 * 1024);
+        for _ in 0..4 {
+            cache
+                .capture(
+                    "project#3",
+                    json!({ "payload": medium }),
+                    5,
+                )
+                .expect("entry under 8 MiB");
+        }
+        let (count, bytes) = cache.stats(5);
+        assert!(count <= 4);
+        assert!(bytes <= MAX_BASELINE_BYTES, "bytes {bytes}");
+    }
+
+    #[tokio::test]
+    async fn capture_baseline_returns_scope_receipt_and_stores_fixed_framing_measurements() {
+        let mut script = base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        );
+        script.extend(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        let mut transport = MockTransport::with_script(script);
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            baseline_reply(7, &[("window", 0, 120, Some(0.0), false)], true),
+            baseline_reply(7, &[("window", 0, 120, Some(0.0), false)], true),
+            baseline_reply(7, &[("window", 0, 120, Some(0.0), false)], true),
+            baseline_reply(7, &[("window", 0, 120, Some(0.0), false)], true),
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let arguments = json!({
+            "baseRevision": 7,
+            "captureBaseline": true,
+            "visibilityChecks": [{
+                "cameraId": "front-camera",
+                "targetIds": ["window"],
+                "clipId": "idle",
+                "frame": 0
+            }]
+        });
+        let first = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
+        assert_eq!(first.is_error, Some(false));
+        assert!(image_blocks(&first).is_empty());
+        let first_value = structured(&first);
+        let baseline = &first_value["baseline"];
+        assert_eq!(baseline["captured"], true);
+        let baseline_id = baseline["baselineId"].as_str().unwrap().to_owned();
+        assert!(baseline_id.starts_with("bl-"));
+        assert_eq!(baseline["scope"]["targetIds"], json!(["window"]));
+        assert_eq!(baseline["targets"]["window"]["memberPartIds"], json!(["window"]));
+        assert_eq!(baseline["scope"]["surface"]["mappedAreaFraction"], 0.25);
+        assert_eq!(baseline["scope"]["surface"]["normalMappedAreaFraction"], 0.125);
+        assert_eq!(baseline["views"][0]["viewport"]["sampleWidth"], 128);
+        assert_eq!(baseline["views"][0]["cameraMatrices"]["viewMatrix"][14], 10.0);
+        assert_eq!(baseline["views"][0]["targets"]["window"]["status"], "occluded");
+        assert_eq!(baseline["views"][0]["masksStored"], true);
+        assert_eq!(baseline["cache"]["storedCount"], 1);
+        let texts = text_blocks(&first);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(&texts[0]).unwrap();
+        assert_eq!(summary["baseline"]["baselineId"], baseline_id);
+        assert_eq!(summary["baseline"]["captured"], true);
+
+        // Stored snapshot keeps masks, camera matrices, pose and thumbnails.
+        let snapshot = {
+            let mut cache = server.baseline_cache.lock().unwrap();
+            cache
+                .lookup("project#1.1.session.0", &baseline_id)
+                .expect("captured baseline stored")
+        };
+        assert_eq!(snapshot["views"][0]["camera"]["cameraId"], "front-camera");
+        assert_eq!(snapshot["views"][0]["pose"]["clipId"], "idle");
+        assert_eq!(snapshot["views"][0]["pose"]["frame"], 0);
+        assert_eq!(snapshot["views"][0]["viewport"]["width"], 128);
+        assert_eq!(snapshot["views"][0]["cameraMatrices"]["projectionMatrix"].as_array().unwrap().len(), 16);
+        assert!(snapshot["views"][0]["masks"]["scene"].as_str().unwrap().len() == 2732);
+        assert_eq!(snapshot["views"][0]["targets"]["window"]["masks"]["visible"].as_str().unwrap().len(), 2732);
+        assert_eq!(snapshot["views"][0]["thumbnail"]["included"], true);
+        assert_eq!(snapshot["views"][0]["thumbnail"]["mimeType"], "image/png");
+        let serialized = compact_json(&snapshot);
+        assert!(!serialized.contains("/tmp"));
+        assert!(snapshot.get("archivePath").is_none());
+
+        // Repeated capture with identical native framing yields a new handle,
+        // the same stored measurements, and never writes the scene.
+        let second = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
+        assert_eq!(second.is_error, Some(false), "{:?}", structured(&second));
+        let second_value = structured(&second);
+        let second_id = second_value["baseline"]["baselineId"].as_str().unwrap();
+        assert_ne!(second_id, baseline_id);
+        assert_eq!(
+            second_value["baseline"]["views"][0]["cameraMatrices"],
+            first_value["baseline"]["views"][0]["cameraMatrices"]
+        );
+        assert_eq!(
+            second_value["baseline"]["scope"],
+            first_value["baseline"]["scope"]
+        );
+        assert_eq!(second_value["baseline"]["cache"]["storedCount"], 2);
+        assert_no_apply(&transport);
+        let renders = transport.renders.lock().unwrap();
+        let capture_renders: Vec<&Value> = renders
+            .iter()
+            .filter(|render| render.get("visiblePixelMasks") == Some(&json!(true)))
+            .collect();
+        assert_eq!(capture_renders.len(), 2);
+        for render in capture_renders {
+            assert_eq!(render["width"], 128);
+            assert_eq!(render["height"], 128);
+            assert_eq!(render["cameraId"], "front-camera");
+            assert_eq!(render["clipId"], "idle");
+            assert_eq!(render["frame"], 0);
+            assert_eq!(render["visiblePixelTargets"], json!(["window"]));
+            assert_eq!(render["visiblePixelMasks"], true);
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_baseline_rejects_stale_invalid_scope_and_degrades_unsupported_measurement() {
+        // Stale revision during capture aborts instead of mixing rows.
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            visibility_reply(7, &[("window", 0, 120, Some(0.0), false)], &[]),
+            baseline_reply(8, &[("window", 0, 120, Some(0.0), false)], true),
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let arguments = json!({
+            "baseRevision": 7,
+            "captureBaseline": true,
+            "visibilityChecks": [{"cameraId": "front-camera", "targetIds": ["window"]}]
+        });
+        let stale = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], "stale-revision");
+        assert_eq!(server.baseline_cache.lock().unwrap().stats(0).0, 0);
+
+        // Invalid native scope rejects with fresh-capture guidance.
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            visibility_reply(7, &[("window", 0, 120, Some(0.0), false)], &[]),
+            json!({
+                "ok": false,
+                "code": "unknown-part",
+                "message": "render_scene visiblePixelTargets names unknown part or group \"missing\"."
+            }),
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let invalid = review_model_value(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "visibilityChecks": [{"cameraId": "front-camera", "targetIds": ["window"]}]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await;
+        assert_eq!(invalid.is_error, Some(true));
+        assert_eq!(structured(&invalid)["code"], "invalid-arguments");
+        let message = structured(&invalid)["message"].as_str().unwrap();
+        assert!(message.contains("unknown-part"));
+        assert!(message.contains("Capture a fresh baseline"));
+
+        // Parser rejects missing/malformed/too-wide capture scope before transport.
+        for bad in [
+            json!({"baseRevision": 7, "captureBaseline": true}),
+            json!({"baseRevision": 7, "captureBaseline": "yes", "visibilityChecks": [{"view": "front", "targetIds": ["window"]}]}),
+            json!({"baseRevision": 7, "captureBaseline": true, "visibilityChecks": [
+                {"view": "front", "targetIds": ["window"], "frame": 0},
+                {"view": "front", "targetIds": ["window"], "frame": 1},
+                {"view": "front", "targetIds": ["window"], "frame": 2},
+                {"view": "front", "targetIds": ["window"], "frame": 3}
+            ]}),
+        ] {
+            let transport = Arc::new(MockTransport::default());
+            let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+            let rejected = review_model_value(&server, bad.as_object().unwrap().clone()).await;
+            assert_eq!(rejected.is_error, Some(true));
+            assert_eq!(structured(&rejected)["code"], "invalid-arguments");
+            assert_eq!(structured(&rejected)["details"]["path"], "captureBaseline");
+            assert!(structured(&rejected)["details"]["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("Capture a fresh baseline"));
+            assert!(transport.queries.lock().unwrap().is_empty());
+        }
+
+        // Unsupported measurement keeps ordinary review available.
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            visibility_reply(7, &[("window", 0, 120, Some(0.0), false)], &[]),
+            baseline_reply(7, &[("window", 0, 120, Some(0.0), false)], false),
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let degraded = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
+        assert_eq!(degraded.is_error, Some(false));
+        let value = structured(&degraded);
+        assert_eq!(value["facts"]["visibility"]["requested"], true);
+        assert_eq!(value["baseline"]["requested"], true);
+        assert_eq!(value["baseline"]["captured"], false);
+        assert_eq!(value["baseline"]["reason"], "unsupported-measurement");
+        assert!(value["baseline"].get("baselineId").is_none());
+        assert_eq!(server.baseline_cache.lock().unwrap().stats(0).0, 0);
+        let summary: Value =
+            serde_json::from_str(&text_blocks(&degraded)[0]).unwrap();
+        assert_eq!(summary["baseline"]["captured"], false);
+        assert_eq!(summary["baseline"]["reason"], "unsupported-measurement");
+        assert!(text_blocks(&degraded)[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn capture_baseline_expires_on_injected_clock_replacement_and_revocation() {
+        let now = Arc::new(Mutex::new(0u64));
+        let clock_now = now.clone();
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            visibility_reply(7, &[("window", 0, 120, Some(0.0), false)], &[]),
+            baseline_reply(7, &[("window", 0, 120, Some(0.0), false)], true),
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport, CatalogProfile::Compact);
+        server.set_baseline_clock(move || *clock_now.lock().unwrap());
+        let result = review_model_value(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "visibilityChecks": [{"cameraId": "front-camera", "targetIds": ["window"]}]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let id = structured(&result)["baseline"]["baselineId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        *now.lock().unwrap() = BASELINE_TTL_MS;
+        let expired = {
+            let mut cache = server.baseline_cache.lock().unwrap();
+            cache.lookup("project#1.1.session.0", &id).unwrap_err()
+        };
+        assert_eq!(expired, BaselineLookupError::Expired);
+        assert!(expired.message(&id).contains("Capture a fresh baseline"));
+        // Revocation expires any remaining cached handles.
+        let mut cache = server.baseline_cache.lock().unwrap();
+        let insert = cache
+            .capture("project#1.1.session.0", json!({"kind":"test"}), 1)
+            .unwrap();
+        cache.invalidate_revoked();
+        assert_eq!(
+            cache.lookup("project#1.1.session.0", &insert.id).unwrap_err(),
+            BaselineLookupError::Revoked
+        );
     }
 
     fn spatial_fixture(id: &str) -> Value {

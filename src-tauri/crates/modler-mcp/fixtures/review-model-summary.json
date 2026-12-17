@@ -1,6 +1,8 @@
 {
   "kind": "summary",
   "revision": 7,
+  "projectName": "Review fixture",
+  "generation": "project#1.1.session.0",
   "selection": {
     "partCount": 0,
     "groupCount": 0,

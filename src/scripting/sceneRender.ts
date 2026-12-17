@@ -12,7 +12,7 @@
  */
 
 import { decode as decodePng, encode as encodePng } from 'fast-png'
-import { namedCameras } from '../editor/document'
+import { effectiveTextureNormalMap, namedCameras } from '../editor/document'
 import type { ProjectDocument, Vec3 } from '../editor/document'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import {
@@ -465,6 +465,14 @@ export interface SceneRenderRequest {
    */
   visiblePixelTargets?: string[]
   /**
+   * Binary ID masks (baseline capture): when true the native ID pass also
+   * returns bit-packed scene, visible and isolated silhouette masks for
+   * each requested target (or the scene mask alone when no targets are
+   * supplied). Mask bits are row-major, MSB-first, base64-encoded.
+   * Incompatible with contact sheets (`views`/`frames`).
+   */
+  visiblePixelMasks?: boolean
+  /**
    * Explicit fixed camera (R04): absolute pose + lens, fixed across
    * frames (clip samples never recenter it). Mutually exclusive with
    * `cameraMode`, `view`, explicit angles, fit targets, `padding`,
@@ -591,6 +599,56 @@ export interface SceneRenderFixedCamera {
   orthoHeight: number | null
 }
 
+/** Measured geometry counts for one baseline scope (parts subset or scene). */
+export interface SceneBaselineCounts {
+  partCount: number
+  groupCount: number
+  faceCount: number
+  paintableFaceCount: number
+  clipCount: number
+  materialCount: number
+  vertexCount: number
+  triangleCount: number
+  mappedFaceCount: number
+  normalMappedFaceCount: number
+}
+
+/** World-space mapped surface fractions at the sampled pose. */
+export interface SceneBaselineSurface {
+  unit: 'square-meters'
+  measuredArea: number
+  mappedArea: number
+  mappedAreaFraction: number | null
+  normalMappedArea: number
+  normalMappedAreaFraction: number | null
+  faceCount: number
+  mappedFaceCount: number
+  paintableFaceCount: number
+  normalMappedFaceCount: number
+  unmeasuredReason: string | null
+}
+
+export interface SceneBaselineTargetMetrics {
+  kind: 'part' | 'group'
+  memberPartIds: string[]
+  counts: SceneBaselineCounts
+  surface: SceneBaselineSurface
+}
+
+/** Native baseline measurements returned with ID masks (visiblePixelMasks). */
+export interface SceneBaselineMetrics {
+  scope: {
+    targetIds: string[]
+    counts: SceneBaselineCounts
+    surface: SceneBaselineSurface
+  }
+  targets: Record<string, SceneBaselineTargetMetrics>
+  scene: {
+    counts: SceneBaselineCounts
+    surface: SceneBaselineSurface
+  }
+}
+
 /** Successful render result carried over the scene IPC and MCP boundary. */
 export interface SceneRenderSuccess {
   ok: true
@@ -705,7 +763,24 @@ export interface SceneRenderSuccess {
       }
     >
     caveats: string[]
+    /** Bit-packed masks, present only when `visiblePixelMasks: true`. */
+    masks?: {
+      encoding: 'bits-base64'
+      /** Whole visible scene coverage (owners != 0). */
+      scene: string
+      /** Visible pixels per requested target. */
+      visible: Record<string, string>
+      /** Isolated silhouette pixels per requested target. */
+      silhouette: Record<string, string>
+    }
   }
+  /**
+   * Native baseline measurements (additive), present only when
+   * `visiblePixelMasks: true`: resolved target membership, measured geometry
+   * counts and mapped/normal-mapped world surface fractions at the sampled
+   * pose for the requested targets and the whole scene.
+   */
+  baselineMetrics?: SceneBaselineMetrics
   /** Contact-sheet grid columns actually used (V03), when `views` was supplied. */
   columns?: number
   /**
@@ -811,6 +886,7 @@ const REQUEST_FIELDS = new Set([
   'antialias',
   'outline',
   'visiblePixelTargets',
+  'visiblePixelMasks',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -1093,7 +1169,7 @@ function requireCameraMode(value: unknown): SceneRenderCameraMode | undefined {
 
 function requireRenderBoolean(
   value: unknown,
-  field: 'ditheredLighting' | 'antialias' | 'outline',
+  field: 'ditheredLighting' | 'antialias' | 'outline' | 'visiblePixelMasks',
 ): boolean | undefined {
   if (value === undefined) {
     return undefined
@@ -1494,6 +1570,9 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
   const antialias = requireRenderBoolean(value.antialias, 'antialias')
   const outline = requireRenderBoolean(value.outline, 'outline')
   const visiblePixelTargets = requireVisiblePixelTargets(value.visiblePixelTargets)
+  const visiblePixelMasks = value.visiblePixelMasks === undefined
+    ? undefined
+    : requireRenderBoolean(value.visiblePixelMasks, 'visiblePixelMasks')
   const view = requireView(value.view)
   const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
   // Precedence per axis: explicit angle > view preset > legacy default.
@@ -1629,6 +1708,12 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
         'render_scene.frames is incompatible with render_scene.visiblePixelTargets.',
       )
     }
+    if (visiblePixelMasks === true) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.frames is incompatible with render_scene.visiblePixelMasks.',
+      )
+    }
     framesColumns = value.columns === undefined
       ? defaultContactSheetColumns(contactFrames.length)
       : value.columns as number
@@ -1676,6 +1761,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       [camera !== undefined, 'render_scene.camera'],
       [cameraId !== undefined, 'render_scene.cameraId'],
       [visiblePixelTargets !== undefined, 'render_scene.visiblePixelTargets'],
+      [visiblePixelMasks === true, 'render_scene.visiblePixelMasks'],
     ]
     for (const [present, field] of sheetConflicts) {
       if (present) {
@@ -1847,6 +1933,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(antialias === undefined ? {} : { antialias }),
     ...(outline === undefined ? {} : { outline }),
     ...(visiblePixelTargets === undefined ? {} : { visiblePixelTargets }),
+    ...(visiblePixelMasks === undefined ? {} : { visiblePixelMasks }),
     ...(contactViews === undefined ? {} : { views: contactViews }),
     ...(contactFrames === undefined ? {} : { frames: contactFrames }),
     ...((contactColumns ?? framesColumns) === undefined
@@ -1908,6 +1995,7 @@ async function renderContactSheet(
             views: undefined,
             columns: undefined,
             visiblePixelTargets: undefined,
+            visiblePixelMasks: undefined,
             camera: undefined,
             cameraId: undefined,
             view: entry.view,
@@ -1920,6 +2008,7 @@ async function renderContactSheet(
             views: undefined,
             columns: undefined,
             visiblePixelTargets: undefined,
+            visiblePixelMasks: undefined,
             camera: undefined,
             cameraMode: undefined,
             view: undefined,
@@ -2057,6 +2146,7 @@ async function renderFramesSheet(
           frames: undefined,
           columns: undefined,
           visiblePixelTargets: undefined,
+          visiblePixelMasks: undefined,
           clipId: request.clipId,
           frame: frameNumber,
         },
@@ -2539,7 +2629,7 @@ export async function renderScenePng(
     antialias: effectiveAntialias,
     outline: effectiveOutline,
     ...(glowReport === undefined ? {} : { glow: glowReport }),
-    ...(request.visiblePixelTargets === undefined
+    ...(request.visiblePixelTargets === undefined && request.visiblePixelMasks !== true
       ? {}
       : {
           visiblePixels: countVisiblePixels(
@@ -2551,11 +2641,21 @@ export async function renderScenePng(
               pivot: turntablePivot,
               angleDegrees: turntableAnglesDegrees[0] ?? 0,
             },
-            request.visiblePixelTargets,
+            request.visiblePixelTargets ?? [],
             request.width,
             request.height,
+            request.visiblePixelMasks === true,
           ),
         }),
+    ...(request.visiblePixelMasks === true
+      ? {
+          baselineMetrics: collectBaselineMetrics(
+            document,
+            poseOverrides,
+            request.visiblePixelTargets ?? [],
+          ),
+        }
+      : {}),
   }
 }
 
@@ -2899,6 +2999,225 @@ function resolveVisiblePixelTargets(
   return targetParts
 }
 
+function roundBaseline(value: number): number {
+  const rounded = Math.round(value * 1_000_000_000) / 1_000_000_000
+  return rounded === 0 ? 0 : rounded
+}
+
+function emptyBaselineCounts(): SceneBaselineCounts {
+  return {
+    partCount: 0,
+    groupCount: 0,
+    faceCount: 0,
+    paintableFaceCount: 0,
+    clipCount: 0,
+    materialCount: 0,
+    vertexCount: 0,
+    triangleCount: 0,
+    mappedFaceCount: 0,
+    normalMappedFaceCount: 0,
+  }
+}
+
+function emptyBaselineSurface(
+  faceCount: number,
+  unmeasuredReason: string | null,
+): SceneBaselineSurface {
+  return {
+    unit: 'square-meters',
+    measuredArea: 0,
+    mappedArea: 0,
+    mappedAreaFraction: null,
+    normalMappedArea: 0,
+    normalMappedAreaFraction: null,
+    faceCount,
+    mappedFaceCount: 0,
+    paintableFaceCount: 0,
+    normalMappedFaceCount: 0,
+    unmeasuredReason,
+  }
+}
+
+/**
+ * Measured baseline metrics for the requested targets and whole scene:
+ * resolved part membership, geometry counts and world-space mapped /
+ * normal-mapped surface area fractions at the sampled pose. Read-only.
+ */
+export function collectBaselineMetrics(
+  document: ProjectDocument,
+  poseOverrides: PoseOverrideMap | undefined,
+  targetIds: readonly string[],
+): SceneBaselineMetrics {
+  const textureById = new Map(
+    document.textures.map((texture) => [texture.id, texture] as const),
+  )
+  const measureParts = (
+    parts: readonly ProjectDocument['parts'][number][],
+    options: { scene: boolean },
+  ): { counts: SceneBaselineCounts; surface: SceneBaselineSurface } => {
+    const counts = emptyBaselineCounts()
+    if (options.scene) {
+      counts.groupCount = document.groups.length
+      counts.clipCount = document.clips.length
+      counts.materialCount = document.materials?.length ?? 0
+    } else {
+      const materialIds = new Set<string>()
+      for (const part of parts) {
+        for (const face of part.mesh.faces) {
+          const materialId = face.materialId ?? null
+          if (materialId !== null) materialIds.add(materialId)
+        }
+      }
+      counts.materialCount = materialIds.size
+    }
+    let measuredArea = 0
+    let mappedArea = 0
+    let normalMappedArea = 0
+    let mappedFaceCount = 0
+    let paintableFaceCount = 0
+    let normalMappedFaceCount = 0
+    let faceCount = 0
+    for (const part of parts) {
+      counts.partCount += 1
+      counts.vertexCount += part.mesh.vertices.length
+      const vertexById = new Map(
+        part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+      )
+      const matrix = createNodeWorldMatrix(part, document, poseOverrides)
+      const e = matrix.elements
+      const worldOf = (vertexId: string): Vec3 | null => {
+        const p = vertexById.get(vertexId)
+        if (p === undefined) return null
+        return {
+          x: e[0] * p.x + e[4] * p.y + e[8] * p.z + e[12],
+          y: e[1] * p.x + e[5] * p.y + e[9] * p.z + e[13],
+          z: e[2] * p.x + e[6] * p.y + e[10] * p.z + e[14],
+        }
+      }
+      for (const face of part.mesh.faces) {
+        faceCount += 1
+        counts.faceCount += 1
+        counts.triangleCount += Math.max(0, face.vertexIds.length - 2)
+        const texture = face.textureId === null
+          ? undefined
+          : textureById.get(face.textureId)
+        const paintable = texture !== undefined
+        if (paintable) {
+          paintableFaceCount += 1
+          counts.paintableFaceCount += 1
+        }
+        const mapped = paintable && face.uvs !== null
+        if (mapped) {
+          mappedFaceCount += 1
+          counts.mappedFaceCount += 1
+        }
+        const normalMapped =
+          mapped && texture !== undefined && effectiveTextureNormalMap(texture) !== null
+        if (normalMapped) {
+          normalMappedFaceCount += 1
+          counts.normalMappedFaceCount += 1
+        }
+        const points: Vec3[] = []
+        let complete = true
+        for (const vertexId of face.vertexIds) {
+          const world = worldOf(vertexId)
+          if (world === null) {
+            complete = false
+            break
+          }
+          points.push(world)
+        }
+        if (!complete || points.length < 3) continue
+        let faceArea = 0
+        for (let index = 1; index + 1 < points.length; index += 1) {
+          const a = points[0]
+          const b = points[index]
+          const c = points[index + 1]
+          const abx = b.x - a.x
+          const aby = b.y - a.y
+          const abz = b.z - a.z
+          const acx = c.x - a.x
+          const acy = c.y - a.y
+          const acz = c.z - a.z
+          const cx = aby * acz - abz * acy
+          const cy = abz * acx - abx * acz
+          const cz = abx * acy - aby * acx
+          faceArea += Math.hypot(cx, cy, cz) / 2
+        }
+        measuredArea += faceArea
+        if (mapped) mappedArea += faceArea
+        if (normalMapped) normalMappedArea += faceArea
+      }
+    }
+    const unmeasuredReason =
+      faceCount === 0
+        ? parts.length === 0
+          ? 'no-member-parts'
+          : 'no-faces'
+        : measuredArea <= 0
+          ? 'zero-surface-area'
+          : null
+    const surface: SceneBaselineSurface = {
+      unit: 'square-meters',
+      measuredArea: roundBaseline(measuredArea),
+      mappedArea: roundBaseline(mappedArea),
+      mappedAreaFraction:
+        measuredArea > 0 ? roundBaseline(mappedArea / measuredArea) : null,
+      normalMappedArea: roundBaseline(normalMappedArea),
+      normalMappedAreaFraction:
+        measuredArea > 0 ? roundBaseline(normalMappedArea / measuredArea) : null,
+      faceCount,
+      mappedFaceCount,
+      paintableFaceCount,
+      normalMappedFaceCount,
+      unmeasuredReason,
+    }
+    return { counts, surface }
+  }
+
+  const scene = measureParts(document.parts, { scene: true })
+  const targetParts = targetIds.length === 0
+    ? new Map<string, Set<string>>()
+    : resolveVisiblePixelTargets(document, targetIds)
+  const partById = new Map(document.parts.map((part) => [part.id, part] as const))
+  const targets: Record<string, SceneBaselineTargetMetrics> = {}
+  const scopeSet = new Set<string>()
+  for (const targetId of targetIds) {
+    const memberSet = targetParts.get(targetId) ?? new Set<string>()
+    const memberParts: ProjectDocument['parts'][number][] = []
+    for (const part of document.parts) {
+      if (memberSet.has(part.id)) memberParts.push(part)
+    }
+    const kind: 'part' | 'group' = partById.has(targetId) ? 'part' : 'group'
+    const measured = measureParts(memberParts, { scene: false })
+    targets[targetId] = {
+      kind,
+      memberPartIds: memberParts.map((part) => part.id),
+      counts: measured.counts,
+      surface: measured.surface,
+    }
+    for (const partId of memberSet) {
+      scopeSet.add(partId)
+    }
+  }
+  const scopeParts = document.parts.filter((part) => scopeSet.has(part.id))
+  const scopeMeasured = targetIds.length === 0
+    ? {
+        counts: emptyBaselineCounts(),
+        surface: emptyBaselineSurface(0, 'no-targets'),
+      }
+    : measureParts(scopeParts, { scene: false })
+  return {
+    scope: {
+      targetIds: [...targetIds],
+      counts: scopeMeasured.counts,
+      surface: scopeMeasured.surface,
+    },
+    targets,
+    scene,
+  }
+}
+
 export function countVisiblePixels(
   document: ProjectDocument,
   poseOverrides: PoseOverrideMap | undefined,
@@ -2911,6 +3230,7 @@ export function countVisiblePixels(
   targetIds: readonly string[],
   width: number,
   height: number,
+  includeMasks = false,
 ): {
   sampleWidth: number
   sampleHeight: number
@@ -2926,8 +3246,16 @@ export function countVisiblePixels(
     }
   >
   caveats: string[]
+  masks?: {
+    encoding: 'bits-base64'
+    scene: string
+    visible: Record<string, string>
+    silhouette: Record<string, string>
+  }
 } {
-  const targetParts = resolveVisiblePixelTargets(document, targetIds)
+  const targetParts = targetIds.length === 0
+    ? new Map<string, Set<string>>()
+    : resolveVisiblePixelTargets(document, targetIds)
 
   const scale = Math.min(1, 256 / Math.max(width, height))
   const sampleWidth = Math.max(1, Math.round(width * scale))
@@ -2949,25 +3277,60 @@ export function countVisiblePixels(
     }
     return result
   }
+  const maskOwners = (
+    owners: Int32Array,
+    partSet: ReadonlySet<string> | null,
+  ): string => {
+    const bytes = new Uint8Array(Math.ceil((sampleWidth * sampleHeight) / 8))
+    for (let index = 0; index < owners.length; index += 1) {
+      const owner = owners[index]
+      if (owner === 0) continue
+      let covered = true
+      if (partSet !== null) {
+        const partId = partIdByIndex.get(owner)
+        covered = partId !== undefined && partSet.has(partId)
+      }
+      if (!covered) continue
+      bytes[index >> 3] |= 1 << (7 - (index & 7))
+    }
+    return bytesToBase64(bytes)
+  }
 
-  const counts = countOwners(
-    rasterizeOwnersV09(document, poseOverrides, camera, sampleWidth, sampleHeight, null),
+  const allOwners = rasterizeOwnersV09(
+    document,
+    poseOverrides,
+    camera,
+    sampleWidth,
+    sampleHeight,
+    null,
   )
+  const counts = countOwners(allOwners)
+  const sceneMask = includeMasks ? maskOwners(allOwners, null) : ''
+  const visibleMasks: Record<string, string> = {}
+  for (const [targetId, partSet] of targetParts) {
+    if (includeMasks) visibleMasks[targetId] = maskOwners(allOwners, partSet)
+  }
   // Isolated silhouettes: one pass per target with only its parts
   // drawn, so fellow targets cannot occlude each other either.
   const silhouettes: Record<string, number> = {}
+  const silhouetteMasks: Record<string, string> = {}
   for (const id of targetIds) {
-    const isolated = countOwners(
-      rasterizeOwnersV09(
-        document,
-        poseOverrides,
-        camera,
-        sampleWidth,
-        sampleHeight,
-        targetParts.get(id) ?? new Set<string>(),
-      ),
+    const isolatedOwners = rasterizeOwnersV09(
+      document,
+      poseOverrides,
+      camera,
+      sampleWidth,
+      sampleHeight,
+      targetParts.get(id) ?? new Set<string>(),
     )
+    const isolated = countOwners(isolatedOwners)
     silhouettes[id] = isolated[id]
+    if (includeMasks) {
+      silhouetteMasks[id] = maskOwners(
+        isolatedOwners,
+        targetParts.get(id) ?? new Set<string>(),
+      )
+    }
   }
 
   const visibility: Record<
@@ -3000,5 +3363,22 @@ export function countVisiblePixels(
   const caveats: string[] = []
   if (alphaApproximated) caveats.push('alpha-approximated')
   if (subpixel) caveats.push('subpixel-target')
-  return { sampleWidth, sampleHeight, counts, silhouettes, visibility, caveats }
+  return {
+    sampleWidth,
+    sampleHeight,
+    counts,
+    silhouettes,
+    visibility,
+    caveats,
+    ...(includeMasks
+      ? {
+          masks: {
+            encoding: 'bits-base64' as const,
+            scene: sceneMask,
+            visible: visibleMasks,
+            silhouette: silhouetteMasks,
+          },
+        }
+      : {}),
+  }
 }

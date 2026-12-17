@@ -10,7 +10,7 @@ use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -188,11 +188,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 364_897;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 365_479;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 55_773;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 56_595;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -6072,6 +6072,8 @@ pub struct SceneServer {
     tools: Vec<Tool>,
     transport: Arc<dyn SceneTransport>,
     specialist: Option<Arc<specialist::SpecialistHost>>,
+    /// Generation-scoped in-memory comparison baselines (lowpoly-modler-2uz.3).
+    pub(crate) baseline_cache: Mutex<compact_review_model::BaselineCache>,
 }
 
 impl SceneServer {
@@ -6091,7 +6093,21 @@ impl SceneServer {
             tools,
             transport,
             specialist: None,
+            baseline_cache: Mutex::new(compact_review_model::BaselineCache::new()),
         }
+    }
+
+    /// Replace the baseline cache clock for deterministic expiry tests.
+    #[cfg(test)]
+    pub(crate) fn set_baseline_clock<F>(&self, clock: F)
+    where
+        F: Fn() -> u64 + Send + Sync + 'static,
+    {
+        *self
+            .baseline_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            compact_review_model::BaselineCache::with_clock(clock);
     }
 
     /// Enable the opt-in host-owned specialist workflow. This appends three
@@ -7774,20 +7790,17 @@ reacquire revision, inspect uncertain edits. Never replay prior ids.";
 /// Compact-profile creation guide: same safety/revision rules plus the
 /// advertised compact wrappers, text-only review default and apply_edits
 /// fallback. Kept bounded like the full-profile guide.
-const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly Modler compact. summary first: inspect_scene \
-{query:{kind:\"summary\"}} gives revision, identity, totals; named targets: scoped parts/faces \
-reads, never blanket full inspect_scene({}); summary selection has counts only, resolve selected ids with full read. \
-Workflow: blockout -> silhouette -> paint -> delivery. Prefer wrappers: create_part -> assemble, \
+const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly compact. summary first: inspect_scene \
+{query:{kind:\"summary\"}} gives revision/identity/totals; named targets: scoped parts/faces, not blanket full inspect_scene({}); summary selection has counts only, resolve selected ids via full read. \
+Workflow: blockout->silhouette->paint->delivery. Wrappers: create_part->assemble, \
 repeat, style_parts, build_assembly, render_preview, \
-inspect_object, review_model (text-only; visibilityChecks measure pixels; focusIds/detailPairs give coverage, span/overhang or coplanar warnings (not defects); includePreview:true adds preview); \
-apply_edits is advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
-revision, never retries. On stale-revision/uncertain writes reinspect, recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW \
-quaternions; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
-topic=query, topic=examples. Render early in two views; silhouette before surface detail; final contact and \
-appearance checks. Paint unmapped faces in one undoable batch: make-face-paintable then \
+inspect_object, review_model (text-only; visibilityChecks measure pixels; captureBaseline:true stores bounded fixed-framing baseline + baselineId/scope receipt; focusIds/detailPairs give coverage/span/overhang/coplanar warnings; includePreview:true adds preview); \
+apply_edits advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
+revision, never retries. On stale-revision/uncertain writes reinspect/recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW quats; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
+topic=query, topic=examples. Render early two views; silhouette before surface detail; final contact/appearance checks. Paint unmapped faces one undoable batch: make-face-paintable then \
 fill-face. unsaved projects: save/snapshot revision-pinned, no path. After \
-project-replaced/scene-reset use fresh summary (no cursor) or query-free full inspect_scene; \
-verify identity, reacquire revision. Keep reads/advice read-only.";
+project-replaced/scene-reset use fresh summary or query-free full inspect_scene; \
+verify identity/reacquire revision. Keep reads read-only.";
 
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
@@ -15124,6 +15137,8 @@ mod tests {
             "inspect_object",
             "review_model",
             "visibilityChecks",
+            "captureBaseline",
+            "baselineId",
             "focusIds/detailPairs",
             "text-only",
             "includePreview:true",
@@ -15175,6 +15190,8 @@ mod tests {
             "inspect_object",
             "review_model",
             "visibilitychecks",
+            "capturebaseline",
+            "baselineid",
             "focusids",
             "detailpairs",
             "text-only",
@@ -15683,6 +15700,7 @@ mod tests {
             .unwrap();
         for field in [
             "baseRevision",
+            "captureBaseline",
             "includePreview",
             "views",
             "gapTolerance",
@@ -15697,6 +15715,7 @@ mod tests {
                 "review_model missing {field}"
             );
         }
+        assert_eq!(review_props["captureBaseline"]["type"], json!("boolean"));
         assert_eq!(review_props["focusIds"]["maxItems"], json!(16));
         assert_eq!(review_props["detailPairs"]["maxItems"], json!(16));
         assert_eq!(

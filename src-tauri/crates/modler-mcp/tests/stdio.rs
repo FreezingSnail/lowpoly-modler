@@ -3493,6 +3493,149 @@ fn compact_review_model_visibility_hidden_and_restored_over_stdio_is_text_only()
 }
 
 #[test]
+fn compact_review_model_capture_baseline_returns_handle_and_scope_receipt_over_stdio() {
+    let arguments = json!({
+        "baseRevision": 7,
+        "captureBaseline": true,
+        "visibilityChecks": [{
+            "cameraId": "front-camera",
+            "targetIds": ["window"],
+            "clipId": "idle",
+            "frame": 0
+        }]
+    });
+    let mut client = McpClient::spawn_profile(
+        Some("transport-review-model-baseline.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let result = client.call_tool("review_model", arguments.clone());
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+    assert_eq!(result["content"][0]["type"], "text");
+    let summary = bounded_review_summary(&result);
+    let baseline_id = summary["baseline"]["baselineId"]
+        .as_str()
+        .expect("bounded review text carries the opaque baseline handle");
+    assert!(baseline_id.starts_with("bl-"));
+    assert_eq!(summary["baseline"]["captured"], true);
+    assert_eq!(summary["baseline"]["views"], 1);
+    assert_eq!(summary["baseline"]["targetIds"], json!(["window"]));
+    assert_eq!(summary["baseline"]["counts"]["triangleCount"], 36);
+    assert_eq!(summary["baseline"]["surface"]["mappedAreaFraction"], 0.25);
+    assert_eq!(summary["baseline"]["surface"]["normalMappedAreaFraction"], 0.125);
+
+    let value = &result["structuredContent"];
+    assert_eq!(value["facts"]["visibility"]["requested"], true);
+    let baseline = &value["baseline"];
+    assert_eq!(baseline["requested"], true);
+    assert_eq!(baseline["captured"], true);
+    assert_eq!(baseline["baselineId"], baseline_id);
+    assert_eq!(baseline["revision"], 7);
+    assert_eq!(baseline["generation"], "project#1.1.session.0");
+    assert_eq!(baseline["readOnly"], true);
+    assert_eq!(baseline["scope"]["targetIds"], json!(["window"]));
+    assert_eq!(baseline["targets"]["window"]["kind"], "part");
+    assert_eq!(
+        baseline["targets"]["window"]["memberPartIds"],
+        json!(["window"])
+    );
+    assert_eq!(baseline["scope"]["surface"]["measuredArea"], 12.0);
+    assert_eq!(baseline["scope"]["surface"]["mappedAreaFraction"], 0.25);
+    assert_eq!(
+        baseline["scope"]["surface"]["normalMappedAreaFraction"],
+        0.125
+    );
+    assert_eq!(baseline["views"].as_array().unwrap().len(), 1);
+    let view = &baseline["views"][0];
+    assert_eq!(view["camera"]["cameraId"], "front-camera");
+    assert_eq!(view["camera"]["clipId"], "idle");
+    assert_eq!(view["camera"]["frame"], 0);
+    assert_eq!(view["pose"]["clipId"], "idle");
+    assert_eq!(view["pose"]["frame"], 0);
+    assert_eq!(view["viewport"], json!({
+        "width": 128,
+        "height": 128,
+        "sampleWidth": 128,
+        "sampleHeight": 128,
+    }));
+    assert_eq!(view["cameraMatrices"]["viewMatrix"].as_array().unwrap().len(), 16);
+    assert_eq!(view["cameraMatrices"]["projectionMatrix"].as_array().unwrap().len(), 16);
+    assert_eq!(view["cameraMatrices"]["rasterProjection"], "orthographic");
+    assert_eq!(view["masksStored"], true);
+    assert_eq!(view["targets"]["window"]["status"], "occluded");
+    assert_eq!(view["targets"]["window"]["masksStored"], true);
+    assert!(view["targets"]["window"].get("masks").is_none());
+    assert_eq!(baseline["cache"]["maxBaselines"], 4);
+    assert_eq!(baseline["cache"]["ttlSeconds"], 1800);
+    assert_eq!(baseline["cache"]["maxBytes"], 8 * 1024 * 1024);
+    assert_eq!(baseline["cache"]["storedCount"], 1);
+
+    for invalid in [
+        json!({"baseRevision": 7, "captureBaseline": true}),
+        json!({
+            "baseRevision": 7,
+            "captureBaseline": true,
+            "visibilityChecks": [
+                {"view": "front", "targetIds": ["window"], "frame": 0},
+                {"view": "front", "targetIds": ["window"], "frame": 1},
+                {"view": "front", "targetIds": ["window"], "frame": 2},
+                {"view": "front", "targetIds": ["window"], "frame": 3}
+            ]
+        }),
+        json!({"baseRevision": 7, "captureBaseline": "yes", "visibilityChecks": [
+            {"view": "front", "targetIds": ["window"]}
+        ]}),
+    ] {
+        let rejected = client.call_tool("review_model", invalid);
+        assert_eq!(rejected["isError"], true);
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
+        assert_eq!(
+            rejected["structuredContent"]["details"]["path"],
+            "captureBaseline"
+        );
+        assert!(rejected["structuredContent"]["details"]["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("Capture a fresh baseline"));
+    }
+    client.finish();
+
+    // Unsupported native measurements keep ordinary review available.
+    let mut unsupported = McpClient::spawn_profile(
+        Some("transport-review-model-baseline-unsupported.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    unsupported.initialize();
+    let degraded = unsupported.call_tool("review_model", arguments);
+    assert_eq!(degraded["isError"], false);
+    assert_eq!(degraded["content"].as_array().unwrap().len(), 1);
+    let degraded_summary = bounded_review_summary(&degraded);
+    assert_eq!(degraded_summary["baseline"]["captured"], false);
+    assert_eq!(
+        degraded_summary["baseline"]["reason"],
+        "unsupported-measurement"
+    );
+    assert_eq!(degraded_summary["coverage"]["visibility"], "complete");
+    let degraded_value = &degraded["structuredContent"];
+    assert_eq!(degraded_value["facts"]["visibility"]["requested"], true);
+    assert_eq!(degraded_value["baseline"]["requested"], true);
+    assert_eq!(degraded_value["baseline"]["captured"], false);
+    assert_eq!(
+        degraded_value["baseline"]["reason"],
+        "unsupported-measurement"
+    );
+    assert!(degraded_value["baseline"].get("baselineId").is_none());
+    assert!(degraded_value["baseline"]["guidance"]
+        .as_str()
+        .unwrap()
+        .contains("Capture a fresh baseline"));
+    unsupported.finish();
+}
+
+#[test]
 fn compact_review_model_focus_and_detail_pairs_over_stdio_are_bounded_and_caveated() {
     let mut client = McpClient::spawn_profile(
         Some("transport-review-model-focus.json"),
@@ -4095,12 +4238,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 19_035);
-    assert_eq!(tools_bytes["blockout"], 35_526);
-    assert_eq!(tools_bytes["geometry"], 46_177);
-    assert_eq!(tools_bytes["surface"], 28_980);
-    assert_eq!(tools_bytes["animation"], 20_881);
-    assert_eq!(tools_bytes["reviewer"], 17_288);
+    assert_eq!(tools_bytes["director"], 19_857);
+    assert_eq!(tools_bytes["blockout"], 36_348);
+    assert_eq!(tools_bytes["geometry"], 46_999);
+    assert_eq!(tools_bytes["surface"], 29_802);
+    assert_eq!(tools_bytes["animation"], 21_703);
+    assert_eq!(tools_bytes["reviewer"], 18_110);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),

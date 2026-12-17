@@ -1040,6 +1040,11 @@ function renderSceneSchema() {
       previewBatch: { type: 'object' },
       isolateNodeIds: stringList(),
       visiblePixelTargets: stringList({ maxItems: 16 }),
+      visiblePixelMasks: {
+        type: 'boolean',
+        description:
+          'With visiblePixelTargets (or alone for the scene mask), return bit-packed scene/visible/silhouette ID masks and baseline metrics (membership, counts, mapped/normal-mapped world surface fractions) in visiblePixels/baselineMetrics. Incompatible with views/frames.',
+      },
       views: {
         type: 'array',
         items: { type: 'object' },
@@ -1304,6 +1309,12 @@ function reviewModelSchema() {
         description:
           'Revision pin from inspect_scene; every query and the optional preview must match it.',
       }),
+      captureBaseline: {
+        type: 'boolean',
+        default: false,
+        description:
+          'Capture an immutable fixed-framing baseline (1-3 views from visibilityChecks, up to 16 targets per view) in a generation-scoped in-memory cache (max 4, 30 min TTL, 8 MiB, oldest eviction; expires on helper restart, revocation or project replacement) and return an opaque baselineId plus scope receipt. Read-only: never edits or changes selection/playhead/history/revision.',
+      },
       includePreview: {
         type: 'boolean',
         default: false,
@@ -1442,7 +1453,7 @@ function reviewModelToolSchema() {
     review_model: {
       title: 'Review model measurements and findings',
       description:
-        'Read-only review combining bounds, contact, intersections, geometry, materials and parts reads. Text-only; includePreview:true adds one preview. visibilityChecks measure <=3 views (16 ids); focusIds prioritize parts with coverage reasons; detailPairs measure span/overhang or near-coplanar candidates (warnings, not defect proof). Reports dimensions, findings, coverage, caveats, ids, next actions; never edits.',
+        'Read-only review of bounds, contact, intersections, geometry, materials and parts. Text-only; includePreview:true adds a preview; captureBaseline:true stores a bounded in-memory fixed-framing baseline (1-3 visibilityChecks views, opaque baselineId + scope receipt). visibilityChecks measure <=3 views (16 ids); focusIds/detailPairs give coverage, span/overhang or coplanar warnings (not defects); never edits.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1468,7 +1479,7 @@ function compactToolSchemas(commandTypes) {
     },
     render_scene: {
       description:
-        'Read-only render of the committed project at a pinned baseRevision: one PNG image block plus structured {ok,revision,width,height}. Core camera, clip sampling, framing and preview fields are inline.',
+        'Read-only render of the committed project at a pinned baseRevision: one PNG image block plus structured {ok,revision,width,height}. Core camera, clip sampling, framing, preview and visiblePixelTargets/visiblePixelMasks (masks + baselineMetrics) fields are inline.',
       inputSchema: renderSceneSchema(),
     },
     export_scene: {

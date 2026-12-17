@@ -484,6 +484,7 @@ describe('MCP scene tool schema', () => {
       'previewBatch',
       'isolateNodeIds',
       'visiblePixelTargets',
+      'visiblePixelMasks',
       'views',
       'columns',
       'frames',
@@ -626,6 +627,13 @@ describe('MCP scene tool schema', () => {
     expect(
       object(object(properties.visiblePixelTargets).items),
     ).toMatchObject({ type: 'string', minLength: 1, pattern: '\\S' })
+    expect(object(properties.visiblePixelMasks)).toMatchObject({
+      type: 'boolean',
+    })
+    expect(object(properties.visiblePixelMasks).description).toContain(
+      'baselineMetrics',
+    )
+    expect(render.description).toContain('visiblePixelMasks')
     expect(render.description).toContain('previewBatch')
     expect(render.description).toContain('cameraId')
     expect(object(properties.ditheredLighting)).toMatchObject({ type: 'boolean' })
