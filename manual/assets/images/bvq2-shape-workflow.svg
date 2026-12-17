@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" role="img" aria-labelledby="t d">
+  <title id="t">Shape mode: Faces and Edit Points</title>
+  <desc id="d">Two Shape-mode submodes. Faces mode selects one face or Shift-clicks additional faces on the same part, then offers Pull Face by dragging the amber arrow, Join Faces, Auto-Join on Pull, Smooth and Flat Shading, Inset Face, Cut Face, Shrink Face and Grow Face. Edit Points mode clicks corners to select and drags X/Y/Z handles to move them, and offers Edge Length and Bevel Edge. Linear sync notes animation Close Loop is not a Shape operation.</desc>
+  <rect width="960" height="440" fill="#fbf7ea"/>
+  <style>
+    .h{font:700 15px Verdana,Tahoma,sans-serif;fill:#151c28}
+    .s{font:10.5px Verdana,Tahoma,sans-serif;fill:#454036}
+    .m{font:10px "Lucida Console",Menlo,monospace;fill:#151c28}
+    .box{fill:#f3ead2;stroke:#151c28;stroke-width:2}
+    .head{fill:#151c28}
+    .w{font:700 11px Verdana,Tahoma,sans-serif;fill:#f3ead2}
+    .amber{fill:#ffb547;stroke:#151c28;stroke-width:1.5}
+  </style>
+  <text x="24" y="32" class="h">Shape mode: two submodes, one face or edge at a time</text>
+  <rect x="24" y="54" width="446" height="362" rx="4" class="box"/>
+  <rect x="24" y="54" width="446" height="30" class="head"/>
+  <text x="38" y="74" class="w">Faces (default Shape mode)</text>
+  <text x="40" y="106" class="s">Click a face to select it; Shift-click adds or removes faces on the same part.</text>
+  <text x="40" y="124" class="s">Hover previews a face; click empty space clears the face selection.</text>
+  <rect x="40" y="140" width="414" height="30" class="amber"/>
+  <text x="52" y="160" class="m">Drag the amber Pull arrow → Pull Face (+ Auto-Join on Pull)</text>
+  <text x="40" y="194" class="m">Join Faces</text><text x="136" y="194" class="s">merge 2+ connected coplanar faces on the same part</text>
+  <text x="40" y="218" class="m">Shrink Face / Grow Face</text><text x="206" y="218" class="s">one face: ×0.85 / ×1.18 about its centre</text>
+  <text x="40" y="242" class="m">Inset Face</text><text x="136" y="242" class="s">one convex planar face: 25% border; centre stays selected</text>
+  <text x="40" y="266" class="m">Cut Face</text><text x="136" y="266" class="s">one convex quad: Direction 1/2, Position % 5–95, Apply/Cancel</text>
+  <text x="40" y="290" class="m">Smooth / Flat Shading</text><text x="196" y="290" class="s">selected faces, or whole part with no face selection</text>
+  <text x="40" y="314" class="s">Smooth blends across shallow shared edges (≤ 60°); Flat restores geometric normals.</text>
+  <text x="40" y="338" class="s">Locked parts disable the dock buttons and explain the block in the status line.</text>
+  <text x="40" y="362" class="s">Escape cancels an open Cut Face or Bevel Edge preview before Apply.</text>
+  <text x="40" y="390" class="s">Close Loop is an Animate timeline action, not a Shape tool.</text>
+  <rect x="490" y="54" width="446" height="362" rx="4" class="box"/>
+  <rect x="490" y="54" width="446" height="30" class="head"/>
+  <text x="504" y="74" class="w">Edit Points (click Edit Points in the Shape dock)</text>
+  <text x="506" y="106" class="s">Corner buttons appear; click corners to add/remove (Shift-click also works).</text>
+  <text x="506" y="124" class="s">Drag the X, Y or Z handle to move selected corners; Snap applies.</text>
+  <text x="506" y="142" class="s">Occluded corners disable handles so points cannot move behind the surface.</text>
+  <rect x="506" y="158" width="414" height="30" class="amber"/>
+  <text x="518" y="178" class="m">Edge Length: select exactly two points on one edge</text>
+  <text x="506" y="212" class="s">Enter a positive part-local length and press Enter or Apply. The edge resizes about</text>
+  <text x="506" y="230" class="s">its midpoint; opposite geometry stays put and the selection is kept.</text>
+  <text x="506" y="258" class="m">Bevel Edge: exactly two points on one convex edge</text>
+  <text x="506" y="278" class="s">Open the preview, type Width, pick Segments 1 / 2 / 3, then Apply. The new strip</text>
+  <text x="506" y="296" class="s">faces are selected and the dock returns to Faces; Cancel or Esc restores the mesh.</text>
+  <text x="506" y="326" class="s">Edit Points is cleared when you leave Shape mode or click Edit Points again.</text>
+  <text x="506" y="350" class="s">Selection and previews are pinned to the committed revision: an undo, project</text>
+  <text x="506" y="368" class="s">change, selection change or lock cancels a pending Cut/Bevel preview.</text>
+  <text x="506" y="392" class="s">Status line always explains the current operation or the block reason.</text>
+</svg>

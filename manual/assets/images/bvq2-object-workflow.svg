@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" role="img" aria-labelledby="t d">
+  <title id="t">Object mode tools and operations</title>
+  <desc id="d">Object mode card map: transforms with Move, Rotate and Resize tools plus numeric position and rotation fields; hierarchy with Group, Animate Rig pivots, Attach to Pivot and Detach; copies with Duplicate, Mirror X/Y/Z and Link copy; cleanup with Hide, Lock, Rename, Drop to Ground, Align, Join Parts, Weld and Simplify Model; checks with Check Selected and Check Scene intersections. Most actions create one undo step and respect locks.</desc>
+  <rect width="960" height="440" fill="#fbf7ea"/>
+  <style>
+    .h{font:700 15px Verdana,Tahoma,sans-serif;fill:#151c28}
+    .s{font:10.5px Verdana,Tahoma,sans-serif;fill:#454036}
+    .m{font:10px "Lucida Console",Menlo,monospace;fill:#151c28}
+    .box{fill:#f3ead2;stroke:#151c28;stroke-width:2}
+    .head{fill:#151c28}
+    .w{font:700 11px Verdana,Tahoma,sans-serif;fill:#f3ead2}
+  </style>
+  <text x="24" y="32" class="h">Object mode operations at a glance</text>
+  <rect x="24" y="54" width="290" height="176" rx="4" class="box"/>
+  <rect x="24" y="54" width="290" height="28" class="head"/><text x="36" y="73" class="w">Transform</text>
+  <text x="36" y="102" class="m">Move (1) · Rotate (2) · Resize (3)</text>
+  <text x="36" y="124" class="s">One target, group, or 2+ selected parts (shared centre).</text>
+  <text x="36" y="144" class="s">Transform fields (one part): Pos m / Rot ° X Y Z.</text>
+  <text x="36" y="164" class="s">Enter or blur commits; Esc restores the previous value.</text>
+  <text x="36" y="184" class="s">Snap applies moves, rotations, resizes and pivots.</text>
+  <text x="36" y="204" class="s">Esc cancels an active drag; Cmd/Ctrl+Z undoes one step.</text>
+  <rect x="334" y="54" width="290" height="176" rx="4" class="box"/>
+  <rect x="334" y="54" width="290" height="28" class="head"/><text x="346" y="73" class="w">Hierarchy and pivots</text>
+  <text x="346" y="102" class="m">Group (2+ sibling parts)</text>
+  <text x="346" y="122" class="s">Group pivot lands at the selection centre.</text>
+  <text x="346" y="142" class="m">Animate ▸ Rig</text>
+  <text x="346" y="162" class="s">Add Pivot · Set Pivot · Attach to Pivot · Detach</text>
+  <text x="346" y="182" class="s">Preserve motion on attach/detach checkbox.</text>
+  <text x="346" y="202" class="s">Selecting a group shows Move; Move moves the whole subtree.</text>
+  <rect x="644" y="54" width="292" height="176" rx="4" class="box"/>
+  <rect x="644" y="54" width="292" height="28" class="head"/><text x="656" y="73" class="w">Copies</text>
+  <text x="656" y="102" class="m">Duplicate · Mirror X / Y / Z</text>
+  <text x="656" y="122" class="s">Operate on the primary part; fresh ids and independent paint.</text>
+  <text x="656" y="142" class="m">Link copy (selected group row)</text>
+  <text x="656" y="162" class="s">Copies group at source +2 m on X and links to source.</text>
+  <text x="656" y="182" class="s">Linked copy: Detach · Refresh · Source · material override.</text>
+  <text x="656" y="202" class="s">Paint copy-local markings live in Paint mode.</text>
+  <rect x="24" y="250" width="600" height="164" rx="4" class="box"/>
+  <rect x="24" y="250" width="600" height="28" class="head"/><text x="36" y="269" class="w">Cleanup and checks</text>
+  <text x="36" y="298" class="m">Rename · Drop to Ground · Duplicate · Delete</text>
+  <text x="36" y="318" class="s">Hide / Show and Lock / Unlock are per-row, session-only flags.</text>
+  <text x="36" y="338" class="m">Join Parts (merge meshes, paint stays on faces)</text>
+  <text x="36" y="358" class="m">Weld (fused solid exterior, worker; Cancel Weld)</text>
+  <text x="36" y="378" class="m">Simplify Model (global toolbar; preview, geometry apply, sheet pack)</text>
+  <text x="36" y="398" class="m">Intersections: Check Selected / Check Scene · Focus pair</text>
+  <rect x="644" y="250" width="292" height="164" rx="4" class="box"/>
+  <rect x="644" y="250" width="292" height="28" class="head"/><text x="656" y="269" class="w">Guards</text>
+  <text x="656" y="298" class="s">Locked or hidden parts reject edits with a status reason.</text>
+  <text x="656" y="318" class="s">Group transforms block if any descendant is locked.</text>
+  <text x="656" y="338" class="s">Join/Weld need sibling unlocked parts with no direct keys.</text>
+  <text x="656" y="358" class="s">Every successful action is one undo step.</text>
+  <text x="656" y="378" class="s">Status reason stays visible in the sidebar and footer.</text>
+</svg>

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-labelledby="t d">
+  <title id="t">Project and recovery flow</title>
+  <desc id="d">Diagram of project states: a clean saved project becomes dirty after an edit and shows Unsaved. Save downloads or writes a .lowpoly and returns to clean. Opening or starting a new session while dirty opens the Unsaved changes dialog with Save, Discard changes and Cancel. While dirty, a recovery snapshot is kept in browser storage; reloading restores it with a Recovered unsaved project banner and Discard recovery button. Undo can return to the saved baseline and clear dirty state.</desc>
+  <rect width="960" height="420" fill="#fbf7ea"/>
+  <style>
+    .h{font:700 16px Verdana,Tahoma,sans-serif;fill:#151c28}
+    .s{font:11px Verdana,Tahoma,sans-serif;fill:#454036}
+    .m{font:10.5px "Lucida Console",Menlo,monospace;fill:#151c28}
+    .box{fill:#f3ead2;stroke:#151c28;stroke-width:2}
+    .warn{fill:#fbf0d7;stroke:#b9770b;stroke-width:2}
+    .blue{fill:#eef4f7;stroke:#2a7ea8;stroke-width:2}
+    .arr{stroke:#151c28;stroke-width:2;fill:none;marker-end:url(#a)}
+    .arr2{stroke:#b9770b;stroke-width:2;fill:none;stroke-dasharray:5 4;marker-end:url(#b)}
+  </style>
+  <defs>
+    <marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#151c28"/></marker>
+    <marker id="b" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#b9770b"/></marker>
+  </defs>
+  <text x="24" y="32" class="h">Save state, replacement guard and recovery</text>
+  <rect x="24" y="64" width="190" height="66" rx="4" class="blue"/>
+  <text x="40" y="90" class="h">Saved</text>
+  <text x="40" y="110" class="m">titlebar: Saved</text>
+  <rect x="310" y="64" width="210" height="66" rx="4" class="box"/>
+  <text x="326" y="90" class="h">Unsaved changes</text>
+  <text x="326" y="110" class="m">titlebar: ● Unsaved</text>
+  <path d="M214 90 H302" class="arr"/>
+  <text x="228" y="82" class="s">edit / undo away</text>
+  <path d="M310 116 C250 150 220 150 190 132" class="arr"/>
+  <text x="196" y="152" class="s">undo back to saved baseline</text>
+  <rect x="610" y="60" width="320" height="76" rx="4" class="warn"/>
+  <text x="626" y="84" class="h">Unsaved changes dialog</text>
+  <text x="626" y="104" class="s">Appears for Open / New Session while dirty.</text>
+  <text x="626" y="122" class="m">Save · Discard changes · Cancel</text>
+  <path d="M520 97 H602" class="arr"/>
+  <path d="M560 136 H610" class="arr2"/>
+  <rect x="310" y="168" width="210" height="84" rx="4" class="box"/>
+  <text x="326" y="192" class="h">Save</text>
+  <text x="326" y="212" class="s">Browser downloads a new</text>
+  <text x="326" y="228" class="s">.lowpoly file. Desktop uses</text>
+  <text x="326" y="244" class="s">a native dialog / active file.</text>
+  <path d="M415 168 V138" class="arr"/>
+  <rect x="24" y="168" width="190" height="84" rx="4" class="blue"/>
+  <text x="40" y="192" class="h">Unsaved recovery</text>
+  <text x="40" y="212" class="s">Dirty state mirrored to</text>
+  <text x="40" y="228" class="s">browser localStorage while</text>
+  <text x="40" y="244" class="s">dirty; cleared on save/replace.</text>
+  <path d="M310 208 H222" class="arr"/>
+  <text x="232" y="198" class="s">dirty write</text>
+  <rect x="24" y="292" width="270" height="92" rx="4" class="warn"/>
+  <text x="40" y="316" class="h">Reload or renderer restart</text>
+  <text x="40" y="337" class="s">Recovered project loads with banner:</text>
+  <text x="40" y="355" class="m">Recovered unsaved project</text>
+  <text x="40" y="373" class="m">[Discard recovery]</text>
+  <path d="M140 252 V284" class="arr2"/>
+  <rect x="360" y="292" width="570" height="92" rx="4" class="box"/>
+  <text x="376" y="316" class="h">While unsaved</text>
+  <text x="376" y="337" class="s">Undo (Cmd/Ctrl+Z) and Redo (Cmd/Ctrl+Shift+Z) each walk one committed edit; the toolbar buttons mirror them.</text>
+  <text x="376" y="355" class="s">Discard recovery starts a fresh empty Untitled project and clears the stored snapshot.</text>
+  <text x="376" y="373" class="s">Undo history is not stored in the recovery snapshot.</text>
+</svg>

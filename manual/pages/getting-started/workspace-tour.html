@@ -1,0 +1,144 @@
+<!--
+title: Workspace tour
+description: Tour the titlebar, toolbar groups, viewport, Parts sidebar, contextual panels, timeline, Agent sidebar differences and status feedback in Lowpoly Modler.
+section: getting-started
+order: 20
+-->
+<h1>Workspace tour</h1>
+<p class="lede">The editor has one titlebar, one toolbar, a large 3D viewport on the left and a resizable sidebar on the right. What appears in the sidebar changes with the active mode and selection.</p>
+
+<figure>
+  <img src="assets/images/bvq2-workspace.webp" alt="Current Lowpoly Modler workspace with a selected box, toolbar groups, colour-coded move gizmo, Parts sidebar with Transform and Tools panels, and the status footer" width="1024" height="525" loading="lazy" decoding="async">
+  <figcaption>The current build with one box selected in Object mode. The Transform panel is open under the Parts row; the Tools panel follows below.</figcaption>
+</figure>
+
+<img src="assets/images/bvq2-workspace-map.svg" alt="Annotated map of the workspace regions: titlebar save state, project file toolbar, transform and Snap controls, edit modes, view and history, the 3D viewport, Parts navigation and contextual panels, Tools and the persistent footer" width="960" height="520" loading="lazy" decoding="async">
+
+<h2>Titlebar and save state</h2>
+<p>The dark titlebar contains the <strong>Lowpoly Modler</strong> brand and the project name, followed by the save state. A clean project reads <strong>Saved</strong>; an edited project shows <strong>● Unsaved</strong>; while a save is running the chip reads <strong>Saving…</strong>. A long-running job adds an active-operation chip such as <strong>Saving project…</strong>, <strong>Importing model…</strong>, <strong>Exporting…</strong> or <strong>Welding parts…</strong>. Failures and cancellations show <strong>Error</strong> or <strong>Cancelled</strong> there as well. At the far right, the status LED is labelled <strong>WebGL</strong> in the browser or <strong>Desktop</strong> in the Tauri shell.</p>
+
+<h2>Toolbar groups</h2>
+<p>The toolbar below the titlebar is divided into labelled groups, left to right.</p>
+<table>
+  <thead>
+    <tr><th scope="col">Group</th><th scope="col">Controls</th><th scope="col">What they do</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Project files</td>
+      <td><strong>New Session</strong>, <strong>Open</strong>, <strong>Import Model</strong>, <strong>Simplify on Import</strong> checkbox, <strong>Save</strong>, <strong>Export</strong> disclosure (<strong>Export GLB</strong>, <strong>Export Sprite Sheet</strong>, <strong>Export GIF</strong>), <strong>Simplify Model</strong></td>
+      <td>Project lifecycle, glTF/GLB import, exports and the global seam/sheet simplifier. See <a href="getting-started/projects/">Projects, saving and recovery</a>, <a href="import-export/">Import, export and formats</a> and <a href="modeling/object-mode/">Object mode tools</a>.</td>
+    </tr>
+    <tr>
+      <td>Transform and Snap</td>
+      <td><strong>Move</strong>, <strong>Rotate</strong>, <strong>Resize</strong>, <strong>Snap</strong>, and the <strong>Snap Settings</strong> fields <strong>Dist m</strong>, <strong>Angle °</strong>, <strong>Scale %</strong> with <strong>Defaults</strong></td>
+      <td>Choose the active gizmo tool and control snapping for transforms, pivots and Shape drags. Defaults are 0.25 m, 15° and 10%.</td>
+    </tr>
+    <tr>
+      <td>Edit modes</td>
+      <td><strong>Object</strong>, <strong>Shape</strong> <kbd>4</kbd>, <strong>Paint</strong> <kbd>5</kbd>, <strong>Animate</strong> <kbd>6</kbd></td>
+      <td>Switch workspace modes. See the mode table below and the dedicated modelling and paint chapters.</td>
+    </tr>
+    <tr>
+      <td>View and history</td>
+      <td><strong>Undo</strong>, <strong>Redo</strong>, <strong>Antialias</strong>, <strong>Outlines</strong>, <strong>Background</strong>, <strong>Light</strong>, <strong>View</strong> (<strong>3D</strong>, <strong>Front</strong>, <strong>Side</strong>, <strong>Top</strong>), <strong>Saved camera…</strong> picker with <strong>Manage</strong>, <strong>Pan</strong>, <strong>Frame Selection</strong>, <strong>Frame Scene</strong></td>
+      <td>History, display toggles, lighting/background shortcuts, camera views and framing. Lighting and presentation are covered in <a href="lighting-cameras/">Lighting, cameras and presentation</a>.</td>
+    </tr>
+    <tr>
+      <td>Paint tools</td>
+      <td><strong>Color</strong> / <strong>Height</strong> channel, colour picker or height slider, <strong>Pencil</strong>, <strong>Eraser</strong>, <strong>Make paintable</strong>, <strong>Fill Face</strong>, <strong>Line</strong>, <strong>Rectangle</strong>, <strong>Eyedropper</strong>, <strong>Brush size</strong>, <strong>Texture size</strong> and the external-app panel</td>
+      <td>Only shown in Paint mode. Full painting behaviour is covered in <a href="paint-textures/">Paint and textures</a>.</td>
+    </tr>
+  </tbody>
+</table>
+<p>The <strong>Simplify Model</strong> button is available in every mode; its preview and apply steps are described in <a href="modeling/object-mode/">Object mode tools</a>. The Export disclosure remembers no open state between reloads; open it with click or <kbd>Enter</kbd> on its summary. <strong>Export</strong> buttons open their own dialogs and are detailed in <a href="import-export/">Import, export and formats</a>.</p>
+
+<h2>The four workspace modes</h2>
+<table>
+  <thead>
+    <tr><th scope="col">Mode</th><th scope="col">Key</th><th scope="col">What it edits</th><th scope="col">Sidebar context</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Object</td>
+      <td><kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd> return to Object while choosing Move, Rotate or Resize</td>
+      <td>Parts, groups, pivots, hierarchy, copies, join/weld/simplify and checks</td>
+      <td>Transform fields for one part, Tools, Socket docking when sockets exist, Checkpoints, Normal bake</td>
+    </tr>
+    <tr>
+      <td>Shape</td>
+      <td><kbd>4</kbd></td>
+      <td>Faces, edges and corners of one part</td>
+      <td>Shape dock with <strong>Faces</strong> or <strong>Edit Points</strong> operations</td>
+    </tr>
+    <tr>
+      <td>Paint</td>
+      <td><kbd>5</kbd></td>
+      <td>Pixel colours, height, UV/paintability and linked-copy paint</td>
+      <td>Paint toolbar plus linked-copy paint panel when relevant</td>
+    </tr>
+    <tr>
+      <td>Animate</td>
+      <td><kbd>6</kbd></td>
+      <td>Rig pivots and keyframed clip poses</td>
+      <td>Rig panel and Timeline</td>
+    </tr>
+  </tbody>
+</table>
+<p>Clicking the active <strong>Shape</strong>, <strong>Paint</strong> or <strong>Animate</strong> button returns to Object mode and restores the rest pose; clicking <strong>Object</strong> also returns from any other mode. Pressing <kbd>4</kbd>, <kbd>5</kbd> or <kbd>6</kbd> while already in that mode keeps the mode active and says so in the status line instead of cycling back. The Shape dock, Rig/Timeline and paint panels are described in <a href="modeling/shape-mode/">Shape mode editing</a>, <a href="animation/">Animation</a> and <a href="paint-textures/">Paint and textures</a>.</p>
+
+<h2>Viewport and viewport help</h2>
+<p>The viewport fills the left side of the workspace and hosts the perspective/orthographic camera, the ground grid, the sun/light overlay and selection outlines. A <strong>?</strong> button in the bottom-right opens <strong>Viewport help</strong>, which shows the current context hint, the shortcut list (<kbd>1</kbd> Move, <kbd>2</kbd> Rotate, <kbd>3</kbd> Resize, <kbd>4</kbd> Shape, <kbd>5</kbd> Paint, <kbd>6</kbd> Animate, <kbd>⌘/Ctrl+Z</kbd> Undo, <kbd>Esc</kbd> cancel a Shape drag) and notes that <kbd>Tab</kbd> moves through toolbar, Parts, Shape tools and help while number keys are ignored in fields and drags. Camera manipulation is covered in <a href="getting-started/navigation-selection/">Camera, views and selection</a>.</p>
+
+<h2>Parts sidebar</h2>
+<p>The sidebar starts with the <strong>Parts</strong> heading and an <strong>Add</strong> button. Beneath it, the navigation row holds <strong>Find</strong> with its <strong>Search parts</strong> field, a <strong>Reveal</strong> button, a <strong>Restore</strong> button and the part count (or filtered count such as <strong>3 of 8</strong>). The next row holds the visibility filters <strong>Selected (n)</strong>, <strong>Hidden (n)</strong> and <strong>Locked (n)</strong>, followed by the target line showing the selection count, group state when relevant, and <strong>Target: name · path</strong>.</p>
+<ul>
+  <li><strong>Search and filters:</strong> typing in <strong>Find</strong> narrows the tree to matching names and expands matching branches. The search field shows a <strong>Clear</strong> button while non-empty; <kbd>Esc</kbd> also clears it. Filters can be combined; the count shows <strong>visible of total</strong>. Clearing both search and filters restores your previous group collapse state. <strong>Reveal</strong> temporarily forces the selected target's path visible and scrolls it into view without deleting the active filter.</li>
+  <li><strong>Rows and groups:</strong> group rows have a disclosure triangle, the group name, descendant part count, and badges such as <strong>Recipe</strong> or <strong>Linked · current</strong>. Part rows show a swatch, name, and <strong>Hidden</strong> / <strong>Locked</strong> badges. Every part row has <strong>Hide</strong>/<strong>Show</strong> and <strong>Lock</strong>/<strong>Unlock</strong> buttons at its right edge. Group rows are keyboard navigable with <kbd>ArrowUp</kbd>, <kbd>ArrowDown</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> and <kbd>ArrowLeft</kbd>/<kbd>ArrowRight</kbd> to collapse or expand; <kbd>Shift</kbd>+row click selects a range.</li>
+  <li><strong>Selection actions:</strong> with two or more parts selected, a row appears above the panels with <strong>Hide</strong>, <strong>Group</strong> and the Join/Weld panel. <strong>Hide</strong> hides the selected subset and <strong>Restore (n)</strong> later brings that exact subset back; <strong>Group</strong> groups sibling parts. See <a href="modeling/object-mode/">Object mode tools</a>.</li>
+  <li><strong>Resizing:</strong> drag the vertical divider at the sidebar's left edge to widen or narrow the sidebar; the keyboard can also adjust the divider, and <kbd>Esc</kbd> cancels an active drag.</li>
+</ul>
+
+<h2>Contextual panels and Tools</h2>
+<p>The <strong>Bake detail into normals</strong> panel (aria-label <strong>Normal bake</strong>) sits below the selection area in every mode, with <strong>Sources = selection</strong>, <strong>Receivers = selection</strong>, part checkboxes, <strong>Projection distance</strong>, <strong>Normal strength</strong>, <strong>Replace existing normal layer</strong> and <strong>Preview bake</strong>. Its workflow belongs to <a href="normal-relief/">Normal maps and relief</a>.</p>
+<ul>
+  <li><strong>Select one part in Object mode:</strong> a collapsed <strong>Transform</strong> section appears above Tools. Its heading tag reads <strong>Scene</strong> or <strong>Parent</strong>; expanding it shows the frame note (<strong>Scene · metres / degrees · XYZ Euler</strong> or <strong>Parent: group name · metres / degrees · XYZ Euler</strong>), then <strong>Pos m</strong> and <strong>Rot °</strong> numeric fields for X, Y and Z. Rotations display fixed XYZ Euler angles even though the document stores quaternions. There is no numeric scale row; use the Resize gizmo.</li>
+  <li><strong>Select a group in Object mode:</strong> the Transform section is replaced by the group's row controls (<strong>Move</strong> and <strong>Link copy</strong>) and a status hint that Shape and Paint still target individual parts.</li>
+  <li><strong>Shape mode:</strong> the <strong>Shape tools</strong> dock (status line, action buttons and inline Cut/Bevel/Edge Length controls) appears in the sidebar. See <a href="modeling/shape-mode/">Shape mode editing</a>.</li>
+  <li><strong>Paint mode:</strong> when the selected face or part is a linked copy, the <strong>Linked copy paint</strong> panel appears in the sidebar. See <a href="paint-textures/">Paint and textures</a>.</li>
+  <li><strong>Animate mode:</strong> the <strong>Rig</strong> panel and <strong>Timeline</strong> replace the Transform section. See <a href="animation/">Animation</a>.</li>
+  <li><strong>Tools:</strong> the <strong>Tools</strong> heading shows the active tool and snap readout (for example <strong>Move · Snap 0.25 m · 15° · 10%</strong>) or <strong>Snap off</strong>. The action grids are <strong>Rename</strong>, <strong>Drop to Ground</strong>, <strong>Duplicate</strong>, <strong>Delete</strong>; <strong>Intersections</strong> with <strong>Check Selected</strong> / <strong>Check Scene</strong>; <strong>Mirror</strong> with <strong>X</strong>, <strong>Y</strong>, <strong>Z</strong>; and <strong>Align</strong> with <strong>X</strong>, <strong>Y</strong>, <strong>Z</strong> (the label becomes <strong>Align to name</strong> when two or more parts are selected). A <strong>Socket docking</strong> panel appears here once the project contains socket groups; see <a href="modeling/procedural-tools/">Procedural tools</a>.</li>
+  <li><strong>Checkpoints:</strong> session-only named snapshots with a <strong>Stage name</strong> field, <strong>Create</strong> button, capacity readout such as <strong>0 of 16 used</strong>, and per-entry revision number with <strong>Restore</strong> / <strong>Remove</strong>. They are cleared when another project opens and are not saved in the project. Details are in <a href="getting-started/projects/">Projects, saving and recovery</a>.</li>
+</ul>
+
+<h2>Agent sidebar: web and desktop</h2>
+<p>In the browser, the sidebar has no tabs. At the bottom, below the Parts panels, is the <strong>Agent bridge</strong> panel with a <strong>Loopback URL</strong> field, <strong>Connect</strong> / <strong>Disconnect</strong>, <strong>New code</strong>, <strong>Copy</strong>, <strong>Revoke client</strong> and status values such as <strong>Offline</strong>, <strong>Connecting</strong>, <strong>Connected · waiting</strong> or <strong>Agent paired</strong>. Its hint reads <strong>No companion? Use window.lowpolyEditorApi in the browser console.</strong></p>
+<p>In the desktop shell, a tab strip appears at the top of the sidebar with <strong>Parts</strong> and <strong>Agent</strong> tabs. The <strong>Agent</strong> tab carries a count badge when an agent request needs attention, and hosts <strong>Project access</strong> (connected client, <strong>Disconnect</strong>, <strong>External agent setup</strong> with <strong>Copy setup</strong> and configuration JSON) plus <strong>Agent session</strong>. Both tab bodies stay mounted, so switching tabs preserves the Parts scroll position and the agent session. Arrow keys, <kbd>Home</kbd> and <kbd>End</kbd> move between tabs. Setup steps are in <a href="desktop-automation/">Desktop and automation</a>.</p>
+
+<h2>Timeline</h2>
+<p>The Timeline appears only in Animate mode. Its header holds the clip name field (placeholder <strong>New clip</strong>) and <strong>Add Clip</strong>, the active clip name field with <strong>Rename Clip</strong> and <strong>Delete Clip</strong>, then transport controls: <strong>Play</strong>/<strong>Pause</strong>, <strong>Loop</strong>, <strong>Auto Key</strong>, <strong>Vertex Snap</strong>, the current <strong>FRAME</strong> field, <strong>LENGTH</strong> field, target and scale readouts, <strong>Add Keyframe</strong>, <strong>Delete Key</strong>, <strong>MOVE TO</strong> frame field and <strong>Move Key</strong>. A ruler and one row per keyed target sit below. With no clip the panel says <strong>No clips</strong> and <strong>Add a clip to start. Keys save the selected part or pivot at the current frame.</strong> Keyframing, playback and loop closure are covered in <a href="animation/">Animation</a>.</p>
+
+<h2>Status and operation feedback</h2>
+<ul>
+  <li><strong>Sidebar status line:</strong> the latest operation or refusal appears above the footer inside the sidebar, and as a pinned outcome beside <strong>Join Parts</strong> and <strong>Weld</strong> when those actions run. Messages are role <code>status</code> for normal updates and <code>alert</code> for errors and cancellations.</li>
+  <li><strong>Footer:</strong> the persistent footer shows the current operation message and state word (<strong>Ready</strong>, <strong>Working</strong>, <strong>Error</strong> or <strong>Cancelled</strong>), then the part count, selection readout (for example <strong>1 selected</strong> or <strong>group selected</strong>) and the save state (<strong>Saved</strong>, <strong>Unsaved changes</strong> or <strong>Saving…</strong>).</li>
+  <li><strong>Toolbar errors:</strong> file, import and export errors stay beside their own toolbar controls even when the Export disclosure is closed; Simplify retry controls appear beside <strong>Simplify Model</strong>.</li>
+  <li><strong>Undo:</strong> each successful committed action reports <strong>Cmd/Ctrl+Z to undo</strong> in its status; use the toolbar <strong>Undo</strong>/<strong>Redo</strong> or the keyboard shortcuts.</li>
+</ul>
+
+<h2>Worked example: read the workspace with one box</h2>
+<ol>
+  <li>On a fresh project, click <strong>Add</strong> and choose <strong>Box</strong>. Observe four places at once: the viewport draws the box with the tri-colour move gizmo, the Parts list shows <strong>Box</strong> with <strong>Hide</strong> and <strong>Lock</strong>, the titlebar shows <strong>Untitled project ● Unsaved</strong>, and the footer reports <strong>Ready</strong>, <strong>1 part · 1 selected</strong>, <strong>Unsaved changes</strong>.</li>
+  <li>Expand <strong>Transform</strong> in the sidebar. Confirm the frame tag says <strong>Scene</strong>, the note reads <strong>Scene · metres / degrees · XYZ Euler</strong>, and the <strong>Pos m</strong> / <strong>Rot °</strong> rows show X, Y, Z fields.</li>
+  <li>Click <strong>Hide</strong> on the Box row. Expected result: the viewport clears the box, the row gains a <strong>Hidden</strong> badge and its button reads <strong>Show</strong>, and the status reports <strong>Box hidden · still saved and exported</strong>. Click <strong>Show</strong> to bring it back; the status reports <strong>Box visible · back in the same place</strong>.</li>
+  <li>Click the <strong>?</strong> button in the viewport corner. Confirm the help panel opens and lists the <kbd>1</kbd>–<kbd>6</kbd>, <kbd>⌘/Ctrl+Z</kbd> and <kbd>Esc</kbd> shortcuts; click <strong>?</strong> again to collapse it. Switch to <strong>Shape</strong>, <strong>Paint</strong> and <strong>Animate</strong> with the mode buttons, watching the sidebar swap panels, then click <strong>Object</strong> to return.</li>
+</ol>
+
+<h2>Tips and pitfalls</h2>
+<aside class="callout">
+  <p><strong>Panels are mode- and selection-dependent.</strong> If you cannot find <strong>Transform</strong>, make sure you are in Object mode with exactly one part selected and no group selected. The Shape dock appears only in Shape mode; the Timeline only in Animate mode.</p>
+</aside>
+<aside class="callout callout--warn">
+  <p><strong>Hidden and locked are session-only.</strong> They never enter the saved project, never export, and do not create undo history. Hiding removes a part from selection and picking; locking keeps it visible but blocks transforms, reshaping, paint and deletion.</p>
+</aside>
+<p>Next: <a href="getting-started/navigation-selection/">Camera, views and selection</a>, then <a href="getting-started/projects/">Projects, saving and recovery</a>. For the tools behind the panels see <a href="modeling/object-mode/">Object mode tools</a> and <a href="modeling/shape-mode/">Shape mode editing</a>.</p>

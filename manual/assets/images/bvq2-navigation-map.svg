@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" role="img" aria-labelledby="t d">
+  <title id="t">Camera and selection controls</title>
+  <desc id="d">Cheat sheet for viewport navigation: drag empty space or middle-drag to orbit; right-drag, Alt+drag or Pan mode to pan; wheel or pinch to zoom. View buttons 3D, Front, Side and Top, saved cameras, and Frame Selection and Frame Scene. Selection: plain click selects a part, Shift-click toggles in the viewport, Cmd/Ctrl-click toggles in Parts, Shift-click in Parts selects a range; empty click clears.</desc>
+  <rect width="960" height="400" fill="#fbf7ea"/>
+  <style>
+    .h{font:700 16px Verdana,Tahoma,sans-serif;fill:#151c28}
+    .s{font:11.5px Verdana,Tahoma,sans-serif;fill:#454036}
+    .m{font:11px "Lucida Console",Menlo,monospace;fill:#151c28}
+    .box{fill:#f3ead2;stroke:#151c28;stroke-width:2}
+    .head{fill:#151c28}
+    .w{font:700 12px Verdana,Tahoma,sans-serif;fill:#f3ead2}
+  </style>
+  <text x="24" y="32" class="h">Moving the camera and making a selection</text>
+  <rect x="24" y="56" width="440" height="308" rx="4" class="box"/>
+  <rect x="24" y="56" width="440" height="32" class="head"/>
+  <text x="38" y="77" class="w">Camera</text>
+  <text x="40" y="112" class="m">Orbit</text>
+  <text x="160" y="112" class="s">Left-drag empty viewport space, or middle-drag anywhere</text>
+  <text x="40" y="142" class="m">Pan</text>
+  <text x="160" y="142" class="s">Right-drag, Alt+drag, or toggle the Pan button then left-drag</text>
+  <text x="40" y="172" class="m">Zoom</text>
+  <text x="160" y="172" class="s">Wheel, two-finger pinch, or touch pinch</text>
+  <text x="40" y="202" class="m">View presets</text>
+  <text x="160" y="202" class="s">3D · Front · Side · Top; Saved camera… picker; Manage</text>
+  <text x="40" y="232" class="m">Framing</text>
+  <text x="160" y="232" class="s">Frame Selection (needs a selection) · Frame Scene</text>
+  <text x="40" y="262" class="m">Saved camera</text>
+  <text x="160" y="262" class="s">Manage → Camera name → Capture / Replace / Remove / Startup</text>
+  <text x="40" y="292" class="m">Object mode</text>
+  <text x="160" y="292" class="s">Left-drag on a part starts a select drag; past threshold it orbits.</text>
+  <text x="40" y="322" class="s">In Shape/Paint, the drag is a tool action on the model; drag empty space to orbit.</text>
+  <text x="40" y="342" class="s">The viewport ? help panel lists 1/2/3, 4/5/6, Cmd/Ctrl+Z and Esc.</text>
+  <rect x="492" y="56" width="444" height="308" rx="4" class="box"/>
+  <rect x="492" y="56" width="444" height="32" class="head"/>
+  <text x="506" y="77" class="w">Selection</text>
+  <text x="508" y="112" class="m">Viewport click</text>
+  <text x="648" y="112" class="s">Select the part under the pointer; empty click clears</text>
+  <text x="508" y="142" class="m">Viewport Shift-click</text>
+  <text x="648" y="142" class="s">Add or remove a part from the selection</text>
+  <text x="508" y="172" class="m">Parts row click</text>
+  <text x="648" y="172" class="s">Replace the selection; group row selects one group</text>
+  <text x="508" y="202" class="m">Rows Cmd/Ctrl-click</text>
+  <text x="648" y="202" class="s">Toggle a part in the selection</text>
+  <text x="508" y="232" class="m">Rows Shift-click</text>
+  <text x="648" y="232" class="s">Select the visible range from the last anchor</text>
+  <text x="508" y="262" class="m">Find</text>
+  <text x="648" y="262" class="s">Search part/group names; Clear or Esc clears</text>
+  <text x="508" y="292" class="m">Reveal</text>
+  <text x="648" y="292" class="s">Open ancestors and scroll the selected target into view</text>
+  <text x="508" y="322" class="s">Filters: Selected(n), Hidden(n), Locked(n) show only matching parts.</text>
+  <text x="508" y="342" class="s">Target line names the primary target and its group path.</text>
+</svg>

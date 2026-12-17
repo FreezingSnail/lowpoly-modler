@@ -1,0 +1,58 @@
+<!--
+title: Launching Lowpoly Modler
+description: Open the web editor or the Tauri desktop shell, start from a blank project, and understand which host capabilities differ between browser and desktop.
+section: getting-started
+order: 10
+-->
+<h1>Launching Lowpoly Modler</h1>
+<p class="lede">Lowpoly Modler runs the same editor in a browser tab and in an optional Tauri desktop shell. The modelling tools, modes and project files are shared; launching, file dialogs and agent access depend on the host.</p>
+
+<img src="assets/images/bvq2-launch-paths.svg" alt="Diagram of the web and desktop launch paths feeding the same Lowpoly Modler editor and shared .lowpoly project format" width="960" height="360" loading="lazy" decoding="async">
+
+<h2>Open the web editor</h2>
+<p>At the published address, open <a href="app/">the web app</a>. The editor loads as a static client-side page; no account or install is required. To run it from a local checkout instead, use Node.js 22 or newer:</p>
+<pre><code>npm install
+npm run dev</code></pre>
+<p>The Vite dev server prints a local URL. The titlebar status reads <strong>WebGL</strong> in the browser. <strong>Save</strong>, <strong>Export GLB</strong>, <strong>Export Sprite Sheet</strong> and <strong>Export GIF</strong> deliver files through browser downloads.</p>
+
+<h2>Start the desktop shell</h2>
+<p>The desktop shell packages the same Vite bundle in a Tauri window. After installing the Rust toolchain and the <a href="https://v2.tauri.app/start/prerequisites/">Tauri v2 prerequisites</a>, run:</p>
+<pre><code>npm run desktop:dev   # run the desktop app in development
+npm run desktop:build # build the packaged desktop app</code></pre>
+<p>In the desktop host the titlebar status reads <strong>Desktop</strong>, <strong>Open</strong> and <strong>Save</strong> use native dialogs, <strong>Save</strong> writes back to the active project file, and the sidebar gains <strong>Parts</strong> and <strong>Agent</strong> tabs. See <a href="desktop-automation/">Desktop and automation</a> for setup and agent configuration details.</p>
+
+<h2>Your first blank project</h2>
+<p>On a fresh start the editor opens a clean, empty project named <strong>Untitled project</strong>. The titlebar shows the name and <strong>Saved</strong>; the Parts list says <strong>No parts yet. Use Add to create one.</strong>; the footer reads <strong>0 parts · 0 selected</strong> with the <strong>Ready</strong> state. The project has no undo history and every part begins visible and unlocked.</p>
+<p>Use <strong>Add</strong> in the Parts header to create your first primitive. The menu closes after a choice, the new part is selected, and the status line reports something like <strong>Added Box · paint-ready texture</strong>. From that point the titlebar save state changes to <strong>● Unsaved</strong> until you save. Continue with <a href="getting-started/workspace-tour/">Workspace tour</a> and <a href="modeling/primitives/">Primitives and dimensions</a>.</p>
+
+<h2>Web and desktop differences</h2>
+<table>
+  <thead>
+    <tr><th scope="col">Capability</th><th scope="col">Web editor</th><th scope="col">Desktop shell</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Open and Save</td><td>Browser file picker and downloads; each save downloads a new <code>.lowpoly</code> file.</td><td>Native dialogs; <strong>Save</strong> writes back to the active file.</td></tr>
+    <tr><td>Exports</td><td>GLB, GIF and sprite sheets download through the browser.</td><td>Native save dialogs.</td></tr>
+    <tr><td>Agent access</td><td><code>window.lowpolyEditorApi</code> in the console plus the optional <strong>Agent bridge</strong> panel.</td><td>Bundled MCP helper, scene socket, <strong>Agent</strong> sidebar tab with <strong>Project access</strong>, <strong>External agent setup</strong> and <strong>Agent session</strong>.</td></tr>
+    <tr><td>Aseprite live link</td><td>Not available.</td><td>Supported from the external-texture controls.</td></tr>
+    <tr><td>Offline use</td><td>Cached/static assets only.</td><td>Installed app and local project files.</td></tr>
+  </tbody>
+</table>
+<p>Project files are portable between the two hosts. Save and export details live in <a href="getting-started/projects/">Projects, saving and recovery</a> and <a href="import-export/">Import, export and formats</a>.</p>
+
+<h2>Worked example: open a blank session and add a box</h2>
+<ol>
+  <li>Open <a href="app/">the web app</a>, or launch the desktop shell, and wait for the viewport grid. Confirm the footer reads <strong>0 parts · 0 selected</strong> and the titlebar says <strong>Saved</strong>.</li>
+  <li>Click <strong>Add</strong> at the top-right of the Parts sidebar. The menu opens with <strong>Round segments</strong> (8, 16, 32), <strong>Smooth shading</strong> and the nine primitive choices.</li>
+  <li>Choose <strong>Box</strong>. Expected result: the box appears on the ground grid, the Parts list shows <strong>Box</strong>, the status reports <strong>Added Box · paint-ready texture</strong>, the titlebar changes to <strong>● Unsaved</strong>, and the footer counts <strong>1 part · 1 selected</strong>.</li>
+</ol>
+<p>If the project instead reports <strong>Recovered unsaved project</strong>, browser storage held a dirty snapshot from an earlier reload; choose <strong>Discard recovery</strong> to start clean, or read <a href="getting-started/projects/">Projects, saving and recovery</a> before deciding.</p>
+
+<h2>Tips and pitfalls</h2>
+<aside class="callout">
+  <p><strong>Browser saves download files.</strong> The web editor cannot overwrite an existing file in place; choose the downloaded file when you reopen it. The desktop shell writes back to the active project file.</p>
+</aside>
+<aside class="callout callout--warn">
+  <p><strong>Digit shortcuts switch tools and modes.</strong> <kbd>1</kbd> Move, <kbd>2</kbd> Rotate, <kbd>3</kbd> Resize and <kbd>4</kbd>–<kbd>6</kbd> switch to Shape, Paint or Animate. They are ignored while typing in a field or select, and while a drag is active.</p>
+</aside>
+<p>Next: tour the whole workspace in <a href="getting-started/workspace-tour/">Workspace tour</a>, learn camera controls in <a href="getting-started/navigation-selection/">Camera, views and selection</a>, or jump to a guided project in <a href="tutorials/">Guided tutorials</a>.</p>

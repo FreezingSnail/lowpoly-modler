@@ -1,0 +1,61 @@
+<!--
+title: Projects, saving and recovery
+description: Start a new session, open and save .lowpoly projects, understand dirty state, undo and redo, use session checkpoints, and recover unsaved work after a reload.
+section: getting-started
+order: 40
+-->
+<h1>Projects, saving and recovery</h1>
+<p class="lede">A project lives in memory as an editable document. Save writes a self-contained <code>.lowpoly</code> archive; while the document differs from the last saved copy, the editor marks it unsaved and keeps a recovery snapshot in browser storage.</p>
+
+<img src="assets/images/bvq2-project-flow.svg" alt="Flow diagram of Saved and Unsaved changes states, the Unsaved changes dialog for Open or New Session, Save downloads, the browser recovery snapshot, and the Recovered unsaved project banner" width="960" height="420" loading="lazy" decoding="async">
+
+<h2>Start a new session or open a project</h2>
+<ul>
+  <li><strong>New Session</strong> starts a fresh empty project named <strong>Untitled project</strong>. A clean project is replaced immediately; a dirty project opens the <strong>Unsaved changes</strong> dialog first. Replacing a project clears its undo history, selection, session checkpoints, hidden/locked flags and in-flight operations.</li>
+  <li><strong>Open</strong> asks for a <code>.lowpoly</code> project file. In the browser it uses a file picker; in the desktop shell it uses a native open dialog. The whole archive is decoded and validated before the open project is replaced, so a damaged, truncated or unsupported file leaves the current project untouched and reports the error beside <strong>Open</strong> and in the status line. Opening starts a fresh edit history.</li>
+  <li><strong>Unsaved changes dialog:</strong> when Open or New Session would replace unsaved work, a modal titled <strong>Unsaved changes</strong> explains which project has unsaved changes and the pending action. The actions are <strong>Save</strong>, <strong>Discard changes</strong> and <strong>Cancel</strong>; <kbd>Esc</kbd> cancels. While the dependent save is running, <strong>Save</strong> reads <strong>Saving…</strong> and all actions are disabled. If the project changes again while that save settles, the dialog re-scopes or asks again instead of silently discarding the newer edits.</li>
+</ul>
+
+<h2>Save and dirty state</h2>
+<ul>
+  <li><strong>Save:</strong> in the browser, <strong>Save</strong> downloads a new <code>&lt;project name&gt;.lowpoly</code> file through the browser; it cannot overwrite the previously downloaded file. In the desktop shell, <strong>Save</strong> writes back to the active project file through the native dialog or active-file destination. The status message confirms the outcome (for example <strong>Saved Untitled project.lowpoly · download started</strong> in the browser).</li>
+  <li><strong>Dirty state:</strong> the titlebar chip shows <strong>Saved</strong>, <strong>● Unsaved</strong> or <strong>Saving…</strong>; the footer repeats the state as <strong>Saved</strong>, <strong>Unsaved changes</strong> or <strong>Saving…</strong>. Dirty means the committed document differs from the last loaded or successfully saved snapshot. Undoing all the way back to that exact snapshot makes the project clean again.</li>
+  <li><strong>One save at a time:</strong> while a save is pending the <strong>Save</strong> button is busy; edits committed during the save remain unsaved and the project stays dirty when it finishes.</li>
+  <li><strong>Errors:</strong> a failed save reports beside the <strong>Save</strong> button and in the footer with the <strong>Error</strong> state; the project stays open and dirty.</li>
+</ul>
+
+<h2>Undo, redo and session checkpoints</h2>
+<ul>
+  <li><strong>Undo / Redo:</strong> click the toolbar buttons or use <kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd> and <kbd>⌘/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>. Each committed edit is one step, including drags, paint strokes, joins, welds and recipe applies; opening or starting another project starts a fresh history. With nothing to undo the status reads <strong>Nothing to undo</strong>; with nothing to redo it reads <strong>Nothing to redo</strong>. <kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd> during a paint stroke cancels that stroke instead and reports <strong>Paint cancelled</strong>.</li>
+  <li><strong>Session checkpoints:</strong> the <strong>Checkpoints</strong> panel in Tools stores up to 16 named commits per session. Enter a <strong>Stage name</strong>, click <strong>Create</strong>, and the list shows each checkpoint with its revision number and <strong>Restore</strong> / <strong>Remove</strong> buttons. Restoring is itself one undoable edit. Checkpoints are session-only: they are cleared when another project opens and are not written into the saved project. When full, the panel says how many are used and offers no new slot until you remove one.</li>
+</ul>
+
+<h2>Unsaved-work recovery</h2>
+<p>While the project is dirty, the editor writes a bounded recovery snapshot into browser storage. It includes the current document, the saved baseline, the selection and session counters. After an unexpected renderer reload or restart of the same browser profile, the editor restores that snapshot instead of starting empty:</p>
+<ul>
+  <li>The titlebar shows a <strong>Recovered unsaved project</strong> banner with a <strong>Discard recovery</strong> button. The restored project is still marked unsaved against its saved baseline, and its selection is restored.</li>
+  <li><strong>Save</strong> (or replacing the project) clears the snapshot and the banner. <strong>Discard recovery</strong> clears the stored snapshot and starts a fresh empty session; the status reports <strong>Recovered unsaved project discarded · new session ready</strong>.</li>
+  <li>Undo/redo history is <em>not</em> stored in the recovery snapshot. Snapshots older than seven days, corrupt or tampered payloads, or payloads over the storage bound are discarded instead of restored.</li>
+  <li>If the snapshot cannot be stored (storage unavailable or the project too large for the bound), the browser asks before leaving a dirty page instead of forcing unload.</li>
+</ul>
+
+<h2>What a .lowpoly project contains</h2>
+<p><code>.lowpoly</code> is a self-contained ZIP archive. It keeps the project name, parts and groups, stable ids, local transforms and pivots, meshes, paint textures and texture mappings, relief/normal data, materials and animation clips. Because all project data travels in the archive, a project saved in the web editor opens in the desktop shell and vice versa. The archive format and versioning rules are documented in the repository's <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/project-archive.md">project archive reference</a>; practical transfer notes are in <a href="import-export/">Import, export and formats</a>.</p>
+
+<h2>Worked example: create, save, dirty a project and recover it</h2>
+<ol>
+  <li>Click <strong>New Session</strong>, confirm the blank project named <strong>Untitled project</strong>, and add a <strong>Box</strong> from <strong>Add</strong>. The titlebar reads <strong>● Unsaved</strong> and the footer reads <strong>Unsaved changes</strong>.</li>
+  <li>Click <strong>Save</strong>. In the browser, a file named <strong>Untitled project.lowpoly</strong> downloads and the status reports <strong>Saved Untitled project.lowpoly · download started</strong>; the titlebar returns to <strong>Saved</strong>. In the desktop shell, choose the destination in the native dialog and confirm the status naming the saved file.</li>
+  <li>Add a second primitive, for example <strong>Add</strong> → <strong>Cylinder</strong>. The titlebar returns to <strong>● Unsaved</strong>.</li>
+  <li>Reload the web page (or restart the desktop window) without saving. Expected result: the project comes back with both parts, a <strong>Recovered unsaved project</strong> banner and the <strong>Discard recovery</strong> button; the project is still marked unsaved because the second primitive was never saved.</li>
+  <li>Click <strong>Save</strong> again. The recovery banner disappears, the snapshot is cleared and the project is clean. The browser downloads a new <strong>Untitled project.lowpoly</strong> file; open either file later with <strong>Open</strong> and validate that both parts return (opening starts a fresh undo history).</li>
+</ol>
+
+<h2>Tips and pitfalls</h2>
+<aside class="callout">
+  <p><strong>Name projects for your files.</strong> The download filename comes from the project name, with unsafe filename characters replaced by <code>-</code> and long names truncated. Use <strong>Save</strong> before risky operations such as <strong>Open</strong>, <strong>New Session</strong>, <strong>Import Model</strong>, large procedural batches or welding.</p>
+</aside>
+<aside class="callout callout--warn">
+  <p><strong>Recovery is not a save slot.</strong> It preserves only the latest dirty snapshot, drops undo history, and expires after seven days. Session checkpoints are also temporary and are cleared by project replacement. Use <strong>Save</strong> for anything you want to keep.</p>
+</aside>
+<p>Next: begin modelling with <a href="modeling/primitives/">Primitives and dimensions</a>, or read <a href="import-export/">Import, export and formats</a> for GLB, GIF and sprite-sheet output.</p>

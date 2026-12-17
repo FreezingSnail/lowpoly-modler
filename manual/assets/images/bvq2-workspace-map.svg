@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" role="img" aria-labelledby="t d">
+  <title id="t">Workspace map</title>
+  <desc id="d">Annotated map of the editor: top titlebar with project name and save state, toolbar rows for files, transform and snap, edit modes and history and view controls, the 3D viewport on the left, the Parts sidebar on the right with Parts heading, Add, Find search and filters, part rows with Hide and Lock, contextual panels and Tools, and the persistent footer status.</desc>
+  <rect width="960" height="520" fill="#fbf7ea"/>
+  <style>
+    .box{fill:#f3ead2;stroke:#151c28;stroke-width:2}
+    .navy{fill:#151c28}
+    .view{fill:#1b2433;stroke:#151c28;stroke-width:2}
+    .lab{font:700 13px Verdana,Tahoma,sans-serif;fill:#151c28}
+    .sm{font:10.5px Verdana,Tahoma,sans-serif;fill:#454036}
+    .w{font:700 12px Verdana,Tahoma,sans-serif;fill:#f3ead2}
+    .tag{fill:#ffb547;stroke:#151c28;stroke-width:1.5}
+    .tn{font:700 10px "Lucida Console",Menlo,monospace;fill:#2a1a04}
+  </style>
+  <rect x="16" y="16" width="928" height="36" class="navy"/>
+  <text x="28" y="39" class="w">Lowpoly Modler · Low-poly workstation</text>
+  <rect x="430" y="22" width="235" height="24" class="tag"/>
+  <text x="442" y="38" class="tn">Untitled project · ● Unsaved</text>
+  <text x="806" y="39" class="w">● WebGL / Desktop</text>
+  <rect x="16" y="58" width="928" height="40" class="box"/>
+  <text x="28" y="83" class="sm">New Session · Open · Import Model · Simplify on Import · Save · Export ▾ · Simplify Model</text>
+  <rect x="16" y="104" width="928" height="40" class="box"/>
+  <text x="28" y="129" class="sm">Move(1) · Rotate(2) · Resize(3) · Snap + Snap Settings | Object · Shape(4) · Paint(5) · Animate(6) | Undo · Redo · Antialias · Outlines · Background · Light · View · Pan · Frame Selection · Frame Scene</text>
+  <rect x="16" y="150" width="620" height="318" class="view"/>
+  <text x="36" y="178" class="w">3D viewport</text>
+  <text x="36" y="200" class="sm" fill="#c7d0dd">left-drag empty space = orbit · middle-drag = orbit · right-drag or Alt+drag = pan · wheel / pinch = zoom</text>
+  <rect x="420" y="238" width="112" height="96" fill="#d9d2bf" stroke="#ffb547" stroke-width="2"/>
+  <path d="M476 286 L476 228 M476 286 L542 286 M476 286 L476 344" stroke="#4caf50" stroke-width="2"/>
+  <path d="M476 286 L410 286" stroke="#e0533d" stroke-width="2"/>
+  <rect x="26" y="420" width="230" height="34" class="navy"/>
+  <text x="38" y="442" class="w">? viewport help · shortcuts</text>
+  <rect x="646" y="150" width="298" height="348" class="box"/>
+  <rect x="646" y="150" width="298" height="34" class="navy"/>
+  <text x="660" y="172" class="w">Parts sidebar</text>
+  <text x="660" y="204" class="sm">PARTS · Add ▾ (round segments 8/16/32, smooth)</text>
+  <text x="660" y="224" class="sm">FIND search · Reveal · Restore · count</text>
+  <text x="660" y="242" class="sm">Selected(n) · Hidden(n) · Locked(n)</text>
+  <text x="660" y="260" class="sm">Target name + group path · selection count</text>
+  <text x="660" y="286" class="sm">Part rows: swatch · name · Hidden/Locked badge</text>
+  <text x="660" y="304" class="sm">Row actions: Hide/Show · Lock/Unlock</text>
+  <text x="660" y="328" class="sm">Contextual panels appear here:</text>
+  <text x="660" y="346" class="sm">Shape dock (Faces / Edit Points) · Rig + Timeline ·</text>
+  <text x="660" y="362" class="sm">Transform fields (one part) · Linked copy paint</text>
+  <text x="660" y="386" class="sm">TOOLS: Rename · Drop to Ground · Duplicate · Delete</text>
+  <text x="660" y="402" class="sm">Intersections · Mirror X/Y/Z · Align · Socket docking</text>
+  <text x="660" y="418" class="sm">Checkpoints (session only) · Normal bake</text>
+  <rect x="646" y="432" width="298" height="30" class="tag"/>
+  <text x="660" y="452" class="tn">Footer: status/operation · parts · selection · save state</text>
+</svg>

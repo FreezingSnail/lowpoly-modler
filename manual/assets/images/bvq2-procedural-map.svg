@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" role="img" aria-labelledby="t d">
+  <title id="t">Procedural tools: UI panels and command workflows</title>
+  <desc id="d">Map of shipped procedural tools. UI-driven: radial assembly recipe panel, annular sector recipe panel, socket docking panel, linked copies and Simplify Model. Command/API-driven through the desktop MCP helper or window.lowpolyEditorApi: arrays (linear, radial part/group, scatter, wrap-around, instance-group, mirror-group), profiles (sweep, lathe, loft, extrude, create-arc), parametric shapes (create-shape variants), deformation (taper, bend, twist, shear, smooth, displace, subdivide, shell, conform, randomize), panels (panelize-quad, detail-preset, distribute-details, bridge-loops) and connected-points/fit tools. Commands require revision-pinned apply_edits batches.</desc>
+  <rect width="960" height="520" fill="#fbf7ea"/>
+  <style>
+    .h{font:700 15px Verdana,Tahoma,sans-serif;fill:#151c28}
+    .s{font:10px Verdana,Tahoma,sans-serif;fill:#454036}
+    .m{font:9.5px "Lucida Console",Menlo,monospace;fill:#151c28}
+    .box{fill:#f3ead2;stroke:#151c28;stroke-width:2}
+    .blue{fill:#eef4f7;stroke:#2a7ea8;stroke-width:2}
+    .amber{fill:#fbf0d7;stroke:#b9770b;stroke-width:2}
+    .head{fill:#151c28}
+    .w{font:700 11px Verdana,Tahoma,sans-serif;fill:#f3ead2}
+  </style>
+  <text x="24" y="32" class="h">Shipped procedural tools and where they live</text>
+  <rect x="24" y="54" width="446" height="222" rx="4" class="blue"/>
+  <rect x="24" y="54" width="446" height="28" class="head"/>
+  <text x="38" y="73" class="w">In the editor UI</text>
+  <text x="40" y="104" class="m">Radial assembly panel</text><text x="190" y="104" class="s">select a source group with a Recipe badge</text>
+  <text x="40" y="126" class="s">District count · Radius · Phase° · Sweep° · Apply / Cancel / Bake to mesh</text>
+  <text x="40" y="152" class="m">Annular sector panel</text><text x="190" y="152" class="s">select a part with a Recipe badge</text>
+  <text x="40" y="174" class="s">Inner/Outer radius · Height · Segments · Span° · Profile contour</text>
+  <text x="40" y="200" class="m">Socket docking panel</text><text x="190" y="200" class="s">Object Tools, when sockets exist</text>
+  <text x="40" y="222" class="s">Moving assembly · Moving socket · Target socket · Roll° · Clearance m</text>
+  <text x="40" y="244" class="m">Link copy</text><text x="190" y="244" class="s">selected group row → linked copy + Detach/Refresh/Source</text>
+  <text x="40" y="264" class="s">Radial/annular recipe fields preview live; Apply commits one undo step.</text>
+  <rect x="490" y="54" width="446" height="222" rx="4" class="amber"/>
+  <rect x="490" y="54" width="446" height="28" class="head"/>
+  <text x="504" y="73" class="w">Recipe panels (preview → commit / bake)</text>
+  <text x="506" y="104" class="s">Selecting a recipe exposes its controls in the Parts sidebar.</text>
+  <text x="506" y="124" class="s">Change a field to preview regenerated geometry. The committed</text>
+  <text x="506" y="142" class="s">document is restored by Cancel or Escape.</text>
+  <text x="506" y="164" class="m">Apply → one undo step, recipe stays editable</text>
+  <text x="506" y="186" class="m">Bake to mesh → keeps resolved geometry, drops recipe ownership</text>
+  <text x="506" y="208" class="m">Recipe badge: group row (radial) or part row (annular)</text>
+  <text x="506" y="232" class="s">Edits/keys that conflict with regeneration reject with a field</text>
+  <text x="506" y="250" class="s">message and leave the committed scene unchanged.</text>
+  <rect x="24" y="298" width="912" height="198" rx="4" class="box"/>
+  <rect x="24" y="298" width="912" height="28" class="head"/>
+  <text x="38" y="317" class="w">Command / API workflows (desktop MCP helper or browser window.lowpolyEditorApi execute)</text>
+  <text x="40" y="346" class="m">Arrays &amp; copies</text>
+  <text x="172" y="346" class="s">linear-array · radial-array · radial-group-array (recipe/spoke) · scatter-parts · wrap-around · instance-group · mirror-group</text>
+  <text x="40" y="372" class="m">Profiles</text>
+  <text x="172" y="372" class="s">sweep-profile (3D path, optional Catmull-Rom) · lathe-profile (revolve) · loft-profile (stations / parametric / outline) ·</text>
+  <text x="172" y="389" class="s">extrude-profile (outline + offset) · create-arc (tubular arc) · create-surface (control net) · add-mesh</text>
+  <text x="40" y="415" class="m">Parametric shapes</text>
+  <text x="172" y="415" class="s">create-shape: superellipsoid, rounded-box, corner-wedge, capsule, dome, ogive, frustum, airfoil, helix, annular-sector</text>
+  <text x="40" y="441" class="m">Deform &amp; detail</text>
+  <text x="172" y="441" class="s">taper-part · bend-part · twist-part · shear-part · smooth-part · displace-part · subdivide-part · shell-part · conform-part</text>
+  <text x="172" y="458" class="s">randomize-vertices · bridge-loops · panelize-quad · distribute-details · detail-preset · connect-points · fit-between · align-axis · distribute-along-axis</text>
+  <text x="40" y="484" class="s">Batches are revision-pinned (baseRevision from inspect) and commit as one atomic undo step. The desktop MCP helper exposes the same commands plus compact wrappers.</text>
+</svg>

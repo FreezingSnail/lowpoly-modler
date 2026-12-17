@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" role="img" aria-labelledby="title desc">
+  <title id="title">Web and desktop launch paths</title>
+  <desc id="desc">Both paths open the same Lowpoly Modler editor. The web path runs from the hosted /app/ address or a local Vite dev server and downloads files from the browser. The desktop path runs the Tauri shell, adds native file dialogs and the Agent sidebar tab, and saves to the active file.</desc>
+  <rect width="960" height="360" fill="#fbf7ea"/>
+  <style>
+    .h{font:700 18px Verdana,Tahoma,sans-serif;fill:#151c28}
+    .s{font:12px Verdana,Tahoma,sans-serif;fill:#454036}
+    .m{font:11px "Lucida Console",Menlo,monospace;fill:#151c28}
+    .box{fill:#f3ead2;stroke:#151c28;stroke-width:2}
+    .web{fill:#eef4f7;stroke:#2a7ea8;stroke-width:2}
+    .desk{fill:#fbf0d7;stroke:#b9770b;stroke-width:2}
+    .arr{stroke:#151c28;stroke-width:2;fill:none;marker-end:url(#a)}
+  </style>
+  <defs>
+    <marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#151c28"/></marker>
+  </defs>
+  <text x="24" y="32" class="h">One editor, two launch paths</text>
+  <rect x="24" y="58" width="280" height="98" rx="4" class="web"/>
+  <text x="40" y="82" class="h">Web editor</text>
+  <text x="40" y="104" class="s">Hosted: /lowpoly-modler/app/</text>
+  <text x="40" y="123" class="s">Local: npm install then npm run dev</text>
+  <text x="40" y="142" class="s">Save / exports download files</text>
+  <rect x="352" y="76" width="240" height="62" rx="4" class="box"/>
+  <text x="472" y="102" text-anchor="middle" class="h">Lowpoly Modler</text>
+  <text x="472" y="122" text-anchor="middle" class="m">Vite + React + Three.js</text>
+  <rect x="24" y="190" width="280" height="118" rx="4" class="desk"/>
+  <text x="40" y="214" class="h">Desktop shell</text>
+  <text x="40" y="236" class="s">npm run desktop:dev</text>
+  <text x="40" y="255" class="s">or install a packaged build</text>
+  <text x="40" y="274" class="s">Native open/save dialogs</text>
+  <text x="40" y="293" class="s">Parts / Agent sidebar tabs</text>
+  <path d="M304 107 H344" class="arr"/>
+  <path d="M304 249 H336 V138 H344" class="arr"/>
+  <rect x="648" y="74" width="288" height="138" rx="4" class="box"/>
+  <text x="664" y="98" class="h">Shared project format</text>
+  <text x="664" y="122" class="m">.lowpoly</text>
+  <text x="664" y="144" class="s">Self-contained archive: model,</text>
+  <text x="664" y="162" class="s">paint textures, animation clips.</text>
+  <text x="664" y="184" class="s">Open on either host; validate first.</text>
+  <path d="M592 107 H640" class="arr"/>
+  <rect x="352" y="238" width="584" height="70" rx="4" class="box"/>
+  <text x="368" y="262" class="m">Toolbar says Desktop or WebGL in the titlebar status.</text>
+  <text x="368" y="282" class="s">The modelling core is identical; host-only features are labelled in each chapter.</text>
+  <text x="368" y="299" class="s">Deep export, paint and automation details live in their own chapters.</text>
+</svg>

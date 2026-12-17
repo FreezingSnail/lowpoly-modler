@@ -1,0 +1,93 @@
+<!--
+title: Camera, views and selection
+description: Orbit, pan and zoom the viewport, use the view presets and framing controls, and select single or multiple parts in the viewport and Parts sidebar.
+section: getting-started
+order: 30
+-->
+<h1>Camera, views and selection</h1>
+<p class="lede">Navigation uses the pointer and wheel or trackpad; a click without dragging selects. The Parts sidebar mirrors and extends selection with search, filters, reveal and multi-select.</p>
+
+<img src="assets/images/bvq2-navigation-map.svg" alt="Cheat sheet of camera actions (orbit, pan, zoom, view presets, framing and saved cameras) and selection actions in the viewport and Parts rows" width="960" height="400" loading="lazy" decoding="async">
+
+<h2>Orbit, pan and zoom</h2>
+<table>
+  <thead>
+    <tr><th scope="col">Action</th><th scope="col">Mouse</th><th scope="col">Trackpad / touch</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Orbit</td><td>Left-drag on empty viewport space, or middle-drag anywhere</td><td>Drag empty space with one finger</td></tr>
+    <tr><td>Pan</td><td>Right-drag or <kbd>Alt</kbd>+left-drag, or turn on <strong>Pan</strong> and left-drag</td><td>Two-finger drag; or <strong>Pan</strong> then drag</td></tr>
+    <tr><td>Zoom</td><td>Wheel</td><td>Two-finger pinch, or pinch gesture</td></tr>
+    <tr><td>Select</td><td>Plain left-click on a part (no drag)</td><td>Tap a part</td></tr>
+  </tbody>
+</table>
+<p>The <strong>Pan</strong> toolbar button toggles the left-drag interaction mode between orbit and pan. Its tooltip lists the dedicated shortcuts: right-drag or <kbd>Alt</kbd>+drag to pan, middle-drag or drag to orbit, wheel or pinch to zoom. In Object mode, a left-drag that starts on a part becomes a camera orbit once it passes the drag threshold; a plain click without crossing that threshold still selects the part. In Shape, Paint and Animate mode, a drag on the model performs the active tool action instead (face selection, paint stroke or rig handle), while dragging empty space still orbits and scrolls zoom.</p>
+
+<h2>View presets, framing and saved cameras</h2>
+<ul>
+  <li><strong>View presets:</strong> the <strong>View</strong> group holds <strong>3D</strong>, <strong>Front</strong>, <strong>Side</strong> and <strong>Top</strong>. The active preset is pressed. <strong>3D</strong> returns to the perspective view; <strong>Front</strong>, <strong>Side</strong> and <strong>Top</strong> set named orthographic directions.</li>
+  <li><strong>Framing:</strong> <strong>Frame Selection</strong> fits the selected part or group in the view and stays disabled when nothing is selected. <strong>Frame Scene</strong> fits all visible geometry and stays disabled when the visible scene is empty.</li>
+  <li><strong>Saved cameras:</strong> the dropdown labelled <strong>Saved camera</strong> shows saved camera names after the <strong>Saved camera…</strong> placeholder; choosing one recalls it. Open <strong>Manage</strong> to reveal the <strong>Camera name</strong> field and the buttons <strong>Capture</strong>, <strong>Replace</strong>, <strong>Remove</strong> and <strong>Startup</strong> (pressed state marks the project's startup camera). These controls belong to the lighting/camera chapter: see <a href="lighting-cameras/">Lighting, cameras and presentation</a>.</li>
+  <li><strong>Viewport help:</strong> the <strong>?</strong> disclosure repeats the current mode hint and shortcut list. It is a quick reference while learning; click <strong>?</strong> again to close it.</li>
+</ul>
+
+<h2>Selecting parts in the viewport and Parts</h2>
+<table>
+  <thead>
+    <tr><th scope="col">Where</th><th scope="col">Action</th><th scope="col">Selection result</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Viewport, Object mode</td><td>Plain click on a part</td><td>Select that part and clear any other selection.</td></tr>
+    <tr><td>Viewport, Object mode</td><td><kbd>Shift</kbd>+click on a part</td><td>Add the part to the selection, or remove it if already selected.</td></tr>
+    <tr><td>Viewport, Object mode</td><td>Plain click on empty space</td><td>Clear the selection. A <kbd>Shift</kbd>+click on empty space keeps the current selection.</td></tr>
+    <tr><td>Parts sidebar</td><td>Click a part row</td><td>Replace the selection with that part.</td></tr>
+    <tr><td>Parts sidebar</td><td><kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+click a part row</td><td>Toggle that part in the selection.</td></tr>
+    <tr><td>Parts sidebar</td><td><kbd>Shift</kbd>+click a part row</td><td>Select the visible row range from the last anchor to the clicked part; the clicked part is last (primary).</td></tr>
+    <tr><td>Parts sidebar</td><td>Click a group row</td><td>Select the group (single group selection). Clicking a group clears part selection; clicking a part clears group selection.</td></tr>
+  </tbody>
+</table>
+<p>Parts rows also support keyboard navigation: focus a row with <kbd>Tab</kbd> and use <kbd>ArrowDown</kbd>/<kbd>ArrowUp</kbd> to move with selection, <kbd>Home</kbd>/<kbd>End</kbd> for the first or last visible row, <kbd>ArrowRight</kbd> to expand or enter a group, <kbd>ArrowLeft</kbd> to collapse or go to the parent, and <kbd>Space</kbd> with <kbd>Cmd</kbd>/<kbd>Ctrl</kbd> to toggle a part.</p>
+
+<h2>Multi-select, primary target, reveal and filters</h2>
+<ul>
+  <li><strong>Primary target:</strong> the last selected part is the primary target used by single-part actions such as <strong>Transform</strong>, <strong>Duplicate</strong>, <strong>Mirror</strong>, <strong>Rename</strong> and <strong>Delete</strong>. The target line reads <strong>Target: name · path</strong> (for example <strong>Target: Box 2 · Root</strong>) and shows <strong>group selected</strong> when a group is active.</li>
+  <li><strong>Shared transforms:</strong> with two or more parts selected in Object mode and no group selected, the Move/Rotate/Resize gizmo transforms all selected parts together about their combined centre. See <a href="modeling/object-mode/">Object mode tools</a>.</li>
+  <li><strong>Reveal:</strong> scrolls the selected part or group into view and expands its ancestor groups. If a search or visibility filter hides it, <strong>Reveal</strong> temporarily shows its path and marks the target line <strong>revealed</strong> without clearing the filter; changing the search or filter clears that allowance.</li>
+  <li><strong>Find:</strong> narrows the tree by name. Empty matches show <strong>No parts or groups match “term”.</strong> Clear the field with the <strong>Clear</strong> button or <kbd>Esc</kbd>.</li>
+  <li><strong>Filters:</strong> <strong>Selected (n)</strong>, <strong>Hidden (n)</strong> and <strong>Locked (n)</strong> toggle visibility of matching parts (groups stay visible when they contain matches). Active filters combine with the search term. Clearing both restores your previous collapse state.</li>
+  <li><strong>Hide selected:</strong> with two or more parts selected, the selection-actions row offers <strong>Hide</strong>, which hides that exact subset in one step and enables <strong>Restore (n)</strong> to bring it back. Hiding is editor-only: hidden parts stay in the project and export.</li>
+</ul>
+
+<h2>Shortcut summary</h2>
+<table>
+  <thead>
+    <tr><th scope="col">Key</th><th scope="col">Action</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></td><td>Move / Rotate / Resize (Object mode; also sets the Animate tool in Animate mode)</td></tr>
+    <tr><td><kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd></td><td>Shape / Paint / Animate mode</td></tr>
+    <tr><td><kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo (cancels an in-progress paint stroke first, reporting <strong>Paint cancelled</strong>)</td></tr>
+    <tr><td><kbd>⌘/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Redo</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Cancel a shape or transform drag, close a preview, or dismiss a menu/dialog</td></tr>
+    <tr><td><kbd>Tab</kbd></td><td>Move focus through toolbar controls, Parts rows and panels</td></tr>
+  </tbody>
+</table>
+<p>Number shortcuts are ignored while focus is in a text field or select, while a gesture is active, and while the turntable dialog is open. Arrow keys move the Parts tree row focus rather than the camera.</p>
+
+<h2>Worked example: select two boxes, frame them and hide/restore</h2>
+<ol>
+  <li>Start from a blank project and click <strong>Add</strong>, then <strong>Box</strong>, twice. The second part is named <strong>Box 2</strong> and is placed to the right of the first on the ground grid.</li>
+  <li>In Parts, click <strong>Box</strong>, then <kbd>Shift</kbd>+click <strong>Box 2</strong>. Expected result: both rows are highlighted, the target line reads <strong>Target: Box 2 · Root</strong>, and the footer reports <strong>2 parts · 2 selected</strong>.</li>
+  <li>Click <strong>Frame Selection</strong>. Expected result: both boxes fit in the viewport. Try <strong>Front</strong>, <strong>Side</strong>, <strong>Top</strong> and <strong>3D</strong> to change the view, then click <strong>Frame Selection</strong> again if needed.</li>
+  <li>Click <strong>Hide</strong> in the selection-actions row. Expected result: both boxes disappear from the viewport, the status reports <strong>2 selected parts hidden · still saved and exported</strong>, and the <strong>Restore (2)</strong> button becomes enabled beside <strong>Reveal</strong>.</li>
+  <li>Click <strong>Restore (2)</strong>. Expected result: both boxes return in the same places; the status reports <strong>2 hidden parts restored · same place</strong>.</li>
+</ol>
+
+<h2>Tips and pitfalls</h2>
+<aside class="callout">
+  <p><strong>Use <kbd>Reveal</kbd> when a viewport pick disappears.</strong> Picking a part in the viewport can scroll the Parts list and expand its ancestors; if a search or filter is active, viewport picking clears the search, while <strong>Reveal</strong> is the explicit control for the current selection.</p>
+</aside>
+<aside class="callout callout--warn">
+  <p><strong>A click is not a drag.</strong> Camera orbit only begins after the pointer moves; releasing a click that never passed the drag threshold selects instead of orbiting. In Shape mode, <kbd>Shift</kbd>+click on a different part's face is rejected with <strong>Join Faces works on one part · finish these faces or click that part normally</strong> rather than mixing parts.</p>
+</aside>
+<p>Next: <a href="getting-started/projects/">Projects, saving and recovery</a>, or continue to modelling in <a href="modeling/primitives/">Primitives and dimensions</a>.</p>

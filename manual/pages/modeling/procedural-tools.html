@@ -1,0 +1,216 @@
+<!--
+title: Procedural tools
+description: Use radial assemblies and annular recipes, socket docking, linked copies, profile creation, arrays, scatter, panels, deformations and the revision-pinned command workflows that ship with Lowpoly Modler.
+section: modeling
+order: 40
+-->
+<h1>Procedural tools</h1>
+<p class="lede">Procedural tools build editable geometry from parameters instead of hand-shaped faces. Some expose live panels in the editor sidebar; the rest are revision-pinned editor commands driven from the desktop MCP helper or the browser live editor API.</p>
+
+<img src="assets/images/bvq2-procedural-map.svg" alt="Map of shipped procedural tools: UI panels for radial assembly, annular sector recipes, socket docking and linked copies; command workflows for arrays, profiles, parametric shapes, deformation and detail tools" width="960" height="520" loading="lazy" decoding="async">
+
+<h2>Where procedural tools live</h2>
+<table>
+  <thead>
+    <tr><th scope="col">Surface</th><th scope="col">What you get</th><th scope="col">How to start it</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Editor sidebar panels</strong></td>
+      <td>Radial assembly recipe, annular sector recipe, socket docking and linked copies with live previews and undoable Apply/Cancel/Bake.</td>
+      <td>Select a recipe-owning group or part, a socket assembly, or a group row in Parts. Recipe and socket records are authored through the command workflow first.</td>
+    </tr>
+    <tr>
+      <td><strong>Command workflow</strong></td>
+      <td>Arrays, repeats, scatter, profile sweeps/lathes/lofts/extrusions, arcs, parametric shapes, control surfaces, panel grids, detail placement, connection struts, deformations and recipe/socket creation.</td>
+      <td>Desktop MCP helper (<code>apply_edits</code> / compact wrappers) or browser console <code>window.lowpolyEditorApi.execute</code>. See <a href="desktop-automation/">Desktop and automation</a>.</td>
+    </tr>
+    <tr>
+      <td><strong>Paint patterns</strong></td>
+      <td>Window grids, vents, grilles, hazard bands, dotted lights, gradients, stripes and seeded industrial panels painted onto faces.</td>
+      <td>Paint commands (<code>paint-pattern</code>, <code>paint-gradient</code>, <code>paint-stripes</code>, <code>industrial-panels</code>); details in <a href="paint-textures/">Paint and textures</a>.</td>
+    </tr>
+  </tbody>
+</table>
+<p>All command batches are revision-pinned with a <code>baseRevision</code> from inspection, run in order on one candidate document, and commit as exactly one undo step. A rejected batch or over-budget expansion creates nothing. Inside the browser console, inspect first with <code>window.lowpolyEditorApi.inspect()</code> or <code>inspectDetails({kind: "summary"})</code>.</p>
+
+<h2>Radial arrays and radial assembly recipes</h2>
+<h3>Creating the ring</h3>
+<p>The command workflow creates radial layouts from an existing part or group:</p>
+<ul>
+  <li><code>radial-array</code> repeats one part around a parent-local <code>axis</code> (<code>x</code>, <code>y</code> or <code>z</code>) through an explicit <code>pivot</code>. <code>sweepDegrees</code> is signed and bounded to ±360; ±360 welds a seam-free complete circle and a partial sweep includes both end angles. <code>count</code> is 1–256 total steps including the source when <code>includeSource</code> is true (the default); with <code>includeSource: false</code> it counts only new copies. <code>phaseDegrees</code> offsets every angle; <code>alignRotation</code> defaults true (copies rotate with their step), false keeps the source rotation. Copies use stable ids <code>${idPrefix}-${k}</code>, are independent editable parts with fresh paint regions and no animation tracks.</li>
+  <li><code>radial-group-array</code> applies the same seam rules to a whole group subtree, copying every descendant part and nested group with remapped ids <code>${idPrefix}-${k}</code> and <code>${idPrefix}-${k}-${sourceId}</code>. Set <code>linked: true</code> to record instance links on the copies. Set <code>recipe: true</code> to persist a <strong>radial-assembly recipe</strong>; optional spoke fields (<code>spokePartId</code>, <code>spokeAxis</code>, <code>spokeRingOffset</code>, <code>spokeHubInset</code>, <code>spokeRingInset</code>) fit a spoke template copy spanning the pivot and each district ring anchor.</li>
+</ul>
+<p>Both commands reject locked or keyed sources and plan all copies against the shared expansion budgets before creating anything. The MCP compact wrappers <code>repeat</code> and <code>build_assembly</code> compile to these same native commands.</p>
+
+<h3>Editing a radial assembly recipe</h3>
+<p>When a group owns a radial-assembly recipe its Parts row shows a <strong>Recipe</strong> badge. Click that group row; the Parts sidebar opens a panel titled <strong>Radial assembly</strong> with a <strong>RECIPE</strong> badge and these fields:</p>
+<table>
+  <thead>
+    <tr><th scope="col">Field / control</th><th scope="col">Meaning and limits</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>District count</strong></td><td>Whole number 1–256; total ring slots including the source when the recipe includes it.</td></tr>
+    <tr><td><strong>Radius</strong></td><td>Ring radius from the recipe pivot to the source group root; must be greater than 0.</td></tr>
+    <tr><td><strong>Phase°</strong></td><td>Initial angular offset in degrees; finite number.</td></tr>
+    <tr><td><strong>Sweep°</strong></td><td>Signed total sweep in degrees, −360 to 360.</td></tr>
+    <tr><td>Source note</td><td><strong>Linked source: name · includes the source district</strong> (or <strong>copies exclude the source</strong> when the recipe was created with <code>includeSource: false</code>).</td></tr>
+    <tr><td><strong>Apply</strong> / <strong>Cancel</strong> / <strong>Bake to mesh</strong></td><td>Apply commits the preview as one undo step; Cancel or <kbd>Esc</kbd> restores the committed geometry; Bake keeps the resolved mesh and drops recipe ownership so the group becomes ordinary geometry.</td></tr>
+  </tbody>
+</table>
+<p>Changing any field previews the regenerated geometry live and shows feedback such as <strong>Previewing · Apply to commit, Cancel to restore</strong> with an added/removed/retained slot estimate. Apply reports <strong>Updated name radial assembly · Cmd/Ctrl+Z to undo</strong>; Cancel reports <strong>Recipe preview cancelled · committed geometry restored</strong>; Bake reports <strong>Baked name to ordinary geometry · Cmd/Ctrl+Z to undo</strong>. Invalid values show a field message instead of applying (for example a district count outside 1–256, a radius of 0 or less, or a sweep outside −360..360). Regeneration preserves surviving slots' ids, overrides and keys, but rejects with a message if an edited, keyed or link-referenced slot cannot be regenerated; the committed scene stays intact. A stale revision can report <strong>Recipe changed since the preview · rebuild the preview and apply again</strong>.</p>
+
+<figure>
+  <img src="assets/images/bvq2-radial-recipe.webp" alt="Current build showing a radial assembly made of six panels around a pivot, with the Radial assembly recipe panel open in the Parts sidebar: District count 6, Radius 2, Phase 0, Sweep 360, Apply, Cancel and Bake to mesh buttons" width="1024" height="525" loading="lazy" decoding="async">
+  <figcaption>The <strong>Radial assembly</strong> panel for a group created by <code>radial-group-array</code> with <code>recipe: true</code>. Field edits preview immediately; Apply commits and Bake drops recipe ownership.</figcaption>
+</figure>
+
+<h3>Worked example: create a radial assembly and edit its recipe</h3>
+<ol>
+  <li>Open the web editor on a blank project, open the browser console and run the batch below. It creates a source group <strong>Radial Panel</strong> with one box 2 m from the origin, then builds a 6-slot radial recipe around the Y axis.
+<pre><code>const api = window.lowpolyEditorApi
+const revision = api.inspect().revision
+api.execute({
+  dslVersion: 1,
+  baseRevision: revision,
+  commands: [
+    { type: 'create-group', groupId: 'g-panel', name: 'Radial Panel' },
+    { type: 'add-part', primitive: 'box', name: 'Panel',
+      position: { x: 2, y: 0, z: 0 }, parentGroupId: 'g-panel' },
+    { type: 'radial-group-array', groupId: 'g-panel', axis: 'y',
+      pivot: { x: 0, y: 0, z: 0 }, sweepDegrees: 360, count: 6,
+      idPrefix: 'ring', recipe: true }
+  ]
+})</code></pre>
+  </li>
+  <li>Expected result: the scene contains six panels around the origin (the source plus five copies), the result reports <code>ok: true</code> and a new revision, and the <strong>Radial Panel</strong> group row in Parts carries a <strong>Recipe</strong> badge. Expand its row if needed to see the source <strong>Panel</strong> child.</li>
+  <li>Click the <strong>Radial Panel</strong> group row. Expected: the group is selected, <strong>Group selected · Shape and Paint still target individual parts</strong> appears in Tools, and the <strong>Radial assembly</strong> panel opens with <strong>District count</strong> 6, <strong>Radius</strong> 2, <strong>Phase°</strong> 0, <strong>Sweep°</strong> 360 and the note <strong>Linked source: Radial Panel · includes the source district</strong>.</li>
+  <li>Change <strong>District count</strong> to <code>8</code>. Expected: the scene previews eight panels in the ring and the panel feedback estimates the two added slots. Click <strong>Apply</strong>. Expected status: <strong>Updated Radial Panel radial assembly · Cmd/Ctrl+Z to undo</strong>; the ring now has eight districts and remains editable.</li>
+  <li>Click <strong>Bake to mesh</strong>. Expected status: <strong>Baked Radial Panel to ordinary geometry · Cmd/Ctrl+Z to undo</strong>; the <strong>Recipe</strong> badge and panel disappear, while the eight panels stay in the scene as ordinary geometry.</li>
+</ol>
+
+<h2>Annular sector recipes</h2>
+<p>An annular sector is a ring segment around the +Y axis. The command workflow creates it with <code>create-shape</code> using <code>shape: "annular-sector"</code> plus <code>position</code>, <code>innerRadius</code>, <code>outerRadius</code>, <code>height</code>, <code>spanDegrees</code> (0 &lt; span ≤ 360; 360 welds the seam with no end caps) and <code>segments</code> (1–256). An optional <code>contour</code> replaces the rectangular cross-section with 3–32 normalized <code>{radial, axial}</code> points; radial 0 is the inner radius and 1 the outer radius, axial 0 is the bottom and 1 the top. Pass <code>recipe: true</code> to persist an editable recipe beside the resolved geometry:</p>
+<pre><code>{
+  "type": "create-shape",
+  "shape": "annular-sector",
+  "position": { "x": 0, "y": 0, "z": 0 },
+  "innerRadius": 1,
+  "outerRadius": 2,
+  "height": 0.5,
+  "spanDegrees": 270,
+  "segments": 8,
+  "recipe": true
+}</code></pre>
+<p>A recipe-owning part row shows a <strong>Recipe</strong> badge. Select the part in Object mode and the Parts sidebar opens the <strong>Annular sector</strong> panel with a <strong>RECIPE</strong> badge:</p>
+<ul>
+  <li><strong>Inner radius</strong>, <strong>Outer radius</strong>, <strong>Height</strong>, <strong>Segments</strong> (whole number 1–256) and <strong>Span°</strong> (greater than 0, up to 360). Inner/outer radii, height and span must be positive; the outer radius must stay larger than the inner.</li>
+  <li><strong>Profile:</strong> defaults to a rectangular cross-section. Click <strong>Custom profile</strong> to switch to an editable contour list of normalized <strong>radial</strong> and <strong>axial</strong> inputs (0–1). Each point row has <strong>Remove</strong> (disabled at the three-point minimum); <strong>Add point</strong> grows the list up to 32 points. <strong>Rectangular section</strong> returns to the default profile when the recipe has no custom contour; otherwise the button is labelled <strong>Rectangle points</strong> and resets the points to the rectangle.</li>
+  <li><strong>Apply</strong> / <strong>Cancel</strong> / <strong>Bake to mesh</strong> work like the radial panel: live preview on edit, one undo on Apply (<strong>Updated name annular recipe · Cmd/Ctrl+Z to undo</strong>), Escape/Cancel restores committed geometry, Bake reports <strong>Baked name to ordinary geometry · Cmd/Ctrl+Z to undo</strong>. Invalid contours or dimensions show a field message and publish nothing.</li>
+</ul>
+
+<h2>Sockets and docking</h2>
+<p>Sockets are named placement markers authored with the <code>create-socket</code> command. Each creates an empty unit-scale group under an existing parent group at a parent-local <code>position</code> and <code>rotation</code>, with a <code>role</code> of <code>mount</code>, <code>ground-contact</code>, <code>hitch</code> or <code>placement</code> and an optional positive <code>spanM</code> guide length. Sockets draw editor-only guides and export as transform-only nodes carrying their socket extras; they never render in the model preview.</p>
+<p>Once the project contains at least one socket, Object mode adds a <strong>Socket docking</strong> panel under Tools. It lists:</p>
+<ul>
+  <li><strong>Moving assembly</strong> — an assembly root (part or group) that contains at least one socket.</li>
+  <li><strong>Moving socket</strong> — a socket inside that assembly, shown with its role.</li>
+  <li><strong>Target socket</strong> — a socket outside the moving assembly, so an assembly never docks to itself.</li>
+  <li><strong>Roll°</strong> — rotation about the moving socket's local +Y after mating (0 aligns the +X directions).</li>
+  <li><strong>Clearance m</strong> — offset in metres along the target socket's local +Y axes.</li>
+</ul>
+<p>Click <strong>Preview</strong> to solve a transient fit pose in the viewport; the feedback lists <strong>Move</strong>, <strong>Rotate</strong>, <strong>Clearance</strong> and the verified <strong>Residual</strong>. <strong>Apply</strong> becomes enabled only for a changed successful preview and commits one undo step; <strong>Cancel</strong> or <kbd>Esc</kbd> restores the committed pose (status <strong>Socket preview cancelled · committed pose restored</strong>). Mating convention: a socket's local +Y is the mating axis; the two frames mate anti-parallel; roll turns about that normal; clearance offsets in target-socket axes. Valid role pairs are <code>mount</code>/<code>hitch</code> or matching <code>placement</code>/<code>placement</code> or <code>ground-contact</code>/<code>ground-contact</code>. Hidden parts ride along with the moving assembly (the panel warns how many still move); any locked part inside blocks the fit and the panel tells you to unlock it. The panel header also shows socket status notes such as a stale selection or no available target outside the assembly.</p>
+
+<h2>Linked copies and instances</h2>
+<p>Linked copies keep a relationship to a source group so edits can be pushed again later:</p>
+<ul>
+  <li>In the editor, select a group row in Parts and click <strong>Link copy</strong>. The copy is created 2 m along +X and selected; the result reports <strong>Linked copy of name created</strong>. Its row carries a <strong>Linked · current</strong>, <strong>Linked · stale</strong> or <strong>Linked · broken</strong> badge, and selecting it exposes <strong>Detach</strong>, <strong>Refresh</strong>, <strong>Source</strong> and material override controls (<strong>Source material…</strong>, <strong>Replacement…</strong>, <strong>Set override</strong>). Detach reports <strong>Detached instance name · edits now apply locally</strong>; Refresh re-reads the source; Source selects the source group.</li>
+  <li>Commands: <code>instance-group</code> creates linked copies and records the source links; <code>refresh-instances</code> refreshes stale copies; <code>make-unique</code> detaches a copy; <code>set-instance-material-override</code> redirects source materials on copies; <code>set-instance-paint-override</code> and <code>clear-instance-paint-override</code> protect or release copy-local painted faces. The Paint-mode <strong>Linked copy paint</strong> panel drives those paint overrides with buttons <strong>Mark selected faces copy-local</strong>, <strong>Show source</strong>, <strong>Reset all markings</strong>, <strong>Refresh from source</strong> and <strong>Detach copy</strong>; see <a href="paint-textures/">Paint and textures</a>.</li>
+</ul>
+
+<h2>Profile and parametric geometry commands</h2>
+<p>These commands create one editable part (or output group) in a single undoable batch. Each accepts a caller-supplied stable <code>partId</code> when you want to refer to it later in the same batch; otherwise a deterministic id is generated. Budgets are preflighted before creation.</p>
+<table>
+  <thead>
+    <tr><th scope="col">Command</th><th scope="col">What it creates</th><th scope="col">Key options and limits</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>sweep-profile</code></td>
+      <td>One part: a 2D cross-section polygon swept along a 3D polyline path.</td>
+      <td><code>path</code> 2–64 points (3–64 if closed and it must not repeat the first point), <code>section</code> 3–32 <code>{x,y}</code> points. Optional <code>closed</code>, <code>caps</code> (default true), <code>sectionAxis</code> hint, <code>smoothShading</code>. Catmull-Rom path sampling with <code>pathInterpolation: "catmull-rom"</code> plus <code>steps</code> (1–63). Parallel-transport frames; CCW section faces outward.</td>
+    </tr>
+    <tr>
+      <td><code>lathe-profile</code></td>
+      <td>One part: a <code>(radius, height)</code> profile polyline revolved about local +Y (revolve).</td>
+      <td><code>profile</code> 2–64 points; radius ≥ 0, zero radius only at the first/last point. <code>segments</code> 3–256. <code>closed</code> fan-caps open ends at radius &gt; 0 (default false). Winding follows the profile direction; reversing the profile reverses facing.</td>
+    </tr>
+    <tr>
+      <td><code>loft-profile</code></td>
+      <td>One part: a tapered body through profile rings or sections along a loft axis.</td>
+      <td>Legacy stations: 2–32 explicit <code>{z, points}</code> stations with equal CCW point counts (3–32), strictly increasing z. Parametric mode (<code>profileMode: "parametric"</code>) uses 2–32 ellipse/superellipse sections interpolated along <code>axis</code> with <code>segments</code>, <code>interpolation</code>, <code>subdivisions</code>. Outline mode samples 2–32 custom outlines or rounded rectangles with explicit <code>capStart</code>/<code>capEnd</code> (<code>flat</code>, <code>open</code>, point or round caps).</td>
+    </tr>
+    <tr>
+      <td><code>extrude-profile</code></td>
+      <td>One part: a planar outline extruded straight along an <code>offset</code> vector (a two-station straight sweep with caps).</td>
+      <td><code>outline</code> 3–32 simple 2D points; finite nonzero <code>offset</code>; optional <code>sectionAxis</code> hint for the outline frame; <code>smoothShading</code>.</td>
+    </tr>
+    <tr>
+      <td><code>create-arc</code></td>
+      <td>One part: a tubular arc in the XZ plane about +Y.</td>
+      <td><code>radius</code> &gt; 0, <code>tubeRadius</code> &gt; 0 and less than radius, signed <code>spanDegrees</code> in ±360 (360 is a seam-welded loop without caps), <code>arcSegments</code> 1–256, <code>tubeSegments</code> 3–64, <code>caps</code> (default true), <code>smoothShading</code>.</td>
+    </tr>
+    <tr>
+      <td><code>create-shape</code></td>
+      <td>One part from a strict <code>shape</code> discriminator.</td>
+      <td><code>superellipsoid</code> (signed-power roundness; exponent 1 is a plain ellipsoid), <code>rounded-box</code> (four corner radii extruded along Z), <code>corner-wedge</code> (four corner heights above the base), <code>capsule</code>, <code>dome</code>, <code>ogive</code>, <code>frustum</code> (axial variants about Y), <code>airfoil</code> (lofted cambered section along Z with <code>tipScale</code>), <code>helix</code> (tube along a signed-pitch helix), <code>annular-sector</code> (recipe-capable ring sector).</td>
+    </tr>
+    <tr>
+      <td><code>create-surface</code></td>
+      <td>One part: a rectangular control net sampled into a surface.</td>
+      <td><code>points[u][v]</code> 2–32 controls per axis, <code>uSegments</code>/<code>vSegments</code> 1–256, optional <code>wrapU</code>/<code>wrapV</code> (requires ≥ 3 controls), <code>interpolation</code> <code>linear</code> or <code>catmull-rom</code>, optional <code>smoothShading</code>.</td>
+    </tr>
+    <tr>
+      <td><code>add-mesh</code></td>
+      <td>One part from explicit indexed polygon data (triangles/loops), validated before creation.</td>
+      <td>Use for encoded meshes and test fixtures; native primitives and profiles are simpler for hand authoring.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Arrays, scatter, panels and details</h2>
+<ul>
+  <li><code>linear-array</code> repeats one part along a parent-local <code>offset</code> with stable ids <code>${idPrefix}-${k}</code>; <code>count</code> includes the source by default (<code>includeSource</code>). <code>radial-array</code> and <code>radial-group-array</code> are described above; <code>mirror-group</code> mirrors a whole group subtree across the parent-origin axis plane (rejecting locked nodes, keyed subtrees and Shared Rig members); <code>duplicate-group</code> duplicates a group subtree.</li>
+  <li><code>scatter-parts</code> creates <code>count</code> (1–256) new copies of one part inside parent-local <code>bounds</code> from a deterministic mulberry32 <code>seed</code> (0–4294967295). Optional <code>rotationDegrees</code> (0–360 range), <code>scaleRange</code> (positive, min ≤ max) and up to 32 <code>exclusions</code> boxes control sampling; attempts are bounded and an impossible request fails with <code>scatter-placement-failed</code> without creating copies. The source is untouched; copies have independent paint and no tracks.</li>
+  <li><code>wrap-around</code> copies one detail part around a faceted cylinder target: one copy per qualifying side facet whose centre angle falls in <code>startAngleDegrees</code> + <code>sweepDegrees</code> (0–360), with optional <code>axialOffset</code>; copies align local +Y to the outward facet normal.</li>
+  <li><code>panelize-quad</code> preserves a source part and builds a new output group of raised inset plates from one convex planar quad face. <code>rows</code> and <code>columns</code> are 1–64, <code>gap</code> is a fraction of the cell in [0, 0.5), and <code>thickness</code> is the plate raise along the quad normal (≥ 0). Output id/base are caller-supplied (<code>groupId</code>, <code>groupName</code>).</li>
+  <li><code>distribute-details</code> scatters copies of one detail part across explicit <code>faceIds</code> or a bounded face <code>selector</code> (at most 64 faces) with a seeded <code>seed</code>, <code>count</code> 1–256, optional <code>minSeparation</code>, <code>alignToNormal</code> and <code>scaleRange</code>; each copy is placed by triangle-area sampling on the faces.</li>
+  <li><code>detail-preset</code> places one seeded industrial preset assembly (<code>vent</code>, <code>access-cover</code>, <code>machinery</code> or <code>conduit</code>) across bounded faces into one new removable output group. Controls: <code>preset</code>, <code>groupId</code>, <code>idPrefix</code>, <code>seed</code>, <code>density</code>, optional <code>clearance</code>, <code>maxCount</code>, <code>scale</code>, <code>keepOuts</code>, <code>baseColor</code>, face targets.</li>
+  <li><code>bridge-loops</code> bridges two open equal-length boundary vertex cycles (<code>loopA</code>, <code>loopB</code>, 3–32 each) inside one part with solid strip faces, preserving existing faces and paint.</li>
+  <li>Paint patterns and panels are separate commands on mapped faces: <code>paint-pattern</code> (<code>window-grid</code>, <code>vent</code>, <code>grille</code>, <code>hazard-bands</code>, <code>dotted-lights</code>), <code>industrial-panels</code>, <code>paint-gradient</code>, <code>paint-stripes</code>, plus the compact <code>style_parts</code> mapped paint plans. See <a href="paint-textures/">Paint and textures</a>.</li>
+</ul>
+
+<h2>Deformation, connection and placement commands</h2>
+<ul>
+  <li><strong>Surface creation helpers:</strong> <code>connect-points</code> creates a sized box or cylinder strut spanning two world endpoints (with optional parent group); <code>fit-between</code> fits an existing part between two world endpoints; <code>align-axis</code>, <code>distribute-along-axis</code>, <code>offset-along-axis</code>, <code>look-at</code>, <code>attach-to-node</code> and <code>place-on-face</code> position existing parts or groups relative to world axes and faces.</li>
+  <li><strong>Part deformers:</strong> <code>taper-part</code> (profile or axis taper), <code>bend-part</code> (bend along a circular arc), <code>twist-part</code> (twist angle along an axis), <code>shear-part</code>, <code>smooth-part</code> (smooth iterations/strength), <code>displace-part</code> (seeded normal displacement with amplitude/seed/region), <code>subdivide-part</code> (split one wall axis into 2–64 segments), <code>shell-part</code> (give a planar sheet a closed thickness), <code>conform-part</code> (project a source part onto a target along a signed axis with <code>maxDistance</code>), and <code>randomize-vertices</code> (seeded vertex jitter). They retain topology, ids and UVs where documented and reject unsupported geometry before committing.</li>
+  <li><strong>Faces and detail commands:</strong> <code>pull-face</code>, <code>inset-face</code>, <code>cut-face</code>, <code>bevel-edge</code>, <code>set-edge-length</code>, <code>move-vertices</code>, <code>set-face-shading</code>, <code>panelize-quad</code>, <code>wrap-around</code>, <code>bridge-loops</code> and <code>detail-preset</code> mirror the editor tools or extend them for batch workflows. Use the scrollable API reference for exact fields and issue codes rather than guessing.</li>
+</ul>
+
+<h2>Command workflow and revision pinning</h2>
+<ol>
+  <li>Read the current revision with <code>inspect_scene({query: {kind: "summary"}})</code> in MCP or <code>window.lowpolyEditorApi.inspect()</code> in the browser console.</li>
+  <li>Optional dry run: <code>inspectDetails({kind: "edit-batch-preflight", baseRevision, commands})</code> validates and estimates counts without changing anything, including the shared expansion budgets.</li>
+  <li>Submit one batch with <code>dslVersion: 1</code>, the inspected <code>baseRevision</code>, and 1–64 ordered <code>commands</code> (or up to 4 <code>chunks</code> of 1–64 commands each in a transaction). Use <code>apply_edits</code> on MCP or <code>window.lowpolyEditorApi.execute(...)</code> in the browser.</li>
+  <li>On success use the returned <code>revision</code> as the next <code>baseRevision</code>. On a stale revision or rejection, inspect again and rebuild the request rather than replaying stale ids. Nothing is published on failure.</li>
+  <li>Preview geometry visually with the viewport or MCP <code>render_preview</code>/<code>review_model</code>; deliver with <code>snapshot_project</code>, <code>save_project</code> or <code>export_scene</code> (<a href="import-export/">Import, export and formats</a>).</li>
+</ol>
+
+<h2>Tips and pitfalls</h2>
+<aside class="callout">
+  <p><strong>UI panels edit existing recipes; the API creates them.</strong> There is no Add-menu button for radial assemblies, annular sectors or sockets. Create the recipe or socket group once with a command (using <code>recipe: true</code> for recipes), then use the sidebar panels to preview, tune, apply and bake.</p>
+</aside>
+<aside class="callout callout--warn">
+  <p><strong>Respect the budgets and locks.</strong> Two different batches can both fit individually yet exceed the per-batch generated limits together; over-budget requests fail atomically with <code>expansion-budget-exceeded</code>. Locked or hidden parts block editing commands just as they block the UI, and a stale revision rejects the batch unchanged. Exact field constraints live in the generated API reference linked from <a href="desktop-automation/">Desktop and automation</a> and <a href="reference/">Reference</a>.</p>
+</aside>
+<p>Next: paint these generated surfaces in <a href="paint-textures/">Paint and textures</a>, add surface detail in <a href="normal-relief/">Normal maps and relief</a>, or follow a complete project in <a href="tutorials/">Guided tutorials</a>.</p>

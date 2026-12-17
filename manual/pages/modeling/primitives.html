@@ -1,0 +1,77 @@
+<!--
+title: Primitives and dimensions
+description: Add the nine Lowpoly Modler primitives, choose round segments and smooth shading, and size, rotate and place parts with the gizmo, Transform fields or exact dimension commands.
+section: modeling
+order: 10
+-->
+<h1>Primitives and dimensions</h1>
+<p class="lede">Every model starts from a primitive. Lowpoly Modler ships nine editable solids; the Add menu creates them as ordinary parts that can be transformed, reshaped, painted and grouped.</p>
+
+<img src="assets/images/bvq2-primitives.svg" alt="Grid of the nine Add menu primitives: Box, Chamfered Box, Cylinder, Tube, Sphere, Plane, Wedge, Pyramid and Car Body, with notes on round segments, smooth shading and ground placement" width="960" height="480" loading="lazy" decoding="async">
+
+<h2>Adding a primitive from the Add menu</h2>
+<ol>
+  <li>Click <strong>Add</strong> in the Parts sidebar header. The menu opens with <strong>Round segments</strong> buttons <strong>8</strong>, <strong>16</strong> and <strong>32</strong>, a <strong>Smooth shading</strong> toggle, and the nine primitive buttons.</li>
+  <li>Optionally choose <strong>Round segments</strong> (default <strong>8</strong>) and toggle <strong>Smooth shading</strong>. These two settings apply only to <strong>Cylinder</strong>, <strong>Tube</strong> and <strong>Sphere</strong>; the other six kinds ignore them.</li>
+  <li>Click one of <strong>Box</strong>, <strong>Chamfered Box</strong>, <strong>Cylinder</strong>, <strong>Tube</strong>, <strong>Sphere</strong>, <strong>Plane</strong>, <strong>Wedge</strong>, <strong>Pyramid</strong> or <strong>Car Body</strong>.</li>
+</ol>
+<p>The menu closes, the new part is selected, and the status reports <strong>Added &lt;name&gt; · paint-ready texture</strong> (or <strong>UV allocation unavailable</strong> when the atlas cannot allocate a paint region). New parts are named after the primitive, with numeric suffixes on duplicates (<strong>Box</strong>, <strong>Box 2</strong>, …). Each new part is placed at the scene root on the ground grid; if the scene already has parts, the new part steps through a three-column grid with 1.5 m spacing. Primitives are unit-sized solids whose mesh local origin sits at their pivot; adding a part also allocates a paint-ready UV region. Press <kbd>Esc</kbd> or click outside the menu to close it without adding anything.</p>
+
+<h2>The nine primitive kinds</h2>
+<table>
+  <thead>
+    <tr><th scope="col">Menu item</th><th scope="col">Shape and use</th><th scope="col">Round options</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Box</strong></td><td>1 m cube with six quad faces; the default blockout solid.</td><td>—</td></tr>
+    <tr><td><strong>Chamfered Box</strong></td><td>Box with a fixed 0.08 m chamfer along every edge, giving 26 faces for a readable hard-surface edge.</td><td>—</td></tr>
+    <tr><td><strong>Cylinder</strong></td><td>Round prism with flat end caps; the curved sides and cap rims are separate faces.</td><td>Segments 8/16/32; Smooth shading affects sides, caps stay flat.</td></tr>
+    <tr><td><strong>Tube</strong></td><td>Hollow cylinder with an open bore and fixed wall thickness (outer radius 0.5 m, wall 0.12 m).</td><td>Segments 8/16/32; Smooth shading affects sides, rims stay flat.</td></tr>
+    <tr><td><strong>Sphere</strong></td><td>Low-resolution round solid made of latitude bands and poles.</td><td>Segments 8/16/32; Smooth shading applies to the curved geometry.</td></tr>
+    <tr><td><strong>Plane</strong></td><td>Single horizontal quad facing +Y, lying on the local ground plane; ideal for floors, decals and card surfaces.</td><td>—</td></tr>
+    <tr><td><strong>Wedge</strong></td><td>Triangular ramp solid with a sloped face; use for awnings, braces and sloped roofs.</td><td>—</td></tr>
+    <tr><td><strong>Pyramid</strong></td><td>Square-based pyramid with four sides meeting at one apex.</td><td>—</td></tr>
+    <tr><td><strong>Car Body</strong></td><td>Low vehicle-shell silhouette for chassis and prop blockouts.</td><td>—</td></tr>
+  </tbody>
+</table>
+<p>Primitives are ordinary editable meshes. Nothing remembers a primitive as a special parametric object after creation; Shape mode edits the faces, corners and edges directly, and the paint-ready faces can be painted immediately. The round primitive segment choice is made in the Add menu; the API command <code>set-primitive-segments</code> can later rebuild an untouched, solid-painted cylinder, tube or sphere at 8, 16 or 32 segments after a <code>primitive-segments-preview</code> query (see <a href="desktop-automation/">Desktop and automation</a> for the MCP/API tooling).</p>
+
+<h2>Dimensions, rotation and placement</h2>
+<ul>
+  <li><strong>Units and axes:</strong> the editor uses metres and a right-handed Y-up scene (+Y up, +Z front). A part's local transform is stored as parent-relative position, quaternion rotation, scale and pivot. Tools and status readouts show rotation as fixed XYZ Euler angles in degrees.</li>
+  <li><strong>Resize gizmo:</strong> press <kbd>3</kbd> or click <strong>Resize</strong> in the Transform and Snap toolbar group, select the part, and drag the coloured axis handles. This changes the part's local scale; Box, Cylinder, Plane and the others therefore change exact local dimensions without rebuilding topology.</li>
+  <li><strong>Move and Rotate gizmos:</strong> press <kbd>1</kbd> / <kbd>2</kbd> or click <strong>Move</strong> / <strong>Rotate</strong> and drag the coloured handles. Rotation is about the part's saved pivot. Snap and the Snap Settings increments (default 0.25 m, 15°, 10%) apply while dragging.</li>
+  <li><strong>Numeric fields:</strong> enter Object mode with exactly one part selected (and no group selected). Expand <strong>Transform</strong> in the sidebar; it shows <strong>Scene</strong> or <strong>Parent</strong> frame, the note <strong>Scene · metres / degrees · XYZ Euler</strong> (or <strong>Parent: group name · …</strong>), then <strong>Pos m</strong> X/Y/Z and <strong>Rot °</strong> X/Y/Z. Type a finite number and press <kbd>Enter</kbd> or leave the field to commit; <kbd>Esc</kbd> restores the previous value. Invalid text reverts and reports <strong>Invalid position X · enter a finite number, nothing changed</strong> (or the matching rotation field). There is no numeric scale row in the UI: use the Resize gizmo or the dimension command below.</li>
+  <li><strong>Exact dimensions through the API:</strong> the edit DSL command <code>set-dimensions</code> sets exact part-local lengths on requested axes by adjusting only local scale. A length is <code>local mesh extent × |local scale|</code> before ancestor transforms, so a scaled or rotated parent does not enter the definition. Locked parts reject; zero-extent axes reject. In the browser console or through the MCP helper:</li>
+</ul>
+<pre><code>const api = window.lowpolyEditorApi
+const partId = api.inspect().parts[0].id
+const revision = api.inspect().revision
+
+api.execute({
+  dslVersion: 1,
+  baseRevision: revision,
+  commands: [{
+    type: 'set-dimensions',
+    partId,
+    dimensions: { x: 2, y: 1, z: 0.5 }
+  }]
+})</code></pre>
+<p>The batch succeeds at a new revision with the part's local scale updated and its mesh, UVs, position, rotation and pivot untouched. Exact dimension changes, like every edit, are one undo step. For a new primitive created by the API, the <code>add-part</code> command also accepts an initial <code>scale</code> and <code>position</code>; the Add menu itself always creates the default unit solid resting on the ground.</p>
+
+<h2>Worked example: add a smooth 16-sided cylinder and rotate it</h2>
+<ol>
+  <li>In a blank project click <strong>Add</strong>. Click <strong>16</strong> under <strong>Round segments</strong>, click <strong>Smooth shading</strong> so it is pressed, then click <strong>Cylinder</strong>.</li>
+  <li>Expected result: a 16-sided cylinder appears resting on the ground grid, selected. The status reads <strong>Added Cylinder · paint-ready texture</strong>; the footer reads <strong>1 part · 1 selected</strong> and <strong>Unsaved changes</strong>.</li>
+  <li>Expand <strong>Transform</strong> in the sidebar and type <code>45</code> into the <strong>Y</strong> field of the <strong>Rot °</strong> row; press <kbd>Enter</kbd>. Expected result: the cylinder turns 45° around its vertical axis and the status reads <strong>Set rotation Y · Cmd/Ctrl+Z to undo</strong>.</li>
+  <li>Click <strong>Move</strong> (or press <kbd>1</kbd>) and drag the green Y handle upward; then click <strong>Resize</strong> (or press <kbd>3</kbd>) and drag the red X handle outward. Expected result: the cylinder lifts off the ground and widens on X while its 16 sides stay smooth on the curved wall and flat on the caps.</li>
+</ol>
+
+<h2>Tips and pitfalls</h2>
+<aside class="callout">
+  <p><strong>Add always targets the scene root.</strong> Adding a primitive while a group is selected still creates a root part. To put parts in a group, add them first, then select sibling parts and click <strong>Group</strong>; see <a href="modeling/object-mode/">Object mode tools</a>.</p>
+</aside>
+<aside class="callout callout--warn">
+  <p><strong>Segments and smooth shading are Add-menu choices.</strong> For non-round primitives the segment buttons and Smooth shading toggle have no effect. Smooth/Flat shading on selected faces or the whole part can still be changed later in Shape mode, and the API can rebuild untouched round primitives with <code>set-primitive-segments</code>.</p>
+</aside>
+<p>Next: transform, group and clean up parts in <a href="modeling/object-mode/">Object mode tools</a>, or reshape faces and corners in <a href="modeling/shape-mode/">Shape mode editing</a>.</p>

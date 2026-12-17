@@ -1,0 +1,122 @@
+<!--
+title: Object mode tools
+description: Move, rotate and resize parts, edit numeric transforms and pivots, group and reparent, duplicate, mirror and link copies, hide, lock, join, weld, simplify and check intersections.
+section: modeling
+order: 20
+-->
+<h1>Object mode tools</h1>
+<p class="lede">Object mode is where parts and groups are arranged. It owns whole-part transforms, hierarchy, copies, cleanup and validation tools; faces still belong to Shape mode and pixels belong to Paint mode.</p>
+
+<img src="assets/images/bvq2-object-workflow.svg" alt="Map of Object mode operations: transform tools and numeric fields, hierarchy and pivots, copies and linked copies, cleanup tools (rename, drop, join, weld, simplify, intersections) and their guards" width="960" height="440" loading="lazy" decoding="async">
+
+<h2>Move, rotate and resize</h2>
+<p>Choose <strong>Move</strong> (<kbd>1</kbd>), <strong>Rotate</strong> (<kbd>2</kbd>) or <strong>Resize</strong> (<kbd>3</kbd>) in the Transform and Snap toolbar group. Drag the coloured gizmo handles on the selected target. The tool readout under <strong>Tools</strong> repeats the active tool and snap state, for example <strong>Move · Snap 0.25 m · 15° · 10%</strong>.</p>
+<ul>
+  <li><strong>One part:</strong> the gizmo transforms that part. A drag previews live; release commits exactly one undo step and reports <strong>Transform committed · Cmd/Ctrl+Z to undo</strong>. <kbd>Esc</kbd> during a drag cancels and restores the starting placement.</li>
+  <li><strong>One group:</strong> selecting a group row shows the <strong>Move</strong> action and the hint <strong>Group selected · Move moves every part inside</strong>. Moving, rotating or resizing the group transforms its whole subtree; Shape and Paint still target individual parts. A group containing any locked part blocks the gesture with <strong>Group contains a locked part · unlock it before moving</strong>.</li>
+  <li><strong>Two or more parts selected:</strong> with no group selected, Move, Rotate and Resize apply one shared transform about the combined world-bounds centre of the selection. Each member keeps its own parent, pivot, rotation and signed scale. The status reports <strong>Moving 2 parts together · release to keep · Esc to cancel</strong> (with the matching Rotating/Resizing wording). Changing the selection, tool, mode or lock state mid-drag cancels the gesture and reports a cancellation instead of committing a subset.</li>
+  <li><strong>Locked or hidden:</strong> hidden parts cannot be picked; locked parts refuse transforms with a reason such as <strong>Locked part · unlock it to edit</strong> or <strong>Locked part · unlock it to reshape</strong>. A group with a locked descendant reports <strong>Group contains a locked part · unlock it before moving</strong>.</li>
+</ul>
+<p>Snap is a master toggle in the toolbar (default on). Its settings are <strong>Dist m</strong> (default <code>0.25</code>), <strong>Angle °</strong> (default <code>15</code>) and <strong>Scale %</strong> (default <code>10</code>). Type a positive finite value and press <kbd>Enter</kbd> or leave the field to apply it; invalid text reverts to the previous value. <strong>Defaults</strong> restores 0.25 m, 15° and 10%. Changing snap settings never edits the document or adds undo history. Snap applies to Move, Rotate, Resize, pivot drags, Shape corner drags and Pull Face drags.</p>
+
+<h2>Numeric Transform fields</h2>
+<p>In Object mode, with exactly one part selected and no group selected, expand <strong>Transform</strong> in the Parts sidebar. The frame tag is <strong>Scene</strong> for root parts or <strong>Parent</strong> for parts inside a group. The note reads <strong>Scene · metres / degrees · XYZ Euler</strong> or <strong>Parent: group name · metres / degrees · XYZ Euler</strong>. The <strong>Pos m</strong> row edits parent-relative position X/Y/Z in metres; the <strong>Rot °</strong> row edits rotation X/Y/Z in degrees using fixed XYZ Euler display while storing a quaternion.</p>
+<ul>
+  <li>Type a value and press <kbd>Enter</kbd> or click away to commit that field. The status reports <strong>Set position X · Cmd/Ctrl+Z to undo</strong> or <strong>Set rotation Y · Cmd/Ctrl+Z to undo</strong>.</li>
+  <li>Press <kbd>Esc</kbd> in a focused field to discard the draft and restore the document value. Invalid text also reverts and reports <strong>Invalid position X · enter a finite number, nothing changed</strong>.</li>
+  <li>Fields show but reject edits while the part is hidden or locked, and while another transform gesture is active (<strong>Finish the current transform before typing values</strong>).</li>
+  <li>Groups do not show the Transform fields; transform them with the gizmo or enter an Animate clip pose. Scale has no numeric field in the UI; use Resize or the API <code>set-dimensions</code> command described in <a href="modeling/primitives/">Primitives and dimensions</a>.</li>
+</ul>
+
+<h2>Pivots and hierarchy</h2>
+<p>A part or group rotates and scales around its saved pivot. A node's local matrix is position, rotation and scale around that pivot, so a pivot placed on a hinge lets rotation swing geometry around the hinge while the resting placement stays put. Grouping sets the new group's pivot at the centre of its selected parts. Pivot controls live in the <strong>Rig</strong> panel of Animate mode:</p>
+<ul>
+  <li><strong>Add Pivot:</strong> inserts an empty group named <strong>Group</strong> (or the next free number) and selects it. Use it as a shared pivot for parts attached later.</li>
+  <li><strong>Set Pivot:</strong> click to turn on the pivot mode, then drag the amber handle in the viewport. The status says <strong>Moving pivot · resting placement preserved · release to keep it</strong>; release commits <strong>Pivot moved · resting placement kept · Cmd/Ctrl+Z to undo</strong>. The readout shows the pivot's local X, Y, Z. A node with animation keys refuses with <strong>Cannot move this pivot while it has animation keys · remove the keys first</strong>; a group with a locked part refuses too.</li>
+  <li><strong>Attach to Pivot:</strong> with a part or pivot group selected, click <strong>Attach to Pivot</strong> then click a group row in Parts as the parent. World placement in the rest pose is preserved. If the node is already in that pivot the status says <strong>Attach unchanged · node is already in that pivot</strong>. A keyed subtree needs the <strong>Preserve motion on attach/detach</strong> option and a compatible positive uniform-scale parent frame; otherwise the action reports why.</li>
+  <li><strong>Detach:</strong> moves the selected node to the scene root while preserving its world pose (and motion when <strong>Preserve motion on attach/detach</strong> is checked and representable). Status: <strong>Detached name to the scene root · Cmd/Ctrl+Z to undo</strong>.</li>
+</ul>
+<p>Pivot edits respect the shared lock policy, preserve resting mesh placement, and each successful action is one undo step. There is no one-click <strong>Ungroup</strong>: detach the children you want to keep to the scene root or another group, then delete the empty group.</p>
+
+<h2>Grouping parts</h2>
+<p>Select two or more sibling parts (parts sharing the same parent group) and click <strong>Group</strong> in the selection-actions row that appears above the Parts list. The status explains why the button is disabled when the selection is not groupable: fewer than two parts (<strong>Select two or more parts to group</strong>), a missing part (<strong>A selected part is missing · reselect parts to group</strong>), or mixed parents (<strong>Different parents · select siblings to group</strong>).</p>
+<p>A new group named <strong>Group</strong> (or <strong>Group 2</strong>, …) is inserted at the siblings' existing parent without moving any child. Its pivot is the centre of the selected parts' combined geometry, and the group becomes the selection with the status <strong>Grouped parts as Group · group selected</strong>. Group rows show a disclosure triangle and a descendant part count; selecting one exposes <strong>Move</strong> and <strong>Link copy</strong>. Deleting a populated group removes the whole subtree after a confirmation that names the parts, nested groups and animation tracks affected; locked descendant nodes block deletion with an unlock message.</p>
+
+<h2>Duplicate, mirror and linked copies</h2>
+<ul>
+  <li><strong>Duplicate:</strong> click <strong>Duplicate</strong> in Tools. It duplicates the primary (last-selected) part, leaves the source untouched, assigns fresh part/vertex/face/texture ids and independent paint pixels, and does not copy animation tracks. The new copy is selected and the status reads <strong>Duplicated part</strong>. With a multi-selection, only the primary part is duplicated.</li>
+  <li><strong>Mirror X / Y / Z:</strong> click an axis under <strong>Mirror</strong>. It creates a new mirrored copy of the primary part across the axis plane through the parent origin (not through the selection centre), keeps the source, reverses face winding while keeping UVs paired, and gives the copy independent paint. The mirrored copy is selected and the status reads <strong>Mirrored part across X</strong> (or Y / Z). A mirror of a whole group is available through the API <code>mirror-group</code> command.</li>
+  <li><strong>Link copy:</strong> select a group row and click <strong>Link copy</strong>. The editor creates a linked copy of the group subtree placed 2 m along +X in its parent space from the source and selects it; status: <strong>Linked copy of name created</strong>. Its row shows a <strong>Linked · current</strong>, <strong>Linked · stale</strong> or <strong>Linked · broken</strong> badge and, when selected, the actions <strong>Detach</strong> (makes the copy independent; status <strong>Detached instance name · edits now apply locally</strong>), <strong>Refresh</strong> (re-synchronizes from the source), and <strong>Source</strong> (selects the source group). Material override pickers read <strong>Source material…</strong> and <strong>Replacement…</strong> with <strong>Set override</strong>. Copy-local paint markings and their conflicts are edited from the <strong>Linked copy paint</strong> panel in Paint mode; see <a href="paint-textures/">Paint and textures</a>.</li>
+</ul>
+
+<h2>Hide, lock and rename</h2>
+<ul>
+  <li><strong>Hide / Show:</strong> every part row has a <strong>Hide</strong> button. Hiding removes the part from viewport drawing, picking and selection but keeps it saved and exported; the row shows a <strong>Hidden</strong> badge and the button reads <strong>Show</strong>. Status: <strong>Box hidden · still saved and exported</strong> / <strong>Box visible · back in the same place</strong>. With two or more parts selected, the selection-actions <strong>Hide</strong> button hides the subset and enables <strong>Restore (n)</strong> to bring exactly that subset back. Hidden state is session-only: it does not enter the project, export or undo history; <strong>Hidden (n)</strong> filters the tree to hidden parts.</li>
+  <li><strong>Lock / Unlock:</strong> the row button toggles a session-only lock. A locked part stays visible but rejects transforms, reshaping, paint, pivot moves, deletion, Join, Weld and Simplify; the row shows a <strong>Locked</strong> badge. Status: <strong>Box locked · visible but cannot be edited or painted</strong> / <strong>Box unlocked · edits and paint available again</strong>. A group containing a locked descendant cannot be transformed or deleted; <strong>Locked (n)</strong> filters the tree to locked parts.</li>
+  <li><strong>Rename:</strong> select a part, click <strong>Rename</strong> in Tools, type the new name in the inline field in its Parts row, and press <kbd>Enter</kbd> or click away. <kbd>Esc</kbd> cancels. An empty name is refused with <strong>Part name cannot be empty</strong>; a change reports <strong>Renamed part to name</strong>. Names need not be unique.</li>
+</ul>
+
+<h2>Drop to Ground and Align</h2>
+<ul>
+  <li><strong>Drop to Ground:</strong> in Object mode, select parts or a group and click <strong>Drop to Ground</strong>. It measures transformed world vertices and moves the selection as needed so the lowest point rests on the world ground plane Y = 0; local rotation, scale and pivot stay untouched. Status on success: <strong>Dropped group to the ground · Cmd/Ctrl+Z to undo</strong> or <strong>Dropped 2 parts to the ground · Cmd/Ctrl+Z to undo</strong>; if already grounded it reports <strong>Selection already rests on the ground</strong>. It is disabled outside Object mode and blocked by locked parts or a group containing one.</li>
+  <li><strong>Align:</strong> select two or more parts (not a group). The label reads <strong>Align to anchorName</strong>, where the last-selected part is the anchor. Clicking <strong>X</strong>, <strong>Y</strong> or <strong>Z</strong> matches every other selected part's world-bounds centre on that axis to the anchor; the anchor never moves, and other coordinates, rotations, scales and pivots stay put. Status: <strong>Aligned 2 parts to Box on X · Cmd/Ctrl+Z to undo</strong> or <strong>Already aligned to Box on X</strong>. Locked or hidden selected parts block the action.</li>
+</ul>
+
+<h2>Join Parts and Weld</h2>
+<p>With two or more sibling parts selected (same parent, no group selected), the selection-actions row shows the Join/Weld panel. It states the scope, the chosen destination and the effects. Both tools keep the destination part's id, name, parent, pivot and transform.</p>
+<table>
+  <thead>
+    <tr><th scope="col">Tool</th><th scope="col">Controls</th><th scope="col">What it does</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Join Parts</strong></td>
+      <td>Choose a destination under <strong>Join into</strong>, then click <strong>Join Parts</strong>.</td>
+      <td>Merges the selected meshes into the destination's local frame and removes the other selected parts. Paint stays on its faces and textures move to the destination. Disconnected pieces are allowed and paint regions are preserved. Requires sibling unlocked visible parts with no direct animation keys. Status: <strong>Joined 2 parts into Box · Cmd/Ctrl+Z to undo</strong>. Refusals explain the reason beside the button.</td>
+    </tr>
+    <tr>
+      <td><strong>Weld</strong></td>
+      <td>Choose a destination under <strong>Weld into</strong>, then click <strong>Weld</strong>. While running it shows <strong>Cancel Weld</strong>.</td>
+      <td>Runs the worker-backed solid union of the selected closed sibling solids and rebuilds one editable exterior on the destination. Hidden interior faces are dropped; compatible paint transfers or bakes onto a new editable texture sheet; the rebuilt exterior is flat and single-sided (the status mentions when authored smooth/two-sided flags were reset). Requires closed solids, unlocked visible sibling parts with no direct animation keys. Busy message: <strong>Welding 2 parts into Box…</strong>. Success: <strong>Welded 2 parts into Box · before → after faces · Cmd/Ctrl+Z to undo</strong>. Failure, cancellation and stale results change nothing (<strong>Weld cancelled · nothing changed</strong>).</td>
+    </tr>
+  </tbody>
+</table>
+<p>Weld requires the union worker to finish; a project replacement or selection change during the job discards the stale result with <strong>Weld discarded · the project changed while welding · nothing applied</strong>. Neither tool is undoable until its single commit; both respect locks and direct keys.</p>
+
+<h2>Simplify Model</h2>
+<p><strong>Simplify Model</strong> in the toolbar is available in every mode. Clicking it runs a read-only preview over all visible unlocked parts: it merges redundant coplanar seams that share a full edge and agree in facing and appearance, and independently plans whether the scope can pack into one editable texture sheet. The preview panel beside the button reports projected face/triangle savings (<strong>Geometry: before → after faces … −N faces</strong>) and sheet estimates (<strong>Sheet: width×height sheet · …</strong>).</p>
+<ul>
+  <li><strong>Apply geometry only:</strong> commits only the seam merges. Shown when geometry changes.</li>
+  <li><strong>Apply geometry + pack sheet</strong> or <strong>Pack texture sheet only:</strong> commits the merge and/or packs the visible unlocked scope into one editable sheet. Packing alone is offered when there are no seams to merge so texture-layout changes are always an explicit choice.</li>
+  <li><strong>Cancel</strong> closes the preview with <strong>Simplify Model cancelled · nothing changed</strong>. Previews are pinned to the revision and scope; any newer edit makes the panel say <strong>Preview stale · reopen Simplify Model</strong> and refuses to apply stale work.</li>
+  <li>If a sheet attempt overflows, the preview names the failure and offers <strong>Retry 16 px</strong> / <strong>Retry 8 px</strong> solid-island sizes; geometry-only apply stays available separately. Hidden and locked parts are skipped; a scope with no faces reports <strong>Simplify Model needs at least one face in scope</strong>; already-simplified scopes report that there is nothing to merge.</li>
+</ul>
+<p>Every Simplify apply (geometry, pack, or combined) is one undo step. Paint and texture-layout details are covered in <a href="paint-textures/">Paint and textures</a>; the separate import-time <strong>Simplify on Import</strong> checkbox belongs to <a href="import-export/">Import, export and formats</a>.</p>
+
+<h2>Check intersections</h2>
+<p>The <strong>Intersections</strong> group in Tools has <strong>Check Selected</strong> (requires a part selection) and <strong>Check Scene</strong>. Both are read-only: they never move, delete or select parts. The results list confirmed triangle-intersecting pairs with triangle count and a suggested separation such as <strong>1 intersecting pair · Box × Crate · 2 triangles · separate on X by 0.125 m</strong>. Each listed pair has a <strong>Focus pair</strong> button that frames both parts. AABB-only overlaps are counted in the summary (<strong>… AABB-only overlap ignored</strong>) but not listed as confirmed intersections. With no intersections the summary reads <strong>No intersecting parts in scene</strong> or <strong>No triangle intersections in selection…</strong>. Selection changes and document edits clear the previous results.</p>
+
+<h2>Scene limits and blocked states</h2>
+<ul>
+  <li><strong>Operation guards:</strong> locked or hidden targets, active gestures, directly keyed parts and non-sibling selections are refused before anything changes; the status line names the reason and the revision and undo history stay put.</li>
+  <li><strong>Expansion budgets:</strong> array, mirror, scatter and profile commands preflight generated output against shared limits: at most 256 generated steps per command, 4,096 generated faces per command, 512 generated parts and 8,192 generated faces per batch, and 32,768 units of expansion work per batch. Over-budget input rejects with <code>expansion-budget-exceeded</code> and creates nothing. Automated batches carry at most 64 commands (or up to 4 chunks of 64) per request.</li>
+  <li><strong>History:</strong> every successful Object action commits one undo step. Previews (Simplify, recipe previews, drags) do not add history until committed; cancel restores the committed snapshot.</li>
+</ul>
+
+<h2>Worked example: group, mirror, duplicate and join two boxes</h2>
+<ol>
+  <li>Start blank, click <strong>Add</strong> → <strong>Box</strong> twice. Two boxes sit side by side; <strong>Box 2</strong> is selected.</li>
+  <li>Click the <strong>Box</strong> row, then <kbd>Shift</kbd>+click <strong>Box 2</strong>. In the selection-actions row choose <strong>Box</strong> under <strong>Join into</strong> and click <strong>Join Parts</strong>. Expected: the status reads <strong>Joined 2 parts into Box · Cmd/Ctrl+Z to undo</strong>, the Parts list contains one part named <strong>Box</strong>, and the footer counts <strong>1 part · 1 selected</strong>. Click <strong>Undo</strong> to return to two separate boxes.</li>
+  <li>Select both parts again and click <strong>Group</strong>. Expected: a new group named <strong>Group</strong> appears with a count of 2, both boxes remain in place, and the status reads <strong>Grouped parts as Group · group selected</strong>.</li>
+  <li>Expand the group and click <strong>Box 2</strong>. Click <strong>Mirror</strong> <strong>X</strong>, then click <strong>Duplicate</strong>. Expected: first a mirrored copy is created and selected with status <strong>Mirrored part across X</strong>; then an independent duplicate is created and selected with status <strong>Duplicated part</strong>. Undo twice to return to the two-box group.</li>
+  <li>With the group selected, press <kbd>2</kbd> (Rotate) and drag the Y rotation handle. Expected: both boxes rotate together around the group's centre; releasing reports a committed transform and <strong>Cmd/Ctrl+Z to undo</strong>.</li>
+</ol>
+
+<h2>Tips and pitfalls</h2>
+<aside class="callout">
+  <p><strong>Duplicate and Mirror act on the primary part only.</strong> The primary part is the last-selected one shown in the target line. Select a group and use <strong>Link copy</strong> (or the API <code>mirror-group</code>/<code>duplicate-group</code> commands) when you need a whole hierarchy copied.</p>
+</aside>
+<aside class="callout callout--warn">
+  <p><strong>Join and Weld need sibling parts.</strong> If the button is disabled, select parts under the same parent group. Weld additionally needs closed solids and runs a worker; wait for it or use <strong>Cancel Weld</strong>. Neither can weld or join parts that carry direct animation keys.</p>
+</aside>
+<p>Next: reshape faces, edges and corners in <a href="modeling/shape-mode/">Shape mode editing</a>, automate repetition with <a href="modeling/procedural-tools/">Procedural tools</a>, or read about export in <a href="import-export/">Import, export and formats</a>.</p>
