@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-labelledby="bvqFlowTitle bvqFlowDesc">
+  <title id="bvqFlowTitle">Project import and export flow diagram</title>
+  <desc id="bvqFlowDesc">Local GLB or glTF files with BIN and PNG or JPEG companions enter through Import Model, optionally with Simplify on Import, into the .lowpoly project. The saved project can open later and export a GLB in one of three modes, an animated GIF, or a turntable sprite sheet. Web saves downloads; desktop uses native save dialogs.</desc>
+  <rect width="960" height="420" fill="#fbf7ea"/>
+  <defs>
+    <marker id="bvqArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#151c28"/>
+    </marker>
+  </defs>
+  <g font-family="Verdana, Tahoma, sans-serif" fill="#151c28">
+    <text x="24" y="34" font-size="20" font-weight="700">Import, save and export flow</text>
+    <text x="24" y="56" font-size="12" fill="#454036">Failed imports, failed simplify packs and cancelled saves leave the open project, history and selection unchanged.</text>
+  </g>
+  <!-- input -->
+  <g stroke="#151c28" stroke-width="2">
+    <rect x="24" y="92" width="190" height="110" rx="4" fill="#fffaf0"/>
+    <rect x="254" y="92" width="190" height="110" rx="4" fill="#fffaf0"/>
+  </g>
+  <g font-family="Verdana, Tahoma, sans-serif" fill="#151c28">
+    <text x="36" y="118" font-size="13" font-weight="700">Local model files</text>
+    <text x="36" y="139" font-size="11">One .glb or .gltf</text>
+    <text x="36" y="156" font-size="11">plus .bin and .png/.jpg companions</text>
+    <text x="36" y="179" font-size="11" fill="#6f6858">No network requests</text>
+    <text x="266" y="118" font-size="13" font-weight="700">Import Model</text>
+    <text x="266" y="139" font-size="11">Simplify on Import option</text>
+    <text x="266" y="156" font-size="11">Missing companions can be added</text>
+    <text x="266" y="179" font-size="11" fill="#6f6858">One Undo removes the import</text>
+  </g>
+  <line x1="214" y1="147" x2="250" y2="147" stroke="#151c28" stroke-width="2" marker-end="url(#bvqArrow)"/>
+  <!-- project -->
+  <line x1="444" y1="147" x2="498" y2="147" stroke="#151c28" stroke-width="2" marker-end="url(#bvqArrow)"/>
+  <rect x="504" y="86" width="196" height="122" rx="4" fill="#151c28" stroke="#151c28" stroke-width="2"/>
+  <g font-family="Verdana, Tahoma, sans-serif" fill="#f3ead2">
+    <text x="518" y="114" font-size="14" font-weight="700">.lowpoly project</text>
+    <text x="518" y="136" font-size="11">Self-contained ZIP archive</text>
+    <text x="518" y="153" font-size="11">project.json + texture PNGs</text>
+    <text x="518" y="170" font-size="11">geometry, paint, relief, clips,</text>
+    <text x="518" y="187" font-size="11">rigs, cameras, presentation</text>
+  </g>
+  <!-- save reload loop -->
+  <path d="M 504 230 L 504 286 L 430 286 L 430 214" fill="none" stroke="#151c28" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#bvqArrow)"/>
+  <text x="380" y="278" font-size="11" font-family="Verdana, Tahoma, sans-serif" fill="#454036">Save / Open</text>
+  <!-- output branches -->
+  <path d="M 700 126 L 760 126 L 760 108 L 806 108" fill="none" stroke="#151c28" stroke-width="2" marker-end="url(#bvqArrow)"/>
+  <path d="M 700 147 L 806 182" fill="none" stroke="#151c28" stroke-width="2" marker-end="url(#bvqArrow)"/>
+  <path d="M 700 170 L 806 258" fill="none" stroke="#151c28" stroke-width="2" marker-end="url(#bvqArrow)"/>
+  <g stroke="#151c28" stroke-width="2">
+    <rect x="812" y="58" width="124" height="96" rx="4" fill="#fffaf0"/>
+    <rect x="812" y="170" width="124" height="96" rx="4" fill="#fffaf0"/>
+    <rect x="812" y="282" width="124" height="96" rx="4" fill="#fffaf0"/>
+  </g>
+  <g font-family="Verdana, Tahoma, sans-serif" font-size="11" fill="#151c28">
+    <text x="824" y="82" font-weight="700">Export GLB</text>
+    <text x="824" y="102">Model + Animations</text>
+    <text x="824" y="119">Model Only</text>
+    <text x="824" y="136">Animation Library</text>
+    <text x="824" y="194" font-weight="700">Export GIF</text>
+    <text x="824" y="215">Clip at 24 fps</text>
+    <text x="824" y="232">Transparent or</text>
+    <text x="824" y="249">solid background</text>
+    <text x="824" y="306" font-weight="700">Sprite Sheet</text>
+    <text x="824" y="327">Transparent PNG</text>
+    <text x="824" y="344">Turntable frames</text>
+    <text x="824" y="361">start angle, tilt, grid</text>
+  </g>
+  <!-- delivery bar -->
+  <g font-family="Verdana, Tahoma, sans-serif" fill="#151c28">
+    <rect x="24" y="322" width="660" height="72" rx="4" fill="#f6efdc" stroke="#b3aa92"/>
+    <text x="40" y="348" font-size="12" font-weight="700">Output delivery</text>
+    <text x="40" y="368" font-size="11">Web: browser downloads into your Downloads folder. Desktop: native save dialogs; MCP export_scene deliveries above the 8 MiB inline cap also use the native save dialog.</text>
+    <text x="40" y="384" font-size="11">Exported files are written only after validation succeeds; a cancelled save writes no file and keeps the dialog open for retry or cancel.</text>
+  </g>
+</svg>

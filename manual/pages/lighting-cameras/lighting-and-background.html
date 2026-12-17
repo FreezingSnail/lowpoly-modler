@@ -1,0 +1,85 @@
+<!--
+title: Lighting, sun and background
+description: Tune project lighting, shading looks, sun direction, ambient light and point lights, and separate saved settings from display helpers.
+section: lighting-cameras
+order: 10
+-->
+<h1>Lighting, sun and background</h1>
+<p class="lede">The <strong>Light</strong> disclosure opens the project's lighting rig and shading controls. These values are saved in the project; one <strong>Helpers</strong> toggle and the Paint lit preview are temporary display tools.</p>
+
+<figure>
+  <img src="assets/images/bvq-lighting-panel.png" alt="Lowpoly Modler Light panel open over the viewport showing Shading, Light rig, Sun and Ambient sections with project-saved settings" width="1440" height="980" loading="lazy" decoding="async">
+  <figcaption>The Light panel's scope note states what is saved with the project. The Shading, Light rig, Sun and Ambient sections are authored project presentation data; Helpers is session-only.</figcaption>
+</figure>
+
+<h2 id="saved-versus-session">Saved project settings versus display helpers</h2>
+<p>Click <strong>Light</strong> in the toolbar to open or close the Lighting panel. The panel begins with this scope note:</p>
+<blockquote><p>Shading, sun, ambient and point settings are saved with the project. Helpers below is a display-only session toggle, and the Paint lit comparison is temporary — neither is saved.</p></blockquote>
+<ul>
+  <li><strong>Saved with the project:</strong> shading look and grain profile, dithered lighting flag, glow, sun colour/intensity/direction, sun camera lock, ambient colour/intensity, up to eight point lights, background, antialias, outlines and the startup camera. These are ordinary undoable presentation edits.</li>
+  <li><strong>Session-only helpers:</strong> the <strong>Helpers</strong> toggle (and the viewport sun handle's visibility), the Paint <strong>Lit view</strong> comparison, light preview while dragging a continuous slider, and all viewport camera moves. None of these change project revision or dirty state.</li>
+  <li><strong>Escape:</strong> pressing <kbd>Escape</kbd> inside the Lighting panel first aborts any in-flight preview gesture back to the committed rig, then closes the panel and returns focus to the <strong>Light</strong> toggle.</li>
+</ul>
+
+<h2 id="shading">Shading look and grain</h2>
+<p>The <strong>Shading</strong> section controls the PS1-style flat/dither appearance:</p>
+<ul>
+  <li><strong>Dithered lighting</strong> is the master on/off toggle.</li>
+  <li>The preset buttons are <strong>Flat</strong>, <strong>Retro</strong>, <strong>Balanced</strong>, <strong>Fine</strong> and <strong>Cel</strong>. The current look label appears beside them and also derives <strong>Legacy</strong> or <strong>Custom</strong>. Preset values are complete authored grain profiles:
+    <ul>
+      <li><strong>Retro</strong>: 3 px cells, 100% strength, 3 bands.</li>
+      <li><strong>Balanced</strong> (new-project default): 2 px cells, 65% strength, 4 bands.</li>
+      <li><strong>Fine</strong>: 1.25 px cells, 40% strength, 6 bands.</li>
+      <li><strong>Cel</strong>: 2 px cells, 0% strength, 4 bands (hard bands).</li>
+      <li><strong>Flat</strong> turns dithered lighting off while preserving the authored profile for a later non-Flat preset.</li>
+    </ul>
+  </li>
+  <li><strong>Legacy reset</strong> explicitly enables lighting and clears the authored grain profile to the legacy shading path.</li>
+  <li><strong>Grain size</strong> is the cell size in logical pixels (range 1–6, step 0.25). <strong>Grain strength</strong> is a percentage (0–100%). <strong>Grain bands</strong> sets the number of quantized diffuse bands (2–16). Each field has a number input and a range slider wired to the same edit, and grain controls are disabled while the look is Flat.</li>
+  <li><strong>Glow</strong> toggles the saved bloom/glow appearance used by physical renders.</li>
+  <li><strong>Helpers</strong> turns the viewport sun handle and helper overlays on or off for this session. The note beside it reads <em>Display helper only — session-only, not saved in the project.</em></li>
+</ul>
+
+<h2 id="light-rig">Light rig presets</h2>
+<p>The <strong>Light rig</strong> section offers five world-space presets: <strong>Studio</strong>, <strong>Deep space</strong>, <strong>Rim light</strong>, <strong>Retro</strong> and <strong>Overcast</strong>. A preset applies one atomic patch over sun, ambient and sun direction space only; point lights, glow, shading look and background stay as authored. The current rig label derives <strong>Custom</strong> after a manual sun or ambient edit or a camera lock; point-light and grain edits do not change the rig label.</p>
+<p><strong>Reset rig</strong> returns sun, ambient and direction space to the legacy defaults and restores the ambient floor, without touching point lights, glow, background, cameras or shading profile.</p>
+
+<h2 id="sun">Sun direction and colour</h2>
+<p>The <strong>Sun</strong> section edits the directional key light:</p>
+<ul>
+  <li>A colour swatch sets the directional colour; the <strong>Directional light intensity</strong> number field and slider set a non-negative brightness multiplier.</li>
+  <li>Three numeric fields set the saved direction vector components X, Y and Z directly.</li>
+  <li>Two angle fields edit the same direction as <strong>Sun azimuth</strong> (degrees, wraps around) and <strong>Sun elevation</strong> (clamped to −90° to 90°). The readout shows <code>Azimuth 36.9° · Elevation 45°</code> for the legacy default direction (normalized from the 6, 10, 8 vector).</li>
+  <li><strong>Lock sun to camera</strong> switches the saved direction basis to camera space. Orbit afterwards without rewriting the document; the light follows the view. The button reads <code>Sun locked to camera</code> while active and converts the current vector once using the active camera orientation.</li>
+  <li><strong>Reset dir</strong> appears when the direction is customized or camera-locked and restores the default direction and world basis. In the viewport overlay, <strong>Reset sun</strong> appears when customized and performs the same reset.</li>
+</ul>
+
+<h3 id="sun-overlay">Viewport sun handle</h3>
+<p>A DOM-only sun handle sits over the viewport when Helpers is on. Drag it to orbit the sun direction (0.5° per pixel). When focused, <kbd>ArrowLeft</kbd>/<kbd>ArrowRight</kbd> change azimuth and <kbd>ArrowUp</kbd>/<kbd>ArrowDown</kbd> change elevation by 1°, or 10° with <kbd>Shift</kbd>. The handle tooltip says <em>Drag to orbit the sun · Arrow keys adjust (Shift = 10°)</em> and its accessible label reads the current azimuth and elevation. The sun handle is not a scene object, so it never enters bounds, captures or exports. Escape cancels an in-progress drag and restores the committed light.</p>
+
+<h2 id="ambient-and-points">Ambient and point lights</h2>
+<ul>
+  <li><strong>Ambient</strong> sets the fill light colour and non-negative intensity (number field plus slider). <strong>Reset amb</strong> clears the authored ambient record back to the legacy default when customized.</li>
+  <li><strong>Points</strong> lists up to 8 world-space point lights. Each row has <strong>Select</strong> (also selecting the viewport transform gizmo for that point light without changing model selection), a colour swatch, intensity field and slider, numeric X/Y/Z position fields, a <strong>range</strong> field (positive falloff distance), and a <strong>×</strong> remove button. <strong>+ Point</strong> adds the next free id (for example <code>point-1</code>) near the visible viewport focus and selects it. New lights start warm orange with intensity 2 and a view-fitted range; adjust the values to taste. The add button disables at the 8-light limit.</li>
+</ul>
+<p>Continuous colour, intensity, direction, grain and point fields stage a preview while you drag and commit on release, <kbd>Enter</kbd> or blur. <kbd>Escape</kbd>, window blur, pointer cancellation or starting another edit cancels the in-flight preview and restores the saved values. Invalid numeric text leaves the last committed value in place.</p>
+
+<h2 id="background">Background and viewport appearance controls</h2>
+<p>The toolbar's right-side appearance controls are also saved with the project:</p>
+<table>
+  <thead><tr><th>Control</th><th>Values and behaviour</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Antialias</strong></td><td>Toggle, default on. Saved preference; changing it recreates the renderer with the new context attribute while keeping the camera rig and document. Exports use their own renderer defaults, not this toggle.</td></tr>
+    <tr><td><strong>Outlines</strong></td><td>Toggle, default off. Saved low-poly edge-outline overlay for the viewport.</td></tr>
+    <tr><td><strong>Background</strong></td><td>Select <strong>Transparent</strong>, <strong>Black</strong>, <strong>White</strong> or <strong>Custom</strong>. Custom reveals a colour input for opaque RGB. The saved background is used by the viewport; GIF export has its own explicit Background choice, and sprite-sheet PNGs are always transparent.</td></tr>
+  </tbody>
+</table>
+<p>The presentation settings are stored inside the <code>.lowpoly</code> archive and are not embedded into GLB model exports. See <a href="lighting-cameras/lighting-preview/">Lighting preview and temporary lit view</a> for the separate temporary lit comparison and its viewport banner.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="lighting-cameras/lighting-preview/">Lighting preview and temporary lit view</a> — Lit view, banner, Escape rules and leaving Paint.</li>
+  <li><a href="lighting-cameras/cameras-and-presentation/">Cameras, framing and presentation settings</a> — saved cameras, quick views, background, antialias, outlines and asset profiles.</li>
+  <li><a href="lighting-cameras/worked-lighting-camera-example/">Worked example: lighting and saved camera</a> — a reproducible lighting and camera setup.</li>
+  <li><a href="paint-textures/">Paint and textures</a> and <a href="normal-relief/">Normal maps and relief</a> — shading interactions on painted and relief-mapped surfaces.</li>
+</ul>

@@ -1,0 +1,113 @@
+<!--
+title: Bundled MCP helper and in-app agent
+description: Connect an external MCP host to the desktop app with the bundled modler-mcp helper, and use the Agent tab with consent, profiles, sessions and tool approvals.
+section: desktop-automation
+order: 20
+-->
+<h1>Bundled MCP helper and in-app agent</h1>
+<p class="lede">The desktop app ships a native stdio MCP helper, <code>modler-mcp</code>, and an in-app Agent tab. Both edit the open project through the same validated edit DSL; the helper communicates over a user-private local socket.</p>
+<p class="callout callout--warn"><strong>Desktop only.</strong> The installed app bundles the helper and exposes the Agent tab. The helper does not need Node, npm, Vite or the legacy browser bridge.</p>
+
+<h2 id="mcp-helper">Bundled MCP helper and Project access</h2>
+<p>Inside <code>Lowpoly Modler.app/Contents/MacOS/</code>, <code>modler-mcp</code> is a stdio MCP server. The sidebar <strong>Agent</strong> tab contains <strong>Project access</strong>, which reports its state as <strong>Connecting</strong>, <strong>Connected</strong>, <strong>Disconnected</strong> or <strong>Unavailable</strong>.</p>
+
+<h3 id="copy-setup">Copy the external agent setup</h3>
+<ol>
+  <li>Open or create a project in the desktop app.</li>
+  <li>Open the sidebar <strong>Agent</strong> tab and find <strong>Project access → External agent setup</strong> (Project: <em>your project name</em>). The app resolves the bundled helper and offers <strong>Copy setup</strong>.</li>
+  <li>Click <strong>Copy setup</strong>. The panel shows <code>Setup copied to the clipboard.</code> and copies an OpenCode configuration shaped like this (the path points at the app bundle that is actually running):</li>
+</ol>
+<pre><code>{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "lowpoly_modler": {
+        "type": "local",
+        "command": [
+          "/Users/you/Applications/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+        ],
+        "codemode": false
+      }
+    }
+  }
+}</code></pre>
+<p>The <code>command</code> value is one argv element; keep spaces and JSON escaping inside that string rather than splitting it into a shell command. The default full setup keeps <code>args</code> empty. Expand <strong>Project access setup</strong> in the panel to read the hint <em>With this project open, call inspect_scene in OpenCode to connect.</em>, a <strong>Configuration JSON</strong> disclosure and <strong>Manual setup fields</strong> (command, args, transport/environment details). If you move the app, copy the setup again so the helper path is updated.</p>
+<p>Paste the JSON into your OpenCode project or global config (for example <code>opencode.json</code> in the project directory), then reload and check:</p>
+<pre><code>opencode reload
+opencode mcp list</code></pre>
+<p>A healthy entry is <code>✓ lowpoly_modler  connected</code>. The first probe after a fresh location, reload or service restart can briefly show <code>No MCP servers configured</code> or <code>○ lowpoly_modler  pending</code>; wait a few seconds and re-run the list before changing the configuration. When the open project window is active, calling a scene tool such as <code>inspect_scene</code> makes the first connection automatically. Once connected, <strong>Project access</strong> shows the client name, a short session id, the project generation and a <strong>Disconnect</strong> button. Disconnect ends the grant.</p>
+
+<h3 id="catalog-profiles">Full and compact tool catalogs</h3>
+<ul>
+  <li><strong>Full profile (default):</strong> 13 tools — <code>inspect_scene</code>, <code>apply_edits</code>, <code>render_scene</code>, <code>export_scene</code>, <code>save_project</code>, <code>snapshot_project</code>, <code>new_project</code>, <code>open_project</code>, <code>import_model</code>, <code>insert_component</code>, <code>bake_surface_normals</code>, <code>assign_normal_map</code> and <code>get_modeling_reference</code>. With <code>codemode: false</code> hosts name them <code>lowpoly_modler_inspect_scene</code>, etc.</li>
+  <li><strong>Compact profile:</strong> opt in with helper args <code>["--profile", "compact"]</code> (or environment <code>MODLER_MCP_PROFILE=compact</code>). It keeps the 13 tools and adds eight compact-only wrappers — <code>create_part</code>, <code>repeat</code>, <code>assemble</code>, <code>style_parts</code>, <code>build_assembly</code>, <code>render_preview</code>, <code>inspect_object</code>, <code>review_model</code> — for 21 total. The flag wins over the environment; invalid values fail closed with exit code 2 and a message on stderr. In-app Agent sessions always launch the helper with <code>--profile compact</code>; external setup copies the full default.</li>
+  <li>The offline reference tool <code>get_modeling_reference</code> returns command constraints, examples, inspection recipes and intent search without opening the editor. Start with <code>inspect_scene({query:{kind:"summary"}})</code> for revision, project name, generation and counts.</li>
+</ul>
+<p>See <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp.md">Desktop MCP workflow</a> for the full tool inventory, query kinds, limits and recovery rules. If a checkout is configured with <code>opencode.json</code>, developers can verify that the configured helper matches the repository with <code>npm run mcp:verify -- --config opencode.json</code>.</p>
+
+<h3 id="minimal-edit">Minimal connect and edit example</h3>
+<p>Open a new blank project. In your MCP host call <code>inspect_scene</code> with <code>{ "query": { "kind": "summary" } }</code>; note the returned <code>revision</code> (for example 0). Send one <code>apply_edits</code> request:</p>
+<pre><code>{
+  "dslVersion": 1,
+  "baseRevision": 0,
+  "label": "Add a crate",
+  "commands": [
+    {
+      "type": "add-part",
+      "primitive": "box",
+      "position": { "x": 0, "y": 0.5, "z": 0 },
+      "name": "Crate",
+      "baseColor": [235, 180, 60, 255]
+    }
+  ]
+}</code></pre>
+<p>A successful batch reports <code>ok: true</code>, a new <code>revision</code> (1), and <code>affected.partIds</code> containing the deterministic id <code>part-box-r0-0</code>. It is one Undo step in the editor. On <code>stale-revision</code> or an uncertain result, inspect again before another write; never blindly replay the same batch. Add <code>"includeCompactResult": true</code> to receive a bounded compact result with the new revision and affected id lists. Full command schemas, animation commands and validation codes live in <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/edit-dsl.md">Edit DSL</a>.</p>
+
+<h3 id="when-tools-missing">When tools do not appear</h3>
+<table>
+  <thead><tr><th>Symptom</th><th>Check / fix</th></tr></thead>
+  <tbody>
+    <tr><td><code>opencode debug config</code> does not list the server</td><td>Run from the project directory and confirm your pasted config is in the active <code>opencode.json</code>. Ancestor configs may add other servers.</td></tr>
+    <tr><td><code>failed: … NotFound / spawn</code></td><td>The configured helper path is stale or missing. Recopy <strong>Copy setup</strong> from the running app; if you moved the app, the old absolute path is invalid.</td></tr>
+    <tr><td>Entry failed with startup/transport error</td><td>Rebuild/reinstall the desktop app so the bundled helper exists; then reload the host.</td></tr>
+    <tr><td><code>connected</code> but session has no scene tools</td><td>The session may have been created before the server connected. Reload OpenCode, wait for connected, then start a new session.</td></tr>
+    <tr><td>Panel says <strong>Unavailable</strong></td><td>The bundled helper is missing or not executable. Reinstall a fresh desktop build; development builds must be launched with <code>npm run desktop:dev</code> or built with <code>npm run desktop:build</code> to stage the helper.</td></tr>
+    <tr><td><code>project-replaced</code> after New/Open</td><td>The old grant is invalid. Call <code>inspect_scene</code> with the summary query again to obtain the new project's revision and reacquire ids before editing.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="agent-session">In-app Agent session</h2>
+<p>The same <strong>Agent</strong> tab contains the <strong>Agent session</strong> panel. It can host a local ACP harness (OpenCode) inside the app. The status readout shows <strong>Idle</strong>, <strong>Ready</strong>, <strong>Starting</strong>, <strong>Prompting</strong>, <strong>Cancelling</strong>, <strong>Stopped</strong> or <strong>Failed</strong>.</p>
+
+<h3 id="session-controls">Profiles, consent and lifecycle</h3>
+<ol>
+  <li><strong>Choose the harness profile.</strong> The <strong>Harness</strong> dropdown lists detected local agent profiles with their display name and executable path (for example <code>OpenCode: /path/to/opencode</code>). Unavailable profiles are marked <code>(unavailable)</code>. If no harness is configured, the panel says <em>No local agent harness is configured.</em> Use <strong>Choose executable</strong> to locate the installed harness absolutely and recover an unavailable path; the panel repeats the executable path and any missing-executable message.</li>
+  <li><strong>Give consent.</strong> Tick the checkbox labeled <strong>Allow &lt;harness&gt; to inspect and edit &lt;project&gt;</strong>. This consent is scoped to the current project generation and harness; changing the project or harness clears it. The <strong>Start session</strong> button stays disabled until a valid profile and consent are present.</li>
+  <li><strong>Start the session.</strong> Click <strong>Start session</strong>. While launching, <strong>Stop launch</strong> can cancel; once ready the status reads <strong>Ready</strong>. The session launches the bundled helper with the compact catalog and receives its attachment ticket only through the MCP child environment. If the harness calls a scene tool too early, it gets an actionable <code>agent-starting</code> response and can retry once ready.</li>
+  <li><strong>Choose a model if exposed.</strong> When the session is ready and the harness advertises model configuration, a <strong>Model</strong> dropdown appears above the controls. Select the model you want before prompting.</li>
+  <li><strong>Send prompts.</strong> Type into the <strong>Prompt</strong> textarea and press <strong>Send prompt</strong> (or <kbd>Enter</kbd>; <kbd>Shift</kbd>+<kbd>Enter</kbd> inserts a newline). While a turn runs the status reads <strong>Prompting</strong>; use <strong>Cancel turn</strong> to stop it. The transcript log shows assistant/tool messages and a live list of tool calls with statuses.</li>
+  <li><strong>Approve tool permissions.</strong> If the harness requests permission, a permission card appears stating <strong>&lt;tool title&gt; requests permission. Choose exactly one option.</strong> alongside the harness-provided option buttons (for example allow once/always or reject) and <strong>Cancel permission</strong>. The pending badge on the <strong>Agent</strong> sidebar tab and the panel scroll bring your attention to it. Choosing an option (or Cancel) resolves the pending request; the transcript and status update.</li>
+  <li><strong>Stop.</strong> Click <strong>Stop session</strong> to end the agent; the app closes the scene grant before stopping the child. After a stopped/failed session, <strong>Restart session</strong> launches a fresh process. <strong>Session details</strong> shows the session workspace path and explains that the in-app session receives the same <code>inspect_scene</code>/<code>apply_edits</code> tools as the standalone MCP host.</li>
+</ol>
+<p>The <strong>Agent</strong> tab may show a numeric badge for pending permission requests. Interaction details: only one scene grant can be active at a time; <strong>Disconnect</strong> the standalone client or <strong>Stop session</strong> before starting another. Project replacement stops an in-app session and consumes its ticket. The default keyboard shortcuts (undo, Escape) are stopped from the prompt textarea so typing does not trigger editor commands.</p>
+
+<h3 id="minimal-session-example">Minimal in-app agent example</h3>
+<ol>
+  <li>Open the Beacon project from the <a href="animation/worked-animation-example/">animation worked example</a>.</li>
+  <li>Open the sidebar <strong>Agent</strong> tab.</li>
+  <li>Select the installed OpenCode harness. Tick <strong>Allow OpenCode to inspect and edit Untitled project</strong> (the project's actual name appears).</li>
+  <li>Click <strong>Start session</strong> and wait for the readout <strong>Ready</strong>.</li>
+  <li>Send the prompt: <em>Inspect the open project and report the selected part's name and key count in the Beacon spin clip.</em></li>
+  <li>If a permission card appears for <code>inspect_scene</code>, choose the allow option (or <strong>Cancel permission</strong> to deny). The transcript reports the part name <code>Beacon</code> and the clip's track/key information. Status returns to <strong>Ready</strong>.</li>
+  <li>Send a follow-up prompt: <em>Change the Beacon part's base color to blue and report the new revision.</em> Review the tool call and permission card if one appears; the edit commits as one Undo step in the editor, and the transcript reports the new revision.</li>
+  <li>Click <strong>Stop session</strong> to end the local agent and release the project grant.</li>
+</ol>
+<p>For the full ACP ticket, permission and recovery semantics see the <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp.md">Desktop MCP workflow</a> and <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp-bundle.md">bundle notes</a>.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="desktop-automation/desktop-app/">Desktop app and Aseprite live link</a></li>
+  <li><a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a></li>
+  <li><a href="import-export/glb-export/">Exporting GLB</a></li>
+  <li><a href="reference/troubleshooting/">Troubleshooting and status messages</a></li>
+</ul>

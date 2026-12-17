@@ -1,0 +1,81 @@
+<!--
+title: Browser API and local agent bridge
+description: Drive the browser editor with window.lowpolyEditorApi and the versioned edit DSL, or pair a local CLI through the legacy Agent bridge panel.
+section: desktop-automation
+order: 30
+-->
+<h1>Browser API and local agent bridge</h1>
+<p class="lede">The web editor exposes a small runtime API on <code>window.lowpolyEditorApi</code>. It pairs scene inspection with revision-checked execution of the versioned JSON edit DSL. An optional loopback companion adds CLI access for browser development workflows.</p>
+
+<h2 id="live-api">window.lowpolyEditorApi</h2>
+<p>The API is installed when the app mounts and is scoped to the currently open document. Replacing the project keeps the same API object but points inspection and execution at the new project. Full inspection returns a cloned snapshot with <code>revision</code>, <code>selection</code>, <code>groups</code>, <code>parts</code> (including local transforms and bounds) and <code>faces</code> (including <code>baseColor</code>, <code>textureId</code> and <code>paintable</code>).</p>
+<table>
+  <thead><tr><th>Method</th><th>Purpose</th></tr></thead>
+  <tbody>
+    <tr><td><code>inspect()</code></td><td>Full committed snapshot: revision, selection, node hierarchy, local transforms and faces. Read <code>revision</code> before editing.</td></tr>
+    <tr><td><code>inspectDetails(query)</code></td><td>One bounded detail page at the committed revision: <code>summary</code>, scoped <code>parts</code>/<code>faces</code>, <code>geometry</code>, <code>export-budget</code>, <code>clips</code>, <code>keys</code>, <code>shared-rig</code>, <code>changes</code>, <code>simplify-preview</code>, <code>edit-batch-preflight</code>, and other query kinds. Typed errors include <code>unknown-part</code>, <code>stale-revision</code>, <code>invalid-arguments</code>.</td></tr>
+    <tr><td><code>execute(batch)</code></td><td>Validates and applies one edit-DSL batch as one undoable edit. Returns the new <code>revision</code> and stable <code>affected</code> ids on success, or structured <code>issues</code> with the document unchanged. It never infers a revision and never retries.</td></tr>
+    <tr><td><code>renderScene</code> / <code>exportScene</code></td><td>Read-only rendering/export pinned to <code>baseRevision</code>. <code>exportScene</code> supports bundled, <code>model-only</code> and <code>animation-library</code> modes (with stored <code>clipIds</code>) plus scoped <code>rootGroupId</code> for explicit model-only. Payloads above 8 MiB use the desktop native save picker when a host hook exists.</td></tr>
+    <tr><td><code>snapshotProject({baseRevision})</code></td><td>Serializes the pinned committed project as standalone <code>.lowpoly</code> bytes without writing a file or changing the revision/dirty state.</td></tr>
+    <tr><td><code>saveProject({baseRevision})</code></td><td>Writes to the desktop active destination without a path/dialog. In a plain browser host it reports <code>unsupported-host</code>.</td></tr>
+    <tr><td><code>get_modeling_reference</code> equivalents / other APIs</td><td>The same edit DSL accepts modeling, paint, animation, camera and presentation commands. The full method list, detail queries, camera framing helpers, checkpoints and host-hook contracts live in <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/live-editor-api.md">Live editor API</a>.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="minimal-console-example">Minimal valid console example</h3>
+<p>Open the web editor, open the browser developer console and run:</p>
+<pre><code>const api = window.lowpolyEditorApi
+
+// 1. Read the current revision.
+const before = api.inspect()
+const result = api.execute({
+  dslVersion: 1,
+  baseRevision: before.revision,
+  label: 'Add a crate',
+  commands: [
+    {
+      type: 'add-part',
+      primitive: 'box',
+      position: { x: 0, y: 0.5, z: 0 },
+      name: 'Crate',
+      baseColor: [235, 180, 60, 255]
+    }
+  ]
+})
+
+console.log(result)</code></pre>
+<p>On a new blank project at revision 0 this returns <code>ok: true</code>, <code>revision: 1</code> and <code>affected.partIds</code> with the deterministic id <code>part-box-r0-0</code>. The box appears in the viewport and disappears with one <strong>Undo</strong>. <code>dslVersion</code> must be the number <code>1</code>. If the result is <code>ok: false</code>, inspect its <code>issues</code> (for example a stale revision) and retry only after re-inspecting; a rejected batch leaves the document untouched.</p>
+
+<h2 id="agent-bridge">Agent bridge panel (browser)</h2>
+<p>In the browser editor, the sidebar includes an <strong>Agent bridge</strong> panel beneath the Parts panel. The desktop app does not show this panel; it uses the bundled MCP helper instead. The bridge is an optional development/legacy flow that pairs one browser tab with one local CLI process over a loopback WebSocket.</p>
+<h3 id="start-companion">Start the companion and pair</h3>
+<ol>
+  <li>In a terminal at the repository root run <code>npm run bridge</code> (or <code>node scripts/bridge/server.mjs</code>). It binds <code>127.0.0.1:8787</code> only. Default allowed browser origins are localhost:5173 and localhost:4173; pass <code>--origin</code> to narrow them.</li>
+  <li>In the editor, open the <strong>Agent bridge</strong> panel. Its status reads <strong>Offline</strong> until you click <strong>Connect</strong> and the companion accepts the tab. The <strong>Loopback URL</strong> field defaults to <code>ws://127.0.0.1:8787/browser</code>.</li>
+  <li>Once connected with no client, the panel shows a 12-character single-use pairing code, a <strong>Copy</strong> button (changes to <strong>Copied</strong>) and a <strong>New code</strong> button. The code expires after 2 minutes and a new code invalidates the old one.</li>
+  <li>Pair one CLI invocation with that code. After pairing the panel shows <code>&lt;client name&gt; connected · only this tab receives requests</code> plus <strong>Revoke client</strong> and <strong>Disconnect</strong>. Pairing rejects a second client with <code>tab-busy</code>; revoking invalidates the session token immediately.</li>
+</ol>
+<p>The browser does not reconnect automatically. Closing the companion or disconnecting moves the panel to <strong>Disconnected</strong>; click <strong>Connect</strong> and generate a new pairing code. Session tokens live in memory only and are never written to files, URLs or browser storage.</p>
+
+<h3 id="cli">CLI inspect and apply</h3>
+<p><code>scripts/bridge/cli.mjs</code> consumes one pairing code per command: pair, send one request, print JSON and exit.</p>
+<pre><code># inspect (prompts for a hidden pairing code; or use the env var)
+npm run cli -- inspect --pretty
+
+# apply a batch file at an explicit revision
+LOWPOLY_BRIDGE_PAIRING_CODE=&lt;code&gt; npm run cli -- apply \
+  --revision 7 --file batch.json --pretty
+
+# or read the command array/object from stdin
+cat batch.json | LOWPOLY_BRIDGE_PAIRING_CODE=&lt;code&gt; npm run cli -- apply \
+  --revision 7 --stdin</code></pre>
+<p><code>inspect</code> prints the <code>SceneInspection</code> JSON. <code>apply</code> requires <code>--revision</code> matching your inspection and builds the DSL envelope with <code>dslVersion: 1</code> and <code>baseRevision</code>; input can be a command array or an object with <code>commands</code> and optional <code>label</code>. Exit codes: <code>0</code> success, <code>1</code> bad arguments/invalid batch, <code>2</code> bridge failure (pairing/disconnect/timeout/protocol), <code>3</code> stale revision (inspect again and retry with the new revision). Pairing codes and session tokens are never printed. The legacy bridge forwards DSL commands unchanged, including animation and paint commands; revision-bound detail pages such as clips/keys are available through <code>window.lowpolyEditorApi.inspectDetails</code> and the desktop MCP <code>inspect_scene({ query })</code> tool, not the legacy bridge messages.</p>
+<p>See <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/local-bridge.md">Local agent bridge</a> for the exact message shapes, authentication, origins, timeouts and pairing/revoke failure codes.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="desktop-automation/mcp-agent/">Bundled MCP helper and in-app agent</a> — the installed desktop path that replaces the browser bridge.</li>
+  <li><a href="desktop-automation/desktop-app/">Desktop app and Aseprite live link</a></li>
+  <li><a href="reference/shortcuts/">Keyboard and mouse shortcut map</a></li>
+  <li><a href="reference/faq-glossary/">FAQ, glossary and technical references</a></li>
+</ul>

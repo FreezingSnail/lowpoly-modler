@@ -1,0 +1,87 @@
+<!--
+title: Exporting GLB
+description: Choose Model + Animations, Model Only or Animation Library GLB exports, understand asset check, filenames, saves and failures.
+section: import-export
+order: 30
+-->
+<h1>Exporting GLB</h1>
+<p class="lede"><strong>Export → Export GLB</strong> writes one self-contained binary glTF asset from the committed project. The dialog offers three export shapes, validates before writing, and uses browser downloads or native desktop save dialogs.</p>
+
+<figure>
+  <img src="assets/images/bvq-export-glb-dialog.png" alt="Lowpoly Modler Export GLB dialog showing the Contents choices Model + Animations, Model Only and Animation Library, filename and export buttons" width="1440" height="980" loading="lazy" decoding="async">
+  <figcaption>The Export GLB dialog with the default <strong>Model + Animations</strong> choice. The snapshot subtitle notes that a staged viewport pose is not included.</figcaption>
+</figure>
+
+<h2 id="open-dialog">Open the dialog and snapshot semantics</h2>
+<ol>
+  <li>Finish any active drag or stroke; otherwise the status line says <code>Finish the current edit before exporting</code> and the dialog does not open.</li>
+  <li>Click the toolbar <strong>Export</strong> disclosure, then click <strong>Export GLB</strong>.</li>
+  <li>The dialog freezes one committed snapshot of the document and generation. Its subtitle reads: <em>&lt;project name&gt; · committed snapshot — a staged viewport pose is not included</em>. Changes made after opening do not leak into this export; cancel and reopen to export newer edits.</li>
+  <li>Choose a mode, review the filename and optional asset check, then click <strong>Export GLB</strong>. The dialog is modal; <strong>Close</strong>, <strong>Cancel</strong> and <kbd>Escape</kbd> close it unless an export is in progress.</li>
+</ol>
+
+<h2 id="modes">GLB export modes</h2>
+<table>
+  <thead><tr><th>Choice</th><th>Contents</th><th>Suggested filename</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Model + Animations</strong> (default)</td>
+      <td>The rest model with every nonempty committed animation clip. This is the existing bundled export.</td>
+      <td><code>&lt;project&gt;.glb</code></td>
+    </tr>
+    <tr>
+      <td><strong>Model Only</strong></td>
+      <td>The rest model with no animation clips. Use it with an animation library or when you want only geometry/materials.</td>
+      <td><code>&lt;project&gt;-model.glb</code></td>
+    </tr>
+    <tr>
+      <td><strong>Animation Library</strong></td>
+      <td>Only the declared Shared Rig pivot hierarchy and the selected clips — no meshes, materials or textures.</td>
+      <td><code>&lt;project&gt;-animations.glb</code></td>
+    </tr>
+  </tbody>
+</table>
+<p>The dialog says all three shapes run the same exporter validation and the web download and desktop save write the same bytes. The GLB carries geometry, materials/textures, node hierarchy and animation; editor viewport cameras, saved presentation background, antialias, outlines and lighting are not embedded in the model export.</p>
+
+<h2 id="animation-library">Animation Library clip selection</h2>
+<p>When <strong>Animation Library</strong> is selected, a <strong>Clips for the animation library</strong> checklist appears:</p>
+<ul>
+  <li>Each clip row has a checkbox, its name, and (when different) <code>exports as “&lt;runtime name&gt;”</code>.</li>
+  <li>Eligible clips are selected by default. Click a checkbox to include or exclude it. At least one eligible clip must be selected for **Export GLB** to enable.</li>
+  <li>Ineligible clips are disabled and show the reason inline: an empty clip, no Shared Rig declared, a stale/changed Shared Rig (naming the affected control), or a clip target that is not a registered Shared Rig control.</li>
+  <li>If no clip is eligible yet, the dialog says: <em>No clip is eligible yet — an animation library needs at least one clip whose targets are all registered shared rig controls.</em></li>
+  <li>If the declared Shared Rig is structurally invalid or no longer matches the live hierarchy, an alert lists each problem and every export is blocked until the rig is repaired or revised. See <a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a>.</li>
+</ul>
+
+<h2 id="asset-check">Asset check panel</h2>
+<p>When the project has at least one top-level group, the dialog shows an <strong>Asset check</strong> section in all modes. It is a read-only report for one root group and does not change the export scope or the document.</p>
+<ul>
+  <li><strong>Root</strong> selects a top-level group. The list prefers top-level groups carrying a valid <code>extras.assetProfile</code>; if none has a profile it falls back to every top-level group.</li>
+  <li>Optional limit fields narrow the check: <strong>Max span (m)</strong>, <strong>Max meshes</strong> and <strong>Max surfaces</strong>.</li>
+  <li><strong>Refresh check</strong> recomputes the report. Each line uses the form <code>&lt;check id&gt; PASS/FAIL/SKIPPED — message [node ids]</code>, covering placement/ground-contact checks against the asset profile and the supplied limits.</li>
+  <li>Without an asset profile, checks that require the ground plane show SKIPPED with an absent-metadata diagnostic instead of failing. The separate <code>asset-check</code> inspection query and MCP path share the same analyzer.</li>
+</ul>
+
+<h2 id="scoped-root-export">Scoped root export (automation only)</h2>
+<p>The Export GLB dialog always exports the whole project; it has no root-scope selector. Automation can export one static group's subtree as a standalone model with the desktop MCP tool <code>export_scene</code> or live API <code>exportScene</code> by passing explicit <code>mode: "model-only"</code> and <code>rootGroupId</code>. The scoped result includes the group's descendant meshes plus ancestor groups as transform-only nodes (preserving world placement), keeps only referenced materials/textures and extras, drops clips and any Shared Rig declaration, and rejects a rig whose controls intersect the scope. Unknown groups return <code>unknown-group</code>, a part as root returns <code>invalid-root-group</code>, and a geometry-less scope returns <code>empty-scene</code>. See <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/live-editor-api.md">Live editor API</a> and <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp.md">Desktop MCP workflow</a> for the request contracts.</p>
+
+<h2 id="saving-and-errors">Saving, cancellation and errors</h2>
+<table>
+  <thead><tr><th>Situation</th><th>Web editor</th><th>Desktop app</th></tr></thead>
+  <tbody>
+    <tr><td>Confirm export</td><td>Exporter validates and encodes, then triggers a browser download of the displayed filename. Status: <code>Exported &lt;filename&gt;</code>. Dialog closes.</td><td>Exporter validates and encodes, then opens a native save dialog with the suggested filename. On save, status: <code>Exported &lt;filename&gt;</code>; dialog closes.</td></tr>
+    <tr><td>Cancel save dialog</td><td>Not applicable; browser download starts immediately.</td><td>No file is written and the current status is kept. The dialog stays open with inline message <code>Save cancelled · no file was written.</code> so you can retry or cancel.</td></tr>
+    <tr><td>Exporter or write failure</td><td>Inline dialog error plus toolbar/sidebar error; status: <code>Export failed · project preserved</code>. Dialog stays open.</td><td>Same; a failed write never leaves a partial destination and the project does not change.</td></tr>
+    <tr><td>Ineligible selection / stale rig</td><td>Export button disabled with reason; no export starts.</td><td>Same behaviour; same bytes would be produced.</td></tr>
+  </tbody>
+</table>
+<p>While the export is running, the confirm button reads <code>Exporting…</code> and Close/Cancel are disabled. The project revision, selection, undo history, dirty baseline and saved camera/lighting state are never changed by GLB export. For oversized MCP <code>export_scene</code> deliveries on desktop (over the 8 MiB inline cap), the native save dialog is used and polled with a request id; see the technical MCP reference.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="import-export/gif-and-sprite-export/">Animated GIF and turntable sprite sheets</a></li>
+  <li><a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a></li>
+  <li><a href="import-export/worked-import-export-example/">Worked example: import, edit and export</a></li>
+  <li><a href="desktop-automation/mcp-agent/">Bundled MCP helper and in-app agent</a> — <code>export_scene</code> variables and oversized delivery.</li>
+  <li><a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a> — <code>exportScene</code> from the console.</li>
+</ul>

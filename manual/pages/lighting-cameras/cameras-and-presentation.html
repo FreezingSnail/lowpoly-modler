@@ -1,0 +1,73 @@
+<!--
+title: Cameras, framing and presentation settings
+description: Use quick views, pan and framing, save and manage named cameras and the startup camera, and set saved presentation and asset profile data.
+section: lighting-cameras
+order: 30
+-->
+<h1>Cameras, framing and presentation settings</h1>
+<p class="lede">The viewport camera is transient navigation; saved cameras, the startup camera, background and presentation settings live in the project. Framing buttons move the view without editing geometry.</p>
+
+<h2 id="viewport-navigation">Viewport camera navigation</h2>
+<table>
+  <thead><tr><th>Action</th><th>How it works</th></tr></thead>
+  <tbody>
+    <tr><td>Orbit</td><td>Drag empty viewport space with the left mouse button, or drag with the middle mouse button in any mode. In Object mode, dragging on a part past the drag threshold also converts to orbit while a plain click still selects.</td></tr>
+    <tr><td>Pan</td><td>Right-drag, or <kbd>Alt</kbd>+left-drag. Clicking the toolbar <strong>Pan</strong> toggle makes a plain left-drag pan (including over empty space or a part) instead of orbit/select; click again to return to orbit. Camera buttons win over a paint/eyedropper/fill sample under the pointer, but not over an active tool or gizmo drag.</td></tr>
+    <tr><td>Zoom</td><td>Mouse wheel or trackpad scroll. On touch screens, pinch with two fingers to zoom and pan with the midpoint movement; pinch only starts from a touch orbit or pan gesture.</td></tr>
+    <tr><td>Quick views</td><td>The viewport toolbar offers <strong>3D</strong> (perspective), <strong>Front</strong>, <strong>Side</strong> and <strong>Top</strong> (orthographic axis views). Choosing a named view switches to the orthographic camera; orbiting away leaves the named-view highlight.</td></tr>
+    <tr><td>Frame</td><td><strong>Frame Selection</strong> frames the current selection (disabled with no selected part/group). <strong>Frame Scene</strong> frames all visible scene geometry (disabled when the scene has no visible geometry). Framing moves only the camera rig.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="saved-cameras">Saved cameras and the startup camera</h2>
+<p>Saved cameras store the active rig pose, target and lens so you can return to an exact composition. They are persistent project records (undoable edits) and survive save/open and <code>.lowpoly</code> round trips. Recalling a saved camera is transient and never changes the document.</p>
+
+<figure>
+  <img src="assets/images/bvq-camera-manage.png" alt="Lowpoly Modler viewport toolbar with the View group showing 3D, Front, Side, Top, Saved camera picker, Manage disclosure and framing controls" width="1440" height="1100" loading="lazy" decoding="async">
+  <figcaption>The View group: quick views, the <strong>Saved camera…</strong> picker, <strong>Manage</strong>, <strong>Pan</strong>, <strong>Frame Selection</strong> and <strong>Frame Scene</strong>.</figcaption>
+</figure>
+
+<h3 id="capture-replace-remove">Capture, replace, remove and recall</h3>
+<ol>
+  <li>Compose the view in the viewport using orbit, pan, zoom and the quick views.</li>
+  <li>Open <strong>Manage</strong> in the View group. Type a name into the <strong>Camera name</strong> field (or leave it blank for an automatic <code>Camera N</code> name).</li>
+  <li>Click <strong>Capture</strong>. The current camera, target, projection and lens (perspective vertical field of view or orthographic frustum height) are saved in one undoable edit. Status: <code>Saved camera &lt;name&gt;</code>. The new record becomes selected.</li>
+  <li>Choose a saved camera from the <strong>Saved camera…</strong> picker to recall it into the viewport. Status: <code>Camera &lt;name&gt;</code>. The selection stays unchanged.</li>
+  <li>With a saved camera selected, click <strong>Replace</strong> to overwrite that record in place with the current pose and lens. Leaving the name field blank keeps its existing name; status: <code>Replaced camera &lt;name&gt;</code>.</li>
+  <li>Click <strong>Remove</strong> to delete the selected saved camera record. Status: <code>Removed saved camera</code>; the dropdown clears. Removal is undoable.</li>
+  <li>Click <strong>Startup</strong> to make the selected camera the project's startup camera. The button displays pressed while it is the startup camera; clicking again clears it. Status: <code>Set startup camera</code> or <code>Cleared startup camera</code>. When a project opens, the startup camera pose is applied to the viewport; a missing/dangling startup id falls back safely to the default view.</li>
+</ol>
+<p>Feedback for blocked camera actions: <code>No viewport camera to capture</code> if the viewport is not mounted, <code>Choose a saved camera to replace</code> when Replace has no valid selection, and <code>Camera capture failed</code>, <code>Camera remove failed</code> or <code>Startup camera failed</code> when an edit is rejected.</p>
+
+<h2 id="presentation">Saved presentation settings</h2>
+<p>Presentation records are plain project data serialized in the <code>.lowpoly</code> archive. Fields whose value equals the legacy default may be stored absent, in which case the editor behaves the same as the default:</p>
+<table>
+  <thead><tr><th>Setting</th><th>UI</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Background</strong></td><td>Toolbar <strong>Background</strong>: Transparent, Black, White, Custom + colour picker.</td><td>Viewport clear colour. Transparent is the legacy default; Black is RGB [0,0,0], White [255,255,255], Custom stores RGB channels 0–255.</td></tr>
+    <tr><td><strong>Antialias</strong></td><td>Toolbar <strong>Antialias</strong> toggle.</td><td>Viewport renderer MSAA preference (default on). Changing it recreates the WebGL renderer while preserving camera rig and scene state.</td></tr>
+    <tr><td><strong>Outlines</strong></td><td>Toolbar <strong>Outlines</strong> toggle.</td><td>Low-poly edge outline overlay for viewport display (default off).</td></tr>
+    <tr><td><strong>Dithered lighting and grain</strong></td><td><strong>Light</strong> panel → Shading.</td><td>Saved shading look, grain profile and master toggle; also used by GIF capture and turntable rendering where applicable.</td></tr>
+    <tr><td><strong>Glow</strong></td><td><strong>Light</strong> panel → Shading → Glow.</td><td>Saved bloom/glow flag for physical renders.</td></tr>
+    <tr><td><strong>Sun, ambient, point lights, sun lock</strong></td><td><strong>Light</strong> panel sections.</td><td>Saved lighting rig, including up to 8 point lights and optional camera-space sun.</td></tr>
+    <tr><td><strong>Startup camera</strong></td><td>View → Manage → Startup.</td><td>Saved <code>defaultCameraId</code> applied on project open.</td></tr>
+  </tbody>
+</table>
+<p>These presentation values are not embedded into GLB exports. GIF export has its own Background choice and 24 fps clip sampling; sprite-sheet PNGs are always transparent. Saved lighting still affects the viewport preview and the rendered GIF/sprite-sheet frames.</p>
+
+<h2 id="asset-profile">Asset profile (spatial contract)</h2>
+<p>A top-level group can carry an optional <strong>asset profile</strong> stored as <code>extras.assetProfile</code>. There is no dedicated form panel: the profile is authored/read through the versioned edit DSL and inspection tools (<code>set-asset-profile</code>, <code>node-metadata</code>, and the desktop MCP equivalents). Its exact schema and validation rules live in the <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/project-archive.md">project archive</a> and <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/edit-dsl.md">Edit DSL</a> references.</p>
+<ul>
+  <li>Fields declare <code>assetId</code>, <code>family</code>, <code>units</code> (must be <code>meters</code>), <code>up</code> (must be <code>+Y</code>), orthogonal horizontal <code>forward</code>/<code>right</code> axes, and an <code>origin</code> position/label in the root group's local space. Profiles are descriptive metadata only: they never move geometry or auto-rotate meshes.</li>
+  <li>The profile publishes unchanged as the GLB root node's <code>extras.assetProfile</code>, and is read by the <strong>Asset check</strong> section in the GLB export dialog to evaluate ground-contact sockets and optional max span/mesh/surface limits.</li>
+  <li>Example JSON command body: <code>{ "type": "set-asset-profile", "rootGroupId": "g-vehicle", "assetId": "vehicle.camper", "family": "vehicle", "units": "meters", "up": "+Y", "forward": "+X", "right": "+Z", "origin": { "position": [0, 0, 0], "label": "ground-center" } }</code>. See the DSL reference for complete validation and tooling.</li>
+</ul>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="lighting-cameras/worked-lighting-camera-example/">Worked example: lighting and saved camera</a></li>
+  <li><a href="lighting-cameras/lighting-and-background/">Lighting, sun and background</a></li>
+  <li><a href="lighting-cameras/lighting-preview/">Lighting preview and temporary lit view</a></li>
+  <li><a href="import-export/glb-export/">GLB export modes</a> — asset check and animation library.</li>
+  <li><a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a> — saved-camera, presentation and asset-profile command links.</li>
+</ul>

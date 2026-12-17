@@ -1,0 +1,105 @@
+<!--
+title: FAQ, glossary and technical references
+description: Common questions, a plain-language glossary of Lowpoly Modler terms, and links to the repository's technical documentation.
+section: reference
+order: 50
+-->
+<h1>FAQ, glossary and technical references</h1>
+<p class="lede">Short answers to common questions, definitions of the editor's terms, and pointers to the repository documents that hold the full technical contracts.</p>
+
+<h2 id="faq">Frequently asked questions</h2>
+<h3 id="faq-platforms">Do I need the desktop app?</h3>
+<p>No. The web editor runs the full modeling, shape, paint, relief, animation, lighting, import/export and camera workflow. Choose the desktop app for native open/save dialogs, in-place automation saves, the bundled MCP helper and in-app Agent tab, and the Aseprite live texture link. See <a href="reference/platform-matrix/">Web versus desktop capability matrix</a>.</p>
+
+<h3 id="faq-save">Where does my browser save go?</h3>
+<p>Saving in a browser downloads a new <code>.lowpoly</code> file using the sanitized project name; the browser does not overwrite an existing file by itself. The desktop app opens a native Save dialog and writes the chosen file atomically. While a project is dirty, both hosts also keep a local unsaved-work recovery snapshot that can restore a committed document after an unexpected reload (not undo history). See <a href="import-export/lowpoly-projects/">.lowpoly projects, save and recovery</a>.</p>
+
+<h3 id="faq-archive">What is inside a .lowpoly file? Can another editor open it?</h3>
+<p>It is a ZIP containing <code>project.json</code> and one PNG per texture page under <code>textures/</code>. It holds all editable project data and pixels and reopens without the original glTF or images. Other tools should use exported GLB/GIF/PNG output, not the editable project manifest; the manifest contract is documented in <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/project-archive.md">project archive</a>.</p>
+
+<h3 id="faq-undo">Does Undo history persist between sessions?</h3>
+<p>No. Undo/Redo is session-only and starts fresh on New/Open/project replacement. Named Checkpoints are also session-only (cleared on project replacement). <code>.lowpoly</code> stores committed document data only.</p>
+
+<h3 id="faq-glb">What does GLB export include, and does it include lights or cameras?</h3>
+<p>GLB exports the committed model hierarchy, geometry, materials/textures and selected animation, plus declared Shared Rig paths where relevant. Editor saved cameras, viewport lighting, background, antialias/outlines and presentation are not embedded. Use the editor or rendered GIF/sprite-sheet exports for styled imagery. See <a href="import-export/glb-export/">Exporting GLB</a>.</p>
+
+<h3 id="faq-hidden">Are hidden or locked parts deleted or excluded from export?</h3>
+<p>No. Hidden and locked flags are session-only view state, not project data. Hidden parts remain saved and exported; locks prevent editing/painting in the session. Use <strong>Hide</strong>/<strong>Restore</strong> for temporary clarity, or delete a part to remove it from the project and exports.</p>
+
+<h3 id="faq-keys">Why is my pose not saved as a keyframe?</h3>
+<p>With Auto Key off, a viewport drag only stages a pose in memory; press <strong>Add Keyframe</strong> to commit it. Scrubbing, playback, switching clips or leaving Animate discards staging. With Auto Key on, only a completed changed drag writes a key at the captured frame. Read the status line for exact guard messages; see <a href="animation/keys-and-poses/">Keys, poses and Auto Key</a>.</p>
+
+<h3 id="faq-24fps">Can I change the animation frame rate or clip duration?</h3>
+<p>The editor time base is fixed at <strong>24 fps</strong>. Each clip has an integer <code>endFrame</code> length (default 24 = 1 second); change it with the Timeline <strong>Length</strong> field. Keys live on whole frames from 0 through the end frame. GIF export samples at 24 fps with optional frame-step subsampling that keeps clip duration.</p>
+
+<h3 id="faq-scale">Why do some keys have no scale?</h3>
+<p>A key without a stored scale inherits the target node's rest scale. This keeps older clips meaningful and lets position/rotation-only keys scale with a node's rest transform. When you resize/key scale explicitly, the key stores an absolute scale; the Timeline Scale readout labels the state.</p>
+
+<h3 id="faq-rig">When do I need a Shared Rig?</h3>
+<p>Shared Rigs record a reusable pivot/binding hierarchy for animation-library GLB export. A clip must be nonempty and target only registered Shared Rig controls for the animation library to accept it. Ordinary <strong>Model + Animations</strong> export does not require a Shared Rig, though declaring one adds stable binding paths.</p>
+
+<h3 id="faq-aseprite">Can the browser editor link to Aseprite?</h3>
+<p>No; Aseprite live texturing is desktop-only and requires installing the included Aseprite extension. Painting inside the browser works normally. See <a href="desktop-automation/desktop-app/">Desktop app and Aseprite live link</a>.</p>
+
+<h3 id="faq-automation">What is the difference between the browser API, the bridge, the MCP helper and the in-app agent?</h3>
+<p><code>window.lowpolyEditorApi</code> is the in-page API available in both builds; you can call it from the browser console. The legacy <strong>Agent bridge</strong> pairs a local CLI to one browser tab via a loopback companion. The installed desktop app bundles <code>modler-mcp</code>, a stdio MCP server for external hosts such as OpenCode, and an in-app Agent tab that can host a local ACP harness with explicit consent and permission approvals. All use the same edit DSL and validation; see <a href="desktop-automation/mcp-agent/">MCP and in-app agent</a> and <a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a>.</p>
+
+<h3 id="faq-offline">Does it work offline?</h3>
+<p>The installed desktop app works with local files and has no Node/npm runtime requirement for its bundled helper. The web app works offline only as far as the browser has cached/static assets; once loaded, editing and exports run locally except the optional localhost bridge/companion.</p>
+
+<h3 id="faq-recover">I lost work after a refresh — what now?</h3>
+<p>Dirty projects mirror a recovery snapshot into local storage. Reloading may restore a <strong>Recovered unsaved project</strong> banner; save or discard it. Undo history is not part of recovery. Snapshots expire after 7 days and have a size bound. See <a href="import-export/lowpoly-projects/">.lowpoly projects, save and recovery</a>.</p>
+
+<h2 id="glossary">Glossary</h2>
+<table>
+  <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><strong>.lowpoly</strong></td><td>Self-contained ZIP project archive with manifest and texture PNGs.</td></tr>
+    <tr><td><strong>Animate mode</strong></td><td>Workspace mode with Rig and Timeline controls showing sampled clip poses in the viewport.</td></tr>
+    <tr><td><strong>Auto Key</strong></td><td>Session-only switch that writes one key when a completed Move/Rotate/Resize drag on the selected target ends at the captured frame.</td></tr>
+    <tr><td><strong>Staged pose</strong></td><td>Unkeyed viewport pose kept in memory until Add Keyframe commits it; discarded by scrubbing, playback, clip switch or leaving Animate.</td></tr>
+    <tr><td><strong>Clip / Track / Pose key</strong></td><td>A named animation of fixed integer length; a track holds keys for one part/group; a pose key stores absolute parent-local position, rotation quaternion and optional scale at one frame.</td></tr>
+    <tr><td><strong>Loop closure / seam</strong></td><td>Comparison of frame-0 and end-frame poses on a looping clip; Close Loop copies the resolved start pose to the end key.</td></tr>
+    <tr><td><strong>Pivot</strong></td><td>Local hinge/anchor point that rotation and scale use; moving it preserves resting geometry placement.</td></tr>
+    <tr><td><strong>Shared Rig</strong></td><td>One project declaration capturing a top-level pivot group and descendant pivot groups with binding names, parent links and rest transforms for animation libraries.</td></tr>
+    <tr><td><strong>Saved camera</strong></td><td>Persistent named record of camera pose, target and lens; the startup camera is the one applied when the project opens.</td></tr>
+    <tr><td><strong>Presentation</strong></td><td>Project-saved appearance/lighting/camera records: shading/grain, dithered lighting, glow, sun/ambient/point lights, background, antialias, outlines, default camera.</td></tr>
+    <tr><td><strong>Helpers / Lit view / Lighting preview</strong></td><td>Session-only display aids: the sun/detail helper overlay toggle, the Paint unbanded comparison view, and the temporary lighting-preview banner shown while it is active.</td></tr>
+    <tr><td><strong>Asset profile</strong></td><td>Optional <code>extras.assetProfile</code> spatial contract on a top-level group (asset id, family, units/axes, origin); descriptive metadata read by asset checks and published to GLB root extras.</td></tr>
+    <tr><td><strong>Socket</strong></td><td>Marker group with a socket record (for example mount/ground-contact/hitch/placement) used for docking and asset checks.</td></tr>
+    <tr><td><strong>Texture page / atlas / imported image</strong></td><td>Editable paint page or imported texture record holding pixels; imported images keep source dimensions/UVs while project paint uses allocated atlas regions.</td></tr>
+    <tr><td><strong>Height field / relief / normal bake</strong></td><td>Per-page grayscale elevation data or tangent-space normal detail authored for a texture page; native bake projects geometry detail into normal maps through preview and commit.</td></tr>
+    <tr><td><strong>Simplify on Import</strong></td><td>Import-time coplanar seam merge and texture-sheet pack scoped only to newly imported parts, committed with the import as one undo step (or left pending for retry/without simplify on failure).</td></tr>
+    <tr><td><strong>DSL / Edit batch</strong></td><td>Versioned JSON edit commands (<code>dslVersion: 1</code>, <code>baseRevision</code>, <code>commands</code>) validated and applied atomically as one undo step.</td></tr>
+    <tr><td><strong>MCP helper / ACP session</strong></td><td>Bundled desktop stdio server <code>modler-mcp</code> exposing scene tools to MCP hosts; in-app ACP session runs a local harness with compact tool catalog, explicit consent and permission cards.</td></tr>
+    <tr><td><strong>Agent bridge</strong></td><td>Optional legacy loopback WebSocket companion pairing a local CLI to one browser tab using single-use pairing codes.</td></tr>
+    <tr><td><strong>GLB / glTF</strong></td><td>Binary glTF model format used for import and export. GLB carries geometry/materials/animations; editor project/presentation data uses <code>.lowpoly</code>.</td></tr>
+    <tr><td><strong>GIF / Sprite sheet</strong></td><td>Rendered image exports: animated GIF of a committed clip at 24 fps; transparent PNG turntable grid of the model.</td></tr>
+    <tr><td><strong>Checkpoint</strong></td><td>Session-only named snapshot of the committed document (not saved/exported, cleared on project replacement).</td></tr>
+  </tbody>
+</table>
+
+<h2 id="technical-docs">Technical documentation links</h2>
+<p>These repository documents are the authoritative developer/format references; manual chapters summarize user workflows while these hold full schemas, limits and validation contracts.</p>
+<ul>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/design-spec.md">Design spec</a> — product scope and document model.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/edit-dsl.md">Edit DSL</a> — versioned JSON command/result schema and validation codes.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/live-editor-api.md">Live editor API</a> — <code>window.lowpolyEditorApi</code> inspection, execution, render/export, native hooks and checkpoint contracts.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp.md">Desktop MCP workflow</a> — bundled helper tools, profiles, connect/edit, recovery and in-app ACP sessions.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp-bundle.md">Desktop MCP bundle</a> — app layout, build/stage and helper identity verification.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/local-bridge.md">Local agent bridge</a> — legacy browser bridge messages, authentication, limits and CLI exit codes.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/aseprite-link.md">Aseprite live texture link</a> and <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/external-texture-protocol.md">External texture protocol</a> — extension workflow, protocol v1, pairing and limits.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/project-archive.md">Project archive</a> — <code>.lowpoly</code> manifest, format versions, texture records, clips, Shared Rig, asset profile and socket contracts.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/gltf-import.md">glTF import</a> — selection contract, conversion, limits, painting imported images and errors.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/normal-maps.md">Normal maps and relief</a> — normal-map layers, height fields, native bake and lit preview details.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/simplify-model.md">Simplify model</a> — seam-merge and sheet-pack contracts.</li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/godot-animation.md">Godot animation workflow</a> — round-trip and animation verification notes.</li>
+</ul>
+
+<h2 id="manual-links">Manual chapters and examples</h2>
+<ul>
+  <li><a href="tutorials/">Guided tutorials</a> and <a href="getting-started/">Getting started</a></li>
+  <li><a href="modeling/">Modeling reference</a>, <a href="paint-textures/">Paint and textures</a>, <a href="normal-relief/">Normal maps and relief</a></li>
+  <li><a href="animation/">Animation</a>, <a href="lighting-cameras/">Lighting, cameras and presentation</a>, <a href="import-export/">Import, export and formats</a>, <a href="desktop-automation/">Desktop and automation</a></li>
+  <li><a href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example">Repository example projects</a> (Meridian, The Last Pulse, Resolute-808, Heliograph)</li>
+</ul>

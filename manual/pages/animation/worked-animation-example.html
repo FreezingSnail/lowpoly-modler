@@ -1,0 +1,79 @@
+<!--
+title: "Worked example: Beacon spin"
+description: Build a looping 24-frame animation on a box, verify intermediate poses and export it, with a recovery path.
+section: animation
+order: 40
+-->
+<h1>Worked example: Beacon spin</h1>
+<p class="lede">Build a one-second looping clip on a single box, key its lift and quarter-turn at frame 12, and verify the expected poses at frames 0, 6, 12, 18 and 24.</p>
+<p><strong>Goal:</strong> a 24-frame looping “Beacon spin” clip with three keys. <strong>Time:</strong> about 10 minutes. <strong>Start:</strong> a new blank project.</p>
+
+<h2 id="steps">Steps</h2>
+<ol>
+  <li><strong>Add the model.</strong> Open the <strong>Add</strong> menu in Parts, add a <strong>Box</strong>, leave it at the origin and name it <code>Beacon</code>. Its default box is 1 metre tall, so move it to position <code>(0, 0.5, 0)</code> in <strong>Transform</strong> if you want it resting on the ground grid. A warm solid colour such as the default works fine; <code>[235, 180, 60, 255]</code> matches the screenshots on this page.</li>
+  <li><strong>Enter Animate and select Beacon.</strong> Click <strong>Animate</strong> or press <kbd>6</kbd>. Click the <code>Beacon</code> row in Parts so the Rig readout shows <code>Part · Beacon</code>.</li>
+  <li><strong>Create the clip.</strong> In the Timeline, type <code>Beacon spin</code> into <strong>New clip</strong> and click <strong>Add Clip</strong>. Leave <strong>Length</strong> at <code>24</code>. Click <strong>Loop</strong> so it is pressed. The clip picker shows <code>Beacon spin</code> and the playhead is at frame 0.</li>
+  <li><strong>Key the start pose.</strong> Make sure <strong>Auto Key</strong> is off (default). With the frame at 0 and Beacon at position <code>(0, 0.5, 0)</code> and identity rotation, click <strong>Add Keyframe</strong>. A diamond appears at frame 0 and the status reports <code>Key set for Beacon at frame 0 · Cmd/Ctrl+Z to undo</code>.</li>
+  <li><strong>Move to frame 12.</strong> Type <code>12</code> into <strong>Frame</strong> or drag the scrub slider to 12. Scrubbing is safe; keyed poses remain.</li>
+  <li><strong>Pose and key the lift and turn.</strong> With <strong>Animate Move</strong> active (<kbd>1</kbd>), drag the green vertical handle up by 1 metre so the position reads <code>(0, 1.5, 0)</code>. With <strong>Animate Rotate</strong> active (<kbd>2</kbd>), rotate 90° around the vertical Y axis. The exact pose is position <code>(0, 1.5, 0)</code> and rotation quaternion <code>(x 0, y 0.7071068, z 0, w 0.7071068)</code>. The staged pose is visible; click <strong>Add Keyframe</strong>. A second diamond appears at frame 12.</li>
+  <li><strong>Return to the start pose at frame 24.</strong> Scrub to frame 24. The playhead holds the last keyed pose from frame 12. With <strong>Animate Move</strong> active, move the box back to <code>(0, 0.5, 0)</code>; with <strong>Animate Rotate</strong> active, rotate it back to identity rotation. Click <strong>Add Keyframe</strong>. A third diamond appears at frame 24 and the Loop seam warning does not appear because frames 0 and 24 match.</li>
+  <li><strong>Play and verify.</strong> Click <strong>Play</strong>. The box rises, turns a quarter-turn around Y, lowers and turns back over 24 frames (1.00 second at 24 fps). The playhead wraps when <strong>Loop</strong> is on. Click <strong>Pause</strong> and scrub to check the poses below.</li>
+</ol>
+
+<figure>
+  <img src="assets/images/bvq-animation-storyboard.svg" alt="Storyboard of the Beacon box at frames 0, 12 and 24 with position and rotation values for the looping Beacon spin clip" width="960" height="380" loading="lazy" decoding="async">
+  <figcaption>Worked-example positions and rotations at the three authored keys. Intermediate frames interpolate between them.</figcaption>
+</figure>
+
+<figure>
+  <img src="assets/images/bvq-animate-workspace.png" alt="Current Lowpoly Modler build showing the Beacon spin clip at frame 12 with the raised rotated box, Rig panel and Timeline keys visible" width="1440" height="1100" loading="lazy" decoding="async">
+  <figcaption>The same setup in the current build at frame 12: the Timeline shows the clip, playhead and key diamonds; the Scale state reads <em>Key here inherits rest scale</em> because the keys stored position and rotation only.</figcaption>
+</figure>
+
+<h2 id="expected-results">Expected results</h2>
+<table>
+  <thead><tr><th>Frame</th><th>Position (x, y, z)</th><th>Rotation</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td>0</td><td>0, 0.5, 0</td><td>Identity (0, 0, 0, 1)</td><td>Authored start key.</td></tr>
+    <tr><td>6</td><td>0, 1.0, 0</td><td>45° around Y</td><td>Halfway between frames 0 and 12; position is linear, rotation is shortest-arc slerp.</td></tr>
+    <tr><td>12</td><td>0, 1.5, 0</td><td>90° around Y: (0, 0.7071, 0, 0.7071)</td><td>Authored peak key.</td></tr>
+    <tr><td>18</td><td>0, 1.0, 0</td><td>45° around Y (returning)</td><td>Halfway between frames 12 and 24.</td></tr>
+    <tr><td>24</td><td>0, 0.5, 0</td><td>Identity (0, 0, 0, 1)</td><td>Authored end key matching frame 0, so the loop seam is closed.</td></tr>
+  </tbody>
+</table>
+<p>Scale stays at the box's rest scale <code>(1, 1, 1)</code> throughout unless you explicitly change it. Pressing <strong>Loop</strong> off makes Play stop on frame 24 instead of wrapping.</p>
+
+<h2 id="automation">Optional automation script</h2>
+<p>From a new blank project at revision 0, the same result can be written with two <code>apply_edits</code> batches (or via <code>window.lowpolyEditorApi.execute</code> in the browser console). The first creates the box and returns <code>affected.partIds</code> containing <code>part-box-r0-0</code>; the second uses that id and revision 1:</p>
+<pre><code>{
+  "dslVersion": 1,
+  "baseRevision": 1,
+  "label": "Beacon spin keys",
+  "commands": [
+    { "type": "create-clip", "clipId": "clip-beacon", "name": "Beacon spin", "endFrame": 24, "loop": true },
+    { "type": "set-key", "clipId": "clip-beacon", "nodeId": "part-box-r0-0", "frame": 0,
+      "position": { "x": 0, "y": 0.5, "z": 0 }, "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 } },
+    { "type": "set-key", "clipId": "clip-beacon", "nodeId": "part-box-r0-0", "frame": 12,
+      "position": { "x": 0, "y": 1.5, "z": 0 }, "rotation": { "x": 0, "y": 0.7071067811865476, "z": 0, "w": 0.7071067811865476 } },
+    { "type": "set-key", "clipId": "clip-beacon", "nodeId": "part-box-r0-0", "frame": 24,
+      "position": { "x": 0, "y": 0.5, "z": 0 }, "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 } }
+  ]
+}</code></pre>
+<p>The box itself was added in the first batch with <code>{ "type": "add-part", "primitive": "box", "name": "Beacon", "position": { "x": 0, "y": 0.5, "z": 0 }, "baseColor": [235, 180, 60, 255] }</code>. To make the box rotation visible, a solid colour or painted faces help; the geometry rotates either way. For the command contract see <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/edit-dsl.md">Edit DSL</a>.</p>
+
+<h2 id="if-it-goes-wrong">If it goes wrong</h2>
+<ul>
+  <li><strong>A key is on the wrong frame:</strong> drag its diamond or select it, set <strong>Move to</strong> and click <strong>Move Key</strong>. If the destination already has a key, the alert says <code>Frame N already has a key for Beacon — key kept at frame M</code>; delete or move the occupant first.</li>
+  <li><strong>Non-looping clip:</strong> press <strong>Loop</strong> again. If the seam warning appears at the Timeline, compare the frame-0 and end-frame poses and use <strong>Close Loop</strong> to copy the resolved frame-0 pose to the end frame.</li>
+  <li><strong>Add Keyframe is ignored:</strong> read the status line. Common causes are no active clip, no selection, playback still running, an active edit gesture, or a locked/hidden target. Pause, unlock/show the part or select Beacon.</li>
+  <li><strong>Shrinking Length fails:</strong> the clip still has a key past the new length. Move or delete that key before shortening.</li>
+  <li><strong>Model does not move during playback:</strong> confirm you are in Animate mode, the clip is active, the target has keys, and the playhead is not staged over by a pending pose. Scrub once to discard staging and resample committed tracks.</li>
+</ul>
+
+<h2 id="next">Next</h2>
+<ul>
+  <li><a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a> — build a reusable control hierarchy and export an animation library.</li>
+  <li><a href="import-export/glb-export/">GLB export modes</a> — choose Model + Animations for this clip, or an Animation Library for rig-only output.</li>
+  <li><a href="import-export/gif-and-sprite-export/">Animated GIF and sprite sheets</a> — export the clip as an animated GIF; tune frame step and repeat.</li>
+  <li><a href="lighting-cameras/worked-lighting-camera-example/">Worked example: lighting and saved camera</a> — light and frame the animation.</li>
+</ul>

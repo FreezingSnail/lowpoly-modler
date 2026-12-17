@@ -1,0 +1,45 @@
+<!--
+title: Lighting preview and temporary lit view
+description: Use the temporary Paint Lit view, its movable comparison light and the viewport Lighting preview banner, and know exactly how to exit.
+section: lighting-cameras
+order: 20
+-->
+<h1>Lighting preview and temporary lit view</h1>
+<p class="lede">The Paint view's <strong>Lit view</strong> is a temporary, unbanded comparison preview for normal-mapped relief. It never edits the project and always restores the saved lighting when you leave it.</p>
+
+<h2 id="start-lit-view">Start Lit view</h2>
+<ol>
+  <li>Enter <strong>Paint</strong> mode (<kbd>5</kbd>) and select the part/page with the normal map you want to inspect.</li>
+  <li>In the texture panel's normal-map controls, click <strong>Lit view</strong>. The button's pressed text changes to <strong>Flat view</strong>, and the viewport switches to a temporary continuous-light comparison: normal relief is shaded by one movable light without the saved dither bands.</li>
+  <li>Two sliders appear beside the button: <strong>Light azimuth</strong> (−180° to 180°, default −35°) and <strong>Light elevation</strong> (−90° to 90°, default 35°). Their current degree values are shown beside each slider. Moving them changes only the temporary preview light.</li>
+</ol>
+<p>The note in the panel reads: <em>Temporary lit comparison only — not saved. Exit via the viewport Lighting preview banner, Escape, or leaving Paint; the saved lighting is then restored.</em></p>
+
+<h2 id="preview-banner">The Lighting preview banner</h2>
+<p>While Lit view is active, a banner appears at the top of the viewport with three elements:</p>
+<ul>
+  <li>The label <strong>Lighting preview</strong>.</li>
+  <li>The note <strong>Temporary comparison — not saved</strong>.</li>
+  <li>The button <strong>Exit lighting preview</strong>, whose tooltip says it exits the temporary lighting preview and restores the saved lighting (Escape).</li>
+</ul>
+<p>Click <strong>Exit lighting preview</strong> to turn the comparison off. The status line reports <code>Lighting preview off · saved lighting restored</code>. Exiting only flips session-only preview state; the project revision, dirty state and undo history are untouched. The saved lighting values in the <a href="lighting-cameras/lighting-and-background/">Light panel</a> are not modified by the preview light.</p>
+
+<h2 id="exiting">All ways to exit and Escape rules</h2>
+<table>
+  <thead><tr><th>Action</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Click <strong>Exit lighting preview</strong> in the viewport banner</td><td>Exits immediately and restores saved lighting.</td></tr>
+    <tr><td>Click <strong>Flat view</strong> in the Paint texture panel</td><td>Toggles the temporary comparison off; the button reads <strong>Lit view</strong> again.</td></tr>
+    <tr><td>Press <kbd>Escape</kbd></td><td>Exits the preview when no more specific editor action owns Escape. See the precedence below.</td></tr>
+    <tr><td>Leave Paint mode by any path</td><td>Clicking <strong>Object</strong>, choosing a transform tool, pressing a mode shortcut, importing or replacing the project restores the saved lighting and clears the preview automatically.</td></tr>
+    <tr><td>Open/New/replace the project</td><td>Project scoped reset clears the preview; the replacement activates its own saved lighting.</td></tr>
+  </tbody>
+</table>
+<p>Escape exits the lighting preview only when it is not claimed by a higher-priority surface: an open dialog or menu (Add menu, export dialogs, unsaved-changes confirmation, sprite sheet/GIF dialog), an in-flight edit/session or paint gesture, an active light-gesture drag, a text-like input (text fields, number drafts, textareas, selects, contenteditable), the open Lighting panel itself, a staged 2D shape preview, or a pointer drag on the sidebar separator. Range sliders, checkboxes, radio buttons and ordinary buttons do not own Escape, so pressing Escape while one of those is focused exits the preview. If the Lighting panel is open, the first Escape closes the panel and a subsequent Escape exits the preview.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="lighting-cameras/lighting-and-background/">Lighting, sun and background</a> — saved lighting and shading settings.</li>
+  <li><a href="normal-relief/">Normal maps and relief</a> — assign normal PNGs, author height fields and bake mesh detail.</li>
+  <li><a href="paint-textures/">Paint and textures</a> — Paint mode tools and comparison notes.</li>
+</ul>

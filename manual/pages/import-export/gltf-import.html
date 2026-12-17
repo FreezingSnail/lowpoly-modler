@@ -1,0 +1,80 @@
+<!--
+title: Importing glTF and GLB models
+description: Import local .glb or .gltf models with companion files, recover missing companions, use Simplify on Import and understand failures.
+section: import-export
+order: 20
+-->
+<h1>Importing glTF and GLB models</h1>
+<p class="lede"><strong>Import Model</strong> adds a local glTF/GLB file as editable Lowpoly Modler geometry, materials and texture pages in the current project. No network access is used and a failure leaves the open project untouched.</p>
+
+<h2 id="before-you-import">Before you import</h2>
+<ul>
+  <li>Select exactly one main model file: <code>.glb</code> or <code>.gltf</code>.</li>
+  <li>A <code>.gltf</code> usually needs companion files: its <code>.bin</code> buffer and any referenced <code>.png</code>, <code>.jpg</code> or <code>.jpeg</code> images. Select them together in the same picker. Embedded <code>data:</code> resources and GLB buffer views are also accepted.</li>
+  <li>External URLs, <code>blob:</code> URLs, absolute paths, drive-letter paths, backslashes, query/fragment strings and <code>..</code> traversal are rejected before loading.</li>
+  <li>File names match exactly first; when the browser only exposes a file's base name, a unique basename match is accepted. Ambiguous or duplicate names fail before loading.</li>
+  <li>The importer is local-only: the main file is parsed from its bytes and every external resource is replaced with a local object URL. No HTTP request is made for the model or its textures.</li>
+</ul>
+
+<h2 id="import-flow">Import flow</h2>
+<ol>
+  <li>Click <strong>Import Model</strong> in the toolbar. The picker accepts <code>.glb,.gltf,.bin,.png,.jpg,.jpeg</code> and allows multi-selection so you can choose the model and all companions together.</li>
+  <li>Progress appears beside the button and in the status line through four phases: <strong>Checking files</strong>, <strong>Reading model</strong>, <strong>Building editable parts</strong> and <strong>Preparing materials</strong>.</li>
+  <li>On success, the import appends one wrapper hierarchy under a fresh set of stable ids, frames the new model, selects its root/part and switches to Object mode. The status line reports <code>Imported &lt;name&gt; · N part(s) · M face(s) · Cmd/Ctrl+Z to undo</code>, adding simplify and warning details when applicable.</li>
+  <li>One <strong>Undo</strong> removes the entire import and any Simplify on Import edits as a single undo step. Imported images and faces are ordinary editable project data and can be painted, reshaped or animated.</li>
+</ol>
+<p>Conversion details: each triangle in the source becomes one document face (non-indexed triangle soup is welded only along edges shared by exactly two triangles in a primitive); UVs are carried per corner in upper-left image coordinates; multi-material meshes become one part with faces retaining their primitive/material boundary; node transforms, quaternion rotations and signed scales are preserved; group names are stored as valid project names (for example spaces become underscores). Supported <code>normalTexture</code> bindings are retained as page relief layers. See <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/gltf-import.md">glTF import technical notes</a> for the full conversion contract.</p>
+
+<h2 id="missing-companions">Missing companion files</h2>
+<p>If a <code>.gltf</code> references a <code>.bin</code> or image that was not selected, the import pauses without changing the project. The error names the missing resources, for example:</p>
+<blockquote><p><code>Missing companion files: scene.bin, paint.png. Choose Import Model again and add the named files.</code></p></blockquote>
+<p>The sidebar and toolbar show the same failure, and the status line reads <code>Import paused · add the named companion files</code>. The editor keeps your previous selection in memory. To recover:</p>
+<ol>
+  <li>Click <strong>Import Model</strong> again.</li>
+  <li>Select the missing companion files (you can add them in one selection). Your previous selection is merged with the new one when no new main <code>.gltf</code>/<code>.glb</code> is chosen.</li>
+  <li>If you select a new main model file, it replaces the retained set so two main files can never enter one import. Choose the model and all companions together in that case.</li>
+</ol>
+<p>Recovered imports continue through the normal phases and success status. A generic validation failure with no missing companions reports the specific error messages followed by <code>The current project and history are unchanged.</code> and status <code>Import failed · current project preserved</code>.</p>
+
+<h2 id="simplify-on-import">Simplify on Import</h2>
+<p>Tick <strong>Simplify on Import</strong> before choosing files to merge and pack only the newly imported parts into one editable texture sheet as part of the import. The tooltip reads: <em>Merge and pack only the newly imported parts into one editable texture sheet as part of the import.</em></p>
+<ul>
+  <li>The simplify step uses the same coplanar seam-merge rules as <a href="modeling/">Simplify Model</a> and packs the imported faces onto one sheet using a 32 px solid-island size by default.</li>
+  <li>The whole import plus simplify/pack is planned before any session edit and committed as one undo step. Existing project parts and textures are out of scope and stay byte-identical.</li>
+  <li>Success status adds details such as <code>· simplified to 4x4 sheet · removed 1 face</code>.</li>
+  <li>If packing fails (for example the sheet would overflow the maximum axis/pixel budget or a UV loop cannot be packed), nothing is committed. The decoded model stays pending and the toolbar shows three recovery buttons:
+    <ul>
+      <li><strong>Import without Simplify</strong> — imports the same pending model with the simplify/pack step skipped.</li>
+      <li><strong>Retry import 16 px</strong> — retries the simplify pack with 16 px solid islands.</li>
+      <li><strong>Retry import 8 px</strong> — retries with 8 px solid islands.</li>
+    </ul>
+    The status line reads <code>Import paused · simplify sheet overflow · choose a retry</code> or <code>Import paused · simplify could not pack · choose a retry</code>. The error explains that the current project, history and selection are unchanged and suggests smaller solid islands, reduced scope, or importing without Simplify on Import. Toggling the checkbox clears the pending retry state.
+  </li>
+</ul>
+
+<h2 id="feature-support">Supported input and warnings</h2>
+<table>
+  <thead><tr><th>Source feature</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Triangles, indexed meshes, node hierarchy, transforms, UVs, base colour factors/images</td><td>Imported as editable groups, parts, faces, solid colours and painted/imported texture records.</td></tr>
+    <tr><td>Named materials, unlit, emissive, alpha modes, map tints</td><td>Imported into material records/face properties as supported; see the archive contract. Unsupported PBR-only shading details are simplified to flat lit shading with warnings.</td></tr>
+    <tr><td>Animations, extra scenes, cameras, lights</td><td>Do not enter the editable document. The rest pose is used and a warning counts these omissions.</td></tr>
+    <tr><td>Skins, morph targets, non-triangle primitives, blended/cutout materials, GPU instancing, Draco/meshopt/KTX2/WebP/AVIF compressed data</td><td>Rejected with actionable validation errors. The project is unchanged.</td></tr>
+  </tbody>
+</table>
+<p>Limits protect the editor from oversized content (one selected file 64 MiB, whole selection 128 MiB, one glTF buffer 64 MiB, up to 2,000 nodes/meshes, 512 materials, 64 images, 1,000,000 vertices, 500,000 triangles, 4,096 px image side, 16,777,216 image pixels, 128 MiB decoded image bytes). Files outside these limits fail with a specific error. The full error/limit contract is in <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/gltf-import.md">glTF import technical notes</a>.</p>
+
+<h2 id="painting-imported-images">Working with imported textures</h2>
+<ul>
+  <li>Imported images keep their source dimensions and per-corner UVs as <code>kind: "imported"</code> texture records. The 2D texture canvas edits those source pixels directly; overlapping UVs intentionally share pixels.</li>
+  <li>3D painting samples the hit face's image UV and clips the brush to that face's UV polygon. <strong>Make paintable</strong> can allocate a project-atlas region for solid faces; faces already using an imported image keep their UVs and pixels.</li>
+  <li>See <a href="paint-textures/">Paint and textures</a> for brush/eraser/shape details and shared-image rules.</li>
+</ul>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="import-export/worked-import-export-example/">Worked example: import, edit and export</a></li>
+  <li><a href="import-export/glb-export/">Exporting GLB</a> — export the imported/edited result.</li>
+  <li><a href="import-export/lowpoly-projects/">.lowpoly projects, save and recovery</a></li>
+  <li><a href="paint-textures/">Paint and textures</a></li>
+</ul>

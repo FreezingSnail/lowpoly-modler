@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" width="960" height="380" role="img" aria-labelledby="bvqStoryTitle bvqStoryDesc">
+  <title id="bvqStoryTitle">Worked animation pose storyboard for the Beacon spin clip</title>
+  <desc id="bvqStoryDesc">Frame 0 shows the Beacon box at position 0, 0.5, 0 with identity rotation. Frame 12 shows it raised to 0.5, 1.5, 0 and rotated 90 degrees around Y. Frame 24 returns to 0, 0.5, 0 with identity rotation so the loop closes.</desc>
+  <rect width="960" height="380" fill="#fbf7ea"/>
+  <g font-family="Verdana, Tahoma, sans-serif" fill="#151c28">
+    <text x="24" y="34" font-size="20" font-weight="700">Beacon spin · 24 fps · clip length 24 · loop on</text>
+    <text x="24" y="56" font-size="12" fill="#454036">Committed keys at frames 0, 12 and 24. Position is parent-local metres; rotation is local XYZW quaternion.</text>
+  </g>
+  <g stroke="#b3aa92" stroke-width="1">
+    <rect x="24" y="80" width="288" height="228" rx="4" fill="#fffaf0"/>
+    <rect x="336" y="80" width="288" height="228" rx="4" fill="#fffaf0"/>
+    <rect x="648" y="80" width="288" height="228" rx="4" fill="#fffaf0"/>
+  </g>
+  <g font-family="Verdana, Tahoma, sans-serif" fill="#151c28">
+    <text x="40" y="108" font-size="15" font-weight="700">Frame 0 · key</text>
+    <text x="352" y="108" font-size="15" font-weight="700">Frame 12 · key</text>
+    <text x="664" y="108" font-size="15" font-weight="700">Frame 24 · key</text>
+  </g>
+  <!-- ground lines -->
+  <g stroke="#b3aa92" stroke-dasharray="4 4">
+    <line x1="48" y1="252" x2="288" y2="252"/>
+    <line x1="360" y1="252" x2="600" y2="252"/>
+    <line x1="672" y1="252" x2="912" y2="252"/>
+  </g>
+  <!-- frame 0 cube -->
+  <g transform="translate(162 212)">
+    <polygon points="0,-48 38,-28 0,-8 -38,-28" fill="#ffd27a" stroke="#151c28" stroke-width="2"/>
+    <polygon points="-38,-28 0,-8 0,36 -38,16" fill="#e0a53f" stroke="#151c28" stroke-width="2"/>
+    <polygon points="38,-28 0,-8 0,36 38,16" fill="#c48925" stroke="#151c28" stroke-width="2"/>
+    <line x1="0" y1="-48" x2="0" y2="-8" stroke="#8fd3ff" stroke-width="3"/>
+  </g>
+  <!-- frame 12 cube raised and turned -->
+  <g transform="translate(474 184)">
+    <polygon points="0,-48 28,-33 0,-18 -28,-33" fill="#ffd27a" stroke="#151c28" stroke-width="2"/>
+    <polygon points="-28,-33 0,-18 0,26 -28,11" fill="#e0a53f" stroke="#151c28" stroke-width="2"/>
+    <polygon points="28,-33 0,-18 0,26 28,11" fill="#c48925" stroke="#151c28" stroke-width="2"/>
+    <path d="M -58 -6 A 58 58 0 0 1 42 -40" fill="none" stroke="#1b4d72" stroke-width="3"/>
+    <polygon points="42,-40 30,-40 38,-30" fill="#1b4d72"/>
+  </g>
+  <!-- frame 24 cube -->
+  <g transform="translate(786 212)">
+    <polygon points="0,-48 38,-28 0,-8 -38,-28" fill="#ffd27a" stroke="#151c28" stroke-width="2"/>
+    <polygon points="-38,-28 0,-8 0,36 -38,16" fill="#e0a53f" stroke="#151c28" stroke-width="2"/>
+    <polygon points="38,-28 0,-8 0,36 38,16" fill="#c48925" stroke="#151c28" stroke-width="2"/>
+    <line x1="0" y1="-48" x2="0" y2="-8" stroke="#8fd3ff" stroke-width="3"/>
+  </g>
+  <g font-family="Verdana, Tahoma, sans-serif" font-size="12" fill="#2d3138">
+    <text x="40" y="278">position x 0 · y 0.5 · z 0</text>
+    <text x="40" y="296">rotation x0 y0 z0 w1</text>
+    <text x="352" y="278">position x 0 · y 1.5 · z 0</text>
+    <text x="352" y="296">rotation x0 y0.7071 z0 w0.7071</text>
+    <text x="664" y="278">position x 0 · y 0.5 · z 0</text>
+    <text x="664" y="296">rotation x0 y0 z0 w1</text>
+  </g>
+  <g font-family="Verdana, Tahoma, sans-serif" font-size="12" fill="#454036">
+    <text x="24" y="336">Between keys: position interpolates linearly, rotation uses shortest-arc quaternion interpolation. Frame 6 is near y 1.0 and 45° around Y;</text>
+    <text x="24" y="354">frame 18 is near y 1.0 and 45° back toward identity. Frame 0 and frame 24 poses match, so the loop seam is closed.</text>
+  </g>
+</svg>

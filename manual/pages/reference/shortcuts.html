@@ -1,0 +1,121 @@
+<!--
+title: Keyboard and mouse shortcut map
+description: Complete reference for keyboard shortcuts, mouse and touch camera gestures, selection, timeline keys and editor Escape rules.
+section: reference
+order: 10
+-->
+<h1>Keyboard and mouse shortcut map</h1>
+<p class="lede">Every shortcut below is wired in the current web and desktop editor. Numeric tool and mode shortcuts are ignored while typing in a field, during an active edit/drag, inside dialogs, or with Cmd/Ctrl/Alt/Shift held.</p>
+
+<h2 id="workspace-keys">Workspace, modes and tools</h2>
+<table>
+  <thead><tr><th>Keys</th><th>Action</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>1</kbd></td><td>Move tool / Animate Move</td><td>In Object, Shape or Paint mode selects Move and returns/keeps Object mode. In Animate mode chooses Animate Move (translate on world axes) without leaving Animate.</td></tr>
+    <tr><td><kbd>2</kbd></td><td>Rotate tool / Animate Rotate</td><td>Same mode behaviour; Animate Rotate uses local axes.</td></tr>
+    <tr><td><kbd>3</kbd></td><td>Resize tool / Animate Resize</td><td>Same mode behaviour; Animate Resize scales about the pivot on world axes.</td></tr>
+    <tr><td><kbd>4</kbd></td><td>Enter Shape mode</td><td>If already in Shape, status says <code>Shape mode stays active · click Shape again to return to Object</code>.</td></tr>
+    <tr><td><kbd>5</kbd></td><td>Enter Paint mode</td><td>If already in Paint, status says <code>Paint mode stays active · click Paint again to return to Object</code>.</td></tr>
+    <tr><td><kbd>6</kbd></td><td>Enter Animate mode</td><td>If already in Animate, status says <code>Animate mode stays active · click Animate again to return to Object</code>.</td></tr>
+    <tr><td><kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo</td><td>During a paint stroke cancels the stroke with status <code>Paint cancelled</code>. Ignored in text fields.</td></tr>
+    <tr><td><kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Redo</td><td>Ignored in text fields and while the sprite-sheet dialog is open.</td></tr>
+    <tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Focus traversal</td><td>Moves through toolbar, Parts, Shape tools and the viewport <strong>?</strong> help, as noted in the viewport help panel.</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>Commit inline field</td><td>Commits rename fields, Transform inputs, Timeline name/length/move fields, Lighting numeric drafts, Snap settings, material fields and other inline dialogs. In the agent prompt, Enter sends and Shift+Enter adds a newline.</td></tr>
+  </tbody>
+</table>
+<p>Mode buttons also respond to clicking: clicking the active <strong>Shape</strong>, <strong>Paint</strong> or <strong>Animate</strong> button returns to Object mode; clicking <strong>Object</strong> exits the current mode. Number shortcuts <kbd>4</kbd>–<kbd>6</kbd> never exit their own mode.</p>
+
+<h2 id="escape-map">Escape map</h2>
+<p>Escape is routed by priority. The most specific active surface handles it first:</p>
+<table>
+  <thead><tr><th>Active context</th><th>Escape result</th></tr></thead>
+  <tbody>
+    <tr><td>Open modal dialog (Export GLB, GIF, Sprite Sheet, Unsaved changes)</td><td>Closes/cancels the dialog (native dialog cancel unless a save is in progress, in which case the dialog stays).</td></tr>
+    <tr><td>Add menu open</td><td>Closes the Add part menu (also closes on pointer down outside).</td></tr>
+    <tr><td>Parts <strong>Find</strong> search field with text</td><td>Clears the search; otherwise the field blurs via search UI behaviour.</td></tr>
+    <tr><td>Inline rename input (part row)</td><td>Cancels rename without changing the name (Enter commits).</td></tr>
+    <tr><td>Transform input field</td><td>Restores the committed value and blurs.</td></tr>
+    <tr><td>Lighting panel or open Light field</td><td>Cancels any in-flight light preview/gesture, restores committed rig values, and closes the panel (focus returns to the <strong>Light</strong> toggle).</td></tr>
+    <tr><td>Active viewport transform/rotate/resize drag</td><td>Cancels the drag; a normal transform restores the selection/geometry, an Auto Key/staged gesture discards staging and reports <code>Transform cancelled …</code>.</td></tr>
+    <tr><td>Shape face pull/corner drag or Cut Face/Bevel preview</td><td>Cancels the preview; status <code>Shape drag cancelled · original face restored</code>, <code>Cut cancelled</code> or <code>Bevel cancelled</code>.</td></tr>
+    <tr><td>Staged 2D paint shape preview</td><td>Discards the preview and restores the texture canvas.</td></tr>
+    <tr><td>Sun handle drag or active sun gesture</td><td>Cancels the drag and restores the committed sun direction.</td></tr>
+    <tr><td>Sidebar separator drag</td><td>Restores the width at drag start and stops resizing.</td></tr>
+    <tr><td>Pending 2D Paint shape/graph preview or inactive text draft</td><td>Clears that preview; buttons, sliders, checkboxes and radios do not claim Escape.</td></tr>
+    <tr><td>Paint temporary <strong>Lit view</strong> active (no higher owner above)</td><td>Exits lighting preview and restores saved lighting with status <code>Lighting preview off · saved lighting restored</code>.</td></tr>
+    <tr><td>No editor surface claims Escape</td><td>No editor action happens (number/mode shortcuts and normal pointer editing remain available; the browser controls fullscreen).</td></tr>
+  </tbody>
+</table>
+
+<h2 id="selection-shortcuts">Selection and Parts tree</h2>
+<table>
+  <thead><tr><th>Input</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td>Click part row or part in viewport</td><td>Selects that part only (replaces selection); Shift-click toggles parts in the viewport for additive part selection in Object mode; clicking empty space clears selection (camera drag threshold applies).</td></tr>
+    <tr><td><kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click a part row</td><td>Adds or removes that part from the selection.</td></tr>
+    <tr><td><kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Space</kbd> on a focused part row</td><td>Toggles that part in the selection (keyboard equivalent of Cmd/Ctrl-click).</td></tr>
+    <tr><td><kbd>Shift</kbd>-click a part row</td><td>Selects the range of parts from the current anchor to the clicked row (groups contribute no parts themselves).</td></tr>
+    <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> in Parts tree</td><td>Move focus/selection to previous/next visible row.</td></tr>
+    <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>First / last visible row.</td></tr>
+    <tr><td><kbd>→</kbd> on a group row</td><td>Expands a collapsed group with children; if already expanded moves to the next row.</td></tr>
+    <tr><td><kbd>←</kbd> on a group/part row</td><td>Collapses an expanded group; otherwise moves to the parent group row.</td></tr>
+    <tr><td>Click a group row</td><td>Selects that group (replaces part selection); group selection is used for Animate rig editing and Move/socket operations.</td></tr>
+    <tr><td>Click socket group in Object mode</td><td>Selects that socket group directly (separate pick target in empty-space click handling).</td></tr>
+    <tr><td>Timeline row label</td><td>Selects that node in Parts and the viewport.</td></tr>
+    <tr><td>Timeline key click</td><td>Selects the key, selects its node and scrubs to its frame.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="timeline-keys">Timeline key shortcuts</h2>
+<table>
+  <thead><tr><th>Input</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td>Click or drag a key diamond</td><td>Click selects/scrubs; horizontal drag snaps to whole frames; release commits one edit.</td></tr>
+    <tr><td><kbd>←</kbd> / <kbd>→</kbd> on a focused key</td><td>Moves the key one frame earlier/later (clamped to <code>0..endFrame</code>). Ignored during playback.</td></tr>
+    <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd> on a focused key</td><td>Deletes that key. Ignored during playback.</td></tr>
+    <tr><td><kbd>Enter</kbd> in <strong>New clip</strong> field</td><td>Adds the clip (blank name uses <code>Clip N</code>).</td></tr>
+    <tr><td><kbd>Enter</kbd> in clip name field</td><td>Renames the active clip.</td></tr>
+    <tr><td><kbd>Enter</kbd> in <strong>Length</strong> field</td><td>Commits the new clip length (also on blur).</td></tr>
+    <tr><td><kbd>Enter</kbd> in <strong>Move to</strong> field</td><td>Moves the selected key to that frame.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="mouse-camera">Viewport mouse and touch gestures</h2>
+<table>
+  <thead><tr><th>Input</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td>Left-drag empty viewport space</td><td>Orbit camera (in every mode unless Pan toggle is active, in which case it pans).</td></tr>
+    <tr><td>Left-drag on a part (Object mode)</td><td>Click selects; once drag passes threshold, converts to camera orbit while the drag continues.</td></tr>
+    <tr><td>Middle mouse drag</td><td>Orbit camera in any mode (mouse only; wins over tool sample under pointer).</td></tr>
+    <tr><td>Right mouse drag</td><td>Pan camera in any mode; context menu is suppressed over the viewport (mouse only).</td></tr>
+    <tr><td><kbd>Alt</kbd>+left-drag (mouse)</td><td>Pan camera in any mode; wins over paint/eyedropper/fill sample on the pointer.</td></tr>
+    <tr><td>Left-drag with <strong>Pan</strong> toggle pressed</td><td>Pan camera from empty space; click Pan again to restore orbit.</td></tr>
+    <tr><td>Mouse wheel / trackpad scroll</td><td>Zoom in/out.</td></tr>
+    <tr><td>Two-finger touch pinch</td><td>Zoom by finger spread plus pan by midpoint movement; entered from a touch orbit/pan drag when a second touch starts.</td></tr>
+    <tr><td>Left-drag on a transform gizmo handle</td><td>Transform selected part/group; release commits, Escape cancels. Gizmo drags take priority over camera gestures.</td></tr>
+    <tr><td>Click a point-light marker in Object mode</td><td>Selects the point light independently of model selection; drag its gizmo to move it.</td></tr>
+    <tr><td>Click a socket marker in Object mode</td><td>Selects that socket group without changing the model selection.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sidebar-keys">Sidebar, paint panel and lighting keys</h2>
+<table>
+  <thead><tr><th>Input</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td>Sidebar tabs (desktop): <kbd>←</kbd>/<kbd>→</kbd>/<kbd>↑</kbd>/<kbd>↓</kbd></td><td>Switch between the Parts and Agent tabs (arrow keys cycle/wrap between the two tabs).</td></tr>
+    <tr><td>Sidebar tabs: <kbd>Home</kbd> / <kbd>End</kbd></td><td>Jump to Parts / Agent.</td></tr>
+    <tr><td>Focusable sidebar separator</td><td><kbd>←</kbd> widens by 16 px, <kbd>→</kbd> narrows by 16 px, <kbd>PageUp</kbd>/<kbd>PageDown</kbd> move 64 px, <kbd>Home</kbd>/<kbd>End</kbd> jump to bounds; Escape cancels an active separator drag.</td></tr>
+    <tr><td>Paint panel vertical resize handle</td><td>Focusable; <kbd>→</kbd> widens by 16 px, <kbd>←</kbd> narrows by 16 px.</td></tr>
+    <tr><td>Viewport sun handle (Helpers on)</td><td>Arrow keys: Left/Right adjust azimuth and Up/Down adjust elevation by 1°, or by 10° with Shift. Drag: 0.5° per pixel. Escape cancels a drag.</td></tr>
+    <tr><td>Light panel numeric fields / sliders</td><td>Enter or blur commits; Escape cancels the in-flight preview and closes the panel. Range sliders commit on pointer release or keyboard change.</td></tr>
+    <tr><td>Agent session <strong>Prompt</strong> textarea</td><td>Enter sends, Shift+Enter newline; global editor shortcuts are stopped while typing. Permission option buttons and <strong>Cancel permission</strong> resolve a pending approval.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="reference/tools-commands/">Tools and commands quick reference</a></li>
+  <li><a href="reference/platform-matrix/">Web versus desktop capability matrix</a></li>
+  <li><a href="animation/keys-and-poses/">Keys, poses and Auto Key</a></li>
+  <li><a href="lighting-cameras/lighting-preview/">Lighting preview and temporary lit view</a></li>
+</ul>

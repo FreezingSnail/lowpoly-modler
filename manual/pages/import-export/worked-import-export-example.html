@@ -1,0 +1,65 @@
+<!--
+title: "Worked example: import, edit and export"
+description: Download a small self-contained GLB, import it with or without Simplify on Import, verify the result, and export GLB, GIF or sprite outputs.
+section: import-export
+order: 50
+-->
+<h1>Worked example: import, edit and export</h1>
+<p class="lede">Import a real small GLB from this manual, verify the generated classes and faces, optionally simplify and repack it, save the project and export deliverables.</p>
+<p><strong>Goal:</strong> import a self-contained model, verify its generated groups and faces, try Simplify on Import, save a <code>.lowpoly</code> and export a GLB (and optional sprite sheet). <strong>Time:</strong> about 12 minutes. <strong>Start:</strong> a new blank project.</p>
+
+<h2 id="starter">Download the starter model</h2>
+<p>The fixture is a tiny self-contained GLB with one embedded 2×2 paint PNG, a root node translated to <code>(1.5, 0, 0.25)</code>, a child node named <em>Fixture Quad</em>, and one quad made of two triangles.</p>
+<p><a href="files/bvq-self-contained.glb">Download bvq-self-contained.glb</a> (1.3 KB) — saved into <code>manual/static/files/</code> in the repository. It includes all geometry, UVs and its image, so no companion files are required for this example.</p>
+
+<h2 id="steps">Steps</h2>
+<ol>
+  <li><strong>Start clean.</strong> Click <strong>New Session</strong> (confirm discard if prompted). The empty project is named <em>Untitled project</em>.</li>
+  <li><strong>Import it.</strong> Click <strong>Import Model</strong> and choose <code>bvq-self-contained.glb</code>. Watch the progress/status text change through <em>Checking files</em>, <em>Reading model</em>, <em>Building editable parts</em> and <em>Preparing materials</em>.</li>
+  <li><strong>Verify success.</strong> The status line reads <code>Imported Self_Contained · 1 part · 2 faces · Cmd/Ctrl+Z to undo</code>. The Parts tree shows a wrapper root group <code>Self_Contained</code>, a nested imported group <code>Fixture_Root</code> and one selected part <code>Fixture_Quad</code>. In Object mode, selecting <code>Fixture_Root</code> shows a position around <code>1.5, 0, 0.25</code>; selecting <code>Fixture_Quad</code> shows 2 faces and 4 vertices. One imported texture record is 2 × 2 pixels. The viewport frames the new model automatically.</li>
+  <li><strong>Test the import undo (optional).</strong> Press <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd>. The whole import disappears in one step; Redo restores it in one step.</li>
+  <li><strong>Try Simplify on Import.</strong> Start another New Session (or undo the first import), tick <strong>Simplify on Import</strong>, and import <code>bvq-self-contained.glb</code> again. The status line now reads <code>Imported Self_Contained · 1 part · 1 face · simplified to 4x4 sheet · removed 1 face · Cmd/Ctrl+Z to undo</code>. The imported quad's two coplanar triangles were merged into one face and packed into a 4 × 4 editable sheet. Check the Paint mode 2D canvas to see the packed page; Undo reverts both the import and the simplification.</li>
+  <li><strong>Add a tiny edit.</strong> With the imported part selected in Object mode, open the collapsible <strong>Transform</strong> section and change rotation Y to <code>15</code> degrees, press <kbd>Enter</kbd>. The imported image and UVs move with the part; the rest transform edit is one undo step.</li>
+  <li><strong>Save the project.</strong> Click <strong>Save</strong>. Web downloads <code>Untitled project.lowpoly</code> (desktop opens a native Save dialog and remembers the destination). Status says <code>Saved Untitled project.lowpoly · download started</code> on web or <code>Saved Untitled project.lowpoly</code> on desktop. Reopen it with <strong>Open</strong> to confirm the imported texture, hierarchy and transform round trip.</li>
+  <li><strong>Export a GLB.</strong> Open <strong>Export → Export GLB</strong>. The dialog subtitle notes the committed snapshot. Choose <strong>Model Only</strong>; the File line shows <code>Untitled project-model.glb</code>. Click <strong>Export GLB</strong>: web downloads the file, desktop opens a native save dialog. The status line reports <code>Exported Untitled project-model.glb</code>. Cancelling a desktop save keeps the dialog open with <code>Save cancelled · no file was written.</code></li>
+  <li><strong>Export a sprite sheet (optional).</strong> Open <strong>Export → Export Sprite Sheet</strong>. Leave the defaults (Start angle 0, current tilt, 8 shots, 64 × 64 cells, 4 columns, gap 0). Wait for the summary <code>256 × 128 px · 8 frames · 4 columns · 2 rows</code>, scrub a couple of frames, then click <strong>Export PNG</strong> to save <code>Untitled project-sprites.png</code>.</li>
+  <li><strong>Try GIF export (optional).</strong> If you have a clip (for example the Beacon spin from the animation chapter), open <strong>Export → Export GIF</strong>, keep 512 × 512, Every frame, Transparent, and click <strong>Capture &amp; Encode</strong>, then <strong>Save GIF</strong>. With no clips the dialog explains that there are no animation clips to export.</li>
+</ol>
+
+<figure>
+  <img src="assets/images/bvq-import-export-flow.svg" alt="Flow diagram from local GLB or glTF plus companions through Import Model and Simplify on Import to a .lowpoly project, then to GLB, GIF and sprite sheet exports" width="960" height="420" loading="lazy" decoding="async">
+  <figcaption>Import, project and export relationships. Failures at any import or export stage preserve the open project.</figcaption>
+</figure>
+
+<h2 id="expected-results">Expected results</h2>
+<table>
+  <thead><tr><th>Stage</th><th>Expected observable result</th></tr></thead>
+  <tbody>
+    <tr><td>Plain import</td><td>Status <code>Imported Self_Contained · 1 part · 2 faces · Cmd/Ctrl+Z to undo</code>. Groups: <code>Self_Contained</code> → <code>Fixture_Root</code> (position 1.5, 0, 0.25). Part <code>Fixture_Quad</code> with 2 mapped faces and a 2 × 2 imported image.</td></tr>
+    <tr><td>Simplify on Import</td><td>Status <code>Imported Self_Contained · 1 part · 1 face · simplified to 4x4 sheet · removed 1 face · Cmd/Ctrl+Z to undo</code>. One 4 × 4 sheet texture; one 1-face part.</td></tr>
+    <tr><td>Transform edit</td><td>Fixture_Quad rotation Y becomes 15°; image pixels and UVs are unchanged.</td></tr>
+    <tr><td>Save/Open</td><td>Reopened project keeps the hierarchy, part transform, imported/packed texture pixels and sheet dimensions. No external GLB or PNG is needed.</td></tr>
+    <tr><td>GLB Model Only</td><td>Downloads/saves <code>Untitled project-model.glb</code>; status <code>Exported Untitled project-model.glb</code>.</td></tr>
+    <tr><td>Sprite sheet</td><td>Transparent PNG, default summary <code>256 × 128 px · 8 frames · 4 columns · 2 rows</code>, saved as <code>Untitled project-sprites.png</code>.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="recovery">Recovery and troubleshooting</h2>
+<ul>
+  <li><strong>You forgot Simplify on Import:</strong> Undo the import, tick the checkbox, and import again. The imported result differs as shown above. You can also use <strong>Simplify Model</strong> after import for separate preview/apply steps.</li>
+  <li><strong>Missing companion files on a different glTF:</strong> the import pauses with <code>Missing companion file(s): &lt;names&gt;. Choose Import Model again and add the named files.</code> and status <code>Import paused · add the named companion files</code>. Click Import Model again and add only the named companions; the prior main file is retained. The open project and history are untouched.</li>
+  <li><strong>Simplify pack overflow:</strong> use <strong>Import without Simplify</strong>, <strong>Retry import 16 px</strong> or <strong>Retry import 8 px</strong> from the toolbar. No partial import is committed.</li>
+  <li><strong>Unsupported source:</strong> the error names the rejected feature and reports <code>Import failed · current project preserved</code>. Remove skins/morphs/compressed textures or convert to an uncompressed glTF/GLB with companions and retry.</li>
+  <li><strong>Export button disabled:</strong> finish the current drag/stroke before opening Export; for Animation Library, select at least one eligible clip and repair a stale Shared Rig.</li>
+  <li><strong>Save dialog cancelled:</strong> desktop keeps the GLB/GIF/dialog open with <code>Save cancelled · no file was written.</code> (or preview kept for GIF/sprite sheet); press the save button again to choose a destination.</li>
+  <li><strong>Reopened project looks unchanged after edits:</strong> check the titlebar/footer save state. Unsaved changes survive only via the recovery banner or explicit Save.</li>
+</ul>
+
+<h2 id="next">Next</h2>
+<ul>
+  <li><a href="import-export/gltf-import/">Importing glTF and GLB models</a></li>
+  <li><a href="import-export/glb-export/">Exporting GLB</a></li>
+  <li><a href="import-export/gif-and-sprite-export/">Animated GIF and turntable sprite sheets</a></li>
+  <li><a href="import-export/lowpoly-projects/">.lowpoly projects, save and recovery</a></li>
+  <li><a href="desktop-automation/">Desktop and automation</a> — native dialogs and agent workflows.</li>
+</ul>

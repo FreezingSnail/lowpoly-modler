@@ -1,0 +1,53 @@
+<!--
+title: "Worked example: lighting and a saved camera"
+description: Set a saved lighting look and background, capture a named camera as startup, and verify the saved result with a reproducible checklist.
+section: lighting-cameras
+order: 40
+-->
+<h1>Worked example: lighting and a saved camera</h1>
+<p class="lede">Give a simple prop a deliberate presentation: a retro dither look, a warm key light, a raised ambient fill, a custom background and a named startup camera that restores the composition when the project reopens.</p>
+<p><strong>Goal:</strong> a repeatable “product shot” view saved in the project. <strong>Time:</strong> about 8 minutes. <strong>Start:</strong> any project with visible geometry; the Beacon box from the animation example works well. Camera and lighting never edit the model.</p>
+
+<h2 id="steps">Steps</h2>
+<ol>
+  <li><strong>Frame the subject.</strong> Select <code>Beacon</code> and click <strong>Frame Selection</strong>. Orbit slightly upward/right and zoom until the whole box sits comfortably in the viewport.</li>
+  <li><strong>Pick a shading look.</strong> Click <strong>Light</strong>, then click <strong>Retro</strong> in the Shading section. The current look label reads <strong>Retro</strong> and the grain fields show cell size <code>3</code>, strength <code>100%</code> and bands <code>3</code>.</li>
+  <li><strong>Warm the key light.</strong> In Sun, pick a warm colour (for example <code>#ffd9a0</code>), set <strong>Directional light intensity</strong> to <code>1.4</code>, and set the angle inputs to <strong>Sun azimuth</strong> <code>315</code> and <strong>Sun elevation</strong> <code>35</code>. The readout updates to <code>Azimuth 315° · Elevation 35°</code>.</li>
+  <li><strong>Raise the fill.</strong> In Ambient, set intensity to <code>0.25</code> and leave the colour white.</li>
+  <li><strong>Add a point accent (optional).</strong> In Points click <strong>+ Point</strong>. A new row appears for <code>point-1</code> (selected) with warm colour, intensity <code>2</code>, a position near the current view focus, and a positive range. Drag its viewport gizmo or edit the numeric fields; for example set intensity <code>1.5</code> and range <code>5</code>. Click <strong>Select</strong> again to hide its gizmo if desired.</li>
+  <li><strong>Set the background.</strong> In the toolbar choose <strong>Background → Custom</strong> and set the colour to <code>#203040</code> (or choose <strong>Black</strong>/<strong>White</strong> for a simpler scene). Turn <strong>Outlines</strong> on if you want the low-poly edge overlay; leave <strong>Antialias</strong> on.</li>
+  <li><strong>Close the Light panel.</strong> Press <kbd>Escape</kbd> inside the panel or click <strong>Light</strong>. If a slider drag was in progress, the first Escape cancels its live preview and restores the committed value.</li>
+  <li><strong>Save the camera.</strong> Click <strong>Manage</strong> in the View group, type <code>Hero</code> into <strong>Camera name</strong>, and click <strong>Capture</strong>. Status: <code>Saved camera Hero</code>. The dropdown shows <strong>Hero</strong> selected.</li>
+  <li><strong>Make it the startup camera.</strong> Click <strong>Startup</strong>. The button displays pressed and status reads <code>Set startup camera</code>.</li>
+  <li><strong>Test reopening.</strong> Save the <code>.lowpoly</code> project, start <strong>New Session</strong>, then <strong>Open</strong> the saved file. The project should load with the retro lighting, warm sun, ambient fill, point light, custom background and the <strong>Hero</strong> camera pose applied. The titlebar/footer returns to <strong>Saved</strong> after saving or clean open.</li>
+</ol>
+
+<h2 id="expected-results">Expected results and verification</h2>
+<table>
+  <thead><tr><th>Check</th><th>Expected state</th></tr></thead>
+  <tbody>
+    <tr><td>Shading look</td><td>Light panel reports <strong>Retro</strong> with grain 3 px, 100%, 3 bands. Shaded faces use ordered retro dithering with three quantized bands.</td></tr>
+    <tr><td>Sun readout</td><td><code>Azimuth 315° · Elevation 35°</code>. The viewport sun handle sits upper-left relative to the default view and rotates the light when dragged.</td></tr>
+    <tr><td>Ambient + point</td><td>Ambient shows <code>0.25</code>; Points lists <code>point-1</code> with intensity <code>1.5</code> and range <code>5</code>.</td></tr>
+    <tr><td>Presentation</td><td>Background select reads <strong>Custom</strong> with the custom colour swatch; Outlines pressed; Antialias pressed.</td></tr>
+    <tr><td>Saved camera</td><td>View → Saved camera picker lists <strong>Hero</strong>; selecting it restores the exact pose/lens and status <code>Camera Hero</code>. Startup pressed.</td></tr>
+    <tr><td>Undoability</td><td>Lighting edits, camera capture and startup toggles are individual undo steps and do not alter geometry, paint, keys or selection.</td></tr>
+    <tr><td>Not saved / temporary</td><td>Toggling <strong>Helpers</strong> only changes the session sun handle; it is not stored. Pressing <strong>Lit view</strong> in Paint is a temporary comparison, shows the <strong>Lighting preview</strong> banner, and exiting restores the saved Lighting panel values.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="escape-checklist">If the viewport or lighting looks wrong</h2>
+<ul>
+  <li><strong>Lighting preview banner stuck on:</strong> click <strong>Exit lighting preview</strong>, or leave Paint mode. If you are in an input or the Light panel owns Escape, click the banner button directly. See <a href="lighting-cameras/lighting-preview/">Lighting preview and temporary lit view</a>.</li>
+  <li><strong>Sun reset after orbit:</strong> if the light should follow the camera, click <strong>Lock sun to camera</strong>; otherwise leave it in world space and orbit only changes your view.</li>
+  <li><strong>Camera not restored on open:</strong> confirm the intended camera was selected in the picker when you clicked <strong>Startup</strong>; if the saved record is removed or the id is absent, the editor falls back to the default view.</li>
+  <li><strong>Cannot capture a camera:</strong> status <code>No viewport camera to capture</code> means the viewport was not mounted; wait for the scene to load and try again.</li>
+  <li><strong>Brightness or colour differs in an export:</strong> GLB exports do not carry editor lighting or presentation background. Use a GIF/sprite-sheet export or an external viewer with its own lighting; the editor's saved lighting still affects the viewport and rendered image exports.</li>
+</ul>
+
+<h2 id="next">Next</h2>
+<ul>
+  <li><a href="lighting-cameras/cameras-and-presentation/">Cameras, framing and presentation settings</a></li>
+  <li><a href="animation/worked-animation-example/">Worked example: Beacon spin</a></li>
+  <li><a href="import-export/worked-import-export-example/">Worked example: import, edit and export</a></li>
+</ul>

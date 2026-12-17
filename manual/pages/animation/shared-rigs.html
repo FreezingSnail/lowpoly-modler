@@ -1,0 +1,58 @@
+<!--
+title: Rig pivots and Shared Rigs
+description: Set pivots and attachment parents for animation, then capture a Shared Rig declaration for reusable clip libraries.
+section: animation
+order: 30
+-->
+<h1>Rig pivots and Shared Rigs</h1>
+<p class="lede">Rigid animation rotates and scales parts around their pivot. The Rig panel moves hinges, attaches parts to pivot groups, and records one Shared Rig declaration so other model variants can reuse the same animation library.</p>
+
+<h2 id="rig-panel">The Rig panel</h2>
+<p>In Animate mode the <strong>Rig</strong> panel sits below the Parts tree and above the Timeline. Its readout shows either no target or <code>Part · &lt;name&gt;</code> / <code>Pivot · &lt;name&gt;</code>, and a <strong>Pivot</strong> line shows the selected node's local pivot coordinates.</p>
+
+<h3 id="pivots">Add Pivot, Set Pivot and Attach to Pivot</h3>
+<table>
+  <thead><tr><th>Control</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Add Pivot</strong></td><td>Creates an empty pivot group named <code>Group</code> (or the next free <code>Group N</code>) and selects it. Status: <code>Added empty pivot &lt;name&gt; · attach parts or another pivot from Parts</code>.</td></tr>
+    <tr><td><strong>Set Pivot</strong></td><td>Toggles an amber pivot handle in the viewport. Drag the handle to move the selected part or group's hinge without moving resting geometry; snap applies to the same axes as Move. Status while on: <code>Set Pivot on · drag the amber handle to place the hinge</code>; off: <code>Set Pivot off · rig marker stays visible</code>. Pivot moves preserve resting placement with status <code>Pivot moved · resting placement kept · Cmd/Ctrl+Z to undo</code>.</td></tr>
+    <tr><td><strong>Attach to Pivot</strong></td><td>Starts attach mode. Click a group row in Parts as the parent; the status prompts <code>Attach &lt;name&gt; · click a group row in Parts as the parent</code>. The button changes to <strong>Cancel Attach</strong>, and <strong>Detach</strong> is enabled for nodes with a parent.</td></tr>
+    <tr><td><strong>Detach</strong></td><td>Moves the selected node to the scene root, preserving world placement by default and reporting <code>Detached &lt;name&gt; to the scene root · Cmd/Ctrl+Z to undo</code> (or <code>Already at the scene root</code>).</td></tr>
+    <tr><td><strong>Preserve motion on attach/detach</strong></td><td>Checked by default. Keeps keyed animation attached across a reparenting when the parent frame change is compatible, instead of rejecting a keyed subtree; works with the same option exposed by the DSL as <code>preserveMotion</code>.</td></tr>
+  </tbody>
+</table>
+<p>The retained hook appends <code>· Cmd/Ctrl+Z to undo</code> to the status line for successful rig edits. While a part has authored keys in any clip, <strong>Set Pivot</strong> refuses to start with <code>Cannot move this pivot while it has animation keys · remove the keys first</code>. A locked part or a group containing a locked part blocks pivot movement and reports <code>Select an editable part or group</code>, <code>Group contains a locked part · unlock it before setting the pivot</code>, or the shared lock reason.</p>
+<p>The far-right readout at the bottom of the Rig panel shows the selected node's placement: <code>At scene root</code> or <code>Attached to &lt;parent name&gt;</code>.</p>
+
+<h2 id="shared-rig">Shared Rig declaration</h2>
+<p>A project can store exactly one <strong>Shared Rig</strong> declaration. It captures a top-level pivot group, its descendant pivot groups, their parent relationships, binding names and rest transforms. Mesh attachments below those pivots are not controls and do not participate in compatibility checks. Display renames also do not invalidate the declaration; binding names are generated once at capture.</p>
+
+<h3 id="create-shared-rig">Create, revise and remove</h3>
+<ol>
+  <li>Select a <strong>top-level</strong> pivot group (its parent must be the scene root). An empty group created with <strong>Add Pivot</strong> works; attach other pivot groups under it to build a hierarchy.</li>
+  <li>Enter a <strong>Namespace</strong> in the Rig panel, or leave it blank to use a suggestion derived from the group name. Valid names use lowercase ASCII letters, digits and underscores, starting with a letter.</li>
+  <li>Click <strong>Create Shared Rig</strong>. Status reports <code>Shared rig "&lt;namespace&gt;" created · bindings: &lt;name, name…&gt; · Cmd/Ctrl+Z to undo</code>. The readout changes to <code>&lt;namespace&gt; · compatible</code> and the binding names appear below the actions.</li>
+  <li>To capture a changed layout, type a <strong>distinct</strong> namespace into <strong>Namespace</strong> and click <strong>Revise Shared Rig</strong>. Reusing the current namespace is rejected with a prompt to enter a distinct name. Status reports <code>Shared rig revised as "&lt;namespace&gt;" · bindings: …</code>.</li>
+  <li><strong>Remove Shared Rig</strong> clears only the declaration. Pivot groups, meshes and clips remain; status: <code>Shared rig removed · pivot groups and clips are kept · Cmd/Ctrl+Z to undo</code>.</li>
+</ol>
+<p>The namespace input placeholder is the suggested binding name when no rig exists (<code>rig</code> if no group is selected) and <code>distinct name to revise</code> when a rig exists. Invalid names and missing top-level selection report in the status line, for example <code>Select a top-level pivot group to create a shared rig</code> or <code>Invalid shared rig namespace "…" · use lowercase letters, digits and underscores, starting with a letter</code>.</p>
+
+<h3 id="compatibility">Stale declarations and diagnostics</h3>
+<p>The stored declaration survives save and round trip even if the live scene changes later. Compatibility is evaluated separately and shown in the readout as <code>changed</code> with an alert list naming the affected bindings. Diagnostics report a missing control, a reparented control, or a changed rest position, rotation, scale or pivot. A structurally valid but stale declaration keeps its stored bindings; capture a revision with a new namespace after repairing or accepting the layout. Clips stay editable while the rig is stale, but animation-library export validates the current rig and blocks until it is compatible again.</p>
+
+<h2 id="export-eligibility">How Shared Rigs affect animation export</h2>
+<p>The <a href="import-export/glb-export/">Export GLB</a> dialog's <strong>Animation Library</strong> mode exports only the rig pivot hierarchy and selected clips — no meshes, materials or textures. A clip is eligible when:</p>
+<ul>
+  <li>the clip is not empty;</li>
+  <li>the project declares a structurally valid, current Shared Rig; and</li>
+  <li>every target node in the clip is registered as a Shared Rig control.</li>
+</ul>
+<p>Ineligible rows stay visible with a plain-language reason, such as an empty clip, a missing rig, a changed rig, or a target part/group that is not a registered control. Exporting the same rig layout from model variants produces the same stable control paths, so an animation library authored on one variant can drive another. See <a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a> for the <code>capture-shared-rig</code>/<code>clear-shared-rig</code> DSL commands.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="animation/animate-mode-timeline/">Animate mode, clips and the timeline</a></li>
+  <li><a href="animation/keys-and-poses/">Keys, poses and Auto Key</a></li>
+  <li><a href="animation/worked-animation-example/">Worked example: Beacon spin</a></li>
+  <li><a href="modeling/">Modeling reference</a> — groups and hierarchy editing in Object mode.</li>
+</ul>

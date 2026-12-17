@@ -1,0 +1,80 @@
+<!--
+title: .lowpoly projects, save and recovery
+description: How .lowpoly archives stay portable, how New Session, Open, Save and recovery behave in the browser and desktop apps, and what is inside the archive.
+section: import-export
+order: 10
+-->
+<h1>.lowpoly projects, save and recovery</h1>
+<p class="lede">A <code>.lowpoly</code> file is a self-contained ZIP archive holding the editable document and its texture PNGs. The same archive opens on the web and in the desktop app.</p>
+
+<h2 id="archive-contents">What a .lowpoly archive contains</h2>
+<p>Every project is saved as one UTF-8 JSON manifest plus image payloads:</p>
+<pre><code>project.json
+textures/&lt;texture-id&gt;.png</code></pre>
+<ul>
+  <li><strong>project.json</strong> starts with <code>format: "lowpoly-project"</code>, a <code>formatVersion</code> and the project identity, then stores groups, parts, mesh vertices and faces, materials, texture records, animation clips and pose keys, the optional Shared Rig declaration, named cameras, presentation settings, extras, asset profiles and sockets.</li>
+  <li><strong>textures/&lt;id&gt;.png</strong> stores each paint page or imported image as 8-bit RGBA PNG at its declared width/height. Imported images keep their original pixels and dimensions. No external image, <code>.bin</code> or glTF file is needed to reopen the project.</li>
+  <li>The writer chooses the oldest compatible archive format version for the features actually present, so files without newer features stay readable by older readers. A reader rejects unsupported versions and corrupt archives instead of partially replacing the open project.</li>
+  <li>Archive files are self-contained and portable; do not hand-edit the ZIP or manifest. Unsupported version/feature records produce a validation failure and leave the current project untouched.</li>
+</ul>
+<p>For the full manifest/version contract see <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/project-archive.md">project archive reference</a>.</p>
+
+<h2 id="new-open-save">New Session, Open and Save</h2>
+<table>
+  <thead><tr><th>Action</th><th>Web editor</th><th>Desktop app</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>New Session</strong></td>
+      <td>Replaces the open project with a fresh empty “Untitled project” using the Balanced shading default. If the current project is dirty, an <strong>Unsaved changes</strong> confirmation offers Save, Discard changes or Cancel (Escape cancels).</td>
+      <td>Same guarded replacement through the native shell. The previous file destination is forgotten so automation cannot overwrite the old file.</td>
+    </tr>
+    <tr>
+      <td><strong>Open</strong></td>
+      <td>Browser file picker accepts <code>.lowpoly</code> / ZIP. The whole archive is decoded and validated before replacing the session. Success reports <code>Opened &lt;filename&gt; · fresh edit history</code>.</td>
+      <td>Native open dialog reading raw bytes. The opened file is remembered as the active project destination for in-place automation saves. On success the project opens with fresh edit history.</td>
+    </tr>
+    <tr>
+      <td><strong>Save</strong></td>
+      <td>Downloads a sanitized <code>&lt;project&gt;.lowpoly</code> file through the browser. Status: <code>Saved &lt;filename&gt; · download started</code>. Each click starts a new download; the browser does not overwrite a file by itself.</td>
+      <td>Native Save dialog prefilled with the sanitized filename; the chosen/remembered file becomes the active destination. Project and GLB writes are atomic: bytes stage beside the destination and rename over it, so cancellation or write failure never leaves a partial file. Success status: <code>Saved &lt;filename&gt;</code>.</td>
+    </tr>
+  </tbody>
+</table>
+<p>In both hosts the titlebar/footer save state reads <strong>Saved</strong>, <strong>Unsaved changes</strong> (titlebar shows <code>● Unsaved</code>) or <strong>Saving…</strong>. Saving while a drag or stroke is in progress is refused with <code>Finish the current edit before saving</code>; a second save while one is already pending reports <code>Save already in progress</code>. A failed save displays the error beside the Save button, keeps the project open and dirty, and sets status <code>Save failed · project preserved</code>. Cancelling a desktop save changes no state. If you make a newer edit while a save is pending, the save reports <code>· newer changes unsaved</code>.</p>
+
+<h2 id="dirty-replacement">Unsaved changes and replacing a project</h2>
+<p>Open and New Session share the same dirty gate. When the current document differs from its saved baseline, a modal <strong>Unsaved changes</strong> dialog says the project “has changes that have not been saved. Save them before &lt;opening X / starting a new session&gt;, discard them, or cancel and keep editing.”</p>
+<ul>
+  <li><strong>Save</strong> runs one pending save. If it succeeds cleanly, the replacement proceeds. If newer edits arrive during the save, the dialog stays open and re-scopes to the newer snapshot; if the save is cancelled or fails, the dialog stays open with <code>Save cancelled · unsaved changes kept</code> or the failure reason.</li>
+  <li><strong>Discard changes</strong> discards only the confirmed snapshot. If the project changed again while the dialog was open, the confirmation is refreshed instead of silently discarding newer work.</li>
+  <li><strong>Cancel</strong> (or Escape) closes the dialog and keeps editing. Status: <code>Replacement cancelled · current project preserved</code>.</li>
+  <li>A failed Open/New candidate reports <code>Open failed · current project preserved</code> or <code>New session failed · current project preserved</code>; the candidate is never partially applied.</li>
+</ul>
+<p>Unrelated to project replacement, <strong>Undo</strong>/<strong>Redo</strong> history is session-only and is not inside the <code>.lowpoly</code> archive. Opening, creating or replacing a project starts a fresh history. <strong>Checkpoints</strong> in the Parts sidebar are also session-only and are not saved or exported.</p>
+
+<h2 id="unsaved-recovery">Unexpected reload and unsaved-work recovery</h2>
+<p>While a project is dirty, the editor mirrors a versioned, checksummed recovery snapshot into local storage. It contains the current committed document and the saved baseline as <code>.lowpoly</code> archives, plus revision/generation counters and the selection, but not undo history. A fresh renderer load or whole-app restart can fold the snapshot back into the session, preserving the dirty identity.</p>
+<ul>
+  <li>A recovered dirty project shows a banner <strong>Recovered unsaved project</strong> with a <strong>Discard recovery</strong> button. The banner's tooltip names the recovered project.</li>
+  <li>Clicking <strong>Discard recovery</strong> clears the snapshot and starts a fresh empty session; status: <code>Recovered unsaved project discarded · new session ready</code>.</li>
+  <li>Saving a clean project or replacing the project clears the stored recovery snapshot. Corrupt, tampered, expired or undecodable snapshots are rejected and removed rather than resurrected.</li>
+  <li>Snapshots expire after 7 days, and the stored payload is capped (about 3.5 million characters, roughly 2.6 MB of archive bytes). If a dirty document is too large or storage refuses the write, the editor falls back to blocking page unload with a browser confirmation while dirty.</li>
+</ul>
+
+<h2 id="portability-tips">Portability and hygiene tips</h2>
+<ul>
+  <li>Use <strong>Save</strong> to share a project between machines; keep the <code>.lowpoly</code> extension intact.</li>
+  <li>Remove temporary hidden/locked state from your expectations: hidden parts still save and export, while hidden/locked flags are session-only and are not part of the archive.</li>
+  <li>Do not rely on edit history, playback loop state or checkpoints for recovery; only committed document data is archived.</li>
+  <li>Desktop automation additionally offers <code>save_project</code> (in-place save to the active destination, no dialog) and <code>snapshot_project</code> (standalone archive bytes without writing a file). Browser hosts report <code>unsupported-host</code> for save hooks that require a native destination.</li>
+  <li>If an Open fails, read the inline error and the sidebar status, confirm the file is a genuine <code>.lowpoly</code> project and retry. The current project, selection and history remain unchanged.</li>
+</ul>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="import-export/gltf-import/">Importing glTF and GLB models</a></li>
+  <li><a href="import-export/glb-export/">Exporting GLB</a></li>
+  <li><a href="import-export/gif-and-sprite-export/">Animated GIF and turntable sprite sheets</a></li>
+  <li><a href="import-export/worked-import-export-example/">Worked example: import, edit and export</a></li>
+  <li><a href="desktop-automation/desktop-app/">Desktop app workflow</a> — native dialogs and Aseprite link.</li>
+</ul>

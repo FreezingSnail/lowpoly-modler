@@ -1,0 +1,43 @@
+<!--
+title: Web versus desktop capability matrix
+description: Compare browser and desktop behaviour for projects, exports, agent automation, external texture links and recovery.
+section: reference
+order: 30
+-->
+<h1>Web versus desktop capability matrix</h1>
+<p class="lede">The same Vite/React/Three.js editor runs in a browser tab and inside the Tauri desktop shell. Editing, rendering, painting and file-format logic are shared; host capabilities differ.</p>
+
+<h2 id="matrix">Capability matrix</h2>
+<table>
+  <thead><tr><th>Capability</th><th>Web editor</th><th>Desktop app</th></tr></thead>
+  <tbody>
+    <tr><td>Editor build</td><td>Static Vite bundle served at the Pages app path or any static host; titlebar host badge <strong>WebGL</strong>.</td><td>Same bundle inside Tauri WebView; titlebar host badge <strong>Desktop</strong>.</td></tr>
+    <tr><td>Project New/Open/Save</td><td>Browser file picker for Open; Save downloads a new sanitized <code>.lowpoly</code> file. Status includes <code>· download started</code>.</td><td>Native open/save dialogs; Save writes atomically to the file chosen and remembers it as active destination. Same archive format.</td></tr>
+    <tr><td>GLB / GIF / sprite-sheet export</td><td>Exporter validates, then browser download.</td><td>Exporter validates, then native save dialog with suggested filename; same bytes, atomic write for GLB/project, cancellation keeps dialog open.</td></tr>
+    <tr><td>Small project formats and geometry/texture/animation features</td><td colspan="2">Identical: primitives, Shape editing, paint, relief, normal bake, animation, Shared Rigs, saved cameras, presentation, glTF/GLB import, Simplify, GIF, sprite sheets.</td></tr>
+    <tr><td>Unsaved-project recovery</td><td>Local-storage snapshot while dirty; recovered banner + Discard recovery; unload confirmation fallback.</td><td>Same recovery mechanism inside the app WebView; whole-app restart can recover while snapshot is valid.</td></tr>
+    <tr><td>Offline use</td><td>Cached/static assets only; no server round trip needed once loaded, except optional localhost bridge.</td><td>Installed app bundle and local project files; works without Node/npm/Vite or network.</td></tr>
+    <tr><td>Sidebar layout</td><td>Parts panel plus <strong>Agent bridge</strong> panel below it.</td><td>Sidebar tabs <strong>Parts</strong> and <strong>Agent</strong>; bridge panel is not shown.</td></tr>
+    <tr><td>Aseprite live texture link</td><td>Not available; Paint <strong>Edit in External App</strong> reports <code>External texture linking requires the desktop app</code>.</td><td>Supported: Edit in External App pins one page, shows <code>LPM1</code> code, links Aseprite extension over loopback WebSocket.</td></tr>
+    <tr><td>Runtime console API</td><td><code>window.lowpolyEditorApi</code> with inspect/execute/render/export/snapshot/detail queries; host-only save hooks report <code>unsupported-host</code>.</td><td><code>window.lowpolyEditorApi</code> also installed with desktop host hooks for saveProject, native picker actions, camera state and oversized export delivery.</td></tr>
+    <tr><td>External agent access</td><td><code>window.lowpolyEditorApi</code> directly in the page; optional legacy <strong>Agent bridge</strong> panel + localhost companion CLI (<code>npm run bridge</code>, <code>npm run cli -- …</code>).</td><td>Bundled stdio MCP helper <code>modler-mcp</code> (13 full tools, compact 21), <strong>Project access</strong> Copy setup, scene socket, and in-app <strong>Agent session</strong> (ACP harness with consent + approvals). The legacy browser bridge is not required.</td></tr>
+    <tr><td>MCP helper dependencies</td><td>Not applicable (no bundled helper).</td><td>Native sibling executable inside app bundle; no Node/npm/Vite needed. Moving the app requires recopying the setup JSON.</td></tr>
+    <tr><td>Native picker / path privacy</td><td>Browser pickers/downloads only; no filesystem paths exposed to page.</td><td>Native dialogs; Rust owns paths and staging; automation APIs accept no caller path and return no path.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="label-differences">Recognising desktop-only labels</h2>
+<ul>
+  <li><strong>Desktop only:</strong> titlebar <strong>Desktop</strong> badge, sidebar <strong>Agent</strong> tab, <strong>Project access</strong>/<strong>External agent setup</strong>, <strong>Agent session</strong>, native file dialogs, working <strong>Edit in External App</strong> Aseprite connection, and the note that the installed app does not need Node/npm/Vite.</li>
+  <li><strong>Web only:</strong> titlebar <strong>WebGL</strong> badge, <strong>Agent bridge</strong> panel with pairing-code workflow, browser download filenames with <code>· download started</code> status.</li>
+  <li><strong>Both:</strong> all modeling, shape, paint, relief, animation, lighting/camera, import/export, .lowpoly archive, recovery, console API and keyboard shortcuts. Choose based on workflow: web for instant access, desktop for native files, Aseprite link and bundled agent tooling.</li>
+</ul>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="desktop-automation/desktop-app/">Desktop app and Aseprite live link</a></li>
+  <li><a href="desktop-automation/mcp-agent/">Bundled MCP helper and in-app agent</a></li>
+  <li><a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a></li>
+  <li><a href="import-export/lowpoly-projects/">.lowpoly projects, save and recovery</a></li>
+  <li><a href="reference/troubleshooting/">Troubleshooting and status messages</a></li>
+</ul>

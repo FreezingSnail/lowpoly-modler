@@ -1,0 +1,69 @@
+<!--
+title: Animate mode, clips and the timeline
+description: Enter Animate mode, create and manage clips, and use the 24 fps timeline, playback and loop controls.
+section: animation
+order: 10
+-->
+<h1>Animate mode, clips and the timeline</h1>
+<p class="lede">Animate mode adds a Rig panel and a shared 24 fps Timeline to the Parts sidebar. Key rigid motion on parts and pivot groups, preview it in the viewport and export it as animation.</p>
+
+<h2 id="enter-animate">Entering and leaving Animate mode</h2>
+<p>Click <strong>Animate</strong> in the mode group or press <kbd>6</kbd>. The viewport starts showing the active clip's sampled pose at frame 0, and the sidebar replaces the Object tools with the <strong>Rig</strong> and <strong>Timeline</strong> panes under the Parts tree.</p>
+<ul>
+  <li>If a part or pivot group is already selected, Animate keeps that target. If nothing is selected, the status line prompts <code>Animate · select a part or pivot group in Parts</code>.</li>
+  <li>Clicking the active <strong>Animate</strong> button again returns to Object mode. Pressing <kbd>6</kbd> while already in Animate does not leave the mode; the status line says <code>Animate mode stays active · click Animate again to return to Object</code>. Press <strong>Object</strong> or choose <strong>Move</strong>, <strong>Rotate</strong> or <strong>Resize</strong> to return to Object mode.</li>
+  <li>Leaving Animate clears any staged pose, pauses playback and restores the rest pose with status <code>Object mode · rest pose restored</code>.</li>
+</ul>
+<p>Select targets in the Parts tree as usual: click a part or pivot group, <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click to add or remove parts, or Shift-click a row for a range. Selecting a timeline row selects the same node in Parts and the viewport.</p>
+
+<figure>
+  <img src="assets/images/bvq-animate-workspace.png" alt="Lowpoly Modler in Animate mode showing the Beacon box raised and rotated in the viewport, the Rig panel and the Timeline with the Beacon spin clip selected at frame 12" width="1440" height="1100" loading="lazy" decoding="async">
+  <figcaption>The Animate workspace with one clip and three keys. The Parts tree stays visible above Rig and Timeline; the Timeline lists keyed targets in scene-tree order.</figcaption>
+</figure>
+
+<h2 id="frames-and-clips">The 24 fps frame model</h2>
+<p>Every clip shares one time base: <strong>24 frames per second</strong>. Frame <code>0</code> is always the clip start. <strong>Length</strong> is the positive integer <code>endFrame</code>, and authored keys live on integer frames from <code>0</code> through <code>endFrame</code> inclusive. While paused, the playhead snaps to whole frames; only active playback is fractional.</p>
+<p>A clip stores one <strong>track</strong> per keyed part or group. Each key stores the target's absolute parent-local position, local rotation quaternion (XYZW) and, when authored, absolute local scale. A key created without a scale inherits the target's rest scale.</p>
+
+<h3 id="create-a-clip">Create and select a clip</h3>
+<ol>
+  <li>In the Timeline <strong>Clip</strong> row, type a name into the <strong>New clip</strong> field or leave it blank to use <code>Clip N</code>.</li>
+  <li>Click <strong>Add Clip</strong> (or press <kbd>Enter</kbd> in the name field). A clip is created at 24 frames with loop off, becomes active, and the status line reports <code>Added clip &lt;name&gt; · 24 frames · loop off</code>.</li>
+  <li>Use the <strong>Clip</strong> picker to switch clips. Its placeholder reads <code>No clips</code> or <code>Choose a clip</code>. Switching clips resets the playhead to frame 0 and discards unkeyed staging.</li>
+</ol>
+
+<h3 id="rename-length-loop-delete">Rename, lengthen, loop and delete</h3>
+<table>
+  <thead><tr><th>Control</th><th>Behaviour</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Active clip name</strong> field + <strong>Rename Clip</strong></td><td>Edit the name and click <strong>Rename Clip</strong> (or <kbd>Enter</kbd>). The button is disabled until the trimmed name is non-empty and different. Success reports <code>Renamed clip to &lt;name&gt; · Cmd/Ctrl+Z to undo</code>.</td></tr>
+    <tr><td><strong>Length</strong> field</td><td>Type a positive integer and press <kbd>Enter</kbd> or move focus away. Growing is always allowed. Shrinking fails if any key lies past the new final frame, for example <code>Cannot shorten clip "clip-id" to frame 10: node "part-id" has a key at frame 24</code>; the project is untouched.</td></tr>
+    <tr><td><strong>Loop</strong> button</td><td>Toggles the clip's stored loop preference. The status line reports whether the clip <code>plays once</code> or <code>loops</code>. Playback preview honours the flag and the GIF dialog defaults its Repeat checkbox from it.</td></tr>
+    <tr><td><strong>Delete Clip</strong> button</td><td>Removes the selected clip and all its tracks in one undoable edit. Status: <code>Deleted clip &lt;name&gt; · Cmd/Ctrl+Z to undo</code>.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="loop-seam">Loop seam warning and Close Loop</h3>
+<p>When a clip has loop enabled, the Timeline compares each track's frame-0 pose with its end-frame pose. If they differ, a warning appears:</p>
+<blockquote><p><code>Loop seam open · &lt;node name&gt; (&lt;node id&gt;): position, rotation, scale</code> (only the differing channels are listed, and multiple tracks are separated by <code>·</code>).</p></blockquote>
+<p>Click <strong>Close Loop</strong> to copy every open track's resolved frame-zero pose to the end frame, or run <code>close-loop</code> through the edit DSL. Success reports <code>Closed loop on N track(s) · Cmd/Ctrl+Z to undo</code>; a clip whose seam is already closed reports that the loop is already closed. Keys are never rewritten automatically on load, playback or export.</p>
+
+<h2 id="playback-and-scrubbing">Playback, scrubbing and Vertex Snap</h2>
+<ul>
+  <li><strong>Play</strong> starts playback and changes to <strong>Pause</strong>. Starting from the end wraps to frame 0 when playing; a looping clip repeats at the end, and a non-looping clip stops on the end frame.</li>
+  <li><strong>Frame</strong> is a whole-number input. The range slider under the transport scrubs the same playhead. Scrubbing pauses playback and discards any unkeyed staged pose.</li>
+  <li><strong>Vertex Snap</strong> is a session-only preview toggle. While on, model vertices round to a PS1-style screen grid during playback and paused preview of the selected clip. Status: <code>Vertex Snap preview on · applies while a selected clip is playing or paused</code>, and <code>Vertex Snap preview off · smooth preview restored</code> when turned off. It never changes the document.</li>
+</ul>
+
+<h2 id="rows-and-keys">Timeline rows and keys</h2>
+<p>The ruler shows frame ticks from 0 to the clip length. Rows contain every keyed target in scene-tree order, plus the currently selected editable target when it has no keys yet. If the active clip has no rows, the pane says <code>No keyed targets · select a part or pivot, then Add Keyframe</code>.</p>
+<p>Clicking a key selects its node and moves the playhead to that key's frame. The selected-key line reads <code>Key for &lt;name&gt; at frame &lt;n&gt;</code> and adds <code>· N keys</code> when the row has more than one. Continue with <a href="animation/keys-and-poses/">Keys, poses and Auto Key</a> to author and move keys.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="animation/keys-and-poses/">Keys, poses and Auto Key</a> — position, rotation and scale keys, staged poses, Auto Key, moving and deleting keys.</li>
+  <li><a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a> — Set Pivot, Attach to Pivot and the reusable rig declaration.</li>
+  <li><a href="animation/worked-animation-example/">Worked example: Beacon spin</a> — build and verify a looping clip at frames 0, 12 and 24.</li>
+  <li><a href="lighting-cameras/cameras-and-presentation/">Cameras and presentation settings</a> — saved cameras for consistent framing of your animation.</li>
+  <li><a href="import-export/glb-export/">GLB export modes</a> and <a href="import-export/gif-and-sprite-export/">Animated GIF and sprite sheets</a> — deliver the motion you authored.</li>
+</ul>

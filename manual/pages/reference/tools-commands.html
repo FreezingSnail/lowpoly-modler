@@ -1,0 +1,88 @@
+<!--
+title: Tools and commands quick reference
+description: Lookup tables for workspace tools, animation and presentation edit-DSL commands, MCP tools and output formats.
+section: reference
+order: 20
+-->
+<h1>Tools and commands quick reference</h1>
+<p class="lede">A compact lookup for the editor's visible tools, the edit DSL commands most relevant to animation/lighting/import-export, the desktop MCP tool set and output formats. Full command constraints and generated schemas live in the technical references.</p>
+
+<h2 id="workspace-tools">Workspace surfaces and tools</h2>
+<table>
+  <thead><tr><th>Surface</th><th>Controls</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>Top titlebar</td><td>New Session, Open, Import Model, Simplify on Import, Save, Export disclosure (Export GLB, Export Sprite Sheet, Export GIF), Simplify Model; project name, save state, active operation, host badge WebGL/Desktop</td><td><a href="getting-started/">Getting started</a></td></tr>
+    <tr><td>Transform toolbar</td><td>Move (1), Rotate (2), Resize (3), Snap toggle and Snap settings; in Animate these become Animate Move/Rotate/Resize</td><td><a href="modeling/">Modeling reference</a>, <a href="animation/keys-and-poses/">Keys and poses</a></td></tr>
+    <tr><td>Mode group</td><td>Object, Shape (4), Paint (5), Animate (6)</td><td><a href="getting-started/">Getting started</a></td></tr>
+    <tr><td>History &amp; appearance</td><td>Undo, Redo, Antialias, Outlines, Background (Transparent/Black/White/Custom), Light panel, camera views</td><td><a href="lighting-cameras/lighting-and-background/">Lighting and background</a></td></tr>
+    <tr><td>View group</td><td>3D, Front, Side, Top, Saved camera… picker, Manage (Camera name, Capture, Replace, Remove, Startup), Pan, Frame Selection, Frame Scene</td><td><a href="lighting-cameras/cameras-and-presentation/">Cameras and presentation</a></td></tr>
+    <tr><td>Parts sidebar</td><td>Add menu, Find search, Reveal, Restore, visibility filters Selected/Hidden/Locked, Group, Join/Weld, Normal bake, Parts tree, Transform fields (Object mode), Tools (Rename, Drop to Ground, Duplicate, Delete), Intersections, Mirror, Align, Socket docking, Checkpoints</td><td><a href="modeling/">Modeling</a>, <a href="normal-relief/">Normal maps and relief</a></td></tr>
+    <tr><td>Paint mode toolbar</td><td>Color/Height channel, colour or height value, Pencil, Eraser, Make paintable, Fill Face, Line, Rectangle, Eyedropper, Brush size, Texture size, Edit in External App (desktop link)</td><td><a href="paint-textures/">Paint and textures</a>, <a href="desktop-automation/desktop-app/">Desktop app</a></td></tr>
+    <tr><td>Shape mode dock</td><td>Edit Points/Faces, Smooth/Flat shading, Join Faces, Auto-Join on Pull, Inset, Cut Face, Bevel Edge, Edge Length, Pull/Face/Corner tools</td><td><a href="modeling/">Modeling reference</a></td></tr>
+    <tr><td>Animate workspace</td><td>Rig panel (Add Pivot, Set Pivot, Attach to Pivot, Detach, preserve motion, Shared Rig namespace/actions) and Timeline (Clip, Add Clip, Rename/Delete Clip, Play/Pause, Loop, Auto Key, Vertex Snap, Frame, Length, Scale readout, scrub slider, keys, Add Keyframe, Delete Key, Move to, Move Key, Close Loop)</td><td><a href="animation/animate-mode-timeline/">Animate mode</a>, <a href="animation/shared-rigs/">Rig and Shared Rigs</a></td></tr>
+    <tr><td>Agent tab (desktop)</td><td>Project access (Copy setup, Disconnect) and Agent session (Harness, Model, consent, Start/Restart/Stop, Prompt, Cancel turn, permission cards)</td><td><a href="desktop-automation/mcp-agent/">MCP and in-app agent</a></td></tr>
+    <tr><td>Agent bridge (browser)</td><td>Loopback URL, Connect/Disconnect, pairing code Copy/New code, Revoke client</td><td><a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a></td></tr>
+  </tbody>
+</table>
+
+<h2 id="animation-dsl">Animation and rig edit-DSL commands</h2>
+<table>
+  <thead><tr><th>Command</th><th>Required / key fields</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>create-clip</code></td><td><code>clipId</code>, <code>name</code>; optional <code>endFrame</code> (default 24), <code>loop</code> (default false)</td><td>Append one empty clip.</td></tr>
+    <tr><td><code>update-clip</code></td><td><code>clipId</code> plus at least one of <code>name</code>, <code>endFrame</code>, <code>loop</code></td><td>Replace clip metadata; length reduction fails if a key lies past the new end.</td></tr>
+    <tr><td><code>delete-clip</code></td><td><code>clipId</code></td><td>Remove clip and tracks.</td></tr>
+    <tr><td><code>set-key</code></td><td><code>clipId</code>, <code>nodeId</code>, integer <code>frame</code>, <code>position</code>, <code>rotation</code> (XYZW); optional absolute <code>scale</code></td><td>Upsert absolute local pose at frame; omitted scale inherits rest scale.</td></tr>
+    <tr><td><code>move-key</code></td><td><code>clipId</code>, <code>nodeId</code>, <code>fromFrame</code>, <code>toFrame</code></td><td>Move one key; collision/out-of-range rejects.</td></tr>
+    <tr><td><code>delete-key</code></td><td><code>clipId</code>, <code>nodeId</code>, <code>frame</code></td><td>Delete one key; last key removes its track.</td></tr>
+    <tr><td><code>close-loop</code></td><td><code>clipId</code> (must be looping)</td><td>Copy open tracks' resolved frame-0 pose to end frame.</td></tr>
+    <tr><td><code>set-pivot</code>, <code>set-group-pivot</code></td><td><code>partId</code>/<code>groupId</code> and <code>pivot</code></td><td>Move hinge preserving resting placement; keyed nodes reject pivot change.</td></tr>
+    <tr><td><code>capture-shared-rig</code></td><td><code>rootGroupId</code>, <code>exportNamespace</code>; optional boolean <code>replace</code></td><td>Record top-level pivot group and descendant pivot groups as the Shared Rig.</td></tr>
+    <tr><td><code>clear-shared-rig</code></td><td>none</td><td>Remove the declaration; geometry/clips remain.</td></tr>
+    <tr><td><code>animate-rotation</code></td><td><code>clipId</code>, <code>nodeId</code>, <code>axis</code>, <code>turns</code>, <code>startFrame</code>, <code>endFrame</code>; optional <code>onConflict: "overwrite"</code></td><td>Bake signed rotation keys into ordinary keys at bounded samples (≤90° apart).</td></tr>
+    <tr><td><code>animate-orbit</code>, <code>animate-oscillate</code>, <code>animate-pulse</code></td><td><code>clipId</code>, <code>nodeIds</code>, frame range and motion fields (for example <code>axis</code>, <code>pivot</code>, <code>cycles</code>, <code>direction</code>, <code>amplitude</code>, <code>staggerCycles</code>)</td><td>Bake multi-target motion tracks (up to 64 nodes) with shared sampling/key caps and overwrite opt-in.</td></tr>
+    <tr><td><code>set-asset-profile</code></td><td><code>rootGroupId</code>, <code>assetId</code>, <code>family</code>, <code>units</code>, <code>up</code>, <code>forward</code>, <code>right</code>, <code>origin {position,label}</code></td><td>Attach spatial contract to a top-level group as <code>extras.assetProfile</code>.</td></tr>
+    <tr><td><code>save-camera</code>, <code>set-presentation</code></td><td><code>save-camera</code> with <code>cameraId</code>, <code>name</code>, <code>position</code>, <code>target</code>, optional <code>projection</code>, <code>fovDegrees</code>/<code>orthoHeight</code>, <code>replace</code>, <code>remove</code>; <code>set-presentation</code> with optional <code>defaultCameraId</code>, <code>background</code>, lighting/grain fields</td><td>Saved camera records and project presentation patches. See DSL reference for all fields.</td></tr>
+  </tbody>
+</table>
+<p>All-in-one helper commands worth knowing: <code>create-socket</code>, <code>snap-sockets</code>, <code>set-metadata</code>, <code>simplify-parts</code> (with <code>previewRevision</code>), <code>set-primitive-segments</code> (with <code>previewRevision</code>), <code>make-face-paintable</code>, <code>fill-face</code>, <code>draw-face-shape</code>, <code>paint-gradient</code>, <code>paint-stripes</code>, <code>create-paint-sheet</code>, <code>update-material</code>, <code>assign-material</code>. Full validation rules, errors and the complete command list are in <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/edit-dsl.md">Edit DSL</a> and through the MCP tool <code>get_modeling_reference</code>.</p>
+
+<h2 id="mcp-tools">Desktop MCP tool set</h2>
+<table>
+  <thead><tr><th>Full profile (13 tools)</th><th>Purpose</th></tr></thead>
+  <tbody>
+    <tr><td><code>inspect_scene</code></td><td>Read-only scene inspection, full or one detail query (summary, parts, faces, geometry, clips, keys, shared-rig, export-budget, preflight, …).</td></tr>
+    <tr><td><code>apply_edits</code></td><td>Validate and apply one revision-pinned edit-DSL batch as one undo step.</td></tr>
+    <tr><td><code>render_scene</code></td><td>Read-only PNG render of rest pose or a sampled clip frame, pinned to inspected revision.</td></tr>
+    <tr><td><code>export_scene</code></td><td>Read-only GLB export in bundled/model-only/animation-library modes; scoped static-root export in model-only.</td></tr>
+    <tr><td><code>save_project</code></td><td>Write pinned snapshot to desktop active destination without a dialog.</td></tr>
+    <tr><td><code>snapshot_project</code></td><td>Return standalone <code>.lowpoly</code> archive bytes without writing/mutating baseline.</td></tr>
+    <tr><td><code>new_project</code></td><td>Guarded replace with built-in <code>blank</code> or <code>prop-starter</code> template.</td></tr>
+    <tr><td><code>open_project</code></td><td>Two-phase native-picker open; returns pending/terminal outcomes and never accepts a path.</td></tr>
+    <tr><td><code>import_model</code></td><td>Append a locally picked glTF/GLB plus companions through the same picker slot.</td></tr>
+    <tr><td><code>insert_component</code></td><td>Insert a saved static native component archive with remapped ids.</td></tr>
+    <tr><td><code>bake_surface_normals</code></td><td>Cancellable geometry-to-normal bake job (<code>start</code>/<code>status</code>/<code>cancel</code>/<code>commit</code>).</td></tr>
+    <tr><td><code>assign_normal_map</code></td><td>Assign a user-picked tangent-space normal PNG to one paint page.</td></tr>
+    <tr><td><code>get_modeling_reference</code></td><td>Offline reference for primitives, commands, queries, validated examples and intent search.</td></tr>
+  </tbody>
+</table>
+<p>Compact profile adds <code>create_part</code>, <code>repeat</code>, <code>assemble</code>, <code>style_parts</code>, <code>build_assembly</code>, <code>render_preview</code>, <code>inspect_object</code> and <code>review_model</code> (21 total). The in-app agent uses compact; external Copy setup uses full. See <a href="desktop-automation/mcp-agent/">Bundled MCP helper and in-app agent</a> and <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp.md">Desktop MCP workflow</a>.</p>
+
+<h2 id="formats">Output and project formats</h2>
+<table>
+  <thead><tr><th>Format</th><th>Made by</th><th>Contains</th></tr></thead>
+  <tbody>
+    <tr><td><code>.lowpoly</code></td><td>Save / <code>snapshot_project</code></td><td>Self-contained ZIP: <code>project.json</code> + <code>textures/&lt;id&gt;.png</code>; editable everything.</td></tr>
+    <tr><td><code>.glb</code></td><td>Export GLB / <code>export_scene</code></td><td>Binary glTF model; Model + Animations (<code>project.glb</code>), Model Only (<code>project-model.glb</code>), Animation Library (<code>project-animations.glb</code>).</td></tr>
+    <tr><td>GLB/glTF import</td><td>Import Model / <code>import_model</code></td><td>Editable parts, groups, materials and imported image textures appended to current project.</td></tr>
+    <tr><td><code>.gif</code></td><td>Export GIF</td><td>Animated clip at 24 fps; 256/512/1024 px; transparent or solid background; <code>&lt;project&gt;-&lt;clip&gt;.gif</code>.</td></tr>
+    <tr><td><code>.png</code></td><td>Export Sprite Sheet</td><td>Transparent turntable grid; <code>&lt;project&gt;-sprites.png</code>.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="reference/shortcuts/">Keyboard and mouse shortcut map</a></li>
+  <li><a href="reference/troubleshooting/">Troubleshooting and status messages</a></li>
+  <li><a href="reference/faq-glossary/">FAQ, glossary and technical references</a></li>
+</ul>

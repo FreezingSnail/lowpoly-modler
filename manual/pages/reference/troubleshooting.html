@@ -1,0 +1,112 @@
+<!--
+title: Troubleshooting and status messages
+description: Interpret Lowpoly Modler status lines, inline errors, recovery dialogs and common failure paths for projects, animation, lighting, import/export and automation.
+section: reference
+order: 40
+-->
+<h1>Troubleshooting and status messages</h1>
+<p class="lede">Most failures are explained in place without losing work. Read the titlebar, toolbar inline error, sidebar status block and modal message before retrying.</p>
+
+<h2 id="where-messages-appear">Where status and errors appear</h2>
+<table>
+  <thead><tr><th>Location</th><th>Shows</th></tr></thead>
+  <tbody>
+    <tr><td>Titlebar project chrome</td><td>Project name, save state (<strong>Saved</strong>, <strong>● Unsaved</strong>, <strong>Saving…</strong>), active operation message or <strong>Error</strong>/<strong>Cancelled</strong>, recovered-project banner, host badge.</td></tr>
+    <tr><td>Toolbar inline errors</td><td>Open/save failures beside Save/Open, <code>data-import-error-inline</code> beside Import Model, <code>data-export-error-inline</code> beside Export.</td></tr>
+    <tr><td>Sidebar status block</td><td>Latest status message plus project/file/import/export errors; the sticky footer duplicates the latest status classification and project save state.</td></tr>
+    <tr><td>Dialog inline messages</td><td>Export GLB/GIF/Sprite Sheet errors, save cancelled messages, dirty-project save/confirm messages, agent session errors, Aseprite pairing errors.</td></tr>
+    <tr><td>Viewport/Y regions</td><td>Lighting preview banner, viewport help panel, sun helper, Shape dock hints, timeline key alert.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="project-problems">Project, save, open and recovery</h2>
+<table>
+  <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
+  <tbody>
+    <tr><td><code>Finish the current edit before saving</code> / <code>Finish the current edit before exporting</code> / <code>Finish the current edit before importing</code></td><td>A drag, stroke or modal edit is active. Release or cancel it with Escape, then retry.</td></tr>
+    <tr><td><code>Save already in progress</code> / <code>A save is already in progress</code></td><td>One save is pending. Wait for it to settle; do not start a second.</td></tr>
+    <tr><td><code>Save failed · project preserved</code> / <code>Open failed · current project preserved</code> / <code>New session failed · current project preserved</code></td><td>The host write/read or document validation failed; the previous project, selection and history are intact. Read the inline error (file permission, invalid archive, unsupported version, etc.) and retry.</td></tr>
+    <tr><td><code>Open failed</code> after choosing a file</td><td>The archive failed decode/validation (corrupt ZIP, bad manifest, missing PNG, unsupported format/version) or the picker result was invalid. The open project was not replaced.</td></tr>
+    <tr><td><strong>Unsaved changes</strong> dialog appears on Open/New</td><td>The project is dirty. Choose Save (replacement proceeds only after clean save), Discard changes (consent is scoped to that snapshot and expires if newer edits arrive), or Cancel/Escape. Message <code>Project changed · confirm discarding the newer changes</code> means new edits arrived; choose again.</td></tr>
+    <tr><td>Web Save only downloads</td><td>Expected: browsers cannot overwrite an existing file via download. Move/rename the downloaded file if needed. On desktop, the native Save dialog writes the chosen file atomically.</td></tr>
+    <tr><td>Recovered-project banner</td><td>The app reloaded with a dirty recovery snapshot (<strong>Recovered unsaved project</strong>). Save to keep it and clear recovery, or press <strong>Discard recovery</strong> to start a fresh session. Undo history is not recovered.</td></tr>
+    <tr><td><code>Saved … · newer changes unsaved</code></td><td>You edited while the save was writing. The saved snapshot is on disk; save again for the newer edit.</td></tr>
+    <tr><td>Recovery unavailable on close</td><td>If the document exceeds the local recovery payload cap or storage is refused, the browser asks for confirmation before leaving with unsaved changes. Save manually.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="animation-problems">Animation and rig problems</h2>
+<table>
+  <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
+  <tbody>
+    <tr><td><code>Add or choose a clip before adding a keyframe</code></td><td>No active clip. Create a clip with <strong>Add Clip</strong> or select one in the Clip picker.</td></tr>
+    <tr><td><code>Select a part or pivot group to key</code></td><td>Select a target in Parts or the Timeline first.</td></tr>
+    <tr><td><code>Pause playback before adding a keyframe</code></td><td>Press <strong>Pause</strong>; keys only write at whole paused frames.</td></tr>
+    <tr><td><code>Group contains a locked part · unlock it before adding a keyframe</code> / <code>Selected target is locked or hidden · unlock or show it to add a keyframe</code></td><td>Unlock or reveal the part in Parts. Hidden/locked state is session-only; hidden parts still export.</td></tr>
+    <tr><td>Pose staged but no key appears</td><td>With Auto Key off, staged poses stay in memory until <strong>Add Keyframe</strong>. Scrubbing, playback, clip switching or leaving Animate discards staging. With Auto Key on, only a completed changed drag writes a key; unchanged or superseded gestures report <code>no key written</code>.</td></tr>
+    <tr><td><code>Auto Key gesture superseded · no key written</code></td><td>Tool, selection, clip, frame, lock state or revision changed mid-drag, or playback started. Redo the drag.</td></tr>
+    <tr><td><code>Frame N already has a key for Beacon — key kept at frame M</code></td><td>Move destination occupied. Move/delete the existing key or choose another frame.</td></tr>
+    <tr><td><code>Frame N is outside the clip (0–M)</code> or <code>Missing key</code></td><td>Move target is outside the clip or source key no longer exists. Lengthen the clip or reselect the key.</td></tr>
+    <tr><td>Cannot shorten clip</td><td>A key lies past the new end frame (<code>Cannot shorten clip "…" to frame N: node "…" has a key at frame M</code>). Move/delete keys first.</td></tr>
+    <tr><td>Loop seam warning</td><td>A looping clip's frame-0 and end poses differ. Use <strong>Close Loop</strong> or edit keys; the warning lists differing channels and can be dismissed by fixing the seam.</td></tr>
+    <tr><td><code>Cannot move this pivot while it has animation keys · remove the keys first</code></td><td>Set Pivot is blocked on keyed targets. Delete the keys in all clips before moving the hinge.</td></tr>
+    <tr><td>Shared rig shows <code>changed</code> diagnostics</td><td>The recorded controls were removed, reparented or their rest transforms/pivots changed. Repair the hierarchy or revise the Shared Rig with a distinct namespace. Animation-library export stays blocked until compatible.</td></tr>
+    <tr><td>Clip absent from animation library checklist</td><td>It is empty, targets a non-control node, or the rig is missing/changed. See <a href="animation/shared-rigs/">Shared Rigs</a>.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="lighting-camera-problems">Lighting, camera and presentation problems</h2>
+<table>
+  <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
+  <tbody>
+    <tr><td>Lighting preview banner does not exit with Escape</td><td>A higher-priority surface owns Escape (Light panel open, dialog/menu, text field, active gesture, staged shape preview). Click <strong>Exit lighting preview</strong> or leave Paint mode. If Light panel is open, Escape first closes it.</td></tr>
+    <tr><td>Sun doesn't move or seems wrong after orbit</td><td>If <strong>Sun locked to camera</strong> is active, the light basis follows the camera; click <strong>Lock sun to camera</strong> to return to world space, or use <strong>Reset dir</strong>/<strong>Reset sun</strong>.</td></tr>
+    <tr><td>No sun handle visible</td><td>Toggle <strong>Helpers</strong> in Light panel (session-only) or ensure Light panel Helpers is on; the handle is viewport-only and never exported.</td></tr>
+    <tr><td><code>No viewport camera to capture</code></td><td>The viewport was not mounted yet. Wait for the scene to finish loading and click Capture again.</td></tr>
+    <tr><td><code>Choose a saved camera to replace</code> / <code>Camera remove failed</code> / <code>Startup camera failed</code></td><td>Select a valid existing saved camera in the picker before Replace/Remove/Startup; failed edits preserve the project.</td></tr>
+    <tr><td>Startup camera not applied on open</td><td>The startup id may be missing/dangling (removed camera), which falls back to the default view. Select the intended camera and press Startup again.</td></tr>
+    <tr><td>GLB render lacks lights/background</td><td>GLB contains model geometry/materials/animation, not editor camera/lighting/presentation. Use the editor viewport or GIF/sprite outputs for styled captures.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="import-export-problems">Import, export and format problems</h2>
+<table>
+  <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
+  <tbody>
+    <tr><td><code>Missing companion file(s): … Choose Import Model again and add the named files.</code> + <code>Import paused · add the named companion files</code></td><td>Choose Import Model again and select the missing <code>.bin</code>/image files; the previous selection is retained and merged. Do not pick a different main file unless you also pick all its companions.</td></tr>
+    <tr><td><code>Import failed · current project preserved</code></td><td>Validation/conversion failed (skins, morph targets, compressed textures, oversized file, malformed glTF, missing resource). Read the error text; project/history untouched.</td></tr>
+    <tr><td><code>Import paused · simplify sheet overflow · choose a retry</code></td><td>Simplify on Import could not pack. Press <strong>Retry import 16 px</strong>, <strong>Retry import 8 px</strong> or <strong>Import without Simplify</strong>. Nothing was committed.</td></tr>
+    <tr><td>Import has warnings</td><td>Counted in the success status. Warnings describe simplified/omitted source features such as animation clips omitted (rest pose used), extra scenes, PBR maps, cameras/lights. Review source expectations.</td></tr>
+    <tr><td>Export GLB button disabled</td><td>Animation Library mode needs at least one eligible selected clip and a compatible Shared Rig; alerts name rig problems. Finish active edits first.</td></tr>
+    <tr><td><code>Save cancelled · no file was written.</code></td><td>Desktop save dialog was dismissed. The GLB dialog stays open; retry or Cancel. Failed exports report <code>Export failed · project preserved</code>.</td></tr>
+    <tr><td><code>This project has no animation clips. Create a clip, then export a GIF.</code></td><td>GIF export needs at least one committed clip. Go to Animate and create/key a clip.</td></tr>
+    <tr><td><code>This project has no visible parts to export. Show a part, then retry.</code></td><td>GIF/sprite render had no visible geometry. Show a part in Parts (hidden parts are session-only).</td></tr>
+    <tr><td><code>This project has no parts. Add a part before exporting a sprite sheet.</code> / <code>All parts are hidden. Show at least one part, then export again.</code></td><td>Sprite-sheet dialog empty state. Close the dialog, add or show a part, then reopen.</td></tr>
+    <tr><td>GIF/sprite preview disappeared after changing a setting</td><td>Expected: settings changes invalidate the old preview/run. Press <strong>Capture &amp; Encode</strong> again or wait for recapture. Invalid settings show the planner error and disable export.</td></tr>
+    <tr><td><code>GIF save cancelled · preview kept</code> / <code>Sprite sheet save cancelled · preview kept</code></td><td>Native save dialog cancelled; preview remains in the open dialog. Click save again.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="desktop-automation-problems">Desktop, Aseprite and automation problems</h2>
+<table>
+  <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
+  <tbody>
+    <tr><td><code>External texture linking requires the desktop app</code></td><td>You are in the browser editor. Use the desktop build for the Aseprite live link.</td></tr>
+    <tr><td>External app panel says <strong>Select a part with a texture to link one page.</strong></td><td>Select a painted/imported part with a texture page in Paint. The page must have mapped faces and all referencing parts shown/unlocked.</td></tr>
+    <tr><td>Aseprite link <strong>Paused</strong> or <strong>Disconnected</strong></td><td>Status includes the reason (for example <code>local-edit</code>, <code>protected-part</code>, <code>wrong-size</code>, <code>layout-changed</code>, <code>project-changed</code>). Local edits on the linked page pause to protect pixels; wrong dimensions/token or closed sprite ends the link. Start a fresh connection code to resume.</td></tr>
+    <tr><td>Aseprite asks for script socket access / wrong code</td><td>Allow script socket access on first connect and retry; connection codes are single-use and expire after 120 seconds. Copy a fresh code from the panel.</td></tr>
+    <tr><td><strong>Project access</strong> says <strong>Unavailable</strong></td><td>The bundled helper is missing/not executable. Reinstall a current desktop build; in development run <code>npm run desktop:dev</code> or <code>npm run desktop:build</code> so the helper is staged.</td></tr>
+    <tr><td>OpenCode shows no tools / pending / failed</td><td>Check the pasted JSON path matches the current app location; re-run <code>opencode mcp list</code> after a few seconds if the first probe says pending/no servers; reload and start a fresh session after connection. Use <code>npm run mcp:verify -- --config opencode.json</code> in a checkout to diagnose helper drift. See <a href="desktop-automation/mcp-agent/">MCP and in-app agent</a>.</td></tr>
+    <tr><td><code>agent-starting</code>, <code>busy</code>, <code>unsupported-host</code>, <code>invalid-arguments</code> in automation</td><td><code>agent-starting</code>: retry the scene call once the in-app session is ready. <code>busy</code>: another save/picker/gesture is active. <code>unsupported-host</code>: the browser host lacks a native hook or desktop host lacks a feature. <code>invalid-arguments</code>: request shape wrong. Never replay an uncertain edit; inspect again.</td></tr>
+    <tr><td>Bridge panel stays Offline / disconnected</td><td>Start companion with <code>npm run bridge</code>, confirm the Loopback URL and allowed origin, click Connect, and use a fresh single-use code. The browser does not auto-reconnect.</td></tr>
+    <tr><td>Edit returns <code>stale-revision</code></td><td>Read a fresh <code>inspect</code>/summary and retry with the new revision; another edit occurred since your read.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="reference/faq-glossary/">FAQ, glossary and technical references</a></li>
+  <li><a href="reference/platform-matrix/">Web versus desktop capability matrix</a></li>
+  <li><a href="import-export/worked-import-export-example/">Worked example: import, edit and export</a></li>
+  <li><a href="desktop-automation/mcp-agent/">Bundled MCP helper and in-app agent</a></li>
+</ul>

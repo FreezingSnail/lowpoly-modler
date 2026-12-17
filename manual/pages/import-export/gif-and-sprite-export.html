@@ -1,0 +1,65 @@
+<!--
+title: Animated GIF and turntable sprite sheets
+description: Export a clip as an animated GIF or a transparent turntable sprite-sheet PNG, with options, previews, filenames and recovery.
+section: import-export
+order: 40
+-->
+<h1>Animated GIF and turntable sprite sheets</h1>
+<p class="lede">Besides GLB, the Export menu creates two rendered image outputs: an <strong>Animated GIF</strong> of a clip at 24 fps, and a transparent <strong>turntable sprite sheet</strong> PNG rendered from the current view.</p>
+
+<h2 id="opening">Opening from the Export menu</h2>
+<p>Finish any active edit first; otherwise the status line says <code>Finish the current edit before exporting</code>. Open <strong>Export</strong> in the toolbar and choose <strong>Export GIF</strong> or <strong>Export Sprite Sheet</strong>. Both dialogs freeze the committed document snapshot, current view angles and hidden-part set when they open; close the dialog to edit the project and then reopen it to recapture. Edits made while a dialog is open never leak into its output. Web hosts download the result; desktop hosts open a native save dialog.</p>
+
+<h2 id="animated-gif">Export Animated GIF</h2>
+<p>Dialog title: <strong>Export Animated GIF</strong>. Subtitle: <em>Active clip at 24 fps · transparent edges or solid background</em>.</p>
+<table>
+  <thead><tr><th>Setting / control</th><th>Options and behaviour</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Clip</strong></td><td>Dropdown of all committed clips, defaulting to the active clip (or the first clip). Changing the clip resets Repeat from that clip's loop flag.</td></tr>
+    <tr><td><strong>Size</strong></td><td>Square output sizes <code>256 × 256</code>, <code>512 × 512</code> (default) and <code>1024 × 1024</code> pixels.</td></tr>
+    <tr><td><strong>Frame step</strong></td><td><code>Every frame</code> (default), or every 2nd, 3rd, 4th, 6th, 8th, 12th or 24th frame. Sampled frames are held for the skipped frame intervals, so clip duration stays the same at 24 fps while capture/encoding work drops.</td></tr>
+    <tr><td><strong>Background</strong></td><td><strong>Transparent</strong> (default) or <strong>Solid color</strong> with a colour input defaulting to <code>#ffffff</code>. Solid backgrounds are composited by the encoder; transparent output uses 1-bit GIF transparency.</td></tr>
+    <tr><td><strong>Repeat (loop)</strong></td><td>Checkbox defaulting to the clip's Loop setting. On samples frames <code>0..endFrame-1</code> so the loop boundary is not duplicated; off samples <code>0..endFrame</code> and holds the terminal pose one last frame.</td></tr>
+    <tr><td><strong>Capture &amp; Encode</strong></td><td>Renders the clip and previews the encoded GIF bytes. While running, the button reads Exporting and an inline status shows <code>Capturing frame X of Y…</code> then <code>Encoding frame X of Y…</code>. <strong>Cancel export</strong> stops the run.</td></tr>
+    <tr><td><strong>Save GIF</strong></td><td>Enabled after an encoded preview exists. Web triggers a download; desktop opens a native save dialog. <strong>Cancel</strong> or Escape closes the dialog (when not saving).</td></tr>
+  </tbody>
+</table>
+<p><strong>Summary and preview.</strong> The preview panel shows the actual encoded GIF and a summary such as <code>512 × 512 px · 24 frames · 1.00 s (24 frames at 24 fps) · loops</code>; once-only output says <em>plays once</em> and stepped sampling appends <code>· every Nth frame</code>. While no preview exists the frame says <em>Export to see the encoded GIF preview.</em> Changing any setting invalidates the previous preview and any in-flight run; press <strong>Capture &amp; Encode</strong> again for the new settings. If staged poses exist when the dialog opens, a note warns: <em>Exports committed clip keys only — unkeyed staged poses are not included.</em> Hidden parts are omitted from rendered frames.</p>
+<p><strong>Filename, status and recovery.</strong> The filename is sanitized <code>&lt;project&gt;-&lt;clip&gt;.gif</code> (fallback <code>project-clip.gif</code> if either part is blank/invalid). Success reports <code>Exported &lt;filename&gt;</code> and closes the dialog. A save failure reports <code>GIF export failed · editor unchanged</code> and stays open; a cancelled desktop save shows <code>Save cancelled · preview kept open.</code> and status <code>GIF save cancelled · preview kept</code> without losing the preview. With no clips the dialog says <code>This project has no animation clips. Create a clip, then export a GIF.</code>; invalid settings show a specific error such as <code>Select an animation clip to export.</code>; an all-hidden/empty render says <code>This project has no visible parts to export. Show a part, then retry.</code></p>
+
+<h2 id="sprite-sheet">Export Sprite Sheet (turntable PNG)</h2>
+<p>Dialog title: <strong>Export Sprite Sheet</strong>. Subtitle: <em>&lt;project name&gt; · transparent PNG turntable</em>. It renders the model over a full turn around world +Y at regular angles, starting from the current view, using a transparent background.</p>
+<table>
+  <thead><tr><th>Setting / control</th><th>Options and behaviour</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Start angle</strong></td><td>Degrees relative to the current view (default <code>0</code>). Frame zero uses this heading; later frames step evenly around Y and stop one step before a repeated full-turn endpoint.</td></tr>
+    <tr><td><strong>Camera tilt</strong></td><td>Pitch in degrees, defaulting to the current viewport tilt, with a small readout showing the pitch angle. This is frozen into the capture camera.</td></tr>
+    <tr><td><strong>Shots</strong></td><td>Preset buttons <strong>4</strong>, <strong>8</strong> (default), <strong>16</strong>, plus <strong>Custom count</strong> from 2 to 128.</td></tr>
+    <tr><td><strong>Cell width / Cell height</strong></td><td>Frame dimensions in pixels, each 1–1024 (default 64 × 64).</td></tr>
+    <tr><td><strong>Columns</strong></td><td>Frames per sheet row, 1–128 (default 4; clamped to the shot count when you reduce shots).</td></tr>
+    <tr><td><strong>Pixel gap</strong></td><td>Transparent pixels between cells, 0–64 (default 0). No outer padding is added.</td></tr>
+    <tr><td><strong>Preview and scrubber</strong></td><td>The preview shows the composed sheet; <strong>Play</strong>/<strong>Pause</strong> cycles frames at 8 fps. The <strong>Frame</strong> slider and readout show labels such as <code>Frame 1 of 8 · 0° from view</code> or <code>Frame 2 of 8 · 45° from view</code>.</td></tr>
+    <tr><td><strong>Export PNG</strong></td><td>Enabled once a valid capture preview is ready and no capture error is showing. Saves <code>&lt;project&gt;-sprites.png</code> (sanitized) through a browser download or native desktop dialog. <strong>Cancel</strong> or Escape closes the dialog.</td></tr>
+  </tbody>
+</table>
+<p>The summary line under the preview reports dimensions and grid, for example the default <code>256 × 128 px · 8 frames · 4 columns · 2 rows</code>. Invalid settings display the planner's validation message and disable Export PNG; settings changes cancel stale captures and recapture from the frozen snapshot. While rendering, the dialog says <code>Rendering N frames…</code>. Capture failures show the error with a <strong>Retry preview</strong> button. If there are no parts, the dialog states <em>This project has no parts. Add a part before exporting a sprite sheet.</em>; if every part is hidden it says <em>All parts are hidden. Show at least one part, then export again.</em>, followed by <em>Close the dialog to edit the project, then export again.</em></p>
+<p>Save results mirror GIF export: success reports <code>Exported &lt;filename&gt;</code> and closes; failures set <code>Sprite sheet export failed · editor unchanged</code> and keep the dialog open; cancelling a native save shows <code>Save cancelled · preview kept open.</code> and status <code>Sprite sheet save cancelled · preview kept</code>.</p>
+
+<h2 id="comparison">Choosing the right image export</h2>
+<table>
+  <thead><tr><th>Need</th><th>Use</th></tr></thead>
+  <tbody>
+    <tr><td>Show motion from one clip in a chat or README</td><td>Animated GIF — select clip, size and frame step, transparent or solid background.</td></tr>
+    <tr><td>Inspect a painted pixel texture page under a light</td><td>Use the normal-map <strong>Lit view</strong> or save a project; GIF/sprite exports render the whole 3D model, not a flat UV sheet.</td></tr>
+    <tr><td>Game-engine or UI sprite frames across a full turn</td><td>Turntable sprite sheet — set shots, cell size, columns, gap and start angle; PNG has transparent background.</td></tr>
+    <tr><td>3D asset with hierarchy, materials and animation</td><td><a href="import-export/glb-export/">Export GLB</a>.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="animation/animate-mode-timeline/">Animate mode, clips and the timeline</a> — create and loop the clip for GIF export.</li>
+  <li><a href="import-export/worked-import-export-example/">Worked example: import, edit and export</a></li>
+  <li><a href="import-export/glb-export/">Exporting GLB</a></li>
+  <li><a href="desktop-automation/desktop-app/">Desktop app workflow</a> — native save dialogs.</li>
+</ul>

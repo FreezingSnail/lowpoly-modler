@@ -1,0 +1,73 @@
+<!--
+title: Desktop app and Aseprite live link
+description: Build and run the native desktop app, work with native dialogs and in-place saves, and connect a texture page to Aseprite.
+section: desktop-automation
+order: 10
+-->
+<h1>Desktop app and Aseprite live link</h1>
+<p class="lede">The desktop app wraps the same editor in a Tauri shell. It adds native file dialogs, an in-app Agent tab, the bundled MCP helper and a live external-texture link for Aseprite.</p>
+<p class="callout callout--warn"><strong>Desktop only:</strong> native dialogs and the Aseprite live link are available in the desktop app only. The web editor uses browser file pickers and downloads, and the Paint <strong>Edit in External App</strong> action reports <code>External texture linking requires the desktop app</code>.</p>
+
+<figure>
+  <img src="assets/images/bvq-desktop-automation.svg" alt="Diagram comparing the desktop app with bundled modler-mcp helper, in-app Agent tab, Aseprite live texture link, and the browser editor with window.lowpolyEditorApi and Agent bridge" width="960" height="440" loading="lazy" decoding="async">
+  <figcaption>Desktop and browser automation surfaces. The desktop app adds the bundled MCP helper, Agent tab and Aseprite link; the browser keeps the console API and optional localhost bridge.</figcaption>
+</figure>
+
+<h2 id="setup">Build, run and install</h2>
+<p>Requirements: Node.js 22+ and npm. Desktop builds additionally need the Rust toolchain and <a href="https://v2.tauri.app/start/prerequisites/">Tauri v2 platform prerequisites</a>. The repository's verified local desktop build/test workflow targets macOS on Apple Silicon; other platforms are not verified by the shipped test evidence.</p>
+<pre><code>npm install
+npm run dev          # browser/Vite web editor
+npm run desktop:dev  # run the Tauri desktop app in development
+npm run desktop:build # build the packaged app bundle</code></pre>
+<p>On macOS the packaged bundle is written to <code>src-tauri/target/release/bundle/macos/Lowpoly Modler.app</code>. Copy it outside the checkout and open it:</p>
+<pre><code>cp -R "src-tauri/target/release/bundle/macos/Lowpoly Modler.app" \
+  "$HOME/Applications/Lowpoly Modler.app"
+open "$HOME/Applications/Lowpoly Modler.app"</code></pre>
+<p>The app bundle contains two executables in <code>Contents/MacOS/</code>: the app <code>lowpoly-modler</code> and the stdio MCP helper <code>modler-mcp</code>. <code>npm run desktop:build</code> stages the matching helper into the bundle automatically. A local build is ad-hoc signed for local validation, not notarized for public distribution. You can move the app bundle, but any MCP configuration that recorded the old helper path must be recopied from the app. The installed app does not need Node, npm or Vite to run or expose the helper.</p>
+
+<h2 id="native-workflow">Native project workflow</h2>
+<ul>
+  <li>The titlebar status indicates host mode: the desktop shell shows <strong>Desktop</strong>; the browser build shows <strong>WebGL</strong>. In the desktop sidebar, tabs switch between <strong>Parts</strong> and <strong>Agent</strong>. The browser layout instead shows an <em>Agent bridge</em> panel below the Parts panel.</li>
+  <li><strong>Open</strong> uses the native file dialog and reads the picked <code>.lowpoly</code> archive. The opened file is remembered as the active project destination. The engine still validates the whole archive before replacing the open project.</li>
+  <li><strong>Save</strong> opens a native Save dialog with the sanitized project filename. Saving writes atomically through a sibling staging file and rename; a cancelled dialog or failed write leaves the previous file untouched. The file is remembered as the active destination.</li>
+  <li><strong>New Session</strong> starts a fresh empty project and forgets the previous active destination so automation cannot overwrite the old file.</li>
+  <li><strong>Export</strong> (GLB, GIF, sprite sheet) uses native Save dialogs with the browser-equivalent suggested filenames and writes the same bytes as the web exporter. A cancelled dialog keeps the export dialog open with a status message so you can retry or cancel.</li>
+  <li><strong>In-place automation save:</strong> the MCP tool <code>save_project</code> and live API <code>saveProject</code> can write the committed project to the remembered destination without a dialog. Projects never saved or opened through a native dialog report <code>unsaved</code>; <code>New Session</code> clears the destination. The filesystem path never crosses into the web view or tool result.</li>
+</ul>
+<p>Every UI keyboard shortcut, mode switch, edit gesture and presentation control behaves the same in the desktop shell as on the web. See <a href="reference/shortcuts/">Keyboard and mouse shortcut map</a> and <a href="reference/platform-matrix/">Web versus desktop capability matrix</a>.</p>
+
+<h2 id="aseprite-link">Aseprite live texture link (desktop only)</h2>
+<p>In Paint mode the <strong>Edit in External App</strong> panel links one texture page to a real Aseprite document over a loopback WebSocket. Modler owns the listener and pairing code; the included Aseprite extension is the client.</p>
+
+<h3 id="install-extension">Install the Aseprite extension</h3>
+<ol>
+  <li>Copy <code>integrations/aseprite/</code> from the repository into Aseprite's extensions folder for your version, or zip its contents as a <code>.aseprite-extension</code> and add it through the Aseprite UI. On macOS with Aseprite 1.3.6 the folder is:</li>
+</ol>
+<pre><code>cp -R integrations/aseprite \
+  "$HOME/Library/Application Support/Aseprite/extensions/lowpoly-modler-aseprite"</code></pre>
+<p>Aseprite loads every directory under its extensions folder at startup. Remove older pilot/duplicate Lowpoly extension copies before reinstalling so duplicate menu commands don't appear. With the extension installed, Aseprite's File menu adds <strong>Connect to Lowpoly Modler</strong> (next to Scripts) and <strong>Disconnect from Lowpoly Modler</strong>.</p>
+
+<h3 id="connect-link">Connect and paint</h3>
+<ol>
+  <li>In Modler's desktop app, enter <strong>Paint</strong> mode (<kbd>5</kbd>) and select a part/texture page with mapped faces. The page must be visible in the texture panel; all parts referencing that page must be unlocked and shown.</li>
+  <li>In the <strong>Edit in External App</strong> panel, click <strong>Edit in External App</strong>. The panel status changes from <strong>Not linked</strong> to <strong>Waiting for external app</strong>. A one-time pairing code in the form <code>LPM1:&lt;port&gt;:&lt;token&gt;</code> appears, with <strong>Copy connection code</strong> and <strong>Disconnect</strong>. The target line shows the page id, dimensions and, for shared pages, <code>shared atlas (N parts)</code>.</li>
+  <li>In Aseprite choose <strong>File → Connect to Lowpoly Modler</strong>. Paste the code into the <em>Connect to Lowpoly Modler</em> dialog and press Connect. Aseprite opens a new RGB sprite seeded with the active page at exact page dimensions; if it asks for script socket access the first time, allow it and retry.</li>
+  <li>The Modler panel reports <strong>Waiting for external app</strong> → connected, then <strong>Linked · waiting for first stroke</strong> and <strong>Linked · update N</strong> as strokes arrive. Paint in Aseprite; completed strokes update the linked page in Modler with a latency figure and one undo step.</li>
+</ol>
+<p>What to expect while linked:</p>
+<ul>
+  <li>The linked sprite stays pinned to the seeded document even if you switch between tabs or open unrelated Aseprite documents. Other documents are left untouched.</li>
+  <li>The sprite is a normal Aseprite document, so <strong>File → Save As</strong> works while linked. Use <strong>Disconnect</strong> in Modler or <strong>File → Disconnect from Lowpoly Modler</strong> to end the link; the sprite remains open for saving.</li>
+  <li>Modler's 2D canvas, 3D viewport and undo/redo see the same pixels immediately. One Modler Undo reverses one applied Aseprite update.</li>
+  <li>Local paint or a shape/undo action on the same linked page pauses the link with <code>local-edit</code> so your local edits are not overwritten. Hidden/locked parts on the linked page pause with <code>protected-part</code>; a wrong-size frame pauses with <code>wrong-size</code>; UV or page layout changes pause with <code>layout-changed</code>; project replacement or removed/resized textures disconnect with <code>project-changed</code>. Paused/disconnected statuses explain the reason; start a fresh pairing to resume. Edits on a different page do not disturb the link.</li>
+  <li>Wrong tokens, wrong canvas dimensions, closing the linked sprite, dropping the connection or quitting Aseprite end the link and clean up listeners/credentials while keeping the working sprite where it still exists. Connection codes expire after 120 seconds and are single-use.</li>
+</ul>
+<p>The full wire protocol, limits and validation contract are in <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/external-texture-protocol.md">external texture protocol</a> and <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/aseprite-link.md">Aseprite live texture link</a>.</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="desktop-automation/mcp-agent/">Bundled MCP helper and in-app agent</a> — Copy setup, Agent access, Agent session and approvals.</li>
+  <li><a href="desktop-automation/browser-api-bridge/">Browser API and bridge</a> — <code>window.lowpolyEditorApi</code> and the legacy localhost bridge.</li>
+  <li><a href="paint-textures/">Paint and textures</a></li>
+  <li><a href="getting-started/">Getting started</a> — workspace tour and launch options.</li>
+</ul>
