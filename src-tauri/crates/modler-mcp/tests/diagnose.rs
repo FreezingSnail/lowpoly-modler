@@ -190,6 +190,135 @@ fn compact_real_helper_matches_compact_expected_contract() {
 }
 
 #[test]
+fn compact_specialist_role_helpers_match_role_catalogs_and_report_extra_tools() {
+    let fixture = |name: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(name)
+    };
+    let role_opts = |role: &str| {
+        let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
+        opts.catalog_profile = modler_mcp::CatalogProfile::Compact;
+        opts.helper_args = vec![
+            "--profile".to_owned(),
+            "compact".to_owned(),
+            "--specialist-config".to_owned(),
+            fixture(&format!("specialist-config-role-{role}.json"))
+                .display()
+                .to_string(),
+        ];
+        opts
+    };
+
+    let geometry = run_diagnostic(&real_helper(), &role_opts("geometry"))
+        .expect("geometry role helper answers");
+    assert!(geometry.matches_expected(), "{geometry:#?}");
+    assert_eq!(geometry.identity_status, "match");
+    assert_eq!(geometry.schema_status, "match");
+    assert_eq!(geometry.expected_tools.len(), 12);
+    assert_eq!(geometry.advertised_tools.len(), 15);
+    assert!(geometry.missing_tools.is_empty());
+    assert_eq!(
+        geometry.extra_tools,
+        [
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume"
+        ]
+    );
+    assert_eq!(geometry.expected_capabilities.command_count, 75);
+    assert_eq!(
+        geometry
+            .advertised_capabilities
+            .as_ref()
+            .unwrap()
+            .command_count,
+        75
+    );
+    let specialist = geometry.specialist.as_ref().expect("role metadata");
+    assert_eq!(specialist.role, "geometry");
+    assert!(specialist.role_configured);
+    assert!(specialist.catalog_filtered);
+    assert_eq!(specialist.allowed_commands.len(), 75);
+    assert_eq!(specialist.capability_matrix.len(), 6);
+    let human = format_human(&geometry);
+    assert!(human.contains("specialist role: geometry"));
+    assert!(human.contains("export authorized: false"));
+
+    let reviewer = run_diagnostic(&real_helper(), &role_opts("reviewer"))
+        .expect("reviewer role helper answers");
+    assert!(reviewer.matches_expected(), "{reviewer:#?}");
+    assert_eq!(reviewer.schema_status, "not-applicable");
+    assert_eq!(reviewer.expected_tools.len(), 7);
+    assert_eq!(reviewer.advertised_tools.len(), 10);
+    assert!(reviewer.missing_tools.is_empty());
+    assert_eq!(reviewer.extra_tools.len(), 3);
+    assert!(reviewer.advertised_capabilities.is_none());
+    assert_eq!(reviewer.expected_capabilities.command_count, 0);
+    let specialist = reviewer.specialist.as_ref().expect("reviewer metadata");
+    assert!(specialist.read_only);
+    assert!(!specialist.export_authorized);
+    assert_eq!(specialist.allowed_commands.len(), 0);
+
+    let director = run_diagnostic(&real_helper(), &role_opts("director"))
+        .expect("director role helper answers");
+    assert!(director.matches_expected(), "{director:#?}");
+    assert_eq!(director.schema_status, "not-applicable");
+    assert_eq!(director.expected_tools.len(), 9);
+    assert_eq!(director.advertised_tools.len(), 12);
+    let specialist = director.specialist.as_ref().expect("director metadata");
+    assert!(specialist.export_authorized);
+    assert_eq!(
+        specialist.export_authorization.as_deref(),
+        Some("trusted-host-config")
+    );
+}
+
+#[test]
+fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
+    let fixture = |name: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(name)
+    };
+    let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
+    opts.helper_args = vec![
+        "--specialist-config".to_owned(),
+        fixture("specialist-config-role-geometry.json")
+            .display()
+            .to_string(),
+    ];
+    let role_full = run_diagnostic(&real_helper(), &opts).expect("full role helper answers");
+    assert!(role_full.matches_expected(), "{role_full:#?}");
+    assert_eq!(role_full.expected_tools.len(), 13);
+    assert_eq!(role_full.advertised_tools.len(), 16);
+    assert_eq!(role_full.extra_tools.len(), 3);
+    assert_eq!(role_full.schema_status, "match");
+    assert_eq!(role_full.expected_capabilities.command_count, 121);
+    let specialist = role_full.specialist.as_ref().unwrap();
+    assert_eq!(specialist.role, "geometry");
+    assert!(!specialist.catalog_filtered);
+
+    let mut compact = with_timeout(fast_opts(), Duration::from_secs(10));
+    compact.catalog_profile = modler_mcp::CatalogProfile::Compact;
+    compact.helper_args = vec![
+        "--profile".to_owned(),
+        "compact".to_owned(),
+        "--specialist-config".to_owned(),
+        fixture("specialist-config.json").display().to_string(),
+    ];
+    let legacy = run_diagnostic(&real_helper(), &compact).expect("legacy helper answers");
+    assert!(legacy.matches_expected(), "{legacy:#?}");
+    assert_eq!(legacy.expected_tools.len(), 21);
+    assert_eq!(legacy.advertised_tools.len(), 24);
+    assert_eq!(legacy.extra_tools.len(), 3);
+    let specialist = legacy.specialist.as_ref().unwrap();
+    assert_eq!(specialist.role, "blockout");
+    assert!(!specialist.role_configured);
+    assert!(!specialist.catalog_filtered);
+}
+
+#[test]
 fn wrong_catalog_profile_is_drift_with_profile_and_fingerprint_mismatches() {
     let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
     opts.catalog_profile = modler_mcp::CatalogProfile::Compact;

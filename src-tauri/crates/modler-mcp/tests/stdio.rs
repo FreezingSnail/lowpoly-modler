@@ -3676,6 +3676,535 @@ fn specialist_resume_reconciles_summary_and_scoped_reads_over_stdio() {
     stale.finish();
 }
 
+fn role_expected_tools(role: &str) -> Vec<&'static str> {
+    match role {
+        "director" => vec![
+            "inspect_scene",
+            "render_scene",
+            "export_scene",
+            "save_project",
+            "snapshot_project",
+            "get_modeling_reference",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+        ],
+        "blockout" => vec![
+            "inspect_scene",
+            "apply_edits",
+            "render_scene",
+            "snapshot_project",
+            "get_modeling_reference",
+            "create_part",
+            "repeat",
+            "assemble",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+        ],
+        "geometry" => vec![
+            "inspect_scene",
+            "apply_edits",
+            "render_scene",
+            "snapshot_project",
+            "get_modeling_reference",
+            "create_part",
+            "repeat",
+            "assemble",
+            "build_assembly",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+        ],
+        "surface" => vec![
+            "inspect_scene",
+            "apply_edits",
+            "render_scene",
+            "snapshot_project",
+            "bake_surface_normals",
+            "assign_normal_map",
+            "get_modeling_reference",
+            "style_parts",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+        ],
+        "animation" => vec![
+            "inspect_scene",
+            "apply_edits",
+            "render_scene",
+            "snapshot_project",
+            "get_modeling_reference",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+        ],
+        "reviewer" => vec![
+            "inspect_scene",
+            "render_scene",
+            "snapshot_project",
+            "get_modeling_reference",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+        ],
+        other => panic!("unknown role fixture {other}"),
+    }
+}
+
+#[test]
+fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
+    // Every role runs entirely offline (detached transport; no fixture).
+    let roles = ["director", "blockout", "geometry", "surface", "animation", "reviewer"];
+    let mut tools_bytes = std::collections::BTreeMap::new();
+    let mut reference_bytes = std::collections::BTreeMap::new();
+    for role in roles {
+        let config = format!("specialist-config-role-{role}.json");
+        let mut client = McpClient::spawn_profile_with_specialist(
+            None,
+            &["--profile", "compact"],
+            None,
+            &config,
+        );
+        let init = client.initialize();
+        assert_eq!(
+            init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY]["catalogProfile"],
+            "compact"
+        );
+        assert_eq!(
+            init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY]["catalogFingerprint"],
+            modler_mcp::expected_catalog_fingerprint_for(modler_mcp::CatalogProfile::Compact)
+        );
+        let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+        assert_eq!(meta["role"], role);
+        assert_eq!(meta["roleConfigured"], true);
+        assert_eq!(meta["catalogFiltered"], true);
+        assert_eq!(meta["catalogProfile"], "compact");
+        assert_eq!(meta["readOnly"], role == "reviewer");
+        assert_eq!(meta["exportAuthorized"], role == "director");
+        assert_eq!(
+            meta["exportAuthorization"],
+            if role == "director" {
+                json!("trusted-host-config")
+            } else {
+                Value::Null
+            }
+        );
+        let expected_matrix_role = modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::parse(role).unwrap(),
+        );
+        assert_eq!(meta["allowedTools"], json!(expected_matrix_role.tools));
+        assert_eq!(meta["allowedCommands"], json!(expected_matrix_role.commands));
+        assert_eq!(
+            meta["capabilityMatrix"].as_array().unwrap().len(),
+            6,
+            "capability matrix advertised"
+        );
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains(role));
+        assert!(instructions.contains("capability filter"));
+        assert!(instructions.len() <= 4096);
+
+        let listed = client.request("tools/list", json!({}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, role_expected_tools(role), "{role} tools/list snapshot");
+        if role == "reviewer" {
+            for tool in tools {
+                assert_eq!(
+                    tool["annotations"]["readOnlyHint"], true,
+                    "reviewer tool {} must be read-only",
+                    tool["name"]
+                );
+            }
+        }
+        let list_bytes = client.lines.last().expect("tools/list line").len();
+        assert!(
+            list_bytes > 0 && list_bytes < modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
+            "{role} role catalog must be smaller than the unfiltered compact catalog"
+        );
+        tools_bytes.insert(role, list_bytes);
+
+        // Offline discovery: paged index, query recipe, examples, intent and
+        // command guidance all work with no editor attached.
+        let index = client.call_tool("get_modeling_reference", json!({ "topic": "index" }));
+        reference_bytes.insert(format!("{role}:index"), client.lines.last().unwrap().len());
+        assert_eq!(index["isError"], false, "{role} index");
+        let index_value = &index["structuredContent"];
+        assert_eq!(index_value["role"], role);
+        assert_eq!(index_value["roleGuidance"], meta["roleGuidance"]);
+        assert_eq!(
+            index_value["total"].as_u64().unwrap() as usize,
+            expected_matrix_role.commands.len()
+        );
+        for row in index_value["commands"].as_array().unwrap() {
+            let name = row["name"].as_str().unwrap();
+            assert!(
+                expected_matrix_role.commands.contains(&name),
+                "{role} index leaked {name}"
+            );
+        }
+        assert!(
+            serde_json::to_string(&index["structuredContent"]).unwrap().len() <= 16 * 1024
+        );
+
+        let query = client.call_tool(
+            "get_modeling_reference",
+            json!({ "topic": "query", "kind": "summary" }),
+        );
+        reference_bytes.insert(format!("{role}:query"), client.lines.last().unwrap().len());
+        assert_eq!(query["isError"], false, "{role} query");
+        assert_eq!(query["structuredContent"]["role"], role);
+
+        let examples = client.call_tool("get_modeling_reference", json!({ "topic": "examples" }));
+        reference_bytes.insert(format!("{role}:examples"), client.lines.last().unwrap().len());
+        assert_eq!(examples["isError"], false, "{role} examples");
+        assert_eq!(examples["structuredContent"]["role"], role);
+        assert!(
+            serde_json::to_string(&examples["structuredContent"]).unwrap().len() <= 16 * 1024,
+            "{role} examples list bounded"
+        );
+
+        let intent = client.call_tool(
+            "get_modeling_reference",
+            json!({ "topic": "intent", "intent": "paint a face" }),
+        );
+        reference_bytes.insert(format!("{role}:intent"), client.lines.last().unwrap().len());
+        assert_eq!(intent["isError"], false, "{role} intent");
+        assert_eq!(intent["structuredContent"]["role"], role);
+
+        let allowed_command = match role {
+            "blockout" | "geometry" => Some("add-part"),
+            "surface" => Some("fill-face"),
+            "animation" => Some("animate-rotation"),
+            _ => None,
+        };
+        if let Some(command) = allowed_command {
+            let detail = client.call_tool(
+                "get_modeling_reference",
+                json!({ "topic": "command", "name": command }),
+            );
+            reference_bytes.insert(format!("{role}:command"), client.lines.last().unwrap().len());
+            assert_eq!(detail["isError"], false, "{role} command {command}");
+            assert_eq!(detail["structuredContent"]["role"], role);
+            assert_eq!(detail["structuredContent"]["name"], command);
+        }
+        let denied_command = if allowed_command.is_none() {
+            "add-part"
+        } else if role == "surface" {
+            "delete-part"
+        } else if role == "animation" {
+            "add-part"
+        } else {
+            "fill-face"
+        };
+        let denied = client.call_tool(
+            "get_modeling_reference",
+            json!({ "topic": "command", "name": denied_command }),
+        );
+        reference_bytes.insert(format!("{role}:denied"), client.lines.last().unwrap().len());
+        assert_eq!(denied["isError"], true, "{role} denied {denied_command}");
+        assert_eq!(denied["structuredContent"]["code"], "role-not-allowed");
+        assert_eq!(denied["structuredContent"]["role"], role);
+        client.finish();
+    }
+    assert_eq!(tools_bytes.len(), 6);
+    // Snapshot the measured role tools/list UTF-8 wire bytes.
+    assert_eq!(tools_bytes["director"], 16_344);
+    assert_eq!(tools_bytes["blockout"], 32_835);
+    assert_eq!(tools_bytes["geometry"], 43_486);
+    assert_eq!(tools_bytes["surface"], 26_032);
+    assert_eq!(tools_bytes["animation"], 18_190);
+    assert_eq!(tools_bytes["reviewer"], 14_597);
+    // Snapshot the measured role reference JSON-RPC response wire bytes.
+    for (key, bytes) in [
+        ("director:index", 618),
+        ("director:query", 5_416),
+        ("director:examples", 1_506),
+        ("director:intent", 4_034),
+        ("director:denied", 965),
+        ("blockout:index", 10_412),
+        ("blockout:query", 5_412),
+        ("blockout:examples", 7_240),
+        ("blockout:intent", 7_488),
+        ("blockout:command", 7_198),
+        ("blockout:denied", 961),
+        ("geometry:index", 10_074),
+        ("geometry:query", 5_434),
+        ("geometry:examples", 20_180),
+        ("geometry:intent", 7_596),
+        ("geometry:command", 7_838),
+        ("geometry:denied", 983),
+        ("surface:index", 11_008),
+        ("surface:query", 5_384),
+        ("surface:examples", 8_918),
+        ("surface:intent", 3_984),
+        ("surface:command", 5_268),
+        ("surface:denied", 933),
+        ("animation:index", 4_266),
+        ("animation:query", 5_354),
+        ("animation:examples", 2_848),
+        ("animation:intent", 3_972),
+        ("animation:command", 5_980),
+        ("animation:denied", 903),
+        ("reviewer:index", 578),
+        ("reviewer:query", 5_376),
+        ("reviewer:examples", 1_466),
+        ("reviewer:intent", 3_994),
+        ("reviewer:denied", 925),
+    ] {
+        assert_eq!(reference_bytes.get(key), Some(&bytes), "reference bytes {key}");
+    }
+}
+
+#[test]
+fn specialist_reviewer_catalog_is_read_only_and_offline_discovery_works() {
+    let mut client = McpClient::spawn_profile_with_specialist(
+        None,
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-reviewer.json",
+    );
+    client.initialize();
+    let listed = client.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        role_expected_tools("reviewer")
+    );
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{}", tool["name"]);
+    }
+    for forbidden in [
+        "apply_edits",
+        "export_scene",
+        "save_project",
+        "new_project",
+        "open_project",
+        "import_model",
+        "insert_component",
+        "bake_surface_normals",
+        "assign_normal_map",
+        "create_part",
+        "repeat",
+        "assemble",
+        "style_parts",
+        "build_assembly",
+    ] {
+        assert!(!listed.to_string().contains(&format!("\"{forbidden}\"")));
+    }
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false);
+    assert_eq!(brief["structuredContent"]["activeRole"], "reviewer");
+    let ref_index = client.call_tool("get_modeling_reference", json!({ "topic": "index" }));
+    assert_eq!(ref_index["isError"], false);
+    assert_eq!(ref_index["structuredContent"]["total"], 0);
+    client.finish();
+
+    // Reviewer can run the read-only review over a native fixture transport.
+    let mut reviewer = McpClient::spawn_profile_with_specialist(
+        Some("transport-review-model-correct.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-reviewer.json",
+    );
+    reviewer.initialize();
+    let reviewed = reviewer.call_tool("review_model", json!({ "baseRevision": 7 }));
+    assert_eq!(reviewed["isError"], false);
+    assert_eq!(reviewed["structuredContent"]["readOnly"], true);
+    reviewer.finish();
+}
+
+#[test]
+fn specialist_director_export_authorization_and_artist_exclusions() {
+    let mut director = McpClient::spawn_profile_with_specialist(
+        Some("transport-export.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-director.json",
+    );
+    let init = director.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "director");
+    assert_eq!(meta["exportAuthorized"], true);
+    assert_eq!(meta["exportAuthorization"], "trusted-host-config");
+    let listed = director.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, role_expected_tools("director"));
+    assert!(names.contains(&"export_scene"));
+    assert!(!names.contains(&"apply_edits"));
+    assert!(!names.contains(&"create_part"));
+    let exported = director.call_tool("export_scene", json!({ "baseRevision": 7 }));
+    assert_eq!(exported["isError"], false);
+    assert_eq!(exported["content"][0]["type"], "resource");
+    director.finish();
+
+    // Non-director roles neither advertise nor claim export authorization.
+    for role in ["blockout", "geometry", "surface", "animation", "reviewer"] {
+        let mut client = McpClient::spawn_profile_with_specialist(
+            None,
+            &["--profile", "compact"],
+            None,
+            &format!("specialist-config-role-{role}.json"),
+        );
+        let init = client.initialize();
+        let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+        assert_eq!(meta["exportAuthorized"], false, "{role}");
+        assert!(meta["exportAuthorization"].is_null(), "{role}");
+        let listed = client.request("tools/list", json!({}));
+        assert!(
+            !listed
+                .to_string()
+                .contains("\"export_scene\""),
+            "{role} must not advertise export_scene"
+        );
+        client.finish();
+    }
+}
+
+#[test]
+fn invalid_specialist_roles_fail_closed_without_path_or_value_leaks() {
+    for fixture_name in [
+        "specialist-config-invalid-role.json",
+        "specialist-config-malformed-role.json",
+    ] {
+        let path = fixture_dir().join(fixture_name);
+        for mode in ["env", "flag"] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+            command
+                .env_remove("MODLER_MCP_FIXTURE_TRANSPORT")
+                .env_remove("MODLER_MCP_PROFILE")
+                .env_remove("MODLER_SPECIALIST_CONFIG")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if mode == "env" {
+                command.env("MODLER_SPECIALIST_CONFIG", &path);
+            } else {
+                command.arg("--specialist-config").arg(&path);
+            }
+            if fixture_name.contains("malformed") {
+                command.arg("--profile").arg("compact");
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{fixture_name} {mode}");
+            assert!(output.stdout.is_empty(), "{fixture_name} {mode}: no frames");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("invalid specialist host configuration"),
+                "{fixture_name} {mode}: {stderr}"
+            );
+            assert!(stderr.contains("invalid-host-config"), "{stderr}");
+            assert!(!stderr.contains(fixture_name), "no path leak");
+            assert!(!stderr.contains("wizard"), "no role value leak");
+            assert!(!stderr.contains("specialist-config-role"), "no path leak");
+        }
+    }
+}
+
+#[test]
+fn unconfigured_catalogs_and_configured_legacy_instructions_stay_byte_identical() {
+    for (args, expected_bytes, expected_tools) in [
+        (
+            vec![],
+            modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
+            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
+        ),
+        (
+            vec!["--profile", "compact"],
+            modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
+            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+        ),
+    ] {
+        let mut client = McpClient::spawn_profile(None, &args, None);
+        let init = client.initialize();
+        assert!(init["result"]["_meta"]
+            .get(modler_mcp::specialist::SPECIALIST_META_KEY)
+            .is_none());
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(!instructions.contains("specialist_brief"));
+        let listed = client.request("tools/list", json!({}));
+        assert_eq!(
+            listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected_tools
+        );
+        assert_eq!(client.lines.last().unwrap().len(), expected_bytes);
+        client.finish();
+    }
+    // Legacy specialist config (no role) keeps the base catalog plus three
+    // tools and the exact legacy instructions; it advertises role metadata
+    // with roleConfigured/catalogFiltered false.
+    for (args, base_tools) in [
+        (vec![], modler_mcp::EXPECTED_TOOL_NAMES.to_vec()),
+        (
+            vec!["--profile", "compact"],
+            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+        ),
+    ] {
+        let mut client = McpClient::spawn_profile_with_specialist(
+            None,
+            &args,
+            None,
+            "specialist-config.json",
+        );
+        let init = client.initialize();
+        let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+        assert_eq!(meta["roleConfigured"], false);
+        assert_eq!(meta["catalogFiltered"], false);
+        let listed = client.request("tools/list", json!({}));
+        let mut expected = base_tools;
+        expected.extend([
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+        ]);
+        assert_eq!(
+            listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        client.finish();
+    }
+}
+
 #[test]
 fn invalid_specialist_host_config_fails_closed_before_protocol_frames() {
     let missing = fixture_dir().join("missing-specialist-config.json");

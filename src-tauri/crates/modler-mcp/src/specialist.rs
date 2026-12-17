@@ -33,7 +33,9 @@ use serde_json::{json, Map, Value};
 
 use modler_scene_ipc::codes;
 
-use crate::{tool_error, tool_result, transport_error_result, SceneTransport};
+use crate::{
+    tool_error, tool_result, transport_error_result, CatalogProfile, SceneTransport,
+};
 
 /// Name of the opt-in brief tool; never part of the default catalogs.
 pub const SPECIALIST_BRIEF_TOOL: &str = "specialist_brief";
@@ -47,6 +49,22 @@ pub const SPECIALIST_RESUME_TOOL: &str = "specialist_resume";
 pub const SPECIALIST_CONFIG_ENV: &str = "MODLER_SPECIALIST_CONFIG";
 /// CLI flag selecting a trusted host configuration file.
 pub const SPECIALIST_CONFIG_FLAG: &str = "--specialist-config";
+/// Initialize `_meta` key carrying the bounded specialist role/capability
+/// matrix when the opt-in workflow is configured.
+pub const SPECIALIST_META_KEY: &str = "modler/specialist";
+/// Authorization source recorded by the capability matrix for director export.
+pub const SPECIALIST_EXPORT_AUTHORIZATION: &str = "trusted-host-config";
+/// Canonical specialist role names in capability-matrix order.
+pub const SPECIALIST_ROLE_NAMES: [&str; 6] = [
+    "director", "blockout", "geometry", "surface", "animation", "reviewer",
+];
+/// The opt-in specialist workflow tools, appended after any role-filtered base
+/// catalog.
+pub const SPECIALIST_TOOL_NAMES: [&str; 3] = [
+    SPECIALIST_BRIEF_TOOL,
+    SPECIALIST_HANDOFF_TOOL,
+    SPECIALIST_RESUME_TOOL,
+];
 
 /// Version of the modeling brief and handoff/result contract.
 pub const SPECIALIST_CONTRACT_VERSION: u32 = 1;
@@ -196,8 +214,9 @@ fn error_result(error: SpecialistError) -> crate::CallToolResult {
     tool_error(error.code, error.message)
 }
 
-/// Known specialist roles/stages. Role catalogs and permission filtering are
-/// future work; this enum keeps contract role names stable and closed.
+/// Known specialist roles/stages. This enum keeps contract role names stable
+/// and closed; [`SpecialistHostConfig::role`] opts a compact catalog into one
+/// role's capability-filtered view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SpecialistRole {
@@ -232,6 +251,544 @@ impl SpecialistRole {
             _ => None,
         }
     }
+
+    pub const fn all() -> [Self; 6] {
+        [
+            Self::Director,
+            Self::Blockout,
+            Self::Geometry,
+            Self::Surface,
+            Self::Animation,
+            Self::Reviewer,
+        ]
+    }
+}
+
+/// One role's advertised capability matrix entry. Tools are compact-profile
+/// base catalog names; commands are canonical `apply_edits` command names.
+pub struct RoleCapability {
+    pub role: SpecialistRole,
+    pub read_only: bool,
+    pub authoring: bool,
+    pub export_authorized: bool,
+    pub authoring_paths: &'static [&'static str],
+    pub tools: &'static [&'static str],
+    pub commands: &'static [&'static str],
+}
+
+const ROLE_COMMON_READ_TOOLS: &[&str] = &[
+    crate::INSPECT_SCENE,
+    crate::RENDER_SCENE,
+    crate::SNAPSHOT_PROJECT,
+    crate::GET_MODELING_REFERENCE,
+    crate::RENDER_PREVIEW,
+    crate::INSPECT_OBJECT,
+    crate::REVIEW_MODEL,
+];
+
+const ROLE_DIRECTOR_TOOLS: &[&str] = &[
+    crate::INSPECT_SCENE,
+    crate::RENDER_SCENE,
+    crate::EXPORT_SCENE,
+    crate::SAVE_PROJECT,
+    crate::SNAPSHOT_PROJECT,
+    crate::GET_MODELING_REFERENCE,
+    crate::RENDER_PREVIEW,
+    crate::INSPECT_OBJECT,
+    crate::REVIEW_MODEL,
+];
+
+const ROLE_BLOCKOUT_TOOLS: &[&str] = &[
+    crate::INSPECT_SCENE,
+    crate::APPLY_EDITS,
+    crate::RENDER_SCENE,
+    crate::SNAPSHOT_PROJECT,
+    crate::GET_MODELING_REFERENCE,
+    crate::CREATE_PART,
+    crate::REPEAT,
+    crate::ASSEMBLE,
+    crate::RENDER_PREVIEW,
+    crate::INSPECT_OBJECT,
+    crate::REVIEW_MODEL,
+];
+
+const ROLE_GEOMETRY_TOOLS: &[&str] = &[
+    crate::INSPECT_SCENE,
+    crate::APPLY_EDITS,
+    crate::RENDER_SCENE,
+    crate::SNAPSHOT_PROJECT,
+    crate::GET_MODELING_REFERENCE,
+    crate::CREATE_PART,
+    crate::REPEAT,
+    crate::ASSEMBLE,
+    crate::BUILD_ASSEMBLY,
+    crate::RENDER_PREVIEW,
+    crate::INSPECT_OBJECT,
+    crate::REVIEW_MODEL,
+];
+
+const ROLE_SURFACE_TOOLS: &[&str] = &[
+    crate::INSPECT_SCENE,
+    crate::APPLY_EDITS,
+    crate::RENDER_SCENE,
+    crate::SNAPSHOT_PROJECT,
+    crate::BAKE_SURFACE_NORMALS,
+    crate::ASSIGN_NORMAL_MAP,
+    crate::GET_MODELING_REFERENCE,
+    crate::STYLE_PARTS,
+    crate::RENDER_PREVIEW,
+    crate::INSPECT_OBJECT,
+    crate::REVIEW_MODEL,
+];
+
+const ROLE_ANIMATION_TOOLS: &[&str] = &[
+    crate::INSPECT_SCENE,
+    crate::APPLY_EDITS,
+    crate::RENDER_SCENE,
+    crate::SNAPSHOT_PROJECT,
+    crate::GET_MODELING_REFERENCE,
+    crate::RENDER_PREVIEW,
+    crate::INSPECT_OBJECT,
+    crate::REVIEW_MODEL,
+];
+
+const ROLE_REVIEWER_TOOLS: &[&str] = ROLE_COMMON_READ_TOOLS;
+
+const ROLE_BLOCKOUT_COMMANDS: &[&str] = &[
+    "add-part",
+    "align-axis",
+    "align-parts",
+    "attach-to-node",
+    "create-group",
+    "create-socket",
+    "distribute-along-axis",
+    "duplicate-group",
+    "duplicate-part",
+    "fit-between",
+    "group-parts",
+    "linear-array",
+    "look-at",
+    "mirror-group",
+    "offset-along-axis",
+    "place-on-face",
+    "radial-array",
+    "radial-group-array",
+    "reparent-node",
+    "resize-part",
+    "rotate-around-point",
+    "rotate-group",
+    "rotate-node",
+    "scatter-parts",
+    "set-dimensions",
+    "set-group-pivot",
+    "set-part",
+    "set-pivot",
+    "set-world-transform",
+    "snap-sockets",
+    "transform-group",
+    "transform-part",
+    "transform-parts",
+];
+
+const ROLE_GEOMETRY_COMMANDS: &[&str] = &[
+    "add-mesh",
+    "add-part",
+    "align-axis",
+    "align-parts",
+    "attach-to-node",
+    "bake-recipe",
+    "bevel-edge",
+    "bend-part",
+    "bridge-loops",
+    "bulk-edit-parts",
+    "conform-part",
+    "connect-points",
+    "create-arc",
+    "create-group",
+    "create-shape",
+    "create-socket",
+    "create-surface",
+    "cut-face",
+    "delete-group",
+    "delete-part",
+    "detail-preset",
+    "displace-part",
+    "distribute-along-axis",
+    "distribute-details",
+    "duplicate-group",
+    "duplicate-part",
+    "extrude-profile",
+    "fit-between",
+    "group-parts",
+    "inset-face",
+    "instance-group",
+    "linear-array",
+    "loft-profile",
+    "look-at",
+    "make-unique",
+    "mirror-group",
+    "move-vertices",
+    "offset-along-axis",
+    "panelize-quad",
+    "place-on-face",
+    "pull-face",
+    "radial-array",
+    "radial-group-array",
+    "randomize-vertices",
+    "refresh-instances",
+    "reparent-node",
+    "resize-part",
+    "rotate-around-point",
+    "rotate-group",
+    "rotate-node",
+    "scatter-parts",
+    "set-dimensions",
+    "set-edge-length",
+    "set-face-shading",
+    "set-group-pivot",
+    "set-part",
+    "set-pivot",
+    "set-primitive-segments",
+    "set-world-transform",
+    "shear-part",
+    "shell-part",
+    "simplify-parts",
+    "smooth-part",
+    "snap-sockets",
+    "subdivide-part",
+    "sweep-profile",
+    "taper-part",
+    "transform-group",
+    "transform-part",
+    "transform-parts",
+    "twist-part",
+    "update-annular-recipe",
+    "update-radial-assembly",
+    "weld-parts",
+    "wrap-around",
+];
+
+const ROLE_SURFACE_COMMANDS: &[&str] = &[
+    "allocate-face-region",
+    "assign-material",
+    "clear-instance-paint-override",
+    "create-material",
+    "create-paint-sheet",
+    "delete-material",
+    "detail-preset",
+    "detach-material",
+    "draw-face-shape",
+    "draw-face-shapes",
+    "draw-height-shape",
+    "fill-face",
+    "generate-height-from-paint",
+    "industrial-panels",
+    "make-face-paintable",
+    "pack-parts",
+    "paint-gradient",
+    "paint-pattern",
+    "paint-stripes",
+    "project-uv",
+    "recolor-faces",
+    "remove-relief",
+    "set-face-shading",
+    "set-instance-material-override",
+    "set-instance-paint-override",
+    "set-part",
+    "set-relief-enabled",
+    "set-relief-strength",
+    "transform-uv",
+    "update-material",
+];
+
+const ROLE_ANIMATION_COMMANDS: &[&str] = &[
+    "animate-orbit",
+    "animate-oscillate",
+    "animate-pulse",
+    "animate-rotation",
+    "capture-shared-rig",
+    "clear-shared-rig",
+    "close-loop",
+    "create-clip",
+    "delete-clip",
+    "delete-key",
+    "move-key",
+    "set-key",
+    "set-pivot",
+    "update-clip",
+];
+
+const ROLE_DIRECTOR_PATHS: &[&str] = &[
+    "inspect", "render", "review", "export-authorized", "save", "snapshot",
+];
+const ROLE_BLOCKOUT_PATHS: &[&str] = &[
+    "primitives", "groups", "placement", "repeats", "inspect", "render",
+];
+const ROLE_GEOMETRY_PATHS: &[&str] = &[
+    "forms", "groups", "creation-profiles", "geometry-edit", "inspect", "render",
+];
+const ROLE_SURFACE_PATHS: &[&str] = &[
+    "paint", "materials", "uv", "normal-bake", "relief", "inspect", "render",
+];
+const ROLE_ANIMATION_PATHS: &[&str] = &[
+    "clips", "keys", "motion-bakes", "shared-rigs", "inspect", "render",
+];
+const ROLE_REVIEWER_PATHS: &[&str] = &["inspect", "render", "review"];
+
+const ROLE_CAPABILITIES: [RoleCapability; 6] = [
+    RoleCapability {
+        role: SpecialistRole::Director,
+        read_only: false,
+        authoring: false,
+        export_authorized: true,
+        authoring_paths: ROLE_DIRECTOR_PATHS,
+        tools: ROLE_DIRECTOR_TOOLS,
+        commands: &[],
+    },
+    RoleCapability {
+        role: SpecialistRole::Blockout,
+        read_only: false,
+        authoring: true,
+        export_authorized: false,
+        authoring_paths: ROLE_BLOCKOUT_PATHS,
+        tools: ROLE_BLOCKOUT_TOOLS,
+        commands: ROLE_BLOCKOUT_COMMANDS,
+    },
+    RoleCapability {
+        role: SpecialistRole::Geometry,
+        read_only: false,
+        authoring: true,
+        export_authorized: false,
+        authoring_paths: ROLE_GEOMETRY_PATHS,
+        tools: ROLE_GEOMETRY_TOOLS,
+        commands: ROLE_GEOMETRY_COMMANDS,
+    },
+    RoleCapability {
+        role: SpecialistRole::Surface,
+        read_only: false,
+        authoring: true,
+        export_authorized: false,
+        authoring_paths: ROLE_SURFACE_PATHS,
+        tools: ROLE_SURFACE_TOOLS,
+        commands: ROLE_SURFACE_COMMANDS,
+    },
+    RoleCapability {
+        role: SpecialistRole::Animation,
+        read_only: false,
+        authoring: true,
+        export_authorized: false,
+        authoring_paths: ROLE_ANIMATION_PATHS,
+        tools: ROLE_ANIMATION_TOOLS,
+        commands: ROLE_ANIMATION_COMMANDS,
+    },
+    RoleCapability {
+        role: SpecialistRole::Reviewer,
+        read_only: true,
+        authoring: false,
+        export_authorized: false,
+        authoring_paths: ROLE_REVIEWER_PATHS,
+        tools: ROLE_REVIEWER_TOOLS,
+        commands: &[],
+    },
+];
+
+/// Capability matrix for one role.
+pub fn role_capability(role: SpecialistRole) -> &'static RoleCapability {
+    ROLE_CAPABILITIES
+        .iter()
+        .find(|capability| capability.role == role)
+        .expect("every specialist role has a capability matrix entry")
+}
+
+/// All role capability matrix entries in canonical role order.
+pub fn role_capabilities() -> &'static [RoleCapability] {
+    &ROLE_CAPABILITIES
+}
+
+/// Bounded role-specific guidance returned in instructions and references.
+pub fn role_guidance(role: SpecialistRole) -> &'static str {
+    match role {
+        SpecialistRole::Director => {
+            "Director: inspect, render and review to coordinate; export only with trusted host authorization; no authoring commands."
+        }
+        SpecialistRole::Blockout => {
+            "Blockout: neutral primitives, grouping, placement, repeats and renders; no paint, material, deformation or animation."
+        }
+        SpecialistRole::Geometry => {
+            "Geometry: develop forms and preserve approved landmarks with part, group, geometry and creation commands; no paint or animation."
+        }
+        SpecialistRole::Surface => {
+            "Surface: paint, materials, UV, normal bake and relief work without reshaping geometry or deleting parts."
+        }
+        SpecialistRole::Animation => {
+            "Animation: clips, keys, motion bakes and shared rigs only; preserve geometry and paint."
+        }
+        SpecialistRole::Reviewer => {
+            "Reviewer: read-only inspection, render and review tools only; no authoring, save, import or export."
+        }
+    }
+}
+
+/// Whether a compact/base tool is advertised for a role.
+pub fn role_allows_tool(role: SpecialistRole, tool: &str) -> bool {
+    role_capability(role).tools.contains(&tool)
+}
+
+/// Whether a canonical edit command is advertised/allowed for a role.
+pub fn role_allows_command(role: SpecialistRole, command: &str) -> bool {
+    role_capability(role).commands.contains(&command)
+}
+
+fn role_capability_json(capability: &RoleCapability) -> Value {
+    json!({
+        "role": capability.role.as_str(),
+        "readOnly": capability.read_only,
+        "authoring": capability.authoring,
+        "exportAuthorized": capability.export_authorized,
+        "exportAuthorization": if capability.export_authorized {
+            Value::String(SPECIALIST_EXPORT_AUTHORIZATION.to_owned())
+        } else {
+            Value::Null
+        },
+        "allowedTools": capability.tools,
+        "allowedCommands": capability.commands,
+        "authoringPaths": capability.authoring_paths,
+        "roleGuidance": role_guidance(capability.role),
+    })
+}
+
+/// Full bounded capability matrix JSON shared by initialize metadata and
+/// diagnostics.
+pub fn capability_matrix_json() -> Value {
+    Value::Array(
+        ROLE_CAPABILITIES
+            .iter()
+            .map(role_capability_json)
+            .collect(),
+    )
+}
+
+/// Base catalog tool names advertised for one role in one catalog profile,
+/// preserving the profile's release order, followed by the three opt-in
+/// specialist tools.
+pub fn advertised_tools_for_role(role: SpecialistRole, profile: CatalogProfile) -> Vec<String> {
+    let capability = role_capability(role);
+    let mut names: Vec<String> = profile
+        .tool_names()
+        .iter()
+        .filter(|name| capability.tools.contains(name))
+        .map(|name| (*name).to_owned())
+        .collect();
+    names.extend(SPECIALIST_TOOL_NAMES.iter().map(|name| (*name).to_owned()));
+    names
+}
+
+/// Role-filter compact apply_edits schema and description note. Unconfigured
+/// catalogs never call this; the embedded schema artifacts stay unchanged.
+pub fn apply_role_to_compact_schema(
+    tool_name: &str,
+    schema: &mut Value,
+    role: SpecialistRole,
+) -> Option<String> {
+    if tool_name == crate::APPLY_EDITS {
+        let capability = role_capability(role);
+        if let Some(enum_values) = schema.pointer_mut(
+            "/properties/commands/items/properties/type/enum",
+        ) {
+            if let Some(values) = enum_values.as_array_mut() {
+                let allowed = capability.commands;
+                values.retain(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|name| allowed.contains(&name))
+                });
+            }
+        }
+        if let Some(examples) = schema.get_mut("examples").and_then(Value::as_array_mut) {
+            examples.retain(|batch| {
+                batch
+                    .get("commands")
+                    .and_then(Value::as_array)
+                    .is_some_and(|commands| {
+                        !commands.is_empty()
+                            && commands.iter().all(|command| {
+                                command
+                                    .get("type")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|name| capability.commands.contains(&name))
+                            })
+                    })
+            });
+        }
+        return Some(format!(
+            " Role {}: {}. Allowed commands are filtered to this role; get_modeling_reference serves role guidance.",
+            role.as_str(),
+            role_guidance(role)
+        ));
+    }
+    None
+}
+
+/// Filter one parsed compact `Tool` in place for a role (base tool list was
+/// already filtered by name). Only apply_edits carries role-specific schema
+/// and description guidance.
+pub fn apply_role_to_tool(tool: &mut Tool, role: SpecialistRole) {
+    let mut schema = Value::Object((*tool.input_schema).clone());
+    let description_suffix =
+        apply_role_to_compact_schema(tool.name.as_ref(), &mut schema, role);
+    if let Value::Object(map) = schema {
+        tool.input_schema = Arc::new(map);
+    }
+    if let Some(suffix) = description_suffix {
+        let base = tool
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .to_owned();
+        tool.description = Some(std::borrow::Cow::Owned(format!("{base}{suffix}")));
+    }
+}
+
+/// Bounded initialize metadata for an active specialist host.
+pub fn metadata_json(host: &SpecialistHost, profile: CatalogProfile) -> Value {
+    let configured_role = host.configured_role();
+    let role = configured_role.unwrap_or_else(|| host.active_role());
+    let capability = role_capability(role);
+    let catalog_filtered = profile == CatalogProfile::Compact && configured_role.is_some();
+    json!({
+        "version": SPECIALIST_CONFIG_VERSION,
+        "role": role.as_str(),
+        "roleConfigured": configured_role.is_some(),
+        "activeRole": host.active_role().as_str(),
+        "catalogProfile": profile.as_str(),
+        "catalogFiltered": catalog_filtered,
+        "readOnly": capability.read_only,
+        "authoring": capability.authoring,
+        "exportAuthorized": capability.export_authorized,
+        "exportAuthorization": if capability.export_authorized {
+            Value::String(SPECIALIST_EXPORT_AUTHORIZATION.to_owned())
+        } else {
+            Value::Null
+        },
+        "allowedTools": capability.tools,
+        "allowedCommands": capability.commands,
+        "specialistTools": SPECIALIST_TOOL_NAMES,
+        "authoringPaths": capability.authoring_paths,
+        "roleGuidance": role_guidance(role),
+        "capabilityMatrix": capability_matrix_json(),
+    })
+}
+
+/// Bounded role-specific instruction note appended only when a role is
+/// selected (legacy configured instructions stay unchanged).
+pub fn server_role_instruction_note(role: SpecialistRole) -> String {
+    let capability = role_capability(role);
+    format!(
+        " Role {} capability filter: {}. Allowed tools: {}. Compact tool list, reference guidance and apply_edits commands are filtered to this role; reviewer is read-only and only director export is trusted-host authorized.",
+        role.as_str(),
+        role_guidance(role),
+        capability.tools.join(", ")
+    )
 }
 
 /// Pinned project identity and revision carried by a brief or handoff.
@@ -401,12 +958,20 @@ impl ModelingBrief {
     }
 }
 
-/// Trusted host configuration envelope. Extra fields such as model choices or
-/// role permissions are not part of contract version 1.
+/// Trusted host configuration envelope. `role` is optional: when supplied it
+/// selects one capability-filtered compact catalog and reference view; when
+/// omitted the legacy version 1 behavior is preserved byte-for-byte.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SpecialistHostConfig {
     pub version: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "activeRole",
+        alias = "specialistRole"
+    )]
+    pub role: Option<SpecialistRole>,
     pub brief: ModelingBrief,
 }
 
@@ -414,6 +979,11 @@ impl SpecialistHostConfig {
     pub fn validate(&self) -> Result<(), SpecialistError> {
         if self.version != SPECIALIST_CONFIG_VERSION {
             return Err(host_config_invalid());
+        }
+        if let Some(role) = self.role {
+            if SpecialistRole::parse(role.as_str()).is_none() {
+                return Err(host_config_invalid());
+            }
         }
         self.brief.validate().map_err(|_| host_config_invalid())
     }
@@ -585,7 +1155,7 @@ impl SpecialistHost {
     /// validated again so callers cannot bypass strict shape/bounds checks.
     pub fn from_config(config: SpecialistHostConfig) -> Result<Self, SpecialistError> {
         config.validate()?;
-        let active_role = config.brief.stage;
+        let active_role = config.role.unwrap_or(config.brief.stage);
         Ok(Self {
             config,
             state: Mutex::new(SpecialistState { active_role }),
@@ -594,6 +1164,17 @@ impl SpecialistHost {
 
     pub fn brief(&self) -> &ModelingBrief {
         &self.config.brief
+    }
+
+    /// Explicit trusted-host role selection. `None` means the legacy
+    /// unconfigured-role specialist behavior (base catalog plus three tools).
+    pub fn configured_role(&self) -> Option<SpecialistRole> {
+        self.config.role
+    }
+
+    /// Active role identity advertised to hosts and diagnostics.
+    pub fn role(&self) -> SpecialistRole {
+        self.configured_role().unwrap_or_else(|| self.active_role())
     }
 
     pub fn active_role(&self) -> SpecialistRole {
@@ -711,7 +1292,7 @@ pub(crate) fn opt_in_tools() -> Vec<Tool> {
         .with_title("Submit specialist handoff")
         .with_annotations(ToolAnnotations::from_raw(
             None,
-            Some(false),
+            Some(true),
             Some(false),
             Some(false),
             Some(false),
@@ -1857,5 +2438,646 @@ mod tests {
         );
         assert_eq!(host.active_role(), SpecialistRole::Blockout);
         assert!(base_config().validate().is_ok());
+    }
+
+    #[test]
+    fn unconfigured_instructions_stay_exact_and_legacy_config_keeps_legacy_suffix() {
+        use rmcp::handler::server::ServerHandler as _;
+        for (profile, base) in [
+            (
+                crate::CatalogProfile::Full,
+                crate::SERVER_INSTRUCTIONS,
+            ),
+            (
+                crate::CatalogProfile::Compact,
+                crate::COMPACT_SERVER_INSTRUCTIONS,
+            ),
+        ] {
+            let unconfigured =
+                crate::SceneServer::with_profile(Arc::new(crate::DetachedTransport), profile);
+            let info = unconfigured.get_info();
+            assert_eq!(info.instructions.as_deref(), Some(base));
+            let meta = info.meta.expect("metadata");
+            assert!(!meta.contains_key(SPECIALIST_META_KEY));
+
+            let legacy = crate::SceneServer::with_profile(
+                Arc::new(crate::DetachedTransport),
+                profile,
+            )
+            .with_specialist(host());
+            let legacy_info = legacy.get_info();
+            assert_eq!(
+                legacy_info.instructions.as_deref(),
+                Some(format!("{base}{SERVER_INSTRUCTIONS_SUFFIX}").as_str())
+            );
+            let meta = legacy_info.meta.expect("metadata");
+            assert_eq!(meta[SPECIALIST_META_KEY]["roleConfigured"], false);
+            assert_eq!(meta[SPECIALIST_META_KEY]["catalogFiltered"], false);
+
+            let role_server = crate::SceneServer::with_profile(
+                Arc::new(crate::DetachedTransport),
+                profile,
+            )
+            .with_specialist(role_host(SpecialistRole::Surface));
+            let role_info = role_server.get_info();
+            let expected = format!(
+                "{base}{SERVER_INSTRUCTIONS_SUFFIX}{}",
+                server_role_instruction_note(SpecialistRole::Surface)
+            );
+            assert_eq!(role_info.instructions.as_deref(), Some(expected.as_str()));
+            let meta = role_info.meta.expect("metadata");
+            assert_eq!(meta[SPECIALIST_META_KEY]["role"], "surface");
+            assert_eq!(
+                meta[SPECIALIST_META_KEY]["catalogFiltered"],
+                profile == crate::CatalogProfile::Compact
+            );
+        }
+    }
+
+    fn role_config(role: SpecialistRole) -> String {
+        CONFIG_JSON.replacen(
+            "\"version\": 1,",
+            &format!("\"version\": 1, \"role\": \"{}\",", role.as_str()),
+            1,
+        )
+    }
+
+    fn role_host(role: SpecialistRole) -> Arc<SpecialistHost> {
+        Arc::new(
+            SpecialistHost::from_json_str(&role_config(role))
+                .expect("role config valid"),
+        )
+    }
+
+    fn compact_role_server(role: SpecialistRole) -> crate::SceneServer {
+        crate::SceneServer::with_profile(
+            Arc::new(crate::DetachedTransport),
+            crate::CatalogProfile::Compact,
+        )
+        .with_specialist(role_host(role))
+    }
+
+    #[test]
+    fn role_config_selects_valid_roles_and_rejects_unknown_or_malformed_roles() {
+        for role in SpecialistRole::all() {
+            let host = role_host(role);
+            assert_eq!(host.configured_role(), Some(role));
+            assert_eq!(host.role(), role);
+            assert_eq!(host.active_role(), role);
+        }
+        for (label, candidate) in [
+            (
+                "unknown role",
+                role_config(SpecialistRole::Reviewer).replace("reviewer", "wizard"),
+            ),
+            (
+                "malformed role type",
+                role_config(SpecialistRole::Reviewer)
+                    .replace("\"role\": \"reviewer\"", "\"role\": 7"),
+            ),
+            (
+                "unknown role secret",
+                role_config(SpecialistRole::Reviewer)
+                    .replace("reviewer", "secret-role-value"),
+            ),
+        ] {
+            let error = SpecialistHost::from_json_str(&candidate)
+                .err()
+                .unwrap_or_else(|| panic!("{label} must fail closed"));
+            assert_eq!(error.code, ERR_HOST_CONFIG, "{label}");
+            assert!(!error.message.contains("secret-role-value"), "{label}");
+            assert!(!error.message.contains("wizard"), "{label}");
+        }
+    }
+
+    #[test]
+    fn capability_matrix_is_consistent_with_roles_and_catalog() {
+        let canonical: std::collections::BTreeSet<String> = crate::reference_index_rows()
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        let compact_tools: std::collections::BTreeSet<&str> =
+            crate::COMPACT_TOOL_NAMES.iter().copied().collect();
+        let role_names: Vec<&str> = role_capabilities()
+            .iter()
+            .map(|entry| entry.role.as_str())
+            .collect();
+        assert_eq!(role_names, SPECIALIST_ROLE_NAMES);
+        for capability in role_capabilities() {
+            let label = capability.role.as_str();
+            assert!(!capability.tools.is_empty(), "{label} tools");
+            let mut tools = std::collections::BTreeSet::new();
+            for tool in capability.tools {
+                assert!(compact_tools.contains(tool), "{label}: unknown tool {tool}");
+                assert!(tools.insert(*tool), "{label}: duplicate tool {tool}");
+            }
+            let mut commands = std::collections::BTreeSet::new();
+            for command in capability.commands {
+                assert!(canonical.contains(*command), "{label}: unknown command {command}");
+                assert!(
+                    commands.insert(*command),
+                    "{label}: duplicate command {command}"
+                );
+            }
+            for tool in [
+                crate::INSPECT_SCENE,
+                crate::RENDER_SCENE,
+                crate::GET_MODELING_REFERENCE,
+                crate::RENDER_PREVIEW,
+                crate::INSPECT_OBJECT,
+                crate::REVIEW_MODEL,
+            ] {
+                assert!(
+                    role_allows_tool(capability.role, tool),
+                    "{label} must inspect/render/review with {tool}"
+                );
+            }
+            assert_eq!(
+                capability.export_authorized,
+                capability.role == SpecialistRole::Director,
+                "{label}: only director exports"
+            );
+            assert_eq!(
+                role_allows_tool(capability.role, crate::EXPORT_SCENE),
+                capability.role == SpecialistRole::Director,
+                "{label}: export tool follows authorization"
+            );
+            assert_eq!(
+                capability.read_only,
+                capability.role == SpecialistRole::Reviewer,
+                "{label}: only reviewer is read-only"
+            );
+            assert_eq!(
+                capability.authoring,
+                matches!(
+                    capability.role,
+                    SpecialistRole::Blockout
+                        | SpecialistRole::Geometry
+                        | SpecialistRole::Surface
+                        | SpecialistRole::Animation
+                ),
+                "{label}: artist roles author"
+            );
+            assert_eq!(
+                role_allows_tool(capability.role, crate::APPLY_EDITS),
+                capability.authoring,
+                "{label}: authoring tools follow designated artists"
+            );
+            assert!(
+                capability.commands.is_empty() == !capability.authoring,
+                "{label}: authoring commands match artist roles"
+            );
+        }
+        assert!(role_allows_tool(SpecialistRole::Blockout, crate::CREATE_PART));
+        assert!(role_allows_tool(SpecialistRole::Geometry, crate::CREATE_PART));
+        assert!(role_allows_tool(SpecialistRole::Geometry, crate::BUILD_ASSEMBLY));
+        assert!(!role_allows_tool(SpecialistRole::Blockout, crate::STYLE_PARTS));
+        assert!(role_allows_tool(SpecialistRole::Surface, crate::STYLE_PARTS));
+        assert!(role_allows_tool(SpecialistRole::Surface, crate::ASSIGN_NORMAL_MAP));
+        assert!(role_allows_tool(SpecialistRole::Surface, crate::BAKE_SURFACE_NORMALS));
+        assert!(!role_allows_tool(SpecialistRole::Reviewer, crate::APPLY_EDITS));
+        assert!(!role_allows_tool(SpecialistRole::Reviewer, crate::EXPORT_SCENE));
+        assert!(!role_allows_tool(SpecialistRole::Director, crate::CREATE_PART));
+        assert!(role_allows_command(SpecialistRole::Surface, "fill-face"));
+        assert!(!role_allows_command(SpecialistRole::Blockout, "fill-face"));
+        assert!(role_allows_command(SpecialistRole::Animation, "animate-rotation"));
+        assert!(!role_allows_command(SpecialistRole::Geometry, "animate-rotation"));
+        assert!(!role_allows_command(SpecialistRole::Reviewer, "add-part"));
+        assert!(!role_allows_command(SpecialistRole::Director, "add-part"));
+        assert!(!role_allows_command(SpecialistRole::Surface, "delete-part"));
+    }
+
+    #[test]
+    fn compact_role_catalogs_snapshot_names_and_schemas_for_every_role() {
+        let expected: [(SpecialistRole, &[&str]); 6] = [
+            (
+                SpecialistRole::Director,
+                &[
+                    "inspect_scene",
+                    "render_scene",
+                    "export_scene",
+                    "save_project",
+                    "snapshot_project",
+                    "get_modeling_reference",
+                    "render_preview",
+                    "inspect_object",
+                    "review_model",
+                    "specialist_brief",
+                    "specialist_handoff",
+                    "specialist_resume",
+                ],
+            ),
+            (
+                SpecialistRole::Blockout,
+                &[
+                    "inspect_scene",
+                    "apply_edits",
+                    "render_scene",
+                    "snapshot_project",
+                    "get_modeling_reference",
+                    "create_part",
+                    "repeat",
+                    "assemble",
+                    "render_preview",
+                    "inspect_object",
+                    "review_model",
+                    "specialist_brief",
+                    "specialist_handoff",
+                    "specialist_resume",
+                ],
+            ),
+            (
+                SpecialistRole::Geometry,
+                &[
+                    "inspect_scene",
+                    "apply_edits",
+                    "render_scene",
+                    "snapshot_project",
+                    "get_modeling_reference",
+                    "create_part",
+                    "repeat",
+                    "assemble",
+                    "build_assembly",
+                    "render_preview",
+                    "inspect_object",
+                    "review_model",
+                    "specialist_brief",
+                    "specialist_handoff",
+                    "specialist_resume",
+                ],
+            ),
+            (
+                SpecialistRole::Surface,
+                &[
+                    "inspect_scene",
+                    "apply_edits",
+                    "render_scene",
+                    "snapshot_project",
+                    "bake_surface_normals",
+                    "assign_normal_map",
+                    "get_modeling_reference",
+                    "style_parts",
+                    "render_preview",
+                    "inspect_object",
+                    "review_model",
+                    "specialist_brief",
+                    "specialist_handoff",
+                    "specialist_resume",
+                ],
+            ),
+            (
+                SpecialistRole::Animation,
+                &[
+                    "inspect_scene",
+                    "apply_edits",
+                    "render_scene",
+                    "snapshot_project",
+                    "get_modeling_reference",
+                    "render_preview",
+                    "inspect_object",
+                    "review_model",
+                    "specialist_brief",
+                    "specialist_handoff",
+                    "specialist_resume",
+                ],
+            ),
+            (
+                SpecialistRole::Reviewer,
+                &[
+                    "inspect_scene",
+                    "render_scene",
+                    "snapshot_project",
+                    "get_modeling_reference",
+                    "render_preview",
+                    "inspect_object",
+                    "review_model",
+                    "specialist_brief",
+                    "specialist_handoff",
+                    "specialist_resume",
+                ],
+            ),
+        ];
+        for (role, names) in expected {
+            let server = compact_role_server(role);
+            let actual: Vec<&str> = server
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_ref())
+                .collect();
+            assert_eq!(actual, names, "{} catalog snapshot", role.as_str());
+            assert_eq!(
+                advertised_tools_for_role(role, crate::CatalogProfile::Compact),
+                names,
+                "{} capability matrix catalog",
+                role.as_str()
+            );
+            for tool in &server.tools {
+                if role == SpecialistRole::Reviewer {
+                    assert_eq!(
+                        tool.annotations
+                            .as_ref()
+                            .and_then(|annotations| annotations.read_only_hint),
+                        Some(true),
+                        "reviewer tool {} must be read-only",
+                        tool.name
+                    );
+                }
+                if tool.name.as_ref() == crate::APPLY_EDITS {
+                    let schema = Value::Object((*tool.input_schema).clone());
+                    let enum_values: Vec<String> = schema
+                        ["properties"]["commands"]["items"]["properties"]["type"]["enum"]
+                        .as_array()
+                        .expect("apply_edits command enum")
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    let mut expected_commands: Vec<String> = role_capability(role)
+                        .commands
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect();
+                    let mut enum_sorted = enum_values.clone();
+                    expected_commands.sort();
+                    enum_sorted.sort();
+                    assert_eq!(
+                        enum_sorted, expected_commands,
+                        "{} apply_edits enum",
+                        role.as_str()
+                    );
+                    let description = tool.description.as_deref().unwrap_or("");
+                    assert!(description.contains(role.as_str()));
+                    assert!(description.contains(role_guidance(role)));
+                }
+            }
+            let meta = metadata_json(&role_host(role), crate::CatalogProfile::Compact);
+            assert_eq!(meta["role"], role.as_str());
+            assert_eq!(meta["roleConfigured"], true);
+            assert_eq!(meta["catalogFiltered"], true);
+            assert_eq!(meta["readOnly"], role == SpecialistRole::Reviewer);
+            assert_eq!(meta["exportAuthorized"], role == SpecialistRole::Director);
+            assert_eq!(meta["allowedTools"], json!(role_capability(role).tools));
+            assert_eq!(meta["allowedCommands"], json!(role_capability(role).commands));
+            assert!(serde_json::to_string(&meta).unwrap().len() <= 16 * 1024);
+        }
+    }
+
+    #[test]
+    fn full_profile_role_keeps_base_catalog_and_legacy_config_keeps_unfiltered() {
+        let role_geometry = crate::SceneServer::with_profile(
+            Arc::new(crate::DetachedTransport),
+            crate::CatalogProfile::Full,
+        )
+        .with_specialist(role_host(SpecialistRole::Geometry));
+        let names: Vec<&str> = role_geometry
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_ref())
+            .collect();
+        let mut expected = crate::EXPECTED_TOOL_NAMES.to_vec();
+        expected.extend(SPECIALIST_TOOL_NAMES);
+        assert_eq!(names, expected);
+        let meta = metadata_json(&role_host(SpecialistRole::Geometry), crate::CatalogProfile::Full);
+        assert_eq!(meta["catalogFiltered"], false);
+        assert_eq!(meta["role"], "geometry");
+
+        let legacy = crate::SceneServer::with_profile(
+            Arc::new(crate::DetachedTransport),
+            crate::CatalogProfile::Compact,
+        )
+        .with_specialist(host());
+        let names: Vec<&str> = legacy
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_ref())
+            .collect();
+        let mut expected = crate::COMPACT_TOOL_NAMES.to_vec();
+        expected.extend(SPECIALIST_TOOL_NAMES);
+        assert_eq!(names, expected);
+        let meta = metadata_json(&host(), crate::CatalogProfile::Compact);
+        assert_eq!(meta["roleConfigured"], false);
+        assert_eq!(meta["catalogFiltered"], false);
+        assert_eq!(meta["role"], "blockout");
+    }
+
+    async fn reference_call(
+        server: &crate::SceneServer,
+        arguments: Value,
+    ) -> crate::CallToolResult {
+        let response = server
+            .dispatch(
+                crate::GET_MODELING_REFERENCE,
+                arguments.as_object().cloned().unwrap_or_default(),
+            )
+            .await
+            .expect("reference dispatches");
+        match response {
+            rmcp::model::CallToolResponse::Complete(result) => result,
+            other => panic!("expected complete tool response, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn role_reference_results_filter_commands_tools_examples_and_guidance_offline() {
+        let disallowed: [(SpecialistRole, &str); 5] = [
+            (SpecialistRole::Director, "add-part"),
+            (SpecialistRole::Blockout, "fill-face"),
+            (SpecialistRole::Geometry, "animate-rotation"),
+            (SpecialistRole::Surface, "delete-part"),
+            (SpecialistRole::Animation, "add-part"),
+        ];
+        for role in SpecialistRole::all() {
+            let server = compact_role_server(role);
+            let capability = role_capability(role);
+
+            // Paged index contains exactly the role matrix commands.
+            let mut cursor = Value::Null;
+            let mut indexed: Vec<String> = Vec::new();
+            let mut pages = 0;
+            loop {
+                let mut arguments = json!({ "topic": "index" });
+                if !cursor.is_null() {
+                    arguments["cursor"] = cursor.clone();
+                }
+                let result = reference_call(&server, arguments).await;
+                assert_eq!(result.is_error, Some(false));
+                let value = result.structured_content.clone().unwrap();
+                assert_eq!(value["role"], role.as_str());
+                assert_eq!(value["roleGuidance"], role_guidance(role));
+                let commands = value["commands"].as_array().unwrap();
+                for row in commands {
+                    let name = row["name"].as_str().unwrap();
+                    assert!(
+                        role_allows_command(role, name),
+                        "{} index leaked {name}",
+                        role.as_str()
+                    );
+                    indexed.push(name.to_owned());
+                }
+                assert!(serde_json::to_string(&value).unwrap().len() <= 16 * 1024);
+                pages += 1;
+                cursor = value["nextCursor"].clone();
+                if cursor.is_null() || pages > 8 {
+                    break;
+                }
+            }
+            assert!(pages <= 8, "{} index pages bounded", role.as_str());
+            let mut expected_commands: Vec<String> = capability
+                .commands
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
+            expected_commands.sort();
+            indexed.sort();
+            assert_eq!(indexed, expected_commands, "{} index", role.as_str());
+
+            // Query recipes remain available with role guidance.
+            let query = reference_call(
+                &server,
+                json!({ "topic": "query", "kind": "summary" }),
+            )
+            .await;
+            assert_eq!(query.is_error, Some(false));
+            let query_value = query.structured_content.clone().unwrap();
+            assert_eq!(query_value["role"], role.as_str());
+            assert_eq!(query_value["roleGuidance"], role_guidance(role));
+
+            // Examples list filters to role-relevant validated batches.
+            let examples = reference_call(&server, json!({ "topic": "examples" })).await;
+            assert_eq!(examples.is_error, Some(false));
+            let examples_value = examples.structured_content.clone().unwrap();
+            assert_eq!(examples_value["role"], role.as_str());
+            let entries = examples_value["examples"].as_array().unwrap();
+            for entry in entries {
+                let types: Vec<&str> = entry["commandTypes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                assert!(types.iter().any(|name| role_allows_command(role, name)));
+                assert!(types.iter().all(|name| {
+                    role_allows_command(role, name)
+                        || crate::REFERENCE_ROLE_NEUTRAL_SETUP.contains(name)
+                }));
+            }
+            if !capability.authoring {
+                assert!(entries.is_empty(), "{} has no example authoring", role.as_str());
+            }
+
+            // Intent search only returns role-allowed tools/commands/recipes.
+            let intent = reference_call(
+                &server,
+                json!({ "topic": "intent", "intent": "paint a face" }),
+            )
+            .await;
+            assert_eq!(intent.is_error, Some(false));
+            let intent_value = intent.structured_content.clone().unwrap();
+            assert_eq!(intent_value["role"], role.as_str());
+            for row in intent_value["matches"].as_array().unwrap() {
+                if row["kind"] == "tool" {
+                    let tool = row["tool"].as_str().unwrap();
+                    assert!(role_allows_tool(role, tool), "{} leaked tool {tool}", role.as_str());
+                } else if row["kind"] == "command" {
+                    let command = row["command"].as_str().unwrap();
+                    assert!(
+                        role_allows_command(role, command),
+                        "{} leaked command {command}",
+                        role.as_str()
+                    );
+                } else if row["kind"] == "recipe" {
+                    let recipe = row["recipe"].as_str().unwrap();
+                    let entries = crate::reference_examples_entries();
+                    let entry = entries
+                        .iter()
+                        .find(|entry| entry["name"] == recipe)
+                        .expect("recipe exists");
+                    assert!(crate::reference_role_allows_example(role, entry));
+                }
+            }
+
+            // Primitives guidance filters compact wrappers.
+            let primitives =
+                reference_call(&server, json!({ "topic": "primitives" })).await;
+            assert_eq!(primitives.is_error, Some(false));
+            let primitives_value = primitives.structured_content.clone().unwrap();
+            assert_eq!(primitives_value["role"], role.as_str());
+            for wrapper in primitives_value["conventions"]["compactTools"]
+                .as_array()
+                .unwrap()
+            {
+                assert!(role_allows_tool(role, wrapper.as_str().unwrap()));
+            }
+            if !capability.authoring {
+                assert!(primitives_value["conventions"]["advancedFallback"].is_null());
+            }
+        }
+
+        for (role, command) in disallowed {
+            let server = compact_role_server(role);
+            let denied = reference_call(
+                &server,
+                json!({ "topic": "command", "name": command }),
+            )
+            .await;
+            assert_eq!(denied.is_error, Some(true), "{} {command}", role.as_str());
+            let value = denied.structured_content.clone().unwrap();
+            assert_eq!(value["code"], "role-not-allowed");
+            assert_eq!(value["role"], role.as_str());
+            assert_eq!(value["roleGuidance"], role_guidance(role));
+        }
+
+        // Surface examples include paint; animation excludes them.
+        let surface = compact_role_server(SpecialistRole::Surface);
+        let surface_examples =
+            reference_call(&surface, json!({ "topic": "examples" })).await;
+        let surface_value = surface_examples.structured_content.unwrap();
+        let names: Vec<&str> = surface_value["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        assert!(names.contains(&"painted-face"));
+        assert!(!names.contains(&"rotate-child-group"));
+        let paint = reference_call(
+            &surface,
+            json!({ "topic": "command", "name": "fill-face" }),
+        )
+        .await;
+        assert_eq!(paint.is_error, Some(false));
+        assert_eq!(paint.structured_content.unwrap()["role"], "surface");
+    }
+
+    #[test]
+    fn reviewer_and_director_metadata_advertise_bounded_capability_matrix() {
+        let matrix = capability_matrix_json();
+        let entries = matrix.as_array().unwrap();
+        assert_eq!(entries.len(), 6);
+        let roles: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, SPECIALIST_ROLE_NAMES);
+        for entry in entries {
+            let role = SpecialistRole::parse(entry["role"].as_str().unwrap()).unwrap();
+            assert_eq!(entry["allowedTools"], json!(role_capability(role).tools));
+            assert_eq!(
+                entry["allowedCommands"],
+                json!(role_capability(role).commands)
+            );
+            assert_eq!(entry["roleGuidance"], role_guidance(role));
+            assert!(entry.get("path").is_none());
+            assert!(!entry.to_string().contains('/'));
+        }
+        let reviewer = &entries[5];
+        assert_eq!(reviewer["readOnly"], true);
+        assert_eq!(reviewer["exportAuthorized"], false);
+        let director = &entries[0];
+        assert_eq!(director["exportAuthorized"], true);
+        assert_eq!(
+            director["exportAuthorization"],
+            SPECIALIST_EXPORT_AUTHORIZATION
+        );
     }
 }

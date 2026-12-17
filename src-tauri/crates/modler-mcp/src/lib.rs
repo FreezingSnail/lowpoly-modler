@@ -230,6 +230,74 @@ const REFERENCE_UNKNOWN_COMMAND: &str =
     "get_modeling_reference unknown command name; use the suggestion field when present";
 const REFERENCE_UNKNOWN_QUERY_KIND: &str =
     "get_modeling_reference unknown query kind; use the suggestion field when present";
+const REFERENCE_ROLE_DENIED: &str =
+    "get_modeling_reference item is outside the configured specialist role capability matrix; follow role, roleGuidance and the advertised index or metadata for allowed commands.";
+const REFERENCE_ROLE_NEUTRAL_SETUP: &[&str] = &[
+    "add-part",
+    "create-group",
+    "set-dimensions",
+    "transform-part",
+    "resize-part",
+    "place-on-face",
+    "fit-between",
+    "align-parts",
+    "transform-group",
+];
+
+fn reference_with_role_fields(
+    mut value: Value,
+    role: Option<specialist::SpecialistRole>,
+) -> Value {
+    if let Some(role) = role {
+        if let Some(map) = value.as_object_mut() {
+            map.insert("role".to_owned(), json!(role.as_str()));
+            map.insert(
+                "roleGuidance".to_owned(),
+                json!(specialist::role_guidance(role)),
+            );
+        }
+    }
+    value
+}
+
+fn reference_role_denied(
+    role: specialist::SpecialistRole,
+    topic: &str,
+) -> Value {
+    json!({
+        "ok": false,
+        "code": "role-not-allowed",
+        "topic": topic,
+        "catalogVersion": REFERENCE_CATALOG_VERSION,
+        "role": role.as_str(),
+        "roleGuidance": specialist::role_guidance(role),
+        "message": REFERENCE_ROLE_DENIED,
+    })
+}
+
+fn reference_role_allows_example(
+    role: specialist::SpecialistRole,
+    entry: &Value,
+) -> bool {
+    let capability = specialist::role_capability(role);
+    if capability.commands.is_empty() {
+        return false;
+    }
+    entry["commands"]
+        .as_array()
+        .is_some_and(|commands| {
+            commands.iter().any(|command| {
+                command["type"].as_str().is_some_and(|name| {
+                    capability.commands.contains(&name)
+                })
+            }) && commands.iter().all(|command| {
+                command["type"].as_str().is_some_and(|name| {
+                    capability.commands.contains(&name)
+                        || REFERENCE_ROLE_NEUTRAL_SETUP.contains(&name)
+                })
+            })
+        })
+}
 
 /// MCP protocol version this helper negotiates, as pinned by the stdio
 /// tests. Diagnostics request this version during `initialize`.
@@ -997,6 +1065,7 @@ fn load_catalog_for(profile: CatalogProfile) -> ToolCatalog {
 
 /// One row of the offline command index: canonical command name from the
 /// generated schema, its category, and a one-line purpose.
+#[derive(Clone)]
 struct ReferenceRow {
     name: String,
     category: &'static str,
@@ -1274,7 +1343,10 @@ fn reference_cursor_offset(
 /// [`REFERENCE_PAGE_MAX_ROWS`] rows and at most [`REFERENCE_PAGE_MAX_BYTES`]
 /// serialized UTF-8 bytes, splitting only between rows. Purely offline:
 /// every row comes from the embedded generated schema.
-fn modeling_reference_index(arguments: &Map<String, Value>) -> Result<Value, &'static str> {
+fn modeling_reference_index(
+    arguments: &Map<String, Value>,
+    role: Option<specialist::SpecialistRole>,
+) -> Result<Value, &'static str> {
     let keys_valid = arguments
         .keys()
         .all(|key| key == "topic" || key == "cursor")
@@ -1287,7 +1359,13 @@ fn modeling_reference_index(arguments: &Map<String, Value>) -> Result<Value, &'s
         return Err(REFERENCE_INVALID_ARGUMENTS);
     }
 
-    let rows = reference_index_rows();
+    let rows: Vec<ReferenceRow> = match role {
+        Some(role) => reference_index_rows()
+            .into_iter()
+            .filter(|row| specialist::role_allows_command(role, &row.name))
+            .collect(),
+        None => reference_index_rows(),
+    };
     let fingerprint = reference_fingerprint(&rows);
     let offset = match arguments.get("cursor") {
         None => 0,
@@ -1327,7 +1405,7 @@ fn modeling_reference_index(arguments: &Map<String, Value>) -> Result<Value, &'s
 
     let mut end = rows.len().min(offset + REFERENCE_PAGE_MAX_ROWS);
     loop {
-        let page = build_page(end);
+        let page = reference_with_role_fields(build_page(end), role);
         if compact_json(&page).len() <= REFERENCE_PAGE_MAX_BYTES || end - offset <= 1 {
             return Ok(page);
         }
@@ -3216,6 +3294,19 @@ fn reference_profile_tool_rows(profile: CatalogProfile) -> Vec<ReferenceToolRow>
         .collect()
 }
 
+fn reference_profile_tool_rows_for(
+    profile: CatalogProfile,
+    role: Option<specialist::SpecialistRole>,
+) -> Vec<ReferenceToolRow> {
+    match role {
+        Some(role) => reference_profile_tool_rows(profile)
+            .into_iter()
+            .filter(|row| specialist::role_allows_tool(role, &row.name))
+            .collect(),
+        None => reference_profile_tool_rows(profile),
+    }
+}
+
 fn reference_query_rows() -> Vec<ReferenceQueryRow> {
     let catalog: Value =
         serde_json::from_str(SCENE_TOOLS_SCHEMA).expect("checked-in scene tool catalog must parse");
@@ -3582,12 +3673,13 @@ fn reference_recipe_match_value(
 fn reference_tool_exact_lookup(
     name: &str,
     profile: CatalogProfile,
+    role: Option<specialist::SpecialistRole>,
 ) -> Option<(ReferenceToolRow, &'static ReferenceToolIntent, String)> {
     let normalized = reference_intent_normalize(name);
     if normalized.is_empty() {
         return None;
     }
-    for tool in reference_profile_tool_rows(profile) {
+    for tool in reference_profile_tool_rows_for(profile, role) {
         let Some(intent) = reference_tool_intent(&tool.name) else {
             continue;
         };
@@ -3637,12 +3729,41 @@ fn reference_query_exact_lookup(name: &str) -> Option<(ReferenceQueryRow, String
     None
 }
 
-fn reference_recipe_exact_lookup(name: &str) -> Option<(ReferenceRecipeRow, String)> {
+fn reference_recipe_rows_for(
+    role: Option<specialist::SpecialistRole>,
+) -> Vec<ReferenceRecipeRow> {
+    let Some(role) = role else {
+        return reference_recipe_rows();
+    };
+    let filtered: Vec<Value> = reference_examples_entries()
+        .into_iter()
+        .filter(|entry| reference_role_allows_example(role, entry))
+        .collect();
+    filtered
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry["name"].as_str()?.to_owned();
+            let title = entry["title"].as_str().unwrap_or(&name).to_owned();
+            let description = entry["description"].as_str().unwrap_or(&name);
+            let purpose = reference_purpose(description);
+            Some(ReferenceRecipeRow {
+                name,
+                title,
+                purpose,
+            })
+        })
+        .collect()
+}
+
+fn reference_recipe_exact_lookup(
+    name: &str,
+    role: Option<specialist::SpecialistRole>,
+) -> Option<(ReferenceRecipeRow, String)> {
     let normalized = reference_intent_normalize(name);
     if normalized.is_empty() {
         return None;
     }
-    for row in reference_recipe_rows() {
+    for row in reference_recipe_rows_for(role) {
         if reference_intent_normalize(&row.name) == normalized {
             let matched = row.name.clone();
             return Some((row, matched));
@@ -3655,12 +3776,21 @@ fn reference_recipe_exact_lookup(name: &str) -> Option<(ReferenceRecipeRow, Stri
     None
 }
 
-fn reference_command_exact_lookup(name: &str) -> Option<(String, String)> {
+fn reference_command_exact_lookup(
+    name: &str,
+    role: Option<specialist::SpecialistRole>,
+) -> Option<(String, String)> {
     let normalized = reference_intent_normalize(name);
     if normalized.is_empty() {
         return None;
     }
-    let rows = reference_index_rows();
+    let all_rows = reference_index_rows();
+    let rows: Vec<&ReferenceRow> = all_rows
+        .iter()
+        .filter(|row| {
+            role.is_none_or(|role| specialist::role_allows_command(role, &row.name))
+        })
+        .collect();
     if let Some(row) = rows
         .iter()
         .find(|row| reference_intent_normalize(&row.name) == normalized)
@@ -3700,13 +3830,14 @@ fn reference_wrong_kind_suggestion(
     name: &str,
     profile: CatalogProfile,
     source: &str,
+    role: Option<specialist::SpecialistRole>,
 ) -> Option<(&'static str, Value)> {
     let allow_tool = source != "tool";
     let allow_command = source != "command";
     let allow_query = source != "query";
     let allow_recipe = source != "examples";
     if allow_tool {
-        if let Some((tool, intent, matched)) = reference_tool_exact_lookup(name, profile) {
+        if let Some((tool, intent, matched)) = reference_tool_exact_lookup(name, profile, role) {
             return Some((
                 "tool",
                 reference_tool_match_value(&tool, intent, Some(matched)),
@@ -3714,7 +3845,7 @@ fn reference_wrong_kind_suggestion(
         }
     }
     if allow_command {
-        if let Some((canonical, matched)) = reference_command_exact_lookup(name) {
+        if let Some((canonical, matched)) = reference_command_exact_lookup(name, role) {
             return Some((
                 "command",
                 reference_command_suggestion_value(&canonical, &matched),
@@ -3730,7 +3861,7 @@ fn reference_wrong_kind_suggestion(
         }
     }
     if allow_recipe {
-        if let Some((row, matched)) = reference_recipe_exact_lookup(name) {
+        if let Some((row, matched)) = reference_recipe_exact_lookup(name, role) {
             return Some((
                 "recipe",
                 reference_recipe_match_value(&row, Some(matched)),
@@ -3745,13 +3876,16 @@ fn reference_attach_wrong_kind_fields(
     name: &str,
     profile: CatalogProfile,
     source: &str,
+    role: Option<specialist::SpecialistRole>,
 ) -> Value {
     let mut suggested_kind = Value::Null;
     let mut suggested_topic = Value::Null;
     let mut suggested_tool = Value::Null;
     let mut kind_suggestion = Value::Null;
     let mut next_call = Value::Null;
-    if let Some((kind, suggestion)) = reference_wrong_kind_suggestion(name, profile, source) {
+    if let Some((kind, suggestion)) =
+        reference_wrong_kind_suggestion(name, profile, source, role)
+    {
         suggested_kind = json!(kind);
         if let Some(topic) = suggestion.get("topic").and_then(Value::as_str) {
             suggested_topic = json!(topic);
@@ -3778,7 +3912,7 @@ fn reference_attach_wrong_kind_fields(
     response["suggestedTopic"] = suggested_topic;
     response["suggestedTool"] = suggested_tool;
     response["nextCall"] = next_call;
-    response
+    reference_with_role_fields(response, role)
 }
 
 fn reference_command_alias(name: &str) -> Option<&'static ReferenceCommandAlias> {
@@ -3825,6 +3959,7 @@ fn reference_command_prerequisites(command: &str) -> Vec<Value> {
 fn modeling_reference_intent(
     arguments: &Map<String, Value>,
     profile: CatalogProfile,
+    role: Option<specialist::SpecialistRole>,
 ) -> Result<Value, Value> {
     let invalid = || {
         json!({
@@ -3882,14 +4017,17 @@ fn modeling_reference_intent(
     };
 
     let build_response = |status: &str, matches: Vec<Value>| {
-        json!({
-            "ok": true,
-            "topic": REFERENCE_TOPIC_INTENT,
-            "catalogVersion": REFERENCE_CATALOG_VERSION,
-            "status": status,
-            "matches": matches,
-            "fallback": fallback(status),
-        })
+        reference_with_role_fields(
+            json!({
+                "ok": true,
+                "topic": REFERENCE_TOPIC_INTENT,
+                "catalogVersion": REFERENCE_CATALOG_VERSION,
+                "status": status,
+                "matches": matches,
+                "fallback": fallback(status),
+            }),
+            role,
+        )
     };
 
     if query_set.is_empty() {
@@ -3898,8 +4036,12 @@ fn modeling_reference_intent(
 
     let mut candidates: Vec<Candidate> = Vec::new();
 
-    // Tools from the active profile's embedded catalog (profile-filtered).
-    for (index, tool) in reference_profile_tool_rows(profile).iter().enumerate() {
+    // Tools from the active profile's embedded catalog (profile and role
+    // filtered).
+    for (index, tool) in reference_profile_tool_rows_for(profile, role)
+        .iter()
+        .enumerate()
+    {
         let Some(intent) = reference_tool_intent(&tool.name) else {
             continue;
         };
@@ -3924,8 +4066,19 @@ fn modeling_reference_intent(
     }
 
     // Curated command intents preserve their existing ranking and fields.
-    let command_rows = reference_index_rows();
+    let command_rows: Vec<ReferenceRow> = match role {
+        Some(role) => reference_index_rows()
+            .into_iter()
+            .filter(|row| specialist::role_allows_command(role, &row.name))
+            .collect(),
+        None => reference_index_rows(),
+    };
     for (index, entry) in REFERENCE_INTENTS.iter().enumerate() {
+        if role.is_some_and(|role| {
+            !specialist::role_allows_command(role, entry.command)
+        }) {
+            continue;
+        }
         let aliases: Vec<&str> = REFERENCE_COMMAND_ALIASES
             .iter()
             .filter(|alias| alias.canonical == entry.command)
@@ -4070,7 +4223,7 @@ fn modeling_reference_intent(
     }
 
     // Validated modeling-example recipes.
-    for (index, row) in reference_recipe_rows().iter().enumerate() {
+    for (index, row) in reference_recipe_rows_for(role).iter().enumerate() {
         let title = row.title.clone();
         let phrase_refs = [title.as_str()];
         let mut keyword_strings = reference_intent_content_tokens(&row.name);
@@ -4143,6 +4296,7 @@ fn modeling_reference_intent(
 fn modeling_reference_command(
     arguments: &Map<String, Value>,
     profile: CatalogProfile,
+    role: Option<specialist::SpecialistRole>,
 ) -> Result<Value, Value> {
     let invalid = || {
         json!({
@@ -4167,12 +4321,31 @@ fn modeling_reference_command(
         return Err(invalid());
     }
 
-    let rows = reference_index_rows();
+    let all_rows = reference_index_rows();
+    let rows: Vec<ReferenceRow> = match role {
+        Some(role) => all_rows
+            .iter()
+            .filter(|row| specialist::role_allows_command(role, &row.name))
+            .cloned()
+            .collect(),
+        None => all_rows.clone(),
+    };
+    let all_canonical: Vec<String> = all_rows.iter().map(|row| row.name.clone()).collect();
     let canonical: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
     let resolved_alias = if canonical.iter().any(|candidate| candidate == &name) {
         None
     } else {
-        reference_command_alias(&name).filter(|alias| {
+        let alias = reference_command_alias(&name).filter(|alias| {
+            all_canonical
+                .iter()
+                .any(|candidate| candidate == alias.canonical)
+        });
+        if let (Some(role), Some(alias)) = (role, alias) {
+            if !specialist::role_allows_command(role, alias.canonical) {
+                return Err(reference_role_denied(role, REFERENCE_TOPIC_COMMAND));
+            }
+        }
+        alias.filter(|alias| {
             canonical
                 .iter()
                 .any(|candidate| candidate == alias.canonical)
@@ -4181,6 +4354,17 @@ fn modeling_reference_command(
     let canonical_name = resolved_alias
         .map(|alias| alias.canonical.to_owned())
         .unwrap_or_else(|| name.clone());
+    if all_canonical
+        .iter()
+        .any(|candidate| candidate == &canonical_name)
+        && !canonical
+            .iter()
+            .any(|candidate| candidate == &canonical_name)
+    {
+        if let Some(role) = role {
+            return Err(reference_role_denied(role, REFERENCE_TOPIC_COMMAND));
+        }
+    }
     if !canonical
         .iter()
         .any(|candidate| candidate == &canonical_name)
@@ -4201,6 +4385,7 @@ fn modeling_reference_command(
             &name,
             profile,
             "command",
+            role,
         ));
     }
     let row = rows
@@ -4230,20 +4415,23 @@ fn modeling_reference_command(
         }),
         None => Value::Null,
     };
-    Ok(json!({
-        "ok": true,
-        "topic": REFERENCE_TOPIC_COMMAND,
-        "catalogVersion": REFERENCE_CATALOG_VERSION,
-        "name": row.name,
-        "category": row.category,
-        "purpose": row.purpose,
-        "variants": variants,
-        "defaults": defaults,
-        "definitions": Value::Object(definitions),
-        "related": related,
-        "alias": alias,
-        "prerequisites": prerequisites,
-    }))
+    Ok(reference_with_role_fields(
+        json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_COMMAND,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "name": row.name,
+            "category": row.category,
+            "purpose": row.purpose,
+            "variants": variants,
+            "defaults": defaults,
+            "definitions": Value::Object(definitions),
+            "related": related,
+            "alias": alias,
+            "prerequisites": prerequisites,
+        }),
+        role,
+    ))
 }
 
 fn reference_round6(value: f64) -> f64 {
@@ -4482,7 +4670,10 @@ fn reference_primitive_axis_orientation(kind: &str) -> (Option<&'static str>, &'
 /// derived from constructed native vertices, axis/orientation, face
 /// names and UV orientation, plus project transform conventions.
 /// Offline and bounded; invalid shapes never echo request text.
-fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value, Value> {
+fn modeling_reference_primitives(
+    arguments: &Map<String, Value>,
+    role: Option<specialist::SpecialistRole>,
+) -> Result<Value, Value> {
     let invalid = || {
         json!({
             "code": "invalid-arguments",
@@ -4553,28 +4744,48 @@ fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value
         })
         .collect();
 
-    Ok(json!({
-        "ok": true,
-        "topic": REFERENCE_TOPIC_PRIMITIVES,
-        "catalogVersion": REFERENCE_CATALOG_VERSION,
-        "conventions": {
-            "units": "meters",
-            "up": "+Y",
-            "front": "+Z",
-            "quaternionOrder": "XYZW",
-            "pivot": {
-                "default": { "x": 0, "y": 0, "z": 0 },
-                "semantics": "position is the pivot location in parent space; world transform is T(position) * R * S * T(-pivot)",
+    let mut compact_tools: Vec<&str> = vec![
+        "create_part",
+        "assemble",
+        "repeat",
+        "style_parts",
+        "build_assembly",
+        "render_preview",
+        "inspect_object",
+        "review_model",
+    ];
+    if let Some(role) = role {
+        compact_tools.retain(|name| specialist::role_allows_tool(role, name));
+    }
+    let advanced_fallback = match role {
+        Some(role) if !specialist::role_allows_tool(role, APPLY_EDITS) => Value::Null,
+        _ => json!("apply_edits"),
+    };
+    Ok(reference_with_role_fields(
+        json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_PRIMITIVES,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "conventions": {
+                "units": "meters",
+                "up": "+Y",
+                "front": "+Z",
+                "quaternionOrder": "XYZW",
+                "pivot": {
+                    "default": { "x": 0, "y": 0, "z": 0 },
+                    "semantics": "position is the pivot location in parent space; world transform is T(position) * R * S * T(-pivot)",
+                },
+                "frameRateFps": 24,
+                "uv": { "origin": "upper-left", "u": "right", "v": "down" },
+                "winding": "counter-clockwise as seen from outside the solid",
+                "compactTools": compact_tools,
+                "advancedFallback": advanced_fallback,
             },
-            "frameRateFps": 24,
-            "uv": { "origin": "upper-left", "u": "right", "v": "down" },
-            "winding": "counter-clockwise as seen from outside the solid",
-            "compactTools": ["create_part", "assemble", "repeat", "style_parts", "build_assembly", "render_preview", "inspect_object", "review_model"],
-            "advancedFallback": "apply_edits",
-        },
-        "primitives": primitives,
-        "total": primitives.len(),
-    }))
+            "primitives": primitives,
+            "total": primitives.len(),
+        }),
+        role,
+    ))
 }
 
 /// Result field lists for every advertised inspection recipe, matching the
@@ -5347,6 +5558,7 @@ fn reference_query_conventions() -> Value {
 fn modeling_reference_query(
     arguments: &Map<String, Value>,
     profile: CatalogProfile,
+    role: Option<specialist::SpecialistRole>,
 ) -> Result<Value, Value> {
     let invalid = || {
         json!({
@@ -5462,6 +5674,7 @@ fn modeling_reference_query(
                 &kind,
                 profile,
                 "query",
+                role,
             ));
         };
         let Some(meta) = reference_query_meta(&kind) else {
@@ -5478,6 +5691,7 @@ fn modeling_reference_query(
                 &kind,
                 profile,
                 "query",
+                role,
             ));
         };
         let Some(properties) = variant["properties"].as_object() else {
@@ -5527,27 +5741,30 @@ fn modeling_reference_query(
         let Some(example) = reference_query_example(&kind, examples, &meta) else {
             return Err(invalid());
         };
-        return Ok(json!({
-            "ok": true,
-            "topic": REFERENCE_TOPIC_QUERY,
-            "catalogVersion": REFERENCE_CATALOG_VERSION,
-            "kind": kind,
-            "title": meta.title,
-            "summary": summary,
-            "required": required,
-            "optional": optional,
-            "fields": Value::Object(fields),
-            "definitions": Value::Object(definitions),
-            "projection": projection,
-            "resultFields": reference_query_result_fields(&kind),
-            "rules": {
-                "units": meta.units,
-                "scope": meta.scope,
-                "continuation": meta.continuation,
-                "notes": meta.notes,
-            },
-            "example": example,
-        }));
+        return Ok(reference_with_role_fields(
+            json!({
+                "ok": true,
+                "topic": REFERENCE_TOPIC_QUERY,
+                "catalogVersion": REFERENCE_CATALOG_VERSION,
+                "kind": kind,
+                "title": meta.title,
+                "summary": summary,
+                "required": required,
+                "optional": optional,
+                "fields": Value::Object(fields),
+                "definitions": Value::Object(definitions),
+                "projection": projection,
+                "resultFields": reference_query_result_fields(&kind),
+                "rules": {
+                    "units": meta.units,
+                    "scope": meta.scope,
+                    "continuation": meta.continuation,
+                    "notes": meta.notes,
+                },
+                "example": example,
+            }),
+            role,
+        ));
     }
 
     // Discovery mode: `{topic:"query"}` or `{topic:"query", cursor}`.
@@ -5613,25 +5830,28 @@ fn modeling_reference_query(
         } else {
             Value::Null
         };
-        json!({
-            "ok": true,
-            "topic": REFERENCE_TOPIC_QUERY,
-            "catalogVersion": REFERENCE_CATALOG_VERSION,
-            "total": rows.len(),
-            "kindCount": rows.len(),
-            "availableKinds": available_kinds,
-            "conventions": reference_query_conventions(),
-            "cursorScope": {
-                "cursor": {
-                    "required": cursor_required,
-                    "fields": cursor_fields,
+        reference_with_role_fields(
+            json!({
+                "ok": true,
+                "topic": REFERENCE_TOPIC_QUERY,
+                "catalogVersion": REFERENCE_CATALOG_VERSION,
+                "total": rows.len(),
+                "kindCount": rows.len(),
+                "availableKinds": available_kinds,
+                "conventions": reference_query_conventions(),
+                "cursorScope": {
+                    "cursor": {
+                        "required": cursor_required,
+                        "fields": cursor_fields,
+                    },
+                    "scopeFields": scope_fields,
+                    "note": "Query cursors are separate from discovery cursors. For list recipes, reuse the returned nextCursor verbatim as cursor with the same query kind and scope; cursors are pinned to the revision they were minted at. There is no limit field: page size is server-bounded (at most 64 rows and 4000 UTF-8 bytes). Pass a discovery nextCursor as cursor with topic=query and no kind.",
                 },
-                "scopeFields": scope_fields,
-                "note": "Query cursors are separate from discovery cursors. For list recipes, reuse the returned nextCursor verbatim as cursor with the same query kind and scope; cursors are pinned to the revision they were minted at. There is no limit field: page size is server-bounded (at most 64 rows and 4000 UTF-8 bytes). Pass a discovery nextCursor as cursor with topic=query and no kind.",
-            },
-            "recipes": page_rows,
-            "nextCursor": next_cursor,
-        })
+                "recipes": page_rows,
+                "nextCursor": next_cursor,
+            }),
+            role,
+        )
     };
     let mut end = rows.len().min(offset + REFERENCE_QUERY_DISCOVERY_PAGE_ROWS);
     loop {
@@ -5670,6 +5890,7 @@ fn reference_examples_usage() -> Value {
 fn modeling_reference_examples(
     arguments: &Map<String, Value>,
     profile: CatalogProfile,
+    role: Option<specialist::SpecialistRole>,
 ) -> Result<Value, Value> {
     let invalid = || {
         json!({
@@ -5685,7 +5906,15 @@ fn modeling_reference_examples(
     if !keys_valid {
         return Err(invalid());
     }
-    let entries = reference_examples_entries();
+    let all_entries = reference_examples_entries();
+    let entries: Vec<Value> = match role {
+        Some(role) => all_entries
+            .iter()
+            .filter(|entry| reference_role_allows_example(role, entry))
+            .cloned()
+            .collect(),
+        None => all_entries,
+    };
     let names: Vec<String> = entries
         .iter()
         .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
@@ -5719,20 +5948,32 @@ fn modeling_reference_examples(
                 })
             })
             .collect();
-        return Ok(json!({
-            "ok": true,
-            "topic": REFERENCE_TOPIC_EXAMPLES,
-            "catalogVersion": REFERENCE_CATALOG_VERSION,
-            "usage": reference_examples_usage(),
-            "total": examples.len(),
-            "examples": examples,
-        }));
+        return Ok(reference_with_role_fields(
+            json!({
+                "ok": true,
+                "topic": REFERENCE_TOPIC_EXAMPLES,
+                "catalogVersion": REFERENCE_CATALOG_VERSION,
+                "usage": reference_examples_usage(),
+                "total": examples.len(),
+                "examples": examples,
+            }),
+            role,
+        ));
     };
 
     let Some(entry) = entries
         .iter()
         .find(|entry| entry["name"].as_str() == Some(name.as_str()))
     else {
+        let full_entries = reference_examples_entries();
+        let exists_in_full = full_entries
+            .iter()
+            .any(|entry| entry["name"].as_str() == Some(name.as_str()));
+        if exists_in_full {
+            if let Some(role) = role {
+                return Err(reference_role_denied(role, REFERENCE_TOPIC_EXAMPLES));
+            }
+        }
         let suggestion = reference_nearest_command(&name, &names)
             .map(Value::String)
             .unwrap_or(Value::Null);
@@ -5749,23 +5990,27 @@ fn modeling_reference_examples(
             &name,
             profile,
             "examples",
+            role,
         ));
     };
 
-    Ok(json!({
-        "ok": true,
-        "topic": REFERENCE_TOPIC_EXAMPLES,
-        "catalogVersion": REFERENCE_CATALOG_VERSION,
-        "usage": reference_examples_usage(),
-        "name": entry["name"],
-        "title": entry["title"],
-        "description": entry["description"],
-        "batch": {
-            "dslVersion": 1,
-            "baseRevision": 0,
-            "commands": entry["commands"],
-        },
-    }))
+    Ok(reference_with_role_fields(
+        json!({
+            "ok": true,
+            "topic": REFERENCE_TOPIC_EXAMPLES,
+            "catalogVersion": REFERENCE_CATALOG_VERSION,
+            "usage": reference_examples_usage(),
+            "name": entry["name"],
+            "title": entry["title"],
+            "description": entry["description"],
+            "batch": {
+                "dslVersion": 1,
+                "baseRevision": 0,
+                "commands": entry["commands"],
+            },
+        }),
+        role,
+    ))
 }
 
 /// MCP server implementation backed by one [`SceneTransport`].
@@ -5799,13 +6044,34 @@ impl SceneServer {
 
     /// Enable the opt-in host-owned specialist workflow. This appends three
     /// bounded tools at runtime without changing the embedded full/compact
-    /// catalogs, fingerprints or unconfigured instructions.
+    /// catalogs, fingerprints or unconfigured instructions. When a role is
+    /// configured on the compact profile, the compact base catalog is filtered
+    /// to that role's capability matrix before the three tools are appended.
     pub fn with_specialist(mut self, host: Arc<specialist::SpecialistHost>) -> Self {
         if self.specialist.is_none() {
+            if self.catalog_profile == CatalogProfile::Compact {
+                if let Some(role) = host.configured_role() {
+                    self.tools
+                        .retain(|tool| specialist::role_allows_tool(role, tool.name.as_ref()));
+                    for tool in &mut self.tools {
+                        specialist::apply_role_to_tool(tool, role);
+                    }
+                }
+            }
             self.tools.extend(specialist::opt_in_tools());
         }
         self.specialist = Some(host);
         self
+    }
+
+    /// Configured role filter active for this compact server instance.
+    fn role_filter(&self) -> Option<specialist::SpecialistRole> {
+        if self.catalog_profile != CatalogProfile::Compact {
+            return None;
+        }
+        self.specialist
+            .as_ref()
+            .and_then(|host| host.configured_role())
     }
 
     /// Dispatch one tool call without going through MCP framing.
@@ -5886,12 +6152,13 @@ impl SceneServer {
     }
 
     fn modeling_reference_value(&self, arguments: JsonObject) -> CallToolResult {
+        let role = self.role_filter();
         let is_command = matches!(
             arguments.get("topic"),
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_COMMAND
         );
         if is_command {
-            return match modeling_reference_command(&arguments, self.catalog_profile) {
+            return match modeling_reference_command(&arguments, self.catalog_profile, role) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -5901,7 +6168,7 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_PRIMITIVES
         );
         if is_primitives {
-            return match modeling_reference_primitives(&arguments) {
+            return match modeling_reference_primitives(&arguments, role) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -5911,7 +6178,7 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_QUERY
         );
         if is_query {
-            return match modeling_reference_query(&arguments, self.catalog_profile) {
+            return match modeling_reference_query(&arguments, self.catalog_profile, role) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -5921,7 +6188,7 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_EXAMPLES
         );
         if is_examples {
-            return match modeling_reference_examples(&arguments, self.catalog_profile) {
+            return match modeling_reference_examples(&arguments, self.catalog_profile, role) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -5931,12 +6198,12 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_INTENT
         );
         if is_intent {
-            return match modeling_reference_intent(&arguments, self.catalog_profile) {
+            return match modeling_reference_intent(&arguments, self.catalog_profile, role) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
         }
-        match modeling_reference_index(&arguments) {
+        match modeling_reference_index(&arguments, role) {
             Ok(value) => tool_result(value, false),
             Err(message) => tool_error("invalid-arguments", message),
         }
@@ -7370,17 +7637,28 @@ impl ServerHandler for SceneServer {
             serde_json::to_value(embedded_build_identity_for(self.catalog_profile))
                 .expect("build identity serializes to JSON"),
         );
+        if let Some(host) = &self.specialist {
+            meta.insert(
+                specialist::SPECIALIST_META_KEY.to_owned(),
+                specialist::metadata_json(host, self.catalog_profile),
+            );
+        }
         let base_instructions = match self.catalog_profile {
             CatalogProfile::Full => SERVER_INSTRUCTIONS,
             CatalogProfile::Compact => COMPACT_SERVER_INSTRUCTIONS,
         };
-        let instructions = if self.specialist.is_some() {
-            format!(
-                "{base_instructions}{}",
-                specialist::SERVER_INSTRUCTIONS_SUFFIX
-            )
-        } else {
-            base_instructions.to_owned()
+        let instructions = match &self.specialist {
+            Some(host) => {
+                let mut text = format!(
+                    "{base_instructions}{}",
+                    specialist::SERVER_INSTRUCTIONS_SUFFIX
+                );
+                if let Some(role) = host.configured_role() {
+                    text.push_str(&specialist::server_role_instruction_note(role));
+                }
+                text
+            }
+            None => base_instructions.to_owned(),
         };
         let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(

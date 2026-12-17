@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::specialist::{self, SpecialistRole, SPECIALIST_META_KEY};
 use crate::{
     BuildIdentity, CatalogProfile, APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA,
     BUILD_IDENTITY_META_KEY, COMPACT_TOOLS_SCHEMA, DEFAULT_CATALOG_PROFILE,
@@ -380,6 +381,43 @@ fn catalog_tool_names(catalog: &Value) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// One validated role entry of the advertised specialist capability matrix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecialistRoleMatrix {
+    pub role: String,
+    pub read_only: bool,
+    pub authoring: bool,
+    pub export_authorized: bool,
+    pub export_authorization: Option<String>,
+    pub allowed_tools: Vec<String>,
+    pub allowed_commands: Vec<String>,
+    pub authoring_paths: Vec<String>,
+    pub role_guidance: String,
+}
+
+/// Validated bounded specialist metadata advertised in initialize `_meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecialistReport {
+    pub version: u32,
+    pub role: String,
+    pub role_configured: bool,
+    pub active_role: String,
+    pub catalog_profile: String,
+    pub catalog_filtered: bool,
+    pub read_only: bool,
+    pub authoring: bool,
+    pub export_authorized: bool,
+    pub export_authorization: Option<String>,
+    pub allowed_tools: Vec<String>,
+    pub allowed_commands: Vec<String>,
+    pub specialist_tools: Vec<String>,
+    pub authoring_paths: Vec<String>,
+    pub role_guidance: String,
+    pub capability_matrix: Vec<SpecialistRoleMatrix>,
+}
+
 /// Host-reported comparison, kept strictly separate from helper findings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -445,6 +483,8 @@ pub struct DiagnosticReport {
     pub remediation: Option<Remediation>,
     /// Host-reported comparison; `None` when no host list was provided.
     pub host: Option<HostComparison>,
+    /// Validated opt-in specialist role/capability metadata, when published.
+    pub specialist: Option<SpecialistReport>,
 }
 
 impl DiagnosticReport {
@@ -944,6 +984,252 @@ fn observe_build_identity(init: &Value) -> IdentityObservation {
     })
 }
 
+enum SpecialistObservation {
+    Missing,
+    Present(SpecialistReport),
+    Malformed,
+}
+
+fn parse_bounded_string_list(value: &Value, max_items: usize) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    if items.len() > max_items {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item.as_str()?;
+        if text.is_empty()
+            || text.len() > 128
+            || text.chars().any(|ch| ch.is_control())
+            || !seen.insert(text.to_owned())
+        {
+            return None;
+        }
+        parsed.push(text.to_owned());
+    }
+    Some(parsed)
+}
+
+fn expected_role_matrix(capability: &specialist::RoleCapability) -> SpecialistRoleMatrix {
+    SpecialistRoleMatrix {
+        role: capability.role.as_str().to_owned(),
+        read_only: capability.read_only,
+        authoring: capability.authoring,
+        export_authorized: capability.export_authorized,
+        export_authorization: capability
+            .export_authorized
+            .then(|| specialist::SPECIALIST_EXPORT_AUTHORIZATION.to_owned()),
+        allowed_tools: capability
+            .tools
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+        allowed_commands: capability
+            .commands
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+        authoring_paths: capability
+            .authoring_paths
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+        role_guidance: specialist::role_guidance(capability.role).to_owned(),
+    }
+}
+
+fn parse_role_matrix(value: &Value) -> Option<SpecialistRoleMatrix> {
+    let object = value.as_object()?;
+    if object.len() != 9 {
+        return None;
+    }
+    let role_text = object.get("role")?.as_str()?;
+    let role = SpecialistRole::parse(role_text)?;
+    let capability = specialist::role_capability(role);
+    let parsed = SpecialistRoleMatrix {
+        role: role_text.to_owned(),
+        read_only: object.get("readOnly")?.as_bool()?,
+        authoring: object.get("authoring")?.as_bool()?,
+        export_authorized: object.get("exportAuthorized")?.as_bool()?,
+        export_authorization: match object.get("exportAuthorization")? {
+            Value::Null => None,
+            Value::String(text) if text == specialist::SPECIALIST_EXPORT_AUTHORIZATION => {
+                Some(text.clone())
+            }
+            _ => return None,
+        },
+        allowed_tools: parse_bounded_string_list(object.get("allowedTools")?, 64)?,
+        allowed_commands: parse_bounded_string_list(object.get("allowedCommands")?, 200)?,
+        authoring_paths: parse_bounded_string_list(object.get("authoringPaths")?, 32)?,
+        role_guidance: object.get("roleGuidance")?.as_str()?.to_owned(),
+    };
+    (parsed == expected_role_matrix(capability)).then_some(parsed)
+}
+
+/// Read the opt-in specialist metadata without echoing arbitrary helper
+/// strings: only exact bounded values matching the crate capability matrix
+/// are retained.
+fn observe_specialist_metadata(
+    init: &Value,
+    profile: CatalogProfile,
+) -> SpecialistObservation {
+    let Some(meta) = init.get("_meta").and_then(Value::as_object) else {
+        return SpecialistObservation::Missing;
+    };
+    let Some(raw) = meta.get(SPECIALIST_META_KEY) else {
+        return SpecialistObservation::Missing;
+    };
+    let Some(object) = raw.as_object() else {
+        return SpecialistObservation::Malformed;
+    };
+    if object.len() != 16 {
+        return SpecialistObservation::Malformed;
+    }
+    let Some(version) = object.get("version").and_then(Value::as_u64) else {
+        return SpecialistObservation::Malformed;
+    };
+    if version != u64::from(specialist::SPECIALIST_CONFIG_VERSION) {
+        return SpecialistObservation::Malformed;
+    }
+    let Some(role_text) = object.get("role").and_then(Value::as_str) else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(role) = SpecialistRole::parse(role_text) else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(active_role_text) = object.get("activeRole").and_then(Value::as_str) else {
+        return SpecialistObservation::Malformed;
+    };
+    if SpecialistRole::parse(active_role_text).is_none() {
+        return SpecialistObservation::Malformed;
+    }
+    let Some(role_configured) = object.get("roleConfigured").and_then(Value::as_bool) else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(catalog_profile_text) =
+        object.get("catalogProfile").and_then(Value::as_str)
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(catalog_profile) = CatalogProfile::parse(catalog_profile_text) else {
+        return SpecialistObservation::Malformed;
+    };
+    if catalog_profile != profile {
+        return SpecialistObservation::Malformed;
+    }
+    let Some(catalog_filtered) = object.get("catalogFiltered").and_then(Value::as_bool)
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let expected_filtered = role_configured && profile == CatalogProfile::Compact;
+    if catalog_filtered != expected_filtered {
+        return SpecialistObservation::Malformed;
+    }
+    if !role_configured && role_text != active_role_text {
+        return SpecialistObservation::Malformed;
+    }
+    let capability = specialist::role_capability(role);
+    let Some(read_only) = object.get("readOnly").and_then(Value::as_bool) else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(authoring) = object.get("authoring").and_then(Value::as_bool) else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(export_authorized) =
+        object.get("exportAuthorized").and_then(Value::as_bool)
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let export_authorization = match object.get("exportAuthorization") {
+        Some(Value::Null) => None,
+        Some(Value::String(text))
+            if text == specialist::SPECIALIST_EXPORT_AUTHORIZATION =>
+        {
+            Some(text.clone())
+        }
+        _ => return SpecialistObservation::Malformed,
+    };
+    let Some(allowed_tools) =
+        object.get("allowedTools").and_then(|value| parse_bounded_string_list(value, 64))
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(allowed_commands) = object
+        .get("allowedCommands")
+        .and_then(|value| parse_bounded_string_list(value, 200))
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(specialist_tools) = object
+        .get("specialistTools")
+        .and_then(|value| parse_bounded_string_list(value, 8))
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(authoring_paths) = object
+        .get("authoringPaths")
+        .and_then(|value| parse_bounded_string_list(value, 32))
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(role_guidance) = object.get("roleGuidance").and_then(Value::as_str) else {
+        return SpecialistObservation::Malformed;
+    };
+    let Some(matrix_values) = object.get("capabilityMatrix").and_then(Value::as_array)
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    if matrix_values.len() != specialist::role_capabilities().len() {
+        return SpecialistObservation::Malformed;
+    }
+    let Some(capability_matrix) = matrix_values
+        .iter()
+        .map(parse_role_matrix)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return SpecialistObservation::Malformed;
+    };
+    let expected = expected_role_matrix(capability);
+    let parsed = SpecialistReport {
+        version: version as u32,
+        role: role_text.to_owned(),
+        role_configured,
+        active_role: active_role_text.to_owned(),
+        catalog_profile: catalog_profile_text.to_owned(),
+        catalog_filtered,
+        read_only,
+        authoring,
+        export_authorized,
+        export_authorization,
+        allowed_tools,
+        allowed_commands,
+        specialist_tools,
+        authoring_paths,
+        role_guidance: role_guidance.to_owned(),
+        capability_matrix,
+    };
+    let valid = parsed.read_only == expected.read_only
+        && parsed.authoring == expected.authoring
+        && parsed.export_authorized == expected.export_authorized
+        && parsed.export_authorization == expected.export_authorization
+        && parsed.allowed_tools == expected.allowed_tools
+        && parsed.allowed_commands == expected.allowed_commands
+        && parsed.specialist_tools == specialist::SPECIALIST_TOOL_NAMES
+        && parsed.authoring_paths == expected.authoring_paths
+        && parsed.role_guidance == expected.role_guidance
+        && parsed.capability_matrix
+            == specialist::role_capabilities()
+                .iter()
+                .map(expected_role_matrix)
+                .collect::<Vec<_>>();
+    if valid {
+        SpecialistObservation::Present(parsed)
+    } else {
+        SpecialistObservation::Malformed
+    }
+}
+
 /// Spawn `helper`, run initialize + paginated tools/list, and build the
 /// report. The child is always reaped before this returns (success or
 /// failure).
@@ -1170,6 +1456,7 @@ fn run_handshake(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let identity_observation = observe_build_identity(&init);
+    let specialist_observation = observe_specialist_metadata(&init, opts.catalog_profile);
 
     write_frame(
         &mut stdin,
@@ -1238,52 +1525,137 @@ fn run_handshake(
 
     // Stdin stays open for reap()'s graceful close; report from here.
     drop(stdin);
-    let expected: BTreeSet<String> = contract.tool_names.iter().cloned().collect();
-    let expected_fp = schema_fingerprint(&contract.apply_edits_schema);
-    let expected_capabilities = extract_capabilities(&contract.apply_edits_schema);
+    let mut specialist_report: Option<SpecialistReport> = None;
+    let mut specialist_mismatches: Vec<CapabilityMismatch> = Vec::new();
+    match specialist_observation {
+        SpecialistObservation::Missing => {}
+        SpecialistObservation::Malformed => specialist_mismatches.push(CapabilityMismatch {
+            kind: "invalid-specialist-metadata".to_owned(),
+            target: format!("initialize._meta.{SPECIALIST_META_KEY}"),
+            field: None,
+            expected: "valid bounded role capability metadata".to_owned(),
+            actual: "malformed".to_owned(),
+        }),
+        SpecialistObservation::Present(report) => specialist_report = Some(report),
+    }
+
+    let mut expected: BTreeSet<String> = contract.tool_names.iter().cloned().collect();
+    let mut expected_apply_schema = contract.apply_edits_schema.clone();
+    let mut expected_has_apply = expected.contains(APPLY_EDITS);
+    let role_filtered = specialist_report
+        .as_ref()
+        .is_some_and(|report| report.catalog_filtered);
+    if role_filtered {
+        let report = specialist_report
+            .as_ref()
+            .expect("filtered specialist report is present");
+        let role = SpecialistRole::parse(&report.role)
+            .expect("validated specialist role parses");
+        expected = contract
+            .catalog_profile
+            .tool_names()
+            .iter()
+            .filter(|name| specialist::role_allows_tool(role, name))
+            .map(|name| (*name).to_owned())
+            .collect();
+        expected_has_apply = expected.contains(APPLY_EDITS);
+        if expected_has_apply {
+            specialist::apply_role_to_compact_schema(
+                APPLY_EDITS,
+                &mut expected_apply_schema,
+                role,
+            );
+        }
+    }
+    let expected_fp = schema_fingerprint(&expected_apply_schema);
+    let expected_capabilities = if expected_has_apply {
+        extract_capabilities(&expected_apply_schema)
+    } else {
+        CatalogCapabilities {
+            command_count: 0,
+            command_types: Vec::new(),
+            part_id_commands: Vec::new(),
+            shape_values: Vec::new(),
+        }
+    };
     let (schema_status, advertised_fp, advertised_capabilities, mut mismatches, mut truncated) =
-        match &advertised_apply_schema {
-            // Tool advertised but carried no inputSchema object: drift, not missing.
-            Some(schema) => {
-                let fp = schema_fingerprint(schema);
-                let (mut mismatches, mut truncated) =
-                    compare_capabilities(&contract.apply_edits_schema, schema);
-                if mismatches.is_empty() && fp != expected_fp {
-                    if let Some((path, expected_value, advertised_value)) =
-                        first_difference(&contract.apply_edits_schema, schema, "inputSchema")
-                    {
-                        mismatches.push(CapabilityMismatch {
-                            kind: "schema-path".to_owned(),
-                            target: path,
-                            field: None,
-                            expected: bounded_value(&expected_value),
-                            actual: bounded_value(&advertised_value),
-                        });
+        if expected_has_apply {
+            match &advertised_apply_schema {
+                // Tool advertised but carried no inputSchema object: drift, not missing.
+                Some(schema) => {
+                    let fp = schema_fingerprint(schema);
+                    let (mut mismatches, mut truncated) =
+                        compare_capabilities(&expected_apply_schema, schema);
+                    if mismatches.is_empty() && fp != expected_fp {
+                        if let Some((path, expected_value, advertised_value)) =
+                            first_difference(&expected_apply_schema, schema, "inputSchema")
+                        {
+                            mismatches.push(CapabilityMismatch {
+                                kind: "schema-path".to_owned(),
+                                target: path,
+                                field: None,
+                                expected: bounded_value(&expected_value),
+                                actual: bounded_value(&advertised_value),
+                            });
+                        }
                     }
+                    truncated |= mismatches.len() > MAX_MISMATCHES;
+                    mismatches.truncate(MAX_MISMATCHES);
+                    let status = if fp == expected_fp { "match" } else { "drift" };
+                    (
+                        status.to_owned(),
+                        Some(fp),
+                        Some(extract_capabilities(schema)),
+                        mismatches,
+                        truncated,
+                    )
                 }
-                truncated |= mismatches.len() > MAX_MISMATCHES;
-                mismatches.truncate(MAX_MISMATCHES);
-                let status = if fp == expected_fp { "match" } else { "drift" };
-                (
-                    status.to_owned(),
-                    Some(fp),
+                None if advertised.contains(APPLY_EDITS) => {
+                    ("drift".to_owned(), None, None, Vec::new(), false)
+                }
+                None => (
+                    "missing-apply_edits".to_owned(),
+                    None,
+                    None,
+                    Vec::new(),
+                    false,
+                ),
+            }
+        } else {
+            match &advertised_apply_schema {
+                Some(schema) => (
+                    "drift".to_owned(),
+                    Some(schema_fingerprint(schema)),
                     Some(extract_capabilities(schema)),
-                    mismatches,
-                    truncated,
-                )
+                    Vec::new(),
+                    false,
+                ),
+                None if advertised.contains(APPLY_EDITS) => {
+                    ("drift".to_owned(), None, None, Vec::new(), false)
+                }
+                None => ("not-applicable".to_owned(), None, None, Vec::new(), false),
             }
-            None if advertised.contains(APPLY_EDITS) => {
-                ("drift".to_owned(), None, None, Vec::new(), false)
-            }
-            None => (
-                "missing-apply_edits".to_owned(),
-                None,
-                None,
-                Vec::new(),
-                false,
-            ),
         };
+    if !specialist_mismatches.is_empty() {
+        mismatches.splice(0..0, specialist_mismatches);
+        truncated |= mismatches.len() > MAX_MISMATCHES;
+        mismatches.truncate(MAX_MISMATCHES);
+    }
     let missing_tools = set_diff(&expected, &advertised);
+    let extra_tools = set_diff(&advertised, &expected);
+    if role_filtered {
+        for tool in &extra_tools {
+            if !specialist::SPECIALIST_TOOL_NAMES.contains(&tool.as_str()) {
+                mismatches.push(CapabilityMismatch {
+                    kind: "role-tool-not-allowed".to_owned(),
+                    target: tool.clone(),
+                    field: None,
+                    expected: "absent for configured role".to_owned(),
+                    actual: "present".to_owned(),
+                });
+            }
+        }
+    }
     let expected_catalog_fingerprint = contract.catalog_fingerprint.clone();
     let expected_catalog_profile = contract.catalog_profile.as_str().to_owned();
     let (helper_build_identity, identity_status, identity_diagnostic) = match identity_observation {
@@ -1379,8 +1751,13 @@ fn run_handshake(
     truncated |= mismatches.len() > MAX_MISMATCHES;
     mismatches.truncate(MAX_MISMATCHES);
     let identity_compatible = identity_status != "drift" && identity_status != "malformed";
+    let schema_compatible = if expected_has_apply {
+        schema_status == "match"
+    } else {
+        schema_status == "not-applicable"
+    };
     let compatible = missing_tools.is_empty()
-        && schema_status == "match"
+        && schema_compatible
         && mismatches.is_empty()
         && identity_compatible;
     let host = opts.host_tools.as_ref().map(|provided| {
@@ -1405,7 +1782,7 @@ fn run_handshake(
         advertised_tools: advertised.iter().cloned().collect(),
         expected_tools: expected.iter().cloned().collect(),
         missing_tools,
-        extra_tools: set_diff(&advertised, &expected),
+        extra_tools,
         schema_status,
         advertised_schema_fingerprint: advertised_fp,
         expected_schema_fingerprint: expected_fp,
@@ -1418,6 +1795,7 @@ fn run_handshake(
         compatible,
         remediation: None,
         host,
+        specialist: specialist_report,
     })
 }
 
@@ -1487,6 +1865,21 @@ pub fn format_human(report: &DiagnosticReport) -> String {
         "catalog pages: {} (expected contract: {})\n",
         report.catalog_pages, report.expected_source
     ));
+    if let Some(specialist) = &report.specialist {
+        out.push_str(&format!(
+            "specialist role: {} (role configured: {}, catalog filtered: {}, read-only: {}, export authorized: {})\n",
+            specialist.role,
+            specialist.role_configured,
+            specialist.catalog_filtered,
+            specialist.read_only,
+            specialist.export_authorized
+        ));
+        out.push_str(&format!(
+            "specialist allowed commands ({}): {}\n",
+            specialist.allowed_commands.len(),
+            list(&specialist.allowed_commands)
+        ));
+    }
     out.push_str(&format!(
         "commands: advertised {} / expected {}\n",
         report
@@ -1588,6 +1981,51 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn specialist_metadata_observation_accepts_only_bounded_matrix_values() {
+        let host = crate::specialist::SpecialistHost::from_json_str(include_str!(
+            "../fixtures/specialist-config-role-geometry.json"
+        ))
+        .expect("role fixture valid");
+        let metadata = crate::specialist::metadata_json(
+            &host,
+            CatalogProfile::Compact,
+        );
+        let init = json!({ "_meta": { SPECIALIST_META_KEY: metadata.clone() } });
+        let SpecialistObservation::Present(report) =
+            observe_specialist_metadata(&init, CatalogProfile::Compact)
+        else {
+            panic!("valid metadata must be observed");
+        };
+        assert_eq!(report.role, "geometry");
+        assert!(report.catalog_filtered);
+        assert_eq!(report.capability_matrix.len(), 6);
+
+        let mut wrong_role = metadata.clone();
+        wrong_role["role"] = json!("secret-role-value");
+        let init = json!({ "_meta": { SPECIALIST_META_KEY: wrong_role } });
+        assert!(matches!(
+            observe_specialist_metadata(&init, CatalogProfile::Compact),
+            SpecialistObservation::Malformed
+        ));
+
+        let mut wrong_matrix = metadata.clone();
+        wrong_matrix["allowedCommands"] = json!(["add-part"]);
+        let init = json!({ "_meta": { SPECIALIST_META_KEY: wrong_matrix } });
+        assert!(matches!(
+            observe_specialist_metadata(&init, CatalogProfile::Compact),
+            SpecialistObservation::Malformed
+        ));
+
+        let mut extra_field = metadata;
+        extra_field["path"] = json!("/secret/path");
+        let init = json!({ "_meta": { SPECIALIST_META_KEY: extra_field } });
+        assert!(matches!(
+            observe_specialist_metadata(&init, CatalogProfile::Compact),
+            SpecialistObservation::Malformed
+        ));
     }
 
     #[test]

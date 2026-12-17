@@ -418,9 +418,26 @@ scoped reads before trusting cached ids). Approvals and checkpoints come only
 from the trusted host configuration; handoffs with approval, checkpoint,
 transcript, credential or token fields are rejected. Stale revisions, replaced
 projects and unverifiable cached ids fail closed with bounded errors that do
-not echo caller text. See
+not echo caller text.
+
+The configuration may also select a specialist `"role"` (`director`,
+`blockout`, `geometry`, `surface`, `animation` or `reviewer`). With the compact
+profile, the role filters `tools/list` to its capability matrix (base compact
+tools in release order plus the three specialist tools), filters the
+`apply_edits` command enum/examples for designated artists, and adds bounded
+role guidance to initialize instructions, `_meta["modler/specialist"]`,
+capability metadata and `get_modeling_reference` results. All roles can
+inspect/render/review; `reviewer` is read-only; only `director` advertises
+`export_scene` with trusted-host authorization; only designated artists receive
+`apply_edits` and their relevant compact wrappers. The full profile keeps its
+13 base tools, legacy configs without `"role"` stay byte-compatible, and unknown
+or malformed roles fail closed at startup. Diagnostics understand the role
+metadata and expected role catalogs while keeping the three specialist tools in
+`extraTools`. Dispatch-time permission enforcement and write serialization
+remain separate follow-up increments. See
 [specialist-workflow.md](./specialist-workflow.md) for the full schema,
-lifecycle and verification commands.
+capability matrix, measured role catalog/reference bytes, lifecycle and
+verification commands.
 
 ## Paste the configuration
 
