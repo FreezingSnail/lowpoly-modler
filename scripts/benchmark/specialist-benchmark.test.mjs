@@ -639,6 +639,7 @@ describe('specialist benchmark CLI and offline validation', () => {
       'specialist_brief',
       'specialist_handoff',
       'specialist_resume',
+      'specialist_review',
     ]) {
       expect(KNOWN_TOOLS).toContain(tool)
     }

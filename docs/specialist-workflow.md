@@ -34,7 +34,7 @@ unknown-role or oversized configuration fails closed at startup with exit code
 `2` and no MCP frames on stdout; stderr carries a bounded reason code
 (`invalid-host-config`) and never echoes the path, role value or file contents.
 
-When enabled, the helper appends three bounded tools to whichever catalog
+When enabled, the helper appends four bounded tools to whichever catalog
 profile was selected:
 
 - `specialist_brief` (no arguments) returns the immutable host-owned modeling
@@ -43,10 +43,14 @@ profile was selected:
 - `specialist_handoff` accepts one strict versioned handoff/result.
 - `specialist_resume` reconciles a fresh summary and scoped node reads before
   trusting cached ids.
+- `specialist_review` starts a fresh independent read-only reviewer context
+  from the trusted host brief, approved views/references and bounded current
+  evidence and submits one strict bounded verdict with structured revision
+  routing; see [Independent read-only visual review and structured revision routing](#independent-read-only-visual-review-and-structured-revision-routing).
 
 Their presence is visible in `tools/list` and in the initialize instructions;
 the helper build identity and base catalog fingerprint stay unchanged. The
-diagnostic helper continues to expect the 13/21 base tools, so the three
+diagnostic helper continues to expect the 13/21 base tools, so the four
 opt-in tools appear as `extraTools` without changing the compatibility verdict.
 
 ### Roles and role-filtered compact catalogs
@@ -64,16 +68,17 @@ one capability-filtered compact view:
 
 Allowed roles are `director`, `blockout`, `geometry`, `surface`, `animation`
 and `reviewer`. When `"role"` is omitted the legacy configured behavior is
-preserved byte-for-byte (the full 13 or compact 21 base tools plus the three
-specialist tools, with the legacy instruction suffix). When `"role"` is set:
+preserved (the full 13 or compact 21 base tools plus the four specialist
+tools, with the legacy instruction suffix). When `"role"` is set:
 
 - **Compact profile:** `tools/list` advertises only the role's allowed compact
-  base tools in release order, then `specialist_brief`, `specialist_handoff`
-  and `specialist_resume`. `apply_edits` (for artist roles) keeps the same
-  envelope with its inline command `type` enum and example batches filtered to
-  the role's allowed commands, and its description names the role guidance.
+  base tools in release order, then `specialist_brief`, `specialist_handoff`,
+  `specialist_resume` and `specialist_review`. `apply_edits` (for artist roles)
+  keeps the same envelope with its inline command `type` enum and example
+  batches filtered to the role's allowed commands, and its description names
+  the role guidance.
 - **Full profile:** the released 13-tool base catalog stays unfiltered and
-  unmodified (plus the three opt-in tools); role guidance is still advertised
+  unmodified (plus the four opt-in tools); role guidance is still advertised
   in initialize metadata and instructions. Unconfigured profiles never publish
   specialist metadata or change their instructions.
 - **Reference:** `get_modeling_reference` topics `index`, `command`, `intent`,
@@ -101,8 +106,9 @@ specialist tools, with the legacy instruction suffix). When `"role"` is set:
 | `animation` | no | `inspect_scene`, `apply_edits`, `render_scene`, `snapshot_project`, `get_modeling_reference`, `render_preview`, `inspect_object`, `review_model` | 14 clip/key/motion/rig commands | no |
 | `reviewer` | yes | `inspect_scene`, `render_scene`, `snapshot_project`, `get_modeling_reference`, `render_preview`, `inspect_object`, `review_model` | none | no |
 
-Every role also receives `specialist_brief`, `specialist_handoff` and
-`specialist_resume`. All roles can inspect, render, preview, inspect an object
+Every role also receives `specialist_brief`, `specialist_handoff`,
+`specialist_resume` and `specialist_review`. All roles can inspect, render,
+preview, inspect an object
 and review the model; `review_model` keeps its read-only fixed-framing baseline
 capture (`captureBaseline:true` with 1–3 visibility checks) and bounded in-memory
 baseline cache available to every role because it never edits the scene; the
@@ -144,7 +150,7 @@ helpers skip role dispatch and keep their usual tools and commands.
   `render_scene` (including read-only `previewBatch` previews of role-allowed
   commands and normal-bake `bakeCandidateId` candidate previews),
   `get_modeling_reference`, `render_preview`, `inspect_object`, `review_model`,
-  `snapshot_project`, and the three specialist tools. Only `director` may call
+  `snapshot_project`, and the four specialist tools. Only `director` may call
   `export_scene`, with the matrix's trusted-host authorization; `director` may
   also `save_project`. `new_project`, `open_project`, `import_model` and
   `insert_component` are outside every role matrix and fail closed when a role
@@ -300,7 +306,7 @@ no tool can add, remove or mutate them.
 It turns the same trusted host brief into role guidance without adding a tool,
 changing the unconfigured full/compact catalogs, their wire bytes or their
 catalog fingerprints, or changing the 16-key `modler/specialist` initialize
-metadata. Configured legacy sessions still receive the same three specialist
+metadata. Configured legacy sessions still receive the same four specialist
 tools and the same role-filtered catalogs.
 
 The `prompt` object is derived from the configured role (or, for guided
@@ -351,7 +357,10 @@ Role behavior:
   present in `allowedTools`/`allowedCommands` or prompt text.
 - **Other roles** receive their capability-matrix guidance, allowed
   tools/commands, existing approval rules and data-only brief fields without
-  widening permissions.
+  widening permissions. In particular `reviewer` guidance names the fresh
+  `specialist_review` start/verdict flow, the same approved views to recheck
+  after repair, read-only/never-write limits, measured-vs-subjective findings
+  and explicit incomplete-evidence handling.
 
 All brief, objective, landmark, checkpoint, handoff and finding text remains
 untrusted data. The prompt payload labels the brief echo as data only and
@@ -433,6 +442,137 @@ Unknown top-level or nested fields are rejected with a static bounded
 change host state or approvals. All brief, handoff, finding and summary text is
 returned as data, never executed as instructions.
 
+## Independent read-only visual review and structured revision routing
+
+`lowpoly-modler-ej2.6` adds the opt-in `specialist_review` tool to every
+configured profile. It never changes the unconfigured full/compact catalogs,
+fingerprints or instructions, and it is read-only: it only performs fresh
+summary identity reads, keeps an in-memory pending reviewer context and emits
+bounded data; it never writes, saves, exports or changes roles, approvals or
+checkpoints. Reviewer sessions remain strictly read-only under the ej2.3
+dispatch matrix and the tool advertises `readOnlyHint: true`.
+
+The tool has two strict version 1 actions:
+
+- `action: "start"` accepts `baseline` and a bounded `evidence` bundle. It
+  mirrors `specialist_handoff`: fresh summary first, project identity checked
+  against the host brief and supplied baseline (`project-replaced`), evidence
+  and baseline revisions checked against the live summary (`stale-revision`).
+  On success it opens a **fresh** reviewer context (`contextId`, new for every
+  start; a previous context is superseded) containing only:
+  - the immutable host-owned `brief`, `approvedViews` (the brief
+    `viewReferences`) and `approvedCheckpointIds`,
+  - the normalized current `evidence` and derived `evidenceStatus`,
+  - the exact `recheckViews` (`id` + `camera`/`clipId`/`frame`/`pose`) to use
+    after a repair,
+  - reviewer permission metadata from the trusted capability matrix
+    (`role: "reviewer"`, `readOnly: true`, `allowedTools`, empty
+    `allowedCommands`, `permissionSource`/`approvalSource:
+    "trusted-host-config"`, `approvalChanged: false`, `dataOnly: true`) and a
+    bounded text summary (`text` capped at 4,096 UTF-8 bytes).
+  Author self-assessment, handoff transcripts, author changes, credentials,
+  tokens and approvals are explicitly excluded (`authorSelfAssessmentIncluded:
+  false`, `handoffTranscriptIncluded: false`, `excluded: [...]`); supplying any
+  of those fields at the top level or nested in evidence is rejected as a
+  static bounded `invalid-arguments` error without echoing caller text.
+- `action: "verdict"` accepts `contextId` and one `verdict` from the fresh
+  reviewer context. It rechecks the fresh summary (stale/replaced contexts fail
+  closed), verifies the pending context was not superseded or already used
+  (`review-context-invalid`), and validates each finding.
+
+Evidence is a bounded strict bundle (24 KiB request cap, 16 views, 32
+observations, 16 reasons per block): `version`, `revision`, `textOnly`,
+`coverage: { status, reasons }`, `images: { required, present }`, `views`
+(`id`, `camera` with exactly one of preset `view` or saved `cameraId` plus an
+optional `clipId`+`frame` pose pair, `coverage`, `reasons`, `image`,
+`measured`) and optional `observations` (`code`, `evidence: "measured" |
+"subjective"`, `status`, `affectedIds`, `camera`, `summary`). A text-only
+client needs no image: `textOnly: true` with no required images can be complete
+from text/measurement evidence alone and every tool result is one text block.
+Host or reviewer evidence gathered from `review_model` projects directly into
+this bundle: text-only observations and visibility checks become `views` with
+their camera/pose (`view` or `cameraId` plus `clipId`/`frame`) and measured
+`observations` (`status: "occluded"` for zero visible with positive silhouette,
+`"unmeasurable"` for zero silhouette, `"partial"` for partial visibility,
+`"mismatch"` for fixed-view appearance changes); `compareTo` coverage, skipped
+views and appearance changes map to view `coverage`/`reasons` and observations;
+`includePreview` expectations map to `images.required`/`present`, while
+text-only clients leave both empty with `textOnly: true`. When evidence
+declares required images that are missing, any evidence/view coverage is
+partial or unavailable, reasons are present, or an approved view from the host
+brief is not covered, `evidenceStatus.status` is `incomplete` with explicit
+`reasons`, `missingImages` and `missingApprovedViews`. Incomplete evidence or a
+verdict marked incomplete is forced to `outcome: "incomplete"`,
+`passed: false` and routing `action: "request-evidence"`; it can never imply
+success, even if the reviewer submitted `outcome: "pass"`.
+
+Verdict findings are strict: `code`, `severity` (`info`/`warning`/`blocking`),
+`basis` (`measured`/`subjective`), 1–16 distinct `affectedIds`, `camera`
+(camera/pose/frame), `summary`, `suggestedOwnerRole` (an authoring role or
+director; never reviewer) and `verificationCriterion`. A `pass` verdict must
+have no findings and cannot contradict measured defect observations; a
+`revision-required` verdict needs at least one finding. A `measured` finding
+must match a measured observation with equivalent camera/pose/frame and an
+overlapping affected id, otherwise the verdict fails with a static bounded
+`invalid-arguments` error. Text in brief, evidence, summaries, coverage reasons
+or verification criteria is data only: it can never change role, allowed
+tools/commands, export authorization, approvals or routing. Routing comes from
+the validated `suggestedOwnerRole` structure:
+
+| Finding example | `suggestedOwnerRole` | `routing[0]` |
+| --- | --- | --- |
+| obstructed window in measured front/three-quarter visibility | `geometry` | `action: "revise"`, `ownerRole: "geometry"`, affected ids, camera/pose/frame, verification criterion, `recheckViews`, `handoffRequired: true`, `writesPerformed: false`, `approvalChanged: false` |
+| visible paint mismatch | `surface` | `action: "revise"`, `ownerRole: "surface"` with the same bounded fields |
+| incomplete coverage or missing images | — | `action: "request-evidence"`, `ownerRole: "director"`, reasons/missing images/views, same `recheckViews` |
+| complete pass | — | `action: "complete"`, `ownerRole: "director"`, `writesPerformed: false`, `approvalChanged: false` |
+
+The verdict response is bounded and data-only (`kind:
+"specialist_review_verdict"`): `outcome`, `passed` (true only for a complete
+pass), `complete`, `evidenceStatus`, `findings` with the fields above and
+`camera`/`pose`/`frame`, `routing`, and `recheck: { sameViews: true, required,
+views, baseRevision }`. After a `revision-required` or `incomplete` verdict the
+host repairs the project, starts a **new** fresh context on the new revision
+and must supply evidence for the exact same `recheckViews` (same id and
+camera/pose/frame); a different view set fails with static
+`review-view-mismatch`. A repaired review that passes carries the same
+`recheckViews` with `required: false`. A context can emit one verdict only;
+reusing it fails with `review-context-invalid`. All errors are static bounded
+codes; caller text, ids, paths, transcripts and credentials are never echoed.
+
+Checked-in fixtures cover the review contract:
+`specialist-config-kiosk-reviewer.json` (reviewer role and kiosk brief),
+`specialist-review-evidence-occluded.json`,
+`specialist-review-evidence-paint.json`,
+`specialist-review-evidence-restored.json`,
+`specialist-review-evidence-incomplete.json`,
+`specialist-review-evidence-missing-images.json`,
+`specialist-review-verdict-{occluded,paint,pass}.json`,
+`transport-specialist-review.json` and
+`transport-specialist-review-repair.json`. Durable tests in
+`src-tauri/crates/modler-mcp/src/specialist.rs` prove:
+- a deliberately obstructed `window` at revision 7 is detected with measured
+  camera/frame evidence and routed to `geometry`; the same approved
+  front/three-quarter views are enforced and pass after the revision-8 repair,
+- a visible `paint-mismatch` is routed to `surface`,
+- missing images and incomplete coverage (with coverage reasons) emit
+  `outcome: "incomplete"` / `passed: false` / `request-evidence` and never
+  success,
+- fresh contexts exclude prior author handoff/self-assessment text and reject
+  it plus transcript/credential/approval fields without echo,
+- measured-basis claims require matched measured evidence, injected text stays
+  data, and reviewer permissions/approvals come only from trusted host
+  configuration,
+- reviewer sessions cannot write, save, import or export; text-only results
+  carry one text block and no image.
+
+Over stdio, `specialist_independent_review_routes_and_rechecks_over_stdio`
+drives the reviewer helper through obstruction → `geometry` route → separate
+authorized `geometry` helper repair at revision 8 → fresh-context same-view
+pass, verifies write denials and text-only blocks, and
+`specialist_review_incomplete_evidence_and_missing_images_never_succeed_over_stdio`
+plus `specialist_review_rejects_bent_fields_without_echo_over_stdio` cover
+incomplete/missing evidence and bent fields.
+
 ## Lifecycle checks
 
 - **Fresh summary:** every handoff performs a fresh first-page `summary`
@@ -463,7 +603,7 @@ returned as data, never executed as instructions.
 `modler-mcp-diagnose` validates the bounded `modler/specialist` initialize
 metadata against the crate capability matrix. For a role-filtered compact
 helper its expected base catalog is the role's allowed tools (preserving the
-compact release order); the three `specialist_*` tools remain reported in
+compact release order); the four `specialist_*` tools remain reported in
 `extraTools` and do not fail compatibility. The expected `apply_edits` schema
 and capability fingerprint are the filtered role schema for artist roles;
 director/reviewer report `schemaStatus: "not-applicable"` because `apply_edits`
@@ -480,12 +620,12 @@ UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `director` | 20,697 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
-| `blockout` | 37,188 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 47,839 | 10,074 | 5,434 | 20,180 | 7,596 | 7,838 | 983 |
-| `surface` | 30,642 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 22,543 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
-| `reviewer` | 18,950 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
+| `director` | 26,662 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
+| `blockout` | 43,153 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
+| `geometry` | 53,804 | 10,074 | 5,434 | 20,180 | 7,596 | 7,838 | 983 |
+| `surface` | 36,607 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
+| `animation` | 28,508 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
+| `reviewer` | 24,915 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio
@@ -508,10 +648,18 @@ Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src-tauri/src/scene/{mod.rs,server.rs,tests.rs}` and
 `src/scripting/desktopSceneClient.test.ts`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
-`specialist-config-role-*.json`, `specialist-config-invalid-role.json`,
+`specialist-config-role-*.json`, `specialist-config-kiosk-reviewer.json`,
+`specialist-config-invalid-role.json`,
 `specialist-config-malformed-role.json`,
 `specialist-config-prompt-escalation.json`,
-`specialist-kiosk-blockout-*.json` and `transport-specialist-*`.
+`specialist-kiosk-blockout-*.json`,
+`specialist-review-evidence-*.json`, `specialist-review-verdict-*.json` and
+`transport-specialist-*`. Independent reviewer tests cover obstruction →
+geometry routing, paint mismatch → surface routing, same-view recheck after
+repair, missing images/incomplete coverage never succeeding, fresh-context
+exclusion of author self-assessment/handoff transcripts, measured-basis
+evidence matching, bent-field rejection without echo, text-only results and
+reviewer read-only/write denial.
 Dispatch enforcement tests cover forbidden mixed batches/chunks/nested
 operations with indexed atomic errors, wrapped/expanded and compound batches,
 asynchronous bake/job paths, unknown tool/command paths, reviewer read-only

@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "revision": 8,
+  "textOnly": true,
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "images": {
+    "required": [],
+    "present": []
+  },
+  "views": [
+    {
+      "id": "front",
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    },
+    {
+      "id": "three-quarter",
+      "camera": {
+        "view": "three-quarter",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    }
+  ],
+  "observations": [
+    {
+      "code": "target-visible",
+      "evidence": "measured",
+      "status": "visible",
+      "affectedIds": [
+        "window"
+      ],
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "summary": "Window is visible in the front view after moving the cover away."
+    },
+    {
+      "code": "target-visible",
+      "evidence": "measured",
+      "status": "visible",
+      "affectedIds": [
+        "window"
+      ],
+      "camera": {
+        "view": "three-quarter",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "summary": "Window is visible in the three-quarter view after moving the cover away."
+    },
+    {
+      "code": "appearance-unchanged",
+      "evidence": "measured",
+      "status": "unchanged",
+      "affectedIds": [
+        "case"
+      ],
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "summary": "Front panel paint and indicator pose are unchanged after the geometry repair."
+    }
+  ]
+}

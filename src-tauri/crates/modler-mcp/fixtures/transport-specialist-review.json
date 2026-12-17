@@ -1,0 +1,22 @@
+{
+  "inspect": "kiosk/summary-r7.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "kiosk/summary-r7.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "kiosk/summary-r7.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "kiosk/summary-r8.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "kiosk/summary-r8.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

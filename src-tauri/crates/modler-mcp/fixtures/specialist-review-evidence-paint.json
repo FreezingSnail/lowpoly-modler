@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "revision": 7,
+  "textOnly": true,
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "images": {
+    "required": [],
+    "present": []
+  },
+  "views": [
+    {
+      "id": "front",
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    },
+    {
+      "id": "three-quarter",
+      "camera": {
+        "view": "three-quarter",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    }
+  ],
+  "observations": [
+    {
+      "code": "appearance-mismatch",
+      "evidence": "measured",
+      "status": "mismatch",
+      "affectedIds": [
+        "case"
+      ],
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "summary": "The visible front panel color differs from the approved palette value #556070."
+    }
+  ]
+}

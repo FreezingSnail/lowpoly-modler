@@ -6174,11 +6174,11 @@ impl SceneServer {
             compact_review_model::BaselineCache::with_clock(clock);
     }
 
-    /// Enable the opt-in host-owned specialist workflow. This appends three
+    /// Enable the opt-in host-owned specialist workflow. This appends four
     /// bounded tools at runtime without changing the embedded full/compact
     /// catalogs, fingerprints or unconfigured instructions. When a role is
     /// configured on the compact profile, the compact base catalog is filtered
-    /// to that role's capability matrix before the three tools are appended.
+    /// to that role's capability matrix before the four tools are appended.
     pub fn with_specialist(mut self, host: Arc<specialist::SpecialistHost>) -> Self {
         if self.specialist.is_none() {
             if self.catalog_profile == CatalogProfile::Compact {
@@ -6282,6 +6282,12 @@ impl SceneServer {
             specialist::SPECIALIST_RESUME_TOOL if self.specialist.is_some() => {
                 let host = self.specialist.as_ref().expect("specialist host present");
                 Ok(specialist::resume_value(host, self.transport.as_ref(), arguments)
+                    .await
+                    .into())
+            }
+            specialist::SPECIALIST_REVIEW_TOOL if self.specialist.is_some() => {
+                let host = self.specialist.as_ref().expect("specialist host present");
+                Ok(specialist::review_tool_value(host, self.transport.as_ref(), arguments)
                     .await
                     .into())
             }

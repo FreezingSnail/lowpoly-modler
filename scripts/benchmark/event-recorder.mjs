@@ -42,6 +42,7 @@ export const KNOWN_TOOLS = [
   'specialist_brief',
   'specialist_handoff',
   'specialist_resume',
+  'specialist_review',
 ]
 
 /** Tools whose first success marks delivery of the run. */

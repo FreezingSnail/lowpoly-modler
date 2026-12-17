@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "role": "reviewer",
+  "brief": {
+    "version": 1,
+    "userIntent": "Build a small inspection kiosk with a readable front window, painted front panel and side vents.",
+    "units": {
+      "length": "meters",
+      "up": "+Y",
+      "forward": "+Z"
+    },
+    "palette": [
+      {
+        "id": "case",
+        "color": "#556070"
+      },
+      {
+        "id": "trim",
+        "color": "#2d3138"
+      }
+    ],
+    "stage": "geometry",
+    "objective": "Complete the kiosk with an unobstructed front window and the approved painted front panel.",
+    "protectedLandmarks": [
+      {
+        "id": "window",
+        "description": "Readable front window opening"
+      },
+      {
+        "id": "case",
+        "description": "Kiosk case with painted front panel"
+      }
+    ],
+    "stableIds": [
+      "window",
+      "case",
+      "cover",
+      "indicator"
+    ],
+    "approvedCheckpoints": [
+      {
+        "id": "brief-approved",
+        "label": "User brief approved"
+      }
+    ],
+    "viewReferences": [
+      {
+        "id": "front",
+        "view": "front"
+      },
+      {
+        "id": "three-quarter",
+        "view": "three-quarter"
+      }
+    ],
+    "baseline": {
+      "projectName": "Inspection kiosk",
+      "generation": "project#kiosk.session.0",
+      "revision": 7
+    }
+  }
+}

@@ -483,9 +483,17 @@ with the batched wrappers, inspect a small set of views with `review_model`
 (`visibilityChecks`, `focusIds`, `detailPairs`, optional `includePreview:true`)
 or `render_preview`, correct one supported issue, then remeasure with
 `compareTo:"<baselineId>"` to check paint and animation survived and show the
-same views again. Stop once targets are met or evidence runs out; simple edits
-do not require extra review calls. Never claim visual verification from numeric
-deltas alone or when checks or images are incomplete or missing: the bounded
+same views again. When the opt-in specialist tools are enabled, an independent
+reviewer can start a fresh read-only context with `specialist_review` from the
+host brief, approved views/references and current bounded evidence (never the
+author's self-assessment or handoff transcript), submit a bounded verdict with
+measured/subjective basis, affected ids, camera/pose/frame, suggested owner
+role and verification criterion, route repairs to `geometry` or `surface`, and
+recheck the same views; missing images or incomplete coverage are reported
+incomplete and never success. Stop once targets are met or evidence runs out;
+simple edits do not require extra review calls. Never claim visual verification
+from numeric deltas alone or when checks or images are incomplete or missing:
+the bounded
 text keeps coverage, incomplete checks, limitations and next calls, and
 `structuredContent` keeps the full evidence. Interrupted attempts (`stale-revision`,
 `edit-outcome-unknown`, cancellation or a lost reply) recover by inspecting
@@ -527,13 +535,14 @@ per tool for discovery.
 An unconfigured helper keeps the exact full and compact catalogs, fingerprints
 and instructions above. A trusted host can opt in with
 `--specialist-config <path>` or `MODLER_SPECIALIST_CONFIG=<path>` to append
-three bounded tools: `specialist_brief` (the immutable host-owned versioned
+four bounded tools: `specialist_brief` (the immutable host-owned versioned
 modeling brief with user intent, units, palette, stage, objective, protected
 landmarks, stable ids, approved checkpoints, view references and project
 baseline, plus a bounded role `prompt` payload capped at 4,096 UTF-8 bytes),
 `specialist_handoff` (strict version 1 handoff/result with changes,
-outstanding findings and next role) and `specialist_resume` (fresh summary plus
-scoped reads before trusting cached ids). The prompt payload gives the
+outstanding findings and next role), `specialist_resume` (fresh summary plus
+scoped reads before trusting cached ids) and `specialist_review` (independent
+read-only visual review). The prompt payload gives the
 `director` a staged plan with named landmarks, proportional targets, approved
 views, revision routing and approval rules, and gives `blockout` only neutral
 primitives, grouping, placement, repeats and render guidance with
@@ -543,8 +552,21 @@ is data-only. Approvals and checkpoints come only from the trusted host
 configuration; handoffs with approval, checkpoint, transcript, credential or
 token fields are rejected. Stale revisions, replaced projects and
 unverifiable cached ids fail closed with bounded errors that do not echo
-caller text. A deterministic native kiosk blockout fixture demonstration is
-recorded in [specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-blockout-demonstration).
+caller text. `specialist_review` starts a fresh read-only reviewer context
+(`action: "start"`) from the host brief, approved views/references and bounded
+current evidence (for example text-only `review_model` visibility/compare
+evidence), explicitly excludes author self-assessment/handoff transcripts and
+rejects them as static errors, then accepts one bounded verdict
+(`action: "verdict"`) and emits findings with severity, measured vs subjective
+basis, affected ids, camera/pose/frame, suggested owner role and a concrete
+verification criterion plus structured routing (`revise` to `geometry` or
+`surface`, `request-evidence`, `complete`). Missing images, incomplete
+coverage and coverage reasons are reported incomplete and never imply success;
+rechecks must reuse the same approved views/poses after repair; the reviewer
+never writes, saves, exports or changes approvals/roles and works in text-only
+clients with one text content block. A deterministic native kiosk blockout
+fixture demonstration is recorded in
+[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-blockout-demonstration).
 
 For stage guidance with ordinary tool access, omit the top-level `"role"`.
 The brief stage and handoffs never impose permissions. No model requires
@@ -552,7 +574,7 @@ specialist configuration. To opt into strict checks on either profile,
 the host can explicitly select a specialist `"role"` (`director`,
 `blockout`, `geometry`, `surface`, `animation` or `reviewer`). With the compact
 profile, the role filters `tools/list` to its capability matrix (base compact
-tools in release order plus the three specialist tools), filters the
+tools in release order plus the four specialist tools), filters the
 `apply_edits` command enum/examples for designated artists, and adds bounded
 role guidance to initialize instructions, `_meta["modler/specialist"]`,
 capability metadata and `get_modeling_reference` results. All roles can
@@ -561,7 +583,7 @@ inspect/render/review; `reviewer` is read-only; only `director` advertises
 `apply_edits` and their relevant compact wrappers. The full profile keeps its
 13 base tools, legacy configs without `"role"` stay byte-compatible, and unknown
 or malformed roles fail closed at startup. Diagnostics understand the role
-metadata and expected role catalogs while keeping the three specialist tools in
+metadata and expected role catalogs while keeping the four specialist tools in
 `extraTools`. Dispatch now enforces the same role matrix on every native tool
 path and on expanded/compound batches (including `apply_edits` commands and
 chunks, compact wrapper expansions, `build_assembly` steps and embedded

@@ -1,0 +1,29 @@
+{
+  "inspect": "kiosk/summary-r7.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "kiosk/summary-r7.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "kiosk/summary-r8.json"
+    }
+  ],
+  "apply": "specialist-kiosk-blockout-apply-result.json",
+  "applyScript": [
+    {
+      "data": {
+        "ok": true,
+        "revision": 8,
+        "affected": {
+          "partIds": [
+            "cover"
+          ],
+          "faceIds": []
+        },
+        "label": "Move cover aside"
+      }
+    }
+  ]
+}

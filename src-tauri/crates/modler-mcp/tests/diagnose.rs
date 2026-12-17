@@ -216,14 +216,15 @@ fn compact_specialist_role_helpers_match_role_catalogs_and_report_extra_tools() 
     assert_eq!(geometry.identity_status, "match");
     assert_eq!(geometry.schema_status, "match");
     assert_eq!(geometry.expected_tools.len(), 12);
-    assert_eq!(geometry.advertised_tools.len(), 15);
+    assert_eq!(geometry.advertised_tools.len(), 16);
     assert!(geometry.missing_tools.is_empty());
     assert_eq!(
         geometry.extra_tools,
         [
             "specialist_brief",
             "specialist_handoff",
-            "specialist_resume"
+            "specialist_resume",
+            "specialist_review"
         ]
     );
     assert_eq!(geometry.expected_capabilities.command_count, 75);
@@ -250,9 +251,9 @@ fn compact_specialist_role_helpers_match_role_catalogs_and_report_extra_tools() 
     assert!(reviewer.matches_expected(), "{reviewer:#?}");
     assert_eq!(reviewer.schema_status, "not-applicable");
     assert_eq!(reviewer.expected_tools.len(), 7);
-    assert_eq!(reviewer.advertised_tools.len(), 10);
+    assert_eq!(reviewer.advertised_tools.len(), 11);
     assert!(reviewer.missing_tools.is_empty());
-    assert_eq!(reviewer.extra_tools.len(), 3);
+    assert_eq!(reviewer.extra_tools.len(), 4);
     assert!(reviewer.advertised_capabilities.is_none());
     assert_eq!(reviewer.expected_capabilities.command_count, 0);
     let specialist = reviewer.specialist.as_ref().expect("reviewer metadata");
@@ -265,7 +266,7 @@ fn compact_specialist_role_helpers_match_role_catalogs_and_report_extra_tools() 
     assert!(director.matches_expected(), "{director:#?}");
     assert_eq!(director.schema_status, "not-applicable");
     assert_eq!(director.expected_tools.len(), 9);
-    assert_eq!(director.advertised_tools.len(), 12);
+    assert_eq!(director.advertised_tools.len(), 13);
     let specialist = director.specialist.as_ref().expect("director metadata");
     assert!(specialist.export_authorized);
     assert_eq!(
@@ -304,8 +305,8 @@ fn specialist_role_helpers_stay_consistent_for_every_role_with_enforcement() {
             .unwrap_or_else(|error| panic!("{role} role helper failed: {error}"));
         assert!(report.matches_expected(), "{role}: {report:#?}");
         assert_eq!(report.expected_tools.len(), base_tools, "{role}");
-        assert_eq!(report.advertised_tools.len(), base_tools + 3, "{role}");
-        assert_eq!(report.extra_tools.len(), 3, "{role}");
+        assert_eq!(report.advertised_tools.len(), base_tools + 4, "{role}");
+        assert_eq!(report.extra_tools.len(), 4, "{role}");
         assert_eq!(report.schema_status, schema_status, "{role}");
         let specialist = report.specialist.as_ref().expect("role metadata");
         assert_eq!(specialist.role, role);
@@ -333,8 +334,8 @@ fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
     let role_full = run_diagnostic(&real_helper(), &opts).expect("full role helper answers");
     assert!(role_full.matches_expected(), "{role_full:#?}");
     assert_eq!(role_full.expected_tools.len(), 13);
-    assert_eq!(role_full.advertised_tools.len(), 16);
-    assert_eq!(role_full.extra_tools.len(), 3);
+    assert_eq!(role_full.advertised_tools.len(), 17);
+    assert_eq!(role_full.extra_tools.len(), 4);
     assert_eq!(role_full.schema_status, "match");
     assert_eq!(role_full.expected_capabilities.command_count, 121);
     let specialist = role_full.specialist.as_ref().unwrap();
@@ -352,8 +353,8 @@ fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
     let legacy = run_diagnostic(&real_helper(), &compact).expect("legacy helper answers");
     assert!(legacy.matches_expected(), "{legacy:#?}");
     assert_eq!(legacy.expected_tools.len(), 21);
-    assert_eq!(legacy.advertised_tools.len(), 24);
-    assert_eq!(legacy.extra_tools.len(), 3);
+    assert_eq!(legacy.advertised_tools.len(), 25);
+    assert_eq!(legacy.extra_tools.len(), 4);
     let specialist = legacy.specialist.as_ref().unwrap();
     assert_eq!(specialist.role, "blockout");
     assert!(!specialist.role_configured);

@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "revision": 7,
+  "textOnly": true,
+  "coverage": {
+    "status": "partial",
+    "reasons": [
+      "spatial coverage partial: 3 of 40 parts measured"
+    ]
+  },
+  "images": {
+    "required": [],
+    "present": []
+  },
+  "views": [
+    {
+      "id": "front",
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    },
+    {
+      "id": "three-quarter",
+      "camera": {
+        "view": "three-quarter",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "coverage": "unavailable",
+      "reasons": [
+        "three-quarter render unavailable"
+      ],
+      "image": "not-requested",
+      "measured": false
+    }
+  ],
+  "observations": []
+}

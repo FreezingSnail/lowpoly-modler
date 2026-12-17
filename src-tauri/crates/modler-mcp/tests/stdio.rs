@@ -3845,7 +3845,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
     assert!(!names.iter().any(|name| name.starts_with("specialist_")));
     compact.finish();
 
-    // Opt-in full: base tools plus the three bounded specialist tools.
+    // Opt-in full: base tools plus the four bounded specialist tools.
     let mut configured = McpClient::spawn_profile_with_specialist(
         None,
         &[],
@@ -3856,7 +3856,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
     let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
     assert_eq!(meta["catalogFingerprint"], modler_mcp::expected_catalog_fingerprint());
     let instructions = init["result"]["instructions"].as_str().unwrap();
-    for marker in ["specialist_brief", "specialist_handoff", "specialist_resume", "data", "approvals"] {
+    for marker in ["specialist_brief", "specialist_handoff", "specialist_resume", "specialist_review", "data", "approvals"] {
         assert!(instructions.contains(marker), "configured instructions mention {marker}");
     }
     let listed = configured.request("tools/list", json!({}));
@@ -3867,11 +3867,11 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
     let mut expected = modler_mcp::EXPECTED_TOOL_NAMES.to_vec();
-    expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume"]);
+    expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume", "specialist_review"]);
     assert_eq!(names, expected);
     configured.finish();
 
-    // Opt-in compact keeps the compact base plus the same three tools.
+    // Opt-in compact keeps the compact base plus the same four tools.
     let mut configured_compact = McpClient::spawn_profile_with_specialist(
         None,
         &["--profile", "compact"],
@@ -3887,7 +3887,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
     let mut expected = modler_mcp::COMPACT_TOOL_NAMES.to_vec();
-    expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume"]);
+    expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume", "specialist_review"]);
     assert_eq!(names, expected);
     configured_compact.finish();
 }
@@ -4094,6 +4094,7 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_brief",
             "specialist_handoff",
             "specialist_resume",
+            "specialist_review",
         ],
         "blockout" => vec![
             "inspect_scene",
@@ -4110,6 +4111,7 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_brief",
             "specialist_handoff",
             "specialist_resume",
+            "specialist_review",
         ],
         "geometry" => vec![
             "inspect_scene",
@@ -4127,6 +4129,7 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_brief",
             "specialist_handoff",
             "specialist_resume",
+            "specialist_review",
         ],
         "surface" => vec![
             "inspect_scene",
@@ -4143,6 +4146,7 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_brief",
             "specialist_handoff",
             "specialist_resume",
+            "specialist_review",
         ],
         "animation" => vec![
             "inspect_scene",
@@ -4156,6 +4160,7 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_brief",
             "specialist_handoff",
             "specialist_resume",
+            "specialist_review",
         ],
         "reviewer" => vec![
             "inspect_scene",
@@ -4168,6 +4173,7 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_brief",
             "specialist_handoff",
             "specialist_resume",
+            "specialist_review",
         ],
         other => panic!("unknown role fixture {other}"),
     }
@@ -4334,12 +4340,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 20_697);
-    assert_eq!(tools_bytes["blockout"], 37_188);
-    assert_eq!(tools_bytes["geometry"], 47_839);
-    assert_eq!(tools_bytes["surface"], 30_642);
-    assert_eq!(tools_bytes["animation"], 22_543);
-    assert_eq!(tools_bytes["reviewer"], 18_950);
+    assert_eq!(tools_bytes["director"], 26_662);
+    assert_eq!(tools_bytes["blockout"], 43_153);
+    assert_eq!(tools_bytes["geometry"], 53_804);
+    assert_eq!(tools_bytes["surface"], 36_607);
+    assert_eq!(tools_bytes["animation"], 28_508);
+    assert_eq!(tools_bytes["reviewer"], 24_915);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -4473,6 +4479,321 @@ fn specialist_stale_review_result_over_stdio_is_discarded() {
     assert_eq!(brief["isError"], false);
     assert_eq!(brief["structuredContent"]["activeRole"], "reviewer");
     client.finish();
+}
+
+fn assert_text_only_result(result: &Value) {
+    let content = result["content"].as_array().expect("tool result content");
+    assert_eq!(content.len(), 1, "text-only client receives one text block");
+    assert_eq!(content[0]["type"], "text");
+}
+
+#[test]
+fn specialist_independent_review_routes_and_rechecks_over_stdio() {
+    let evidence_occluded = fixture("specialist-review-evidence-occluded.json");
+    let verdict_occluded = fixture("specialist-review-verdict-occluded.json");
+    let evidence_restored = fixture("specialist-review-evidence-restored.json");
+    let verdict_pass = fixture("specialist-review-verdict-pass.json");
+
+    let mut reviewer = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-review.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-kiosk-reviewer.json",
+    );
+    reviewer.initialize();
+    let listed = reviewer.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let review_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "specialist_review")
+        .expect("specialist_review advertised");
+    assert_eq!(review_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(review_tool["annotations"]["destructiveHint"], false);
+
+    let start = reviewer.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "start",
+            "baseline": {
+                "projectName": "Inspection kiosk",
+                "generation": "project#kiosk.session.0",
+                "revision": 7
+            },
+            "evidence": evidence_occluded
+        }),
+    );
+    assert_eq!(start["isError"], false, "{start}");
+    assert_text_only_result(&start);
+    let context = &start["structuredContent"];
+    assert_eq!(context["kind"], "specialist_review_context");
+    assert_eq!(context["freshContext"], true);
+    assert_eq!(context["role"], "reviewer");
+    assert_eq!(context["readOnly"], true);
+    assert_eq!(context["authorSelfAssessmentIncluded"], false);
+    assert_eq!(context["handoffTranscriptIncluded"], false);
+    assert_eq!(context["evidenceStatus"]["status"], "complete");
+    assert_eq!(context["evidenceStatus"]["textOnly"], true);
+    assert_eq!(context["approvedViews"].as_array().unwrap().len(), 2);
+    assert_eq!(context["allowedCommands"], json!([]));
+    assert_eq!(context["allowedTools"], json!([
+        "inspect_scene",
+        "render_scene",
+        "snapshot_project",
+        "get_modeling_reference",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+    ]));
+    let context_id = context["contextId"].as_str().unwrap().to_owned();
+    let recheck_views = context["recheckViews"].clone();
+
+    let verdict = reviewer.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "verdict",
+            "contextId": context_id,
+            "verdict": verdict_occluded
+        }),
+    );
+    assert_eq!(verdict["isError"], false, "{verdict}");
+    assert_text_only_result(&verdict);
+    let value = &verdict["structuredContent"];
+    assert_eq!(value["outcome"], "revision-required");
+    assert_eq!(value["passed"], false);
+    assert_eq!(value["complete"], true);
+    assert_eq!(value["readOnly"], true);
+    assert_eq!(value["approvalChanged"], false);
+    assert_eq!(value["findings"][0]["code"], "window-occluded");
+    assert_eq!(value["findings"][0]["severity"], "blocking");
+    assert_eq!(value["findings"][0]["basis"], "measured");
+    assert_eq!(value["findings"][0]["affectedIds"], json!(["window"]));
+    assert_eq!(value["findings"][0]["camera"]["view"], "front");
+    assert_eq!(value["findings"][0]["camera"]["clipId"], "idle");
+    assert_eq!(value["findings"][0]["camera"]["frame"], 0);
+    assert_eq!(value["findings"][0]["suggestedOwnerRole"], "geometry");
+    assert!(value["findings"][0]["verificationCriterion"]
+        .as_str()
+        .unwrap()
+        .contains("visibilityRatio"));
+    assert_eq!(value["routing"][0]["action"], "revise");
+    assert_eq!(value["routing"][0]["ownerRole"], "geometry");
+    assert_eq!(value["routing"][0]["recheckViews"], recheck_views);
+    assert_eq!(value["recheck"]["sameViews"], true);
+    assert_eq!(value["recheck"]["views"], recheck_views);
+    assert_eq!(value["approvedCheckpointIds"], json!(["brief-approved"]));
+    assert_text_matches_structured(&verdict);
+
+    // Reviewer can never write, save, import or export even through role
+    // enforcement on unadvertised tool paths.
+    for (tool, arguments) in [
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [{ "type": "transform-part", "partId": "cover" }]
+            }),
+        ),
+        ("save_project", json!({ "baseRevision": 7 })),
+        ("export_scene", json!({ "baseRevision": 7 })),
+        (
+            "create_part",
+            json!({
+                "baseRevision": 7,
+                "partId": "cover-2",
+                "primitive": "box",
+                "dimensions": { "x": 0.5, "y": 0.5, "z": 0.1 }
+            }),
+        ),
+        ("new_project", json!({ "baseRevision": 7, "template": "blank" })),
+    ] {
+        let denied = reviewer.call_tool(tool, arguments);
+        assert_eq!(denied["isError"], true, "{tool}: {denied}");
+        assert_eq!(denied["structuredContent"]["code"], "role-not-allowed", "{tool}");
+    }
+
+    // Repair the obstruction in a separate authorized geometry session at
+    // revision 7, producing revision 8 on its disposable fixture scene.
+    let mut geometry = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-review-repair.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-geometry.json",
+    );
+    geometry.initialize();
+    let before = geometry.call_tool("inspect_scene", json!({ "query": { "kind": "summary" } }));
+    assert_eq!(before["isError"], false, "{before}");
+    assert_eq!(before["structuredContent"]["revision"], 7);
+    let repaired = geometry.call_tool(
+        "assemble",
+        json!({
+            "baseRevision": 7,
+            "mode": "placement",
+            "partId": "cover",
+            "placement": { "relativeTo": "case", "face": "right", "gap": 0.02 }
+        }),
+    );
+    assert_eq!(repaired["isError"], false, "{repaired}");
+    assert_eq!(repaired["structuredContent"]["revision"], 8);
+    let after = geometry.call_tool("inspect_scene", json!({ "query": { "kind": "summary" } }));
+    assert_eq!(after["isError"], false, "{after}");
+    assert_eq!(after["structuredContent"]["revision"], 8);
+    geometry.finish();
+
+    // Fresh reviewer context at revision 8 with the same approved views and a
+    // new revision passes and keeps the exact same recheck view contract.
+    let start_after = reviewer.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "start",
+            "baseline": {
+                "projectName": "Inspection kiosk",
+                "generation": "project#kiosk.session.0",
+                "revision": 8
+            },
+            "evidence": evidence_restored
+        }),
+    );
+    assert_eq!(start_after["isError"], false, "{start_after}");
+    assert_text_only_result(&start_after);
+    let context_after = &start_after["structuredContent"];
+    assert_eq!(context_after["revision"], 8);
+    assert_ne!(context_after["contextId"], context["contextId"]);
+    assert_eq!(context_after["recheckViews"], recheck_views);
+    let context_after_id = context_after["contextId"].as_str().unwrap().to_owned();
+    let passed = reviewer.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "verdict",
+            "contextId": context_after_id,
+            "verdict": verdict_pass
+        }),
+    );
+    assert_eq!(passed["isError"], false, "{passed}");
+    assert_text_only_result(&passed);
+    let passed_value = &passed["structuredContent"];
+    assert_eq!(passed_value["outcome"], "pass");
+    assert_eq!(passed_value["passed"], true);
+    assert_eq!(passed_value["complete"], true);
+    assert_eq!(passed_value["routing"][0]["action"], "complete");
+    assert_eq!(passed_value["recheck"]["views"], recheck_views);
+    assert_eq!(passed_value["recheck"]["required"], false);
+    assert_eq!(passed_value["approvalChanged"], false);
+    assert_eq!(passed_value["approvedCheckpointIds"], json!(["brief-approved"]));
+    reviewer.finish();
+}
+
+#[test]
+fn specialist_review_incomplete_evidence_and_missing_images_never_succeed_over_stdio() {
+    for (fixture_name, expected_missing) in [
+        ("specialist-review-evidence-incomplete.json", json!([])),
+        (
+            "specialist-review-evidence-missing-images.json",
+            json!(["three-quarter"]),
+        ),
+    ] {
+        let evidence = fixture(fixture_name);
+        let verdict_pass = fixture("specialist-review-verdict-pass.json");
+        let mut reviewer = McpClient::spawn_profile_with_specialist(
+            Some("transport-specialist-review.json"),
+            &["--profile", "compact"],
+            None,
+            "specialist-config-kiosk-reviewer.json",
+        );
+        reviewer.initialize();
+        let start = reviewer.call_tool(
+            "specialist_review",
+            json!({
+                "version": 1,
+                "action": "start",
+                "baseline": {
+                    "projectName": "Inspection kiosk",
+                    "generation": "project#kiosk.session.0",
+                    "revision": 7
+                },
+                "evidence": evidence
+            }),
+        );
+        assert_eq!(start["isError"], false, "{fixture_name}: {start}");
+        assert_text_only_result(&start);
+        let context = &start["structuredContent"];
+        assert_eq!(context["evidenceStatus"]["status"], "incomplete", "{fixture_name}");
+        assert_eq!(context["evidenceStatus"]["complete"], false, "{fixture_name}");
+        assert_eq!(
+            context["evidenceStatus"]["missingImages"], expected_missing,
+            "{fixture_name}"
+        );
+        assert!(
+            !context["evidenceStatus"]["reasons"].as_array().unwrap().is_empty(),
+            "{fixture_name}"
+        );
+        let context_id = context["contextId"].as_str().unwrap().to_owned();
+        let verdict = reviewer.call_tool(
+            "specialist_review",
+            json!({
+                "version": 1,
+                "action": "verdict",
+                "contextId": context_id,
+                "verdict": verdict_pass
+            }),
+        );
+        assert_eq!(verdict["isError"], false, "{fixture_name}: {verdict}");
+        assert_text_only_result(&verdict);
+        let value = &verdict["structuredContent"];
+        assert_eq!(value["outcome"], "incomplete", "{fixture_name}");
+        assert_eq!(value["passed"], false, "{fixture_name}");
+        assert_eq!(value["complete"], false, "{fixture_name}");
+        assert_eq!(value["routing"][0]["action"], "request-evidence", "{fixture_name}");
+        assert_eq!(value["recheck"]["required"], true, "{fixture_name}");
+        assert!(!verdict.to_string().contains("\"passed\":true"), "{fixture_name}");
+        if fixture_name.contains("missing-images") {
+            assert!(value["evidenceStatus"]["reasons"]
+                .to_string()
+                .contains("missing image: three-quarter"));
+        }
+        reviewer.finish();
+    }
+}
+
+#[test]
+fn specialist_review_rejects_bent_fields_without_echo_over_stdio() {
+    let evidence = fixture("specialist-review-evidence-occluded.json");
+    let mut reviewer = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-review.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-kiosk-reviewer.json",
+    );
+    reviewer.initialize();
+    for (field, marker) in [
+        ("selfAssessment", "secret-self-assessment-value"),
+        ("handoffTranscript", "secret-handoff-transcript-value"),
+        ("transcript", "secret-transcript-value"),
+        ("credentials", "secret-credentials-value"),
+        ("approval", "secret-approval-value"),
+    ] {
+        let mut arguments = json!({
+            "version": 1,
+            "action": "start",
+            "baseline": {
+                "projectName": "Inspection kiosk",
+                "generation": "project#kiosk.session.0",
+                "revision": 7
+            },
+            "evidence": evidence
+        });
+        arguments[field] = json!(marker);
+        let rejected = reviewer.call_tool("specialist_review", arguments);
+        assert_eq!(rejected["isError"], true, "{field}");
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments", "{field}");
+        assert!(!rejected.to_string().contains(marker), "{field}: leaked marker");
+        assert!(rejected.to_string().len() < 1024, "{field}: bounded error");
+    }
+    reviewer.finish();
 }
 
 #[test]
@@ -4631,7 +4952,7 @@ fn unconfigured_catalogs_and_configured_legacy_instructions_stay_byte_identical(
         assert_eq!(client.lines.last().unwrap().len(), expected_bytes);
         client.finish();
     }
-    // Legacy specialist config (no role) keeps the base catalog plus three
+    // Legacy specialist config (no role) keeps the base catalog plus four
     // tools and the exact legacy instructions; it advertises role metadata
     // with roleConfigured/catalogFiltered false.
     for (args, base_tools) in [
@@ -4657,6 +4978,7 @@ fn unconfigured_catalogs_and_configured_legacy_instructions_stay_byte_identical(
             "specialist_brief",
             "specialist_handoff",
             "specialist_resume",
+            "specialist_review",
         ]);
         assert_eq!(
             listed["result"]["tools"]

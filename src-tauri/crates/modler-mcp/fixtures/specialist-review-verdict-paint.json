@@ -1,0 +1,21 @@
+{
+  "outcome": "revision-required",
+  "findings": [
+    {
+      "code": "paint-mismatch",
+      "severity": "warning",
+      "basis": "measured",
+      "affectedIds": [
+        "case"
+      ],
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "summary": "The visible front panel paint differs from the approved palette.",
+      "suggestedOwnerRole": "surface",
+      "verificationCriterion": "Repaint the front panel to the approved palette value #556070 and recheck the same front and three-quarter views at the repaired revision with no appearance mismatch."
+    }
+  ]
+}

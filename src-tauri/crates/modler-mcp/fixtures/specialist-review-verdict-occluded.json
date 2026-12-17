@@ -1,0 +1,21 @@
+{
+  "outcome": "revision-required",
+  "findings": [
+    {
+      "code": "window-occluded",
+      "severity": "blocking",
+      "basis": "measured",
+      "affectedIds": [
+        "window"
+      ],
+      "camera": {
+        "view": "front",
+        "clipId": "idle",
+        "frame": 0
+      },
+      "summary": "The cover blocks the front window in the approved front and three-quarter views.",
+      "suggestedOwnerRole": "geometry",
+      "verificationCriterion": "Move or resize the occluder without deleting the window, then recheck the same front and three-quarter views at the repaired revision with visibilityRatio at least 0.9 and visiblePixels greater than 0."
+    }
+  ]
+}
