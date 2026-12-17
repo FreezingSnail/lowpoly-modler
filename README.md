@@ -2,7 +2,8 @@
 
 A client-side low-poly 3D modeler for the web, with an optional Tauri desktop shell. Build editable models from primitives, paint pixel textures directly on the mesh, add normal-map relief, keyframe rigid animation, and export self-contained `.lowpoly` projects or glTF binary (`.glb`) assets.
 
-**Live web app:** <https://freezingsnail.github.io/lowpoly-modler/>
+**Manual & examples:** <https://freezingsnail.github.io/lowpoly-modler/>  
+**Open web app:** <https://freezingsnail.github.io/lowpoly-modler/app/>
 
 ![Lowpoly Modler space station scene with lighting](docs/images/station-retro-lighting.gif)
 
@@ -50,6 +51,11 @@ npm run desktop:build
 | --- | --- |
 | `npm test` | Run the Vitest suite |
 | `npm run typecheck` | Strict TypeScript check |
+| `npm run manual:build` | Build the static manual into `dist/` |
+| `npm run manual:check` | Validate manual metadata, links, anchors, assets and alt text |
+| `npm run manual:preview` | Serve `dist/` under the Pages-equivalent `/lowpoly-modler/` path |
+| `npm run build:pages` | Typecheck, build the app to `dist/app/` and emit the manual at `dist/` root |
+| `npm run test:manual-pages` | Headless Chrome smoke for the built manual and `/app/` editor |
 | `npm run mcp:schema:check` | Verify generated edit-batch/MCP schemas are current |
 | `npm run bridge` | Start the legacy loopback bridge for browser agent access |
 | `npm run godot:roundtrip` | Run the glTF/Godot round-trip checker |
@@ -69,7 +75,8 @@ Desktop flow, packaged-app and browser regression scripts are listed in `package
 | `src/import/`, `src/export/`, `src/storage/` | glTF/GLB pipelines, GIF/sprite rendering and `.lowpoly` archive codecs |
 | `src/desktop/` | Adapters for native dialogs, file I/O and Aseprite |
 | `src-tauri/` | Tauri shell, scene socket server, MCP stdio helper and IPC crates |
-| `test/`, `scripts/` | Desktop browser/WebDriver flows, permanent fixtures and tooling |
+| `manual/` | Static user-manual source: page fragments, shared shell assets and section metadata |
+| `test/`, `scripts/` | Desktop browser/WebDriver flows, permanent fixtures, manual/build tooling (`scripts/build-manual.mjs`, `scripts/build-pages.mjs`) and the Pages-equivalent smoke |
 
 ## Documentation
 

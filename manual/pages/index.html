@@ -1,0 +1,239 @@
+<!--
+title: Lowpoly Modler Manual
+description: Learn Lowpoly Modler from the first primitive to painted, animated GLB exports. Open the web editor, follow guided tutorials, and look up every workspace mode, tool and format.
+section: home
+-->
+<div class="manual-hero">
+  <div class="manual-hero__copy">
+    <p class="eyebrow">User manual · web and desktop</p>
+    <h1>Build low-poly models, paint pixels, and ship GLBs.</h1>
+    <p class="lede">
+      Lowpoly Modler is a client-side 3D modeler for compact, expressive props and
+      scenes. Build editable solids from primitives, shape their corners and faces,
+      paint pixel textures on the mesh, add normal-map relief, keyframe rigid motion,
+      and export self-contained <code>.lowpoly</code> projects or glTF binary
+      (<code>.glb</code>) assets. The same editor runs in your browser and in an
+      optional Tauri desktop shell.
+    </p>
+    <div class="manual-actions">
+      <a class="button button--primary" href="app/" data-manual-app-cta>Open the web app</a>
+      <a class="button button--secondary" href="getting-started/">Start with Getting started</a>
+    </div>
+    <ul class="hero-facts" aria-label="Editor facts">
+      <li>No install for the web editor</li>
+      <li>Works offline once loaded</li>
+      <li>Desktop shell adds native files and agent tools</li>
+    </ul>
+  </div>
+  <aside class="manual-hero__panel" aria-label="Workspace modes">
+    <p class="manual-hero__panel-title">Four workspace modes</p>
+    <ol class="workspace-modes">
+      <li>
+        <span class="mode-key" aria-hidden="true">O</span>
+        <span class="mode-name">Object</span>
+        <span class="mode-desc">parts, groups, transforms</span>
+      </li>
+      <li>
+        <span class="mode-key" aria-hidden="true">4</span>
+        <span class="mode-name">Shape</span>
+        <span class="mode-desc">corners, faces, edges</span>
+      </li>
+      <li>
+        <span class="mode-key" aria-hidden="true">5</span>
+        <span class="mode-name">Paint</span>
+        <span class="mode-desc">2D/3D pixel textures</span>
+      </li>
+      <li>
+        <span class="mode-key" aria-hidden="true">6</span>
+        <span class="mode-name">Animate</span>
+        <span class="mode-desc">timeline, clips, rigs</span>
+      </li>
+    </ol>
+  </aside>
+</div>
+
+<section aria-labelledby="manual-sections-title">
+  <h2 id="manual-sections-title">Chapter and section guide</h2>
+  <p>
+    The manual is organised around the work you do in the editor. Start at the top
+    if you are new, or jump straight to the section that matches your task.
+  </p>
+  <div class="section-grid">
+    <a class="section-card" href="getting-started/">
+      <span class="section-card__index">01</span>
+      <span class="section-card__title">Getting started</span>
+      <p class="section-card__summary">Launch the web or desktop editor, tour the workspace, navigate the viewport, and manage .lowpoly projects.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="tutorials/">
+      <span class="section-card__index">02</span>
+      <span class="section-card__title">Guided tutorials</span>
+      <p class="section-card__summary">Four progressive projects with starters, checkpoints and finals: first prop, procedural module, relief prop, and import polish.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="modeling/">
+      <span class="section-card__index">03</span>
+      <span class="section-card__title">Modeling reference and task examples</span>
+      <p class="section-card__summary">Primitives, transforms, groups, selection, join and weld, Shape-mode editing, and procedural assemblies.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="paint-textures/">
+      <span class="section-card__index">04</span>
+      <span class="section-card__title">Paint and textures</span>
+      <p class="section-card__summary">Paintability, UV allocation, 2D and 3D brushes, colour and height channels, atlases, sheets and dithering.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="normal-relief/">
+      <span class="section-card__index">05</span>
+      <span class="section-card__title">Normal maps and relief</span>
+      <p class="section-card__summary">Assign normal PNGs, author height fields, seed relief from paint, bake mesh detail to normals, and preview under a light.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="animation/">
+      <span class="section-card__index">06</span>
+      <span class="section-card__title">Animation</span>
+      <p class="section-card__summary">Keyframe position, rotation and scale at 24 fps, manage clips and loops, and reuse motion with Shared Rigs.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="lighting-cameras/">
+      <span class="section-card__index">07</span>
+      <span class="section-card__title">Lighting, cameras and presentation</span>
+      <p class="section-card__summary">Set light, sun and background, save named cameras and framing, and tune presentation settings.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="import-export/">
+      <span class="section-card__index">08</span>
+      <span class="section-card__title">Import, export and formats</span>
+      <p class="section-card__summary">Bring in glTF/GLB, export model and animation GLBs, GIFs and sprite sheets, and move .lowpoly archives safely.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="desktop-automation/">
+      <span class="section-card__index">09</span>
+      <span class="section-card__title">Desktop and automation</span>
+      <p class="section-card__summary">Native desktop workflow, Aseprite live link, bundled MCP helper, in-app Agent panel and the browser editor API.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+    <a class="section-card" href="reference/">
+      <span class="section-card__index">10</span>
+      <span class="section-card__title">Reference</span>
+      <p class="section-card__summary">Shortcuts, tool and command lookup, web-versus-desktop matrix, troubleshooting, FAQ and glossary.</p>
+      <span class="section-card__more">Open section →</span>
+    </a>
+  </div>
+</section>
+
+<section aria-labelledby="manual-paths-title">
+  <h2 id="manual-paths-title">Learning paths</h2>
+  <p>Pick a path based on what you want to make. Each path visits a short sequence of sections in order.</p>
+  <div class="path-grid">
+    <div class="path-card">
+      <p class="path-card__title">Your first prop</p>
+      <p class="path-card__meta">~45 minutes · beginner</p>
+      <ol>
+        <li><a href="getting-started/">Getting started</a></li>
+        <li><a href="tutorials/">Guided tutorials</a></li>
+        <li><a href="modeling/">Modeling reference</a></li>
+        <li><a href="import-export/">Import, export and formats</a></li>
+      </ol>
+    </div>
+    <div class="path-card">
+      <p class="path-card__title">Procedural scene module</p>
+      <p class="path-card__meta">~40 minutes · builder</p>
+      <ol>
+        <li><a href="modeling/">Modeling reference</a></li>
+        <li><a href="paint-textures/">Paint and textures</a></li>
+        <li><a href="lighting-cameras/">Lighting, cameras and presentation</a></li>
+        <li><a href="import-export/">Import, export and formats</a></li>
+      </ol>
+    </div>
+    <div class="path-card">
+      <p class="path-card__title">Pixel paint and relief</p>
+      <p class="path-card__meta">~35 minutes · texture focus</p>
+      <ol>
+        <li><a href="paint-textures/">Paint and textures</a></li>
+        <li><a href="normal-relief/">Normal maps and relief</a></li>
+        <li><a href="lighting-cameras/">Lighting, cameras and presentation</a></li>
+        <li><a href="import-export/">Import, export and formats</a></li>
+      </ol>
+    </div>
+    <div class="path-card">
+      <p class="path-card__title">Animate and automate</p>
+      <p class="path-card__meta">~50 minutes · advanced</p>
+      <ol>
+        <li><a href="animation/">Animation</a></li>
+        <li><a href="lighting-cameras/">Lighting, cameras and presentation</a></li>
+        <li><a href="desktop-automation/">Desktop and automation</a></li>
+        <li><a href="reference/">Reference</a></li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="manual-examples-title">
+  <h2 id="manual-examples-title">Example gallery teaser</h2>
+  <p>Sample scenes in the repository show finished projects, exported GLBs and recovery snapshots. Open them in the editor to inspect how they are built.</p>
+  <div class="gallery-grid">
+    <article class="gallery-card">
+      <img src="assets/images/meridian.png" alt="Meridian habitat-ring station rendered with retro lighting" width="1024" height="704" loading="lazy" decoding="async">
+      <div class="gallery-card__body">
+        <p class="gallery-card__title">Meridian</p>
+        <p>A habitat-ring station with an editable <code>.lowpoly</code> project, exported <code>.glb</code>, preview render and standalone HTML viewer.</p>
+        <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/meridian">Browse Meridian files →</a>
+      </div>
+    </article>
+    <article class="gallery-card">
+      <img src="assets/images/the-last-pulse.png" alt="The Last Pulse derelict relic with normal-mapped surface detail" width="1024" height="690" loading="lazy" decoding="async">
+      <div class="gallery-card__body">
+        <p class="gallery-card__title">The Last Pulse</p>
+        <p>Blockout, hull refinement and normal-mapped surface-detail saves with renders that track the progression.</p>
+        <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/the-last-pulse">Browse The Last Pulse files →</a>
+      </div>
+    </article>
+    <article class="gallery-card">
+      <div class="gallery-card__body">
+        <p class="gallery-card__title">Resolute-808 and Heliograph</p>
+        <p>Resolute-808 is a large project with a recovery snapshot. Heliograph is a procedural orbital mass-driver viewer with its own sources and bundled HTML.</p>
+        <p>
+          <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/resolute-808">Resolute-808 →</a><br>
+          <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/heliograph">Heliograph →</a>
+        </p>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section aria-labelledby="manual-platforms-title">
+  <h2 id="manual-platforms-title">Web and desktop expectations</h2>
+  <p>The same Vite, React and Three.js editor runs in a browser tab and inside the Tauri WebView. Your projects are portable; host capabilities differ.</p>
+  <div class="compare-grid">
+    <div class="compare-card">
+      <h3>Web editor</h3>
+      <ul>
+        <li><strong>Project open/save:</strong> file picker; each save downloads a new file.</li>
+        <li><strong>Exports:</strong> GLB, GIF and sprite sheets download through the browser.</li>
+        <li><strong>Agent access:</strong> <code>window.lowpolyEditorApi</code> in the console, plus an optional localhost bridge.</li>
+        <li><strong>Offline use:</strong> cached and static assets only.</li>
+        <li><strong>Aseprite live link:</strong> not available.</li>
+      </ul>
+      <a class="button button--secondary" href="app/">Open the web app</a>
+    </div>
+    <div class="compare-card">
+      <h3>Desktop shell</h3>
+      <ul>
+        <li><strong>Project open/save:</strong> native dialogs; save back to the active file in place.</li>
+        <li><strong>Exports:</strong> native save dialogs.</li>
+        <li><strong>Agent access:</strong> bundled stdio MCP helper, scene socket and in-app agent session.</li>
+        <li><strong>Offline use:</strong> installed app with local project files.</li>
+        <li><strong>Aseprite live link:</strong> supported.</li>
+      </ul>
+      <a class="button button--secondary" href="desktop-automation/">Desktop and automation</a>
+    </div>
+  </div>
+  <p>
+    The browser API and MCP tool contracts share the versioned editing DSL. The
+    repository keeps the developer references in
+    <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/edit-dsl.md">Edit DSL</a>,
+    <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/live-editor-api.md">Live editor API</a> and
+    <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/desktop-mcp.md">Desktop MCP workflow</a>.
+  </p>
+</section>

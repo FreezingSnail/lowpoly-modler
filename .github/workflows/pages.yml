@@ -1,4 +1,4 @@
-name: Deploy web app to GitHub Pages
+name: Deploy manual and web app to GitHub Pages
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build -- --base=/lowpoly-modler/
+      - run: npm run build:pages
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
