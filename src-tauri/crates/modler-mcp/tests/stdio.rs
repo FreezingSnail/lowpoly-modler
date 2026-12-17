@@ -4443,6 +4443,69 @@ fn specialist_reviewer_catalog_is_read_only_and_offline_discovery_works() {
 }
 
 #[test]
+fn specialist_stale_review_result_over_stdio_is_discarded() {
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-stale.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-reviewer.json",
+    );
+    client.initialize();
+    let rejected = client.call_tool(
+        "specialist_handoff",
+        json!({
+            "version": 1,
+            "fromRole": "reviewer",
+            "nextRole": "geometry",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 7
+            },
+            "changes": [],
+            "outstandingFindings": []
+        }),
+    );
+    assert_eq!(rejected["isError"], true);
+    assert_eq!(rejected["structuredContent"]["code"], "stale-revision");
+    assert_text_matches_structured(&rejected);
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false);
+    assert_eq!(brief["structuredContent"]["activeRole"], "reviewer");
+    client.finish();
+}
+
+#[test]
+fn specialist_ownership_conflict_surfaces_typed_error_over_stdio() {
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-ownership-conflict.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-blockout.json",
+    );
+    client.initialize();
+    let rejected = client.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{ "type": "add-part" }]
+        }),
+    );
+    assert_eq!(rejected["isError"], true);
+    assert_eq!(
+        rejected["structuredContent"]["code"],
+        "write-ownership-conflict"
+    );
+    assert!(!rejected.to_string().contains("secret-model"));
+    assert_text_matches_structured(&rejected);
+    // Reads still work through the same role-configured helper connection.
+    let inspected = client.call_tool("inspect_scene", json!({}));
+    assert_eq!(inspected["isError"], false);
+    client.finish();
+}
+
+#[test]
 fn specialist_director_export_authorization_and_artist_exclusions() {
     let mut director = McpClient::spawn_profile_with_specialist(
         Some("transport-export.json"),

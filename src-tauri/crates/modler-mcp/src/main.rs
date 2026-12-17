@@ -137,9 +137,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
+    let delegation = specialist_host
+        .as_ref()
+        .and_then(|host| host.delegation_identity());
     let transport: Arc<dyn SceneTransport> = match std::env::var("MODLER_MCP_FIXTURE_TRANSPORT") {
         Ok(path) => Arc::new(FixtureTransport::from_file(path)?),
-        Err(_) => Arc::new(SocketTransport::from_env()),
+        Err(_) => Arc::new(SocketTransport::from_env().with_delegation(delegation)),
     };
 
     let mut server = SceneServer::with_profile(transport, profile);

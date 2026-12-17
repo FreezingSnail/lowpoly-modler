@@ -1367,6 +1367,28 @@ impl ModelingBrief {
     }
 }
 
+/// Optional trusted host delegation identity used only for explicitly
+/// role-configured sessions. When omitted the helper derives bounded stable
+/// synthetic run/specialist tokens from the immutable brief identity so role-
+/// configured sessions still participate without any config change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationConfig {
+    pub run_id: String,
+    pub specialist_id: String,
+}
+
+impl DelegationConfig {
+    fn validate(&self) -> Result<(), SpecialistError> {
+        if !modler_scene_ipc::valid_delegation_id(&self.run_id)
+            || !modler_scene_ipc::valid_delegation_id(&self.specialist_id)
+        {
+            return Err(host_config_invalid());
+        }
+        Ok(())
+    }
+}
+
 /// Trusted host configuration envelope. `role` is optional: when supplied it
 /// selects one capability-filtered compact catalog and reference view; when
 /// omitted the legacy version 1 behavior is preserved byte-for-byte.
@@ -1381,6 +1403,8 @@ pub struct SpecialistHostConfig {
         alias = "specialistRole"
     )]
     pub role: Option<SpecialistRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<DelegationConfig>,
     pub brief: ModelingBrief,
 }
 
@@ -1394,8 +1418,27 @@ impl SpecialistHostConfig {
                 return Err(host_config_invalid());
             }
         }
+        if let Some(delegation) = &self.delegation {
+            if self.role.is_none() {
+                return Err(host_config_invalid());
+            }
+            delegation.validate()?;
+        }
         self.brief.validate().map_err(|_| host_config_invalid())
     }
+}
+
+fn stable_delegation_hash(parts: &[&str]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in parts {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 /// One structured change recorded by a specialist handoff/result.
@@ -1578,6 +1621,37 @@ impl SpecialistHost {
     /// unconfigured-role specialist behavior (base catalog plus three tools).
     pub fn configured_role(&self) -> Option<SpecialistRole> {
         self.config.role
+    }
+
+    /// Delegated-session identity sent on the native hello only when this host
+    /// explicitly configured a top-level role. Guided configs without a role
+    /// and unconfigured helpers return `None`, preserving ordinary transport
+    /// behavior completely.
+    pub fn delegation_identity(&self) -> Option<modler_scene_ipc::DelegationFrame> {
+        let role = self.configured_role()?;
+        let (run_id, specialist_id) = match &self.config.delegation {
+            Some(delegation) => (
+                delegation.run_id.clone(),
+                delegation.specialist_id.clone(),
+            ),
+            None => {
+                let hash = stable_delegation_hash(&[
+                    &self.config.brief.baseline.project_name,
+                    &self.config.brief.baseline.generation,
+                ]);
+                (
+                    format!("run-{hash:016x}"),
+                    format!("specialist-{}-{hash:016x}", role.as_str()),
+                )
+            }
+        };
+        Some(modler_scene_ipc::DelegationFrame {
+            version: modler_scene_ipc::DELEGATION_VERSION,
+            run_id,
+            specialist_id,
+            role: modler_scene_ipc::DelegationRole::parse(role.as_str())
+                .expect("specialist roles map to closed delegation roles"),
+        })
     }
 
     /// Active role identity advertised to hosts and diagnostics.
@@ -4281,5 +4355,93 @@ mod tests {
             director["exportAuthorization"],
             SPECIALIST_EXPORT_AUTHORIZATION
         );
+    }
+
+    #[test]
+    fn delegated_identity_is_opt_in_for_explicit_roles_only_and_validated() {
+        // Unconfigured and guided (stage-only) configs never participate.
+        assert!(host().delegation_identity().is_none());
+        let guided = Arc::new(SpecialistHost::from_config(base_config()).unwrap());
+        assert!(guided.delegation_identity().is_none());
+
+        let blockout = role_host(SpecialistRole::Blockout)
+            .delegation_identity()
+            .expect("explicit role delegates");
+        let geometry = role_host(SpecialistRole::Geometry)
+            .delegation_identity()
+            .expect("explicit role delegates");
+        assert_eq!(blockout.version, modler_scene_ipc::DELEGATION_VERSION);
+        assert_eq!(blockout.run_id, geometry.run_id);
+        assert_ne!(blockout.specialist_id, geometry.specialist_id);
+        assert_eq!(blockout.role, modler_scene_ipc::DelegationRole::Blockout);
+        assert!(blockout.role.is_authoring());
+        let reviewer = role_host(SpecialistRole::Reviewer)
+            .delegation_identity()
+            .expect("reviewer delegates as pinned reader");
+        assert_eq!(reviewer.role, modler_scene_ipc::DelegationRole::Reviewer);
+        assert!(!reviewer.role.is_authoring());
+        assert!(blockout.validate().is_ok());
+        assert!(reviewer.validate().is_ok());
+
+        // Explicit trusted host identities override the derived defaults.
+        let mut config = base_config();
+        config.role = Some(SpecialistRole::Surface);
+        config.delegation = Some(DelegationConfig {
+            run_id: "run-explicit".to_owned(),
+            specialist_id: "surface-1".to_owned(),
+        });
+        let explicit = Arc::new(SpecialistHost::from_config(config.clone()).unwrap());
+        let identity = explicit.delegation_identity().unwrap();
+        assert_eq!(identity.run_id, "run-explicit");
+        assert_eq!(identity.specialist_id, "surface-1");
+        assert_eq!(identity.role, modler_scene_ipc::DelegationRole::Surface);
+
+        // Delegation on a guided/unconfigured config and malformed ids fail closed.
+        let mut guided_delegation = config.clone();
+        guided_delegation.role = None;
+        assert_eq!(
+            SpecialistHost::from_config(guided_delegation)
+                .err()
+                .unwrap()
+                .code,
+            ERR_HOST_CONFIG
+        );
+        let mut bad_id = config;
+        bad_id.delegation = Some(DelegationConfig {
+            run_id: "bad/run".to_owned(),
+            specialist_id: "surface-1".to_owned(),
+        });
+        assert_eq!(
+            SpecialistHost::from_config(bad_id).err().unwrap().code,
+            ERR_HOST_CONFIG
+        );
+
+        // Metadata and catalogs remain unchanged for unconfigured helpers.
+        assert!(!crate::SERVER_INSTRUCTIONS.contains("delegation"));
+        assert!(!crate::COMPACT_SERVER_INSTRUCTIONS.contains("delegation"));
+    }
+
+    #[tokio::test]
+    async fn stale_review_result_is_discarded_without_advancing_the_stage() {
+        let host = role_host(SpecialistRole::Reviewer);
+        assert_eq!(host.configured_role(), Some(SpecialistRole::Reviewer));
+        let approvals = approvals_value(host.brief());
+        let transport = ScriptTransport::default();
+        transport.push(Ok(summary(8, "Kiosk", "project#1.1.session.0")));
+        let stale = call(
+            &host,
+            &transport,
+            SPECIALIST_HANDOFF_TOOL,
+            handoff_value("reviewer", "geometry", 7),
+        )
+        .await;
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], ERR_STALE_REVISION);
+        assert_eq!(host.active_role(), SpecialistRole::Reviewer);
+        assert_eq!(host.configured_role(), Some(SpecialistRole::Reviewer));
+        assert_eq!(approvals_value(host.brief()), approvals);
+        assert_eq!(host.brief().baseline.revision, 7);
+        let queries = transport.queries();
+        assert_eq!(queries, vec![Some(json!({ "kind": "summary" }))]);
     }
 }

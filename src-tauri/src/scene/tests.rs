@@ -1,4 +1,5 @@
 use super::*;
+use modler_scene_ipc::{DelegationFrame, DelegationRole};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -958,6 +959,500 @@ fn late_reply_from_replaced_project_cannot_resolve_reused_wire_id() {
         ReplyOutcome::Result(data) => assert_eq!(data["revision"], 21),
         other => panic!("expected replacement result, got {other:?}"),
     }
+}
+
+fn attach_delegated(
+    manager: &SceneManager,
+    role: DelegationRole,
+    run: &str,
+    specialist: &str,
+) -> String {
+    manager
+        .attach_delegated(
+            "modler-mcp-delegated".to_owned(),
+            Arc::new(RecordingControl::default()),
+            DelegationFrame {
+                version: modler_scene_ipc::DELEGATION_VERSION,
+                run_id: run.to_owned(),
+                specialist_id: specialist.to_owned(),
+                role,
+            },
+        )
+        .unwrap()
+}
+
+fn apply_batch(base_revision: u64) -> Map<String, Value> {
+    Map::from_iter([
+        ("dslVersion".to_owned(), Value::from(1)),
+        ("baseRevision".to_owned(), Value::from(base_revision)),
+        (
+            "commands".to_owned(),
+            Value::Array(vec![serde_json::json!({ "type": "add-part" })]),
+        ),
+    ])
+}
+
+fn dispatch_apply(
+    manager: &SceneManager,
+    attachment_id: &str,
+    request_id: &str,
+    base_revision: u64,
+) -> Result<Receiver<ReplyOutcome>, SceneFailure> {
+    manager.dispatch(
+        attachment_id,
+        request_id,
+        RequestAction::Apply,
+        Some(apply_batch(base_revision)),
+        None,
+        now_millis() + 5_000,
+    )
+}
+
+fn summary_query() -> Map<String, Value> {
+    Map::from_iter([("kind".to_owned(), Value::String("summary".to_owned()))])
+}
+
+fn reply_result(
+    manager: &SceneManager,
+    label: &str,
+    registration_id: &str,
+    generation: u64,
+    attachment_id: &str,
+    request_id: &str,
+    revision: u64,
+) -> Result<(), String> {
+    manager.reply(
+        label,
+        registration_id,
+        generation,
+        attachment_id,
+        request_id,
+        SceneReplyPayload::Result {
+            data: Map::from_iter([("revision".to_owned(), Value::from(revision))]),
+        },
+    )
+}
+
+#[test]
+fn delegated_writers_race_at_one_revision_and_only_owner_commits() {
+    let manager = manager();
+    let (snapshot, sink) = register(&manager, "main", 1);
+    let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "blockout-a");
+    let loser = attach_delegated(&manager, DelegationRole::Geometry, "run-1", "geometry-b");
+    let before = sink.requests().len();
+
+    let owner_receiver = dispatch_apply(&manager, &owner, "apply-owner", 7).unwrap();
+    let error = dispatch_apply(&manager, &loser, "apply-loser", 7).unwrap_err();
+    assert_eq!(error.code, codes::WRITE_OWNERSHIP_CONFLICT);
+    assert_eq!(sink.requests().len(), before + 1);
+    let forwarded = sink.requests().pop().unwrap();
+    assert_eq!(forwarded.request_id, "apply-owner");
+    assert_eq!(forwarded.attachment_id, owner);
+    assert!(forwarded.ownership_lease_id.is_some());
+
+    let state = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    assert_eq!(state.grants.len(), 2);
+    let lease = state.delegated_write_owner.expect("owner lease");
+    assert_eq!(lease.attachment_id, owner);
+    assert_eq!(lease.run_id, "run-1");
+    assert_eq!(lease.specialist_id, "blockout-a");
+    assert_eq!(lease.role, "blockout");
+
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &owner,
+        "apply-owner",
+        8,
+    )
+    .unwrap();
+    match owner_receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
+        ReplyOutcome::Result(data) => assert_eq!(data["revision"], 8),
+        other => panic!("expected owner result, got {other:?}"),
+    }
+    // The loser never reached the editor; only the owner committed.
+    let names: Vec<_> = sink.requests().into_iter().map(|r| r.request_id).collect();
+    assert_eq!(names, vec!["apply-owner".to_owned()]);
+}
+
+#[test]
+fn pinned_parallel_delegated_readers_are_allowed() {
+    let manager = manager();
+    let (snapshot, sink) = register(&manager, "main", 1);
+    let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "blockout-a");
+    let reviewer = attach_delegated(&manager, DelegationRole::Reviewer, "run-1", "reviewer-a");
+    let director = attach_delegated(&manager, DelegationRole::Director, "run-1", "director-a");
+    let state = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    assert_eq!(state.grants.len(), 3);
+
+    let _owner_receiver = dispatch_apply(&manager, &owner, "apply-owner", 7).unwrap();
+    let _review = manager
+        .dispatch(
+            &reviewer,
+            "review-read",
+            RequestAction::Inspect,
+            None,
+            Some(summary_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap();
+    let _director_read = manager
+        .dispatch(
+            &director,
+            "director-read",
+            RequestAction::Inspect,
+            None,
+            Some(summary_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap();
+    let requests = sink.requests();
+    let ids: Vec<_> = requests.iter().map(|request| request.request_id.as_str()).collect();
+    assert_eq!(ids, vec!["apply-owner", "review-read", "director-read"]);
+    // Complete the reviewer read so its attachment is idle before probing a
+    // denied write attempt.
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &reviewer,
+        "review-read",
+        7,
+    )
+    .unwrap();
+    // The reviewer's write attempt is rejected before forwarding even though
+    // it is an attached pinned reader.
+    let denied = dispatch_apply(&manager, &reviewer, "review-write", 7).unwrap_err();
+    assert_eq!(denied.code, codes::WRITE_OWNERSHIP_CONFLICT);
+    assert_eq!(sink.requests().len(), 3);
+    assert_eq!(
+        requests
+            .iter()
+            .find(|request| request.request_id == "apply-owner")
+            .unwrap()
+            .ownership_lease_id
+            .as_deref()
+            .is_some(),
+        true
+    );
+}
+
+#[test]
+fn delegated_ownership_releases_on_cancel_timeout_failure_and_replacement() {
+    // Cancellation / explicit revoke releases ownership.
+    {
+        let manager = manager();
+        let (snapshot, sink) = register(&manager, "main", 1);
+        let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "owner");
+        let grant = manager
+            .snapshot("main", &snapshot.registration_id)
+            .unwrap()
+            .active_grant
+            .unwrap()
+            .grant_id;
+        let _receiver = dispatch_apply(&manager, &owner, "apply-cancel", 7).unwrap();
+        manager
+            .revoke("main", &snapshot.registration_id, 1, &grant)
+            .unwrap();
+        assert!(manager
+            .snapshot("main", &snapshot.registration_id)
+            .unwrap()
+            .delegated_write_owner
+            .is_none());
+        let next = attach_delegated(&manager, DelegationRole::Geometry, "run-1", "next");
+        let before = sink.requests().len();
+        let _next_receiver = dispatch_apply(&manager, &next, "apply-next", 7).unwrap();
+        assert_eq!(sink.requests().len(), before + 1);
+        assert_eq!(
+            manager
+                .dispatch(&owner, "owner-late", RequestAction::Inspect, None, None, now_millis() + 1000)
+                .unwrap_err()
+                .code,
+            codes::SESSION_ENDED
+        );
+    }
+
+    // Timeout releases ownership and keeps the unknown-outcome barrier.
+    {
+        let manager = manager();
+        let (snapshot, sink) = register(&manager, "main", 1);
+        let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "owner");
+        let next = attach_delegated(&manager, DelegationRole::Geometry, "run-1", "next");
+        let _receiver = dispatch_apply(&manager, &owner, "apply-timeout", 7).unwrap();
+        manager.dispatch_timed_out(&owner, "apply-timeout");
+        assert!(manager
+            .snapshot("main", &snapshot.registration_id)
+            .unwrap()
+            .delegated_write_owner
+            .is_none());
+        let before = sink.requests().len();
+        let _next_receiver = dispatch_apply(&manager, &next, "apply-next", 7).unwrap();
+        assert_eq!(sink.requests().len(), before + 1);
+        assert_eq!(
+            dispatch_apply(&manager, &owner, "apply-old", 7)
+                .unwrap_err()
+                .code,
+            codes::EDIT_OUTCOME_UNKNOWN
+        );
+        assert!(reply_result(
+            &manager,
+            "main",
+            &snapshot.registration_id,
+            1,
+            &owner,
+            "apply-timeout",
+            8
+        )
+        .is_err());
+    }
+
+    // Failure reply releases ownership; the old worker's late write fails.
+    {
+        let manager = manager();
+        let (snapshot, _) = register(&manager, "main", 1);
+        let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "owner");
+        let next = attach_delegated(&manager, DelegationRole::Geometry, "run-1", "next");
+        let _receiver = dispatch_apply(&manager, &owner, "apply-fail", 7).unwrap();
+        manager
+            .reply(
+                "main",
+                &snapshot.registration_id,
+                1,
+                &owner,
+                "apply-fail",
+                SceneReplyPayload::Error {
+                    code: codes::STALE_REVISION.to_owned(),
+                    message: "stale".to_owned(),
+                    details: None,
+                },
+            )
+            .unwrap();
+        let _next_receiver = dispatch_apply(&manager, &next, "apply-next", 7).unwrap();
+        let lost = dispatch_apply(&manager, &owner, "apply-late", 7).unwrap_err();
+        assert_eq!(lost.code, codes::WRITE_OWNERSHIP_LOST);
+    }
+
+    // Project replacement releases ownership and closes old delegated grants.
+    {
+        let manager = manager();
+        let (snapshot, sink) = register(&manager, "main", 1);
+        let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "owner");
+        let _receiver = dispatch_apply(&manager, &owner, "apply-before-replace", 7).unwrap();
+        let replaced = manager
+            .project_changed("main", &snapshot.registration_id, 2, "Replaced".to_owned())
+            .unwrap();
+        assert!(replaced.grants.is_empty());
+        assert!(replaced.delegated_write_owner.is_none());
+        let next = attach_delegated(&manager, DelegationRole::Geometry, "run-1", "next");
+        let before = sink.requests().len();
+        let _next_receiver = dispatch_apply(&manager, &next, "apply-replaced", 7).unwrap();
+        assert_eq!(sink.requests().len(), before + 1);
+        assert_eq!(
+            dispatch_apply(&manager, &owner, "apply-old", 7)
+                .unwrap_err()
+                .code,
+            codes::SESSION_ENDED
+        );
+    }
+}
+
+#[test]
+fn user_edit_or_other_writer_advances_revision_and_invalidates_stale_delegated_plan() {
+    let manager = manager();
+    let (snapshot, sink) = register(&manager, "main", 1);
+    let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "owner");
+    let reader = attach_delegated(&manager, DelegationRole::Reviewer, "run-1", "reviewer");
+
+    let _apply = dispatch_apply(&manager, &owner, "apply-1", 7).unwrap();
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &owner,
+        "apply-1",
+        8,
+    )
+    .unwrap();
+
+    // A user edit (observed through a pinned reader) advances revision to 9.
+    let _read = manager
+        .dispatch(
+            &reader,
+            "read-9",
+            RequestAction::Inspect,
+            None,
+            Some(summary_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap();
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &reader,
+        "read-9",
+        9,
+    )
+    .unwrap();
+    let state = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    assert_eq!(state.delegated_write_owner.as_ref().unwrap().plan_invalidated, true);
+
+    let before = sink.requests().len();
+    let stale = dispatch_apply(&manager, &owner, "apply-stale", 9).unwrap_err();
+    assert_eq!(stale.code, codes::STALE_REVISION);
+    assert_eq!(sink.requests().len(), before, "stale plan never reached the editor");
+
+    // Reinspect a fresh summary, then recompute at the current revision.
+    let _inspect = manager
+        .dispatch(
+            &owner,
+            "inspect-fresh",
+            RequestAction::Inspect,
+            None,
+            Some(summary_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap();
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &owner,
+        "inspect-fresh",
+        9,
+    )
+    .unwrap();
+    assert_eq!(
+        manager
+            .snapshot("main", &snapshot.registration_id)
+            .unwrap()
+            .delegated_write_owner
+            .as_ref()
+            .unwrap()
+            .plan_invalidated,
+        false
+    );
+    let _apply_2 = dispatch_apply(&manager, &owner, "apply-2", 9).unwrap();
+    assert_eq!(sink.requests().len(), before + 2);
+}
+
+#[test]
+fn unknown_edit_outcome_requires_reinspection_before_delegated_retry() {
+    let manager = manager();
+    let (snapshot, sink) = register(&manager, "main", 1);
+    let owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "owner");
+    let _receiver = dispatch_apply(&manager, &owner, "apply-lost", 7).unwrap();
+    manager.dispatch_timed_out(&owner, "apply-lost");
+    assert_eq!(
+        dispatch_apply(&manager, &owner, "apply-blind", 7)
+            .unwrap_err()
+            .code,
+        codes::EDIT_OUTCOME_UNKNOWN
+    );
+
+    let before = sink.requests().len();
+    let _inspect = manager
+        .dispatch(
+            &owner,
+            "inspect-recover",
+            RequestAction::Inspect,
+            None,
+            Some(summary_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap();
+    // The reply alone does not clear the barrier; the socket thread confirms
+    // only after the written recovery result and observed revision update.
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &owner,
+        "inspect-recover",
+        8,
+    )
+    .unwrap();
+    assert_eq!(
+        dispatch_apply(&manager, &owner, "apply-unconfirmed", 8)
+            .unwrap_err()
+            .code,
+        codes::EDIT_OUTCOME_UNKNOWN
+    );
+    manager.confirm_recovery_inspection(&owner);
+    let _retry = dispatch_apply(&manager, &owner, "apply-recomputed", 8).unwrap();
+    assert_eq!(sink.requests().len(), before + 2);
+}
+
+#[test]
+fn late_delegated_completion_after_release_is_rejected() {
+    let manager = manager();
+    let (snapshot, sink) = register(&manager, "main", 1);
+    let old_owner = attach_delegated(&manager, DelegationRole::Blockout, "run-1", "old");
+    let replacement = attach_delegated(&manager, DelegationRole::Geometry, "run-2", "new");
+    let _old_receiver = dispatch_apply(&manager, &old_owner, "apply-old", 7).unwrap();
+    manager.dispatch_timed_out(&old_owner, "apply-old");
+
+    let before = sink.requests().len();
+    let new_receiver = dispatch_apply(&manager, &replacement, "apply-new", 7).unwrap();
+    assert_eq!(sink.requests().len(), before + 1);
+    // Late renderer completion from the timed-out worker cannot settle the
+    // replacement worker's request or mutate the project.
+    assert!(reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &old_owner,
+        "apply-old",
+        8
+    )
+    .is_err());
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &replacement,
+        "apply-new",
+        8,
+    )
+    .unwrap();
+    match new_receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
+        ReplyOutcome::Result(data) => assert_eq!(data["revision"], 8),
+        other => panic!("expected replacement result, got {other:?}"),
+    }
+    // After recovery the old worker may read, but its write cannot displace
+    // the new owner.
+    let _recover = manager
+        .dispatch(
+            &old_owner,
+            "old-recover",
+            RequestAction::Inspect,
+            None,
+            Some(summary_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap();
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &old_owner,
+        "old-recover",
+        8,
+    )
+    .unwrap();
+    manager.confirm_recovery_inspection(&old_owner);
+    let rejected = dispatch_apply(&manager, &old_owner, "apply-late", 8).unwrap_err();
+    assert_eq!(rejected.code, codes::WRITE_OWNERSHIP_LOST);
 }
 
 #[test]

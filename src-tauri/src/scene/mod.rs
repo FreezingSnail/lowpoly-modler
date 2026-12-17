@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use modler_scene_ipc::endpoint::resolve_socket_path;
-use modler_scene_ipc::{codes, RequestAction};
+use modler_scene_ipc::{codes, is_recovery_inspection, DelegationFrame, DelegationRole, RequestAction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::ipc::Channel;
@@ -65,6 +65,20 @@ pub struct SceneActiveGrant {
     pub project_generation: u64,
 }
 
+/// Active delegated write lease tied to one run/specialist/generation/grant.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneWriteOwner {
+    pub lease_id: String,
+    pub run_id: String,
+    pub specialist_id: String,
+    pub role: String,
+    pub attachment_id: String,
+    pub grant_id: String,
+    pub project_generation: u64,
+    pub plan_invalidated: bool,
+}
+
 /// Per-window state consumed by the project access panel.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +87,13 @@ pub struct SceneStateSnapshot {
     pub project_generation: u64,
     pub project_name: String,
     pub active_grant: Option<SceneActiveGrant>,
+    /// All active grants for this window/project generation. Ordinary
+    /// unconfigured sessions keep one grant; delegated role-configured
+    /// sessions may attach multiple grants for pinned parallel readers.
+    pub grants: Vec<SceneActiveGrant>,
+    /// Current delegated writer lease, when a role-configured authoring
+    /// specialist holds write ownership for this project generation.
+    pub delegated_write_owner: Option<SceneWriteOwner>,
 }
 
 /// One validated scene request forwarded to the intended webview.
@@ -119,6 +140,11 @@ pub struct SceneRequestEvent {
     /// instead of `query` so the webview dispatch stays action-named.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bake: Option<Map<String, Value>>,
+    /// Lease token for a delegated write request. The renderer rechecks this
+    /// against the latest state snapshot before dispatch and before any
+    /// asynchronous commit; ordinary unconfigured sessions omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ownership_lease_id: Option<String>,
     /// Unix epoch milliseconds after which the renderer must not dispatch.
     pub expires_at: u64,
 }
@@ -212,14 +238,37 @@ struct Registration {
     sink: Arc<dyn SceneEventSink>,
 }
 
+#[derive(Debug, Clone)]
+struct DelegationRecord {
+    run_id: String,
+    specialist_id: String,
+    role: DelegationRole,
+    lease_lost: bool,
+}
+
 struct AttachmentRecord {
     client_name: String,
     control: Arc<dyn AttachmentControl>,
     grant_id: String,
     /// Set when the attachment was claimed through an in-app ACP ticket.
     acp_session_id: Option<String>,
+    /// Present only for explicitly role-configured delegated sessions.
+    delegation: Option<DelegationRecord>,
     unknown_outcome: bool,
     in_flight: bool,
+}
+
+#[derive(Debug, Clone)]
+struct WriteLease {
+    id: String,
+    run_id: String,
+    specialist_id: String,
+    role: DelegationRole,
+    attachment_id: String,
+    grant_id: String,
+    generation: u64,
+    revision: Option<u64>,
+    invalidated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +295,7 @@ struct GrantRecord {
     attachment_id: String,
     registration_id: String,
     generation: u64,
+    order: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -266,6 +316,12 @@ struct PendingDispatch {
     action: RequestAction,
     /// Apply, or a bake commit (8ya.2): a lost result is outcome-unknown.
     may_commit: bool,
+    /// Write actions forwarded under delegated write ownership; release the
+    /// lease on error/timeout and reject late completions.
+    write_action: bool,
+    /// First-page summary or full inspection; a successful one reconciles a
+    /// delegated owner's pinned plan after a revision change.
+    recovery_inspect: bool,
     reply: Sender<ReplyOutcome>,
 }
 
@@ -276,6 +332,8 @@ struct Router {
     grants: HashMap<String, GrantRecord>,
     dispatches: HashMap<DispatchKey, PendingDispatch>,
     agent_tickets: HashMap<String, AgentTicket>,
+    write_leases: HashMap<String, WriteLease>,
+    observed_revisions: HashMap<String, u64>,
     next_id: u64,
 }
 
@@ -292,9 +350,17 @@ impl Router {
         client_name: String,
         control: Arc<dyn AttachmentControl>,
         acp_session_id: Option<String>,
+        delegation: Option<DelegationFrame>,
     ) -> String {
         let attachment_id = self.id("attachment");
         let grant_id = self.id("grant");
+        let order = self.next_id;
+        let delegation = delegation.map(|frame| DelegationRecord {
+            run_id: frame.run_id,
+            specialist_id: frame.specialist_id,
+            role: frame.role,
+            lease_lost: false,
+        });
         self.grants.insert(
             grant_id.clone(),
             GrantRecord {
@@ -302,6 +368,7 @@ impl Router {
                 attachment_id: attachment_id.clone(),
                 registration_id: registration_id.clone(),
                 generation,
+                order,
             },
         );
         self.attachments.insert(
@@ -311,6 +378,7 @@ impl Router {
                 control,
                 grant_id,
                 acp_session_id,
+                delegation,
                 unknown_outcome: false,
                 in_flight: false,
             },
@@ -319,15 +387,48 @@ impl Router {
         attachment_id
     }
 
-    fn snapshot(&self, registration: &Registration) -> SceneStateSnapshot {
-        let active_grant = self
-            .grants
+    fn active_grant_for_registration(
+        &self,
+        registration: &Registration,
+    ) -> Option<&GrantRecord> {
+        let lease = self
+            .write_leases
+            .get(&registration.id)
+            .filter(|lease| lease.generation == registration.generation);
+        if let Some(lease) = lease {
+            if let Some(grant) = self.grants.get(&lease.grant_id).filter(|grant| {
+                grant.registration_id == registration.id
+                    && grant.generation == registration.generation
+                    && grant.attachment_id == lease.attachment_id
+            }) {
+                return Some(grant);
+            }
+        }
+        self.grants
             .values()
-            .find(|grant| {
+            .filter(|grant| {
                 grant.registration_id == registration.id
                     && grant.generation == registration.generation
             })
-            .and_then(|grant| {
+            .min_by_key(|grant| grant.order)
+    }
+
+    fn active_grants_for_registration(
+        &self,
+        registration: &Registration,
+    ) -> Vec<SceneActiveGrant> {
+        let mut grants: Vec<&GrantRecord> = self
+            .grants
+            .values()
+            .filter(|grant| {
+                grant.registration_id == registration.id
+                    && grant.generation == registration.generation
+            })
+            .collect();
+        grants.sort_by_key(|grant| grant.order);
+        grants
+            .into_iter()
+            .filter_map(|grant| {
                 self.attachments
                     .get(&grant.attachment_id)
                     .map(|attachment| SceneActiveGrant {
@@ -336,6 +437,41 @@ impl Router {
                         client_name: attachment.client_name.clone(),
                         project_generation: grant.generation,
                     })
+            })
+            .collect()
+    }
+
+    fn snapshot(&self, registration: &Registration) -> SceneStateSnapshot {
+        let grants = self.active_grants_for_registration(registration);
+        let active_grant_id = self
+            .active_grant_for_registration(registration)
+            .map(|grant| grant.id.clone());
+        let active_grant = active_grant_id
+            .as_deref()
+            .and_then(|id| grants.iter().find(|grant| grant.grant_id == id).cloned())
+            .or_else(|| grants.first().cloned());
+        let delegated_write_owner = self
+            .write_leases
+            .get(&registration.id)
+            .filter(|lease| lease.generation == registration.generation)
+            .and_then(|lease| {
+                self.grants
+                    .get(&lease.grant_id)
+                    .filter(|grant| {
+                        grant.registration_id == registration.id
+                            && grant.generation == registration.generation
+                            && grant.attachment_id == lease.attachment_id
+                    })
+                    .map(|_| SceneWriteOwner {
+                        lease_id: lease.id.clone(),
+                        run_id: lease.run_id.clone(),
+                        specialist_id: lease.specialist_id.clone(),
+                        role: lease.role.as_str().to_owned(),
+                        attachment_id: lease.attachment_id.clone(),
+                        grant_id: lease.grant_id.clone(),
+                        project_generation: lease.generation,
+                        plan_invalidated: lease.invalidated,
+                    })
             });
 
         SceneStateSnapshot {
@@ -343,7 +479,41 @@ impl Router {
             project_generation: registration.generation,
             project_name: registration.project_name.clone(),
             active_grant,
+            grants,
+            delegated_write_owner,
         }
+    }
+
+    fn release_lease_owned_by_attachment(&mut self, attachment_id: &str) -> bool {
+        let registration_id = self
+            .write_leases
+            .iter()
+            .find(|(_, lease)| lease.attachment_id == attachment_id)
+            .map(|(registration_id, _)| registration_id.clone());
+        let Some(registration_id) = registration_id else {
+            return false;
+        };
+        if let Some(lease) = self.write_leases.remove(&registration_id) {
+            if let Some(attachment) = self.attachments.get_mut(&lease.attachment_id) {
+                if let Some(delegation) = attachment.delegation.as_mut() {
+                    delegation.lease_lost = true;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn release_lease_for_registration(&mut self, registration_id: &str) -> bool {
+        let Some(lease) = self.write_leases.remove(registration_id) else {
+            return false;
+        };
+        if let Some(attachment) = self.attachments.get_mut(&lease.attachment_id) {
+            if let Some(delegation) = attachment.delegation.as_mut() {
+                delegation.lease_lost = true;
+            }
+        }
+        true
     }
 
     fn notify_state(&self, registration_id: &str) {
@@ -362,6 +532,7 @@ impl Router {
     }
 
     fn close_attachment(&mut self, attachment_id: &str, reason: &'static str) {
+        self.release_lease_owned_by_attachment(attachment_id);
         let Some(attachment) = self.attachments.remove(attachment_id) else {
             return;
         };
@@ -401,6 +572,8 @@ impl Router {
 
     fn invalidate_registration(&mut self, registration_id: &str, reason: &'static str) {
         self.registrations.remove(registration_id);
+        self.release_lease_for_registration(registration_id);
+        self.observed_revisions.remove(registration_id);
         self.agent_tickets
             .retain(|_, ticket| ticket.registration_id != registration_id);
         let grants: Vec<_> = self
@@ -445,6 +618,66 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// Whether a native request may mutate the project and therefore needs
+/// delegated write ownership when the attachment is a role-configured helper.
+/// Reads (including pinned render/review/export/snapshot) stay available to
+/// parallel delegated readers.
+fn action_requires_write_ownership(
+    action: RequestAction,
+    query: Option<&Map<String, Value>>,
+) -> bool {
+    match action {
+        RequestAction::Apply
+        | RequestAction::NewProject
+        | RequestAction::OpenProject
+        | RequestAction::ImportModel
+        | RequestAction::InsertComponent
+        | RequestAction::AssignNormalMap => true,
+        RequestAction::BakeNormals => query
+            .and_then(|payload| payload.get("action"))
+            .and_then(Value::as_str)
+            == Some("commit"),
+        RequestAction::Inspect
+        | RequestAction::Render
+        | RequestAction::Export
+        | RequestAction::SaveProject
+        | RequestAction::SnapshotProject => false,
+    }
+}
+
+fn payload_base_revision(
+    action: RequestAction,
+    batch: Option<&Map<String, Value>>,
+    query: Option<&Map<String, Value>>,
+    new_project: Option<&Map<String, Value>>,
+    open_project: Option<&Map<String, Value>>,
+    import_model: Option<&Map<String, Value>>,
+    insert_component: Option<&Map<String, Value>>,
+    assign_normal_map: Option<&Map<String, Value>>,
+) -> Option<u64> {
+    let payload = match action {
+        RequestAction::Apply => batch,
+        RequestAction::BakeNormals => query,
+        RequestAction::NewProject => new_project,
+        RequestAction::OpenProject => open_project,
+        RequestAction::ImportModel => import_model,
+        RequestAction::InsertComponent => insert_component,
+        RequestAction::AssignNormalMap => assign_normal_map,
+        _ => None,
+    }?;
+    payload
+        .get("baseRevision")
+        .and_then(Value::as_u64)
+        .filter(|revision| *revision <= 9_007_199_254_740_991)
+}
+
+fn stale_delegated_plan() -> SceneFailure {
+    SceneFailure::new(
+        codes::STALE_REVISION,
+        "The project revision advanced after this delegated plan was pinned. Inspect a fresh summary, reconcile and recompute; never replay stale writes.",
+    )
 }
 
 /// One-use unpredictable ticket from the OS entropy source.
@@ -596,6 +829,8 @@ impl SceneManager {
         };
 
         if generation != old_generation {
+            router.release_lease_for_registration(&current_id);
+            router.observed_revisions.remove(&current_id);
             router
                 .agent_tickets
                 .retain(|_, ticket| ticket.registration_id != current_id);
@@ -721,6 +956,64 @@ impl SceneManager {
             }
         }
 
+        let result_revision = match &payload {
+            SceneReplyPayload::Result { data } => data
+                .get("revision")
+                .and_then(Value::as_u64)
+                .filter(|revision| *revision <= 9_007_199_254_740_991),
+            SceneReplyPayload::Error { .. } => None,
+        };
+        let mut ownership_changed = false;
+        let previous_revision = router
+            .observed_revisions
+            .get(registration_id)
+            .copied();
+        if let Some(lease) = router.write_leases.get_mut(registration_id) {
+            if lease.generation == generation {
+                if dispatch.write_action {
+                    match &payload {
+                        SceneReplyPayload::Result { .. } => {
+                            if let Some(revision) = result_revision {
+                                lease.revision = Some(revision);
+                            }
+                            lease.invalidated = false;
+                        }
+                        SceneReplyPayload::Error { .. } => {
+                            // A failed delegated write releases ownership so
+                            // another worker can recover; late completions
+                            // from this attachment are rejected.
+                            ownership_changed = true;
+                        }
+                    }
+                } else if let Some(revision) = result_revision {
+                    if lease.attachment_id == dispatch.attachment_id
+                        && dispatch.recovery_inspect
+                    {
+                        lease.revision = Some(revision);
+                        lease.invalidated = false;
+                    } else if previous_revision.is_some_and(|old| old != revision)
+                        || lease.revision.is_some_and(|old| old != revision)
+                    {
+                        // A user edit, reviewer read or other writer advanced
+                        // the project revision; invalidate the pinned plan.
+                        lease.invalidated = true;
+                        ownership_changed = true;
+                    }
+                }
+            }
+        }
+        if let Some(revision) = result_revision {
+            router
+                .observed_revisions
+                .insert(registration_id.to_owned(), revision);
+        }
+        if ownership_changed {
+            if dispatch.write_action && matches!(&payload, SceneReplyPayload::Error { .. }) {
+                router.release_lease_for_registration(registration_id);
+            }
+            router.broadcast_state();
+        }
+
         let outcome = match payload {
             SceneReplyPayload::Result { data } => ReplyOutcome::Result(data),
             SceneReplyPayload::Error {
@@ -743,6 +1036,24 @@ impl SceneManager {
         let mut router = self.lock();
         if let Some(attachment) = router.attachments.get_mut(attachment_id) {
             attachment.unknown_outcome = false;
+        }
+        let registration_id = router
+            .write_leases
+            .iter()
+            .find(|(_, lease)| lease.attachment_id == attachment_id)
+            .map(|(registration_id, _)| registration_id.clone());
+        if let Some(registration_id) = registration_id {
+            let observed = router
+                .observed_revisions
+                .get(&registration_id)
+                .copied();
+            if let Some(lease) = router.write_leases.get_mut(&registration_id) {
+                if observed.is_some() {
+                    lease.revision = observed;
+                }
+                lease.invalidated = false;
+            }
+            router.broadcast_state();
         }
     }
 
@@ -792,6 +1103,70 @@ impl SceneManager {
             client_name,
             control,
             None,
+            None,
+        ))
+    }
+
+    /// Bind one explicitly role-configured delegated helper. Delegated
+    /// sessions may coexist as pinned readers; write ownership is acquired
+    /// and rechecked atomically on dispatch. Ordinary single-grant behavior
+    /// stays unchanged for unconfigured helpers.
+    pub fn attach_delegated(
+        &self,
+        client_name: String,
+        control: Arc<dyn AttachmentControl>,
+        delegation: DelegationFrame,
+    ) -> Result<String, SceneFailure> {
+        if delegation.validate().is_err() {
+            return Err(SceneFailure::new(
+                codes::INCOMPATIBLE,
+                "The delegated specialist identity is invalid.",
+            ));
+        }
+        let mut router = self.lock();
+        if self.is_stopped() {
+            return Err(SceneFailure::new(
+                codes::APP_UNAVAILABLE,
+                "Modler is closing.",
+            ));
+        }
+        let mut registrations = router.registrations.values();
+        let registration = registrations.next().cloned().ok_or_else(|| {
+            SceneFailure::new(
+                codes::APP_UNAVAILABLE,
+                "Open a project in Modler to use scene tools.",
+            )
+        })?;
+        if registrations.next().is_some() {
+            return Err(SceneFailure::new(
+                codes::BUSY,
+                "More than one Modler project window is open. Leave one open to connect a standalone client.",
+            ));
+        }
+        let has_ordinary_grant = router.grants.values().any(|grant| {
+            grant.registration_id == registration.id
+                && router
+                    .attachments
+                    .get(&grant.attachment_id)
+                    .is_some_and(|attachment| attachment.delegation.is_none())
+        });
+        if has_ordinary_grant
+            || router.agent_tickets.values().any(|ticket| {
+                ticket.registration_id == registration.id && ticket.expires_at > Instant::now()
+            })
+        {
+            return Err(SceneFailure::new(
+                codes::BUSY,
+                "This project already has a scene connection or an in-app agent is starting. Disconnect the client or stop the agent first.",
+            ));
+        }
+        Ok(router.bind_attachment(
+            registration.id,
+            registration.generation,
+            client_name,
+            control,
+            None,
+            Some(delegation),
         ))
     }
 
@@ -908,6 +1283,34 @@ impl SceneManager {
         control: Arc<dyn AttachmentControl>,
         ticket: &str,
     ) -> Result<String, SceneFailure> {
+        self.attach_with_ticket_inner(client_name, control, ticket, None)
+    }
+
+    /// Claim an in-app ACP ticket for an explicitly role-configured delegated
+    /// helper. Ticket lifecycle remains unchanged.
+    pub fn attach_with_ticket_delegated(
+        &self,
+        client_name: String,
+        control: Arc<dyn AttachmentControl>,
+        ticket: &str,
+        delegation: DelegationFrame,
+    ) -> Result<String, SceneFailure> {
+        if delegation.validate().is_err() {
+            return Err(SceneFailure::new(
+                codes::INCOMPATIBLE,
+                "The delegated specialist identity is invalid.",
+            ));
+        }
+        self.attach_with_ticket_inner(client_name, control, ticket, Some(delegation))
+    }
+
+    fn attach_with_ticket_inner(
+        &self,
+        client_name: String,
+        control: Arc<dyn AttachmentControl>,
+        ticket: &str,
+        delegation: Option<DelegationFrame>,
+    ) -> Result<String, SceneFailure> {
         let mut router = self.lock();
         if self.is_stopped() {
             return Err(SceneFailure::new(
@@ -948,11 +1351,15 @@ impl SceneManager {
                 "That in-app agent ticket belongs to a stale project or window.",
             ));
         }
-        if router
-            .grants
-            .values()
-            .any(|grant| grant.registration_id == record.registration_id)
-        {
+        let conflicting_grant = router.grants.values().any(|grant| {
+            grant.registration_id == record.registration_id
+                && (delegation.is_none()
+                    || router
+                        .attachments
+                        .get(&grant.attachment_id)
+                        .is_some_and(|attachment| attachment.delegation.is_none()))
+        });
+        if conflicting_grant {
             return Err(SceneFailure::new(
                 codes::ACCESS_DENIED,
                 "This project already has an active scene connection. Disconnect it first.",
@@ -964,6 +1371,7 @@ impl SceneManager {
             client_name,
             control,
             Some(record.acp_session_id),
+            delegation,
         ))
     }
 
@@ -1343,12 +1751,14 @@ impl SceneManager {
                 .and_then(|payload| payload.get("action"))
                 .and_then(Value::as_str)
                 == Some("commit");
+        let write_action = action_requires_write_ownership(action, query.as_ref());
         if (action == RequestAction::Apply || bake_commit) && attachment.unknown_outcome {
             return Err(SceneFailure::new(
                 codes::EDIT_OUTCOME_UNKNOWN,
                 "A previous edit result was lost. Inspect the scene successfully before another edit.",
             ));
         }
+        let delegation = attachment.delegation.clone();
         let (registration_id, generation, grant_id) = {
             let grant = router.active_grant_for(attachment_id)?;
             (
@@ -1358,6 +1768,111 @@ impl SceneManager {
             )
         };
 
+        let observed_revision = router
+            .observed_revisions
+            .get(&registration_id)
+            .copied();
+        let base_revision = if write_action {
+            payload_base_revision(
+                action,
+                batch.as_ref(),
+                query.as_ref(),
+                new_project.as_ref(),
+                open_project.as_ref(),
+                import_model.as_ref(),
+                insert_component.as_ref(),
+                assign_normal_map.as_ref(),
+            )
+        } else {
+            None
+        };
+
+        let mut ownership_lease_id: Option<String> = None;
+        if let Some(delegation) = delegation {
+            if write_action {
+                if !delegation.role.is_authoring() {
+                    return Err(SceneFailure::new(
+                        codes::WRITE_OWNERSHIP_CONFLICT,
+                        "This delegated specialist role is read-only and cannot write.",
+                    ));
+                }
+                let existing = router
+                    .write_leases
+                    .get(&registration_id)
+                    .filter(|lease| lease.generation == generation)
+                    .cloned();
+                match existing {
+                    Some(lease)
+                        if lease.attachment_id == attachment_id
+                            && lease.grant_id == grant_id =>
+                    {
+                        if lease.invalidated {
+                            return Err(stale_delegated_plan());
+                        }
+                        if let (Some(base), Some(observed)) =
+                            (base_revision, observed_revision)
+                        {
+                            if base != observed {
+                                return Err(stale_delegated_plan());
+                            }
+                        }
+                        ownership_lease_id = Some(lease.id);
+                    }
+                    Some(_) => {
+                        let lost = router
+                            .attachments
+                            .get(attachment_id)
+                            .and_then(|attachment| attachment.delegation.as_ref())
+                            .is_some_and(|delegation| delegation.lease_lost);
+                        return Err(if lost {
+                            SceneFailure::new(
+                                codes::WRITE_OWNERSHIP_LOST,
+                                "This delegated specialist lost write ownership for the project generation. Inspect a fresh summary before reacquiring; late completions are never replayed.",
+                            )
+                        } else {
+                            SceneFailure::new(
+                                codes::WRITE_OWNERSHIP_CONFLICT,
+                                "Another delegated specialist session owns writes for this project generation. Nothing was forwarded or applied.",
+                            )
+                        });
+                    }
+                    None => {
+                        if let (Some(base), Some(observed)) =
+                            (base_revision, observed_revision)
+                        {
+                            if base != observed {
+                                return Err(stale_delegated_plan());
+                            }
+                        }
+                        let lease_id = router.id("ownership");
+                        router.write_leases.insert(
+                            registration_id.clone(),
+                            WriteLease {
+                                id: lease_id.clone(),
+                                run_id: delegation.run_id.clone(),
+                                specialist_id: delegation.specialist_id.clone(),
+                                role: delegation.role,
+                                attachment_id: attachment_id.to_owned(),
+                                grant_id: grant_id.clone(),
+                                generation,
+                                revision: observed_revision,
+                                invalidated: false,
+                            },
+                        );
+                        if let Some(attachment) = router.attachments.get_mut(attachment_id) {
+                            if let Some(record) = attachment.delegation.as_mut() {
+                                record.lease_lost = false;
+                            }
+                        }
+                        ownership_lease_id = Some(lease_id);
+                        router.broadcast_state();
+                    }
+                }
+            }
+        }
+
+        let recovery_inspect =
+            action == RequestAction::Inspect && is_recovery_inspection(query.as_ref());
         let key = DispatchKey {
             attachment_id: attachment_id.to_owned(),
             registration_id: registration_id.clone(),
@@ -1365,6 +1880,8 @@ impl SceneManager {
             request_id: request_id.to_owned(),
         };
         if router.dispatches.contains_key(&key) {
+            // A failed ownership claim above already mutated only the lease; a
+            // duplicate key must not leave an un-forwarded lease behind.
             return Err(SceneFailure::new(
                 codes::BUSY,
                 "That request id is already outstanding.",
@@ -1379,6 +1896,8 @@ impl SceneManager {
                 attachment_id: attachment_id.to_owned(),
                 action,
                 may_commit: bake_commit,
+                write_action: ownership_lease_id.is_some(),
+                recovery_inspect,
                 reply: sender,
             },
         );
@@ -1415,6 +1934,7 @@ impl SceneManager {
                 insert_component,
                 assign_normal_map,
                 bake: event_bake,
+                ownership_lease_id,
                 expires_at: expires_at.max(now_millis()),
             },
         };
@@ -1452,6 +1972,11 @@ impl SceneManager {
             attachment.in_flight = false;
             if dispatch.action == RequestAction::Apply || dispatch.may_commit {
                 attachment.unknown_outcome = true;
+            }
+        }
+        if dispatch.write_action {
+            if router.release_lease_owned_by_attachment(attachment_id) {
+                router.broadcast_state();
             }
         }
     }

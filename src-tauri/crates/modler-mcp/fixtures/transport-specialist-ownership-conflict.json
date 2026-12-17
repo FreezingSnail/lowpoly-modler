@@ -1,0 +1,9 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": {
+    "error": {
+      "code": "write-ownership-conflict",
+      "message": "Another delegated specialist session owns writes at /Users/example-user/secret-model; nothing was applied."
+    }
+  }
+}

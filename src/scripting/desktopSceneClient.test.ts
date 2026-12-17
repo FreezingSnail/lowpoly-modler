@@ -1654,4 +1654,233 @@ describe('desktop scene client', () => {
       invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
     ).toHaveLength(0)
   })
+
+  it('dispatches pinned parallel reader grants alongside the delegated owner', async () => {
+    const { client, inspectDetails, executeAsync, emit, calls } = setup()
+    const ownerGrant = {
+      grantId: 'grant-owner',
+      attachmentId: 'attachment-owner',
+      clientName: 'modler-mcp',
+      projectGeneration: 1,
+    }
+    const readerGrant = {
+      grantId: 'grant-reader',
+      attachmentId: 'attachment-reader',
+      clientName: 'modler-mcp',
+      projectGeneration: 1,
+    }
+    const multi = snapshot({
+      activeGrant: ownerGrant,
+      grants: [ownerGrant, readerGrant],
+      delegatedWriteOwner: {
+        leaseId: 'lease-1',
+        runId: 'run-1',
+        specialistId: 'blockout-a',
+        role: 'blockout',
+        attachmentId: 'attachment-owner',
+        grantId: 'grant-owner',
+        projectGeneration: 1,
+      },
+    })
+    await client.subscribeScene('Project')
+    emit({ type: 'state', state: multi })
+
+    emit(
+      requestEvent({
+        requestId: 'reader-read',
+        grantId: 'grant-reader',
+        attachmentId: 'attachment-reader',
+        action: 'inspect',
+        query: { kind: 'summary' },
+      }),
+    )
+    emit(
+      requestEvent({
+        requestId: 'owner-write',
+        grantId: 'grant-owner',
+        attachmentId: 'attachment-owner',
+        action: 'apply',
+        ownershipLeaseId: 'lease-1',
+        batch: { dslVersion: 1, baseRevision: 7, commands: [] },
+      }),
+    )
+    await flush()
+
+    expect(inspectDetails).toHaveBeenCalledTimes(1)
+    expect(executeAsync).toHaveBeenCalledTimes(1)
+    const replies = calls.filter((call) => call.command === 'scene_reply')
+    expect(replies).toHaveLength(2)
+    expect(replies.map((call) => call.args.requestId)).toEqual([
+      'reader-read',
+      'owner-write',
+    ])
+  })
+
+  it('rejects a delegated write whose lease token is stale before touching the editor', async () => {
+    const { client, execute, executeAsync, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    emit({
+      type: 'state',
+      state: snapshot({
+        delegatedWriteOwner: {
+          leaseId: 'lease-1',
+          runId: 'run-1',
+          specialistId: 'blockout-a',
+          role: 'blockout',
+          attachmentId: 'attachment-1',
+          grantId: 'grant-1',
+          projectGeneration: 1,
+        },
+      }),
+    })
+
+    emit(
+      requestEvent({
+        requestId: 'stale-write',
+        action: 'apply',
+        ownershipLeaseId: 'stale-lease',
+        batch: { dslVersion: 1, baseRevision: 7, commands: [] },
+      }),
+    )
+    await flush()
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(executeAsync).not.toHaveBeenCalled()
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.requestId).toBe('stale-write')
+    expect(reply?.args.result).toMatchObject({
+      kind: 'error',
+      code: 'write-ownership-lost',
+    })
+  })
+
+  it('rechecks delegated ownership at async commit and discards late worker completion', async () => {
+    const { client, executeAsync, invoke, emit } = setup()
+    const pending = deferred<unknown>()
+    let capturedSignal: AbortSignal | undefined
+    let capturedCurrent: (() => boolean) | undefined
+    executeAsync.mockImplementationOnce(
+      async (
+        _batch: unknown,
+        execution: LiveEditorExecutionContext | undefined,
+      ) => {
+        capturedSignal = execution?.signal
+        capturedCurrent = execution?.isCurrent
+        return pending.promise
+      },
+    )
+    await client.subscribeScene('Project')
+    emit({
+      type: 'state',
+      state: snapshot({
+        delegatedWriteOwner: {
+          leaseId: 'lease-1',
+          runId: 'run-1',
+          specialistId: 'blockout-a',
+          role: 'blockout',
+          attachmentId: 'attachment-1',
+          grantId: 'grant-1',
+          projectGeneration: 1,
+        },
+      }),
+    })
+    emit(
+      requestEvent({
+        requestId: 'async-write',
+        action: 'apply',
+        ownershipLeaseId: 'lease-1',
+        batch: { dslVersion: 1, baseRevision: 7, commands: [] },
+        expiresAt: 60_000,
+      }),
+    )
+    await flush()
+    expect(capturedSignal?.aborted).toBe(false)
+    expect(capturedCurrent?.()).toBe(true)
+
+    // Another owner or a release arrives while the worker is still running.
+    emit({
+      type: 'state',
+      state: snapshot({
+        delegatedWriteOwner: {
+          leaseId: 'lease-2',
+          runId: 'run-2',
+          specialistId: 'geometry-b',
+          role: 'geometry',
+          attachmentId: 'attachment-1',
+          grantId: 'grant-1',
+          projectGeneration: 1,
+        },
+      }),
+    })
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(capturedCurrent?.()).toBe(false)
+
+    pending.resolve({
+      ok: true,
+      revision: 8,
+      affected: { partIds: [], faceIds: [] },
+      label: null,
+    })
+    await flush()
+    expect(
+      invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
+    ).toHaveLength(0)
+  })
+
+  it('discards a stale parallel reader result after its grant is removed', async () => {
+    const { client, renderScene, invoke, emit } = setup()
+    const pending = deferred<unknown>()
+    renderScene.mockImplementationOnce(async () => pending.promise)
+    const ownerGrant = {
+      grantId: 'grant-1',
+      attachmentId: 'attachment-1',
+      clientName: 'modler-mcp',
+      projectGeneration: 1,
+    }
+    const readerGrant = {
+      grantId: 'grant-reader',
+      attachmentId: 'attachment-reader',
+      clientName: 'modler-mcp',
+      projectGeneration: 1,
+    }
+    await client.subscribeScene('Project')
+    emit({
+      type: 'state',
+      state: snapshot({
+        activeGrant: ownerGrant,
+        grants: [ownerGrant, readerGrant],
+      }),
+    })
+    emit(
+      requestEvent({
+        requestId: 'stale-review',
+        grantId: 'grant-reader',
+        attachmentId: 'attachment-reader',
+        action: 'render',
+        render: { baseRevision: 7 },
+        expiresAt: 60_000,
+      }),
+    )
+    await flush()
+
+    // The reviewer grant ends while the review render is still in flight.
+    emit({
+      type: 'state',
+      state: snapshot({
+        activeGrant: ownerGrant,
+        grants: [ownerGrant],
+      }),
+    })
+    pending.resolve({
+      ok: true,
+      revision: 7,
+      width: 32,
+      height: 24,
+      png: 'iVBORw0KGgo=',
+    })
+    await flush()
+    expect(
+      invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
+    ).toHaveLength(0)
+  })
 })

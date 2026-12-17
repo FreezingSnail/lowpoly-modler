@@ -28,11 +28,26 @@ export interface SceneActiveGrant {
   projectGeneration: number
 }
 
+export interface SceneWriteOwnerState {
+  leaseId: string
+  runId: string
+  specialistId: string
+  role: string
+  attachmentId: string
+  grantId: string
+  projectGeneration: number
+  planInvalidated?: boolean
+}
+
 export interface SceneStateSnapshot {
   registrationId: string
   projectGeneration: number
   projectName: string
   activeGrant: SceneActiveGrant | null
+  /** Additive multi-grant list for delegated parallel readers and owners. */
+  grants?: SceneActiveGrant[]
+  /** Current delegated write lease, when a role-configured artist owns writes. */
+  delegatedWriteOwner?: SceneWriteOwnerState | null
 }
 
 export interface SceneRequestEvent {
@@ -75,6 +90,8 @@ export interface SceneRequestEvent {
   assignNormalMap?: Record<string, unknown>
   /** Normal-bake job action forwarded unchanged (8ya.2). */
   bake?: Record<string, unknown>
+  /** Delegated write lease token; absent for ordinary unconfigured sessions. */
+  ownershipLeaseId?: string
   expiresAt: number
 }
 
@@ -186,6 +203,10 @@ export function createDesktopSceneClient(
   // the worker instead of merely discarding its late result.
   const activeApplies = new Map<string, AbortController>()
   const activePreviews = new Map<string, AbortController>()
+  // Additive authorization state for delegated parallel readers and owners.
+  // Ordinary single-grant snapshots keep the same activeGrant behavior.
+  let activeGrants: SceneActiveGrant[] = []
+  let writeOwner: SceneWriteOwnerState | null = null
   let disposed = false
   let stateEvents = 0
   // The newest identity the app has asked Rust to present. Unlike `state`, this
@@ -221,11 +242,59 @@ export function createDesktopSceneClient(
     activePreviews.clear()
   }
 
+  function snapshotGrants(snapshot: SceneStateSnapshot): SceneActiveGrant[] {
+    if (Array.isArray(snapshot.grants) && snapshot.grants.length > 0) {
+      return snapshot.grants.map((grant) => ({ ...grant }))
+    }
+    return snapshot.activeGrant === null ? [] : [{ ...snapshot.activeGrant }]
+  }
+
+  function adoptAccess(
+    grants: SceneActiveGrant[],
+    owner: SceneWriteOwnerState | null,
+  ): void {
+    const previousGrants = activeGrants
+    const previousOwner = writeOwner
+    const grant = state.activeGrant
+    const nextGrants =
+      grants.length > 0
+        ? grants
+        : grant === null
+          ? []
+          : [{ ...grant }]
+    const grantsChanged =
+      previousGrants.length !== nextGrants.length ||
+      previousGrants.some(
+        (previous) =>
+          !nextGrants.some(
+            (next) =>
+              next.grantId === previous.grantId &&
+              next.attachmentId === previous.attachmentId &&
+              next.projectGeneration === previous.projectGeneration,
+          ),
+      )
+    const ownerChanged =
+      previousOwner?.leaseId !== owner?.leaseId ||
+      previousOwner?.attachmentId !== owner?.attachmentId ||
+      previousOwner?.grantId !== owner?.grantId ||
+      previousOwner?.projectGeneration !== owner?.projectGeneration ||
+      previousOwner?.planInvalidated !== owner?.planInvalidated
+    activeGrants = nextGrants
+    writeOwner = owner
+    if (grantsChanged || ownerChanged) {
+      abortActiveApplies()
+    }
+  }
+
+  function clearAccessState(): void {
+    activeGrants = []
+    writeOwner = null
+  }
+
   function acceptSnapshot(snapshot: SceneStateSnapshot): void {
     if (disposed) {
       return
     }
-    const previousGrantId = state.activeGrant?.grantId ?? null
     // A state event for an older generation belongs to a replaced project. It
     // must not overwrite the identity the app already advanced to, because the
     // pending registration reconciliation reads that identity to name the new
@@ -250,22 +319,17 @@ export function createDesktopSceneClient(
       activeGrant: snapshot.activeGrant,
       error: null,
     })
-    // A different (or revoked) grant supersedes any in-flight Weld apply
-    // bound to the previous grant.
-    if (
-      previousGrantId !== null &&
-      snapshot.activeGrant?.grantId !== previousGrantId
-    ) {
-      abortActiveApplies()
-    }
+    adoptAccess(
+      snapshotGrants(snapshot),
+      snapshot.delegatedWriteOwner ?? null,
+    )
   }
 
-  function resetAccess(): void {
-    abortActiveApplies()
-    publish({ activeGrant: null })
-  }
-
-  function replyAttention(request: SceneRequestEvent, message: string): void {
+  function replyAttention(
+    request: SceneRequestEvent,
+    message: string,
+    code = 'access-denied',
+  ): void {
     const registrationId = state.registrationId
     if (registrationId === null) {
       return
@@ -276,7 +340,7 @@ export function createDesktopSceneClient(
       projectGeneration: generation,
       attachmentId: request.attachmentId,
       requestId: request.requestId,
-      result: { kind: 'error', code: 'access-denied', message },
+      result: { kind: 'error', code, message },
     }).catch(() => {
       // A revoked or replaced request is already gone in Rust.
     })
@@ -286,18 +350,43 @@ export function createDesktopSceneClient(
     void handleRequest(request)
   }
 
-  function isAuthorized(request: SceneRequestEvent): boolean {
-    const grant = state.activeGrant
+  function hasGrantAuthorization(request: SceneRequestEvent): boolean {
     const generation = getGeneration()
     return (
       state.registrationId !== null &&
-      grant !== null &&
-      request.grantId === grant.grantId &&
-      request.attachmentId === grant.attachmentId &&
       generation === state.projectGeneration &&
-      grant.projectGeneration === generation &&
-      now() <= request.expiresAt
+      now() <= request.expiresAt &&
+      activeGrants.some(
+        (grant) =>
+          request.grantId === grant.grantId &&
+          request.attachmentId === grant.attachmentId &&
+          grant.projectGeneration === generation,
+      )
     )
+  }
+
+  /**
+   * Delegated write requests carry a lease token bound to the owner, grant,
+   * attachment and generation. Ordinary unconfigured requests omit it and keep
+   * the existing grant-only authorization.
+   */
+  function ownershipMatches(request: SceneRequestEvent): boolean {
+    if (request.ownershipLeaseId === undefined) {
+      return true
+    }
+    const owner = writeOwner
+    const generation = state.projectGeneration
+    return (
+      owner !== null &&
+      owner.leaseId === request.ownershipLeaseId &&
+      owner.attachmentId === request.attachmentId &&
+      owner.grantId === request.grantId &&
+      owner.projectGeneration === generation
+    )
+  }
+
+  function isAuthorized(request: SceneRequestEvent): boolean {
+    return hasGrantAuthorization(request) && ownershipMatches(request)
   }
 
   /**
@@ -409,10 +498,18 @@ export function createDesktopSceneClient(
       }
     }
 
-    if (!isAuthorized(request)) {
+    if (!hasGrantAuthorization(request)) {
       replyAttention(
         request,
         'The scene request is stale, expired or not bound to this window and project.',
+      )
+      return
+    }
+    if (!ownershipMatches(request)) {
+      replyAttention(
+        request,
+        'This delegated write lease is stale or owned by another specialist session. Reinspect before writing; nothing was applied.',
+        'write-ownership-lost',
       )
       return
     }
@@ -812,6 +909,12 @@ export function createDesktopSceneClient(
       activeGrant: keepCurrentGrant ? state.activeGrant : snapshot.activeGrant,
       error: null,
     })
+    if (!keepCurrentGrant) {
+      adoptAccess(
+        snapshotGrants(snapshot),
+        snapshot.delegatedWriteOwner ?? null,
+      )
+    }
     if (snapshot.projectGeneration !== latestGeneration) {
       await projectChanged(latestGeneration, latestProjectName)
     }
@@ -824,6 +927,7 @@ export function createDesktopSceneClient(
   ): Promise<void> {
     if (projectGeneration !== state.projectGeneration) {
       abortActiveApplies()
+      clearAccessState()
     }
     requestedGeneration = projectGeneration
     requestedName = projectName
@@ -883,7 +987,14 @@ export function createDesktopSceneClient(
       throw new Error('This window is not registered for scene access.')
     }
     const generation = state.projectGeneration
-    resetAccess()
+    abortActiveApplies()
+    activeGrants = activeGrants.filter((grant) => grant.grantId !== grantId)
+    if (writeOwner?.grantId === grantId) {
+      writeOwner = null
+    }
+    if (state.activeGrant?.grantId === grantId) {
+      publish({ activeGrant: null })
+    }
     const previousStateEvents = stateEvents
     const snapshot = (await invoke('scene_revoke', {
       registrationId,
@@ -902,6 +1013,7 @@ export function createDesktopSceneClient(
     if (registrationId === null) {
       return
     }
+    clearAccessState()
     publish({
       status: 'idle',
       registrationId: null,
@@ -929,6 +1041,7 @@ export function createDesktopSceneClient(
     unsubscribeScene() {
       disposed = true
       abortActiveApplies()
+      clearAccessState()
       handledRequests.clear()
       listeners.clear()
       return unsubscribeScene()

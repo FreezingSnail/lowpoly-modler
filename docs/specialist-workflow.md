@@ -179,8 +179,74 @@ helpers skip role dispatch and keep their usual tools and commands.
   unchanged. Malformed/unknown role configuration still fails closed at
   startup.
 
-Write serialization and interrupted-handoff recovery remain scoped to
-`lowpoly-modler-ej2.4`.
+### Delegated write ownership and interrupted handoff recovery
+
+Only an explicitly role-configured specialist session participates in
+delegated write ownership (`lowpoly-modler-ej2.4`). Guided configs without a
+top-level `"role"` and unconfigured full/compact helpers send no delegation
+identity, keep one ordinary native grant, and preserve all existing catalogs,
+fingerprints, instructions and transport frames.
+
+A role-configured helper sends one optional version 1 `delegation` identity on
+its native scene hello: bounded safe `runId`/`specialistId` tokens plus the
+closed role (`director`, `blockout`, `geometry`, `surface`, `animation`,
+`reviewer`). Trusted host configuration may pin explicit tokens with
+`"delegation": { "runId": "...", "specialistId": "..." }`; otherwise stable
+bounded tokens are derived from the immutable brief baseline and role.
+Malformed ids, unknown roles or delegation on a guided config fail closed.
+Existing grants, locks, revision checks, role dispatch, approval sources and
+project-generation checks stay authoritative.
+
+The shared project boundary coordinates delegated sessions as follows:
+
+- **Pinned parallel readers:** explicitly delegated sessions may attach
+  alongside each other as separate grants under the same project generation.
+  Unconfigured/ordinary sessions still see the ordinary single-grant `busy`
+  behavior. Reads (`inspect_scene`, `render_scene`, `review_model`,
+  `render_preview`, `inspect_object`, `snapshot_project`, `export_scene` for
+  the authorized director and specialist brief/handoff/resume reads) stay
+  available to pinned parallel readers. The renderer state publishes additive
+  `grants` and `delegatedWriteOwner` while keeping `activeGrant` compatible.
+- **One delegated writer owner:** the first role-configured authoring artist
+  (`blockout`, `geometry`, `surface`, `animation`) to dispatch a write claims
+  one lease tied to its `runId`, `specialistId`, role, project generation,
+  active grant and attachment. `director` and `reviewer` never claim write
+  ownership. Write actions are `apply_edits`, normal-bake commits, and guarded
+  project/import/component/normal-map mutations; reads never claim a lease.
+- **Atomic race:** a second delegated writer request at the same revision is
+  rejected before forwarding with bounded `write-ownership-conflict` and
+  never reaches the editor, so only the owner can commit and nothing mutates
+  on the loser. A worker that previously owned the lease gets
+  `write-ownership-lost` after release.
+- **Release and recovery:** ownership is released on explicit
+  disconnect/revoke/cancellation, write timeout, failed write reply, project
+  replacement, registration loss, window close, ACP session stop and shutdown.
+  A new worker may then claim the lease. Late renderer replies and late worker
+  requests are rejected by the existing dispatch-key/grant identity checks
+  plus the lease check; they cannot settle a successor request or mutate the
+  project.
+- **Revision invalidation:** any observed revision advance from a user edit or
+  other writer invalidates the delegated owner's pinned plan. A stale
+  `baseRevision` or invalidated plan fails with bounded `stale-revision`
+  before forwarding; the owner must perform a fresh summary/full inspection,
+  reconcile and recompute. Old batches are never replayed. A stale review
+  handoff/result is discarded by the existing fresh-summary contract and never
+  advances the active stage.
+- **Unknown edit outcomes:** a timed-out or lost delegated write keeps the
+  existing `edit-outcome-unknown` barrier. Retrying a write before a successful
+  summary/full recovery inspection is rejected; ownership cannot be reacquired
+  until that inspection clears the barrier.
+- **Commit recheck including async jobs:** the native router attaches the
+  lease token only to delegated writes. The renderer rechecks the token,
+  attachment, grant and generation before dispatch and again before any
+  asynchronous commit (`executeAsync`/Weld worker `isCurrent`), aborts pending
+  work when the owner or grant changes, and discards late completions and
+  stale parallel-reader results. User editor actions remain local and are
+  never blocked or serialized by delegated ownership.
+
+Bounded ownership errors are static (`write-ownership-conflict`,
+`write-ownership-lost`, `stale-revision`, `edit-outcome-unknown`) and never
+echo paths, secrets, caller text or ids.
 
 ## Host configuration and modeling brief
 
@@ -435,9 +501,12 @@ npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchema
 
 Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src-tauri/crates/modler-mcp/src/lib.rs`,
+`src-tauri/crates/modler-mcp/src/socket.rs`,
 `src-tauri/crates/modler-mcp/src/diagnose.rs`,
-`src-tauri/crates/modler-mcp/tests/stdio.rs` and
-`src-tauri/crates/modler-mcp/tests/diagnose.rs`, with disposable fixture
+`src-tauri/crates/modler-mcp/tests/stdio.rs`,
+`src-tauri/crates/modler-mcp/tests/diagnose.rs`,
+`src-tauri/src/scene/{mod.rs,server.rs,tests.rs}` and
+`src/scripting/desktopSceneClient.test.ts`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
 `specialist-config-role-*.json`, `specialist-config-invalid-role.json`,
 `specialist-config-malformed-role.json`,
@@ -448,4 +517,13 @@ operations with indexed atomic errors, wrapped/expanded and compound batches,
 asynchronous bake/job paths, unknown tool/command paths, reviewer read-only
 denial, director export authorization, surface bake-removal denial, permitted
 review and normal-bake previews/status, grant/access-denied and project
-replacement authority, and unconfigured compatibility.
+replacement authority, and unconfigured compatibility. Delegated ownership
+tests race two writers at one revision (only the owner commits; loser gets
+`write-ownership-conflict` with no forwarded mutation), allow pinned parallel
+readers, invalidate stale plans after a user edit or other revision advance,
+release ownership on revoke/cancellation, timeout, failure and project
+replacement, reject late worker completions, discard stale review results
+(including stdio), require recovery inspection after `edit-outcome-unknown`,
+and recheck ownership at asynchronous commit in the renderer client. The
+delegation hello/code paths are also exercised directly in `socket.rs` and
+over the real native socket in `scene/server.rs`.

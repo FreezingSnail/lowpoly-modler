@@ -63,6 +63,95 @@ pub enum Envelope {
     Error(ErrorFrame),
 }
 
+/// Version of the opt-in delegated-session identity carried on hello.
+pub const DELEGATION_VERSION: u32 = 1;
+/// Maximum UTF-8 bytes in a delegated run or specialist identifier.
+pub const MAX_DELEGATION_ID_BYTES: usize = 128;
+
+/// Closed role set understood at the shared project boundary for delegated
+/// ownership. Unknown strings fail closed; the helper's role enforcement
+/// remains authoritative for which tools/commands each role may invoke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DelegationRole {
+    Director,
+    Blockout,
+    Geometry,
+    Surface,
+    Animation,
+    Reviewer,
+}
+
+impl DelegationRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Director => "director",
+            Self::Blockout => "blockout",
+            Self::Geometry => "geometry",
+            Self::Surface => "surface",
+            Self::Animation => "animation",
+            Self::Reviewer => "reviewer",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "director" => Some(Self::Director),
+            "blockout" => Some(Self::Blockout),
+            "geometry" => Some(Self::Geometry),
+            "surface" => Some(Self::Surface),
+            "animation" => Some(Self::Animation),
+            "reviewer" => Some(Self::Reviewer),
+            _ => None,
+        }
+    }
+
+    /// Only designated authoring artists participate as delegated writers.
+    /// Director/read-only reviewer remain pinned readers.
+    pub const fn is_authoring(self) -> bool {
+        matches!(
+            self,
+            Self::Blockout | Self::Geometry | Self::Surface | Self::Animation
+        )
+    }
+}
+
+/// Whether a delegated identifier is a bounded, safe, non-secret token.
+pub fn valid_delegation_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_DELEGATION_ID_BYTES
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
+}
+
+/// Opt-in delegated-session identity sent only by explicitly role-configured
+/// specialist helpers. Ownership is bound to this identity plus the project
+/// generation and active grant. Unconfigured helpers omit it completely.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationFrame {
+    pub version: u32,
+    pub run_id: String,
+    pub specialist_id: String,
+    pub role: DelegationRole,
+}
+
+impl DelegationFrame {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.version != DELEGATION_VERSION {
+            return Err("delegation version is not supported");
+        }
+        if !valid_delegation_id(&self.run_id) || !valid_delegation_id(&self.specialist_id) {
+            return Err("delegation identifiers must be bounded safe tokens");
+        }
+        if DelegationRole::parse(self.role.as_str()).is_none() {
+            return Err("delegation role is not recognized");
+        }
+        Ok(())
+    }
+}
+
 /// Opening frame from the executable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,6 +162,11 @@ pub struct HelloFrame {
     /// supplied through the MCP child environment and is never logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach_ticket: Option<String>,
+    /// Opt-in delegated-session identity. Present only for explicitly
+    /// role-configured specialist helpers; unconfigured helpers omit it so
+    /// ordinary single-grant behavior is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<DelegationFrame>,
 }
 
 /// Authorization state for one attached executable session.
@@ -416,6 +510,15 @@ pub mod codes {
     pub const SCENE_TOO_LARGE: &str = "scene-too-large";
     pub const TIMEOUT: &str = "timeout";
     pub const EDIT_OUTCOME_UNKNOWN: &str = "edit-outcome-unknown";
+    /// Another delegated specialist session owns writes for this project
+    /// generation. Nothing was forwarded or applied.
+    pub const WRITE_OWNERSHIP_CONFLICT: &str = "write-ownership-conflict";
+    /// This delegated session lost its write lease through release, timeout,
+    /// failure, cancellation or replacement and must reinspect/reacquire.
+    pub const WRITE_OWNERSHIP_LOST: &str = "write-ownership-lost";
+    /// The project revision advanced after a delegated plan was pinned.
+    /// Reinspect and recompute; never replay the old batch.
+    pub const STALE_REVISION: &str = "stale-revision";
 }
 
 /// Why a frame could not be read, decoded or written.
@@ -579,6 +682,7 @@ mod tests {
             version: PROTOCOL_VERSION,
             client_name: "modler-mcp-test".to_owned(),
             attach_ticket: None,
+            delegation: None,
         })
     }
 
@@ -1167,5 +1271,64 @@ mod tests {
             read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap(),
             envelope
         );
+    }
+
+    #[test]
+    fn delegated_hello_identity_is_strict_and_role_classified() {
+        let valid = DelegationFrame {
+            version: DELEGATION_VERSION,
+            run_id: "run-1".to_owned(),
+            specialist_id: "blockout-a".to_owned(),
+            role: DelegationRole::Blockout,
+        };
+        assert!(valid.validate().is_ok());
+        assert!(DelegationRole::Blockout.is_authoring());
+        assert!(DelegationRole::Geometry.is_authoring());
+        assert!(DelegationRole::Surface.is_authoring());
+        assert!(DelegationRole::Animation.is_authoring());
+        assert!(!DelegationRole::Director.is_authoring());
+        assert!(!DelegationRole::Reviewer.is_authoring());
+        assert_eq!(DelegationRole::parse("reviewer"), Some(DelegationRole::Reviewer));
+        assert_eq!(DelegationRole::parse("wizard"), None);
+
+        for invalid in [
+            DelegationFrame {
+                version: 2,
+                ..valid.clone()
+            },
+            DelegationFrame {
+                run_id: String::new(),
+                ..valid.clone()
+            },
+            DelegationFrame {
+                run_id: "run with space".to_owned(),
+                ..valid.clone()
+            },
+            DelegationFrame {
+                specialist_id: "x".repeat(MAX_DELEGATION_ID_BYTES + 1),
+                ..valid.clone()
+            },
+        ] {
+            assert!(invalid.validate().is_err(), "must reject {invalid:?}");
+        }
+
+        // Unconfigured hello omits delegation and round-trips byte-compatibly.
+        let Envelope::Hello(mut hello) = hello() else {
+            panic!("hello helper");
+        };
+        assert!(hello.delegation.is_none());
+        let encoded = encode_frame(&Envelope::Hello(hello.clone()), MAX_REQUEST_BYTES).unwrap();
+        assert_eq!(
+            read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap(),
+            Envelope::Hello(hello.clone())
+        );
+        hello.delegation = Some(valid);
+        let encoded = encode_frame(&Envelope::Hello(hello), MAX_REQUEST_BYTES).unwrap();
+        let Envelope::Hello(decoded) =
+            read_envelope(&mut Cursor::new(encoded), MAX_REQUEST_BYTES).unwrap()
+        else {
+            panic!("delegated hello");
+        };
+        assert_eq!(decoded.delegation.unwrap().run_id, "run-1");
     }
 }

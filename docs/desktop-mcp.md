@@ -569,11 +569,21 @@ preview/preflight batches) before forwarding, with bounded indexed
 `role-not-allowed` errors; reviewer remains strictly read-only, only director
 exports, and surface bake commits cannot remove geometry. Existing scene grant
 revocation/`access-denied` and `project-replaced` authority is unchanged;
-unconfigured catalogs remain byte-identical. Write serialization remains a
-separate follow-up increment. See
-[specialist-workflow.md](./specialist-workflow.md) for the full schema,
-capability matrix, measured role catalog/reference bytes, lifecycle and
-verification commands.
+unconfigured catalogs remain byte-identical. Explicitly role-configured
+helpers additionally coordinate delegated write ownership across processes at
+the native scene boundary: one authoring owner lease per run/specialist/project
+generation/grant, parallel pinned readers, atomic `write-ownership-conflict`
+for races, `write-ownership-lost` after release/timeout/cancel/failure or
+replacement, stale-plan rejection after a user edit or other writer advances
+the revision (reinspect and recompute, never replay), stale review-result
+discarding, recovery-inspection enforcement after `edit-outcome-unknown`, and
+ownership rechecks at asynchronous commit. Unconfigured and guided (no
+explicit `"role"`) full/compact sessions keep ordinary single-grant behavior
+and remain available to any model without stages. User editor actions are never
+blocked by delegated ownership. See
+[specialist-workflow.md](./specialist-workflow.md#delegated-write-ownership-and-interrupted-handoff-recovery)
+for the full protocol, schemas, capability matrix, measured role
+catalog/reference bytes, lifecycle and verification commands.
 
 ## Paste the configuration
 
@@ -3214,6 +3224,18 @@ Explicit Disconnect and an unexplained socket close stay terminal.
 blindly. Read a first-page summary or full inspection successfully, then check
 the revision and any nodes, clips or faces affected by the edit. Other detail
 queries do not clear the unknown outcome by themselves.
+
+### Delegated write ownership conflict or loss
+
+Only role-configured specialist helpers can receive
+`write-ownership-conflict` (another delegated session owns writes for this
+project generation; nothing was forwarded) or `write-ownership-lost` (the
+lease was released by cancellation, timeout, failure, replacement or another
+owner claimed it). Inspect a fresh summary/reconcile before recomputing; never
+replay the old batch. A timeout or lost edit result still requires the normal
+`edit-outcome-unknown` recovery inspection. User edits in the editor are never
+blocked. Unconfigured and guided full/compact helpers never receive these
+delegated ownership errors.
 
 ### The app is not running
 

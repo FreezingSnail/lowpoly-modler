@@ -347,9 +347,20 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
     let control = Arc::new(SocketControl {
         writer: writer.clone(),
     });
-    let attachment = match hello.attach_ticket {
-        Some(ticket) => manager.attach_with_ticket(hello.client_name, control, &ticket),
-        None => manager.attach(hello.client_name, control),
+    let attachment = match (hello.attach_ticket, hello.delegation) {
+        (Some(ticket), Some(delegation)) => manager.attach_with_ticket_delegated(
+            hello.client_name,
+            control,
+            &ticket,
+            delegation,
+        ),
+        (Some(ticket), None) => {
+            manager.attach_with_ticket(hello.client_name, control, &ticket)
+        }
+        (None, Some(delegation)) => {
+            manager.attach_delegated(hello.client_name, control, delegation)
+        }
+        (None, None) => manager.attach(hello.client_name, control),
     };
     let attachment_id = match attachment {
         Ok(id) => id,
@@ -1394,6 +1405,32 @@ mod tests {
                 version,
                 client_name: "modler-mcp-test".to_owned(),
                 attach_ticket: ticket.map(str::to_owned),
+                delegation: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        read_envelope(stream, MAX_RESPONSE_BYTES).unwrap()
+    }
+
+    fn hello_delegated(
+        stream: &mut UnixStream,
+        role: modler_scene_ipc::DelegationRole,
+        run: &str,
+        specialist: &str,
+    ) -> Envelope {
+        write_envelope(
+            &mut *stream,
+            &Envelope::Hello(HelloFrame {
+                version: PROTOCOL_VERSION,
+                client_name: "modler-mcp-delegated".to_owned(),
+                attach_ticket: None,
+                delegation: Some(modler_scene_ipc::DelegationFrame {
+                    version: modler_scene_ipc::DELEGATION_VERSION,
+                    run_id: run.to_owned(),
+                    specialist_id: specialist.to_owned(),
+                    role,
+                }),
             }),
             MAX_REQUEST_BYTES,
         )
@@ -2449,6 +2486,170 @@ mod tests {
             panic!("expected replacement inspection");
         };
         assert_eq!(result.data["revision"], 12);
+
+        manager.shutdown();
+    }
+
+    #[test]
+    fn delegated_socket_race_serializes_writes_and_releases_ownership() {
+        let fixture = Fixture::new();
+        let manager = manager(&fixture.path);
+        let sink = Arc::new(Sink::default());
+        let initial = manager.register("main", 1, "Test".to_owned(), sink.clone());
+        start(manager.clone()).unwrap();
+
+        let mut owner = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame {
+            state: modler_scene_ipc::AttachmentState::Approved,
+            attachment_id: owner_attachment,
+            ..
+        }) = hello_delegated(
+            &mut owner,
+            modler_scene_ipc::DelegationRole::Blockout,
+            "run-1",
+            "blockout-a",
+        )
+        else {
+            panic!("expected owner attachment");
+        };
+        let mut loser = connect(&fixture.path);
+        let Envelope::Attachment(AttachmentFrame {
+            state: modler_scene_ipc::AttachmentState::Approved,
+            attachment_id: loser_attachment,
+            ..
+        }) = hello_delegated(
+            &mut loser,
+            modler_scene_ipc::DelegationRole::Geometry,
+            "run-1",
+            "geometry-b",
+        )
+        else {
+            panic!("expected reader attachment");
+        };
+        assert_ne!(owner_attachment, loser_attachment);
+
+        let batch = |base_revision: u64| {
+            RequestPayload::Object(serde_json::Map::from_iter([
+                ("dslVersion".to_owned(), serde_json::Value::from(1)),
+                (
+                    "baseRevision".to_owned(),
+                    serde_json::Value::from(base_revision),
+                ),
+                (
+                    "commands".to_owned(),
+                    serde_json::json!([{ "type": "add-part" }]),
+                ),
+            ]))
+        };
+        write_envelope(
+            &mut owner,
+            &Envelope::Request(RequestFrame {
+                id: "apply-owner".to_owned(),
+                action: RequestAction::Apply,
+                batch: Some(batch(7)),
+                query: None,
+                render: None,
+                export: None,
+                save: None,
+                snapshot: None,
+                new_project: None,
+                open_project: None,
+                import_model: None,
+                insert_component: None,
+                assign_normal_map: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let forwarded = next_request(&sink);
+        assert_eq!(forwarded.request_id, "apply-owner");
+        assert!(forwarded.ownership_lease_id.is_some());
+
+        write_envelope(
+            &mut loser,
+            &Envelope::Request(RequestFrame {
+                id: "apply-loser".to_owned(),
+                action: RequestAction::Apply,
+                batch: Some(batch(7)),
+                query: None,
+                render: None,
+                export: None,
+                save: None,
+                snapshot: None,
+                new_project: None,
+                open_project: None,
+                import_model: None,
+                insert_component: None,
+                assign_normal_map: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let Envelope::Error(error) = receive(&mut loser) else {
+            panic!("expected ownership conflict");
+        };
+        assert_eq!(error.code, modler_scene_ipc::codes::WRITE_OWNERSHIP_CONFLICT);
+
+        manager
+            .reply(
+                "main",
+                &initial.registration_id,
+                1,
+                &owner_attachment,
+                "apply-owner",
+                super::super::SceneReplyPayload::Result {
+                    data: serde_json::Map::from_iter([(
+                        "revision".to_owned(),
+                        serde_json::Value::from(8),
+                    )]),
+                },
+            )
+            .unwrap();
+        let Envelope::Result(result) = receive(&mut owner) else {
+            panic!("expected owner result");
+        };
+        assert_eq!(result.data["revision"], 8);
+
+        // Dropping the owner socket releases ownership so the replacement
+        // worker can acquire and commit without a stale late completion.
+        drop(owner);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if manager
+                .snapshot("main", &initial.registration_id)
+                .unwrap()
+                .delegated_write_owner
+                .is_none()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "ownership was not released");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        write_envelope(
+            &mut loser,
+            &Envelope::Request(RequestFrame {
+                id: "apply-next".to_owned(),
+                action: RequestAction::Apply,
+                batch: Some(batch(8)),
+                query: None,
+                render: None,
+                export: None,
+                save: None,
+                snapshot: None,
+                new_project: None,
+                open_project: None,
+                import_model: None,
+                insert_component: None,
+                assign_normal_map: None,
+            }),
+            MAX_REQUEST_BYTES,
+        )
+        .unwrap();
+        let next = next_request(&sink);
+        assert_eq!(next.request_id, "apply-next");
+        assert_eq!(next.attachment_id, loser_attachment);
+        assert!(next.ownership_lease_id.is_some());
 
         manager.shutdown();
     }

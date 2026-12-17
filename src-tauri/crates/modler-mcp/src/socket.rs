@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use modler_scene_ipc::endpoint::{require_same_user, resolve_socket_path};
 use modler_scene_ipc::{
-    codes, encode_frame, is_recovery_inspection, read_envelope, AttachmentState, Envelope,
-    ErrorFrame, FrameError, HelloFrame, RequestAction, RequestFrame, RequestPayload, ResultFrame,
-    INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYTES, MAX_REQUEST_BYTES,
+    codes, encode_frame, is_recovery_inspection, read_envelope, AttachmentState, DelegationFrame,
+    Envelope, ErrorFrame, FrameError, HelloFrame, RequestAction, RequestFrame, RequestPayload,
+    ResultFrame, INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYTES, MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{Map, Value};
@@ -86,6 +86,7 @@ enum ExistingConnection {
 pub struct SocketTransport {
     endpoint: PathBuf,
     attach_ticket: Option<String>,
+    delegation: Option<DelegationFrame>,
     hello_timeout: Duration,
     call_timeout: Duration,
     state: Mutex<ClientState>,
@@ -104,6 +105,7 @@ impl SocketTransport {
         Self {
             endpoint: endpoint.into(),
             attach_ticket: None,
+            delegation: None,
             hello_timeout,
             call_timeout,
             state: Mutex::new(ClientState {
@@ -128,6 +130,13 @@ impl SocketTransport {
     /// Ticket used only in the native hello frame.
     pub fn with_attach_ticket(mut self, ticket: Option<String>) -> Self {
         self.attach_ticket = ticket;
+        self
+    }
+
+    /// Opt-in delegated identity used only in the native hello frame. Only an
+    /// explicitly role-configured specialist host supplies this.
+    pub fn with_delegation(mut self, delegation: Option<DelegationFrame>) -> Self {
+        self.delegation = delegation;
         self
     }
 
@@ -181,6 +190,7 @@ impl SocketTransport {
             // A consumed ACP ticket is presented again unchanged. It must never
             // silently fall back to a standalone grant after replacement.
             attach_ticket: self.attach_ticket.clone(),
+            delegation: self.delegation.clone(),
         });
         write_envelope(&stream, &hello).map_err(io_error)?;
 
@@ -1249,6 +1259,79 @@ mod tests {
         assert_eq!(error.code, codes::AGENT_STARTING);
         let inspected = transport.inspect(None).await.unwrap();
         assert_eq!(inspected["revision"], 4);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn delegated_hello_and_typed_ownership_errors_preserve_the_connection() {
+        let fixture = EndpointFixture::new();
+        let listener = listener(&fixture.path);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let Envelope::Hello(hello) = read_envelope(&mut stream, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected hello");
+            };
+            let delegation = hello.delegation.expect("delegated hello");
+            assert_eq!(delegation.run_id, "run-1");
+            assert_eq!(delegation.specialist_id, "blockout-a");
+            assert_eq!(delegation.role, modler_scene_ipc::DelegationRole::Blockout);
+            write_envelope(
+                &mut stream,
+                &Envelope::Attachment(AttachmentFrame {
+                    state: AttachmentState::Approved,
+                    attachment_id: "attachment-delegated".to_owned(),
+                    code: None,
+                    message: None,
+                }),
+            )
+            .unwrap();
+            let Envelope::Request(first) = read_envelope(&mut stream, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected first apply");
+            };
+            assert_eq!(first.action, RequestAction::Apply);
+            write_envelope(
+                &mut stream,
+                &Envelope::Error(ErrorFrame {
+                    id: Some(first.id),
+                    code: codes::WRITE_OWNERSHIP_CONFLICT.to_owned(),
+                    message: "Another delegated specialist owns writes.".to_owned(),
+                    details: None,
+                }),
+            )
+            .unwrap();
+            let Envelope::Request(second) = read_envelope(&mut stream, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("expected second apply");
+            };
+            write_envelope(
+                &mut stream,
+                &Envelope::Result(ResultFrame {
+                    id: second.id,
+                    data: Map::from_iter([
+                        ("ok".to_owned(), Value::Bool(true)),
+                        ("revision".to_owned(), Value::from(8)),
+                    ]),
+                }),
+            )
+            .unwrap();
+        });
+
+        let transport = transport(&fixture.path).with_delegation(Some(DelegationFrame {
+            version: modler_scene_ipc::DELEGATION_VERSION,
+            run_id: "run-1".to_owned(),
+            specialist_id: "blockout-a".to_owned(),
+            role: modler_scene_ipc::DelegationRole::Blockout,
+        }));
+        let batch = Value::Object(Map::from_iter([
+            ("dslVersion".to_owned(), Value::from(1)),
+            ("baseRevision".to_owned(), Value::from(7)),
+        ]));
+        let conflict = transport.apply(batch.clone()).await.unwrap_err();
+        assert_eq!(conflict.code, codes::WRITE_OWNERSHIP_CONFLICT);
+        let applied = transport.apply(batch).await.unwrap();
+        assert_eq!(applied["revision"], 8);
         server.join().unwrap();
     }
 

@@ -722,6 +722,7 @@ fn scene_hello(state: &State, ticket: &str, inspect: bool) -> Value {
         version: PROTOCOL_VERSION,
         client_name: "acp-fixture-mcp".to_owned(),
         attach_ticket: Some(ticket.to_owned()),
+        delegation: None,
     });
     if let Err(error) = write_envelope(&mut stream, &hello, MAX_REQUEST_BYTES) {
         return json!({ "errorCode": "hello-write-failed", "message": error.to_string() });
