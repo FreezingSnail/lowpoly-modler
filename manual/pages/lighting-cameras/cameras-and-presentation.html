@@ -44,7 +44,7 @@ order: 30
 <table>
   <thead><tr><th>Setting</th><th>UI</th><th>Effect</th></tr></thead>
   <tbody>
-    <tr><td><strong>Background</strong></td><td>Toolbar <strong>Background</strong>: Transparent, Black, White, Custom + colour picker.</td><td>Viewport clear colour. Transparent is the legacy default; Black is RGB [0,0,0], White [255,255,255], Custom stores RGB channels 0–255.</td></tr>
+    <tr><td><strong>Background</strong></td><td>Toolbar <strong>Background</strong>: Transparent, Black, White, Custom + colour picker.</td><td>Viewport clear colour. Transparent is the legacy default; Black is RGB [0,0,0], White [255,255,255], Custom stores RGB channels 0–255 and shows its colour picker when a project already has a custom colour (authored with <code>set-presentation</code> or loaded from a project); selecting Custom from a fresh default is a no-op in the current build.</td></tr>
     <tr><td><strong>Antialias</strong></td><td>Toolbar <strong>Antialias</strong> toggle.</td><td>Viewport renderer MSAA preference (default on). Changing it recreates the WebGL renderer while preserving camera rig and scene state.</td></tr>
     <tr><td><strong>Outlines</strong></td><td>Toolbar <strong>Outlines</strong> toggle.</td><td>Low-poly edge outline overlay for viewport display (default off).</td></tr>
     <tr><td><strong>Dithered lighting and grain</strong></td><td><strong>Light</strong> panel → Shading.</td><td>Saved shading look, grain profile and master toggle; also used by GIF capture and turntable rendering where applicable.</td></tr>

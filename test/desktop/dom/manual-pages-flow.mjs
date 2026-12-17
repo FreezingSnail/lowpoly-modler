@@ -2,9 +2,11 @@
  * Pages-equivalent smoke check for the static manual and /app/ web editor.
  *
  * Serves the production dist/ artefact under /lowpoly-modler/, loads the
- * manual home in headless Chrome, exercises navigation, direct reload and
- * client-side search, follows the "Open the web app" CTA to
- * /lowpoly-modler/app/, and runs a real Weld action so the worker and
+ * manual home in headless Chrome, exercises navigation, direct reload,
+ * client-side search, keyboard skip link, landmarks/headings/alt text,
+ * responsive overflow at desktop/tablet/mobile widths, the mobile menu
+ * toggle, JS-off readability, and the "Open the web app" CTA to
+ * /lowpoly-modler/app/. It then runs a real Weld action so the worker and
  * Manifold WASM assets must load under the /app/ base. Fails on any 404,
  * failed request, console error or page exception.
  *
@@ -14,6 +16,7 @@ import { spawn } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -24,8 +27,8 @@ import { createPagesPreviewServer } from '../../../scripts/build-manual.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const DIST = path.join(ROOT, 'dist')
-const OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-bvq.1')
-const PROFILE = path.join(OUT, 'chrome-profile')
+const OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-bvq.6')
+const PROFILE = path.join(OUT, 'chrome-profile-smoke')
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -109,6 +112,22 @@ async function waitForEndpoint(port, timeout = 20000) {
   throw new Error('Chrome DevTools endpoint did not start')
 }
 
+function manualPagePaths() {
+  const manifest = JSON.parse(
+    readFileSync(path.join(DIST, '.manual-build-manifest.json'), 'utf8'),
+  )
+  const pages = manifest.files
+    .filter((entry) => entry.endsWith('index.html'))
+    .map((entry) => {
+      const slug = entry === 'index.html' ? '' : entry.slice(0, -'index.html'.length)
+      return `/lowpoly-modler/${slug}`
+    })
+    .sort()
+  const unique = [...new Set(pages)]
+  assert(unique.length >= 50, `expected at least 50 manual pages, saw ${unique.length}`)
+  return unique
+}
+
 async function main() {
   if (!existsSync(CHROME)) {
     throw new Error(`Chrome not found at ${CHROME}. Set CHROME_PATH.`)
@@ -120,8 +139,12 @@ async function main() {
   rmSync(PROFILE, { recursive: true, force: true })
   mkdirSync(PROFILE, { recursive: true })
 
+  const pagePaths = manualPagePaths()
+
   const preview = createPagesPreviewServer({ distDir: DIST })
   const { url: manualUrl, port: previewPort } = await preview.listen(0)
+  const origin = `http://127.0.0.1:${previewPort}`
+  const manualBase = `${origin}/lowpoly-modler/`
   const cdpsPort = await freePort()
   const chrome = spawn(
     CHROME,
@@ -134,18 +157,22 @@ async function main() {
       `--user-data-dir=${PROFILE}`,
       '--no-first-run',
       '--hide-scrollbars',
+      '--window-size=1280,900',
       'about:blank',
     ],
     { stdio: 'ignore' },
   )
 
   const report = {
-    issue: 'lowpoly-modler-bvq.1',
-    previewOrigin: `http://127.0.0.1:${previewPort}`,
+    issue: 'lowpoly-modler-bvq.6',
+    previewOrigin: origin,
     basePath: '/lowpoly-modler/',
     startedAt: new Date().toISOString(),
     checks: {},
     manual: {},
+    pagesChecked: 0,
+    pageIssues: [],
+    responsive: { widths: [1280, 768, 390], pageCount: pagePaths.length },
     app: {},
     weld: {},
     browserErrors: [],
@@ -186,13 +213,41 @@ async function main() {
     evaluate(`(() => {
       const node = document.querySelector(${JSON.stringify(selector)})
       if (node === null) return false
+      try { node.focus({ preventScroll: true }) } catch {}
       node.click()
       return true
     })()`)
+  const pressKey = async (key, code = key, keyCode = 0) => {
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key,
+      code,
+      windowsVirtualKeyCode: keyCode,
+      nativeVirtualKeyCode: keyCode,
+    })
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key,
+      code,
+      windowsVirtualKeyCode: keyCode,
+      nativeVirtualKeyCode: keyCode,
+    })
+    await sleep(60)
+  }
+  const setViewport = async (width, height = 900) => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    await sleep(80)
+  }
   const pathIs = (expected) =>
     `location.pathname === ${JSON.stringify(expected)}`
 
   const addBox = async () => {
+    await waitFor(`document.querySelector('.add-button') !== null && !document.querySelector('.add-button').disabled`, 'Add button')
     assert(await click('.add-button'), 'Add button present')
     await waitFor(`document.querySelectorAll('.add-menu button').length > 0`, 'add menu')
     const clicked = await evaluate(`(() => {
@@ -204,6 +259,70 @@ async function main() {
     })()`)
     assert(clicked, 'Box menu item clicked')
   }
+
+  const pageAuditExpression = `(() => {
+    const main = document.querySelector('main')
+    const headings = main === null
+      ? []
+      : [...main.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((node) => ({
+          tag: node.tagName,
+          text: node.textContent?.trim() ?? '',
+        }))
+    const headingJump = (() => {
+      let previous = 0
+      for (const heading of headings) {
+        const level = Number(heading.tag[1])
+        if (previous > 0 && level > previous + 1) {
+          return previous + '->' + level + ' at ' + heading.text.slice(0, 60)
+        }
+        previous = level
+      }
+      return ''
+    })()
+    const images = [...document.images]
+    const sidebarLinks = [...document.querySelectorAll('#manual-sidebar a')]
+    return {
+      pathname: location.pathname,
+      title: document.title,
+      lang: document.documentElement.lang,
+      h1Count: document.querySelectorAll('main h1').length,
+      h1: document.querySelector('main h1')?.textContent?.trim() ?? '',
+      mainTextLength: main?.innerText?.replace(/\\s+/g, ' ').trim().length ?? 0,
+      headerPresent: document.querySelector('header.manual-header') !== null,
+      mainPresent: main !== null,
+      footerPresent: document.getElementById('manual-footer') !== null,
+      sidebarPresent: document.getElementById('manual-sidebar') !== null,
+      breadcrumbPresent: document.getElementById('manual-breadcrumb') !== null,
+      skipHref: document.querySelector('.skip-link')?.getAttribute('href') ?? '',
+      skipTargetPresent: (() => {
+        const href = document.querySelector('.skip-link')?.getAttribute('href') ?? ''
+        return href.startsWith('#') && document.getElementById(href.slice(1)) !== null
+      })(),
+      navLabels: [...document.querySelectorAll('nav[aria-label]')]
+        .map((node) => node.getAttribute('aria-label') ?? ''),
+      headingJump,
+      missingAlt: images
+        .filter((image) => (image.getAttribute('alt') ?? '').trim() === '')
+        .map((image) => image.getAttribute('src') ?? ''),
+      emptyLinks: [...document.querySelectorAll('a[href]')]
+        .filter((link) =>
+          (link.textContent?.trim() ?? '') === '' &&
+          !link.getAttribute('aria-label') &&
+          link.querySelector('img[alt]:not([alt=""])') === null,
+        ).length,
+      quotedSidebar: sidebarLinks
+        .map((link) => link.textContent?.trim() ?? '')
+        .filter((text) => text.startsWith('"') && text.endsWith('"')),
+      docOverflow: Math.max(
+        0,
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+      bodyOverflow: Math.max(
+        0,
+        document.body.scrollWidth - document.body.clientWidth,
+      ),
+    }
+  })()`
 
   try {
     const wsUrl = await waitForEndpoint(cdpsPort)
@@ -247,12 +366,7 @@ async function main() {
     await cdp.send('Runtime.enable')
     await cdp.send('Network.enable')
     await cdp.send('Log.enable')
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: 1280,
-      height: 900,
-      deviceScaleFactor: 1,
-      mobile: false,
-    })
+    await setViewport(1280)
     await cdp.send('Page.navigate', { url: manualUrl })
     await waitFor(
       `document.querySelector('[data-manual-app-cta]') !== null && document.readyState === 'complete'`,
@@ -285,13 +399,47 @@ async function main() {
       homeState.h1Count === 1
     report.checks.homeCtaRelative =
       homeState.ctaHref === 'app/' &&
-      homeState.ctaResolved === `http://127.0.0.1:${previewPort}/lowpoly-modler/app/`
+      homeState.ctaResolved === `${origin}/lowpoly-modler/app/`
     report.checks.homeNavigation =
       homeState.searchPresent &&
       homeState.sidebarLinks >= 11 &&
       homeState.sectionCards === 10 &&
       homeState.pagerLinks >= 1 &&
       homeState.footerPresent
+
+    // Keyboard skip link: first Tab focuses the visible skip link, Enter reaches main.
+    await evaluate(`document.activeElement?.blur()`)
+    await pressKey('Tab', 'Tab', 9)
+    const skipFocus = await evaluate(`(() => {
+      const active = document.activeElement
+      const skip = document.querySelector('.skip-link')
+      if (active === null || skip === null) return null
+      const rect = skip.getBoundingClientRect()
+      const style = getComputedStyle(skip)
+      return {
+        id: active.id,
+        className: active.className,
+        href: skip.getAttribute('href') ?? '',
+        targetPresent: document.getElementById(skip.getAttribute('href')?.slice(1) ?? '') !== null,
+        onScreen: rect.top >= -1 && rect.bottom > 0 && style.visibility !== 'hidden' && style.display !== 'none',
+      }
+    })()`)
+    report.manual.skipFocus = skipFocus
+    assert(skipFocus !== null && skipFocus.id === 'manual-skip', `skip link first Tab focus ${JSON.stringify(skipFocus)}`)
+    await pressKey('Enter', 'Enter', 13)
+    await waitFor(`${pathIs('/lowpoly-modler/')} && location.hash === '#manual-main'`, 'skip link target hash')
+    const skipAfter = await evaluate(`(() => ({
+      hash: location.hash,
+      activeId: document.activeElement?.id ?? '',
+      mainFocused: document.activeElement === document.getElementById('manual-main'),
+    }))()`)
+    report.manual.skipAfter = skipAfter
+    report.checks.skipLinkKeyboard =
+      skipFocus.onScreen &&
+      skipFocus.href === '#manual-main' &&
+      skipFocus.targetPresent &&
+      skipAfter.hash === '#manual-main' &&
+      skipAfter.mainFocused
 
     // Keyboard search: focus the real input, type with Input.insertText, then Escape.
     await evaluate(`document.getElementById('manual-search-input')?.focus()`)
@@ -319,20 +467,7 @@ async function main() {
       searchState.count > 0 &&
       searchState.hrefs.some((href) => href.includes('normal-relief/')) &&
       searchState.titles.every((title) => title.length > 0)
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'Escape',
-      code: 'Escape',
-      windowsVirtualKeyCode: 27,
-      nativeVirtualKeyCode: 27,
-    })
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'Escape',
-      code: 'Escape',
-      windowsVirtualKeyCode: 27,
-      nativeVirtualKeyCode: 27,
-    })
+    await pressKey('Escape', 'Escape', 27)
     await waitFor(
       `(() => {
         const input = document.getElementById('manual-search-input')
@@ -371,13 +506,193 @@ async function main() {
       sectionState.stylesheetHref === '../assets/manual.css' &&
       sectionState.appLink === '../app/' &&
       sectionState.prevLink === '../' &&
-      sectionState.nextLink === '../tutorials/'
+      sectionState.nextLink === '../getting-started/launching/'
 
-    // Back home via the brand link, then follow the primary CTA to /app/.
+    // Back home via the brand link (CTA is followed after the page sweep).
     assert(await click('.manual-brand'), 'brand link clicked')
     await waitFor(
       `${pathIs('/lowpoly-modler/')} && document.querySelector('[data-manual-app-cta]') !== null`,
       'home via brand',
+    )
+
+    // Sweep every generated page: direct load, structure/accessibility and
+    // horizontal overflow at desktop, tablet and mobile widths.
+    const structuralIssues = []
+    for (const pagePath of pagePaths) {
+      if (pagePath === '/lowpoly-modler/') continue
+      await setViewport(1280)
+      const url = `${origin}${pagePath}`
+      await cdp.send('Page.navigate', { url })
+      await waitFor(
+        `location.pathname === ${JSON.stringify(pagePath)} && document.readyState === 'complete' && document.querySelector('main h1') !== null`,
+        `page ${pagePath}`,
+        20000,
+      )
+      const audit = await evaluate(pageAuditExpression)
+      const issues = []
+      if (audit.h1Count !== 1) issues.push(`h1Count=${audit.h1Count}`)
+      if (audit.h1 === '') issues.push('empty-h1')
+      if (audit.mainTextLength < 120) issues.push(`mainTextLength=${audit.mainTextLength}`)
+      if (!audit.headerPresent || !audit.mainPresent || !audit.footerPresent || !audit.sidebarPresent || !audit.breadcrumbPresent) {
+        issues.push('missing-landmark')
+      }
+      if (audit.lang !== 'en') issues.push(`lang=${audit.lang}`)
+      if (audit.skipHref !== '#manual-main' || !audit.skipTargetPresent) issues.push('skip-link')
+      for (const label of ['Manual sections', 'On this page', 'Breadcrumb', 'Manual pages', 'Project links']) {
+        if (!audit.navLabels.includes(label)) issues.push(`missing-nav:${label}`)
+      }
+      if (audit.headingJump !== '') issues.push(`heading-jump:${audit.headingJump}`)
+      if (audit.missingAlt.length > 0) issues.push(`missing-alt:${audit.missingAlt.join(',')}`)
+      if (audit.emptyLinks > 0) issues.push(`empty-links=${audit.emptyLinks}`)
+      if (audit.quotedSidebar.length > 0) issues.push(`quoted-sidebar:${audit.quotedSidebar.join(',')}`)
+      if (audit.docOverflow > 1 || audit.bodyOverflow > 1) {
+        issues.push(`overflow-1280:${audit.docOverflow}/${audit.bodyOverflow}`)
+      }
+      for (const width of [768, 390]) {
+        await setViewport(width)
+        const overflow = await evaluate(`(() => ({
+          doc: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+          body: Math.max(0, document.body.scrollWidth - document.body.clientWidth),
+        }))()`)
+        if (overflow.doc > 1 || overflow.body > 1) {
+          issues.push(`overflow-${width}:${overflow.doc}/${overflow.body}`)
+        }
+      }
+      report.pagesChecked += 1
+      if (issues.length > 0) {
+        structuralIssues.push({ page: pagePath, issues })
+      }
+    }
+    report.pageIssues = structuralIssues
+    report.checks.allPagesStructure =
+      report.pagesChecked === pagePaths.length - 1 &&
+      structuralIssues.length === 0
+    report.checks.allPagesHeadings =
+      report.pagesChecked === pagePaths.length - 1 &&
+      structuralIssues.every((entry) => !entry.issues.some((issue) => issue.startsWith('heading-jump')))
+    report.checks.allPagesImageAlt =
+      report.pagesChecked === pagePaths.length - 1 &&
+      structuralIssues.every((entry) => !entry.issues.some((issue) => issue.startsWith('missing-alt')))
+    report.checks.allPagesNoOverflow =
+      report.pagesChecked === pagePaths.length - 1 &&
+      structuralIssues.every((entry) => !entry.issues.some((issue) => issue.startsWith('overflow')))
+    report.checks.allPagesLandmarks =
+      report.pagesChecked === pagePaths.length - 1 &&
+      structuralIssues.every((entry) => !entry.issues.includes('missing-landmark') && !entry.issues.some((issue) => issue.startsWith('missing-nav')))
+
+    // Mobile menu toggle (JS enhancement hook) and JS-off readability.
+    await setViewport(390)
+    await cdp.send('Page.navigate', { url: manualUrl })
+    await waitFor(
+      `${pathIs('/lowpoly-modler/')} && document.querySelector('[data-manual-app-cta]') !== null && document.readyState === 'complete'`,
+      'mobile home',
+    )
+    const mobileBefore = await evaluate(`(() => {
+      const root = document.documentElement
+      const toggle = document.getElementById('manual-nav-toggle')
+      const sidebar = document.getElementById('manual-sidebar')
+      return {
+        manualJs: root.classList.contains('manual-js'),
+        toggleHidden: toggle?.hidden ?? true,
+        expanded: toggle?.getAttribute('aria-expanded') ?? '',
+        sidebarDisplay: sidebar === null ? '' : getComputedStyle(sidebar).display,
+      }
+    })()`)
+    assert(await click('#manual-nav-toggle'), 'mobile menu toggle clicked')
+    await waitFor(
+      `document.documentElement.classList.contains('manual-nav-open') && document.getElementById('manual-nav-toggle')?.getAttribute('aria-expanded') === 'true'`,
+      'mobile menu open',
+    )
+    const mobileOpen = await evaluate(`(() => {
+      const toggle = document.getElementById('manual-nav-toggle')
+      const sidebar = document.getElementById('manual-sidebar')
+      return {
+        expanded: toggle?.getAttribute('aria-expanded') ?? '',
+        toggleText: toggle?.textContent?.trim() ?? '',
+        sidebarDisplay: sidebar === null ? '' : getComputedStyle(sidebar).display,
+        sidebarLinks: sidebar?.querySelectorAll('a').length ?? 0,
+      }
+    })()`)
+    assert(await click('#manual-nav-toggle'), 'mobile menu toggle closed')
+    await waitFor(
+      `!document.documentElement.classList.contains('manual-nav-open') && document.getElementById('manual-nav-toggle')?.getAttribute('aria-expanded') === 'false'`,
+      'mobile menu closed',
+    )
+    const mobileClosed = await evaluate(`(() => {
+      const toggle = document.getElementById('manual-nav-toggle')
+      const sidebar = document.getElementById('manual-sidebar')
+      return {
+        expanded: toggle?.getAttribute('aria-expanded') ?? '',
+        toggleText: toggle?.textContent?.trim() ?? '',
+        sidebarDisplay: sidebar === null ? '' : getComputedStyle(sidebar).display,
+      }
+    })()`)
+    report.manual.mobileMenu = { before: mobileBefore, open: mobileOpen, closed: mobileClosed }
+    report.checks.mobileMenuToggle =
+      mobileBefore.manualJs &&
+      !mobileBefore.toggleHidden &&
+      mobileBefore.expanded === 'false' &&
+      mobileBefore.sidebarDisplay === 'none' &&
+      mobileOpen.expanded === 'true' &&
+      mobileOpen.toggleText === 'Close' &&
+      mobileOpen.sidebarDisplay !== 'none' &&
+      mobileOpen.sidebarLinks >= 11 &&
+      mobileClosed.expanded === 'false' &&
+      mobileClosed.toggleText === 'Menu' &&
+      mobileClosed.sidebarDisplay === 'none'
+
+    await cdp.send('Emulation.setScriptExecutionDisabled', { value: true })
+    await cdp.send('Page.navigate', { url: `${manualBase}getting-started/launching/` })
+    await waitFor(
+      `location.pathname === '/lowpoly-modler/getting-started/launching/' && document.readyState === 'complete' && document.querySelector('main h1') !== null`,
+      'JS-off launching page',
+    )
+    const jsOffState = await evaluate(`(() => {
+      const main = document.querySelector('main')
+      const sidebar = document.getElementById('manual-sidebar')
+      const toggle = document.getElementById('manual-nav-toggle')
+      return {
+        manualJs: document.documentElement.classList.contains('manual-js'),
+        h1: document.querySelector('main h1')?.textContent?.trim() ?? '',
+        mainTextLength: main?.innerText?.replace(/\\s+/g, ' ').trim().length ?? 0,
+        sidebarDisplay: sidebar === null ? '' : getComputedStyle(sidebar).display,
+        sidebarLinks: sidebar?.querySelectorAll('a').length ?? 0,
+        toggleHidden: toggle?.hidden ?? false,
+        stylesheetApplied: getComputedStyle(document.body).fontFamily,
+        ctaHref: document.querySelector('.manual-header__cta')?.getAttribute('href') ?? '',
+      }
+    })()`)
+    report.manual.jsOff = jsOffState
+    report.checks.jsOffReadable =
+      !jsOffState.manualJs &&
+      jsOffState.h1 === 'Launching Lowpoly Modler' &&
+      jsOffState.mainTextLength > 400 &&
+      jsOffState.sidebarDisplay !== 'none' &&
+      jsOffState.sidebarLinks >= 11 &&
+      jsOffState.toggleHidden &&
+      jsOffState.ctaHref === '../../app/'
+    await cdp.send('Emulation.setScriptExecutionDisabled', { value: false })
+
+    const rawHtml = await fetch(`${manualBase}getting-started/launching/`).then((response) => response.text())
+    report.manual.textOnly = {
+      bytes: rawHtml.length,
+      hasMain: rawHtml.includes('<main class="manual-main" id="manual-main"'),
+      hasHeading: rawHtml.includes('<h1>Launching Lowpoly Modler</h1>'),
+      hasSidebarLinks: rawHtml.includes('id="manual-sidebar"') && rawHtml.includes('href="../../tutorials/"'),
+      hasAppCta: rawHtml.includes('href="../../app/"'),
+    }
+    report.checks.textOnlyHtmlReadable =
+      report.manual.textOnly.hasMain &&
+      report.manual.textOnly.hasHeading &&
+      report.manual.textOnly.hasSidebarLinks &&
+      report.manual.textOnly.hasAppCta
+
+    // Follow the primary CTA from the home page to /app/ at desktop width.
+    await setViewport(1280)
+    await cdp.send('Page.navigate', { url: manualUrl })
+    await waitFor(
+      `${pathIs('/lowpoly-modler/')} && document.querySelector('[data-manual-app-cta]') !== null && document.readyState === 'complete'`,
+      'home before CTA',
     )
     assert(await click('[data-manual-app-cta]'), 'app CTA clicked')
     await waitFor(
@@ -532,6 +847,8 @@ async function main() {
           ctaHref: report.manual.home?.ctaHref,
           searchHits: report.manual.search?.count,
           sectionH1: report.manual.section?.h1,
+          pagesChecked: report.pagesChecked,
+          pageIssues: report.pageIssues,
         },
         app: report.app.boot,
         weld: report.weld,

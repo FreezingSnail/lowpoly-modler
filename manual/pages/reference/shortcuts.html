@@ -30,9 +30,9 @@ order: 10
 <table>
   <thead><tr><th>Active context</th><th>Escape result</th></tr></thead>
   <tbody>
-    <tr><td>Open modal dialog (Export GLB, GIF, Sprite Sheet, Unsaved changes)</td><td>Closes/cancels the dialog (native dialog cancel unless a save is in progress, in which case the dialog stays).</td></tr>
+    <tr><td>Open modal dialog (Export GLB, GIF, Sprite Sheet, Unsaved changes)</td><td>Closes/cancels the dialog. GLB export stays open while saving; Unsaved changes Cancel/Escape keeps editing.</td></tr>
     <tr><td>Add menu open</td><td>Closes the Add part menu (also closes on pointer down outside).</td></tr>
-    <tr><td>Parts <strong>Find</strong> search field with text</td><td>Clears the search; otherwise the field blurs via search UI behaviour.</td></tr>
+    <tr><td>Parts <strong>Find</strong> search field with text</td><td>Clears the search when non-empty.</td></tr>
     <tr><td>Inline rename input (part row)</td><td>Cancels rename without changing the name (Enter commits).</td></tr>
     <tr><td>Transform input field</td><td>Restores the committed value and blurs.</td></tr>
     <tr><td>Lighting panel or open Light field</td><td>Cancels any in-flight light preview/gesture, restores committed rig values, and closes the panel (focus returns to the <strong>Light</strong> toggle).</td></tr>
@@ -41,7 +41,6 @@ order: 10
     <tr><td>Staged 2D paint shape preview</td><td>Discards the preview and restores the texture canvas.</td></tr>
     <tr><td>Sun handle drag or active sun gesture</td><td>Cancels the drag and restores the committed sun direction.</td></tr>
     <tr><td>Sidebar separator drag</td><td>Restores the width at drag start and stops resizing.</td></tr>
-    <tr><td>Pending 2D Paint shape/graph preview or inactive text draft</td><td>Clears that preview; buttons, sliders, checkboxes and radios do not claim Escape.</td></tr>
     <tr><td>Paint temporary <strong>Lit view</strong> active (no higher owner above)</td><td>Exits lighting preview and restores saved lighting with status <code>Lighting preview off · saved lighting restored</code>.</td></tr>
     <tr><td>No editor surface claims Escape</td><td>No editor action happens (number/mode shortcuts and normal pointer editing remain available; the browser controls fullscreen).</td></tr>
   </tbody>
@@ -60,7 +59,7 @@ order: 10
     <tr><td><kbd>→</kbd> on a group row</td><td>Expands a collapsed group with children; if already expanded moves to the next row.</td></tr>
     <tr><td><kbd>←</kbd> on a group/part row</td><td>Collapses an expanded group; otherwise moves to the parent group row.</td></tr>
     <tr><td>Click a group row</td><td>Selects that group (replaces part selection); group selection is used for Animate rig editing and Move/socket operations.</td></tr>
-    <tr><td>Click socket group in Object mode</td><td>Selects that socket group directly (separate pick target in empty-space click handling).</td></tr>
+    <tr><td>Click socket group in Object mode</td><td>Selects that socket group directly (clears part selection; separate pick target in empty-space click handling).</td></tr>
     <tr><td>Timeline row label</td><td>Selects that node in Parts and the viewport.</td></tr>
     <tr><td>Timeline key click</td><td>Selects the key, selects its node and scrubs to its frame.</td></tr>
   </tbody>
@@ -94,7 +93,7 @@ order: 10
     <tr><td>Two-finger touch pinch</td><td>Zoom by finger spread plus pan by midpoint movement; entered from a touch orbit/pan drag when a second touch starts.</td></tr>
     <tr><td>Left-drag on a transform gizmo handle</td><td>Transform selected part/group; release commits, Escape cancels. Gizmo drags take priority over camera gestures.</td></tr>
     <tr><td>Click a point-light marker in Object mode</td><td>Selects the point light independently of model selection; drag its gizmo to move it.</td></tr>
-    <tr><td>Click a socket marker in Object mode</td><td>Selects that socket group without changing the model selection.</td></tr>
+    <tr><td>Click a socket marker in Object mode</td><td>Selects that socket group (clears part selection).</td></tr>
   </tbody>
 </table>
 

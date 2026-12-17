@@ -33,9 +33,15 @@ order: 20
     <code>remove after bake</code>.</li>
   <li>At least one source part and one receiver part are required. <strong>Preview bake</strong>
     stays disabled otherwise and while a job is running.</li>
-  <li>Source parts must be static, visible, unlocked, non-keyed and not linked-instance
-    copies. Receiver parts must also be UV-mapped and lit; unlit faces never bind a normal
-    layer. The panel rejects any violation with a specific reason.</li>
+  <li>By default (strict pose policy), source parts must be static, visible, unlocked,
+    non-keyed and not linked-instance copies; receiver parts must also meet the same rules
+    and be UV-mapped and lit. Unlit faces never bind a normal layer. The panel rejects any
+    violation with a specific reason. With
+    <strong>Allow shared rigid ancestor rest-pose bake (removals disabled)</strong> checked,
+    keyed sources and receivers are accepted only when every keyed node in the selected
+    ancestry lies on one common animated ancestor chain and moves with translation/rotation
+    only (no animated scale), with validated clip dependencies; hidden, locked and
+    linked-instance targets still reject.</li>
   <li>The panel selects whole parts. The scripted/MCP call can also name individual
     receiver faces with <code>receiverFaceIds</code>; the panel itself uses part
     selections.</li>
@@ -66,10 +72,19 @@ order: 20
         layer. Without it the bake fails with a message naming the existing layer.</td>
     </tr>
     <tr>
+      <td><strong>Allow shared rigid ancestor rest-pose bake (removals disabled)</strong></td>
+      <td>off</td>
+      <td>Opts into <code>posePolicy: "rigid-rest"</code> for a rigidly animated assembly
+        that shares one common animated ancestor. The bake projects the committed rest pose,
+        preserves hierarchy and clips byte-for-byte, and disables every source removal.</td>
+    </tr>
+    <tr>
       <td><code>remove after bake</code> checkboxes</td>
       <td>off</td>
       <td>Nominate source parts to delete in the same commit as the maps if they pass
-        coverage eligibility. They are never removed by Preview bake or maps-only commit.</td>
+        coverage eligibility. They are never removed by Preview bake or maps-only commit,
+        and <strong>Commit maps + removals</strong> is disabled under the shared rigid
+        ancestor option.</td>
     </tr>
   </tbody>
 </table>
@@ -92,7 +107,8 @@ order: 20
     status reads <code>Normal bake cancelled · nothing changed</code>. Cancel remains
     available while a finished candidate is ready so you can discard it before committing.</li>
   <li>A ready candidate reports a compact summary:
-    <code>Bake ready · N hit texels · N missed · N conflicts · N texture bytes · N removable · N retained</code>.
+    <code>Bake ready · N hit texels · N missed · N conflicts · N texture bytes · N removable · N retained</code>,
+    with <code> · rigid rest</code> appended when the shared rigid ancestor option was used.
     Hit texels found source detail; misses found no source within the projection distance;
     conflicts mark incompatible overlapping receiver UVs; removable/retained counts refer
     to source parts eligible for deletion with the maps.</li>
@@ -139,14 +155,21 @@ order: 20
   <li><strong>Commit maps</strong> publishes only the candidate's normal layers and any
     page copies/isolation in one undo step. It leaves every source part in place.</li>
   <li><strong>Commit maps + removals</strong> is enabled only when at least one
-    <code>remove after bake</code> part is checked. Every named part must be an eligible
-    bake source in the candidate's eligibility report. If any named part is ineligible
+    <code>remove after bake</code> part is checked and the shared rigid ancestor option is
+    off. Every named part must be an eligible bake source in the candidate's eligibility
+    report. If any named part is ineligible
     (for example locked, hidden, keyed, linked, missing projection, ambiguous/sub-texel
     projection, out of range, silhouette-forming or substantial-height detail), the whole
     commit rejects, applies nothing, and leaves the candidate available for a maps-only or
     eligible-subset retry. The note in the panel states: <em>Only eligible parts can be
     removed with the maps (one undo restores both); ineligible detail stays and is
     reported.</em></li>
+  <li>Under <strong>Allow shared rigid ancestor rest-pose bake (removals disabled)</strong>,
+    validation rejects independent motion (<code>relative-motion</code>), animated scale
+    (<code>scale-animation</code>), ambiguous ancestry (<code>ambiguous-ancestry</code>) or
+    uncertain clip dependencies (<code>rig-dependency</code>) with bounded blocker lists.
+    Both start and commit recheck the hierarchy and clip data; edits to them discard the
+    candidate, and clips, tracks and keys stay byte-for-byte unchanged.</li>
   <li>Commit synchronously re-verifies the pinned revision, generation and document
     identity. A stale commit rejects with nothing applied; repeating a commit request
     returns the recorded outcome instead of applying a second time.</li>

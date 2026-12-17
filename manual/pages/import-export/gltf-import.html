@@ -13,7 +13,7 @@ order: 20
   <li>A <code>.gltf</code> usually needs companion files: its <code>.bin</code> buffer and any referenced <code>.png</code>, <code>.jpg</code> or <code>.jpeg</code> images. Select them together in the same picker. Embedded <code>data:</code> resources and GLB buffer views are also accepted.</li>
   <li>External URLs, <code>blob:</code> URLs, absolute paths, drive-letter paths, backslashes, query/fragment strings and <code>..</code> traversal are rejected before loading.</li>
   <li>File names match exactly first; when the browser only exposes a file's base name, a unique basename match is accepted. Ambiguous or duplicate names fail before loading.</li>
-  <li>The importer is local-only: the main file is parsed from its bytes and every external resource is replaced with a local object URL. No HTTP request is made for the model or its textures.</li>
+  <li>The importer is local-only: the main file is parsed from its bytes and every external resource is replaced with a local Blob URL. No HTTP request is made for the model or its textures.</li>
 </ul>
 
 <h2 id="import-flow">Import flow</h2>

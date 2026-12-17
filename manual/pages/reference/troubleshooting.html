@@ -15,7 +15,7 @@ order: 40
     <tr><td>Toolbar inline errors</td><td>Open/save failures beside Save/Open, <code>data-import-error-inline</code> beside Import Model, <code>data-export-error-inline</code> beside Export.</td></tr>
     <tr><td>Sidebar status block</td><td>Latest status message plus project/file/import/export errors; the sticky footer duplicates the latest status classification and project save state.</td></tr>
     <tr><td>Dialog inline messages</td><td>Export GLB/GIF/Sprite Sheet errors, save cancelled messages, dirty-project save/confirm messages, agent session errors, Aseprite pairing errors.</td></tr>
-    <tr><td>Viewport/Y regions</td><td>Lighting preview banner, viewport help panel, sun helper, Shape dock hints, timeline key alert.</td></tr>
+    <tr><td>Viewport and panel regions</td><td>Lighting preview banner, viewport help panel, sun helper, Shape dock hints, timeline key alert.</td></tr>
   </tbody>
 </table>
 
@@ -73,7 +73,7 @@ order: 40
 <table>
   <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
   <tbody>
-    <tr><td><code>Missing companion file(s): … Choose Import Model again and add the named files.</code> + <code>Import paused · add the named companion files</code></td><td>Choose Import Model again and select the missing <code>.bin</code>/image files; the previous selection is retained and merged. Do not pick a different main file unless you also pick all its companions.</td></tr>
+    <tr><td><code>Missing companion file: …</code> / <code>Missing companion files: … Choose Import Model again and add the named files.</code> + <code>Import paused · add the named companion files</code></td><td>Choose Import Model again and select the missing <code>.bin</code>/image files; the previous selection is retained and merged. Do not pick a different main file unless you also pick all its companions.</td></tr>
     <tr><td><code>Import failed · current project preserved</code></td><td>Validation/conversion failed (skins, morph targets, compressed textures, oversized file, malformed glTF, missing resource). Read the error text; project/history untouched.</td></tr>
     <tr><td><code>Import paused · simplify sheet overflow · choose a retry</code></td><td>Simplify on Import could not pack. Press <strong>Retry import 16 px</strong>, <strong>Retry import 8 px</strong> or <strong>Import without Simplify</strong>. Nothing was committed.</td></tr>
     <tr><td>Import has warnings</td><td>Counted in the success status. Warnings describe simplified/omitted source features such as animation clips omitted (rest pose used), extra scenes, PBR maps, cameras/lights. Review source expectations.</td></tr>
@@ -98,7 +98,7 @@ order: 40
     <tr><td><strong>Project access</strong> says <strong>Unavailable</strong></td><td>The bundled helper is missing/not executable. Reinstall a current desktop build; in development run <code>npm run desktop:dev</code> or <code>npm run desktop:build</code> so the helper is staged.</td></tr>
     <tr><td>OpenCode shows no tools / pending / failed</td><td>Check the pasted JSON path matches the current app location; re-run <code>opencode mcp list</code> after a few seconds if the first probe says pending/no servers; reload and start a fresh session after connection. Use <code>npm run mcp:verify -- --config opencode.json</code> in a checkout to diagnose helper drift. See <a href="desktop-automation/mcp-agent/">MCP and in-app agent</a>.</td></tr>
     <tr><td><code>agent-starting</code>, <code>busy</code>, <code>unsupported-host</code>, <code>invalid-arguments</code> in automation</td><td><code>agent-starting</code>: retry the scene call once the in-app session is ready. <code>busy</code>: another save/picker/gesture is active. <code>unsupported-host</code>: the browser host lacks a native hook or desktop host lacks a feature. <code>invalid-arguments</code>: request shape wrong. Never replay an uncertain edit; inspect again.</td></tr>
-    <tr><td>Bridge panel stays Offline / disconnected</td><td>Start companion with <code>npm run bridge</code>, confirm the Loopback URL and allowed origin, click Connect, and use a fresh single-use code. The browser does not auto-reconnect.</td></tr>
+    <tr><td>Bridge panel stays Offline after Connect</td><td>Start companion with <code>npm run bridge</code>, confirm the Loopback URL and allowed origin, click Connect, and use a fresh single-use code. The browser does not auto-reconnect.</td></tr>
     <tr><td>Edit returns <code>stale-revision</code></td><td>Read a fresh <code>inspect</code>/summary and retry with the new revision; another edit occurred since your read.</td></tr>
   </tbody>
 </table>

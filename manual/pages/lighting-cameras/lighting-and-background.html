@@ -71,7 +71,7 @@ order: 10
   <tbody>
     <tr><td><strong>Antialias</strong></td><td>Toggle, default on. Saved preference; changing it recreates the renderer with the new context attribute while keeping the camera rig and document. Exports use their own renderer defaults, not this toggle.</td></tr>
     <tr><td><strong>Outlines</strong></td><td>Toggle, default off. Saved low-poly edge-outline overlay for the viewport.</td></tr>
-    <tr><td><strong>Background</strong></td><td>Select <strong>Transparent</strong>, <strong>Black</strong>, <strong>White</strong> or <strong>Custom</strong>. Custom reveals a colour input for opaque RGB. The saved background is used by the viewport; GIF export has its own explicit Background choice, and sprite-sheet PNGs are always transparent.</td></tr>
+    <tr><td><strong>Background</strong></td><td>Select <strong>Transparent</strong>, <strong>Black</strong> or <strong>White</strong> to apply immediately. <strong>Custom</strong> reveals a colour input for opaque RGB when the project already stores a custom background colour (for example an opened project or a colour set through the API <code>set-presentation</code> with <code>background: [r,g,b]</code>); selecting Custom from a fresh default applies nothing in the current build. The saved background is used by the viewport; GIF export has its own explicit Background choice, and sprite-sheet PNGs are always transparent.</td></tr>
   </tbody>
 </table>
 <p>The presentation settings are stored inside the <code>.lowpoly</code> archive and are not embedded into GLB model exports. See <a href="lighting-cameras/lighting-preview/">Lighting preview and temporary lit view</a> for the separate temporary lit comparison and its viewport banner.</p>

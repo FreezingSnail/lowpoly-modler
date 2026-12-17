@@ -87,8 +87,8 @@ navTitle: 2. Procedural module
     { type: 'add-part', partId: 'part-mast-tip', primitive: 'sphere', name: 'Mast Tip', position: { x: 0.55, y: 2.93, z: 0 }, scale: { x: 0.18, y: 0.18, z: 0.18 } },
     { type: 'assign-material', selector: { partId: 'part-mast-tip' }, materialId: 'mat-signal' },
     { type: 'add-part', partId: 'part-panel', primitive: 'box', name: 'Service Panel', position: { x: 0, y: 0.95, z: 1.02 }, scale: { x: 0.95, y: 0.55, z: 0.12 } },
-    { type: 'assign-material', selector: { partId: 'part-panel' }, materialId: 'mat-hull' },
     { type: 'make-face-paintable', faceId: 'part-panel-face-front' },
+    { type: 'assign-material', selector: { partId: 'part-panel' }, materialId: 'mat-hull' },
     { type: 'create-group', groupId: 'group-district', name: 'Dock Clamp', position: { x: 2.15, y: 0, z: 0 } },
     { type: 'add-part', partId: 'part-brace', primitive: 'box', name: 'Clamp Brace', parentGroupId: 'group-district', position: { x: -0.55, y: 0.22, z: 0 }, scale: { x: 0.85, y: 0.2, z: 0.25 } },
     { type: 'assign-material', selector: { partId: 'part-brace' }, materialId: 'mat-hull' },
@@ -171,9 +171,20 @@ navTitle: 2. Procedural module
 <h2 id="stage-3-light-camera-export">Stage 3: Lighting, background, named camera and export</h2>
 <ol>
   <li>
-    In the toolbar, open the <strong>Background</strong> dropdown and choose
-    <strong>Custom</strong>. A colour input labelled <strong>Custom background color</strong>
-    appears; set it to <code>#0a1424</code>. The viewport clear colour becomes deep navy.
+    The final project stores a custom deep-navy background <code>#0a1424</code> (RGB 10, 20,
+    36). The toolbar <strong>Background</strong> select applies <strong>Transparent</strong>,
+    <strong>Black</strong> and <strong>White</strong> directly, and shows <strong>Custom</strong>
+    with its colour swatch only once a custom colour is stored. Set the custom colour from the
+    browser console:
+    <pre><code>const api = window.lowpolyEditorApi
+api.execute({
+  dslVersion: 1,
+  baseRevision: api.inspectDetails({ kind: 'summary' }).revision,
+  commands: [{ type: 'set-presentation', background: [10, 20, 36] }]
+})</code></pre>
+    The <strong>Background</strong> select now reads <strong>Custom</strong> and the colour
+    input labelled <strong>Custom background color</strong> appears beside it at
+    <code>#0a1424</code>; the viewport clear colour becomes deep navy.
   </li>
   <li>
     Click <strong>Outlines</strong> once so the low-poly edge overlay turns on
@@ -186,7 +197,7 @@ navTitle: 2. Procedural module
   <li>
     Click <strong>3D</strong> in the <strong>View</strong> group to return to a three-quarter
     perspective. Open the <strong>Manage</strong> disclosure next to the saved-camera
-    dropdown, type <code>Hub Hero</code> in the <strong>Named camera name</strong> field and
+    dropdown, type <code>Hub Hero</code> in the <strong>Camera name</strong> field and
     click <strong>Capture</strong>. The status says <code>Saved camera Hub Hero</code>; click
     <strong>Startup</strong> so the status says <code>Set startup camera</code> and the
     <strong>Startup</strong> button shows as pressed. The camera now reopens with this pose.

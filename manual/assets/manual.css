@@ -559,7 +559,10 @@ summary:focus-visible {
 }
 
 .manual-main table {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   margin: 1rem 0;
   border-collapse: collapse;
   font-size: 0.9rem;

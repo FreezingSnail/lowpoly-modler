@@ -6,6 +6,9 @@
   'use strict'
 
   const root = document.documentElement
+  // Progressive enhancement hook: the compact/mobile sidebar behavior only
+  // applies when JavaScript is running; without it every nav link stays shown.
+  root.classList.add('manual-js')
   const searchInput = document.getElementById('manual-search-input')
   const searchResults = document.getElementById('manual-search-results')
   const searchForm = searchInput === null

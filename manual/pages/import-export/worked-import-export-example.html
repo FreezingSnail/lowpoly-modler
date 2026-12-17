@@ -1,5 +1,5 @@
 <!--
-title: "Worked example: import, edit and export"
+title: Worked example: import, edit and export
 description: Download a small self-contained GLB, import it with or without Simplify on Import, verify the result, and export GLB, GIF or sprite outputs.
 section: import-export
 order: 50
@@ -16,7 +16,7 @@ order: 50
 <ol>
   <li><strong>Start clean.</strong> Click <strong>New Session</strong> (confirm discard if prompted). The empty project is named <em>Untitled project</em>.</li>
   <li><strong>Import it.</strong> Click <strong>Import Model</strong> and choose <code>bvq-self-contained.glb</code>. Watch the progress/status text change through <em>Checking files</em>, <em>Reading model</em>, <em>Building editable parts</em> and <em>Preparing materials</em>.</li>
-  <li><strong>Verify success.</strong> The status line reads <code>Imported Self_Contained · 1 part · 2 faces · Cmd/Ctrl+Z to undo</code>. The Parts tree shows a wrapper root group <code>Self_Contained</code>, a nested imported group <code>Fixture_Root</code> and one selected part <code>Fixture_Quad</code>. In Object mode, selecting <code>Fixture_Root</code> shows a position around <code>1.5, 0, 0.25</code>; selecting <code>Fixture_Quad</code> shows 2 faces and 4 vertices. One imported texture record is 2 × 2 pixels. The viewport frames the new model automatically.</li>
+  <li><strong>Verify success.</strong> The status line reads <code>Imported Self_Contained · 1 part · 2 faces · Cmd/Ctrl+Z to undo</code>. The Parts tree shows a wrapper root group <code>Self_Contained</code>, a nested imported group <code>Fixture_Root</code> and one selected part <code>Fixture_Quad</code>. Selecting <code>Fixture_Quad</code> shows its part Transform fields in Object mode. To verify the full imported counts and group transform, run <code>window.lowpolyEditorApi.inspect()</code> in the browser console: <code>Fixture_Root</code> has position <code>(1.5, 0, 0.25)</code>, <code>Fixture_Quad</code> has 2 faces and 4 vertices, and there is one 2 × 2 imported texture record. The viewport frames the new model automatically.</li>
   <li><strong>Test the import undo (optional).</strong> Press <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd>. The whole import disappears in one step; Redo restores it in one step.</li>
   <li><strong>Try Simplify on Import.</strong> Start another New Session (or undo the first import), tick <strong>Simplify on Import</strong>, and import <code>bvq-self-contained.glb</code> again. The status line now reads <code>Imported Self_Contained · 1 part · 1 face · simplified to 4x4 sheet · removed 1 face · Cmd/Ctrl+Z to undo</code>. The imported quad's two coplanar triangles were merged into one face and packed into a 4 × 4 editable sheet. Check the Paint mode 2D canvas to see the packed page; Undo reverts both the import and the simplification.</li>
   <li><strong>Add a tiny edit.</strong> With the imported part selected in Object mode, open the collapsible <strong>Transform</strong> section and change rotation Y to <code>15</code> degrees, press <kbd>Enter</kbd>. The imported image and UVs move with the part; the rest transform edit is one undo step.</li>
