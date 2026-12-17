@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "revision": 8,
+  "affected": {
+    "partIds": [
+      "base",
+      "case",
+      "part-window",
+      "vent-slat",
+      "vents-0",
+      "vents-1",
+      "vents-2"
+    ],
+    "faceIds": []
+  },
+  "label": "Kiosk neutral blockout"
+}

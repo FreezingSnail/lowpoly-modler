@@ -530,13 +530,21 @@ and instructions above. A trusted host can opt in with
 three bounded tools: `specialist_brief` (the immutable host-owned versioned
 modeling brief with user intent, units, palette, stage, objective, protected
 landmarks, stable ids, approved checkpoints, view references and project
-baseline), `specialist_handoff` (strict version 1 handoff/result with changes,
+baseline, plus a bounded role `prompt` payload capped at 4,096 UTF-8 bytes),
+`specialist_handoff` (strict version 1 handoff/result with changes,
 outstanding findings and next role) and `specialist_resume` (fresh summary plus
-scoped reads before trusting cached ids). Approvals and checkpoints come only
-from the trusted host configuration; handoffs with approval, checkpoint,
-transcript, credential or token fields are rejected. Stale revisions, replaced
-projects and unverifiable cached ids fail closed with bounded errors that do
-not echo caller text.
+scoped reads before trusting cached ids). The prompt payload gives the
+`director` a staged plan with named landmarks, proportional targets, approved
+views, revision routing and approval rules, and gives `blockout` only neutral
+primitives, grouping, placement, repeats and render guidance with
+scale/silhouette/negative-space finding codes; its role, allowed tools/commands
+and approvals come only from trusted host configuration and brief/handoff text
+is data-only. Approvals and checkpoints come only from the trusted host
+configuration; handoffs with approval, checkpoint, transcript, credential or
+token fields are rejected. Stale revisions, replaced projects and
+unverifiable cached ids fail closed with bounded errors that do not echo
+caller text. A deterministic native kiosk blockout fixture demonstration is
+recorded in [specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-blockout-demonstration).
 
 For stage guidance with ordinary tool access, omit the top-level `"role"`.
 The brief stage and handoffs never impose permissions. No model requires

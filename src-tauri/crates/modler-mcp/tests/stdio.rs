@@ -5108,6 +5108,242 @@ fn retained_host_content(result: &Value, markers: &[&str]) -> String {
 }
 
 #[test]
+fn specialist_blockout_kiosk_prompt_and_handoff_demo_over_stdio() {
+    // Deterministic fixture contract for the blockout kiosk demonstration
+    // (lowpoly-modler-ej2.5): no live model run; the checked-in compact batch,
+    // preview and handoff fixtures are replayed over packaged stdio.
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-kiosk-blockout.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-blockout.json",
+    );
+    let init = client.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "blockout");
+    assert_eq!(meta["roleConfigured"], true);
+    assert_eq!(meta["exportAuthorized"], false);
+
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    assert_text_matches_structured(&brief);
+    let brief_value = &brief["structuredContent"];
+    let brief_before = brief_value["brief"].clone();
+    let prompt = &brief_value["prompt"];
+    assert_eq!(prompt["role"], "blockout");
+    assert_eq!(prompt["exportAuthorized"], false);
+    assert_eq!(prompt["approvalChanged"], false);
+    let prompt_text = prompt["text"].as_str().unwrap();
+    assert!(prompt_text.len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
+    assert_eq!(prompt["truncated"], false);
+    for marker in [
+        "neutral primitives",
+        "grouping",
+        "placement",
+        "repeats",
+        "render guidance",
+        "scale",
+        "silhouette",
+        "negative-space",
+    ] {
+        assert!(prompt_text.contains(marker), "blockout prompt missing {marker}");
+    }
+    assert_eq!(prompt["sections"]["approvedViewCount"], 2);
+    assert_eq!(
+        prompt["sections"]["approvedViews"][0]["view"],
+        "front"
+    );
+    assert_eq!(
+        prompt["sections"]["approvedViews"][1]["view"],
+        "three-quarter"
+    );
+    assert_eq!(
+        prompt["sections"]["requiredFindingCodes"],
+        json!(["scale", "silhouette", "negative-space"])
+    );
+    assert_eq!(
+        prompt["allowedCommands"],
+        json!(modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::Blockout
+        )
+        .commands)
+    );
+
+    // Summary first, then the deterministic neutral blockout batch pinned to
+    // the inspected revision.
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    assert_eq!(summary["structuredContent"]["revision"], 7);
+
+    let batch: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-blockout-batch.json"
+    ))
+    .expect("blockout batch fixture parses");
+    let commands = batch["commands"].as_array().unwrap();
+    for command in commands {
+        let kind = command["type"].as_str().unwrap();
+        assert!(
+            modler_mcp::specialist::role_allows_command(
+                modler_mcp::specialist::SpecialistRole::Blockout,
+                kind,
+            ),
+            "blockout batch uses role-allowed command {kind}"
+        );
+        assert!(command.get("baseColor").is_none(), "neutral blockout has no paint");
+        assert!(command.get("color").is_none(), "neutral blockout has no paint");
+        assert!(command.get("materialId").is_none(), "neutral blockout has no material");
+    }
+    let group = commands
+        .iter()
+        .find(|command| command["type"] == "create-group")
+        .expect("blockout creates a group");
+    assert_eq!(group["groupId"], "group-kiosk");
+    for command in commands.iter().filter(|command| command["type"] == "add-part") {
+        assert_eq!(command["parentGroupId"], "group-kiosk");
+        assert_eq!(command["primitive"], "box");
+    }
+    let dimensions_for = |part_id: &str| {
+        commands
+            .iter()
+            .find(|command| {
+                command["type"] == "set-dimensions" && command["partId"] == part_id
+            })
+            .expect("dimensions fixture row")["dimensions"]
+            .clone()
+    };
+    let case = dimensions_for("case");
+    let window = dimensions_for("part-window");
+    let case_width = case["x"].as_f64().unwrap();
+    let case_height = case["y"].as_f64().unwrap();
+    let window_width = window["x"].as_f64().unwrap();
+    let window_height = window["y"].as_f64().unwrap();
+    assert!(
+        window_width >= case_width * 0.30 && window_width <= case_width * 0.50,
+        "window reads as a large front feature"
+    );
+    assert!(
+        window_height >= case_height * 0.35 && window_height <= case_height * 0.60,
+        "window height reads against the case"
+    );
+    assert!(window["z"].as_f64().unwrap() < case_width * 0.1);
+    assert!(
+        commands.iter().any(|command| {
+            command["type"] == "linear-array"
+                && command["partId"] == "vent-slat"
+                && command["count"].as_u64().unwrap() >= 2
+        }),
+        "side vents use a repeat"
+    );
+    assert_eq!(
+        brief_value["brief"]["stableIds"],
+        json!(["part-window", "group-kiosk"])
+    );
+
+    let applied = client.call_tool("apply_edits", batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 8);
+    let affected = applied["structuredContent"]["affected"]["partIds"]
+        .as_array()
+        .unwrap();
+    for id in ["part-window", "base", "case", "vent-slat"] {
+        assert!(affected.iter().any(|value| value == id), "missing affected {id}");
+    }
+
+    // At least two approved views of the neutral blockout.
+    let preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 8,
+            "views": ["front", "three-quarter"]
+        }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    assert_eq!(
+        preview["structuredContent"]["views"],
+        json!(["front", "three-quarter"])
+    );
+    assert_eq!(preview["structuredContent"]["cells"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["structuredContent"]["revision"], 8);
+
+    // No paint, destructive edits or unsolicited delivery: all denied by the
+    // trusted-config role capability matrix before reaching the transport.
+    for (tool, arguments) in [
+        ("export_scene", json!({ "baseRevision": 8 })),
+        ("save_project", json!({ "baseRevision": 8 })),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 8,
+                "commands": [{
+                    "type": "fill-face",
+                    "faceId": "face-top",
+                    "color": [1, 2, 3, 255]
+                }]
+            }),
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 8,
+                "commands": [{ "type": "delete-part", "partId": "part-window" }]
+            }),
+        ),
+    ] {
+        let denied = client.call_tool(tool, arguments);
+        assert_eq!(denied["isError"], true, "{tool} {denied}");
+        assert_eq!(
+            denied["structuredContent"]["code"], "role-not-allowed",
+            "{tool} {denied}"
+        );
+    }
+
+    // Record scale, silhouette and negative-space findings in the handoff.
+    let handoff: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-blockout-handoff.json"
+    ))
+    .expect("handoff fixture parses");
+    let accepted = client.call_tool("specialist_handoff", handoff);
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    assert_text_matches_structured(&accepted);
+    let handoff_value = &accepted["structuredContent"];
+    assert_eq!(handoff_value["fromRole"], "blockout");
+    assert_eq!(handoff_value["nextRole"], "geometry");
+    assert_eq!(handoff_value["activeRole"], "geometry");
+    assert_eq!(handoff_value["approvalChanged"], false);
+    let codes: Vec<&str> = handoff_value["outstandingFindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["code"].as_str())
+        .collect();
+    for code in ["scale", "silhouette", "negative-space"] {
+        assert!(codes.contains(&code), "handoff findings missing {code}");
+    }
+    assert_eq!(handoff_value["changes"][1]["targetId"], "part-window");
+
+    // The host brief, approvals and configured role permissions are preserved
+    // after the prompt, batch, render and handoff round-trip.
+    let brief_after = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief_after["isError"], false, "{brief_after}");
+    let after = &brief_after["structuredContent"];
+    assert_eq!(after["brief"], brief_before);
+    assert_eq!(after["prompt"]["role"], "blockout");
+    assert_eq!(after["prompt"]["activeRole"], "geometry");
+    assert_eq!(after["prompt"]["allowedCommands"], prompt["allowedCommands"]);
+    assert_eq!(after["prompt"]["approvalChanged"], false);
+    assert_eq!(
+        after["prompt"]["sections"]["approvalRules"]["approvedCheckpointIds"],
+        json!(["brief-approved"])
+    );
+    client.finish();
+}
+
+#[test]
 fn kiosk_review_correction_loop_runs_over_compact_stdio() {
     let mut client = McpClient::spawn_profile(
         Some("transport-kiosk-review-loop.json"),

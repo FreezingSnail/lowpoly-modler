@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "fromRole": "blockout",
+  "nextRole": "geometry",
+  "baseline": {
+    "projectName": "Kiosk",
+    "generation": "project#1.1.session.0",
+    "revision": 8
+  },
+  "changes": [
+    {
+      "targetId": "group-kiosk",
+      "kind": "created",
+      "summary": "Created neutral kiosk group with base, case, window and vent repeat."
+    },
+    {
+      "targetId": "part-window",
+      "kind": "created",
+      "summary": "Placed readable front window at 0.60 x 0.45 m on the case front."
+    },
+    {
+      "targetId": "vent-slat",
+      "kind": "created",
+      "summary": "Repeated neutral side vent slats with stable prefix vents."
+    }
+  ],
+  "outstandingFindings": [
+    {
+      "code": "scale",
+      "severity": "info",
+      "subjectId": "group-kiosk",
+      "summary": "Kiosk footprint is 2.0 x 1.2 x 1.0 m; window is 0.60 x 0.45 m, about 33% of case width and 45% of case height."
+    },
+    {
+      "code": "silhouette",
+      "severity": "info",
+      "subjectId": "part-window",
+      "summary": "Front and three-quarter silhouettes keep the window readable; the side vent repeat completes the right profile."
+    },
+    {
+      "code": "negative-space",
+      "severity": "warning",
+      "subjectId": "part-window",
+      "summary": "Keep clear space around the front window and side vents for later geometry and surface stages."
+    }
+  ]
+}

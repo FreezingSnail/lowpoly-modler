@@ -1,0 +1,15 @@
+{
+  "inspect": "specialist-summary.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary-fresh.json"
+    }
+  ],
+  "apply": "specialist-kiosk-blockout-apply-result.json",
+  "render": "specialist-kiosk-blockout-preview.json"
+}

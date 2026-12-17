@@ -1,0 +1,107 @@
+{
+  "dslVersion": 1,
+  "baseRevision": 7,
+  "label": "Kiosk neutral blockout",
+  "commands": [
+    {
+      "type": "create-group",
+      "groupId": "group-kiosk",
+      "name": "Kiosk"
+    },
+    {
+      "type": "add-part",
+      "partId": "base",
+      "parentGroupId": "group-kiosk",
+      "primitive": "box",
+      "name": "Base",
+      "position": {
+        "x": 0,
+        "y": 0.1,
+        "z": 0
+      }
+    },
+    {
+      "type": "set-dimensions",
+      "partId": "base",
+      "dimensions": {
+        "x": 2,
+        "y": 0.2,
+        "z": 1
+      }
+    },
+    {
+      "type": "add-part",
+      "partId": "case",
+      "parentGroupId": "group-kiosk",
+      "primitive": "box",
+      "name": "Case",
+      "position": {
+        "x": 0,
+        "y": 0.7,
+        "z": 0
+      }
+    },
+    {
+      "type": "set-dimensions",
+      "partId": "case",
+      "dimensions": {
+        "x": 1.8,
+        "y": 1,
+        "z": 0.8
+      }
+    },
+    {
+      "type": "add-part",
+      "partId": "part-window",
+      "parentGroupId": "group-kiosk",
+      "primitive": "box",
+      "name": "Window",
+      "position": {
+        "x": 0,
+        "y": 0.775,
+        "z": 0.43
+      }
+    },
+    {
+      "type": "set-dimensions",
+      "partId": "part-window",
+      "dimensions": {
+        "x": 0.6,
+        "y": 0.45,
+        "z": 0.06
+      }
+    },
+    {
+      "type": "add-part",
+      "partId": "vent-slat",
+      "parentGroupId": "group-kiosk",
+      "primitive": "box",
+      "name": "Vent slat",
+      "position": {
+        "x": 0.925,
+        "y": 0.6,
+        "z": 0
+      }
+    },
+    {
+      "type": "set-dimensions",
+      "partId": "vent-slat",
+      "dimensions": {
+        "x": 0.05,
+        "y": 0.4,
+        "z": 0.4
+      }
+    },
+    {
+      "type": "linear-array",
+      "partId": "vent-slat",
+      "offset": {
+        "x": 0.05,
+        "y": 0,
+        "z": 0
+      },
+      "count": 3,
+      "idPrefix": "vents"
+    }
+  ]
+}
