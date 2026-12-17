@@ -239,6 +239,20 @@ fn assert_text_matches_structured(result: &Value) {
     );
 }
 
+fn bounded_review_summary(result: &Value) -> Value {
+    let text = result["content"][0]["text"]
+        .as_str()
+        .expect("review_model first block is bounded JSON text");
+    assert!(
+        text.len() <= 4096,
+        "review_model text is {} UTF-8 bytes",
+        text.len()
+    );
+    let summary: Value = serde_json::from_str(text).expect("review text is complete JSON");
+    assert_eq!(summary["revision"], result["structuredContent"]["revision"]);
+    summary
+}
+
 #[test]
 fn initialize_publishes_stable_build_and_catalog_identity() {
     let expected = modler_mcp::embedded_build_identity();
@@ -2947,7 +2961,12 @@ fn compact_review_model_fixture_scenarios_report_actionable_findings() {
         }),
     );
     assert_eq!(result["isError"], false);
-    assert_text_matches_structured(&result);
+    let summary = bounded_review_summary(&result);
+    assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
+    assert_eq!(summary["coverage"]["contact"], "complete");
+    assert_eq!(summary["incomplete"], json!([]));
+    assert_eq!(summary["findings"], json!([]));
+    assert!(!summary["next"].as_array().unwrap().is_empty());
     assert_eq!(result["content"].as_array().unwrap().len(), 1);
     assert_eq!(result["content"][0]["type"], "text");
     let value = &result["structuredContent"];
@@ -2986,7 +3005,15 @@ fn compact_review_model_fixture_scenarios_report_actionable_findings() {
         }),
     );
     assert_eq!(floating_result["isError"], false);
-    assert_text_matches_structured(&floating_result);
+    let floating_summary = bounded_review_summary(&floating_result);
+    assert_eq!(floating_summary["findings"][0]["code"], "target-fail");
+    assert!(floating_summary["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["code"] == "possible-isolation"
+            && finding["certainty"] == "heuristic"));
+    assert_eq!(floating_result["content"].as_array().unwrap().len(), 1);
     let floating_value = &floating_result["structuredContent"];
     assert_eq!(floating_value["facts"]["dimensions"]["height"], 2.34);
     assert_eq!(floating_value["facts"]["targetComparison"]["status"], "partial");
@@ -3073,13 +3100,13 @@ fn compact_review_model_optional_preview_matches_same_revision() {
         json!({"baseRevision": 7, "includePreview": true}),
     );
     assert_eq!(result["isError"], false);
-    assert_eq!(result["content"][0]["type"], "image");
-    assert_eq!(result["content"][0]["mimeType"], "image/png");
-    assert_eq!(result["content"][1]["type"], "text");
-    assert_eq!(
-        result["content"][1]["text"],
-        compact(&result["structuredContent"])
-    );
+    assert_eq!(result["content"].as_array().unwrap().len(), 2);
+    assert_eq!(result["content"][0]["type"], "text");
+    assert_eq!(result["content"][1]["type"], "image");
+    assert_eq!(result["content"][1]["mimeType"], "image/png");
+    let summary = bounded_review_summary(&result);
+    assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
+    assert!(!summary["next"].as_array().unwrap().is_empty());
     let preview = &result["structuredContent"]["preview"];
     assert_eq!(preview["included"], true);
     assert_eq!(preview["revision"], 7);

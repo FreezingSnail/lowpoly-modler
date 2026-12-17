@@ -275,9 +275,15 @@ materials, parts and per-part spatial reads with an optional same-revision
 `render_preview` contact sheet; it reports measured facts, explicit target
 pass/partial/fail tolerances, heuristic gap/isolation flags, incomplete checks,
 affected ids and suggested next actions, and never edits or repairs the scene.
-`review_model` is text-only by default (no image block); pass
-`includePreview:true` (and optional `views`) to add one same-revision
-`render_preview` contact sheet. `apply_edits` remains the advanced fallback
+`review_model` is text-only by default (no image block); its first text block
+is a bounded, self-contained JSON summary capped at 4,096 UTF-8 bytes with
+revision, coverage and incomplete checks/budgets/reasons, limitations, ranked
+findings with whole stable affected ids, omitted counts and concrete next
+calls. Full drill-down evidence stays in `structuredContent`; whole
+low-ranked findings are omitted (never sliced) when the text budget is tight,
+and isolation is reported as heuristic or unverified when coverage is partial.
+Pass `includePreview:true` (and optional `views`) to add one same-revision
+`render_preview` contact sheet after the text block. `apply_edits` remains the advanced fallback
 for every canonical command or finer control the wrappers do not cover.
 The full profile stays at
 thirteen tools. The compact schemas are host hints only: the sidecar forwards
@@ -340,11 +346,7 @@ recompute instead of replaying.
    spatial plus contact-graph bounds, +Y top/bottom, touching ids and gap/
    isolation evidence without mesh rows.
 8. `review_model({baseRevision, target?, gapTolerance?, nearGap?})` —
-   revision-pinned text-only findings (measured facts, pass/partial/fail
-   target comparisons, heuristic flags, incomplete checks, affected ids and
-   suggested actions; no image block). Pass `includePreview:true` and optional
-   `views` to receive one same-revision preview image plus the same structured
-   review. It never edits or repairs.
+   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, omitted counts and concrete next calls; no image block). Full measured facts, pass/partial/fail target comparisons, heuristic flags, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
 9. Correct findings with `assemble` (for example re-`placement` with the right
    `gap`/face) or `apply_edits` for any command outside the wrappers, then
    verify with the targeted `inspect_object`/`review_model` checks and a fresh

@@ -16657,7 +16657,17 @@ mod tests {
         .await;
         assert_eq!(review.is_error, Some(false));
         assert_eq!(review.content.len(), 1);
-        assert!(matches!(review.content[0], ContentBlock::Text(_)));
+        match &review.content[0] {
+            ContentBlock::Text(text) => {
+                assert!(text.text.len() <= 4096);
+                let summary: Value = serde_json::from_str(&text.text).unwrap();
+                assert_eq!(summary["revision"], revision);
+                assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
+                assert_eq!(summary["omittedFindings"], 0);
+                assert!(!summary["next"].as_array().unwrap().is_empty());
+            }
+            other => panic!("expected bounded review text, got {other:?}"),
+        }
         assert_eq!(structured(&review)["revision"], revision);
         assert_eq!(structured(&review)["preview"]["included"], false);
         assert_eq!(structured(&review)["facts"]["targetComparison"]["status"], "pass");
@@ -16760,8 +16770,21 @@ mod tests {
         )
         .await;
         assert_eq!(review_preview.is_error, Some(false));
-        assert!(matches!(review_preview.content[0], ContentBlock::Image(_)));
-        assert!(matches!(review_preview.content[1], ContentBlock::Text(_)));
+        assert_eq!(review_preview.content.len(), 2);
+        match &review_preview.content[1] {
+            ContentBlock::Image(image) => assert_eq!(image.mime_type, "image/png"),
+            other => panic!("expected preview image after text, got {other:?}"),
+        }
+        match &review_preview.content[0] {
+            ContentBlock::Text(text) => {
+                assert!(text.text.len() <= 4096);
+                let summary: Value = serde_json::from_str(&text.text).unwrap();
+                assert_eq!(summary["revision"], revision);
+                assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
+                assert!(!summary["next"].as_array().unwrap().is_empty());
+            }
+            other => panic!("expected bounded review text before image, got {other:?}"),
+        }
         assert_eq!(structured(&review_preview)["revision"], revision);
         assert_eq!(structured(&review_preview)["preview"]["included"], true);
         assert_eq!(structured(&review_preview)["preview"]["revision"], revision);

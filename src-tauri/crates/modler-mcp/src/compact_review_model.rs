@@ -11,6 +11,8 @@
 //! the request's `baseRevision`; a mid-review edit aborts with
 //! `stale-revision` instead of mixing rows from different revisions.
 
+use std::collections::HashSet;
+
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map, Value};
 
@@ -29,6 +31,9 @@ const MAX_GAP_METERS: f64 = 1000.0;
 const MAX_TARGET_METERS: f64 = 1_000_000.0;
 const MAX_VIEWS: usize = 9;
 const MAX_SUGGESTED_ACTIONS: usize = 10;
+const MAX_REVIEW_TEXT_BYTES: usize = 4096;
+const MAX_SUMMARY_NEXT_CALLS: usize = 3;
+const MAX_SUMMARY_FINDING_NEXT_CALLS: usize = 2;
 
 const ALLOWED_FIELDS: [&str; 6] = [
     "baseRevision",
@@ -545,6 +550,760 @@ fn ids_text(ids: &Value) -> String {
             .join(" and "),
         None => String::new(),
     }
+}
+
+#[derive(Debug, Clone)]
+struct SummaryCoverage {
+    spatial_measured: u64,
+    spatial_total: u64,
+    spatial_complete: bool,
+    contact_partial: bool,
+    intersections_partial: bool,
+    geometry_partial: bool,
+    materials_partial: bool,
+}
+
+impl SummaryCoverage {
+    fn value(&self, incomplete: &[Value]) -> Value {
+        let mut reasons: Vec<String> = Vec::new();
+        for entry in incomplete {
+            let check = entry.get("check").and_then(Value::as_str).unwrap_or("");
+            let reason = entry.get("reason").and_then(Value::as_str).unwrap_or("");
+            let label = match entry.get("incompleteReason").and_then(Value::as_str) {
+                Some(extra) if !extra.is_empty() && extra != reason => {
+                    format!("{check}:{reason}:{extra}")
+                }
+                _ => format!("{check}:{reason}"),
+            };
+            if !reasons.contains(&label) {
+                reasons.push(label);
+            }
+        }
+        let status = |partial: bool| if partial { "partial" } else { "complete" };
+        let mut map = Map::new();
+        map.insert(
+            "spatial".to_owned(),
+            json!([self.spatial_measured, self.spatial_total]),
+        );
+        map.insert("spatialComplete".to_owned(), json!(self.spatial_complete));
+        map.insert(
+            "contact".to_owned(),
+            json!(status(self.contact_partial)),
+        );
+        map.insert(
+            "intersections".to_owned(),
+            json!(status(self.intersections_partial)),
+        );
+        map.insert(
+            "geometry".to_owned(),
+            json!(status(self.geometry_partial)),
+        );
+        map.insert(
+            "materials".to_owned(),
+            json!(status(self.materials_partial)),
+        );
+        if !reasons.is_empty() {
+            map.insert("reasons".to_owned(), json!(reasons));
+        }
+        Value::Object(map)
+    }
+}
+
+fn summarize_coverage(review: &Value) -> SummaryCoverage {
+    let dimensions = &review["facts"]["dimensions"];
+    let spatial_measured = dimensions
+        .get("measuredPartCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let spatial_total = dimensions
+        .get("scenePartCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(spatial_measured);
+    let dimensions_complete = dimensions
+        .get("complete")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let spatial_complete = dimensions_complete && spatial_measured >= spatial_total;
+    let checks = review["incomplete"]["checks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let check_partial = |name: &str| {
+        checks.iter().any(|entry| {
+            entry.get("check").and_then(Value::as_str) == Some(name)
+        })
+    };
+    SummaryCoverage {
+        spatial_measured,
+        spatial_total,
+        spatial_complete,
+        contact_partial: check_partial("contact-graph"),
+        intersections_partial: check_partial("intersections"),
+        geometry_partial: check_partial("geometry"),
+        materials_partial: check_partial("materials"),
+    }
+}
+
+fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
+    let checks = review["incomplete"]["checks"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let geometry = &review["facts"]["geometry"];
+    let search = &review["facts"]["components"]["search"];
+    let mut summarized = Vec::with_capacity(checks.len());
+    for entry in checks {
+        let check = entry.get("check").and_then(Value::as_str).unwrap_or("");
+        let reason = entry.get("reason").and_then(Value::as_str).unwrap_or("");
+        let mut map = Map::new();
+        map.insert("check".to_owned(), json!(check));
+        map.insert("reason".to_owned(), json!(reason));
+        for field in [
+            "incompleteReason",
+            "pairChecksPerformed",
+            "pairCheckBudget",
+            "triangleChecksPerformed",
+            "triangleCheckBudget",
+            "measuredPartCount",
+            "totalPartCount",
+            "expectedPartCount",
+            "collectedPartCount",
+        ] {
+            if let Some(value) = entry.get(field).filter(|value| !value.is_null()) {
+                map.insert(field.to_owned(), value.clone());
+            }
+        }
+        if let Some(ids) = entry.get("affectedIds").and_then(Value::as_array) {
+            map.insert("affectedIdCount".to_owned(), json!(ids.len()));
+        }
+        if check == "contact-graph" {
+            for field in [
+                "pairChecksPerformed",
+                "pairCheckBudget",
+                "triangleChecksPerformed",
+                "triangleCheckBudget",
+            ] {
+                if !map.contains_key(field) {
+                    if let Some(value) =
+                        search.get(field).filter(|value| value.is_u64())
+                    {
+                        map.insert(field.to_owned(), value.clone());
+                    }
+                }
+            }
+        }
+        if check == "geometry" {
+            match reason {
+                "search-truncated" => {
+                    if !map.contains_key("pairChecksPerformed") {
+                        if let Some(value) = geometry
+                            .get("pairChecksPerformed")
+                            .filter(|value| value.is_u64())
+                        {
+                            map.insert(
+                                "pairChecksPerformed".to_owned(),
+                                value.clone(),
+                            );
+                        }
+                    }
+                }
+                "candidates-truncated" => {
+                    if let Some(value) =
+                        geometry["candidates"]["total"].as_u64()
+                    {
+                        map.insert("totalCandidateCount".to_owned(), json!(value));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if reason == "page-budget" {
+            map.insert(
+                "pageLimit".to_owned(),
+                json!(MAX_QUERY_PAGES),
+            );
+        }
+        summarized.push(Value::Object(map));
+    }
+    summarized
+}
+
+fn incomplete_labels(incomplete: &[Value], check_name: &str) -> String {
+    let mut labels: Vec<String> = Vec::new();
+    for entry in incomplete {
+        if entry.get("check").and_then(Value::as_str) != Some(check_name) {
+            continue;
+        }
+        let reason = entry
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("incomplete");
+        let label = match entry.get("incompleteReason").and_then(Value::as_str) {
+            Some(extra) if !extra.is_empty() && extra != reason => {
+                format!("{reason}:{extra}")
+            }
+            _ => reason.to_owned(),
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    if labels.is_empty() {
+        "incomplete".to_owned()
+    } else {
+        labels.join(",")
+    }
+}
+
+fn summarize_limitations(
+    review: &Value,
+    coverage: &SummaryCoverage,
+    incomplete: &[Value],
+) -> Vec<String> {
+    let mut limitations: Vec<String> = Vec::new();
+    if !coverage.spatial_complete {
+        limitations.push(format!(
+            "spatial coverage partial: {}/{} parts measured; unmeasured parts are not checked",
+            coverage.spatial_measured, coverage.spatial_total
+        ));
+    }
+    if coverage.contact_partial {
+        limitations.push(format!(
+            "contact pair checks incomplete ({}); gap and isolation findings are unverified",
+            incomplete_labels(incomplete, "contact-graph")
+        ));
+    }
+    if coverage.intersections_partial {
+        limitations.push(format!(
+            "intersection pair checks incomplete ({}); reported intersections may omit pairs",
+            incomplete_labels(incomplete, "intersections")
+        ));
+    }
+    if coverage.geometry_partial {
+        limitations.push(format!(
+            "geometry candidate search incomplete ({})",
+            incomplete_labels(incomplete, "geometry")
+        ));
+    }
+    if coverage.materials_partial {
+        limitations.push(format!(
+            "material enumeration incomplete ({})",
+            incomplete_labels(incomplete, "materials")
+        ));
+    }
+    if review["facts"]["targetComparison"]["status"].as_str()
+        == Some("incomplete")
+    {
+        limitations.push(
+            "target comparison incomplete because measured dimensions are unavailable or partial"
+                .to_owned(),
+        );
+    }
+    let isolation_possible = review["heuristics"]["suspiciousGaps"]
+        .as_array()
+        .map(|flags| {
+            flags.iter().any(|flag| {
+                flag.get("kind").and_then(Value::as_str) == Some("isolated-part")
+            })
+        })
+        .unwrap_or(false);
+    let coverage_limited = !coverage.spatial_complete
+        || coverage.contact_partial
+        || coverage.intersections_partial;
+    if isolation_possible && coverage_limited {
+        limitations.push(
+            "isolation candidates are unverified because contact, intersection or spatial coverage is incomplete"
+                .to_owned(),
+        );
+    }
+    limitations.push(
+        "measurements are world-space mesh-vertex AABBs at one pinned revision; heuristic flags are not defect claims; full evidence remains in structuredContent; no edits or repairs were applied"
+            .to_owned(),
+    );
+    limitations
+}
+
+fn push_summary_finding(
+    findings: &mut Vec<Value>,
+    seen: &mut HashSet<String>,
+    collapsed: &mut usize,
+    key: String,
+    value: Value,
+) {
+    if seen.insert(key) {
+        findings.push(value);
+    } else {
+        *collapsed += 1;
+    }
+}
+
+fn summarize_findings(
+    review: &Value,
+    coverage: &SummaryCoverage,
+) -> (Vec<Value>, usize) {
+    let mut findings: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut collapsed = 0usize;
+
+    // 1. Explicit measured target failures.
+    let comparison = &review["facts"]["targetComparison"];
+    if matches!(comparison["status"].as_str(), Some("partial" | "fail")) {
+        for axis in ["width", "height", "depth"] {
+            let Some(entry) = comparison["axes"].get(axis) else {
+                continue;
+            };
+            if entry["status"].as_str() != Some("fail") {
+                continue;
+            }
+            let finding = json!({
+                "code": "target-fail",
+                "evidence": "measured",
+                "axis": axis,
+                "target": entry["target"].clone(),
+                "measured": entry["measured"].clone(),
+                "delta": entry["delta"].clone(),
+                "effectiveTolerance": entry["effectiveTolerance"].clone(),
+            });
+            push_summary_finding(
+                &mut findings,
+                &mut seen,
+                &mut collapsed,
+                format!("target:{axis}"),
+                finding,
+            );
+        }
+    }
+
+    // 2. Confirmed measured triangle intersections.
+    for row in review["facts"]["intersections"]["confirmed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let part_ids = row["partIds"].clone();
+        let key = row
+            .get("pairId")
+            .and_then(Value::as_str)
+            .map(|pair_id| format!("intersection:{pair_id}"))
+            .unwrap_or_else(|| {
+                format!("intersection:{}", compact_json(&part_ids))
+            });
+        let mut map = Map::new();
+        map.insert("code".to_owned(), json!("confirmed-intersection"));
+        map.insert("evidence".to_owned(), json!("measured"));
+        map.insert("affectedIds".to_owned(), part_ids);
+        if let Some(count) = row
+            .get("triangleIntersections")
+            .filter(|value| value.is_u64())
+        {
+            map.insert("triangleIntersections".to_owned(), count.clone());
+        }
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            Value::Object(map),
+        );
+    }
+
+    // 3. Measured near-gap heuristic candidates.
+    for flag in review["heuristics"]["suspiciousGaps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if flag.get("kind").and_then(Value::as_str) != Some("near-gap") {
+            continue;
+        }
+        let affected = flag["affectedIds"].clone();
+        let key = format!("near-gap:{}", compact_json(&affected));
+        let mut map = Map::new();
+        map.insert("code".to_owned(), json!("near-gap"));
+        map.insert("evidence".to_owned(), json!("measured"));
+        map.insert("basis".to_owned(), json!("heuristic"));
+        map.insert("affectedIds".to_owned(), affected);
+        if let Some(value) = flag.get("gap").filter(|value| value.is_number()) {
+            map.insert("gap".to_owned(), value.clone());
+        }
+        if let Some(value) = flag.get("tolerance").filter(|value| value.is_number()) {
+            map.insert("tolerance".to_owned(), value.clone());
+        }
+        if let Some(value) = flag.get("nearGap").filter(|value| value.is_number()) {
+            map.insert("nearGap".to_owned(), value.clone());
+        }
+        if flag.get("narrowPhaseComplete").and_then(Value::as_bool)
+            == Some(false)
+        {
+            map.insert("pairIncomplete".to_owned(), json!(true));
+        }
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            Value::Object(map),
+        );
+    }
+
+    // 4. AABB-only broad-phase candidates (not confirmed intersections).
+    for row in review["facts"]["intersections"]["aabbOnly"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let part_ids = row["partIds"].clone();
+        let key = row
+            .get("pairId")
+            .and_then(Value::as_str)
+            .map(|pair_id| format!("aabb:{pair_id}"))
+            .unwrap_or_else(|| format!("aabb:{}", compact_json(&part_ids)));
+        let finding = json!({
+            "code": "aabb-overlap",
+            "evidence": "candidate",
+            "status": "aabb-only",
+            "affectedIds": part_ids,
+        });
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            finding,
+        );
+    }
+
+    // 5. Isolation is always heuristic; mark it unverified whenever any
+    // supporting coverage is incomplete.
+    let mut limited_by: Vec<&str> = Vec::new();
+    if coverage.contact_partial {
+        limited_by.push("contact");
+    }
+    if coverage.intersections_partial {
+        limited_by.push("intersections");
+    }
+    if !coverage.spatial_complete {
+        limited_by.push("spatial");
+    }
+    for flag in review["heuristics"]["suspiciousGaps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if flag.get("kind").and_then(Value::as_str) != Some("isolated-part") {
+            continue;
+        }
+        let affected = flag["affectedIds"].clone();
+        let key = format!("possible-isolation:{}", compact_json(&affected));
+        let mut map = Map::new();
+        map.insert("code".to_owned(), json!("possible-isolation"));
+        map.insert("evidence".to_owned(), json!("heuristic"));
+        map.insert("basis".to_owned(), json!("heuristic"));
+        map.insert("affectedIds".to_owned(), affected);
+        if limited_by.is_empty() {
+            map.insert("certainty".to_owned(), json!("heuristic"));
+        } else {
+            map.insert("certainty".to_owned(), json!("unverified"));
+            map.insert("limitedBy".to_owned(), json!(&limited_by));
+        }
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            Value::Object(map),
+        );
+    }
+
+    (findings, collapsed)
+}
+
+fn finding_affected_ids(finding: &Value) -> Vec<String> {
+    finding
+        .get("affectedIds")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn push_next_call(
+    calls: &mut Vec<Value>,
+    seen: &mut HashSet<String>,
+    call: Value,
+) {
+    if calls.len() >= MAX_SUMMARY_NEXT_CALLS {
+        return;
+    }
+    if seen.insert(compact_json(&call)) {
+        calls.push(call);
+    }
+}
+
+fn summarize_next_calls(
+    revision: u64,
+    findings: &[Value],
+    coverage: &SummaryCoverage,
+    review: &Value,
+    preview_included: bool,
+) -> Vec<Value> {
+    let mut calls: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for finding in findings.iter().take(MAX_SUMMARY_FINDING_NEXT_CALLS) {
+        let code = finding.get("code").and_then(Value::as_str).unwrap_or("");
+        match code {
+            "target-fail" => {
+                push_next_call(
+                    &mut calls,
+                    &mut seen,
+                    json!({
+                        "tool": "inspect_scene",
+                        "arguments": { "query": { "kind": "parts", "fields": ["position", "scale"] } }
+                    }),
+                );
+            }
+            "confirmed-intersection" => {
+                let ids = finding_affected_ids(finding);
+                if ids.len() >= 2 {
+                    push_next_call(
+                        &mut calls,
+                        &mut seen,
+                        json!({
+                            "tool": "inspect_scene",
+                            "arguments": {
+                                "query": {
+                                    "kind": "intersections",
+                                    "nodeIds": [ids[0].clone(), ids[1].clone()]
+                                }
+                            }
+                        }),
+                    );
+                } else if let Some(id) = ids.first() {
+                    push_next_call(
+                        &mut calls,
+                        &mut seen,
+                        json!({
+                            "tool": "inspect_object",
+                            "arguments": { "nodeId": id, "baseRevision": revision }
+                        }),
+                    );
+                }
+            }
+            "aabb-overlap" | "near-gap" | "possible-isolation" => {
+                if let Some(id) = finding_affected_ids(finding).into_iter().next() {
+                    push_next_call(
+                        &mut calls,
+                        &mut seen,
+                        json!({
+                            "tool": "inspect_object",
+                            "arguments": { "nodeId": id, "baseRevision": revision }
+                        }),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    if calls.len() < MAX_SUMMARY_NEXT_CALLS {
+        let first_part = review["facts"]["dimensions"]["parts"]
+            .as_array()
+            .and_then(|parts| parts.first())
+            .and_then(|part| part.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let tolerance = review["facts"]["gaps"]["tolerance"]
+            .as_f64()
+            .unwrap_or(0.0);
+        let near_gap = review["facts"]["gaps"]["nearGap"]
+            .as_f64()
+            .unwrap_or(DEFAULT_NEAR_GAP);
+        if coverage.contact_partial {
+            let mut query = Map::new();
+            query.insert("kind".to_owned(), json!("contact-graph"));
+            query.insert("tolerance".to_owned(), json!(tolerance));
+            query.insert("nearGap".to_owned(), json!(near_gap));
+            if let Some(id) = &first_part {
+                query.insert("partId".to_owned(), json!(id));
+            }
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "inspect_scene",
+                    "arguments": { "query": Value::Object(query) }
+                }),
+            );
+        } else if coverage.intersections_partial {
+            let mut query = Map::new();
+            query.insert("kind".to_owned(), json!("intersections"));
+            if let Some(id) = &first_part {
+                query.insert("nodeIds".to_owned(), json!([id]));
+            }
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "inspect_scene",
+                    "arguments": { "query": Value::Object(query) }
+                }),
+            );
+        } else if !coverage.spatial_complete {
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "inspect_scene",
+                    "arguments": { "query": { "kind": "parts", "fields": [] } }
+                }),
+            );
+        } else if coverage.geometry_partial {
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "inspect_scene",
+                    "arguments": { "query": { "kind": "geometry" } }
+                }),
+            );
+        } else if coverage.materials_partial {
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "inspect_scene",
+                    "arguments": { "query": { "kind": "materials" } }
+                }),
+            );
+        }
+    }
+    if calls.is_empty() {
+        if preview_included {
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "inspect_scene",
+                    "arguments": { "query": { "kind": "summary" } }
+                }),
+            );
+        } else {
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "review_model",
+                    "arguments": { "baseRevision": revision, "includePreview": true }
+                }),
+            );
+        }
+    }
+    calls
+}
+
+fn build_summary_value(
+    revision: u64,
+    coverage: &SummaryCoverage,
+    incomplete: &[Value],
+    limitations: &[String],
+    findings: &[Value],
+    total_findings: usize,
+    collapsed_findings: usize,
+    next_calls: &[Value],
+) -> Value {
+    let mut map = Map::new();
+    map.insert("revision".to_owned(), json!(revision));
+    map.insert("coverage".to_owned(), coverage.value(incomplete));
+    map.insert("incomplete".to_owned(), Value::Array(incomplete.to_vec()));
+    map.insert("limitations".to_owned(), json!(limitations));
+    map.insert("findings".to_owned(), Value::Array(findings.to_vec()));
+    map.insert(
+        "omittedFindings".to_owned(),
+        json!(total_findings.saturating_sub(findings.len())),
+    );
+    if collapsed_findings > 0 {
+        map.insert(
+            "collapsedFindings".to_owned(),
+            json!(collapsed_findings),
+        );
+    }
+    map.insert("next".to_owned(), Value::Array(next_calls.to_vec()));
+    Value::Object(map)
+}
+
+/// Bounded, self-contained first text block for text-only hosts. It keeps
+/// identity, coverage/limits, incomplete checks and concrete next calls, then
+/// includes the highest-ranked whole findings that fit within 4,096 UTF-8
+/// bytes. Findings and stable ids are never sliced; whole low-ranked findings
+/// are dropped and counted in `omittedFindings` instead.
+fn bounded_review_text(
+    review: &Value,
+    revision: u64,
+    preview_included: bool,
+) -> String {
+    let coverage = summarize_coverage(review);
+    let incomplete = summarize_incomplete_checks(review);
+    let limitations = summarize_limitations(review, &coverage, &incomplete);
+    let (findings, collapsed) = summarize_findings(review, &coverage);
+    let total_findings = findings.len();
+    let mut kept = 0usize;
+    let mut best: Option<String> = None;
+    loop {
+        let next_calls = summarize_next_calls(
+            revision,
+            &findings[..kept],
+            &coverage,
+            review,
+            preview_included,
+        );
+        let summary = build_summary_value(
+            revision,
+            &coverage,
+            &incomplete,
+            &limitations,
+            &findings[..kept],
+            total_findings,
+            collapsed,
+            &next_calls,
+        );
+        let text = compact_json(&summary);
+        if text.len() <= MAX_REVIEW_TEXT_BYTES {
+            best = Some(text);
+            if kept >= total_findings {
+                break;
+            }
+            kept += 1;
+            continue;
+        }
+        if kept == 0 {
+            let fallback = json!({
+                "revision": revision,
+                "coverage": coverage.value(&incomplete),
+                "incomplete": incomplete.clone(),
+                "limitations": ["bounded summary omitted optional detail; full evidence remains in structuredContent"],
+                "findings": [],
+                "omittedFindings": total_findings,
+                "next": [{ "tool": "inspect_scene", "arguments": { "query": { "kind": "summary" } } }]
+            });
+            let fallback_text = compact_json(&fallback);
+            best = Some(if fallback_text.len() <= MAX_REVIEW_TEXT_BYTES {
+                fallback_text
+            } else {
+                compact_json(&json!({
+                    "revision": revision,
+                    "omittedTextSummary": true,
+                    "omittedFindings": total_findings,
+                    "next": [{ "tool": "inspect_scene", "arguments": { "query": { "kind": "summary" } } }]
+                }))
+            });
+        }
+        break;
+    }
+    best.expect("bounded review summary always produced")
 }
 
 fn preview_metadata_and_png(result: CallToolResult) -> Result<(Value, String), CallToolResult> {
@@ -1446,12 +2205,12 @@ async fn execute_review(
         "note": "Read-only review at one pinned revision using bounded native inspect_scene queries and optional render_preview; no edits, repairs or automatic fixes were attempted.",
     });
 
-    let text = compact_json(&review);
+    let text = bounded_review_text(&review, pinned, preview_png.is_some());
     let mut result = CallToolResult::structured(review);
     result.content = match preview_png {
         Some(png) => vec![
-            ContentBlock::image(png, "image/png"),
             ContentBlock::text(text),
+            ContentBlock::image(png, "image/png"),
         ],
         None => vec![ContentBlock::text(text)],
     };
@@ -1791,7 +2550,23 @@ mod tests {
         .await;
         assert_eq!(result.is_error, Some(false));
         assert!(image_blocks(&result).is_empty(), "text-only response has no image");
-        assert_eq!(text_blocks(&result), vec![compact_json(structured(&result))]);
+        let texts = text_blocks(&result);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value =
+            serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
+        assert_eq!(summary["revision"], 7);
+        assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
+        assert_eq!(summary["coverage"]["spatialComplete"], true);
+        assert_eq!(summary["coverage"]["contact"], "complete");
+        assert_eq!(summary["coverage"]["intersections"], "complete");
+        assert_eq!(summary["findings"], json!([]));
+        assert_eq!(summary["incomplete"], json!([]));
+        assert_eq!(summary["omittedFindings"], 0);
+        assert_eq!(
+            summary["next"][0]["tool"], "review_model",
+            "no-finding text summary suggests a preview next call"
+        );
         let value = structured(&result);
         assert_eq!(value["kind"], "model-review");
         assert_eq!(value["revision"], 7);
@@ -1878,6 +2653,24 @@ mod tests {
             action.as_str().unwrap().contains("part-cap")
                 && action.as_str().unwrap().contains("No automatic repair was applied")
         }));
+        // Bounded text summary ranks the measured target failure first, then
+        // drops low-ranked heuristic entries whole when they do not fit.
+        let texts = text_blocks(&result);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value =
+            serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
+        let summary_findings = summary["findings"].as_array().unwrap();
+        assert_eq!(summary_findings[0]["code"], "target-fail");
+        assert_eq!(summary_findings[0]["evidence"], "measured");
+        assert_eq!(summary_findings[0]["axis"], "height");
+        assert!(summary_findings
+            .iter()
+            .any(|finding| finding["code"] == "near-gap"
+                && finding["affectedIds"] == json!(["part-post", "part-cap"])));
+        assert!(summary_findings
+            .iter()
+            .any(|finding| finding["code"] == "possible-isolation"
+                && finding["certainty"] == "heuristic"));
         assert_no_apply(&transport);
     }
 
@@ -1976,8 +2769,18 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].0, "image/png");
         assert!(!images[0].1.is_empty());
+        assert_eq!(result.content.len(), 2);
+        assert!(matches!(result.content[0], ContentBlock::Text(_)));
+        assert!(matches!(result.content[1], ContentBlock::Image(_)));
         let texts = text_blocks(&result);
-        assert_eq!(texts, vec![compact_json(structured(&result))]);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value =
+            serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
+        assert_eq!(summary["revision"], 7);
+        assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
+        assert_eq!(summary["omittedFindings"], 0);
+        assert!(!summary["next"].as_array().unwrap().is_empty());
         let value = structured(&result);
         assert_eq!(value["preview"]["included"], true);
         assert_eq!(value["preview"]["revision"], 7);
@@ -2177,5 +2980,395 @@ mod tests {
         }));
         assert_eq!(transport.queries.lock().unwrap().len(), 6 + MAX_REVIEW_PARTS);
         assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn dense_87_part_scene_fits_opencode_text_host_with_and_without_preview() {
+        const OPENCODE_TEXT_CHAR_LIMIT: usize = 51_200;
+        let long_a =
+            "零件-窗-遮挡件-αβγδε-▶-东南侧外挂标识-001".to_owned();
+        let long_b =
+            "零件-支架-通风口-δΩθλμ-✦-北侧内嵌支撑件-002".to_owned();
+        let long_isolated =
+            "零件-孤立件-θλμ-✧-预留安装耳-003".to_owned();
+        let part_ids: Vec<String> = std::iter::once(long_a.clone())
+            .chain(std::iter::once(long_b.clone()))
+            .chain(std::iter::once(long_isolated.clone()))
+            .chain((3..87).map(|index| format!("part-{index:03}")))
+            .collect();
+        assert_eq!(part_ids.len(), 87);
+
+        let build_script = || -> Vec<(Value, Value)> {
+            let mut summary = fixture("review-model-summary.json");
+            summary["totals"]["partCount"] = json!(87);
+            summary["totals"]["groupCount"] = json!(1);
+            summary["totals"]["faceCount"] = json!(522);
+            summary["totals"]["paintableFaceCount"] = json!(0);
+            summary["totals"]["clipCount"] = json!(0);
+            let mut script = vec![(json!({"kind": "summary"}), summary)];
+
+            // Dense intersections: four pages of 20 confirmed pairs plus a
+            // continuing cursor (the review stops at its page budget).
+            for page in 1..=MAX_QUERY_PAGES {
+                let mut rows = Vec::new();
+                for offset in 0..20usize {
+                    let index = (page - 1) * 20 + offset;
+                    let (first, second) = if index == 0 {
+                        (long_a.clone(), long_b.clone())
+                    } else {
+                        (
+                            part_ids[index % part_ids.len()].clone(),
+                            part_ids[(index + 1) % part_ids.len()].clone(),
+                        )
+                    };
+                    rows.push(json!({
+                        "pairId": format!("{first}::{second}"),
+                        "partIds": [first, second],
+                        "status": "intersecting",
+                        "aabbOverlap": true,
+                        "triangleIntersections": (index % 7) + 1,
+                        "point": { "x": 0.0, "y": 1.0, "z": 0.0 },
+                        "penetration": { "axis": "y", "depth": 0.01 }
+                    }));
+                }
+                let mut query = Map::new();
+                query.insert("kind".to_owned(), json!("intersections"));
+                if page > 1 {
+                    query.insert("cursor".to_owned(), json!({"intersectionPage": page}));
+                }
+                script.push((
+                    Value::Object(query),
+                    json!({
+                        "kind": "intersections",
+                        "revision": 7,
+                        "items": rows,
+                        "nextCursor": { "intersectionPage": page + 1 }
+                    }),
+                ));
+            }
+
+            // Contact graph: exhausted pair budget plus four pages of pairs,
+            // narrow-phase incomplete on one pair, and an isolated id.
+            for page in 1..=MAX_QUERY_PAGES {
+                let mut pairs = Vec::new();
+                for offset in 0..5usize {
+                    let index = (page - 1) * 5 + offset;
+                    if index == 0 {
+                        pairs.push(json!({
+                            "pairId": format!("{long_a}::{long_b}"),
+                            "partIds": [long_a, long_b],
+                            "relation": "near-gap",
+                            "boundsOverlap": false,
+                            "gap": 0.04,
+                            "contactPoint": null,
+                            "complete": false
+                        }));
+                    } else {
+                        let first =
+                            part_ids[(index + 10) % part_ids.len()].clone();
+                        let second =
+                            part_ids[(index + 11) % part_ids.len()].clone();
+                        pairs.push(json!({
+                            "pairId": format!("{first}::{second}"),
+                            "partIds": [first, second],
+                            "relation": "contact",
+                            "boundsOverlap": true,
+                            "gap": 0.0,
+                            "contactPoint": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                            "complete": true
+                        }));
+                    }
+                }
+                let mut contact =
+                    fixture("review-model-contact-floating.json");
+                contact["measurements"]["scopedPartCount"] = json!(87);
+                contact["measurements"]["contactPairCount"] = json!(19);
+                contact["measurements"]["isolatedPartCount"] = json!(1);
+                contact["measurements"]["componentCount"] = json!(2);
+                contact["search"] = json!({
+                    "pairChecksPerformed": 512,
+                    "triangleChecksPerformed": 250_000,
+                    "pairCheckBudget": 512,
+                    "triangleCheckBudget": 250_000,
+                    "truncated": true,
+                    "incompleteReason": "pair-budget"
+                });
+                contact["pairs"] = json!(pairs);
+                contact["isolatedPartIds"] = json!([long_isolated]);
+                contact["totalComponentCount"] = json!(2);
+                contact["nextCursor"] = json!({ "contactPage": page + 1 });
+                let mut query = Map::new();
+                query.insert("kind".to_owned(), json!("contact-graph"));
+                query.insert("tolerance".to_owned(), json!(0.0));
+                query.insert("nearGap".to_owned(), json!(0.05));
+                if page > 1 {
+                    query.insert("cursor".to_owned(), json!({"contactPage": page}));
+                }
+                script.push((Value::Object(query), contact));
+            }
+
+            let mut geometry = fixture("review-model-geometry.json");
+            geometry["totals"]["partCount"] = json!(87);
+            geometry["totals"]["groupCount"] = json!(1);
+            geometry["totals"]["polygonCount"] = json!(522);
+            geometry["totals"]["triangleCount"] = json!(522);
+            geometry["totals"]["vertexCount"] = json!(696);
+            geometry["totals"]["uniqueEdgeCount"] = json!(1044);
+            geometry["searchTruncated"] = json!(true);
+            geometry["candidatesTruncated"] = json!(true);
+            geometry["pairChecksPerformed"] = json!(512);
+            geometry["totalCandidateCount"] = json!(50);
+            geometry["candidates"] = json!([]);
+            geometry["nextCursor"] = json!(null);
+            script.push((json!({"kind": "geometry"}), geometry));
+            script.push((
+                json!({"kind": "materials"}),
+                fixture("review-model-materials.json"),
+            ));
+
+            let mut parts = fixture("review-model-parts.json");
+            parts["items"] = Value::Array(
+                part_ids
+                    .iter()
+                    .map(|id| json!({ "id": id }))
+                    .collect::<Vec<_>>(),
+            );
+            parts["nextCursor"] = json!(null);
+            script.push((json!({"kind": "parts", "fields": []}), parts));
+
+            let spatial_template = fixture("review-model-spatial-base.json");
+            for id in part_ids.iter().take(MAX_REVIEW_PARTS) {
+                let mut spatial = spatial_template.clone();
+                spatial["nodeId"] = json!(id);
+                script.push((
+                    json!({"kind": "spatial", "nodeId": id}),
+                    spatial,
+                ));
+            }
+            script
+        };
+
+        let arguments = |include_preview: bool| {
+            let mut value = json!({
+                "baseRevision": 7,
+                "target": {
+                    "height": 9.0,
+                    "absoluteTolerance": 0.01,
+                    "relativeTolerance": 0.0
+                }
+            });
+            if include_preview {
+                value["includePreview"] = json!(true);
+            }
+            value
+        };
+
+        let run = |include_preview: bool| {
+            let script = build_script();
+            let mut transport = MockTransport::with_script(script);
+            transport.render_reply =
+                Mutex::new(Some(fixture("render-preview-result.json")));
+            let transport = Arc::new(transport);
+            async move {
+                let (result, transport) =
+                    run_review(transport, arguments(include_preview)).await;
+                (result, transport)
+            }
+        };
+
+        let (without_preview, without_transport) = run(false).await;
+        let (with_preview, with_transport) = run(true).await;
+
+        for (label, result, expect_preview, transport) in [
+            ("without preview", &without_preview, false, &without_transport),
+            ("with preview", &with_preview, true, &with_transport),
+        ] {
+            assert_eq!(result.is_error, Some(false), "{label}");
+            assert_no_apply(transport);
+            let texts = text_blocks(result);
+            assert_eq!(texts.len(), 1, "{label}");
+            let text = &texts[0];
+            assert!(
+                text.len() <= MAX_REVIEW_TEXT_BYTES,
+                "{label}: text is {} UTF-8 bytes",
+                text.len()
+            );
+            if expect_preview {
+                assert_eq!(result.content.len(), 2, "{label}");
+                assert!(
+                    matches!(result.content[0], ContentBlock::Text(_)),
+                    "{label}: text block must precede optional image"
+                );
+                assert!(
+                    matches!(result.content[1], ContentBlock::Image(_)),
+                    "{label}: preview image follows text block"
+                );
+                assert_eq!(structured(result)["preview"]["included"], true);
+            } else {
+                assert_eq!(result.content.len(), 1, "{label}");
+                assert!(matches!(result.content[0], ContentBlock::Text(_)));
+                assert_eq!(structured(result)["preview"]["included"], false);
+            }
+
+            // OpenCode-like host: retain the first 51,200 text characters of
+            // the ordered content blocks (image base64 appended after text).
+            let mut host_content = String::new();
+            for block in &result.content {
+                match block {
+                    ContentBlock::Text(block) => host_content.push_str(&block.text),
+                    ContentBlock::Image(block) => {
+                        host_content.push_str(&block.data)
+                    }
+                    _ => {}
+                }
+            }
+            let retained: String = host_content
+                .chars()
+                .take(OPENCODE_TEXT_CHAR_LIMIT)
+                .collect();
+            assert!(
+                retained.len() >= text.len() && retained.starts_with(text),
+                "{label}: bounded text block is retained in full"
+            );
+            for marker in ["\"coverage\"", "\"findings\"", "\"next\""] {
+                assert!(
+                    retained.contains(marker),
+                    "{label}: host retains {marker}"
+                );
+            }
+            let summary: Value = serde_json::from_str(text)
+                .expect("bounded review text is complete JSON");
+            assert_eq!(summary["revision"], 7, "{label}");
+            assert_eq!(summary["coverage"]["spatial"], json!([32, 87]));
+            assert_eq!(summary["coverage"]["spatialComplete"], false);
+            assert_eq!(summary["coverage"]["contact"], "partial");
+            assert_eq!(summary["coverage"]["intersections"], "partial");
+            let incomplete = summary["incomplete"].as_array().unwrap();
+            assert!(incomplete.iter().any(|entry| {
+                entry["check"] == "contact-graph"
+                    && entry["reason"] == "search-truncated"
+                    && entry["incompleteReason"] == "pair-budget"
+                    && entry["pairChecksPerformed"] == 512
+                    && entry["pairCheckBudget"] == 512
+            }));
+            assert!(incomplete.iter().any(|entry| {
+                entry["check"] == "contact-graph"
+                    && entry["reason"] == "pair-narrow-phase-incomplete"
+                    && entry["affectedIdCount"] == 1
+            }));
+            assert!(incomplete.iter().any(|entry| {
+                entry["check"] == "contact-graph"
+                    && entry["reason"] == "page-budget"
+                    && entry["pageLimit"] == 4
+            }));
+            assert!(incomplete.iter().any(|entry| {
+                entry["check"] == "intersections"
+                    && entry["reason"] == "page-budget"
+                    && entry["pageLimit"] == 4
+            }));
+            assert!(incomplete.iter().any(|entry| {
+                entry["check"] == "spatial"
+                    && entry["reason"] == "part-budget"
+                    && entry["measuredPartCount"] == 32
+                    && entry["totalPartCount"] == 87
+            }));
+            let limitations = summary["limitations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                limitations.contains("spatial coverage partial: 32/87"),
+                "{label}: {limitations}"
+            );
+            assert!(limitations.contains("contact pair checks incomplete"));
+            assert!(limitations.contains("intersection pair checks incomplete"));
+            assert!(limitations.contains(
+                "isolation candidates are unverified because contact, intersection or spatial coverage is incomplete"
+            ));
+            assert!(
+                !retained.contains("isolated-part"),
+                "{label}: no definite isolation claim in bounded text"
+            );
+            assert!(!retained.to_lowercase().contains("definitely isolated"));
+
+            assert!(limitations.contains("target comparison incomplete"));
+            let findings = summary["findings"].as_array().unwrap();
+            assert!(!findings.is_empty(), "{label}");
+            assert_eq!(
+                findings[0]["code"], "confirmed-intersection",
+                "{label}: supported measured finding ranks first"
+            );
+            assert_eq!(findings[0]["evidence"], "measured", "{label}");
+            assert_eq!(
+                findings[0]["affectedIds"],
+                json!([long_a, long_b]),
+                "{label}: long Unicode ids kept intact"
+            );
+            assert!(
+                retained.contains(&long_a) && retained.contains(&long_b),
+                "{label}: long Unicode ids visible to host"
+            );
+            assert!(summary["omittedFindings"].as_u64().unwrap() > 0);
+            if let Some(isolation) = findings
+                .iter()
+                .find(|finding| finding["code"] == "possible-isolation")
+            {
+                assert_eq!(isolation["certainty"], "unverified", "{label}");
+                assert!(isolation["limitedBy"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|reason| reason == "contact"));
+            }
+            let next = summary["next"].as_array().unwrap();
+            assert!(!next.is_empty(), "{label}");
+            for call in next {
+                assert!(call["tool"].is_string(), "{label}: {call}");
+                assert!(call["arguments"].is_object(), "{label}: {call}");
+            }
+            assert!(
+                next.iter().any(|call| {
+                    call["tool"] == "inspect_scene"
+                        && call["arguments"]["query"]["kind"] == "intersections"
+                }),
+                "{label}: concrete intersection next call retained"
+            );
+            assert!(
+                next.iter().any(|call| {
+                    call["tool"] == "inspect_scene"
+                        && call["arguments"]["query"]["kind"] == "contact-graph"
+                }),
+                "{label}: concrete incomplete-coverage next call retained"
+            );
+
+            // Measure text, structured and combined host-visible size separately.
+            let text_bytes = text.len();
+            let text_chars = text.chars().count();
+            let structured_bytes =
+                compact_json(structured(result)).len();
+            let image_base64_bytes: usize = result
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Image(image) => Some(image.data.len()),
+                    _ => None,
+                })
+                .sum();
+            let combined_host_visible_bytes =
+                text_bytes + structured_bytes + image_base64_bytes;
+            eprintln!(
+                "dense review_model ({label}): text_bytes={text_bytes} text_chars={text_chars} structured_bytes={structured_bytes} image_base64_bytes={image_base64_bytes} combined_host_visible_bytes={combined_host_visible_bytes} omitted_findings={}",
+                summary["omittedFindings"]
+            );
+            assert!(
+                structured_bytes > MAX_REVIEW_TEXT_BYTES,
+                "{label}: structured drill-down evidence stays available"
+            );
+            assert!(combined_host_visible_bytes >= structured_bytes);
+            assert!(result.content.len() <= 2);
+        }
     }
 }
