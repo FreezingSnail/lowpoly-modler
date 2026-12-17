@@ -321,14 +321,36 @@ visible pixels with a reliable positive silhouette means occluded in that view;
 alpha/masked materials and subpixel targets (1–3 silhouette pixels) are marked
 approximate; results never generalize beyond measured targets, views and
 poses. Visibility measurements cause no image block.
+Optional `focusIds` (1–16 distinct stored part ids) are read before general
+sampling: focused nodes are measured first and the general sample fills only
+the remaining 32-part budget, so a focus beyond part 32 still receives spatial
+coverage or an explicit contact/intersection/geometry reason (for example
+`contact-search-truncated:pair-budget` or `surface-search-truncated`) instead
+of being called isolated or defect-free; focused bounds are labeled partial and
+`structuredContent` carries per-node coverage and sampling scope.
+Optional `detailPairs` (`[{detailId, supportId}]`, 1–16 distinct stored part
+ids) use native rest-pose world-space face evidence to compare projected
+detail/support spans in the selected support face plane and report overhang
+and support-plane gap as measurements with the tolerance (default 0.001 m) and
+face/plane distances. Possible near-coplanar pairs are reported only when
+projected faces overlap, normals are nearly parallel within the angle
+tolerance (default 5°) and the plane distance is within tolerance; each row
+carries `candidate: true`, `defectClaim: false` and its tolerances. Bounds
+alone never prove a defect and intentional contact or overlap alone warrants
+no defect claim. Focused geometry candidates (including AABB enclosure/buried
+suggestions) are warnings with confidence and caveats, not removal proof.
+Surface face-pair (50,000) and per-part face (512) budgets stop explicitly in
+`search.truncated`/`incompleteReason` and are surfaced as incomplete checks;
+focused geometry query coverage is also reported in `coverage.focus` and
+per-focus rows.
 `review_model` is text-only by default (no image block); its first text block
 is a bounded, self-contained JSON summary capped at 4,096 UTF-8 bytes with
 revision, coverage and incomplete checks/budgets/reasons, limitations, ranked
-findings with whole stable affected ids, bounded visibility rows, omitted
+findings with whole stable affected ids, bounded focus/visibility rows, omitted
 counts and concrete next calls. Full drill-down evidence stays in
-`structuredContent`; whole low-ranked findings and visibility rows are omitted
-(never sliced) when the text budget is tight, and isolation is reported as
-heuristic or unverified when coverage is partial.
+`structuredContent`; whole low-ranked findings, focus rows and visibility rows
+are omitted (never sliced) when the text budget is tight, and isolation is
+reported as heuristic or unverified when coverage is partial.
 Pass `includePreview:true` (and optional `views`) to add one same-revision
 `render_preview` contact sheet after the text block. `apply_edits` remains the advanced fallback
 for every canonical command or finer control the wrappers do not cover.
@@ -343,10 +365,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 363,448 | baseline |
-| compact | 54,770 | −308,678 bytes (−84.93%) |
+| full | 364,897 | baseline |
+| compact | 55,773 | −309,124 bytes (−84.72%) |
 
-The compact catalog artifact itself is 101,128 bytes vs 542,592 bytes for the
+The compact catalog artifact itself is 102,709 bytes vs 544,695 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -401,8 +423,8 @@ recompute instead of replaying.
 8. `inspect_object({nodeId|selection:true, baseRevision?})` — targeted
    spatial plus contact-graph bounds, +Y top/bottom, touching ids and gap/
    isolation evidence without mesh rows.
-9. `review_model({baseRevision, target?, gapTolerance?, nearGap?, visibilityChecks?})` —
-   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, bounded visibility measurements, omitted counts and concrete next calls; no image block). `visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]` measures target visible/silhouette pixels and ratios through the native ID pass (up to 3 distinct views, 16 ids per view, one pass per distinct view/pose, all occluders present, optional clip/frame pose), distinguishing zero silhouette (unmeasurable in framing), zero visible with positive silhouette (occluded in that view), and alpha/subpixel approximations. Full measured facts, pass/partial/fail target comparisons, heuristic flags, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
+9. `review_model({baseRevision, target?, gapTolerance?, nearGap?, visibilityChecks?, focusIds?, detailPairs?})` —
+   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, bounded focus and visibility measurements, omitted counts and concrete next calls; no image block). `visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]` measures target visible/silhouette pixels and ratios through the native ID pass (up to 3 distinct views, 16 ids per view, one pass per distinct view/pose, all occluders present, optional clip/frame pose), distinguishing zero silhouette (unmeasurable in framing), zero visible with positive silhouette (occluded in that view), and alpha/subpixel approximations. `focusIds` prioritize up to 16 stored part ids before general sampling with coverage or explicit incomplete reasons (a truncated search never labels unchecked or candidate parts isolated or defect-free; relevant focus beyond part 32 is still measured or reasoned). `detailPairs:[{detailId,supportId}]` measure projected spans and overhang in the support face plane with tolerance (overhang/gap are measurements, near-coplanar pairs are candidate warnings requiring overlapping projected faces, nearly parallel normals and small plane distance; bounds alone never prove a defect and intentional contact/overlap alone warrants no defect claim). Full measured facts, pass/partial/fail target comparisons, heuristic flags, focus coverage, surface evidence, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
 10. Correct findings with `assemble` (for example re-`placement` with the right
     `gap`/face) or `apply_edits` for any command outside the wrappers, then
     verify with the targeted `inspect_object`/`review_model` checks and a fresh

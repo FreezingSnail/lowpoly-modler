@@ -386,7 +386,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["kind"],
-            "description": "Ranked geometry budgets and redundant-mesh candidates for one scope (same scope rules as parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups). Returns scoped totals (part, group, polygon, fan-equivalent triangle, vertex, per-part unique-edge and hidden counts), per-part rows ranked descending by rankBy (default triangles; ties keep document order) with polygon/triangle/vertex/unique-edge counts and the host view-state hidden flag, group rows ranked by triangles with subtree-inclusive scoped rollups, and bounded candidates (at most 64 rows, exact totalCandidateCount): duplicate-mesh sets by identical local mesh signature, hidden parts, and enclosed parts whose rest-pose world AABB sits inside another scoped part (sphere-in-aabb is the stronger containment; any intersecting visible neighbour demotes a candidate to possible with possiblyVisibleRisk). The enclosed search performs at most 100000 document-order AABB pair comparisons and flags searchTruncated when the budget runs out. One cursor offset pages the ranked parts and groups lists in parallel (at most 64 rows and 4000 UTF-8 bytes per list per page). Read-only: never mutates, deletes or simplifies anything.",
+            "description": "Ranked geometry budgets and redundant-mesh candidates for one scope (same scope rules as parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups). Returns scoped totals (part, group, polygon, fan-equivalent triangle, vertex, per-part unique-edge and hidden counts), per-part rows ranked descending by rankBy (default triangles; ties keep document order) with polygon/triangle/vertex/unique-edge counts and the host view-state hidden flag, group rows ranked by triangles with subtree-inclusive scoped rollups, and bounded candidates (at most 64 rows, exact totalCandidateCount): duplicate-mesh sets by identical local mesh signature, hidden parts, and enclosed parts whose rest-pose world AABB sits inside another scoped part (sphere-in-aabb is the stronger containment; any intersecting visible neighbour demotes a candidate to possible with possiblyVisibleRisk). The enclosed search performs at most 100000 document-order AABB pair comparisons and flags searchTruncated when the budget runs out. One cursor offset pages the ranked parts and groups lists in parallel (at most 64 rows and 4000 UTF-8 bytes per list per page). Optional surfaceNodeIds (1-32 part ids) and detailPairs ({detailId,supportId}, 1-16 pairs) add rest-pose surfaceEvidence: projected detail span/overhang measurements in the support face plane with tolerance, and near-coplanar face candidates requiring overlapping projected faces, nearly parallel normals and small plane distance (candidate warnings, not defect proof) under a bounded face-pair budget. Read-only: never mutates, deletes or simplifies anything.",
             "properties": {
               "kind": { "const": "geometry" },
               "groupId": { "$ref": "#/$defs/referenceId" },
@@ -399,6 +399,42 @@
                 "type": "string",
                 "enum": ["triangles", "polygons", "vertices"],
                 "description": "Per-part ranking metric, descending with document-order tie-breaks; group rows always rank by triangles. Omit for triangles."
+              },
+              "surfaceNodeIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": { "$ref": "#/$defs/referenceId" },
+                "description": "Optional distinct stored part ids scanned for possible near-coplanar face pairs; unknown or group ids reject unknown-part."
+              },
+              "detailPairs": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["detailId", "supportId"],
+                  "properties": {
+                    "detailId": { "$ref": "#/$defs/referenceId" },
+                    "supportId": { "$ref": "#/$defs/referenceId" }
+                  }
+                },
+                "description": "Optional explicit detail/support part pairs measured as projected spans in the support face plane with overhang as a measurement."
+              },
+              "surfaceTolerance": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000,
+                "default": 0.001,
+                "description": "Surface plane-distance and overhang tolerance in meters; requires surfaceNodeIds or detailPairs."
+              },
+              "surfaceAngleToleranceDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 90,
+                "default": 5,
+                "description": "Normal parallel-deviation tolerance in degrees for near-coplanar candidates; requires surfaceNodeIds or detailPairs."
               },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }

@@ -37,6 +37,8 @@ const MAX_SUMMARY_FINDING_NEXT_CALLS: usize = 2;
 const MAX_VISIBILITY_CHECKS: usize = 16;
 const MAX_VISIBILITY_VIEWS: usize = 3;
 const MAX_VISIBILITY_TARGETS_PER_VIEW: usize = 16;
+const MAX_FOCUS_IDS: usize = 16;
+const MAX_DETAIL_PAIRS: usize = 16;
 const VISIBILITY_SAMPLE_SIZE: u64 = 256;
 const MAX_VISIBILITY_SAMPLE_DIMENSION: u64 = 1024;
 const VISIBILITY_PRESETS: [&str; 6] = [
@@ -49,7 +51,7 @@ const VISIBILITY_PRESETS: [&str; 6] = [
 ];
 const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame.";
 
-const ALLOWED_FIELDS: [&str; 7] = [
+const ALLOWED_FIELDS: [&str; 9] = [
     "baseRevision",
     "includePreview",
     "views",
@@ -57,6 +59,8 @@ const ALLOWED_FIELDS: [&str; 7] = [
     "nearGap",
     "target",
     "visibilityChecks",
+    "focusIds",
+    "detailPairs",
 ];
 
 const TARGET_ALLOWED_FIELDS: [&str; 5] = [
@@ -126,6 +130,12 @@ struct GroupVisibility {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct DetailPair {
+    detail_id: String,
+    support_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct ReviewRequest {
     base_revision: u64,
     include_preview: bool,
@@ -134,6 +144,149 @@ struct ReviewRequest {
     near_gap: f64,
     target: Option<ReviewTarget>,
     visibility_checks: Option<Vec<VisibilityCheck>>,
+    focus_ids: Vec<String>,
+    detail_pairs: Vec<DetailPair>,
+}
+
+const FOCUS_GUIDANCE: &str = "Supply focusIds as 1-16 distinct stored part id strings read before general sampling; unknown or group ids reject.";
+const DETAIL_PAIR_GUIDANCE: &str = "Supply detailPairs as 1-16 objects {detailId,supportId} naming distinct stored part ids.";
+
+fn parse_focus_ids(value: Option<&Value>) -> Result<Vec<String>, ToolArgumentError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let Some(entries) = value.as_array() else {
+        return Err(argument_error(
+            "focusIds",
+            format!(
+                "review_model.focusIds must be an array of 1 to {MAX_FOCUS_IDS} distinct stored part id strings (offending path: focusIds)."
+            ),
+            FOCUS_GUIDANCE,
+        ));
+    };
+    if entries.is_empty() || entries.len() > MAX_FOCUS_IDS {
+        return Err(argument_error(
+            "focusIds",
+            format!(
+                "review_model.focusIds must contain 1 to {MAX_FOCUS_IDS} distinct stored part id strings (offending path: focusIds)."
+            ),
+            FOCUS_GUIDANCE,
+        ));
+    }
+    let mut ids: Vec<String> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(id) = entry.as_str().filter(|id| !id.trim().is_empty()) else {
+            return Err(argument_error(
+                "focusIds",
+                format!(
+                    "review_model.focusIds[{index}] must be a non-blank stored part id string (offending path: focusIds[{index}])."
+                ),
+                FOCUS_GUIDANCE,
+            ));
+        };
+        if ids.iter().any(|existing| existing == id) {
+            return Err(argument_error(
+                "focusIds",
+                format!(
+                    "review_model.focusIds must name distinct ids; \"{id}\" is repeated (offending path: focusIds[{index}])."
+                ),
+                FOCUS_GUIDANCE,
+            ));
+        }
+        ids.push(id.to_owned());
+    }
+    Ok(ids)
+}
+
+fn parse_detail_pairs(value: Option<&Value>) -> Result<Vec<DetailPair>, ToolArgumentError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let Some(entries) = value.as_array() else {
+        return Err(argument_error(
+            "detailPairs",
+            format!(
+                "review_model.detailPairs must be an array of 1 to {MAX_DETAIL_PAIRS} {{detailId,supportId}} objects (offending path: detailPairs)."
+            ),
+            DETAIL_PAIR_GUIDANCE,
+        ));
+    };
+    if entries.is_empty() || entries.len() > MAX_DETAIL_PAIRS {
+        return Err(argument_error(
+            "detailPairs",
+            format!(
+                "review_model.detailPairs must contain 1 to {MAX_DETAIL_PAIRS} {{detailId,supportId}} objects (offending path: detailPairs)."
+            ),
+            DETAIL_PAIR_GUIDANCE,
+        ));
+    }
+    let mut pairs: Vec<DetailPair> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(object) = entry.as_object() else {
+            return Err(argument_error(
+                "detailPairs",
+                format!(
+                    "review_model.detailPairs[{index}] must be an object {{detailId,supportId}} (offending path: detailPairs[{index}])."
+                ),
+                DETAIL_PAIR_GUIDANCE,
+            ));
+        };
+        if let Some(key) = object
+            .keys()
+            .find(|key| !matches!(key.as_str(), "detailId" | "supportId"))
+        {
+            return Err(argument_error(
+                "detailPairs",
+                format!(
+                    "review_model.detailPairs[{index}] does not accept unknown field \"{key}\" (offending path: detailPairs[{index}]). Allowed fields: detailId, supportId."
+                ),
+                DETAIL_PAIR_GUIDANCE,
+            ));
+        }
+        let field = |name: &str| -> Result<String, ToolArgumentError> {
+            let Some(id) = object
+                .get(name)
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+            else {
+                return Err(argument_error(
+                    "detailPairs",
+                    format!(
+                        "review_model.detailPairs[{index}].{name} must be a non-blank stored part id string (offending path: detailPairs[{index}].{name})."
+                    ),
+                    DETAIL_PAIR_GUIDANCE,
+                ));
+            };
+            Ok(id.to_owned())
+        };
+        let detail_id = field("detailId")?;
+        let support_id = field("supportId")?;
+        if detail_id == support_id {
+            return Err(argument_error(
+                "detailPairs",
+                format!(
+                    "review_model.detailPairs[{index}].supportId must differ from detailId (offending path: detailPairs[{index}].supportId)."
+                ),
+                DETAIL_PAIR_GUIDANCE,
+            ));
+        }
+        if pairs.iter().any(|pair| {
+            pair.detail_id == detail_id && pair.support_id == support_id
+        }) {
+            return Err(argument_error(
+                "detailPairs",
+                format!(
+                    "review_model.detailPairs[{index}] repeats detail pair {detail_id} -> {support_id} (offending path: detailPairs[{index}])."
+                ),
+                DETAIL_PAIR_GUIDANCE,
+            ));
+        }
+        pairs.push(DetailPair {
+            detail_id,
+            support_id,
+        });
+    }
+    Ok(pairs)
 }
 
 fn visibility_error(message: impl Into<String>) -> ToolArgumentError {
@@ -403,7 +556,7 @@ impl ReviewRequest {
             let _ = key;
             return Err(argument_error(
                 "arguments",
-                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks.",
+                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks, focusIds, detailPairs.",
                 "Supply only the documented review fields; use inspect_scene or render_preview for other reads.",
             ));
         }
@@ -525,6 +678,8 @@ impl ReviewRequest {
             }
         };
         let visibility_checks = parse_visibility_checks(arguments.get("visibilityChecks"))?;
+        let focus_ids = parse_focus_ids(arguments.get("focusIds"))?;
+        let detail_pairs = parse_detail_pairs(arguments.get("detailPairs"))?;
         Ok(Self {
             base_revision,
             include_preview,
@@ -533,6 +688,8 @@ impl ReviewRequest {
             near_gap,
             target,
             visibility_checks,
+            focus_ids,
+            detail_pairs,
         })
     }
 }
@@ -760,6 +917,333 @@ fn project_component(row: &Value) -> Result<Value, CallToolResult> {
 
 fn finite_number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|number| number.is_finite())
+}
+
+fn surface_incompatible() -> CallToolResult {
+    incompatible("The Modler app returned an incomplete review surface evidence row.")
+}
+
+fn surface_object_field<'a>(
+    object: &'a Map<String, Value>,
+    field: &str,
+) -> Result<&'a Map<String, Value>, CallToolResult> {
+    object
+        .get(field)
+        .and_then(Value::as_object)
+        .ok_or_else(surface_incompatible)
+}
+
+fn surface_number(
+    object: &Map<String, Value>,
+    field: &str,
+) -> Result<f64, CallToolResult> {
+    object
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
+        .ok_or_else(surface_incompatible)
+}
+
+fn surface_u64(object: &Map<String, Value>, field: &str) -> Result<u64, CallToolResult> {
+    object
+        .get(field)
+        .and_then(Value::as_u64)
+        .ok_or_else(surface_incompatible)
+}
+
+fn surface_bool(object: &Map<String, Value>, field: &str) -> Result<bool, CallToolResult> {
+    object
+        .get(field)
+        .and_then(Value::as_bool)
+        .ok_or_else(surface_incompatible)
+}
+
+fn validate_surface_span(value: Option<&Value>) -> Result<Value, CallToolResult> {
+    let span = value.and_then(Value::as_object).ok_or_else(surface_incompatible)?;
+    for axis in ["u", "v"] {
+        let pair = span
+            .get(axis)
+            .and_then(Value::as_array)
+            .filter(|entries| {
+                entries.len() == 2
+                    && entries.iter().all(|entry| {
+                        entry.as_f64().is_some_and(f64::is_finite)
+                    })
+            })
+            .ok_or_else(surface_incompatible)?;
+        let _ = pair;
+    }
+    Ok(Value::Object(span.clone()))
+}
+
+fn validate_surface_vec3(value: Option<&Value>) -> Result<Value, CallToolResult> {
+    let object = value.and_then(Value::as_object).ok_or_else(surface_incompatible)?;
+    let _ = vec3_parts(Some(&Value::Object(object.clone())))?;
+    Ok(Value::Object(object.clone()))
+}
+
+fn project_surface_evidence(
+    value: &Value,
+    request: &ReviewRequest,
+) -> Result<Value, CallToolResult> {
+    let object = value.as_object().ok_or_else(surface_incompatible)?;
+    if object.get("pose").and_then(Value::as_str) != Some("rest") {
+        return Err(surface_incompatible());
+    }
+    let tolerance = surface_number(object, "tolerance")?;
+    let angle_tolerance = surface_number(object, "angleToleranceDegrees")?;
+    let pairs = object
+        .get("detailPairs")
+        .and_then(Value::as_array)
+        .ok_or_else(surface_incompatible)?;
+    if pairs.len() != request.detail_pairs.len() {
+        return Err(surface_incompatible());
+    }
+    let mut projected_pairs: Vec<Value> = Vec::with_capacity(pairs.len());
+    for (index, row) in pairs.iter().enumerate() {
+        let row_object = row.as_object().ok_or_else(surface_incompatible)?;
+        let detail_id = string_id(row, "detailId")?;
+        let support_id = string_id(row, "supportId")?;
+        let expected = &request.detail_pairs[index];
+        if detail_id != expected.detail_id || support_id != expected.support_id {
+            return Err(surface_incompatible());
+        }
+        let status = row_object
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|status| {
+                matches!(*status, "measured" | "no-support-face" | "unmeasurable")
+            })
+            .ok_or_else(surface_incompatible)?;
+        let mut projected = Map::new();
+        projected.insert("detailId".to_owned(), json!(detail_id));
+        projected.insert("supportId".to_owned(), json!(support_id));
+        projected.insert("status".to_owned(), json!(status));
+        projected.insert(
+            "reason".to_owned(),
+            row_object.get("reason").cloned().unwrap_or(Value::Null),
+        );
+        if status == "measured" {
+            let _ = string_id(row, "supportFaceId")?;
+            let normal = validate_surface_vec3(row_object.get("supportNormal"))?;
+            let _ = surface_number(row_object, "supportPlaneOffset")?;
+            let detail_span = validate_surface_span(row_object.get("detailSpan"))?;
+            let support_span = validate_surface_span(row_object.get("supportSpan"))?;
+            let overhang = surface_object_field(row_object, "overhang")?;
+            let _ = surface_number(overhang, "u")?;
+            let _ = surface_number(overhang, "v")?;
+            let _ = surface_number(overhang, "max")?;
+            let sides = surface_object_field(overhang, "sides")?;
+            for field in ["uMin", "uMax", "vMin", "vMax"] {
+                let _ = surface_number(sides, field)?;
+            }
+            let plane_distance =
+                surface_object_field(row_object, "detailPlaneDistance")?;
+            let _ = surface_number(plane_distance, "min")?;
+            let _ = surface_number(plane_distance, "max")?;
+            let _ = surface_bool(row_object, "withinSupport")?;
+            let _ = surface_number(row_object, "tolerance")?;
+            let _ = surface_u64(row_object, "detailVertexCount")?;
+            let _ = surface_u64(row_object, "supportVertexCount")?;
+            if let Some(value) = row_object.get("facesTruncated") {
+                if !value.is_boolean() {
+                    return Err(surface_incompatible());
+                }
+            }
+            projected.insert(
+                "supportFaceId".to_owned(),
+                row_object.get("supportFaceId").cloned().unwrap_or(Value::Null),
+            );
+            projected.insert("supportNormal".to_owned(), normal);
+            projected.insert(
+                "supportPlaneOffset".to_owned(),
+                json!(surface_number(row_object, "supportPlaneOffset")?),
+            );
+            projected.insert("detailSpan".to_owned(), detail_span);
+            projected.insert("supportSpan".to_owned(), support_span);
+            projected.insert(
+                "overhang".to_owned(),
+                row_object.get("overhang").cloned().unwrap_or(Value::Null),
+            );
+            projected.insert(
+                "detailPlaneDistance".to_owned(),
+                row_object
+                    .get("detailPlaneDistance")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            projected.insert(
+                "withinSupport".to_owned(),
+                json!(surface_bool(row_object, "withinSupport")?),
+            );
+            projected.insert(
+                "tolerance".to_owned(),
+                json!(surface_number(row_object, "tolerance")?),
+            );
+            for field in ["detailVertexCount", "supportVertexCount"] {
+                projected.insert(
+                    field.to_owned(),
+                    json!(surface_u64(row_object, field)?),
+                );
+            }
+            projected.insert(
+                "facesTruncated".to_owned(),
+                row_object
+                    .get("facesTruncated")
+                    .cloned()
+                    .unwrap_or(json!(false)),
+            );
+        } else {
+            for field in [
+                "supportFaceId",
+                "supportNormal",
+                "supportPlaneOffset",
+                "detailSpan",
+                "supportSpan",
+                "overhang",
+                "detailPlaneDistance",
+                "withinSupport",
+                "tolerance",
+                "detailVertexCount",
+                "supportVertexCount",
+                "facesTruncated",
+            ] {
+                if let Some(field_value) = row_object.get(field) {
+                    projected.insert(field.to_owned(), field_value.clone());
+                }
+            }
+        }
+        projected_pairs.push(Value::Object(projected));
+    }
+
+    let coplanar = surface_object_field(object, "coplanar")?;
+    let candidates_raw = coplanar
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or_else(surface_incompatible)?;
+    let mut candidates: Vec<Value> = Vec::with_capacity(candidates_raw.len());
+    for row in candidates_raw {
+        let row_object = row.as_object().ok_or_else(surface_incompatible)?;
+        let part_ids = row_object
+            .get("partIds")
+            .and_then(Value::as_array)
+            .filter(|ids| ids.len() == 2 && ids.iter().all(Value::is_string))
+            .cloned()
+            .ok_or_else(surface_incompatible)?;
+        let face_ids = row_object
+            .get("faceIds")
+            .and_then(Value::as_array)
+            .filter(|ids| ids.len() == 2 && ids.iter().all(Value::is_string))
+            .cloned()
+            .ok_or_else(surface_incompatible)?;
+        let mut projected = Map::new();
+        projected.insert("partIds".to_owned(), Value::Array(part_ids));
+        projected.insert("faceIds".to_owned(), Value::Array(face_ids));
+        for field in [
+            "normalAngleDegrees",
+            "parallelDeviationDegrees",
+            "planeDistance",
+            "overlapArea",
+            "tolerance",
+            "angleToleranceDegrees",
+        ] {
+            projected.insert(
+                field.to_owned(),
+                json!(surface_number(row_object, field)?),
+            );
+        }
+        projected.insert("candidate".to_owned(), json!(true));
+        projected.insert("defectClaim".to_owned(), json!(false));
+        candidates.push(Value::Object(projected));
+    }
+    let _ = surface_u64(coplanar, "totalCandidateCount")?;
+    let _ = surface_bool(coplanar, "candidatesTruncated")?;
+    let _ = surface_u64(coplanar, "maxCandidates")?;
+    let mut projected_coplanar = Map::new();
+    projected_coplanar.insert("candidates".to_owned(), Value::Array(candidates));
+    for field in [
+        "totalCandidateCount",
+        "candidatesTruncated",
+        "maxCandidates",
+    ] {
+        projected_coplanar.insert(
+            field.to_owned(),
+            coplanar.get(field).cloned().unwrap_or(Value::Null),
+        );
+    }
+
+    let search = surface_object_field(object, "search")?;
+    for field in ["partsScanned", "facesScanned", "maxFacesPerPart", "facePairsChecked", "facePairBudget"] {
+        let _ = surface_u64(search, field)?;
+    }
+    let _ = surface_bool(search, "truncated")?;
+    match search.get("incompleteReason") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(reason))
+            if matches!(reason.as_str(), "face-pair-budget" | "face-limit") => {}
+        Some(_) => return Err(surface_incompatible()),
+    }
+    let truncated_ids = search
+        .get("truncatedFacePartIds")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.iter().all(Value::is_string))
+        .cloned()
+        .ok_or_else(surface_incompatible)?;
+    let mut projected_search = Map::new();
+    for field in [
+        "partsScanned",
+        "facesScanned",
+        "maxFacesPerPart",
+        "facePairsChecked",
+        "facePairBudget",
+        "truncated",
+        "incompleteReason",
+    ] {
+        projected_search.insert(
+            field.to_owned(),
+            search.get(field).cloned().unwrap_or(Value::Null),
+        );
+    }
+    projected_search.insert(
+        "truncatedFacePartIds".to_owned(),
+        Value::Array(truncated_ids),
+    );
+
+    Ok(json!({
+        "pose": "rest",
+        "tolerance": tolerance,
+        "angleToleranceDegrees": angle_tolerance,
+        "detailPairs": Value::Array(projected_pairs),
+        "coplanar": Value::Object(projected_coplanar),
+        "search": Value::Object(projected_search),
+    }))
+}
+
+fn spatial_world_bounds(
+    response: &Value,
+) -> Result<Option<([f64; 3], [f64; 3])>, CallToolResult> {
+    match response.get("bounds") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(bounds)) => {
+            let world = bounds
+                .get("world")
+                .and_then(Value::as_object)
+                .ok_or_else(|| incompatible("The Modler app returned incomplete mesh bounds."))?;
+            let min = vec3_parts(world.get("min"))?;
+            let max = vec3_parts(world.get("max"))?;
+            if (0..3).any(|axis| {
+                !(max[axis] - min[axis]).is_finite() || max[axis] < min[axis]
+            }) {
+                return Err(incompatible(
+                    "The Modler app returned incomplete mesh bounds.",
+                ));
+            }
+            Ok(Some((min, max)))
+        }
+        Some(_) => Err(incompatible(
+            "The Modler app returned an unexpected bounds record.",
+        )),
+    }
 }
 
 fn normalized(value: f64) -> f64 {
@@ -1208,6 +1692,10 @@ struct SummaryCoverage {
     geometry_partial: bool,
     materials_partial: bool,
     visibility_requested: bool,
+    focus_requested: bool,
+    focus_count: u64,
+    focus_spatial_measured: u64,
+    focus_partial_count: u64,
 }
 
 impl SummaryCoverage {
@@ -1252,6 +1740,17 @@ impl SummaryCoverage {
         if self.visibility_requested {
             map.insert("visibility".to_owned(), json!("complete"));
         }
+        if self.focus_requested {
+            map.insert(
+                "focus".to_owned(),
+                json!({
+                    "ids": self.focus_count,
+                    "spatialMeasured": self.focus_spatial_measured,
+                    "partial": self.focus_partial_count,
+                    "boundsScope": "selected-parts-only-partial",
+                }),
+            );
+        }
         if !reasons.is_empty() {
             map.insert("reasons".to_owned(), json!(reasons));
         }
@@ -1283,17 +1782,45 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
             entry.get("check").and_then(Value::as_str) == Some(name)
         })
     };
+    let focus_requested = review["facts"]["focus"]["requested"]
+        .as_bool()
+        .unwrap_or(false);
+    let focus_nodes = review["facts"]["focus"]["nodes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let focus_count = focus_nodes.len() as u64;
+    let focus_spatial_measured = focus_nodes
+        .iter()
+        .filter(|node| {
+            node["spatial"]["measured"].as_bool() == Some(true)
+        })
+        .count() as u64;
+    let focus_partial_count = focus_nodes
+        .iter()
+        .filter(|node| {
+            node.get("reasons")
+                .and_then(Value::as_array)
+                .is_some_and(|reasons| !reasons.is_empty())
+        })
+        .count() as u64;
     SummaryCoverage {
         spatial_measured,
         spatial_total,
         spatial_complete,
         contact_partial: check_partial("contact-graph"),
-        intersections_partial: check_partial("intersections"),
-        geometry_partial: check_partial("geometry"),
+        intersections_partial: check_partial("intersections")
+            || check_partial("focus-intersections"),
+        geometry_partial: check_partial("geometry")
+            || check_partial("focus-geometry"),
         materials_partial: check_partial("materials"),
         visibility_requested: review["facts"]["visibility"]["requested"]
             .as_bool()
             .unwrap_or(false),
+        focus_requested,
+        focus_count,
+        focus_spatial_measured,
+        focus_partial_count,
     }
 }
 
@@ -1321,6 +1848,11 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
             "totalPartCount",
             "expectedPartCount",
             "collectedPartCount",
+            "facesScanned",
+            "facePairsChecked",
+            "facePairBudget",
+            "maxFacesPerPart",
+            "pageLimit",
         ] {
             if let Some(value) = entry.get(field).filter(|value| !value.is_null()) {
                 map.insert(field.to_owned(), value.clone());
@@ -1328,6 +1860,44 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
         }
         if let Some(ids) = entry.get("affectedIds").and_then(Value::as_array) {
             map.insert("affectedIdCount".to_owned(), json!(ids.len()));
+        }
+        if let Some(ids) = entry.get("scopeIds").and_then(Value::as_array) {
+            map.insert("scopeIdCount".to_owned(), json!(ids.len()));
+        }
+        if let Some(ids) = entry
+            .get("truncatedFacePartIds")
+            .and_then(Value::as_array)
+        {
+            map.insert(
+                "truncatedFacePartIdCount".to_owned(),
+                json!(ids.len()),
+            );
+        }
+        if check == "focus-geometry" {
+            let surface_search = &geometry["surfaceEvidence"]["search"];
+            for field in [
+                "facesScanned",
+                "facePairsChecked",
+                "facePairBudget",
+                "maxFacesPerPart",
+            ] {
+                if !map.contains_key(field) {
+                    if let Some(value) =
+                        surface_search.get(field).filter(|value| value.is_u64())
+                    {
+                        map.insert(field.to_owned(), value.clone());
+                    }
+                }
+            }
+            if let Some(ids) = surface_search
+                .get("truncatedFacePartIds")
+                .and_then(Value::as_array)
+            {
+                map.insert(
+                    "truncatedFacePartIdCount".to_owned(),
+                    json!(ids.len()),
+                );
+            }
         }
         if check == "contact-graph" {
             for field in [
@@ -1443,6 +2013,36 @@ fn summarize_limitations(
             "material enumeration incomplete ({})",
             incomplete_labels(incomplete, "materials")
         ));
+    }
+    if review["facts"]["focus"]["requested"].as_bool() == Some(true) {
+        limitations.push(
+            "focused measurements cover only the selected focusIds/detailPairs and remaining sampled parts; focused bounds are partial; bounds alone never prove a defect; overhang is a projected span measurement and near-coplanar candidates are warnings, not defect proof; intentional contact or overlap alone warrants no defect claim"
+                .to_owned(),
+        );
+        if incomplete
+            .iter()
+            .any(|entry| entry.get("check").and_then(Value::as_str) == Some("focus-intersections"))
+        {
+            limitations.push(format!(
+                "focused intersection checks incomplete ({}); unchecked focus pairs are not called disconnected or defect-free",
+                incomplete_labels(incomplete, "focus-intersections")
+            ));
+        }
+        if incomplete
+            .iter()
+            .any(|entry| entry.get("check").and_then(Value::as_str) == Some("focus-geometry"))
+        {
+            limitations.push(format!(
+                "focused surface geometry checks incomplete ({}); unchecked focus candidates are not called defect-free",
+                incomplete_labels(incomplete, "focus-geometry")
+            ));
+        }
+        if coverage.contact_partial {
+            limitations.push(
+                "focused contact coverage is partial; unchecked focused parts are not labeled isolated or defect-free"
+                    .to_owned(),
+            );
+        }
     }
     if coverage.visibility_requested {
         limitations.push(
@@ -1663,6 +2263,7 @@ fn summarize_findings(
         let mut map = Map::new();
         map.insert("code".to_owned(), json!("confirmed-intersection"));
         map.insert("evidence".to_owned(), json!("measured"));
+        map.insert("defectClaim".to_owned(), json!(false));
         map.insert("affectedIds".to_owned(), part_ids);
         if let Some(count) = row
             .get("triangleIntersections")
@@ -1670,6 +2271,10 @@ fn summarize_findings(
         {
             map.insert("triangleIntersections".to_owned(), count.clone());
         }
+        map.insert(
+            "note".to_owned(),
+            json!("Measured triangle intersection fact; intentional contact or overlap is allowed and no defect is claimed."),
+        );
         push_summary_finding(
             &mut findings,
             &mut seen,
@@ -1679,7 +2284,223 @@ fn summarize_findings(
         );
     }
 
-    // 3. Measured near-gap heuristic candidates.
+    // 3b. Focused detail/support overhang measurements (projected spans in
+    // the support face plane; a measurement, not a defect claim).
+    for row in review["facts"]["geometry"]["surfaceEvidence"]["detailPairs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if row.get("status").and_then(Value::as_str) != Some("measured") {
+            continue;
+        }
+        if row.get("withinSupport").and_then(Value::as_bool) != Some(false) {
+            continue;
+        }
+        let detail_id = row
+            .get("detailId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let support_id = row
+            .get("supportId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let key = format!("detail-overhang:{detail_id}::{support_id}");
+        let mut map = Map::new();
+        map.insert("code".to_owned(), json!("detail-overhang"));
+        map.insert("evidence".to_owned(), json!("measured"));
+        map.insert("basis".to_owned(), json!("projected-span-measurement"));
+        map.insert("defectClaim".to_owned(), json!(false));
+        map.insert(
+            "affectedIds".to_owned(),
+            json!([detail_id, support_id]),
+        );
+        for field in [
+            "supportFaceId",
+            "supportNormal",
+            "supportPlaneOffset",
+            "detailSpan",
+            "supportSpan",
+            "overhang",
+            "detailPlaneDistance",
+            "tolerance",
+        ] {
+            if let Some(value) = row.get(field) {
+                map.insert(field.to_owned(), value.clone());
+            }
+        }
+        map.insert(
+            "note".to_owned(),
+            json!("Projected span overhang measurement in the support face plane; overhang alone is not a defect claim."),
+        );
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            Value::Object(map),
+        );
+    }
+
+    // 3b2. Focused detail/support plane-gap measurements.
+    for row in review["facts"]["geometry"]["surfaceEvidence"]["detailPairs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if row.get("status").and_then(Value::as_str) != Some("measured") {
+            continue;
+        }
+        let min_distance = row["detailPlaneDistance"]["min"]
+            .as_f64()
+            .unwrap_or(0.0);
+        let tolerance = row["tolerance"].as_f64().unwrap_or(0.0);
+        if min_distance <= tolerance {
+            continue;
+        }
+        let detail_id = row
+            .get("detailId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let support_id = row
+            .get("supportId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let key = format!("detail-gap:{detail_id}::{support_id}");
+        let mut map = Map::new();
+        map.insert("code".to_owned(), json!("detail-gap"));
+        map.insert("evidence".to_owned(), json!("measured"));
+        map.insert("basis".to_owned(), json!("support-plane-distance"));
+        map.insert("defectClaim".to_owned(), json!(false));
+        map.insert(
+            "affectedIds".to_owned(),
+            json!([detail_id, support_id]),
+        );
+        map.insert("gap".to_owned(), json!(normalized(min_distance)));
+        map.insert("tolerance".to_owned(), json!(tolerance));
+        if let Some(value) = row.get("detailPlaneDistance") {
+            map.insert("detailPlaneDistance".to_owned(), value.clone());
+        }
+        map.insert(
+            "note".to_owned(),
+            json!("Measured support-plane separation; an intentional gap is not a defect claim."),
+        );
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            Value::Object(map),
+        );
+    }
+
+    // 3c. Focused geometry enclosure/buried candidates (AABB containment is
+    // candidate evidence; bounds alone never prove a part is buried).
+    for candidate in review["facts"]["focus"]["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if candidate.get("kind").and_then(Value::as_str) != Some("enclosed-part") {
+            continue;
+        }
+        let part_id = candidate
+            .get("partId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let container_id = candidate
+            .get("containerPartId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let key = format!("possible-enclosure:{part_id}::{container_id}");
+        let mut map = Map::new();
+        map.insert("code".to_owned(), json!("possible-enclosure"));
+        map.insert("evidence".to_owned(), json!("candidate"));
+        map.insert("basis".to_owned(), json!("geometry-bounds"));
+        map.insert("defectClaim".to_owned(), json!(false));
+        map.insert(
+            "affectedIds".to_owned(),
+            json!([part_id, container_id]),
+        );
+        for field in ["containment", "confidence", "possiblyVisibleRisk"] {
+            if let Some(value) = candidate.get(field) {
+                map.insert(field.to_owned(), value.clone());
+            }
+        }
+        if let Some(ratio) = candidate
+            .get("evidence")
+            .and_then(|evidence| evidence.get("volumeRatio"))
+            .filter(|value| value.is_number())
+        {
+            map.insert("volumeRatio".to_owned(), ratio.clone());
+        }
+        map.insert(
+            "note".to_owned(),
+            json!("World AABB containment candidate; bounds alone do not prove the part is fully buried or invisible."),
+        );
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            Value::Object(map),
+        );
+    }
+
+    // 3d. Focused possible near-coplanar face pairs: requires overlapping
+    // projected faces, nearly parallel normals and a small plane distance.
+    for row in review["facts"]["geometry"]["surfaceEvidence"]["coplanar"]["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let part_ids = row["partIds"].clone();
+        let face_ids = row["faceIds"].clone();
+        let key = format!(
+            "near-coplanar:{}:{}",
+            compact_json(&part_ids),
+            compact_json(&face_ids)
+        );
+        let mut map = Map::new();
+        map.insert("code".to_owned(), json!("near-coplanar-pair"));
+        map.insert("evidence".to_owned(), json!("candidate"));
+        map.insert("basis".to_owned(), json!("face-planes"));
+        map.insert("warning".to_owned(), json!(true));
+        map.insert("defectClaim".to_owned(), json!(false));
+        map.insert("affectedIds".to_owned(), part_ids);
+        for field in [
+            "faceIds",
+            "normalAngleDegrees",
+            "parallelDeviationDegrees",
+            "planeDistance",
+            "overlapArea",
+            "tolerance",
+            "angleToleranceDegrees",
+        ] {
+            if let Some(value) = row.get(field) {
+                map.insert(field.to_owned(), value.clone());
+            }
+        }
+        map.insert(
+            "note".to_owned(),
+            json!("Overlapping projected faces with nearly parallel normals and small plane distance; possible coplanarity candidate, not defect proof."),
+        );
+        push_summary_finding(
+            &mut findings,
+            &mut seen,
+            &mut collapsed,
+            key,
+            Value::Object(map),
+        );
+    }
+
+    // 4. Measured near-gap heuristic candidates.
     for flag in review["heuristics"]["suspiciousGaps"]
         .as_array()
         .into_iter()
@@ -1694,6 +2515,7 @@ fn summarize_findings(
         map.insert("code".to_owned(), json!("near-gap"));
         map.insert("evidence".to_owned(), json!("measured"));
         map.insert("basis".to_owned(), json!("heuristic"));
+        map.insert("defectClaim".to_owned(), json!(false));
         map.insert("affectedIds".to_owned(), affected);
         if let Some(value) = flag.get("gap").filter(|value| value.is_number()) {
             map.insert("gap".to_owned(), value.clone());
@@ -1734,6 +2556,7 @@ fn summarize_findings(
             "code": "aabb-overlap",
             "evidence": "candidate",
             "status": "aabb-only",
+            "defectClaim": false,
             "affectedIds": part_ids,
         });
         push_summary_finding(
@@ -1771,6 +2594,7 @@ fn summarize_findings(
         map.insert("code".to_owned(), json!("possible-isolation"));
         map.insert("evidence".to_owned(), json!("heuristic"));
         map.insert("basis".to_owned(), json!("heuristic"));
+        map.insert("defectClaim".to_owned(), json!(false));
         map.insert("affectedIds".to_owned(), affected);
         if limited_by.is_empty() {
             map.insert("certainty".to_owned(), json!("heuristic"));
@@ -1883,7 +2707,9 @@ fn summarize_next_calls(
                     );
                 }
             }
-            "aabb-overlap" | "near-gap" | "possible-isolation" => {
+            "aabb-overlap" | "near-gap" | "possible-isolation"
+            | "detail-overhang" | "detail-gap" | "near-coplanar-pair"
+            | "possible-enclosure" => {
                 if let Some(id) = finding_affected_ids(finding).into_iter().next() {
                     push_next_call(
                         &mut calls,
@@ -1899,12 +2725,20 @@ fn summarize_next_calls(
         }
     }
     if calls.len() < MAX_SUMMARY_NEXT_CALLS {
-        let first_part = review["facts"]["dimensions"]["parts"]
+        let first_focus = review["facts"]["focus"]["nodes"]
             .as_array()
-            .and_then(|parts| parts.first())
-            .and_then(|part| part.get("id"))
+            .and_then(|nodes| nodes.first())
+            .and_then(|node| node.get("id"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let first_part = first_focus.or_else(|| {
+            review["facts"]["dimensions"]["parts"]
+                .as_array()
+                .and_then(|parts| parts.first())
+                .and_then(|part| part.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
         let tolerance = review["facts"]["gaps"]["tolerance"]
             .as_f64()
             .unwrap_or(0.0);
@@ -1966,6 +2800,23 @@ fn summarize_next_calls(
                 json!({
                     "tool": "inspect_scene",
                     "arguments": { "query": { "kind": "materials" } }
+                }),
+            );
+        }
+    }
+    if calls.is_empty() && review["facts"]["focus"]["requested"].as_bool() == Some(true) {
+        if let Some(id) = review["facts"]["focus"]["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.first())
+            .and_then(|node| node.get("id"))
+            .and_then(Value::as_str)
+        {
+            push_next_call(
+                &mut calls,
+                &mut seen,
+                json!({
+                    "tool": "inspect_object",
+                    "arguments": { "nodeId": id, "baseRevision": revision }
                 }),
             );
         }
@@ -2057,6 +2908,43 @@ fn summarize_visibility_rows(review: &Value) -> Vec<Value> {
     rows
 }
 
+fn summarize_focus_rows(review: &Value) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::new();
+    for node in review["facts"]["focus"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = node.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut row = Map::new();
+        row.insert("id".to_owned(), json!(id));
+        row.insert(
+            "spatial".to_owned(),
+            json!(if node["spatial"]["measured"].as_bool() == Some(true) {
+                "measured"
+            } else {
+                "no-mesh-vertices"
+            }),
+        );
+        for section in ["intersections", "contact", "geometry"] {
+            if let Some(status) = node[section].get("status").and_then(Value::as_str) {
+                row.insert(section.to_owned(), json!(status));
+            }
+        }
+        if let Some(reasons) = node
+            .get("reasons")
+            .and_then(Value::as_array)
+            .filter(|reasons| !reasons.is_empty())
+        {
+            row.insert("reasons".to_owned(), Value::Array(reasons.clone()));
+        }
+        rows.push(Value::Object(row));
+    }
+    rows
+}
+
 fn build_summary_value(
     revision: u64,
     coverage: &SummaryCoverage,
@@ -2065,6 +2953,8 @@ fn build_summary_value(
     findings: &[Value],
     total_findings: usize,
     collapsed_findings: usize,
+    focus_rows: &[Value],
+    total_focus_rows: usize,
     visibility_rows: &[Value],
     total_visibility_rows: usize,
     next_calls: &[Value],
@@ -2083,6 +2973,13 @@ fn build_summary_value(
         map.insert(
             "collapsedFindings".to_owned(),
             json!(collapsed_findings),
+        );
+    }
+    if coverage.focus_requested {
+        map.insert("focus".to_owned(), Value::Array(focus_rows.to_vec()));
+        map.insert(
+            "omittedFocus".to_owned(),
+            json!(total_focus_rows.saturating_sub(focus_rows.len())),
         );
     }
     if coverage.visibility_requested {
@@ -2113,10 +3010,13 @@ fn bounded_review_text(
     let incomplete = summarize_incomplete_checks(review);
     let limitations = summarize_limitations(review, &coverage, &incomplete);
     let (findings, collapsed) = summarize_findings(review, &coverage, revision);
+    let focus_rows = summarize_focus_rows(review);
     let visibility_rows = summarize_visibility_rows(review);
     let total_findings = findings.len();
+    let total_focus = focus_rows.len();
     let total_visibility = visibility_rows.len();
     let mut kept_findings = 0usize;
+    let mut kept_focus = 0usize;
     let mut kept_visibility = 0usize;
     let mut best: Option<String> = None;
     loop {
@@ -2135,6 +3035,8 @@ fn bounded_review_text(
             &findings[..kept_findings],
             total_findings,
             collapsed,
+            &focus_rows[..kept_focus],
+            total_focus,
             &visibility_rows[..kept_visibility],
             total_visibility,
             &next_calls,
@@ -2142,6 +3044,10 @@ fn bounded_review_text(
         let text = compact_json(&summary);
         if text.len() <= MAX_REVIEW_TEXT_BYTES {
             best = Some(text);
+            if kept_focus < total_focus {
+                kept_focus += 1;
+                continue;
+            }
             if kept_findings < total_findings {
                 kept_findings += 1;
                 continue;
@@ -2152,7 +3058,7 @@ fn bounded_review_text(
             }
             break;
         }
-        if kept_findings == 0 && kept_visibility == 0 {
+        if kept_findings == 0 && kept_focus == 0 && kept_visibility == 0 {
             let fallback = json!({
                 "revision": revision,
                 "coverage": coverage.value(&incomplete),
@@ -2160,6 +3066,8 @@ fn bounded_review_text(
                 "limitations": ["bounded summary omitted optional detail; full evidence remains in structuredContent"],
                 "findings": [],
                 "omittedFindings": total_findings,
+                "omittedFocus": total_focus,
+                "omittedVisibility": total_visibility,
                 "next": [{ "tool": "inspect_scene", "arguments": { "query": { "kind": "summary" } } }]
             });
             let fallback_text = compact_json(&fallback);
@@ -2199,6 +3107,43 @@ fn preview_metadata_and_png(result: CallToolResult) -> Result<(Value, String), C
             incompatible("The Modler app returned an unexpected render preview result.")
         })?;
     Ok((metadata, png))
+}
+
+fn record_dimension_bounds(
+    id: &str,
+    bounds: Option<([f64; 3], [f64; 3])>,
+    part_dimensions: &mut Vec<Value>,
+    unbounded_part_ids: &mut Vec<String>,
+    bounds_min: &mut [f64; 3],
+    bounds_max: &mut [f64; 3],
+    dimensioned_parts: &mut usize,
+) -> Result<(), CallToolResult> {
+    let Some((min, max)) = bounds else {
+        unbounded_part_ids.push(id.to_owned());
+        return Ok(());
+    };
+    let size = [
+        normalized(max[0] - min[0]),
+        normalized(max[1] - min[1]),
+        normalized(max[2] - min[2]),
+    ];
+    if size.iter().any(|extent| !extent.is_finite() || *extent < 0.0) {
+        return Err(incompatible(
+            "The Modler app returned incomplete mesh bounds.",
+        ));
+    }
+    for axis in 0..3 {
+        bounds_min[axis] = bounds_min[axis].min(min[axis]);
+        bounds_max[axis] = bounds_max[axis].max(max[axis]);
+    }
+    *dimensioned_parts += 1;
+    part_dimensions.push(json!({
+        "id": id,
+        "size": { "x": size[0], "y": size[1], "z": size[2] },
+        "min": { "x": min[0], "y": min[1], "z": min[2] },
+        "max": { "x": max[0], "y": max[1], "z": max[2] },
+    }));
+    Ok(())
 }
 
 async fn execute_review(
@@ -2244,6 +3189,50 @@ async fn execute_review(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    // 1c. Focused parts: read explicit focusIds and detail pair endpoints
+    // first (before general sampling) and validate they are stored parts.
+    let mut focused_part_ids: Vec<String> = Vec::new();
+    for id in request
+        .focus_ids
+        .iter()
+        .chain(request.detail_pairs.iter().flat_map(|pair| {
+            [&pair.detail_id, &pair.support_id]
+        }))
+    {
+        if !focused_part_ids.iter().any(|existing| existing == id) {
+            focused_part_ids.push(id.clone());
+        }
+    }
+    let focus_requested = !focused_part_ids.is_empty();
+    let focus_set: HashSet<String> = focused_part_ids.iter().cloned().collect();
+    let mut focus_spatial: Vec<(String, Option<([f64; 3], [f64; 3])>)> = Vec::new();
+    if focus_requested {
+        for id in &focused_part_ids {
+            let response = inspect_pinned(
+                transport,
+                pinned,
+                json!({ "kind": "spatial", "nodeId": id }),
+                "spatial",
+            )
+            .await?;
+            if response.get("nodeId").and_then(Value::as_str) != Some(id.as_str()) {
+                return Err(incompatible(
+                    "The Modler app returned a spatial row for another node.",
+                ));
+            }
+            if response.get("nodeKind").and_then(Value::as_str) != Some("part") {
+                return Err(tool_error(
+                    "invalid-arguments",
+                    &format!(
+                        "review_model focusIds/detailPairs must name stored part ids; \"{id}\" is not a part."
+                    ),
+                ));
+            }
+            let bounds = spatial_world_bounds(&response)?;
+            focus_spatial.push((id.clone(), bounds));
+        }
+    }
+
     // 2. Intersections: follow bounded pages.
     let mut intersection_rows: Vec<Value> = Vec::new();
     let mut cursor: Option<Value> = None;
@@ -2281,9 +3270,78 @@ async fn execute_review(
         cursor = Some(next);
     }
 
+    // 2b. Focused intersections: scoped query so focused parts beyond page or
+    // pair budgets still receive explicit coverage or a reason.
+    let mut focus_intersection_rows: Vec<Value> = Vec::new();
+    let mut focus_intersections_partial = false;
+    let mut focus_intersections_reason: Option<String> = None;
+    if focus_requested {
+        let mut cursor: Option<Value> = None;
+        let mut pages = 0usize;
+        loop {
+            let mut query = Map::new();
+            query.insert("kind".to_owned(), json!("intersections"));
+            query.insert("nodeIds".to_owned(), json!(&focused_part_ids));
+            if let Some(cursor_value) = &cursor {
+                query.insert("cursor".to_owned(), cursor_value.clone());
+            }
+            let response = inspect_pinned(
+                transport,
+                pinned,
+                Value::Object(query),
+                "intersections",
+            )
+            .await?;
+            for item in array_field(&response, "items")? {
+                focus_intersection_rows.push(project_intersection(item)?);
+            }
+            pages += 1;
+            let next = response.get("nextCursor").cloned().unwrap_or(Value::Null);
+            if next.is_null() {
+                break;
+            }
+            if pages >= MAX_QUERY_PAGES {
+                focus_intersections_partial = true;
+                focus_intersections_reason = Some("page-budget".to_owned());
+                push_incomplete(
+                    &mut incomplete_checks,
+                    "focus-intersections",
+                    "page-budget",
+                    json!({
+                        "nextCursor": next,
+                        "pageLimit": MAX_QUERY_PAGES,
+                        "scopeIds": focused_part_ids,
+                    }),
+                );
+                break;
+            }
+            cursor = Some(next);
+        }
+        for row in &focus_intersection_rows {
+            let pair_id = row.get("pairId").and_then(Value::as_str).unwrap_or("");
+            if let Some(existing) = intersection_rows
+                .iter_mut()
+                .find(|candidate| {
+                    candidate.get("pairId").and_then(Value::as_str) == Some(pair_id)
+                })
+            {
+                if existing.get("status").and_then(Value::as_str)
+                    == Some("aabb-only")
+                    && row.get("status").and_then(Value::as_str)
+                        == Some("intersecting")
+                {
+                    *existing = row.clone();
+                }
+            } else {
+                intersection_rows.push(row.clone());
+            }
+        }
+    }
+
     // 3. Contact graph: bounded pages of pairs, first-page components/evidence.
     let mut contact_pairs: Vec<Value> = Vec::new();
     let mut first_contact: Option<Value> = None;
+    let mut contact_pages_partial = false;
     let mut cursor: Option<Value> = None;
     let mut pages = 0usize;
     loop {
@@ -2314,6 +3372,7 @@ async fn execute_review(
             break;
         }
         if pages >= MAX_QUERY_PAGES {
+            contact_pages_partial = true;
             push_incomplete(
                 &mut incomplete_checks,
                 "contact-graph",
@@ -2409,11 +3468,37 @@ async fn execute_review(
         );
     }
 
-    // 4. Geometry budgets and candidates (totals and candidates are global).
+    // 4. Geometry budgets and candidates (totals and candidates are global),
+    // plus optional native surface evidence for focused parts/detail pairs.
+    let geometry_query = if focus_requested {
+        let mut query = Map::new();
+        query.insert("kind".to_owned(), json!("geometry"));
+        query.insert("surfaceNodeIds".to_owned(), json!(&focused_part_ids));
+        if !request.detail_pairs.is_empty() {
+            query.insert(
+                "detailPairs".to_owned(),
+                Value::Array(
+                    request
+                        .detail_pairs
+                        .iter()
+                        .map(|pair| {
+                            json!({
+                                "detailId": pair.detail_id,
+                                "supportId": pair.support_id,
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        Value::Object(query)
+    } else {
+        json!({ "kind": "geometry" })
+    };
     let geometry = inspect_pinned(
         transport,
         pinned,
-        json!({ "kind": "geometry" }),
+        geometry_query,
         "geometry",
     )
     .await?;
@@ -2466,6 +3551,44 @@ async fn execute_review(
         .get("totalCandidateCount")
         .and_then(Value::as_u64)
         .unwrap_or(geometry_candidates.len() as u64);
+    let surface_evidence = if focus_requested {
+        let raw = geometry
+            .get("surfaceEvidence")
+            .ok_or_else(|| {
+                incompatible(
+                    "The Modler app returned an incomplete review surface evidence row.",
+                )
+            })?;
+        let evidence = project_surface_evidence(raw, request)?;
+        if evidence["search"]["truncated"].as_bool() == Some(true) {
+            let mut extra = Map::new();
+            extra.insert(
+                "incompleteReason".to_owned(),
+                evidence["search"]["incompleteReason"].clone(),
+            );
+            for field in [
+                "facesScanned",
+                "facePairsChecked",
+                "facePairBudget",
+                "maxFacesPerPart",
+            ] {
+                extra.insert(field.to_owned(), evidence["search"][field].clone());
+            }
+            extra.insert(
+                "truncatedFacePartIds".to_owned(),
+                evidence["search"]["truncatedFacePartIds"].clone(),
+            );
+            push_incomplete(
+                &mut incomplete_checks,
+                "focus-geometry",
+                "surface-search-truncated",
+                Value::Object(extra),
+            );
+        }
+        Some(evidence)
+    } else {
+        None
+    };
 
     // 5. Materials: bounded pages, exact count only when complete.
     let mut material_count = 0usize;
@@ -2513,60 +3636,132 @@ async fn execute_review(
         cursor = Some(next);
     }
 
-    // 6. Parts: ids for bounded per-part spatial measurement.
+    // 6. Parts: ids for bounded per-part spatial measurement. Focused parts
+    // were measured before general sampling; the general sample fills only
+    // the remaining budget and excludes focused ids.
     let mut part_ids: Vec<String> = Vec::new();
+    let mut general_part_ids: Vec<String> = Vec::new();
+    let mut general_sample_limit = 0usize;
     let mut parts_complete = true;
-    let target_part_ids = total_parts.min(MAX_REVIEW_PARTS as u64) as usize;
-    if target_part_ids > 0 {
-        let mut cursor: Option<Value> = None;
-        let mut pages = 0usize;
-        loop {
-            let mut query = Map::new();
-            query.insert("kind".to_owned(), json!("parts"));
-            query.insert("fields".to_owned(), json!([]));
-            if let Some(cursor_value) = &cursor {
-                query.insert("cursor".to_owned(), cursor_value.clone());
-            }
-            let response =
-                inspect_pinned(transport, pinned, Value::Object(query), "parts").await?;
-            for row in array_field(&response, "items")? {
-                if part_ids.len() >= target_part_ids {
+    let enumerated_part_count;
+    if focus_requested {
+        general_sample_limit =
+            MAX_REVIEW_PARTS.saturating_sub(focus_spatial.len().min(MAX_REVIEW_PARTS));
+        let mut seen_ids: Vec<String> = Vec::new();
+        if general_sample_limit > 0 {
+            let mut cursor: Option<Value> = None;
+            let mut pages = 0usize;
+            loop {
+                let mut query = Map::new();
+                query.insert("kind".to_owned(), json!("parts"));
+                query.insert("fields".to_owned(), json!([]));
+                if let Some(cursor_value) = &cursor {
+                    query.insert("cursor".to_owned(), cursor_value.clone());
+                }
+                let response =
+                    inspect_pinned(transport, pinned, Value::Object(query), "parts")
+                        .await?;
+                for row in array_field(&response, "items")? {
+                    let id = string_id(row, "id")?;
+                    if !seen_ids.iter().any(|existing| existing == &id) {
+                        seen_ids.push(id.clone());
+                    }
+                    if !focus_set.contains(&id)
+                        && general_part_ids.len() < general_sample_limit
+                        && !general_part_ids.iter().any(|existing| existing == &id)
+                    {
+                        general_part_ids.push(id);
+                    }
+                    if general_part_ids.len() >= general_sample_limit {
+                        break;
+                    }
+                }
+                pages += 1;
+                let next = response.get("nextCursor").cloned().unwrap_or(Value::Null);
+                if general_part_ids.len() >= general_sample_limit || next.is_null() {
+                    if next.is_null() && seen_ids.len() as u64 != total_parts {
+                        parts_complete = false;
+                        push_incomplete(
+                            &mut incomplete_checks,
+                            "parts",
+                            "count-mismatch",
+                            json!({
+                                "expectedPartCount": total_parts,
+                                "collectedPartCount": seen_ids.len(),
+                            }),
+                        );
+                    }
                     break;
                 }
-                let id = string_id(row, "id")?;
-                if !part_ids.iter().any(|existing| existing == &id) {
-                    part_ids.push(id);
-                }
-            }
-            pages += 1;
-            let next = response.get("nextCursor").cloned().unwrap_or(Value::Null);
-            if part_ids.len() >= target_part_ids || next.is_null() {
-                if part_ids.len() < target_part_ids {
+                if pages >= MAX_QUERY_PAGES {
                     parts_complete = false;
                     push_incomplete(
                         &mut incomplete_checks,
                         "parts",
-                        "count-mismatch",
-                        json!({
-                            "expectedPartCount": total_parts,
-                            "collectedPartCount": part_ids.len(),
-                        }),
+                        "page-budget",
+                        json!({ "nextCursor": next }),
                     );
+                    break;
                 }
-                break;
+                cursor = Some(next);
             }
-            if pages >= MAX_QUERY_PAGES {
-                parts_complete = false;
-                push_incomplete(
-                    &mut incomplete_checks,
-                    "parts",
-                    "page-budget",
-                    json!({ "nextCursor": next }),
-                );
-                break;
-            }
-            cursor = Some(next);
         }
+        enumerated_part_count = focus_spatial.len() + general_part_ids.len();
+    } else {
+        let target_part_ids = total_parts.min(MAX_REVIEW_PARTS as u64) as usize;
+        if target_part_ids > 0 {
+            let mut cursor: Option<Value> = None;
+            let mut pages = 0usize;
+            loop {
+                let mut query = Map::new();
+                query.insert("kind".to_owned(), json!("parts"));
+                query.insert("fields".to_owned(), json!([]));
+                if let Some(cursor_value) = &cursor {
+                    query.insert("cursor".to_owned(), cursor_value.clone());
+                }
+                let response =
+                    inspect_pinned(transport, pinned, Value::Object(query), "parts")
+                        .await?;
+                for row in array_field(&response, "items")? {
+                    if part_ids.len() >= target_part_ids {
+                        break;
+                    }
+                    let id = string_id(row, "id")?;
+                    if !part_ids.iter().any(|existing| existing == &id) {
+                        part_ids.push(id);
+                    }
+                }
+                pages += 1;
+                let next = response.get("nextCursor").cloned().unwrap_or(Value::Null);
+                if part_ids.len() >= target_part_ids || next.is_null() {
+                    if part_ids.len() < target_part_ids {
+                        parts_complete = false;
+                        push_incomplete(
+                            &mut incomplete_checks,
+                            "parts",
+                            "count-mismatch",
+                            json!({
+                                "expectedPartCount": total_parts,
+                                "collectedPartCount": part_ids.len(),
+                            }),
+                        );
+                    }
+                    break;
+                }
+                if pages >= MAX_QUERY_PAGES {
+                    parts_complete = false;
+                    push_incomplete(
+                        &mut incomplete_checks,
+                        "parts",
+                        "page-budget",
+                        json!({ "nextCursor": next }),
+                    );
+                    break;
+                }
+                cursor = Some(next);
+            }
+        }
+        enumerated_part_count = part_ids.len();
     }
     if total_parts > MAX_REVIEW_PARTS as u64 {
         parts_complete = false;
@@ -2575,7 +3770,7 @@ async fn execute_review(
             "spatial",
             "part-budget",
             json!({
-                "measuredPartCount": part_ids.len(),
+                "measuredPartCount": enumerated_part_count,
                 "totalPartCount": total_parts,
             }),
         );
@@ -2587,60 +3782,76 @@ async fn execute_review(
     let mut bounds_min = [f64::INFINITY; 3];
     let mut bounds_max = [f64::NEG_INFINITY; 3];
     let mut dimensioned_parts = 0usize;
-    for id in &part_ids {
-        let response = inspect_pinned(
-            transport,
-            pinned,
-            json!({ "kind": "spatial", "nodeId": id }),
-            "spatial",
-        )
-        .await?;
-        if response.get("nodeId").and_then(Value::as_str) != Some(id.as_str()) {
-            return Err(incompatible(
-                "The Modler app returned a spatial row for another node.",
-            ));
+    if focus_requested {
+        for (id, bounds) in &focus_spatial {
+            record_dimension_bounds(
+                id,
+                *bounds,
+                &mut part_dimensions,
+                &mut unbounded_part_ids,
+                &mut bounds_min,
+                &mut bounds_max,
+                &mut dimensioned_parts,
+            )?;
         }
-        if response.get("nodeKind").and_then(Value::as_str) != Some("part") {
-            return Err(incompatible(
-                "The Modler app returned an unexpected spatial node kind.",
-            ));
-        }
-        match response.get("bounds") {
-            None | Some(Value::Null) => unbounded_part_ids.push(id.clone()),
-            Some(Value::Object(bounds)) => {
-                let world = bounds
-                    .get("world")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| incompatible("The Modler app returned incomplete mesh bounds."))?;
-                let min = vec3_parts(world.get("min"))?;
-                let max = vec3_parts(world.get("max"))?;
-                let size = [
-                    normalized(max[0] - min[0]),
-                    normalized(max[1] - min[1]),
-                    normalized(max[2] - min[2]),
-                ];
-                if size.iter().any(|extent| !extent.is_finite() || *extent < 0.0) {
-                    return Err(incompatible(
-                        "The Modler app returned incomplete mesh bounds.",
-                    ));
-                }
-                for axis in 0..3 {
-                    bounds_min[axis] = bounds_min[axis].min(min[axis]);
-                    bounds_max[axis] = bounds_max[axis].max(max[axis]);
-                }
-                dimensioned_parts += 1;
-                part_dimensions.push(json!({
-                    "id": id,
-                    "size": { "x": size[0], "y": size[1], "z": size[2] },
-                    "min": { "x": min[0], "y": min[1], "z": min[2] },
-                    "max": { "x": max[0], "y": max[1], "z": max[2] },
-                }));
-            }
-            Some(_) => {
+        for id in &general_part_ids {
+            let response = inspect_pinned(
+                transport,
+                pinned,
+                json!({ "kind": "spatial", "nodeId": id }),
+                "spatial",
+            )
+            .await?;
+            if response.get("nodeId").and_then(Value::as_str) != Some(id.as_str()) {
                 return Err(incompatible(
-                    "The Modler app returned an unexpected bounds record.",
-                ))
+                    "The Modler app returned a spatial row for another node.",
+                ));
             }
+            if response.get("nodeKind").and_then(Value::as_str) != Some("part") {
+                return Err(incompatible(
+                    "The Modler app returned an unexpected spatial node kind.",
+                ));
+            }
+            let bounds = spatial_world_bounds(&response)?;
+            record_dimension_bounds(
+                id,
+                bounds,
+                &mut part_dimensions,
+                &mut unbounded_part_ids,
+                &mut bounds_min,
+                &mut bounds_max,
+                &mut dimensioned_parts,
+            )?;
+        }
+    } else {
+        for id in &part_ids {
+            let response = inspect_pinned(
+                transport,
+                pinned,
+                json!({ "kind": "spatial", "nodeId": id }),
+                "spatial",
+            )
+            .await?;
+            if response.get("nodeId").and_then(Value::as_str) != Some(id.as_str()) {
+                return Err(incompatible(
+                    "The Modler app returned a spatial row for another node.",
+                ));
+            }
+            if response.get("nodeKind").and_then(Value::as_str) != Some("part") {
+                return Err(incompatible(
+                    "The Modler app returned an unexpected spatial node kind.",
+                ));
+            }
+            let bounds = spatial_world_bounds(&response)?;
+            record_dimension_bounds(
+                id,
+                bounds,
+                &mut part_dimensions,
+                &mut unbounded_part_ids,
+                &mut bounds_min,
+                &mut bounds_max,
+                &mut dimensioned_parts,
+            )?;
         }
     }
 
@@ -2680,7 +3891,7 @@ async fn execute_review(
                 },
                 "center": { "x": center[0], "y": center[1], "z": center[2] },
                 "measuredPartCount": dimensioned_parts,
-                "enumeratedPartCount": part_ids.len(),
+                "enumeratedPartCount": enumerated_part_count,
                 "scenePartCount": total_parts,
                 "complete": dimensions_complete,
                 "parts": part_dimensions,
@@ -2693,12 +3904,310 @@ async fn execute_review(
             "unit": "meters",
             "up": "+Y",
             "measuredPartCount": 0,
-            "enumeratedPartCount": part_ids.len(),
+            "enumeratedPartCount": enumerated_part_count,
             "scenePartCount": total_parts,
             "complete": dimensions_complete,
             "parts": [],
             "unboundedPartIds": unbounded_part_ids,
         }),
+    };
+
+    // Focused coverage: every requested focused part receives measured facts
+    // or explicit reasons when a bounded search/page/surface pass was partial.
+    let focused_candidates: Vec<Value> = if focus_requested {
+        geometry_candidates
+            .iter()
+            .filter(|candidate| {
+                let kind = candidate.get("kind").and_then(Value::as_str).unwrap_or("");
+                match kind {
+                    "enclosed-part" | "hidden-part" => candidate
+                        .get("partId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| focus_set.contains(id)),
+                    "duplicate-mesh" => candidate
+                        .get("evidence")
+                        .and_then(|evidence| evidence.get("partIds"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|ids| {
+                            ids.iter().filter_map(Value::as_str).any(|id| focus_set.contains(id))
+                        }),
+                    _ => false,
+                }
+            })
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let focus_facts: Option<Value> = if focus_requested {
+        let mut contact_reasons: Vec<String> = Vec::new();
+        if search_truncated {
+            let reason = search
+                .get("incompleteReason")
+                .and_then(Value::as_str)
+                .unwrap_or("truncated");
+            contact_reasons.push(format!("contact-search-truncated:{reason}"));
+        }
+        if contact_pages_partial {
+            contact_reasons.push("contact-page-budget".to_owned());
+        }
+        if isolated_truncated {
+            contact_reasons.push("contact-isolated-ids-truncated".to_owned());
+        }
+        let focus_contact_partial = !contact_reasons.is_empty();
+        let mut geometry_reasons: Vec<String> = Vec::new();
+        if geometry_search_truncated {
+            geometry_reasons.push("geometry-search-truncated".to_owned());
+        }
+        if geometry_candidates_truncated {
+            geometry_reasons.push("geometry-candidates-truncated".to_owned());
+        }
+        if !geometry_ranked_rows_complete {
+            geometry_reasons.push("geometry-ranked-rows-incomplete".to_owned());
+        }
+        let surface_search_truncated = surface_evidence
+            .as_ref()
+            .and_then(|evidence| evidence.get("search"))
+            .and_then(|search| search.get("truncated"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if surface_search_truncated {
+            let reason = surface_evidence
+                .as_ref()
+                .and_then(|evidence| evidence.get("search"))
+                .and_then(|search| search.get("incompleteReason"))
+                .and_then(Value::as_str)
+                .unwrap_or("truncated");
+            geometry_reasons.push(format!("surface-search-truncated:{reason}"));
+        }
+        let focus_geometry_partial = !geometry_reasons.is_empty();
+        let spatial_map: HashMap<&str, Option<([f64; 3], [f64; 3])>> = focus_spatial
+            .iter()
+            .map(|(id, bounds)| (id.as_str(), *bounds))
+            .collect();
+        let mut nodes: Vec<Value> = Vec::with_capacity(focused_part_ids.len());
+        for id in &focused_part_ids {
+            let bounds = spatial_map.get(id.as_str()).copied().flatten();
+            let spatial = match bounds {
+                Some((min, max)) => json!({
+                    "status": "measured",
+                    "source": "focus",
+                    "measured": true,
+                    "scope": "focused-selected",
+                    "min": { "x": normalized(min[0]), "y": normalized(min[1]), "z": normalized(min[2]) },
+                    "max": { "x": normalized(max[0]), "y": normalized(max[1]), "z": normalized(max[2]) },
+                }),
+                None => json!({
+                    "status": "measured",
+                    "source": "focus",
+                    "measured": false,
+                    "scope": "focused-selected",
+                    "reason": "no-mesh-vertices",
+                }),
+            };
+            let mut confirmed_count = 0usize;
+            let mut aabb_count = 0usize;
+            let mut confirmed_pair_ids: Vec<String> = Vec::new();
+            let mut aabb_pair_ids: Vec<String> = Vec::new();
+            for row in &intersection_rows {
+                let involves = row
+                    .get("partIds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| {
+                        ids.iter().filter_map(Value::as_str).any(|part| part == id)
+                    });
+                if !involves {
+                    continue;
+                }
+                let pair_id = row
+                    .get("pairId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                match row.get("status").and_then(Value::as_str) {
+                    Some("intersecting") => {
+                        confirmed_count += 1;
+                        confirmed_pair_ids.push(pair_id);
+                    }
+                    Some("aabb-only") => {
+                        aabb_count += 1;
+                        aabb_pair_ids.push(pair_id);
+                    }
+                    _ => {}
+                }
+            }
+            let intersections = if focus_intersections_partial {
+                let mut map = Map::new();
+                map.insert("status".to_owned(), json!("partial"));
+                map.insert(
+                    "reason".to_owned(),
+                    json!(focus_intersections_reason
+                        .clone()
+                        .unwrap_or_else(|| "page-budget".to_owned())),
+                );
+                map.insert("confirmedPairCount".to_owned(), json!(confirmed_count));
+                map.insert("aabbOnlyPairCount".to_owned(), json!(aabb_count));
+                map.insert("confirmedPairIds".to_owned(), json!(confirmed_pair_ids));
+                map.insert("aabbOnlyPairIds".to_owned(), json!(aabb_pair_ids));
+                Value::Object(map)
+            } else {
+                json!({
+                    "status": "measured",
+                    "confirmedPairCount": confirmed_count,
+                    "aabbOnlyPairCount": aabb_count,
+                    "confirmedPairIds": confirmed_pair_ids,
+                    "aabbOnlyPairIds": aabb_pair_ids,
+                })
+            };
+            let mut touching_pairs = 0usize;
+            let mut contact_count = 0usize;
+            let mut near_gap_count = 0usize;
+            for pair in &contact_pairs {
+                let involves = pair
+                    .get("partIds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| {
+                        ids.iter().filter_map(Value::as_str).any(|part| part == id)
+                    });
+                if !involves {
+                    continue;
+                }
+                touching_pairs += 1;
+                match pair.get("relation").and_then(Value::as_str) {
+                    Some("contact") => contact_count += 1,
+                    Some("near-gap") => near_gap_count += 1,
+                    _ => {}
+                }
+            }
+            let listed_isolated = isolated_ids
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|isolated| isolated == id);
+            let contact = if focus_contact_partial {
+                json!({
+                    "status": "partial",
+                    "reasons": &contact_reasons,
+                    "touchingPairCount": touching_pairs,
+                    "contactPairCount": contact_count,
+                    "nearGapPairCount": near_gap_count,
+                    "listedIsolatedCandidate": listed_isolated,
+                    "isolationCandidate": Value::Null,
+                })
+            } else {
+                json!({
+                    "status": "measured",
+                    "touchingPairCount": touching_pairs,
+                    "contactPairCount": contact_count,
+                    "nearGapPairCount": near_gap_count,
+                    "isolationCandidate": listed_isolated,
+                    "isolationBasis": "heuristic",
+                })
+            };
+            let enclosure_ids: Vec<String> = focused_candidates
+                .iter()
+                .filter_map(|candidate| {
+                    if candidate.get("kind").and_then(Value::as_str)
+                        == Some("enclosed-part")
+                        && candidate.get("partId").and_then(Value::as_str)
+                            == Some(id.as_str())
+                    {
+                        candidate
+                            .get("containerPartId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let mut candidate_kinds: Vec<String> = Vec::new();
+            for candidate in &focused_candidates {
+                let kind = candidate.get("kind").and_then(Value::as_str).unwrap_or("");
+                let touches = match kind {
+                    "enclosed-part" | "hidden-part" => candidate
+                        .get("partId")
+                        .and_then(Value::as_str)
+                        == Some(id.as_str()),
+                    "duplicate-mesh" => candidate
+                        .get("evidence")
+                        .and_then(|evidence| evidence.get("partIds"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|ids| {
+                            ids.iter().filter_map(Value::as_str).any(|part| part == id)
+                        }),
+                    _ => false,
+                };
+                if touches && !candidate_kinds.iter().any(|existing| existing == kind) {
+                    candidate_kinds.push(kind.to_owned());
+                }
+            }
+            let geometry = if focus_geometry_partial {
+                json!({
+                    "status": "partial",
+                    "reasons": &geometry_reasons,
+                    "enclosureCandidateIds": enclosure_ids,
+                    "candidateKinds": candidate_kinds,
+                })
+            } else {
+                json!({
+                    "status": "measured",
+                    "enclosureCandidateIds": enclosure_ids,
+                    "candidateKinds": candidate_kinds,
+                })
+            };
+            let mut reasons: Vec<String> = Vec::new();
+            if let Some(entry) = intersections.get("reason").and_then(Value::as_str) {
+                let label = format!("intersections:{entry}");
+                if !reasons.contains(&label) {
+                    reasons.push(label);
+                }
+            }
+            if focus_contact_partial {
+                for reason in &contact_reasons {
+                    let label = format!("contact:{reason}");
+                    if !reasons.contains(&label) {
+                        reasons.push(label);
+                    }
+                }
+            }
+            if focus_geometry_partial {
+                for reason in &geometry_reasons {
+                    let label = format!("geometry:{reason}");
+                    if !reasons.contains(&label) {
+                        reasons.push(label);
+                    }
+                }
+            }
+            nodes.push(json!({
+                "id": id,
+                "spatial": spatial,
+                "intersections": intersections,
+                "contact": contact,
+                "geometry": geometry,
+                "reasons": reasons,
+            }));
+        }
+        Some(json!({
+            "requested": true,
+            "focusIds": &request.focus_ids,
+            "detailPairs": request.detail_pairs.iter().map(|pair| json!({
+                "detailId": pair.detail_id,
+                "supportId": pair.support_id,
+            })).collect::<Vec<_>>(),
+            "focusedPartIds": focused_part_ids,
+            "nodes": nodes,
+            "candidates": focused_candidates,
+            "sampling": {
+                "focusReadBeforeGeneral": true,
+                "generalSamplePartIds": general_part_ids,
+                "generalSampleLimit": general_sample_limit,
+                "totalSampledPartCount": enumerated_part_count,
+                "scenePartCount": total_parts,
+                "boundsScope": "selected-parts-only-partial",
+            },
+        }))
+    } else {
+        None
     };
 
     // Split confirmed intersections from AABB-only candidates.
@@ -2886,6 +4395,93 @@ async fn execute_review(
             "AABB-only overlap between {ids} is not a confirmed triangle intersection; inspect geometry before treating it as an overlap."
         ));
     }
+    if let Some(evidence) = &surface_evidence {
+        for row in evidence["detailPairs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row.get("status").and_then(Value::as_str) == Some("measured")
+                    && row.get("withinSupport").and_then(Value::as_bool) == Some(false)
+            })
+            .take(2)
+        {
+            let detail = row.get("detailId").and_then(Value::as_str).unwrap_or("");
+            let support = row.get("supportId").and_then(Value::as_str).unwrap_or("");
+            let overhang = row["overhang"]["max"].as_f64().unwrap_or(0.0);
+            let tolerance = row["tolerance"].as_f64().unwrap_or(0.0);
+            actions.push(format!(
+                "Detail {detail} overhangs support {support} by up to {} m in the support face plane (tolerance {} m); adjust placement if unintended. Overhang is a projected span measurement, not a defect claim; no automatic repair was applied.",
+                fmt_meters(overhang),
+                fmt_meters(tolerance),
+            ));
+        }
+        for row in evidence["detailPairs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row.get("status").and_then(Value::as_str) == Some("measured")
+                    && row["detailPlaneDistance"]["min"]
+                        .as_f64()
+                        .is_some_and(|distance| {
+                            distance > row["tolerance"].as_f64().unwrap_or(0.0)
+                        })
+            })
+            .take(2)
+        {
+            let detail = row.get("detailId").and_then(Value::as_str).unwrap_or("");
+            let support = row.get("supportId").and_then(Value::as_str).unwrap_or("");
+            let gap = row["detailPlaneDistance"]["min"].as_f64().unwrap_or(0.0);
+            actions.push(format!(
+                "Detail {detail} is separated from support {support} plane by {} m; intentional gaps are allowed and this measurement is not a defect claim. No automatic repair was applied.",
+                fmt_meters(gap),
+            ));
+        }
+        for row in evidence["coplanar"]["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(2)
+        {
+            let ids = ids_text(row.get("partIds").unwrap_or(&Value::Null));
+            let distance = row["planeDistance"].as_f64().unwrap_or(0.0);
+            let tolerance = row["tolerance"].as_f64().unwrap_or(0.0);
+            let deviation = row["parallelDeviationDegrees"].as_f64().unwrap_or(0.0);
+            let angle_tolerance = row["angleToleranceDegrees"].as_f64().unwrap_or(0.0);
+            actions.push(format!(
+                "Possible near-coplanar faces between {ids}: plane distance {} m (tolerance {} m), normal deviation {} deg (tolerance {} deg), overlapping projection. Inspect faces before treating this candidate warning as a defect; no automatic repair was applied.",
+                fmt_meters(distance),
+                fmt_meters(tolerance),
+                fmt_meters(deviation),
+                fmt_meters(angle_tolerance),
+            ));
+        }
+    }
+    if let Some(focus) = &focus_facts {
+        for candidate in focus["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|candidate| {
+                candidate.get("kind").and_then(Value::as_str) == Some("enclosed-part")
+            })
+            .take(2)
+        {
+            let part = candidate.get("partId").and_then(Value::as_str).unwrap_or("");
+            let container = candidate
+                .get("containerPartId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let confidence = candidate
+                .get("confidence")
+                .and_then(Value::as_str)
+                .unwrap_or("candidate");
+            actions.push(format!(
+                "Part {part} is enclosed by {container} in world AABBs ({confidence} candidate); bounds alone do not prove the part is buried or invisible. Inspect with inspect_object or preview before any removal. No automatic repair was applied."
+            ));
+        }
+    }
     for flag in suspicious_gaps.iter().take(4) {
         match flag.get("kind").and_then(Value::as_str) {
             Some("near-gap") => {
@@ -3023,7 +4619,24 @@ async fn execute_review(
         "checks": incomplete_checks,
     });
 
-    let review = json!({
+    let mut geometry_facts = json!({
+        "source": "geometry",
+        "totals": geometry_totals,
+        "candidates": {
+            "total": total_candidate_count,
+            "truncated": geometry_candidates_truncated,
+            "duplicateMesh": duplicate_count,
+            "hiddenPart": hidden_candidate_count,
+            "enclosedPart": enclosed_count,
+        },
+        "pairChecksPerformed": geometry.get("pairChecksPerformed").cloned().unwrap_or(Value::Null),
+        "searchTruncated": geometry_search_truncated,
+        "rankedRowsComplete": geometry_ranked_rows_complete,
+    });
+    if let Some(evidence) = &surface_evidence {
+        geometry_facts["surfaceEvidence"] = evidence.clone();
+    }
+    let mut review = json!({
         "kind": "model-review",
         "revision": pinned,
         "baseRevision": pinned,
@@ -3065,20 +4678,7 @@ async fn execute_review(
                 "confirmed": confirmed_intersections,
                 "aabbOnly": aabb_only_intersections,
             },
-            "geometry": {
-                "source": "geometry",
-                "totals": geometry_totals,
-                "candidates": {
-                    "total": total_candidate_count,
-                    "truncated": geometry_candidates_truncated,
-                    "duplicateMesh": duplicate_count,
-                    "hiddenPart": hidden_candidate_count,
-                    "enclosedPart": enclosed_count,
-                },
-                "pairChecksPerformed": geometry.get("pairChecksPerformed").cloned().unwrap_or(Value::Null),
-                "searchTruncated": geometry_search_truncated,
-                "rankedRowsComplete": geometry_ranked_rows_complete,
-            },
+            "geometry": geometry_facts,
             "materials": {
                 "source": "materials",
                 "count": material_count,
@@ -3090,7 +4690,7 @@ async fn execute_review(
             "visibility": visibility_facts,
         },
         "heuristics": {
-            "note": "Heuristic flags are derived from measured gaps and isolation; they are not defect or quality claims.",
+            "note": "Heuristic flags and geometry candidates are derived from measured gaps, isolation and bounds; they are not defect or quality claims and bounds alone never prove a defect.",
             "suspiciousGaps": suspicious_gaps,
         },
         "incomplete": incomplete,
@@ -3098,6 +4698,11 @@ async fn execute_review(
         "preview": preview_value,
         "note": "Read-only review at one pinned revision using bounded native inspect_scene queries and optional render_preview; no edits, repairs or automatic fixes were attempted.",
     });
+    if let Some(focus) = &focus_facts {
+        if let Some(facts) = review["facts"].as_object_mut() {
+            facts.insert("focus".to_owned(), focus.clone());
+        }
+    }
 
     let text = bounded_review_text(&review, pinned, preview_png.is_some());
     let mut result = CallToolResult::structured(review);
@@ -4916,6 +6521,704 @@ mod tests {
         assert_eq!(structured_visibility["distinctViews"], 3);
         assert_eq!(structured_visibility["posePasses"], 3);
         assert_eq!(structured_visibility["checks"].as_array().unwrap().len(), 3);
+        assert_no_apply(&transport);
+    }
+
+    fn spatial_fixture(id: &str) -> Value {
+        let mut row = fixture("review-model-spatial-base.json");
+        row["nodeId"] = json!(id);
+        row
+    }
+
+    fn geometry_with_surface(surface: Value) -> Value {
+        let mut geometry = fixture("review-model-geometry.json");
+        geometry["surfaceEvidence"] = surface;
+        geometry
+    }
+
+    fn focus_add_queries(
+        script: &mut Vec<(Value, Value)>,
+        focus_ids: &[&str],
+        detail_pairs: Value,
+        geometry: Value,
+        contacts: Value,
+    ) {
+        script.push((
+            json!({"kind":"contact-graph","tolerance":0.0,"nearGap":0.05}),
+            contacts,
+        ));
+        let mut geometry_query = Map::new();
+        geometry_query.insert("kind".to_owned(), json!("geometry"));
+        geometry_query.insert("surfaceNodeIds".to_owned(), json!(focus_ids));
+        if detail_pairs.as_array().is_some_and(|pairs| !pairs.is_empty()) {
+            geometry_query.insert("detailPairs".to_owned(), detail_pairs.clone());
+        }
+        script.push((Value::Object(geometry_query), geometry));
+        script.push((
+            json!({"kind":"materials"}),
+            fixture("review-model-materials.json"),
+        ));
+        script.push((
+            json!({"kind":"parts","fields":[]}),
+            fixture("review-model-parts.json"),
+        ));
+    }
+
+    #[tokio::test]
+    async fn focus_detail_overhang_and_coplanar_candidate_are_bounded_non_defect_findings() {
+        let mut script = vec![
+            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+        ];
+        for id in ["part-post", "part-cap", "part-base"] {
+            script.push((
+                json!({"kind":"spatial","nodeId":id}),
+                spatial_fixture(id),
+            ));
+        }
+        script.push((
+            json!({"kind":"intersections"}),
+            fixture("review-model-intersections-empty.json"),
+        ));
+        script.push((
+            json!({"kind":"intersections","nodeIds":["part-post","part-cap","part-base"]}),
+            fixture("review-model-intersections-empty.json"),
+        ));
+        focus_add_queries(
+            &mut script,
+            &["part-post", "part-cap", "part-base"],
+            json!([{"detailId":"part-post","supportId":"part-base"}]),
+            geometry_with_surface(fixture("review-model-surface-overhang.json")),
+            fixture("review-model-contact-correct.json"),
+        );
+        let transport = Arc::new(MockTransport::with_script(script));
+        let (result, transport) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "focusIds": ["part-post", "part-cap"],
+                "detailPairs": [{"detailId":"part-post","supportId":"part-base"}]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result);
+        assert_eq!(value["facts"]["focus"]["requested"], true);
+        assert_eq!(
+            value["facts"]["focus"]["focusedPartIds"],
+            json!(["part-post", "part-cap", "part-base"])
+        );
+        assert_eq!(
+            value["facts"]["focus"]["sampling"]["focusReadBeforeGeneral"],
+            true
+        );
+        assert_eq!(
+            value["facts"]["focus"]["sampling"]["totalSampledPartCount"],
+            3
+        );
+        let nodes = value["facts"]["focus"]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0]["id"], "part-post");
+        assert_eq!(nodes[0]["spatial"]["status"], "measured");
+        assert_eq!(nodes[0]["intersections"]["status"], "measured");
+        assert_eq!(nodes[0]["contact"]["status"], "measured");
+        assert_eq!(nodes[0]["geometry"]["status"], "measured");
+        assert_eq!(
+            value["facts"]["geometry"]["surfaceEvidence"]["detailPairs"][0]
+                ["overhang"]["max"],
+            0.25
+        );
+        let findings = value["facts"]["focus"]["candidates"].as_array().unwrap();
+        assert!(findings.is_empty());
+
+        let texts = text_blocks(&result);
+        assert_eq!(texts.len(), 1);
+        let text = &texts[0];
+        assert!(text.len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(summary["coverage"]["focus"]["ids"], 3);
+        assert_eq!(summary["coverage"]["focus"]["spatialMeasured"], 3);
+        assert_eq!(summary["coverage"]["focus"]["partial"], 0);
+        assert_eq!(summary["focus"].as_array().unwrap().len(), 3);
+        assert_eq!(summary["omittedFocus"], 0);
+        let codes: Vec<&str> = summary["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|finding| finding["code"].as_str())
+            .collect();
+        assert_eq!(codes, vec!["detail-overhang", "near-coplanar-pair"]);
+        let overhang = &summary["findings"][0];
+        assert_eq!(overhang["evidence"], "measured");
+        assert_eq!(overhang["defectClaim"], false);
+        assert_eq!(overhang["affectedIds"], json!(["part-post", "part-base"]));
+        assert_eq!(overhang["overhang"]["max"], 0.25);
+        assert_eq!(overhang["tolerance"], 0.001);
+        let coplanar = &summary["findings"][1];
+        assert_eq!(coplanar["evidence"], "candidate");
+        assert_eq!(coplanar["warning"], true);
+        assert_eq!(coplanar["defectClaim"], false);
+        assert_eq!(coplanar["planeDistance"], 0.0004);
+        assert_eq!(coplanar["tolerance"], 0.001);
+        assert_eq!(coplanar["angleToleranceDegrees"], 5.0);
+        let limitations = summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("bounds alone never prove a defect"));
+        assert!(limitations.contains("not defect proof"));
+        assert!(!summary["next"].as_array().unwrap().is_empty());
+        assert_eq!(transport.queries.lock().unwrap().len(), 10);
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn focus_detail_gap_reports_measured_separation_without_defect_claim() {
+        let mut surface = fixture("review-model-surface-overhang.json");
+        surface["detailPairs"][0]["withinSupport"] = json!(true);
+        surface["detailPairs"][0]["overhang"] = json!({
+            "u": 0.0,
+            "v": 0.0,
+            "max": 0.0,
+            "sides": {"uMin":0.0,"uMax":0.0,"vMin":0.0,"vMax":0.0}
+        });
+        surface["detailPairs"][0]["detailPlaneDistance"] = json!({"min":0.05,"max":1.05});
+        surface["coplanar"] = json!({
+            "candidates": [],
+            "totalCandidateCount": 0,
+            "candidatesTruncated": false,
+            "maxCandidates": 32
+        });
+        let mut script = vec![
+            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+        ];
+        for id in ["part-post", "part-base"] {
+            script.push((
+                json!({"kind":"spatial","nodeId":id}),
+                spatial_fixture(id),
+            ));
+        }
+        script.push((
+            json!({"kind":"intersections"}),
+            fixture("review-model-intersections-empty.json"),
+        ));
+        script.push((
+            json!({"kind":"intersections","nodeIds":["part-post","part-base"]}),
+            fixture("review-model-intersections-empty.json"),
+        ));
+        focus_add_queries(
+            &mut script,
+            &["part-post", "part-base"],
+            json!([{"detailId":"part-post","supportId":"part-base"}]),
+            geometry_with_surface(surface),
+            fixture("review-model-contact-correct.json"),
+        );
+        script.push((
+            json!({"kind":"spatial","nodeId":"part-cap"}),
+            spatial_fixture("part-cap"),
+        ));
+        let transport = Arc::new(MockTransport::with_script(script));
+        let (result, _) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "detailPairs": [{"detailId":"part-post","supportId":"part-base"}]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let text = &text_blocks(&result)[0];
+        assert!(text.len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(text).unwrap();
+        let findings = summary["findings"].as_array().unwrap();
+        let gap = findings
+            .iter()
+            .find(|finding| finding["code"] == "detail-gap")
+            .expect("detail gap finding");
+        assert_eq!(gap["evidence"], "measured");
+        assert_eq!(gap["defectClaim"], false);
+        assert_eq!(gap["gap"], 0.05);
+        assert_eq!(gap["affectedIds"], json!(["part-post", "part-base"]));
+        assert!(!findings
+            .iter()
+            .any(|finding| finding["code"] == "detail-overhang"));
+        assert!(!findings
+            .iter()
+            .any(|finding| finding["code"] == "near-coplanar-pair"));
+    }
+
+    #[tokio::test]
+    async fn intentional_overlap_is_a_measured_fact_not_a_defect_claim() {
+        let mut surface = fixture("review-model-surface-overhang.json");
+        surface["detailPairs"][0]["withinSupport"] = json!(true);
+        surface["detailPairs"][0]["overhang"] = json!({
+            "u": 0.0,
+            "v": 0.0,
+            "max": 0.0,
+            "sides": {"uMin":0.0,"uMax":0.0,"vMin":0.0,"vMax":0.0}
+        });
+        surface["detailPairs"][0]["detailPlaneDistance"] =
+            json!({"min":-0.05,"max":0.25});
+        surface["coplanar"] = json!({
+            "candidates": [],
+            "totalCandidateCount": 0,
+            "candidatesTruncated": false,
+            "maxCandidates": 32
+        });
+        let mut overlap = fixture("review-model-intersections-overlap.json");
+        overlap["items"][0]["pairIds"] = json!(["part-post", "part-base"]);
+        overlap["items"][0]["pairId"] = json!("part-post::part-base");
+        overlap["items"][0]["partIds"] = json!(["part-post", "part-base"]);
+        let mut surface_fixture = surface;
+        surface_fixture["detailPairs"][0]["supportId"] = json!("part-cap");
+        // Keep the requested pair ordering: detail part-post, support part-cap.
+        let mut script = vec![
+            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+        ];
+        for id in ["part-post", "part-cap"] {
+            script.push((
+                json!({"kind":"spatial","nodeId":id}),
+                spatial_fixture(id),
+            ));
+        }
+        script.push((json!({"kind":"intersections"}), overlap.clone()));
+        script.push((
+            json!({"kind":"intersections","nodeIds":["part-post","part-cap"]}),
+            overlap,
+        ));
+        focus_add_queries(
+            &mut script,
+            &["part-post", "part-cap"],
+            json!([{"detailId":"part-post","supportId":"part-cap"}]),
+            geometry_with_surface(surface_fixture),
+            fixture("review-model-contact-overlap.json"),
+        );
+        script.push((
+            json!({"kind":"spatial","nodeId":"part-base"}),
+            spatial_fixture("part-base"),
+        ));
+        let transport = Arc::new(MockTransport::with_script(script));
+        let (result, _) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "focusIds": ["part-post", "part-cap"],
+                "detailPairs": [{"detailId":"part-post","supportId":"part-cap"}]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result);
+        assert_eq!(
+            value["facts"]["geometry"]["surfaceEvidence"]["detailPairs"][0]
+                ["withinSupport"],
+            true
+        );
+        let summary: Value = serde_json::from_str(&text_blocks(&result)[0]).unwrap();
+        let findings = summary["findings"].as_array().unwrap();
+        let intersection = findings
+            .iter()
+            .find(|finding| finding["code"] == "confirmed-intersection")
+            .expect("measured intersection");
+        assert_eq!(intersection["evidence"], "measured");
+        assert_eq!(intersection["defectClaim"], false);
+        assert!(intersection["note"]
+            .as_str()
+            .unwrap()
+            .contains("no defect is claimed"));
+        assert!(!findings
+            .iter()
+            .any(|finding| finding["code"] == "detail-overhang"));
+        assert!(!findings
+            .iter()
+            .any(|finding| finding["code"] == "near-coplanar-pair"));
+    }
+
+    #[tokio::test]
+    async fn truncated_119_part_review_covers_focus_beyond_32_and_never_labels_it_isolated() {
+        let mut summary = fixture("review-model-summary.json");
+        summary["totals"]["partCount"] = json!(119);
+        summary["totals"]["faceCount"] = json!(714);
+        let mut contact = fixture("review-model-contact-floating.json");
+        contact["measurements"]["scopedPartCount"] = json!(119);
+        contact["measurements"]["contactPairCount"] = json!(0);
+        contact["measurements"]["isolatedPartCount"] = json!(119);
+        contact["measurements"]["componentCount"] = json!(119);
+        contact["search"] = json!({
+            "pairChecksPerformed": 512,
+            "triangleChecksPerformed": 250_000,
+            "pairCheckBudget": 512,
+            "triangleCheckBudget": 250_000,
+            "truncated": true,
+            "incompleteReason": "pair-budget"
+        });
+        contact["pairs"] = json!([]);
+        contact["isolatedPartIds"] = json!(["part-118"]);
+        contact["totalComponentCount"] = json!(119);
+        let mut geometry = fixture("review-model-geometry.json");
+        geometry["totals"]["partCount"] = json!(119);
+        geometry["searchTruncated"] = json!(true);
+        geometry["pairChecksPerformed"] = json!(512);
+        geometry["totalCandidateCount"] = json!(1);
+        geometry["candidates"] = json!([{
+            "kind": "enclosed-part",
+            "partId": "part-118",
+            "containerPartId": "part-000",
+            "containment": "sphere-in-aabb",
+            "confidence": "likely",
+            "possiblyVisibleRisk": false,
+            "evidence": {
+                "partAabb": {"min":[-0.2,-0.2,-0.2],"max":[0.2,0.2,0.2]},
+                "containerAabb": {"min":[-1,-1,-1],"max":[1,1,1]},
+                "intersectingPartIds": [],
+                "volumeRatio": 0.008,
+                "potentialSavingsTriangles": 12,
+                "triangleCount": 12,
+                "underAnimatedAncestor": false
+            }
+        }]);
+        let mut surface = fixture("review-model-surface-overhang.json");
+        surface["detailPairs"] = json!([]);
+        surface["coplanar"] = json!({
+            "candidates": [],
+            "totalCandidateCount": 0,
+            "candidatesTruncated": false,
+            "maxCandidates": 32
+        });
+        surface["search"]["facesScanned"] = json!(512);
+        surface["search"]["facePairsChecked"] = json!(50_000);
+        surface["search"]["truncated"] = json!(true);
+        surface["search"]["incompleteReason"] = json!("face-pair-budget");
+        geometry["surfaceEvidence"] = surface;
+
+        let mut script = vec![
+            (json!({"kind":"summary"}), summary),
+            (
+                json!({"kind":"spatial","nodeId":"part-118"}),
+                spatial_fixture("part-118"),
+            ),
+            (
+                json!({"kind":"intersections"}),
+                fixture("review-model-intersections-empty.json"),
+            ),
+            (
+                json!({"kind":"intersections","nodeIds":["part-118"]}),
+                fixture("review-model-intersections-empty.json"),
+            ),
+            (
+                json!({"kind":"contact-graph","tolerance":0.0,"nearGap":0.05}),
+                contact,
+            ),
+            (
+                json!({"kind":"geometry","surfaceNodeIds":["part-118"]}),
+                geometry,
+            ),
+            (
+                json!({"kind":"materials"}),
+                fixture("review-model-materials.json"),
+            ),
+        ];
+        let mut parts = fixture("review-model-parts.json");
+        parts["items"] = json!((0..32)
+            .map(|index| json!({"id": format!("part-{index:03}")}))
+            .collect::<Vec<_>>());
+        parts["nextCursor"] = json!({"revision": 7, "offset": 32});
+        script.push((json!({"kind":"parts","fields":[]}), parts));
+        // Focused part-118 is read before general sampling (slots 31), so the
+        // first 31 of 32 general ids are measured; part-031 is beyond budget.
+        for index in 0..31 {
+            let id = format!("part-{index:03}");
+            script.push((
+                json!({"kind":"spatial","nodeId":id}),
+                spatial_fixture(&id),
+            ));
+        }
+        let transport = Arc::new(MockTransport::with_script(script));
+        let (result, transport) = run_review(
+            transport,
+            json!({"baseRevision": 7, "focusIds": ["part-118"]}),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result);
+        let focus_node = &value["facts"]["focus"]["nodes"][0];
+        assert_eq!(focus_node["id"], "part-118");
+        assert_eq!(focus_node["spatial"]["status"], "measured");
+        assert_eq!(focus_node["spatial"]["measured"], true);
+        assert_eq!(focus_node["intersections"]["status"], "measured");
+        assert_eq!(focus_node["contact"]["status"], "partial");
+        assert_eq!(focus_node["contact"]["isolationCandidate"], Value::Null);
+        assert_eq!(focus_node["contact"]["listedIsolatedCandidate"], true);
+        assert_eq!(focus_node["geometry"]["status"], "partial");
+        assert_eq!(
+            focus_node["geometry"]["enclosureCandidateIds"],
+            json!(["part-000"])
+        );
+        let reasons = focus_node["reasons"].as_array().unwrap();
+        assert!(reasons.iter().any(|reason| reason == "contact:contact-search-truncated:pair-budget"));
+        assert!(reasons.iter().any(|reason| reason == "geometry:geometry-search-truncated"));
+        assert!(reasons.iter().any(|reason| reason == "geometry:surface-search-truncated:face-pair-budget"));
+        assert_eq!(
+            value["facts"]["focus"]["sampling"]["totalSampledPartCount"],
+            32
+        );
+        assert_eq!(
+            value["facts"]["focus"]["sampling"]["generalSamplePartIds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            31
+        );
+
+        let text = &text_blocks(&result)[0];
+        assert!(text.len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary_value: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(summary_value["coverage"]["spatial"], json!([32, 119]));
+        assert_eq!(summary_value["coverage"]["spatialComplete"], false);
+        assert_eq!(summary_value["coverage"]["focus"]["ids"], 1);
+        assert_eq!(summary_value["coverage"]["focus"]["spatialMeasured"], 1);
+        assert_eq!(summary_value["coverage"]["focus"]["partial"], 1);
+        let focus_rows = summary_value["focus"].as_array().unwrap();
+        assert_eq!(focus_rows[0]["id"], "part-118");
+        assert_eq!(focus_rows[0]["spatial"], "measured");
+        assert_eq!(focus_rows[0]["contact"], "partial");
+        assert_eq!(focus_rows[0]["geometry"], "partial");
+        let incomplete = summary_value["incomplete"].as_array().unwrap();
+        assert!(incomplete.iter().any(|entry| {
+            entry["check"] == "spatial"
+                && entry["reason"] == "part-budget"
+                && entry["measuredPartCount"] == 32
+                && entry["totalPartCount"] == 119
+        }));
+        assert!(incomplete.iter().any(|entry| {
+            entry["check"] == "focus-geometry"
+                && entry["reason"] == "surface-search-truncated"
+                && entry["facePairsChecked"] == 50_000
+                && entry["facePairBudget"] == 50_000
+        }));
+        let findings = summary_value["findings"].as_array().unwrap();
+        let enclosure = findings
+            .iter()
+            .find(|finding| finding["code"] == "possible-enclosure")
+            .expect("enclosure candidate");
+        assert_eq!(enclosure["evidence"], "candidate");
+        assert_eq!(enclosure["defectClaim"], false);
+        assert_eq!(enclosure["affectedIds"], json!(["part-118", "part-000"]));
+        let isolation = findings
+            .iter()
+            .find(|finding| finding["code"] == "possible-isolation")
+            .expect("truncated search isolation candidate");
+        assert_eq!(isolation["certainty"], "unverified");
+        assert_eq!(isolation["defectClaim"], false);
+        assert!(isolation["limitedBy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason == "contact"));
+        let limitations = summary_value["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("focused contact coverage is partial"));
+        assert!(limitations.contains("focused surface geometry checks incomplete"));
+        assert!(limitations.contains("unchecked focus candidates are not called defect-free"));
+        assert!(!text.contains("definitely isolated"));
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn bounded_focus_review_keeps_focus_coverage_and_omits_low_ranked_findings() {
+        let long_a = "零件-长标识-αβγδε-外挂-001".to_owned();
+        let long_b = "零件-长标识-δΩθλμ-支撑-002".to_owned();
+        let mut surface = fixture("review-model-surface-overhang.json");
+        surface["detailPairs"][0]["detailId"] = json!(long_a);
+        surface["detailPairs"][0]["supportId"] = json!(long_b);
+        surface["coplanar"]["candidates"] = json!([]);
+        surface["coplanar"]["totalCandidateCount"] = json!(0);
+        let mut intersections = fixture("review-model-intersections-empty.json");
+        intersections["items"] = json!((0..20)
+            .map(|index| json!({
+                "pairId": format!("{long_a}::pair-{index:02}"),
+                "partIds": [long_a, format!("pair-{index:02}")],
+                "status": "intersecting",
+                "aabbOverlap": true,
+                "triangleIntersections": index + 1,
+                "point": {"x":0.0,"y":1.0,"z":0.0},
+                "penetration": {"axis":"y","depth":0.01}
+            }))
+            .collect::<Vec<_>>());
+        let mut parts = fixture("review-model-parts.json");
+        parts["items"] = json!([
+            {"id": long_a},
+            {"id": long_b},
+            {"id": "part-extra"}
+        ]);
+        let mut script = vec![
+            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+        ];
+        for id in [long_a.as_str(), long_b.as_str()] {
+            script.push((
+                json!({"kind":"spatial","nodeId":id}),
+                spatial_fixture(id),
+            ));
+        }
+        script.push((json!({"kind":"intersections"}), intersections));
+        script.push((
+            json!({"kind":"intersections","nodeIds":[long_a, long_b]}),
+            fixture("review-model-intersections-empty.json"),
+        ));
+        focus_add_queries(
+            &mut script,
+            &[long_a.as_str(), long_b.as_str()],
+            json!([{"detailId":long_a,"supportId":long_b}]),
+            geometry_with_surface(surface),
+            fixture("review-model-contact-correct.json"),
+        );
+        // parts fixture overridden inside focus_add_queries; replace response.
+        let last = script.len() - 1;
+        script[last].1 = parts;
+        script.push((
+            json!({"kind":"spatial","nodeId":"part-extra"}),
+            spatial_fixture("part-extra"),
+        ));
+        let transport = Arc::new(MockTransport::with_script(script));
+        let (result, _) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "focusIds": [long_a, long_b],
+                "detailPairs": [{"detailId":long_a,"supportId":long_b}]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let texts = text_blocks(&result);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(&texts[0]).unwrap();
+        assert!(summary["omittedFindings"].as_u64().unwrap() > 0);
+        assert_eq!(summary["coverage"]["focus"]["ids"], 2);
+        assert_eq!(summary["focus"].as_array().unwrap().len(), 2);
+        assert!(summary["focus"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == long_a));
+        assert!(!summary["next"].as_array().unwrap().is_empty());
+        assert!(summary["findings"].as_array().unwrap().iter().all(|finding| {
+            finding["affectedIds"]
+                .as_array()
+                .map(|ids| ids.iter().all(Value::is_string))
+                .unwrap_or(true)
+        }));
+        assert_eq!(result.content.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_focus_and_detail_pair_requests_reject_before_transport() {
+        let transport = Arc::new(MockTransport::with_script(Vec::new()));
+        let invalid = vec![
+            json!({"baseRevision":7,"focusIds":"part-a"}),
+            json!({"baseRevision":7,"focusIds":[]}),
+            json!({"baseRevision":7,"focusIds":[""]}),
+            json!({"baseRevision":7,"focusIds":["part-a","part-a"]}),
+            json!({"baseRevision":7,"focusIds":(0..17).map(|i| format!("p-{i}")).collect::<Vec<_>>()}),
+            json!({"baseRevision":7,"detailPairs":{"detailId":"a","supportId":"b"}}),
+            json!({"baseRevision":7,"detailPairs":[]}),
+            json!({"baseRevision":7,"detailPairs":[{"detailId":"a"}]}),
+            json!({"baseRevision":7,"detailPairs":[{"detailId":"a","supportId":"a"}]}),
+            json!({"baseRevision":7,"detailPairs":[{"detailId":"a","supportId":"b","extra":1}]}),
+            json!({"baseRevision":7,"detailPairs":[{"detailId":"a","supportId":"b"},{"detailId":"a","supportId":"b"}]}),
+            json!({"baseRevision":7,"detailPairs":(0..17).map(|i| json!({"detailId":format!("d-{i}"),"supportId":format!("s-{i}")})).collect::<Vec<_>>()}),
+        ];
+        for arguments in invalid {
+            let (result, _) = run_review(transport.clone(), arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            assert_eq!(
+                structured(&result)["code"],
+                "invalid-arguments",
+                "{arguments}"
+            );
+        }
+        assert!(transport.queries.lock().unwrap().is_empty());
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn focus_stale_geometry_evidence_and_non_part_focus_abort_atomically() {
+        let mut geometry = fixture("review-model-geometry.json");
+        geometry["revision"] = json!(8);
+        geometry["surfaceEvidence"] = fixture("review-model-surface-overhang.json");
+        let script = vec![
+            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+            (
+                json!({"kind":"spatial","nodeId":"part-post"}),
+                spatial_fixture("part-post"),
+            ),
+            (
+                json!({"kind":"spatial","nodeId":"part-base"}),
+                spatial_fixture("part-base"),
+            ),
+            (
+                json!({"kind":"intersections"}),
+                fixture("review-model-intersections-empty.json"),
+            ),
+            (
+                json!({"kind":"intersections","nodeIds":["part-post","part-base"]}),
+                fixture("review-model-intersections-empty.json"),
+            ),
+            (
+                json!({"kind":"contact-graph","tolerance":0.0,"nearGap":0.05}),
+                fixture("review-model-contact-correct.json"),
+            ),
+            (
+                json!({
+                    "kind":"geometry",
+                    "surfaceNodeIds":["part-post","part-base"],
+                    "detailPairs":[{"detailId":"part-post","supportId":"part-base"}]
+                }),
+                geometry,
+            ),
+        ];
+        let transport = Arc::new(MockTransport::with_script(script));
+        let (result, transport) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "focusIds": ["part-post"],
+                "detailPairs": [{"detailId":"part-post","supportId":"part-base"}]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result)["code"], "stale-revision");
+        assert_no_apply(&transport);
+
+        let mut group_spatial = spatial_fixture("group-root");
+        group_spatial["nodeKind"] = json!("group");
+        let transport = Arc::new(MockTransport::with_script(vec![
+            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+            (
+                json!({"kind":"spatial","nodeId":"group-root"}),
+                group_spatial,
+            ),
+        ]));
+        let (result, _) = run_review(
+            transport.clone(),
+            json!({"baseRevision": 7, "focusIds": ["group-root"]}),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result)["code"], "invalid-arguments");
+        assert_eq!(
+            structured(&result)["message"],
+            "review_model focusIds/detailPairs must name stored part ids; \"group-root\" is not a part."
+        );
         assert_no_apply(&transport);
     }
 }

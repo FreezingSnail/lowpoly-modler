@@ -3493,6 +3493,78 @@ fn compact_review_model_visibility_hidden_and_restored_over_stdio_is_text_only()
 }
 
 #[test]
+fn compact_review_model_focus_and_detail_pairs_over_stdio_are_bounded_and_caveated() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-review-model-focus.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let result = client.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": 7,
+            "focusIds": ["part-post"],
+            "detailPairs": [{
+                "detailId": "part-post",
+                "supportId": "part-base"
+            }]
+        }),
+    );
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+    assert_eq!(result["content"][0]["type"], "text");
+    let summary = bounded_review_summary(&result);
+    assert_eq!(summary["revision"], 7);
+    assert_eq!(summary["coverage"]["focus"]["ids"], 2);
+    assert_eq!(summary["coverage"]["focus"]["spatialMeasured"], 2);
+    assert_eq!(summary["coverage"]["focus"]["partial"], 0);
+    assert_eq!(summary["focus"].as_array().unwrap().len(), 2);
+    assert_eq!(summary["omittedFocus"], 0);
+    let codes: Vec<&str> = summary["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["code"].as_str())
+        .collect();
+    assert_eq!(codes, vec!["detail-overhang", "near-coplanar-pair"]);
+    assert_eq!(summary["findings"][0]["evidence"], "measured");
+    assert_eq!(summary["findings"][0]["defectClaim"], false);
+    assert_eq!(summary["findings"][0]["overhang"]["max"], 0.25);
+    assert_eq!(summary["findings"][0]["tolerance"], 0.001);
+    assert_eq!(summary["findings"][1]["evidence"], "candidate");
+    assert_eq!(summary["findings"][1]["warning"], true);
+    assert_eq!(summary["findings"][1]["defectClaim"], false);
+    assert_eq!(summary["findings"][1]["angleToleranceDegrees"], 5.0);
+    let limitations = summary["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(limitations.contains("bounds alone never prove a defect"));
+    assert!(!summary["next"].as_array().unwrap().is_empty());
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["facts"]["focus"]["requested"], true);
+    assert_eq!(
+        structured["facts"]["focus"]["sampling"]["focusReadBeforeGeneral"],
+        true
+    );
+    assert_eq!(
+        structured["facts"]["geometry"]["surfaceEvidence"]["search"]["truncated"],
+        false
+    );
+    assert_eq!(structured["readOnly"], true);
+    assert!(result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|block| block["type"] == "text"));
+    client.finish();
+}
+
+#[test]
 fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
     // Unconfigured full and compact catalogs keep their exact tool lists,
     // fingerprints and instructions.
@@ -4023,12 +4095,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 18_032);
-    assert_eq!(tools_bytes["blockout"], 34_523);
-    assert_eq!(tools_bytes["geometry"], 45_174);
-    assert_eq!(tools_bytes["surface"], 27_977);
-    assert_eq!(tools_bytes["animation"], 19_878);
-    assert_eq!(tools_bytes["reviewer"], 16_285);
+    assert_eq!(tools_bytes["director"], 19_035);
+    assert_eq!(tools_bytes["blockout"], 35_526);
+    assert_eq!(tools_bytes["geometry"], 46_177);
+    assert_eq!(tools_bytes["surface"], 28_980);
+    assert_eq!(tools_bytes["animation"], 20_881);
+    assert_eq!(tools_bytes["reviewer"], 17_288);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),

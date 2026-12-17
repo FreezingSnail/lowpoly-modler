@@ -254,6 +254,16 @@
       }
     },
     {
+      "name": "geometry-surface-evidence",
+      "query": {
+        "kind": "geometry",
+        "surfaceNodeIds": ["part-sign", "part-wall"],
+        "detailPairs": [{ "detailId": "part-sign", "supportId": "part-wall" }],
+        "surfaceTolerance": 0.001,
+        "surfaceAngleToleranceDegrees": 5
+      }
+    },
+    {
       "name": "export-budget-whole-scene",
       "query": { "kind": "export-budget" }
     },
@@ -1299,6 +1309,30 @@
       "query": {
         "kind": "geometry",
         "cursor": { "revision": 7, "offset": 0 }
+      }
+    },
+    {
+      "name": "geometry-detail-pair-same-part",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "geometry",
+        "detailPairs": [{ "detailId": "part-sign", "supportId": "part-sign" }]
+      }
+    },
+    {
+      "name": "geometry-surface-node-duplicate",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "geometry",
+        "surfaceNodeIds": ["part-sign", "part-sign"]
+      }
+    },
+    {
+      "name": "geometry-surface-tolerance-without-target",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "geometry",
+        "surfaceTolerance": 0.01
       }
     },
     {

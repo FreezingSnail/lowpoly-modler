@@ -5246,6 +5246,99 @@ export const GEOMETRY_RANK_BY_VALUES: readonly GeometryRankBy[] = [
   'vertices',
 ]
 
+/** Maximum explicit part ids scanned for possible near-coplanar faces. */
+export const MAX_SURFACE_NODES = 32
+/** Maximum explicit detail/support pairs measured in their support plane. */
+export const MAX_SURFACE_DETAIL_PAIRS = 16
+/** Maximum mesh faces measured per part by surface evidence. */
+export const MAX_SURFACE_FACES_PER_PART = 512
+/** Maximum face-pair comparisons examined by surface evidence. */
+export const MAX_SURFACE_FACE_PAIR_CHECKS = 50_000
+/** Maximum near-coplanar candidate rows returned by surface evidence. */
+export const MAX_SURFACE_COPLANAR_CANDIDATES = 32
+/** Default plane-distance and overhang tolerance in meters. */
+export const DEFAULT_SURFACE_TOLERANCE = 0.001
+/** Maximum accepted plane-distance/overhang tolerance in meters. */
+export const MAX_SURFACE_TOLERANCE = 1000
+/** Default normal parallel-deviation tolerance in degrees. */
+export const DEFAULT_SURFACE_ANGLE_TOLERANCE_DEGREES = 5
+/** Maximum accepted normal parallel-deviation tolerance in degrees. */
+export const MAX_SURFACE_ANGLE_TOLERANCE_DEGREES = 90
+
+/** One explicit detail-to-support part pair measured in the support plane. */
+export interface GeometryDetailPairQuery {
+  /** Exact stored detail part id. */
+  detailId: string
+  /** Exact stored support part id; must differ from detailId. */
+  supportId: string
+}
+
+/** One projected span measurement of a detail against its support face plane. */
+export interface GeometryDetailPairMeasurement {
+  detailId: string
+  supportId: string
+  status: 'measured' | 'no-support-face' | 'unmeasurable'
+  reason: string | null
+  supportFaceId: string | null
+  supportNormal: Vec3 | null
+  supportPlaneOffset: number | null
+  detailSpan: { u: [number, number]; v: [number, number] } | null
+  supportSpan: { u: [number, number]; v: [number, number] } | null
+  overhang: {
+    u: number
+    v: number
+    max: number
+    sides: { uMin: number; uMax: number; vMin: number; vMax: number }
+  } | null
+  detailPlaneDistance: { min: number; max: number } | null
+  withinSupport: boolean | null
+  tolerance: number
+  detailVertexCount: number
+  supportVertexCount: number
+  facesTruncated: boolean
+}
+
+/** A possible near-coplanar face pair candidate (never defect proof). */
+export interface GeometryCoplanarCandidate {
+  partIds: [string, string]
+  faceIds: [string, string]
+  normalAngleDegrees: number
+  parallelDeviationDegrees: number
+  planeDistance: number
+  overlapArea: number
+  tolerance: number
+  angleToleranceDegrees: number
+  candidate: true
+  defectClaim: false
+}
+
+/** Search-budget accounting for geometry surface evidence. */
+export interface GeometrySurfaceSearch {
+  partsScanned: number
+  facesScanned: number
+  maxFacesPerPart: number
+  facePairsChecked: number
+  facePairBudget: number
+  truncated: boolean
+  incompleteReason: 'face-pair-budget' | 'face-limit' | null
+  truncatedFacePartIds: string[]
+}
+
+/** Rest-pose measured surface evidence returned only when requested. */
+export interface GeometrySurfaceEvidence {
+  pose: 'rest'
+  tolerance: number
+  angleToleranceDegrees: number
+  detailPairs: GeometryDetailPairMeasurement[]
+  coplanar: {
+    candidates: GeometryCoplanarCandidate[]
+    totalCandidateCount: number
+    candidatesTruncated: boolean
+    maxCandidates: number
+  }
+  search: GeometrySurfaceSearch
+}
+
 /**
  * Ranked geometry budgets and redundant-mesh candidates for one scope,
  * without reading face/vertex rows for unrelated parts. Scope resolution
@@ -5267,6 +5360,14 @@ export interface GeometryInspectionQuery {
   includeDescendants?: boolean
   /** Per-part ranking metric, descending; ties keep document order. Defaults to `'triangles'`. */
   rankBy?: GeometryRankBy
+  /** Optional 1-32 distinct stored part ids scanned for possible near-coplanar faces. */
+  surfaceNodeIds?: string[]
+  /** Optional 1-16 explicit detail/support part pairs measured in the support plane. */
+  detailPairs?: GeometryDetailPairQuery[]
+  /** Optional surface plane/overhang tolerance in meters (default 0.001). */
+  surfaceTolerance?: number
+  /** Optional normal parallel-deviation tolerance in degrees (default 5). */
+  surfaceAngleToleranceDegrees?: number
   cursor?: SceneInspectionCursor
 }
 
@@ -5603,6 +5704,8 @@ export interface GeometryInspectionResult {
   pairChecksPerformed: number
   /** True when the enclosed search stopped at the pair budget. */
   searchTruncated: boolean
+  /** Present only when surfaceNodeIds or detailPairs were requested. */
+  surfaceEvidence?: GeometrySurfaceEvidence
   nextCursor: SceneInspectionCursor | null
 }
 
@@ -23551,7 +23654,198 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'geometry': {
-      validateScopedInspectionQuery(value, null, issues, ['rankBy'])
+      validateScopedInspectionQuery(value, null, issues, [
+        'rankBy',
+        'surfaceNodeIds',
+        'detailPairs',
+        'surfaceTolerance',
+        'surfaceAngleToleranceDegrees',
+      ])
+      if ('surfaceNodeIds' in value) {
+        if (!Array.isArray(value.surfaceNodeIds)) {
+          issues.push(
+            inspectionQueryIssue(
+              'surfaceNodeIds',
+              'surfaceNodeIds',
+              'expected an array of stored part id strings',
+            ),
+          )
+        } else if (
+          value.surfaceNodeIds.length < 1
+          || value.surfaceNodeIds.length > MAX_SURFACE_NODES
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'surfaceNodeIds',
+              'surfaceNodeIds',
+              `expected 1 to ${MAX_SURFACE_NODES} stored part ids`,
+            ),
+          )
+        } else {
+          const seen = new Set<string>()
+          value.surfaceNodeIds.forEach((nodeId, index) => {
+            validateInspectionReference(
+              nodeId,
+              `surfaceNodeIds[${index}]`,
+              'surfaceNodeIds',
+              issues,
+            )
+            if (typeof nodeId === 'string') {
+              if (seen.has(nodeId)) {
+                issues.push(
+                  inspectionQueryIssue(
+                    `surfaceNodeIds[${index}]`,
+                    'surfaceNodeIds',
+                    `duplicate surface node id "${nodeId}"`,
+                  ),
+                )
+              }
+              seen.add(nodeId)
+            }
+          })
+        }
+      }
+      if ('detailPairs' in value) {
+        if (!Array.isArray(value.detailPairs)) {
+          issues.push(
+            inspectionQueryIssue(
+              'detailPairs',
+              'detailPairs',
+              'expected an array of {detailId,supportId} objects',
+            ),
+          )
+        } else if (
+          value.detailPairs.length < 1
+          || value.detailPairs.length > MAX_SURFACE_DETAIL_PAIRS
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'detailPairs',
+              'detailPairs',
+              `expected 1 to ${MAX_SURFACE_DETAIL_PAIRS} detail pairs`,
+            ),
+          )
+        } else {
+          const seen = new Set<string>()
+          value.detailPairs.forEach((pair, index) => {
+            if (!isRecord(pair)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `detailPairs[${index}]`,
+                  'detailPairs',
+                  'expected a {detailId,supportId} object',
+                ),
+              )
+              return
+            }
+            for (const field of Object.keys(pair)) {
+              if (!['detailId', 'supportId'].includes(field)) {
+                issues.push(
+                  inspectionQueryIssue(
+                    `detailPairs[${index}].${field}`,
+                    'detailPairs',
+                    `unknown detail pair field "${field}"`,
+                  ),
+                )
+              }
+            }
+            if (!('detailId' in pair)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `detailPairs[${index}].detailId`,
+                  'detailPairs',
+                  'missing detailId',
+                ),
+              )
+            } else {
+              validateInspectionReference(
+                pair.detailId,
+                `detailPairs[${index}].detailId`,
+                'detailPairs',
+                issues,
+              )
+            }
+            if (!('supportId' in pair)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `detailPairs[${index}].supportId`,
+                  'detailPairs',
+                  'missing supportId',
+                ),
+              )
+            } else {
+              validateInspectionReference(
+                pair.supportId,
+                `detailPairs[${index}].supportId`,
+                'detailPairs',
+                issues,
+              )
+            }
+            if (
+              typeof pair.detailId === 'string'
+              && typeof pair.supportId === 'string'
+              && pair.detailId === pair.supportId
+            ) {
+              issues.push(
+                inspectionQueryIssue(
+                  `detailPairs[${index}].supportId`,
+                  'detailPairs',
+                  'detailId and supportId must differ',
+                ),
+              )
+            }
+            if (
+              typeof pair.detailId === 'string'
+              && typeof pair.supportId === 'string'
+            ) {
+              const key = `${pair.detailId}\u0000${pair.supportId}`
+              if (seen.has(key)) {
+                issues.push(
+                  inspectionQueryIssue(
+                    `detailPairs[${index}]`,
+                    'detailPairs',
+                    'duplicate detail pair',
+                  ),
+                )
+              }
+              seen.add(key)
+            }
+          })
+        }
+      }
+      for (const field of [
+        'surfaceTolerance',
+        'surfaceAngleToleranceDegrees',
+      ] as const) {
+        if (!(field in value)) continue
+        const maximum =
+          field === 'surfaceTolerance'
+            ? MAX_SURFACE_TOLERANCE
+            : MAX_SURFACE_ANGLE_TOLERANCE_DEGREES
+        if (
+          typeof value[field] !== 'number'
+          || !Number.isFinite(value[field])
+          || value[field] < 0
+          || value[field] > maximum
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              field,
+              field,
+              `expected a finite number from 0 to ${maximum}`,
+            ),
+          )
+        }
+        if (!('surfaceNodeIds' in value) && !('detailPairs' in value)) {
+          issues.push(
+            inspectionQueryIssue(
+              field,
+              field,
+              `${field} requires surfaceNodeIds or detailPairs`,
+            ),
+          )
+        }
+      }
       if ('rankBy' in value) {
         if (
           typeof value.rankBy !== 'string' ||
@@ -24930,7 +25224,18 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   parts: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
   faces: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
   changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
-  geometry: ['kind', 'groupId', 'partId', 'includeDescendants', 'rankBy', 'cursor'],
+  geometry: [
+    'kind',
+    'groupId',
+    'partId',
+    'includeDescendants',
+    'rankBy',
+    'surfaceNodeIds',
+    'detailPairs',
+    'surfaceTolerance',
+    'surfaceAngleToleranceDegrees',
+    'cursor',
+  ],
   'simplify-preview': [
     'kind',
     'groupId',
@@ -24991,6 +25296,8 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   'maxSurfaces',
   'limit',
   'partIds',
+  'detailId',
+  'supportId',
   'destinationId',
   'command',
   'scope',
@@ -25075,7 +25382,7 @@ export function explainInspectionQueryRejection(
     allowedValues = Object.keys(INSPECTION_QUERY_ALLOWED_FIELDS)
     example = JSON.stringify({ kind: 'summary' })
     reference = modelingReferenceCall({ topic: 'query' })
-    baseGuidance = 'Use a known query kind from the allowed values.'
+    baseGuidance = 'Use a known allowed query kind.'
   } else if (first.field === 'rankBy') {
     allowedValues = [...GEOMETRY_RANK_BY_VALUES]
     example = JSON.stringify({ kind: 'geometry', rankBy: 'triangles' })

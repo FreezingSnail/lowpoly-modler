@@ -348,6 +348,8 @@ describe('generated MCP apply_edits schema', () => {
       openWorldHint: false,
     })
     expect(reviewModel.description.length).toBeLessThanOrEqual(420)
+    expect(reviewModel.description).toContain('focusIds')
+    expect(reviewModel.description).toContain('detailPairs')
     assertNoCombinators(reviewModel.inputSchema, reviewModel.name)
     expect(reviewModel.inputSchema.type).toBe('object')
     expect(reviewModel.inputSchema.additionalProperties).toBe(false)
@@ -362,8 +364,25 @@ describe('generated MCP apply_edits schema', () => {
       'nearGap',
       'target',
       'visibilityChecks',
+      'focusIds',
+      'detailPairs',
     ])
     expect(reviewModel.inputSchema.examples).toEqual([{ baseRevision: 7 }])
+    const reviewProps = object(reviewModel.inputSchema.properties)
+    expect(object(reviewProps.focusIds).maxItems).toBe(16)
+    expect(object(reviewProps.detailPairs).maxItems).toBe(16)
+    expect(
+      object(
+        object(object(object(reviewProps.detailPairs).items).properties)
+          .detailId,
+      ),
+    ).toBeDefined()
+    expect(
+      object(
+        object(object(object(reviewProps.detailPairs).items).properties)
+          .supportId,
+      ),
+    ).toBeDefined()
 
     const createPart = compact.tools.find(
       (tool) => tool.name === 'create_part',

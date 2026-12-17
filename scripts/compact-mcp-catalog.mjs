@@ -1404,6 +1404,34 @@ function reviewModelSchema() {
           },
         },
       },
+      focusIds: stringList({
+        minItems: 1,
+        maxItems: 16,
+        description:
+          'Optional 1-16 distinct stored part ids read before general sampling; focused nodes receive coverage or an explicit incomplete reason instead of being called isolated or defect-free. Unknown or group ids reject.',
+      }),
+      detailPairs: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 16,
+        description:
+          'Optional 1-16 explicit {detailId,supportId} part pairs measured as projected spans in the support face plane; overhang is a measurement (with tolerance), a gap is reported, and bounds alone never prove a defect.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['detailId', 'supportId'],
+          description:
+            'One detail-to-support pair; detailId and supportId must be distinct stored part ids.',
+          properties: {
+            detailId: string({
+              description: 'Exact stored detail part id.',
+            }),
+            supportId: string({
+              description: 'Exact stored support part id.',
+            }),
+          },
+        },
+      },
     },
     examples: [{ baseRevision: 7 }],
   }
@@ -1414,7 +1442,7 @@ function reviewModelToolSchema() {
     review_model: {
       title: 'Review model measurements and findings',
       description:
-        'Read-only revision-pinned review combining bounded spatial, contact-graph, intersections, geometry, materials and parts reads. Text-only by default; includePreview:true adds one render_preview. Optional visibilityChecks measure target pixels in up to 3 saved/preset views (16 ids each, optional clip/frame). Reports dimensions, findings, caveats, affected ids and next actions; never edits or repairs.',
+        'Read-only review combining bounds, contact, intersections, geometry, materials and parts reads. Text-only; includePreview:true adds one preview. visibilityChecks measure <=3 views (16 ids); focusIds prioritize parts with coverage reasons; detailPairs measure span/overhang or near-coplanar candidates (warnings, not defect proof). Reports dimensions, findings, coverage, caveats, ids, next actions; never edits.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

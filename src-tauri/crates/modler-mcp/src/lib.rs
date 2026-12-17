@@ -188,11 +188,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 363_448;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 364_897;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 54_770;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 55_773;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -3174,8 +3174,8 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "geometry",
-        phrases: &["geometry budget", "polygon count", "triangle count", "mesh budget", "mesh statistics"],
-        keywords: &["geometry", "polygons", "triangles", "vertices", "budget", "redundant"],
+        phrases: &["geometry budget", "polygon count", "triangle count", "mesh budget", "mesh statistics", "detail overhang", "surface evidence", "near-coplanar faces"],
+        keywords: &["geometry", "polygons", "triangles", "vertices", "budget", "redundant", "overhang", "surface"],
     },
     ReferenceQueryIntent {
         kind: "simplify-preview",
@@ -4952,6 +4952,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "candidatesTruncated",
             "pairChecksPerformed",
             "searchTruncated",
+            "surfaceEvidence",
             "nextCursor",
         ],
         "simplify-preview" => vec![
@@ -5324,11 +5325,12 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         "geometry" => ReferenceQueryMeta {
             title: "Ranked geometry budgets and redundant-mesh candidates",
             units: "polygon/triangle/vertex/unique-edge counts are integers; triangles are fan-equivalent max(0, vertices-2) per face; candidate bounds are world-space meters; volumeRatio is unitless.",
-            scope: "Scoped like parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct children (includeDescendants:true folds descendant subgroups). rankBy is triangles, polygons or vertices (default triangles); part rows rank descending with document-order ties; group rows always rank by triangles with subtree-inclusive scoped rollups.",
-            continuation: "Reuse nextCursor verbatim as cursor with the same scope and rankBy until nextCursor is null; one cursor offset pages ranked parts and groups lists in parallel (at most 64 rows and 4000 UTF-8 bytes per list). candidates and totalCandidateCount repeat on every page; cursors are pinned to revision.",
+            scope: "Scoped like parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct children (includeDescendants:true folds descendant subgroups). rankBy is triangles, polygons or vertices (default triangles); part rows rank descending with document-order ties; group rows always rank by triangles with subtree-inclusive scoped rollups. Optional surfaceNodeIds (1-32 distinct stored part ids) and detailPairs ({detailId,supportId}, 1-16 pairs) add rest-pose surfaceEvidence measured from native world-space faces with optional surfaceTolerance (default 0.001 m) and surfaceAngleToleranceDegrees (default 5).",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope, rankBy and surface options until nextCursor is null; one cursor offset pages ranked parts and groups lists in parallel (at most 64 rows and 4000 UTF-8 bytes per list). candidates, totalCandidateCount and optional surfaceEvidence repeat on every page; cursors are pinned to revision.",
             notes: &[
                 "Read-only; never mutates, deletes or simplifies. candidates are duplicate-mesh sets, hidden parts and enclosed parts, capped at 64 per page with exact totalCandidateCount.",
                 "The enclosed-part search caps at 100000 document-order world-AABB pair checks and flags searchTruncated; sphere-in-aabb is stronger evidence than plain aabb, and intersecting visible neighbours demote confidence.",
+                "surfaceEvidence detailPairs measure projected detail/support spans and overhang in the support face plane (a measurement, not defect proof); near-coplanar candidates require overlapping projected faces, nearly parallel normals within angle tolerance and small plane distance within tolerance. Face-pair (50000) and per-part face (512) budgets stop explicitly in search.truncated/incompleteReason.",
             ],
             paginated: true,
             projection: None,
@@ -7777,7 +7779,7 @@ const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly Modler compact. summary first
 reads, never blanket full inspect_scene({}); summary selection has counts only, resolve selected ids with full read. \
 Workflow: blockout -> silhouette -> paint -> delivery. Prefer wrappers: create_part -> assemble, \
 repeat, style_parts, build_assembly, render_preview, \
-inspect_object, review_model (text-only; visibilityChecks measure target pixels (saved/preset views, 16 ids/view, caveated); includePreview:true adds same-revision preview); \
+inspect_object, review_model (text-only; visibilityChecks measure pixels; focusIds/detailPairs give coverage, span/overhang or coplanar warnings (not defects); includePreview:true adds preview); \
 apply_edits is advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
 revision, never retries. On stale-revision/uncertain writes reinspect, recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW \
 quaternions; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
@@ -15122,6 +15124,7 @@ mod tests {
             "inspect_object",
             "review_model",
             "visibilityChecks",
+            "focusIds/detailPairs",
             "text-only",
             "includePreview:true",
             "advanced fallback",
@@ -15172,6 +15175,8 @@ mod tests {
             "inspect_object",
             "review_model",
             "visibilitychecks",
+            "focusids",
+            "detailpairs",
             "text-only",
             "includepreview:true",
             "advanced fallback",
@@ -15684,12 +15689,24 @@ mod tests {
             "nearGap",
             "target",
             "visibilityChecks",
+            "focusIds",
+            "detailPairs",
         ] {
             assert!(
                 review_props.contains_key(field),
                 "review_model missing {field}"
             );
         }
+        assert_eq!(review_props["focusIds"]["maxItems"], json!(16));
+        assert_eq!(review_props["detailPairs"]["maxItems"], json!(16));
+        assert_eq!(
+            review_props["detailPairs"]["items"]["additionalProperties"],
+            json!(false)
+        );
+        assert_eq!(
+            review_props["detailPairs"]["items"]["required"],
+            json!(["detailId", "supportId"])
+        );
         let visibility_checks = &review_props["visibilityChecks"];
         assert_eq!(visibility_checks["type"], json!("array"));
         assert_eq!(visibility_checks["minItems"], json!(1));

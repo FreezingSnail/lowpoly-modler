@@ -453,6 +453,7 @@ import { pullFaceWithUvs } from '../editor/pullFaceUv'
 import { insetFaceWithPaint } from '../editor/insetFacePaint'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
+import { measureSurfaceEvidence } from './surfaceEvidence'
 import { cutFace } from '../editor/cutFace'
 import { bevelEdge } from '../editor/bevelEdge'
 import {
@@ -4349,6 +4350,12 @@ function inspectGeometry(
       ? Math.min(fittingParts, fittingGroups)
       : Math.max(fittingParts, fittingGroups)
   const nextOffset = offset + pageCount
+  const surfaceEvidence = measureSurfaceEvidence(document, {
+    surfaceNodeIds: query.surfaceNodeIds,
+    detailPairs: query.detailPairs,
+    surfaceTolerance: query.surfaceTolerance,
+    surfaceAngleToleranceDegrees: query.surfaceAngleToleranceDegrees,
+  })
 
   return {
     kind: 'geometry',
@@ -4363,6 +4370,7 @@ function inspectGeometry(
     candidatesTruncated: totalCandidateCount > MAX_GEOMETRY_CANDIDATES,
     pairChecksPerformed,
     searchTruncated,
+    ...(surfaceEvidence === undefined ? {} : { surfaceEvidence }),
     nextCursor:
       nextOffset < partRows.length || nextOffset < groupRows.length
         ? { revision, offset: nextOffset }

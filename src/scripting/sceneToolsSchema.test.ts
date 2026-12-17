@@ -915,6 +915,22 @@ describe('MCP scene tool schema', () => {
       'polygons',
       'vertices',
     ])
+    expect(
+      object(object(geometryQuery.properties).surfaceNodeIds).maxItems,
+    ).toBe(32)
+    expect(
+      object(object(geometryQuery.properties).detailPairs).maxItems,
+    ).toBe(16)
+    expect(
+      object(
+        object(
+          object(object(geometryQuery.properties).detailPairs).items,
+        ).properties,
+      ).detailId,
+    ).toBeDefined()
+    expect(
+      object(object(geometryQuery.properties).surfaceTolerance).default,
+    ).toBe(0.001)
     expect(object(object(geometryQuery.properties).cursor).$ref).toBe(
       '#/$defs/inspectionCursor',
     )
@@ -924,6 +940,10 @@ describe('MCP scene tool schema', () => {
       'partId',
       'includeDescendants',
       'rankBy',
+      'surfaceNodeIds',
+      'detailPairs',
+      'surfaceTolerance',
+      'surfaceAngleToleranceDegrees',
       'cursor',
     ])
     expect(inspect.description).toContain('geometry query')
