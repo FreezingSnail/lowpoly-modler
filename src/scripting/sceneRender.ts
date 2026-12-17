@@ -2172,6 +2172,11 @@ export async function renderScenePng(
     )
     return renderFramesSheet(document, revision, request, options, layout)
   }
+  if (request.visiblePixelTargets !== undefined) {
+    // Validate target ids before rendering any pixels: unknown ids and ids
+    // matching both a part and a group fail with their stable codes.
+    resolveVisiblePixelTargets(document, request.visiblePixelTargets)
+  }
   const poseOverrides = clipPoseOverrides(document, request)
   // Presentation resolution (R12): explicit per-render options win
   // over saved project presentation, which wins over legacy defaults.
@@ -2865,6 +2870,35 @@ function partHasAlphaApproximation(document: ProjectDocument, partId: string): b
   })
 }
 
+/** Resolve target ids to their part sets, rejecting unknown or ambiguous ids. */
+function resolveVisiblePixelTargets(
+  document: ProjectDocument,
+  targetIds: readonly string[],
+): Map<string, Set<string>> {
+  const targetParts = new Map<string, Set<string>>()
+  for (const id of targetIds) {
+    const partMatch = document.parts.some((part) => part.id === id)
+    const groupMatch = document.groups.some((group) => group.id === id)
+    if (partMatch && groupMatch) {
+      throw new SceneRenderError(
+        'unknown-node',
+        `render_scene visiblePixelTargets id "${id}" is ambiguous: matches both a part and a group.`,
+      )
+    }
+    if (partMatch) {
+      targetParts.set(id, new Set([id]))
+    } else if (groupMatch) {
+      targetParts.set(id, new Set(collectGroupPartIds(document, id)))
+    } else {
+      throw new SceneRenderError(
+        'unknown-part',
+        `render_scene visiblePixelTargets names unknown part or group "${id}".`,
+      )
+    }
+  }
+  return targetParts
+}
+
 export function countVisiblePixels(
   document: ProjectDocument,
   poseOverrides: PoseOverrideMap | undefined,
@@ -2893,19 +2927,7 @@ export function countVisiblePixels(
   >
   caveats: string[]
 } {
-  const targetParts = new Map<string, Set<string>>()
-  for (const id of targetIds) {
-    if (document.parts.some((part) => part.id === id)) {
-      targetParts.set(id, new Set([id]))
-    } else if (document.groups.some((group) => group.id === id)) {
-      targetParts.set(id, new Set(collectGroupPartIds(document, id)))
-    } else {
-      throw new SceneRenderError(
-        'unknown-part',
-        `render_scene visiblePixelTargets names unknown part "${id}".`,
-      )
-    }
-  }
+  const targetParts = resolveVisiblePixelTargets(document, targetIds)
 
   const scale = Math.min(1, 256 / Math.max(width, height))
   const sampleWidth = Math.max(1, Math.round(width * scale))

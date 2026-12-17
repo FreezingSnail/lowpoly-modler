@@ -11,13 +11,13 @@
 //! the request's `baseRevision`; a mid-review edit aborts with
 //! `stale-revision` instead of mixing rows from different revisions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    codes, compact_json, compact_render_preview, tool_argument_error, tool_error,
+    codes, compact_json, compact_render_preview, tool_argument_error, tool_error, tool_result,
     transport_error_result, CatalogProfile, JsonObject, SceneServer, SceneTransport,
     ToolArgumentError,
 };
@@ -34,14 +34,29 @@ const MAX_SUGGESTED_ACTIONS: usize = 10;
 const MAX_REVIEW_TEXT_BYTES: usize = 4096;
 const MAX_SUMMARY_NEXT_CALLS: usize = 3;
 const MAX_SUMMARY_FINDING_NEXT_CALLS: usize = 2;
+const MAX_VISIBILITY_CHECKS: usize = 16;
+const MAX_VISIBILITY_VIEWS: usize = 3;
+const MAX_VISIBILITY_TARGETS_PER_VIEW: usize = 16;
+const VISIBILITY_SAMPLE_SIZE: u64 = 256;
+const MAX_VISIBILITY_SAMPLE_DIMENSION: u64 = 1024;
+const VISIBILITY_PRESETS: [&str; 6] = [
+    "front",
+    "back",
+    "left",
+    "right",
+    "three-quarter",
+    "top",
+];
+const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame.";
 
-const ALLOWED_FIELDS: [&str; 6] = [
+const ALLOWED_FIELDS: [&str; 7] = [
     "baseRevision",
     "includePreview",
     "views",
     "gapTolerance",
     "nearGap",
     "target",
+    "visibilityChecks",
 ];
 
 const TARGET_ALLOWED_FIELDS: [&str; 5] = [
@@ -61,6 +76,55 @@ struct ReviewTarget {
     relative_tolerance: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum VisibilityCamera {
+    CameraId(String),
+    View(String),
+}
+
+impl VisibilityCamera {
+    fn selector_key(&self) -> String {
+        match self {
+            Self::CameraId(id) => format!("camera:{id}"),
+            Self::View(view) => format!("view:{view}"),
+        }
+    }
+
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct VisibilityCheck {
+    index: usize,
+    camera: VisibilityCamera,
+    target_ids: Vec<String>,
+    clip_id: Option<String>,
+    frame: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct VisibilityGroup {
+    camera: VisibilityCamera,
+    clip_id: Option<String>,
+    frame: Option<u64>,
+    target_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct TargetVisibility {
+    visible_pixels: u64,
+    silhouette_pixels: u64,
+    visibility_ratio: Option<f64>,
+    approximate: bool,
+}
+
+#[derive(Debug, Clone)]
+struct GroupVisibility {
+    sample_width: u64,
+    sample_height: u64,
+    caveats: Vec<String>,
+    targets: HashMap<String, TargetVisibility>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct ReviewRequest {
     base_revision: u64,
@@ -69,6 +133,175 @@ struct ReviewRequest {
     gap_tolerance: f64,
     near_gap: f64,
     target: Option<ReviewTarget>,
+    visibility_checks: Option<Vec<VisibilityCheck>>,
+}
+
+fn visibility_error(message: impl Into<String>) -> ToolArgumentError {
+    ToolArgumentError {
+        path: "visibilityChecks",
+        message: message.into(),
+        guidance: VISIBILITY_GUIDANCE.to_owned(),
+    }
+}
+
+fn parse_visibility_checks(
+    value: Option<&Value>,
+) -> Result<Option<Vec<VisibilityCheck>>, ToolArgumentError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(entries) = value.as_array() else {
+        return Err(visibility_error(format!(
+            "review_model.visibilityChecks must be an array of 1 to {MAX_VISIBILITY_CHECKS} check objects (offending path: visibilityChecks)."
+        )));
+    };
+    if entries.is_empty() || entries.len() > MAX_VISIBILITY_CHECKS {
+        return Err(visibility_error(format!(
+            "review_model.visibilityChecks must contain 1 to {MAX_VISIBILITY_CHECKS} check objects (offending path: visibilityChecks)."
+        )));
+    }
+    let mut checks: Vec<VisibilityCheck> = Vec::with_capacity(entries.len());
+    let mut view_identities: Vec<VisibilityCamera> = Vec::new();
+    let mut ids_by_view: Vec<Vec<String>> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(object) = entry.as_object() else {
+            return Err(visibility_error(format!(
+                "review_model.visibilityChecks[{index}] must be an object (offending path: visibilityChecks[{index}])."
+            )));
+        };
+        if let Some(key) = object.keys().find(|key| {
+            !matches!(
+                key.as_str(),
+                "cameraId" | "view" | "targetIds" | "clipId" | "frame"
+            )
+        }) {
+            return Err(visibility_error(format!(
+                "review_model.visibilityChecks[{index}] does not accept unknown field \"{key}\" (offending path: visibilityChecks[{index}]). Allowed fields: cameraId, view, targetIds, clipId, frame."
+            )));
+        }
+        let camera = match (object.get("cameraId"), object.get("view")) {
+            (Some(camera_id), None) => {
+                let Some(id) = camera_id.as_str().filter(|id| !id.trim().is_empty()) else {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].cameraId must be a non-blank saved camera id (offending path: visibilityChecks[{index}].cameraId)."
+                    )));
+                };
+                VisibilityCamera::CameraId(id.to_owned())
+            }
+            (None, Some(view)) => {
+                let Some(name) = view.as_str() else {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].view must be a preset view name (offending path: visibilityChecks[{index}].view). Allowed: {}.",
+                        VISIBILITY_PRESETS.join(", ")
+                    )));
+                };
+                if !VISIBILITY_PRESETS.contains(&name) {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].view must be a preset view name (offending path: visibilityChecks[{index}].view). Allowed: {}.",
+                        VISIBILITY_PRESETS.join(", ")
+                    )));
+                }
+                VisibilityCamera::View(name.to_owned())
+            }
+            (Some(_), Some(_)) => {
+                return Err(visibility_error(format!(
+                    "review_model.visibilityChecks[{index}] must supply exactly one of cameraId or view (offending path: visibilityChecks[{index}])."
+                )))
+            }
+            (None, None) => {
+                return Err(visibility_error(format!(
+                    "review_model.visibilityChecks[{index}] must supply exactly one of cameraId or view (offending path: visibilityChecks[{index}])."
+                )))
+            }
+        };
+        let target_ids = match object.get("targetIds") {
+            Some(Value::Array(ids))
+                if (1..=MAX_VISIBILITY_TARGETS_PER_VIEW).contains(&ids.len()) =>
+            {
+                let mut resolved: Vec<String> = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let Some(id) = id.as_str().filter(|id| !id.trim().is_empty()) else {
+                        return Err(visibility_error(format!(
+                            "review_model.visibilityChecks[{index}].targetIds entries must be non-blank stored part/group id strings (offending path: visibilityChecks[{index}].targetIds)."
+                        )));
+                    };
+                    if resolved.iter().any(|existing| existing == id) {
+                        return Err(visibility_error(format!(
+                            "review_model.visibilityChecks[{index}].targetIds must name distinct ids; \"{id}\" is repeated (offending path: visibilityChecks[{index}].targetIds)."
+                        )));
+                    }
+                    resolved.push(id.to_owned());
+                }
+                resolved
+            }
+            _ => {
+                return Err(visibility_error(format!(
+                    "review_model.visibilityChecks[{index}].targetIds must contain 1 to {MAX_VISIBILITY_TARGETS_PER_VIEW} distinct stored part/group id strings (offending path: visibilityChecks[{index}].targetIds)."
+                )))
+            }
+        };
+        let clip_id = match object.get("clipId") {
+            None => None,
+            Some(value) => {
+                let Some(clip_id) = value.as_str().filter(|id| !id.trim().is_empty()) else {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].clipId must be a non-blank clip id (offending path: visibilityChecks[{index}].clipId)."
+                    )));
+                };
+                Some(clip_id.to_owned())
+            }
+        };
+        let frame = match object.get("frame") {
+            None => None,
+            Some(value) => {
+                let valid = value
+                    .as_u64()
+                    .filter(|frame| *frame <= 9_007_199_254_740_991);
+                let Some(frame) = valid else {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].frame must be a non-negative safe-integer frame number (offending path: visibilityChecks[{index}].frame)."
+                    )));
+                };
+                Some(frame)
+            }
+        };
+        if clip_id.is_some() && frame.is_none() {
+            return Err(visibility_error(format!(
+                "review_model.visibilityChecks[{index}].clipId requires frame (offending path: visibilityChecks[{index}].clipId)."
+            )));
+        }
+        if !view_identities.contains(&camera) {
+            if view_identities.len() >= MAX_VISIBILITY_VIEWS {
+                return Err(visibility_error(format!(
+                    "review_model.visibilityChecks may name at most {MAX_VISIBILITY_VIEWS} distinct cameras or preset views (offending path: visibilityChecks[{index}])."
+                )));
+            }
+            view_identities.push(camera.clone());
+            ids_by_view.push(Vec::new());
+        }
+        let view_slot = view_identities
+            .iter()
+            .position(|existing| existing == &camera)
+            .expect("view identity inserted above");
+        for id in &target_ids {
+            if !ids_by_view[view_slot].iter().any(|existing| existing == id) {
+                ids_by_view[view_slot].push(id.clone());
+            }
+        }
+        if ids_by_view[view_slot].len() > MAX_VISIBILITY_TARGETS_PER_VIEW {
+            return Err(visibility_error(format!(
+                "review_model.visibilityChecks may name at most {MAX_VISIBILITY_TARGETS_PER_VIEW} distinct targetIds per camera or preset view (offending path: visibilityChecks[{index}].targetIds)."
+            )));
+        }
+        checks.push(VisibilityCheck {
+            index,
+            camera,
+            target_ids,
+            clip_id,
+            frame,
+        });
+    }
+    Ok(Some(checks))
 }
 
 fn argument_error(
@@ -170,7 +403,7 @@ impl ReviewRequest {
             let _ = key;
             return Err(argument_error(
                 "arguments",
-                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target.",
+                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks.",
                 "Supply only the documented review fields; use inspect_scene or render_preview for other reads.",
             ));
         }
@@ -291,6 +524,7 @@ impl ReviewRequest {
                 ));
             }
         };
+        let visibility_checks = parse_visibility_checks(arguments.get("visibilityChecks"))?;
         Ok(Self {
             base_revision,
             include_preview,
@@ -298,6 +532,7 @@ impl ReviewRequest {
             gap_tolerance,
             near_gap,
             target,
+            visibility_checks,
         })
     }
 }
@@ -552,6 +787,417 @@ fn ids_text(ids: &Value) -> String {
     }
 }
 
+fn project_visibility_measurement(
+    render_value: &Value,
+    target_ids: &[String],
+) -> Result<GroupVisibility, CallToolResult> {
+    let visible_pixels = render_value
+        .get("visiblePixels")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            incompatible(
+                "The Modler app returned a visibility render without visiblePixels measurements.",
+            )
+        })?;
+    let sample_width = visible_pixels
+        .get("sampleWidth")
+        .and_then(Value::as_u64)
+        .filter(|width| *width > 0 && *width <= MAX_VISIBILITY_SAMPLE_DIMENSION)
+        .ok_or_else(|| {
+            incompatible("The Modler app returned incomplete visibility sample dimensions.")
+        })?;
+    let sample_height = visible_pixels
+        .get("sampleHeight")
+        .and_then(Value::as_u64)
+        .filter(|height| *height > 0 && *height <= MAX_VISIBILITY_SAMPLE_DIMENSION)
+        .ok_or_else(|| {
+            incompatible("The Modler app returned incomplete visibility sample dimensions.")
+        })?;
+    let entries = visible_pixels
+        .get("visibility")
+        .and_then(Value::as_object)
+        .ok_or_else(|| incompatible("The Modler app returned incomplete visibility rows."))?;
+    let caveats = match visible_pixels.get("caveats") {
+        None => Vec::new(),
+        Some(Value::Array(caveats)) => {
+            let mut result = Vec::new();
+            for caveat in caveats {
+                let Some(caveat) = caveat.as_str().filter(|caveat| !caveat.trim().is_empty()) else {
+                    return Err(incompatible(
+                        "The Modler app returned an unexpected visibility caveat row.",
+                    ));
+                };
+                if !result.iter().any(|existing| existing == caveat) {
+                    result.push(caveat.to_owned());
+                }
+            }
+            result
+        }
+        Some(_) => {
+            return Err(incompatible(
+                "The Modler app returned an unexpected visibility caveat row.",
+            ))
+        }
+    };
+    let mut targets = HashMap::new();
+    for id in target_ids {
+        let row = entries.get(id).and_then(Value::as_object).ok_or_else(|| {
+            incompatible("The Modler app returned no visibility row for a requested target.")
+        })?;
+        let visible = row
+            .get("visiblePixels")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| incompatible("The Modler app returned incomplete visibility rows."))?;
+        let silhouette = row
+            .get("silhouettePixels")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| incompatible("The Modler app returned incomplete visibility rows."))?;
+        if visible > silhouette {
+            return Err(incompatible(
+                "The Modler app returned visibility counts above the target silhouette.",
+            ));
+        }
+        let approximate = row
+            .get("approximate")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| incompatible("The Modler app returned incomplete visibility rows."))?;
+        let ratio = match row.get("visibilityRatio") {
+            Some(Value::Null) => {
+                if silhouette != 0 {
+                    return Err(incompatible(
+                        "The Modler app returned a missing visibility ratio for a visible silhouette.",
+                    ));
+                }
+                None
+            }
+            Some(value) => {
+                let ratio = value
+                    .as_f64()
+                    .filter(|ratio| ratio.is_finite() && *ratio >= 0.0)
+                    .ok_or_else(|| {
+                        incompatible("The Modler app returned incomplete visibility rows.")
+                    })?;
+                if silhouette == 0 {
+                    return Err(incompatible(
+                        "The Modler app returned a visibility ratio for a zero silhouette.",
+                    ));
+                }
+                Some(ratio)
+            }
+            None => {
+                return Err(incompatible(
+                    "The Modler app returned incomplete visibility rows.",
+                ))
+            }
+        };
+        targets.insert(
+            id.clone(),
+            TargetVisibility {
+                visible_pixels: visible,
+                silhouette_pixels: silhouette,
+                visibility_ratio: ratio,
+                approximate,
+            },
+        );
+    }
+    Ok(GroupVisibility {
+        sample_width,
+        sample_height,
+        caveats,
+        targets,
+    })
+}
+
+fn visibility_target_caveats(target: &TargetVisibility) -> Vec<&'static str> {
+    let mut caveats = Vec::new();
+    let subpixel = target.silhouette_pixels > 0 && target.silhouette_pixels < 4;
+    if subpixel {
+        caveats.push("subpixel-target");
+    }
+    if target.approximate && !subpixel {
+        caveats.push("alpha-approximated");
+    }
+    caveats
+}
+
+async fn execute_visibility_checks(
+    transport: &dyn SceneTransport,
+    pinned: u64,
+    checks: &[VisibilityCheck],
+) -> Result<Value, CallToolResult> {
+    let mut groups: Vec<VisibilityGroup> = Vec::new();
+    for check in checks {
+        if let Some(group) = groups.iter_mut().find(|group| {
+            group.camera == check.camera
+                && group.clip_id == check.clip_id
+                && group.frame == check.frame
+        }) {
+            for id in &check.target_ids {
+                if !group.target_ids.iter().any(|existing| existing == id) {
+                    group.target_ids.push(id.clone());
+                }
+            }
+        } else {
+            groups.push(VisibilityGroup {
+                camera: check.camera.clone(),
+                clip_id: check.clip_id.clone(),
+                frame: check.frame,
+                target_ids: check.target_ids.clone(),
+            });
+        }
+    }
+
+    let mut measurements: HashMap<
+        (VisibilityCamera, Option<String>, Option<u64>),
+        GroupVisibility,
+    > = HashMap::new();
+    for group in &groups {
+        let mut render_request = Map::new();
+        render_request.insert("baseRevision".to_owned(), json!(pinned));
+        render_request.insert("width".to_owned(), json!(VISIBILITY_SAMPLE_SIZE));
+        render_request.insert("height".to_owned(), json!(VISIBILITY_SAMPLE_SIZE));
+        match &group.camera {
+            VisibilityCamera::CameraId(id) => {
+                render_request.insert("cameraId".to_owned(), json!(id));
+            }
+            VisibilityCamera::View(view) => {
+                render_request.insert("view".to_owned(), json!(view));
+            }
+        }
+        if let Some(clip_id) = &group.clip_id {
+            render_request.insert("clipId".to_owned(), json!(clip_id));
+        }
+        if let Some(frame) = group.frame {
+            render_request.insert("frame".to_owned(), json!(frame));
+        }
+        render_request.insert(
+            "visiblePixelTargets".to_owned(),
+            json!(group.target_ids),
+        );
+        let render_value = match transport.render(Value::Object(render_request)).await {
+            Ok(value) => value,
+            Err(error) => return Err(transport_error_result(error)),
+        };
+        match render_value.get("ok").and_then(Value::as_bool) {
+            Some(false) => return Err(tool_result(render_value, true)),
+            Some(true) => {}
+            None => {
+                return Err(incompatible(
+                    "The Modler app returned an unexpected visibility render result.",
+                ))
+            }
+        }
+        let revision = response_revision(&render_value).ok_or_else(|| {
+            incompatible("The Modler app returned an unexpected visibility render result.")
+        })?;
+        if revision != pinned {
+            return Err(stale_revision(pinned, revision));
+        }
+        let measurement = project_visibility_measurement(&render_value, &group.target_ids)?;
+        measurements.insert(
+            (
+                group.camera.clone(),
+                group.clip_id.clone(),
+                group.frame,
+            ),
+            measurement,
+        );
+    }
+
+    let mut view_keys: Vec<String> = Vec::new();
+    for check in checks {
+        let key = check.camera.selector_key();
+        if !view_keys.contains(&key) {
+            view_keys.push(key);
+        }
+    }
+    let mut aggregate_caveats: Vec<String> = Vec::new();
+    let mut check_rows: Vec<Value> = Vec::with_capacity(checks.len());
+    for check in checks {
+        let measurement = measurements
+            .get(&(
+                check.camera.clone(),
+                check.clip_id.clone(),
+                check.frame,
+            ))
+            .expect("visibility group measured above");
+        let mut row = Map::new();
+        row.insert("index".to_owned(), json!(check.index));
+        match &check.camera {
+            VisibilityCamera::CameraId(id) => {
+                row.insert("cameraId".to_owned(), json!(id));
+            }
+            VisibilityCamera::View(view) => {
+                row.insert("view".to_owned(), json!(view));
+            }
+        }
+        if let Some(clip_id) = &check.clip_id {
+            row.insert("clipId".to_owned(), json!(clip_id));
+        }
+        if let Some(frame) = check.frame {
+            row.insert("frame".to_owned(), json!(frame));
+        }
+        row.insert("sampleWidth".to_owned(), json!(measurement.sample_width));
+        row.insert("sampleHeight".to_owned(), json!(measurement.sample_height));
+        if !measurement.caveats.is_empty() {
+            row.insert("caveats".to_owned(), json!(measurement.caveats));
+            for caveat in &measurement.caveats {
+                if !aggregate_caveats.contains(caveat) {
+                    aggregate_caveats.push(caveat.clone());
+                }
+            }
+        }
+        let mut targets = Vec::with_capacity(check.target_ids.len());
+        for id in &check.target_ids {
+            let target = measurement
+                .targets
+                .get(id)
+                .expect("requested visibility target measured above");
+            let status = if target.silhouette_pixels == 0 {
+                "unmeasurable"
+            } else if target.visible_pixels == 0 {
+                "occluded"
+            } else if target.visible_pixels >= target.silhouette_pixels {
+                "visible"
+            } else {
+                "partial"
+            };
+            let mut target_row = Map::new();
+            target_row.insert("id".to_owned(), json!(id));
+            target_row.insert("visiblePixels".to_owned(), json!(target.visible_pixels));
+            target_row.insert(
+                "silhouettePixels".to_owned(),
+                json!(target.silhouette_pixels),
+            );
+            target_row.insert(
+                "visibilityRatio".to_owned(),
+                match target.visibility_ratio {
+                    Some(ratio) => json!(ratio),
+                    None => Value::Null,
+                },
+            );
+            target_row.insert("approximate".to_owned(), json!(target.approximate));
+            target_row.insert("status".to_owned(), json!(status));
+            if status == "unmeasurable" {
+                target_row.insert("reason".to_owned(), json!("zero-silhouette"));
+            } else if status == "occluded" {
+                target_row.insert(
+                    "reason".to_owned(),
+                    json!("zero-visible-positive-silhouette"),
+                );
+            }
+            let caveats = visibility_target_caveats(target);
+            if !caveats.is_empty() {
+                target_row.insert("caveats".to_owned(), json!(caveats));
+            }
+            if status != "visible" {
+                target_row.insert(
+                    "next".to_owned(),
+                    json!({
+                        "tool": "inspect_object",
+                        "arguments": { "nodeId": id, "baseRevision": pinned }
+                    }),
+                );
+            }
+            targets.push(Value::Object(target_row));
+        }
+        row.insert("targets".to_owned(), Value::Array(targets));
+        check_rows.push(Value::Object(row));
+    }
+    let mut visibility = Map::new();
+    visibility.insert("requested".to_owned(), json!(true));
+    visibility.insert("unit".to_owned(), json!("pixels"));
+    visibility.insert(
+        "sampleNote".to_owned(),
+        json!("visible and silhouette counts are pixel-center samples at the native capped sample size (longest side at most 256); approximate flags mark alpha/masked targets and subpixel targets (1-3 silhouette pixels); zero silhouette is unmeasurable in framing while zero visible with positive silhouette is occluded in that view"),
+    );
+    visibility.insert("distinctViews".to_owned(), json!(view_keys.len()));
+    visibility.insert("posePasses".to_owned(), json!(groups.len()));
+    if !aggregate_caveats.is_empty() {
+        visibility.insert("caveats".to_owned(), json!(aggregate_caveats));
+    }
+    visibility.insert("checks".to_owned(), Value::Array(check_rows));
+    Ok(Value::Object(visibility))
+}
+
+fn visibility_actions(visibility: &Value) -> Vec<String> {
+    let mut actions = Vec::new();
+    let Some(checks) = visibility.get("checks").and_then(Value::as_array) else {
+        return actions;
+    };
+    for check in checks {
+        let source = if let Some(id) = check.get("cameraId").and_then(Value::as_str) {
+            format!("camera {id}")
+        } else if let Some(view) = check.get("view").and_then(Value::as_str) {
+            format!("view {view}")
+        } else {
+            "the checked view".to_owned()
+        };
+        let mut pose = Vec::new();
+        if let Some(clip_id) = check.get("clipId").and_then(Value::as_str) {
+            pose.push(format!("clip {clip_id}"));
+        }
+        if let Some(frame) = check.get("frame").and_then(Value::as_u64) {
+            pose.push(format!("frame {frame}"));
+        }
+        let pose_text = if pose.is_empty() {
+            String::new()
+        } else {
+            format!(" at {}", pose.join(" "))
+        };
+        let sample = match (
+            check.get("sampleWidth").and_then(Value::as_u64),
+            check.get("sampleHeight").and_then(Value::as_u64),
+        ) {
+            (Some(width), Some(height)) => format!("{width}x{height} sample"),
+            _ => "reported sample".to_owned(),
+        };
+        let Some(targets) = check.get("targets").and_then(Value::as_array) else {
+            continue;
+        };
+        for target in targets {
+            let Some(id) = target.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let status = target.get("status").and_then(Value::as_str).unwrap_or("");
+            let visible = target.get("visiblePixels").and_then(Value::as_u64).unwrap_or(0);
+            let silhouette = target
+                .get("silhouettePixels")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let caveats = target
+                .get("caveats")
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let approx = if caveats.is_empty() {
+                String::new()
+            } else {
+                format!("; approximate ({caveats})")
+            };
+            match status {
+                "occluded" => actions.push(format!(
+                    "Visibility: target {id} is occluded in {source}{pose_text}: {visible} visible of {silhouette} silhouette pixels in the {sample}{approx}. Inspect bounds or reposition the occluder; no automatic repair was applied."
+                )),
+                "unmeasurable" => actions.push(format!(
+                    "Visibility: target {id} has zero silhouette in {source}{pose_text} ({sample}){approx}; visibility is unmeasurable in this framing, not evidence of occlusion. Inspect bounds or choose another view or camera."
+                )),
+                "partial" => actions.push(format!(
+                    "Visibility: target {id} is partially visible in {source}{pose_text}: {visible} of {silhouette} silhouette pixels in the {sample}{approx}. Inspect bounds or occluders and remeasure after any correction."
+                )),
+                _ => {}
+            }
+        }
+    }
+    actions
+}
+
 #[derive(Debug, Clone)]
 struct SummaryCoverage {
     spatial_measured: u64,
@@ -561,6 +1207,7 @@ struct SummaryCoverage {
     intersections_partial: bool,
     geometry_partial: bool,
     materials_partial: bool,
+    visibility_requested: bool,
 }
 
 impl SummaryCoverage {
@@ -602,6 +1249,9 @@ impl SummaryCoverage {
             "materials".to_owned(),
             json!(status(self.materials_partial)),
         );
+        if self.visibility_requested {
+            map.insert("visibility".to_owned(), json!("complete"));
+        }
         if !reasons.is_empty() {
             map.insert("reasons".to_owned(), json!(reasons));
         }
@@ -641,6 +1291,9 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
         intersections_partial: check_partial("intersections"),
         geometry_partial: check_partial("geometry"),
         materials_partial: check_partial("materials"),
+        visibility_requested: review["facts"]["visibility"]["requested"]
+            .as_bool()
+            .unwrap_or(false),
     }
 }
 
@@ -791,6 +1444,12 @@ fn summarize_limitations(
             incomplete_labels(incomplete, "materials")
         ));
     }
+    if coverage.visibility_requested {
+        limitations.push(
+            "visibility counts are pixel-center samples at the reported sample size; alpha/masked and subpixel (1-3 px) targets are approximated; zero silhouette means unmeasurable in framing, zero visible with positive silhouette means occluded in that view; evidence covers only the measured targets, views and poses"
+                .to_owned(),
+        );
+    }
     if review["facts"]["targetComparison"]["status"].as_str()
         == Some("incomplete")
     {
@@ -840,6 +1499,7 @@ fn push_summary_finding(
 fn summarize_findings(
     review: &Value,
     coverage: &SummaryCoverage,
+    revision: u64,
 ) -> (Vec<Value>, usize) {
     let mut findings: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -874,7 +1534,119 @@ fn summarize_findings(
         }
     }
 
-    // 2. Confirmed measured triangle intersections.
+    // 2. Measured visibility losses in requested views/poses. A zero
+    // silhouette is unmeasurable in framing, not evidence of occlusion; a
+    // zero visible count with a positive silhouette is occluded in that view.
+    let visibility_checks = review["facts"]["visibility"]["checks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for wanted_status in ["occluded", "unmeasurable"] {
+        for check in visibility_checks {
+            let Some(targets) = check.get("targets").and_then(Value::as_array) else {
+                continue;
+            };
+            let selector_key = if let Some(id) = check.get("cameraId").and_then(Value::as_str) {
+                format!("camera:{id}")
+            } else if let Some(view) = check.get("view").and_then(Value::as_str) {
+                format!("view:{view}")
+            } else {
+                "view:unknown".to_owned()
+            };
+            let clip_key = check
+                .get("clipId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let frame_key = check
+                .get("frame")
+                .and_then(Value::as_u64)
+                .map(|frame| frame.to_string())
+                .unwrap_or_default();
+            for target in targets {
+                if target.get("status").and_then(Value::as_str) != Some(wanted_status) {
+                    continue;
+                }
+                let Some(node_id) = target.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let key = format!(
+                    "visibility:{selector_key}:{clip_key}:{frame_key}:{node_id}"
+                );
+                let mut map = Map::new();
+                map.insert(
+                    "code".to_owned(),
+                    json!(if wanted_status == "occluded" {
+                        "target-occluded"
+                    } else {
+                        "target-unmeasurable"
+                    }),
+                );
+                map.insert("evidence".to_owned(), json!("measured"));
+                map.insert("nodeId".to_owned(), json!(node_id));
+                if let Some(value) = check.get("cameraId") {
+                    map.insert("cameraId".to_owned(), value.clone());
+                } else if let Some(value) = check.get("view") {
+                    map.insert("view".to_owned(), value.clone());
+                }
+                for field in ["clipId", "frame"] {
+                    if let Some(value) = check.get(field).filter(|value| !value.is_null()) {
+                        map.insert(field.to_owned(), value.clone());
+                    }
+                }
+                for field in [
+                    "visiblePixels",
+                    "silhouettePixels",
+                    "visibilityRatio",
+                    "approximate",
+                    "reason",
+                ] {
+                    if let Some(value) = target.get(field) {
+                        map.insert(field.to_owned(), value.clone());
+                    }
+                }
+                for field in ["sampleWidth", "sampleHeight"] {
+                    if let Some(value) = check.get(field) {
+                        map.insert(field.to_owned(), value.clone());
+                    }
+                }
+                let target_caveats = target
+                    .get("caveats")
+                    .and_then(Value::as_array)
+                    .filter(|entries| !entries.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if target.get("approximate").and_then(Value::as_bool) == Some(true) {
+                            check
+                                .get("caveats")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        }
+                    });
+                if !target_caveats.is_empty() {
+                    map.insert("caveats".to_owned(), Value::Array(target_caveats));
+                }
+                map.insert(
+                    "next".to_owned(),
+                    json!({
+                        "tool": "inspect_object",
+                        "arguments": { "nodeId": node_id, "baseRevision": revision }
+                    }),
+                );
+                push_summary_finding(
+                    &mut findings,
+                    &mut seen,
+                    &mut collapsed,
+                    key,
+                    Value::Object(map),
+                );
+            }
+        }
+    }
+
+    // 3. Confirmed measured triangle intersections.
     for row in review["facts"]["intersections"]["confirmed"]
         .as_array()
         .into_iter()
@@ -1094,6 +1866,23 @@ fn summarize_next_calls(
                     );
                 }
             }
+            "target-occluded" | "target-unmeasurable" => {
+                if let Some(id) = finding
+                    .get("nodeId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| finding_affected_ids(finding).into_iter().next())
+                {
+                    push_next_call(
+                        &mut calls,
+                        &mut seen,
+                        json!({
+                            "tool": "inspect_object",
+                            "arguments": { "nodeId": id, "baseRevision": revision }
+                        }),
+                    );
+                }
+            }
             "aabb-overlap" | "near-gap" | "possible-isolation" => {
                 if let Some(id) = finding_affected_ids(finding).into_iter().next() {
                     push_next_call(
@@ -1205,6 +1994,69 @@ fn summarize_next_calls(
     calls
 }
 
+fn summarize_visibility_rows(review: &Value) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::new();
+    let checks = review["facts"]["visibility"]["checks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for wanted_status in ["occluded", "unmeasurable", "partial", "visible"] {
+        for check in checks {
+            let Some(targets) = check.get("targets").and_then(Value::as_array) else {
+                continue;
+            };
+            for target in targets {
+                if target.get("status").and_then(Value::as_str) != Some(wanted_status) {
+                    continue;
+                }
+                let mut row = Map::new();
+                if let Some(index) = check.get("index") {
+                    row.insert("check".to_owned(), index.clone());
+                }
+                if let Some(value) = check.get("cameraId") {
+                    row.insert("cameraId".to_owned(), value.clone());
+                } else if let Some(value) = check.get("view") {
+                    row.insert("view".to_owned(), value.clone());
+                }
+                for field in ["clipId", "frame"] {
+                    if let Some(value) = check.get(field).filter(|value| !value.is_null()) {
+                        row.insert(field.to_owned(), value.clone());
+                    }
+                }
+                for field in [
+                    "id",
+                    "visiblePixels",
+                    "silhouettePixels",
+                    "visibilityRatio",
+                    "status",
+                ] {
+                    if let Some(value) = target.get(field) {
+                        row.insert(field.to_owned(), value.clone());
+                    }
+                }
+                if target.get("approximate").and_then(Value::as_bool) == Some(true) {
+                    row.insert("approximate".to_owned(), json!(true));
+                }
+                if let Some(caveats) = target
+                    .get("caveats")
+                    .and_then(Value::as_array)
+                    .filter(|entries| !entries.is_empty())
+                {
+                    row.insert("caveats".to_owned(), Value::Array(caveats.clone()));
+                }
+                if let (Some(width), Some(height)) = (
+                    check.get("sampleWidth").and_then(Value::as_u64),
+                    check.get("sampleHeight").and_then(Value::as_u64),
+                ) {
+                    row.insert("sample".to_owned(), json!([width, height]));
+                }
+                rows.push(Value::Object(row));
+            }
+        }
+    }
+    rows
+}
+
 fn build_summary_value(
     revision: u64,
     coverage: &SummaryCoverage,
@@ -1213,6 +2065,8 @@ fn build_summary_value(
     findings: &[Value],
     total_findings: usize,
     collapsed_findings: usize,
+    visibility_rows: &[Value],
+    total_visibility_rows: usize,
     next_calls: &[Value],
 ) -> Value {
     let mut map = Map::new();
@@ -1229,6 +2083,16 @@ fn build_summary_value(
         map.insert(
             "collapsedFindings".to_owned(),
             json!(collapsed_findings),
+        );
+    }
+    if coverage.visibility_requested {
+        map.insert(
+            "visibility".to_owned(),
+            Value::Array(visibility_rows.to_vec()),
+        );
+        map.insert(
+            "omittedVisibility".to_owned(),
+            json!(total_visibility_rows.saturating_sub(visibility_rows.len())),
         );
     }
     map.insert("next".to_owned(), Value::Array(next_calls.to_vec()));
@@ -1248,14 +2112,17 @@ fn bounded_review_text(
     let coverage = summarize_coverage(review);
     let incomplete = summarize_incomplete_checks(review);
     let limitations = summarize_limitations(review, &coverage, &incomplete);
-    let (findings, collapsed) = summarize_findings(review, &coverage);
+    let (findings, collapsed) = summarize_findings(review, &coverage, revision);
+    let visibility_rows = summarize_visibility_rows(review);
     let total_findings = findings.len();
-    let mut kept = 0usize;
+    let total_visibility = visibility_rows.len();
+    let mut kept_findings = 0usize;
+    let mut kept_visibility = 0usize;
     let mut best: Option<String> = None;
     loop {
         let next_calls = summarize_next_calls(
             revision,
-            &findings[..kept],
+            &findings[..kept_findings],
             &coverage,
             review,
             preview_included,
@@ -1265,21 +2132,27 @@ fn bounded_review_text(
             &coverage,
             &incomplete,
             &limitations,
-            &findings[..kept],
+            &findings[..kept_findings],
             total_findings,
             collapsed,
+            &visibility_rows[..kept_visibility],
+            total_visibility,
             &next_calls,
         );
         let text = compact_json(&summary);
         if text.len() <= MAX_REVIEW_TEXT_BYTES {
             best = Some(text);
-            if kept >= total_findings {
-                break;
+            if kept_findings < total_findings {
+                kept_findings += 1;
+                continue;
             }
-            kept += 1;
-            continue;
+            if kept_visibility < total_visibility {
+                kept_visibility += 1;
+                continue;
+            }
+            break;
         }
-        if kept == 0 {
+        if kept_findings == 0 && kept_visibility == 0 {
             let fallback = json!({
                 "revision": revision,
                 "coverage": coverage.value(&incomplete),
@@ -1355,6 +2228,21 @@ async fn execute_review(
         "clipCount": totals.get("clipCount").and_then(Value::as_u64),
     });
     let total_parts = u64_field(summary.get("totals").unwrap(), "partCount")?;
+
+    // 1b. Optional visibility checks: one native ID pass per distinct
+    // view/pose, pinned to the same baseRevision. All occluders stay present
+    // (no isolation); each returned render must match baseRevision.
+    let visibility_facts = match &request.visibility_checks {
+        Some(checks) => execute_visibility_checks(transport, pinned, checks).await?,
+        None => json!({
+            "requested": false,
+            "note": "No visibilityChecks supplied; pass visibilityChecks with cameraId or view, targetIds and optional clipId/frame to measure target visibility."
+        }),
+    };
+    let visibility_requested = visibility_facts
+        .get("requested")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     // 2. Intersections: follow bounded pages.
     let mut intersection_rows: Vec<Value> = Vec::new();
@@ -1973,8 +2861,9 @@ async fn execute_review(
         }
     };
 
-    // Suggested actions derived only from measured/heuristic findings.
-    let mut actions: Vec<String> = Vec::new();
+    // Suggested actions derived only from measured visibility results and
+    // measured/heuristic findings.
+    let mut actions: Vec<String> = visibility_actions(&visibility_facts);
     for row in confirmed_intersections.iter().take(3) {
         let ids = ids_text(row.get("partIds").unwrap_or(&Value::Null));
         let triangles = row
@@ -2078,8 +2967,12 @@ async fn execute_review(
     }
     if actions.is_empty() {
         actions.push(
-            "No flagged findings within the checked bounds and tolerances; use includePreview:true for a visual check or narrower scoped queries for more detail. No edits or repairs were attempted."
-                .to_owned(),
+            if visibility_requested {
+                "No flagged findings within the checked bounds and tolerances; requested visibility checks measured the listed targets and views. Use includePreview:true for a visual check or narrower scoped queries for more detail. No edits or repairs were attempted."
+            } else {
+                "No flagged findings within the checked bounds and tolerances; use includePreview:true for a visual check or narrower scoped queries for more detail. No edits or repairs were attempted."
+            }
+            .to_owned(),
         );
     }
     actions.truncate(MAX_SUGGESTED_ACTIONS);
@@ -2194,6 +3087,7 @@ async fn execute_review(
                 "unusedIds": material_unused_ids,
             },
             "targetComparison": target_comparison,
+            "visibility": visibility_facts,
         },
         "heuristics": {
             "note": "Heuristic flags are derived from measured gaps and isolation; they are not defect or quality claims.",
@@ -2266,6 +3160,7 @@ mod tests {
         queries: Mutex<Vec<Value>>,
         renders: Mutex<Vec<Value>>,
         render_reply: Mutex<Option<Value>>,
+        render_replies: Mutex<VecDeque<Value>>,
         applies: Mutex<usize>,
     }
 
@@ -2319,6 +3214,9 @@ mod tests {
         ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async move {
                 self.renders.lock().unwrap().push(request);
+                if let Some(reply) = self.render_replies.lock().unwrap().pop_front() {
+                    return Ok(reply);
+                }
                 self.render_reply
                     .lock()
                     .unwrap()
@@ -2487,6 +3385,47 @@ mod tests {
         let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
         let result = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
         (result, transport)
+    }
+
+    fn visibility_reply(
+        revision: u64,
+        targets: &[(&str, u64, u64, Option<f64>, bool)],
+        caveats: &[&str],
+    ) -> Value {
+        let mut counts = Map::new();
+        let mut silhouettes = Map::new();
+        let mut visibility = Map::new();
+        for (id, visible, silhouette, ratio, approximate) in targets {
+            counts.insert((*id).to_owned(), json!(visible));
+            silhouettes.insert((*id).to_owned(), json!(silhouette));
+            visibility.insert(
+                (*id).to_owned(),
+                json!({
+                    "visiblePixels": visible,
+                    "silhouettePixels": silhouette,
+                    "visibilityRatio": match ratio {
+                        Some(value) => json!(value),
+                        None => Value::Null,
+                    },
+                    "approximate": approximate,
+                }),
+            );
+        }
+        json!({
+            "ok": true,
+            "revision": revision,
+            "width": 256,
+            "height": 256,
+            "png": "iVBORw0KGgo=",
+            "visiblePixels": {
+                "sampleWidth": 256,
+                "sampleHeight": 256,
+                "counts": counts,
+                "silhouettes": silhouettes,
+                "visibility": visibility,
+                "caveats": caveats,
+            }
+        })
     }
 
     fn structured(result: &CallToolResult) -> &Value {
@@ -3370,5 +4309,613 @@ mod tests {
             assert!(combined_host_visible_bytes >= structured_bytes);
             assert!(result.content.len() <= 2);
         }
+    }
+
+    #[tokio::test]
+    async fn visibility_occluded_then_restored_reports_measured_pixels_without_image() {
+        let args = json!({
+            "baseRevision": 7,
+            "visibilityChecks": [{
+                "cameraId": "front-camera",
+                "targetIds": ["window"],
+                "clipId": "idle",
+                "frame": 0
+            }]
+        });
+        let expected_render = json!({
+            "baseRevision": 7,
+            "width": 256,
+            "height": 256,
+            "cameraId": "front-camera",
+            "clipId": "idle",
+            "frame": 0,
+            "visiblePixelTargets": ["window"]
+        });
+
+        let mut hidden = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        hidden.render_reply =
+            Mutex::new(Some(fixture("review-model-visibility-occluded.json")));
+        let (result, transport) = run_review(Arc::new(hidden), args.clone()).await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(image_blocks(&result).is_empty(), "text-only review has no image");
+        assert_eq!(result.content.len(), 1);
+        let texts = text_blocks(&result);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(&texts[0]).unwrap();
+        assert_eq!(summary["coverage"]["visibility"], "complete");
+        assert_eq!(summary["findings"][0]["code"], "target-occluded");
+        assert_eq!(summary["findings"][0]["evidence"], "measured");
+        assert_eq!(summary["findings"][0]["nodeId"], "window");
+        assert_eq!(summary["findings"][0]["cameraId"], "front-camera");
+        assert_eq!(summary["findings"][0]["clipId"], "idle");
+        assert_eq!(summary["findings"][0]["frame"], 0);
+        assert_eq!(summary["findings"][0]["visiblePixels"], 0);
+        assert_eq!(summary["findings"][0]["silhouettePixels"], 460);
+        assert_eq!(summary["findings"][0]["sampleWidth"], 256);
+        assert_eq!(summary["findings"][0]["sampleHeight"], 256);
+        assert_eq!(summary["findings"][0]["approximate"], false);
+        assert_eq!(summary["findings"][0]["next"]["tool"], "inspect_object");
+        assert_eq!(summary["findings"][0]["next"]["arguments"]["nodeId"], "window");
+        assert_eq!(summary["findings"][0]["next"]["arguments"]["baseRevision"], 7);
+        assert_eq!(summary["visibility"][0]["id"], "window");
+        assert_eq!(summary["visibility"][0]["visiblePixels"], 0);
+        assert_eq!(summary["visibility"][0]["silhouettePixels"], 460);
+        assert_eq!(summary["visibility"][0]["status"], "occluded");
+        assert_eq!(summary["visibility"][0]["sample"], json!([256, 256]));
+        assert_eq!(summary["omittedVisibility"], 0);
+        assert!(summary["next"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|call| call["tool"] == "inspect_object"
+                && call["arguments"]["nodeId"] == "window"
+                && call["arguments"]["baseRevision"] == 7));
+
+        let value = structured(&result);
+        let visibility = &value["facts"]["visibility"];
+        assert_eq!(visibility["requested"], true);
+        assert_eq!(visibility["distinctViews"], 1);
+        assert_eq!(visibility["posePasses"], 1);
+        let check = &visibility["checks"][0];
+        assert_eq!(check["index"], 0);
+        assert_eq!(check["cameraId"], "front-camera");
+        assert_eq!(check["clipId"], "idle");
+        assert_eq!(check["frame"], 0);
+        assert_eq!(check["sampleWidth"], 256);
+        assert_eq!(check["sampleHeight"], 256);
+        let window = &check["targets"][0];
+        assert_eq!(window["id"], "window");
+        assert_eq!(window["visiblePixels"], 0);
+        assert_eq!(window["silhouettePixels"], 460);
+        assert_eq!(window["visibilityRatio"].as_f64(), Some(0.0));
+        assert_eq!(window["status"], "occluded");
+        assert_eq!(window["reason"], "zero-visible-positive-silhouette");
+        assert_eq!(window["approximate"], false);
+        assert_eq!(window["next"]["tool"], "inspect_object");
+        assert!(value["suggestedActions"][0]
+            .as_str()
+            .unwrap()
+            .contains("occluded"));
+        assert!(value["suggestedActions"][0]
+            .as_str()
+            .unwrap()
+            .contains("no automatic repair was applied"));
+        assert_eq!(
+            transport.renders.lock().unwrap().as_slice(),
+            &[expected_render.clone()]
+        );
+        assert_eq!(transport.queries.lock().unwrap().len(), 9);
+        assert_no_apply(&transport);
+
+        let mut restored = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        restored.render_reply =
+            Mutex::new(Some(fixture("review-model-visibility-restored.json")));
+        let (result, transport) = run_review(Arc::new(restored), args).await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(image_blocks(&result).is_empty());
+        let value = structured(&result);
+        let check = &value["facts"]["visibility"]["checks"][0];
+        let window = &check["targets"][0];
+        assert_eq!(window["status"], "visible");
+        assert_eq!(window["visiblePixels"], 460);
+        assert_eq!(window["silhouettePixels"], 460);
+        assert_eq!(window["visibilityRatio"].as_f64(), Some(1.0));
+        assert!(window.get("next").is_none());
+        let summary: Value =
+            serde_json::from_str(&text_blocks(&result)[0]).unwrap();
+        assert_eq!(summary["findings"], json!([]));
+        assert_eq!(summary["visibility"][0]["status"], "visible");
+        assert_eq!(summary["visibility"][0]["visiblePixels"], 460);
+        assert_eq!(
+            transport.renders.lock().unwrap().as_slice(),
+            &[expected_render],
+            "hidden and restored measurements use the same fixed camera and frame"
+        );
+        assert!(value["suggestedActions"][0]
+            .as_str()
+            .unwrap()
+            .contains("visibility checks measured"));
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn visibility_distinguishes_zero_silhouette_zero_visible_alpha_and_subpixel() {
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_reply =
+            Mutex::new(Some(fixture("review-model-visibility-cases.json")));
+        let (result, transport) = run_review(
+            Arc::new(transport),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [{
+                    "view": "front",
+                    "targetIds": ["window", "offscreen", "glass", "tiny"]
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(image_blocks(&result).is_empty());
+        let value = structured(&result);
+        let check = &value["facts"]["visibility"]["checks"][0];
+        assert_eq!(check["view"], "front");
+        assert_eq!(check["caveats"], json!(["alpha-approximated", "subpixel-target"]));
+        let rows = check["targets"].as_array().unwrap();
+        let row = |id: &str| {
+            rows.iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing visibility row {id}"))
+        };
+        let window = row("window");
+        assert_eq!(window["status"], "occluded");
+        assert_eq!(window["reason"], "zero-visible-positive-silhouette");
+        assert_eq!(window["visiblePixels"], 0);
+        assert_eq!(window["silhouettePixels"], 460);
+        assert_eq!(window["visibilityRatio"].as_f64(), Some(0.0));
+        assert_eq!(window["approximate"], false);
+        assert!(window.get("caveats").is_none());
+
+        let offscreen = row("offscreen");
+        assert_eq!(offscreen["status"], "unmeasurable");
+        assert_eq!(offscreen["reason"], "zero-silhouette");
+        assert_eq!(offscreen["visiblePixels"], 0);
+        assert_eq!(offscreen["silhouettePixels"], 0);
+        assert_eq!(offscreen["visibilityRatio"], Value::Null);
+        assert_eq!(offscreen["approximate"], false);
+        assert!(offscreen.get("next").is_some());
+
+        let glass = row("glass");
+        assert_eq!(glass["status"], "partial");
+        assert_eq!(glass["visiblePixels"], 120);
+        assert_eq!(glass["silhouettePixels"], 150);
+        assert_eq!(glass["visibilityRatio"], 0.8);
+        assert_eq!(glass["approximate"], true);
+        assert_eq!(glass["caveats"], json!(["alpha-approximated"]));
+
+        let tiny = row("tiny");
+        assert_eq!(tiny["status"], "partial");
+        assert_eq!(tiny["visiblePixels"], 1);
+        assert_eq!(tiny["silhouettePixels"], 2);
+        assert_eq!(tiny["approximate"], true);
+        assert_eq!(tiny["caveats"], json!(["subpixel-target"]));
+
+        let texts = text_blocks(&result);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(&texts[0]).unwrap();
+        let finding_codes: Vec<(String, String)> = summary["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| {
+                (
+                    finding["code"].as_str().unwrap().to_owned(),
+                    finding["nodeId"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert!(finding_codes.contains(&("target-occluded".to_owned(), "window".to_owned())));
+        assert!(finding_codes.contains(&("target-unmeasurable".to_owned(), "offscreen".to_owned())));
+        assert!(!finding_codes.contains(&("target-occluded".to_owned(), "offscreen".to_owned())));
+        assert_eq!(finding_codes.len(), 2);
+        let visibility_rows = summary["visibility"].as_array().unwrap();
+        assert_eq!(visibility_rows.len(), 4);
+        let summary_row = |id: &str| {
+            visibility_rows
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing summary visibility row {id}"))
+        };
+        assert_eq!(summary_row("window")["status"], "occluded");
+        assert_eq!(summary_row("offscreen")["status"], "unmeasurable");
+        assert_eq!(summary_row("glass")["caveats"], json!(["alpha-approximated"]));
+        assert_eq!(summary_row("tiny")["caveats"], json!(["subpixel-target"]));
+        assert_eq!(summary_row("glass")["sample"], json!([256, 256]));
+        let limitations = summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("zero silhouette means unmeasurable in framing"));
+        assert!(limitations.contains("alpha/masked and subpixel (1-3 px) targets are approximated"));
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn visibility_groups_once_per_distinct_view_pose_and_keeps_requests_pinned() {
+        let view_reply = |entries: &[(&str, u64, u64, Option<f64>, bool)]| {
+            visibility_reply(7, entries, &[])
+        };
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-floating.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            view_reply(&[
+                ("window", 0, 460, Some(0.0), false),
+                ("cover", 400, 400, Some(1.0), false),
+            ]),
+            view_reply(&[("window", 120, 460, Some(120.0 / 460.0), false)]),
+            view_reply(&[("window", 460, 460, Some(1.0), false)]),
+        ]));
+        let (result, transport) = run_review(
+            Arc::new(transport),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [
+                    {"view": "front", "targetIds": ["window"]},
+                    {"view": "front", "targetIds": ["cover"]},
+                    {"view": "front", "targetIds": ["window"], "clipId": "idle", "frame": 0},
+                    {"view": "front", "targetIds": ["window"], "clipId": "idle", "frame": 1}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let renders = transport.renders.lock().unwrap();
+        assert_eq!(renders.len(), 3, "same view/pose shares one native ID pass");
+        assert_eq!(
+            renders[0],
+            json!({
+                "baseRevision": 7,
+                "width": 256,
+                "height": 256,
+                "view": "front",
+                "visiblePixelTargets": ["window", "cover"]
+            })
+        );
+        assert_eq!(
+            renders[1],
+            json!({
+                "baseRevision": 7,
+                "width": 256,
+                "height": 256,
+                "view": "front",
+                "clipId": "idle",
+                "frame": 0,
+                "visiblePixelTargets": ["window"]
+            })
+        );
+        assert_eq!(
+            renders[2],
+            json!({
+                "baseRevision": 7,
+                "width": 256,
+                "height": 256,
+                "view": "front",
+                "clipId": "idle",
+                "frame": 1,
+                "visiblePixelTargets": ["window"]
+            })
+        );
+        drop(renders);
+        let value = structured(&result);
+        let visibility = &value["facts"]["visibility"];
+        assert_eq!(visibility["distinctViews"], 1);
+        assert_eq!(visibility["posePasses"], 3);
+        let checks = visibility["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 4);
+        assert_eq!(checks[0]["targets"].as_array().unwrap().len(), 1);
+        assert_eq!(checks[0]["targets"][0]["id"], "window");
+        assert_eq!(checks[0]["targets"][0]["status"], "occluded");
+        assert_eq!(checks[1]["targets"][0]["id"], "cover");
+        assert_eq!(checks[1]["targets"][0]["status"], "visible");
+        assert_eq!(checks[2]["clipId"], "idle");
+        assert_eq!(checks[2]["frame"], 0);
+        assert_eq!(checks[2]["targets"][0]["status"], "partial");
+        assert_eq!(checks[3]["clipId"], "idle");
+        assert_eq!(checks[3]["frame"], 1);
+        assert_eq!(checks[3]["targets"][0]["status"], "visible");
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn visibility_render_validation_errors_and_mid_call_revision_changes_abort() {
+        let cases = [
+            (
+                "unknown-part",
+                json!({
+                    "ok": false,
+                    "code": "unknown-part",
+                    "message": "render_scene visiblePixelTargets names unknown part or group \"ghost\"."
+                }),
+            ),
+            (
+                "unknown-node",
+                json!({
+                    "ok": false,
+                    "code": "unknown-node",
+                    "message": "render_scene visiblePixelTargets id \"dup\" is ambiguous: matches both a part and a group."
+                }),
+            ),
+            (
+                "unknown-camera",
+                json!({
+                    "ok": false,
+                    "code": "unknown-camera",
+                    "message": "unknown camera \"missing-camera\""
+                }),
+            ),
+            (
+                "invalid-arguments",
+                json!({
+                    "ok": false,
+                    "code": "invalid-arguments",
+                    "message": "render_scene.frame must be an integer from 0 to 4 for clip \"idle\"."
+                }),
+            ),
+            (
+                "stale-revision",
+                json!({
+                    "ok": false,
+                    "code": "stale-revision",
+                    "message": "Inspect the scene and retry with the current revision."
+                }),
+            ),
+        ];
+        for (code, reply) in cases {
+            let mut transport = MockTransport::with_script(base_script(
+                "review-model-intersections-empty.json",
+                "review-model-contact-correct.json",
+                "review-model-spatial-cap-correct.json",
+                0.0,
+                0.05,
+            ));
+            transport.render_reply = Mutex::new(Some(reply));
+            let (result, transport) = run_review(
+                Arc::new(transport),
+                json!({
+                    "baseRevision": 7,
+                    "visibilityChecks": [{
+                        "cameraId": "front-camera",
+                        "targetIds": ["ghost"],
+                        "clipId": "idle",
+                        "frame": 99
+                    }]
+                }),
+            )
+            .await;
+            assert_eq!(result.is_error, Some(true), "{code}");
+            assert_eq!(structured(&result)["code"], code, "{code}");
+            assert!(structured(&result).get("facts").is_none(), "{code}");
+            assert!(image_blocks(&result).is_empty(), "{code}");
+            assert_eq!(
+                transport.queries.lock().unwrap().len(),
+                1,
+                "{code}: render failure aborts before later review reads"
+            );
+            assert_eq!(transport.renders.lock().unwrap().len(), 1, "{code}");
+            assert_no_apply(&transport);
+        }
+
+        let mut raced = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        raced.render_reply = Mutex::new(Some(visibility_reply(
+            8,
+            &[("window", 0, 460, Some(0.0), false)],
+            &[],
+        )));
+        let (result, transport) = run_review(
+            Arc::new(raced),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [{
+                    "cameraId": "front-camera",
+                    "targetIds": ["window"]
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result)["code"], "stale-revision");
+        assert!(structured(&result).get("facts").is_none());
+        assert!(image_blocks(&result).is_empty());
+        assert_eq!(transport.renders.lock().unwrap().len(), 1);
+
+        let mut multi_raced = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        multi_raced.render_replies = Mutex::new(VecDeque::from(vec![
+            visibility_reply(7, &[("window", 0, 460, Some(0.0), false)], &[]),
+            visibility_reply(8, &[("window", 460, 460, Some(1.0), false)], &[]),
+        ]));
+        let (result, transport) = run_review(
+            Arc::new(multi_raced),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [
+                    {"view": "front", "targetIds": ["window"], "clipId": "idle", "frame": 0},
+                    {"view": "front", "targetIds": ["window"], "clipId": "idle", "frame": 1}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result)["code"], "stale-revision");
+        assert!(structured(&result).get("facts").is_none());
+        assert_eq!(transport.renders.lock().unwrap().len(), 2);
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn invalid_visibility_requests_reject_limits_ids_pose_and_view_budget() {
+        let sixteen: Vec<String> = (0..16).map(|index| format!("t-{index}")).collect();
+        let seventeen: Vec<String> = (0..17).map(|index| format!("t-{index}")).collect();
+        let seventeen_checks: Vec<Value> = (0..17)
+            .map(|_| json!({"cameraId": "front-camera", "targetIds": ["window"]}))
+            .collect();
+        let cases = vec![
+            json!({"baseRevision": 7, "visibilityChecks": {}}),
+            json!({"baseRevision": 7, "visibilityChecks": []}),
+            json!({"baseRevision": 7, "visibilityChecks": seventeen_checks}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": ["window"], "extra": true}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "cameraId": "camera-1", "targetIds": ["window"]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"targetIds": ["window"]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "side", "targetIds": ["window"]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"cameraId": "  ", "targetIds": ["window"]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front"}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": []}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": ["window", "window"]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": [1]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": [" "]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": seventeen}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": sixteen}, {"view": "front", "clipId": "idle", "frame": 0, "targetIds": ["extra"]}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": ["window"], "clipId": "idle"}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": ["window"], "clipId": "  ", "frame": 0}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": ["window"], "frame": -1}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": ["window"], "frame": 1.5}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [{"view": "front", "targetIds": ["window"], "frame": 9_007_199_254_740_992u64}]}),
+            json!({"baseRevision": 7, "visibilityChecks": [
+                {"view": "front", "targetIds": ["window"]},
+                {"view": "back", "targetIds": ["window"]},
+                {"view": "left", "targetIds": ["window"]},
+                {"view": "right", "targetIds": ["window"]}
+            ]}),
+        ];
+        let transport = Arc::new(MockTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        for arguments in &cases {
+            let result = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            assert_eq!(structured(&result)["code"], "invalid-arguments", "{arguments}");
+            assert_eq!(structured(&result)["details"]["path"], "visibilityChecks", "{arguments}");
+        }
+        assert!(transport.queries.lock().unwrap().is_empty());
+        assert!(transport.renders.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn visibility_bounded_summary_fits_4k_with_findings_coverage_and_next() {
+        let ids: Vec<String> = (0..16).map(|index| format!("part-{index:02}")).collect();
+        let entries: Vec<(&str, u64, u64, Option<f64>, bool)> = ids
+            .iter()
+            .map(|id| (id.as_str(), 100, 100, Some(1.0), false))
+            .collect();
+        let reply = visibility_reply(7, &entries, &[]);
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            reply.clone(),
+            reply.clone(),
+            reply,
+        ]));
+        let (result, transport) = run_review(
+            Arc::new(transport),
+            json!({
+                "baseRevision": 7,
+                "target": {
+                    "height": 9.0,
+                    "absoluteTolerance": 0.01,
+                    "relativeTolerance": 0.0
+                },
+                "visibilityChecks": [
+                    {"view": "front", "targetIds": ids},
+                    {"view": "back", "targetIds": ids},
+                    {"view": "left", "targetIds": ids}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(image_blocks(&result).is_empty());
+        let texts = text_blocks(&result);
+        assert_eq!(texts.len(), 1);
+        let text = &texts[0];
+        assert!(
+            text.len() <= MAX_REVIEW_TEXT_BYTES,
+            "bounded visibility review text is {} bytes",
+            text.len()
+        );
+        let summary: Value = serde_json::from_str(text).expect("bounded text is complete JSON");
+        assert_eq!(summary["revision"], 7);
+        assert_eq!(summary["coverage"]["visibility"], "complete");
+        assert_eq!(summary["findings"][0]["code"], "target-fail");
+        let retained_visibility = summary["visibility"].as_array().unwrap();
+        assert!(!retained_visibility.is_empty());
+        assert!(summary["omittedVisibility"].as_u64().unwrap() > 0);
+        assert!(!summary["next"].as_array().unwrap().is_empty());
+        let limitations = summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("visibility counts are pixel-center samples"));
+        let renders = transport.renders.lock().unwrap();
+        assert_eq!(renders.len(), 3);
+        for (request, view) in renders.iter().zip(["front", "back", "left"]) {
+            assert_eq!(request["baseRevision"], 7);
+            assert_eq!(request["view"], view);
+            assert_eq!(request["width"], 256);
+            assert_eq!(request["height"], 256);
+            assert_eq!(request["visiblePixelTargets"].as_array().unwrap().len(), 16);
+            assert!(request.get("cameraId").is_none());
+            assert!(request.get("clipId").is_none());
+            assert!(request.get("frame").is_none());
+        }
+        drop(renders);
+        let structured_visibility = &structured(&result)["facts"]["visibility"];
+        assert_eq!(structured_visibility["requested"], true);
+        assert_eq!(structured_visibility["distinctViews"], 3);
+        assert_eq!(structured_visibility["posePasses"], 3);
+        assert_eq!(structured_visibility["checks"].as_array().unwrap().len(), 3);
+        assert_no_apply(&transport);
     }
 }

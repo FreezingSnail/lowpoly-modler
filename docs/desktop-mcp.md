@@ -300,17 +300,35 @@ touching ids, gaps/isolation and truncation) without mesh rows; `selection:true`
 resolves selected part/group/face ids only through one internal inspection
 and rejects a changed revision instead of mixing rows. `review_model` combines
 bounded revision-pinned summary, intersections, contact-graph, geometry,
-materials, parts and per-part spatial reads with an optional same-revision
-`render_preview` contact sheet; it reports measured facts, explicit target
-pass/partial/fail tolerances, heuristic gap/isolation flags, incomplete checks,
-affected ids and suggested next actions, and never edits or repairs the scene.
+materials, parts and per-part spatial reads with optional same-revision
+`visibilityChecks` and an optional same-revision `render_preview` contact
+sheet; it reports measured facts, explicit target pass/partial/fail
+tolerances, heuristic gap/isolation flags, incomplete checks, affected ids and
+suggested next actions, and never edits or repairs the scene. Each
+`visibilityChecks` entry names exactly one saved `cameraId` or preset `view`,
+1–16 distinct `targetIds` (parts or groups) and optional `clipId`/`frame`
+(`clipId` requires `frame`; a bare `frame` samples every clip; neither samples
+the rest pose). Validation bounds requests to 1–16 checks, at most 3 distinct
+cameras/preset views and 16 distinct target ids per view; unknown/ambiguous ids,
+unknown saved cameras, missing clips and out-of-range frames reject before a
+review is returned, and every underlying visibility render is pinned to
+`baseRevision` (a mid-call revision change aborts with `stale-revision`). The
+native ID visibility pass runs once per distinct view/pose with every occluder
+present and each target is reported with `visiblePixels`, `silhouettePixels`,
+`visibilityRatio`, `approximate`, `status`/`reason`, sample dimensions and
+caveats. Zero silhouette means unmeasurable in framing, not occlusion; zero
+visible pixels with a reliable positive silhouette means occluded in that view;
+alpha/masked materials and subpixel targets (1–3 silhouette pixels) are marked
+approximate; results never generalize beyond measured targets, views and
+poses. Visibility measurements cause no image block.
 `review_model` is text-only by default (no image block); its first text block
 is a bounded, self-contained JSON summary capped at 4,096 UTF-8 bytes with
 revision, coverage and incomplete checks/budgets/reasons, limitations, ranked
-findings with whole stable affected ids, omitted counts and concrete next
-calls. Full drill-down evidence stays in `structuredContent`; whole
-low-ranked findings are omitted (never sliced) when the text budget is tight,
-and isolation is reported as heuristic or unverified when coverage is partial.
+findings with whole stable affected ids, bounded visibility rows, omitted
+counts and concrete next calls. Full drill-down evidence stays in
+`structuredContent`; whole low-ranked findings and visibility rows are omitted
+(never sliced) when the text budget is tight, and isolation is reported as
+heuristic or unverified when coverage is partial.
 Pass `includePreview:true` (and optional `views`) to add one same-revision
 `render_preview` contact sheet after the text block. `apply_edits` remains the advanced fallback
 for every canonical command or finer control the wrappers do not cover.
@@ -326,9 +344,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 361,195 | baseline |
-| compact | 53,082 | −308,113 bytes (−85.30%) |
+| compact | 54,692 | −306,503 bytes (−84.86%) |
 
-The compact catalog artifact itself is 98,464 bytes vs 539,775 bytes for the
+The compact catalog artifact itself is 101,050 bytes vs 539,775 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -383,8 +401,8 @@ recompute instead of replaying.
 8. `inspect_object({nodeId|selection:true, baseRevision?})` — targeted
    spatial plus contact-graph bounds, +Y top/bottom, touching ids and gap/
    isolation evidence without mesh rows.
-9. `review_model({baseRevision, target?, gapTolerance?, nearGap?})` —
-   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, omitted counts and concrete next calls; no image block). Full measured facts, pass/partial/fail target comparisons, heuristic flags, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
+9. `review_model({baseRevision, target?, gapTolerance?, nearGap?, visibilityChecks?})` —
+   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, bounded visibility measurements, omitted counts and concrete next calls; no image block). `visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]` measures target visible/silhouette pixels and ratios through the native ID pass (up to 3 distinct views, 16 ids per view, one pass per distinct view/pose, all occluders present, optional clip/frame pose), distinguishing zero silhouette (unmeasurable in framing), zero visible with positive silhouette (occluded in that view), and alpha/subpixel approximations. Full measured facts, pass/partial/fail target comparisons, heuristic flags, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
 10. Correct findings with `assemble` (for example re-`placement` with the right
     `gap`/face) or `apply_edits` for any command outside the wrappers, then
     verify with the targeted `inspect_object`/`review_model` checks and a fresh
@@ -3425,7 +3443,7 @@ hashes at 512px and is `partial`/`unavailable` when any view is missing.
   configured. Helper identity probes are recorded separately: full and compact
   are served by the same release binary SHA-256, and both full and compact
   initialize identities match this checkout (compact catalog fingerprint
-  `2e3817c2ee4a09de`, 21 tools / 53,082 wire bytes; full `66893884372bd2af`,
+  `f38d2856950f87ba`, 21 tools / 54,692 wire bytes; full `66893884372bd2af`,
   13 tools / 361,195 wire bytes). No real model runs were available, so no
   profile effect is claimed.
 - Reproducible paired commands:
@@ -3440,7 +3458,7 @@ node scripts/benchmark/five-prompt-paired.mjs \
 node scripts/benchmark/five-prompt-paired.mjs --probe <helper> \
   --label release-bundle-compact --catalog-profile compact \
   --helper-arg --profile --helper-arg compact \
-  --expected-catalog-fingerprint 2e3817c2ee4a09de
+  --expected-catalog-fingerprint f38d2856950f87ba
 npx vitest run scripts/benchmark/event-recorder.test.mjs \
   scripts/benchmark/five-prompt-benchmark.test.mjs \
   scripts/benchmark/five-prompt-paired.test.mjs

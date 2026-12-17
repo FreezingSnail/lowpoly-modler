@@ -3401,6 +3401,98 @@ fn compact_review_model_mid_review_race_and_stale_pin_abort_stale() {
 }
 
 #[test]
+fn compact_review_model_visibility_hidden_and_restored_over_stdio_is_text_only() {
+    let arguments = json!({
+        "baseRevision": 7,
+        "visibilityChecks": [{
+            "cameraId": "front-camera",
+            "targetIds": ["window"],
+            "clipId": "idle",
+            "frame": 0
+        }]
+    });
+    let mut hidden = McpClient::spawn_profile(
+        Some("transport-review-model-visibility-hidden.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    hidden.initialize();
+    let hidden_result = hidden.call_tool("review_model", arguments.clone());
+    assert_eq!(hidden_result["isError"], false);
+    assert_eq!(hidden_result["content"].as_array().unwrap().len(), 1);
+    assert_eq!(hidden_result["content"][0]["type"], "text");
+    let hidden_summary = bounded_review_summary(&hidden_result);
+    assert_eq!(hidden_summary["coverage"]["visibility"], "complete");
+    assert_eq!(hidden_summary["findings"][0]["code"], "target-occluded");
+    assert_eq!(hidden_summary["findings"][0]["nodeId"], "window");
+    assert_eq!(hidden_summary["findings"][0]["visiblePixels"], 0);
+    assert_eq!(hidden_summary["findings"][0]["silhouettePixels"], 460);
+    assert_eq!(hidden_summary["findings"][0]["next"]["tool"], "inspect_object");
+    assert_eq!(hidden_summary["visibility"][0]["status"], "occluded");
+    assert_eq!(hidden_summary["visibility"][0]["sample"], json!([256, 256]));
+    assert!(hidden_summary["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|call| call["tool"] == "inspect_object"
+            && call["arguments"]["nodeId"] == "window"));
+    let hidden_value = &hidden_result["structuredContent"];
+    assert_eq!(hidden_value["facts"]["visibility"]["requested"], true);
+    let hidden_target = &hidden_value["facts"]["visibility"]["checks"][0]["targets"][0];
+    assert_eq!(hidden_target["status"], "occluded");
+    assert_eq!(hidden_target["reason"], "zero-visible-positive-silhouette");
+    assert_eq!(hidden_target["visiblePixels"], 0);
+    assert_eq!(hidden_target["silhouettePixels"], 460);
+    hidden.finish();
+
+    let mut restored = McpClient::spawn_profile(
+        Some("transport-review-model-visibility-restored.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    restored.initialize();
+    let restored_result = restored.call_tool("review_model", arguments);
+    assert_eq!(restored_result["isError"], false);
+    assert_eq!(restored_result["content"].as_array().unwrap().len(), 1);
+    let restored_summary = bounded_review_summary(&restored_result);
+    assert_eq!(restored_summary["findings"], json!([]));
+    assert_eq!(restored_summary["visibility"][0]["status"], "visible");
+    assert_eq!(restored_summary["visibility"][0]["visiblePixels"], 460);
+    assert_eq!(restored_summary["visibility"][0]["silhouettePixels"], 460);
+    let restored_target =
+        &restored_result["structuredContent"]["facts"]["visibility"]["checks"][0]["targets"][0];
+    assert_eq!(restored_target["status"], "visible");
+    assert_eq!(restored_target["visiblePixels"], 460);
+    assert!(restored_target.get("next").is_none());
+
+    for invalid in [
+        json!({
+            "baseRevision": 7,
+            "visibilityChecks": [
+                {"view": "front", "targetIds": ["window"]},
+                {"view": "back", "targetIds": ["window"]},
+                {"view": "left", "targetIds": ["window"]},
+                {"view": "right", "targetIds": ["window"]}
+            ]
+        }),
+        json!({
+            "baseRevision": 7,
+            "visibilityChecks": [{
+                "view": "front",
+                "clipId": "idle",
+                "targetIds": ["window"]
+            }]
+        }),
+    ] {
+        let rejected = restored.call_tool("review_model", invalid);
+        assert_eq!(rejected["isError"], true);
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
+        assert_eq!(rejected["structuredContent"]["details"]["path"], "visibilityChecks");
+    }
+    restored.finish();
+}
+
+#[test]
 fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
     // Unconfigured full and compact catalogs keep their exact tool lists,
     // fingerprints and instructions.
@@ -3931,12 +4023,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 16_344);
-    assert_eq!(tools_bytes["blockout"], 32_835);
-    assert_eq!(tools_bytes["geometry"], 43_486);
-    assert_eq!(tools_bytes["surface"], 26_289);
-    assert_eq!(tools_bytes["animation"], 18_190);
-    assert_eq!(tools_bytes["reviewer"], 14_597);
+    assert_eq!(tools_bytes["director"], 17_954);
+    assert_eq!(tools_bytes["blockout"], 34_445);
+    assert_eq!(tools_bytes["geometry"], 45_096);
+    assert_eq!(tools_bytes["surface"], 27_899);
+    assert_eq!(tools_bytes["animation"], 19_800);
+    assert_eq!(tools_bytes["reviewer"], 16_207);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),

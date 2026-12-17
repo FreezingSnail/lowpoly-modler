@@ -192,7 +192,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 361_195;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 53_082;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 54_692;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -7617,18 +7617,17 @@ reacquire revision, inspect uncertain edits. Never replay prior ids.";
 /// advertised compact wrappers, text-only review default and apply_edits
 /// fallback. Kept bounded like the full-profile guide.
 const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly Modler compact. summary first: inspect_scene \
-{query:{kind:\"summary\"}} gives revision, identity, totals; for named targets use scoped \
-parts/faces reads, never blanket full inspect_scene({}). summary selection has counts only; \
-resolve selected ids with full inspect_scene({}). Workflow: blockout -> silhouette -> paint \
--> delivery. Prefer wrappers: create_part -> assemble \
-(placement/attach/fit/connect/mirror), repeat, style_parts, build_assembly, render_preview, \
-inspect_object, review_model (text-only; includePreview:true adds same-revision preview); \
+{query:{kind:\"summary\"}} gives revision, identity, totals; named targets: scoped parts/faces \
+reads, never blanket full inspect_scene({}); summary selection has counts only, resolve selected ids with full read. \
+Workflow: blockout -> silhouette -> paint -> delivery. Prefer wrappers: create_part -> assemble, \
+repeat, style_parts, build_assembly, render_preview, \
+inspect_object, review_model (text-only; visibilityChecks measure target pixels (saved/preset views, 16 ids/view, caveated); includePreview:true adds same-revision preview); \
 apply_edits is advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
 revision, never retries. On stale-revision/uncertain writes reinspect, recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW \
 quaternions; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
-topic=query, topic=examples, command, index, intent. Render early in two views; check silhouette before surface detail; final contact and \
+topic=query, topic=examples. Render early in two views; silhouette before surface detail; final contact and \
 appearance checks. Paint unmapped faces in one undoable batch: make-face-paintable then \
-fill-face. unsaved projects: save/snapshot revision-pinned, save returns no path. After \
+fill-face. unsaved projects: save/snapshot revision-pinned, no path. After \
 project-replaced/scene-reset use fresh summary (no cursor) or query-free full inspect_scene; \
 verify identity, reacquire revision. Keep reads/advice read-only.";
 
@@ -14928,6 +14927,7 @@ mod tests {
             "render_preview",
             "inspect_object",
             "review_model",
+            "visibilityChecks",
             "text-only",
             "includePreview:true",
             "advanced fallback",
@@ -14977,6 +14977,7 @@ mod tests {
             "render_preview",
             "inspect_object",
             "review_model",
+            "visibilitychecks",
             "text-only",
             "includepreview:true",
             "advanced fallback",
@@ -15488,12 +15489,32 @@ mod tests {
             "gapTolerance",
             "nearGap",
             "target",
+            "visibilityChecks",
         ] {
             assert!(
                 review_props.contains_key(field),
                 "review_model missing {field}"
             );
         }
+        let visibility_checks = &review_props["visibilityChecks"];
+        assert_eq!(visibility_checks["type"], json!("array"));
+        assert_eq!(visibility_checks["minItems"], json!(1));
+        assert_eq!(visibility_checks["maxItems"], json!(16));
+        let visibility_item = &visibility_checks["items"];
+        assert_no_nested_schema_combinators(visibility_item, REVIEW_MODEL);
+        assert_eq!(visibility_item["additionalProperties"], json!(false));
+        assert_eq!(visibility_item["required"], json!(["targetIds"]));
+        for field in ["cameraId", "view", "targetIds", "clipId", "frame"] {
+            assert!(
+                visibility_item["properties"][field].is_object(),
+                "review_model visibilityChecks item missing {field}"
+            );
+        }
+        assert_eq!(
+            visibility_item["properties"]["view"]["enum"],
+            json!(["front", "back", "left", "right", "three-quarter", "top"])
+        );
+        assert_eq!(visibility_item["properties"]["targetIds"]["maxItems"], json!(16));
         assert_eq!(review_model["inputSchema"]["examples"][0], json!({ "baseRevision": 7 }));
         assert!(!full_names.iter().any(|name| name.as_str() == REVIEW_MODEL));
 

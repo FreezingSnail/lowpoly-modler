@@ -1367,6 +1367,43 @@ function reviewModelSchema() {
           },
         },
       },
+      visibilityChecks: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 16,
+        description:
+          'Optional visibility measurements against saved cameras or preset views (at most 3 distinct views, 16 distinct ids per view). Each entry names exactly one of cameraId or view and 1-16 targetIds; optional clipId+frame or frame samples that pose; clipId requires frame. Uses all occluders, once per distinct view/pose; zero silhouette is unmeasurable in framing, zero visible with positive silhouette is occluded in that view; alpha/masked and subpixel targets are approximate. Never includes an image.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['targetIds'],
+          description:
+            'One visibility check: exactly one of cameraId (saved camera) or view (preset), plus targetIds and optional clipId/frame.',
+          properties: {
+            cameraId: string({
+              description: 'Saved camera id; mutually exclusive with view.',
+            }),
+            view: {
+              type: 'string',
+              enum: ['front', 'back', 'left', 'right', 'three-quarter', 'top'],
+              description: 'Preset view name; mutually exclusive with cameraId.',
+            },
+            targetIds: stringList({
+              minItems: 1,
+              maxItems: 16,
+              description:
+                '1-16 distinct stored part/group ids whose visible and silhouette pixels are measured with all occluders present.',
+            }),
+            clipId: string({
+              description: 'Optional committed clip id; requires frame.',
+            }),
+            frame: int({
+              description:
+                'Optional non-negative safe-integer frame; clipId requires it, frame alone samples every clip, neither samples the rest pose.',
+            }),
+          },
+        },
+      },
     },
     examples: [{ baseRevision: 7 }],
   }
@@ -1377,7 +1414,7 @@ function reviewModelToolSchema() {
     review_model: {
       title: 'Review model measurements and findings',
       description:
-        'Read-only revision-pinned review combining bounded spatial, contact-graph, intersections, geometry, materials and parts reads. Text-only by default; includePreview:true adds one render_preview at the same revision. Reports measured dimensions, components, gaps, intersections, counts, heuristic flags, incomplete checks, affected ids, target comparisons and next actions; never edits or repairs.',
+        'Read-only revision-pinned review combining bounded spatial, contact-graph, intersections, geometry, materials and parts reads. Text-only by default; includePreview:true adds one render_preview. Optional visibilityChecks measure target pixels in up to 3 saved/preset views (16 ids each, optional clip/frame). Reports dimensions, findings, caveats, affected ids and next actions; never edits or repairs.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

@@ -361,6 +361,7 @@ describe('generated MCP apply_edits schema', () => {
       'gapTolerance',
       'nearGap',
       'target',
+      'visibilityChecks',
     ])
     expect(reviewModel.inputSchema.examples).toEqual([{ baseRevision: 7 }])
 

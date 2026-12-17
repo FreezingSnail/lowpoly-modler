@@ -1,0 +1,53 @@
+{
+  "ok": true,
+  "revision": 7,
+  "width": 256,
+  "height": 256,
+  "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIUlEQVR4XmP438DwnxLMQIlmkN5RA0bDYDQdQDLhwOcFAIAAfh8jLniJAAAAAElFTkSuQmCC",
+  "visiblePixels": {
+    "sampleWidth": 256,
+    "sampleHeight": 256,
+    "counts": {
+      "window": 0,
+      "offscreen": 0,
+      "glass": 120,
+      "tiny": 1
+    },
+    "silhouettes": {
+      "window": 460,
+      "offscreen": 0,
+      "glass": 150,
+      "tiny": 2
+    },
+    "visibility": {
+      "window": {
+        "visiblePixels": 0,
+        "silhouettePixels": 460,
+        "visibilityRatio": 0,
+        "approximate": false
+      },
+      "offscreen": {
+        "visiblePixels": 0,
+        "silhouettePixels": 0,
+        "visibilityRatio": null,
+        "approximate": false
+      },
+      "glass": {
+        "visiblePixels": 120,
+        "silhouettePixels": 150,
+        "visibilityRatio": 0.8,
+        "approximate": true
+      },
+      "tiny": {
+        "visiblePixels": 1,
+        "silhouettePixels": 2,
+        "visibilityRatio": 0.5,
+        "approximate": true
+      }
+    },
+    "caveats": [
+      "alpha-approximated",
+      "subpixel-target"
+    ]
+  }
+}
