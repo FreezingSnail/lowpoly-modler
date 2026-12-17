@@ -742,10 +742,11 @@ export function planSeededDetail(
         transform: {
           position: fromVector3(fromLocal.clone().add(toLocal).multiplyScalar(0.5)),
           rotation,
-          scale: scaledVec3(
-            { x: 0.08, y: length, z: 0.08 },
-            1 / safeParentScale,
-          ),
+          scale: {
+            x: 0.08 / safeParentScale,
+            y: length,
+            z: 0.08 / safeParentScale,
+          },
           pivot: ZERO_VEC3,
         },
         baseColor,
@@ -817,12 +818,24 @@ export function materializeSeededDetailParts(
         thickness: spec.geometry.thickness,
       })
     }
+    // Primitive geometry carries the planned size in `geometry.scale`; the
+    // transform carries placement (and, for conduit runs, its own run scale).
+    // Compose both componentwise exactly once so planned dimensions survive.
+    const geometryScale = spec.geometry.scale
+    const transformScale = spec.transform.scale
     return createPrimitivePart({
       id: spec.id,
       name: spec.name,
       kind: spec.geometry.primitive,
       parentGroupId: groupId,
-      transform: spec.transform,
+      transform: {
+        ...spec.transform,
+        scale: {
+          x: transformScale.x * geometryScale.x,
+          y: transformScale.y * geometryScale.y,
+          z: transformScale.z * geometryScale.z,
+        },
+      },
       baseColor: spec.baseColor,
       segments: spec.geometry.segments,
     })

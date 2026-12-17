@@ -1,20 +1,28 @@
+import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import {
+  createGroup,
   createPart,
   createProject,
+  type PartRecord,
   type ProjectDocument,
   type Quaternion,
   type Transform,
   type Vec3,
 } from '../document'
 import { createPrimitivePart } from '../primitives'
+import { createNodeWorldMatrix } from '../../scene/sceneMath'
 import {
   DETAIL_PRESET_VALUES,
   MAX_DETAIL_PRESET_COPIES,
   MAX_DETAIL_DENSITY,
+  createSeededDetailGroup,
   createSeededDetailUint32Stream,
+  materializeSeededDetailParts,
   planSeededDetail,
   seededDetailPresetLabel,
+  type DetailPresetKind,
+  type SeededDetailPlacement,
   type SeededDetailPlan,
   type SeededDetailPlanSuccess,
 } from './seededDetail'
@@ -92,6 +100,101 @@ function expectPlan(value: SeededDetailPlan): SeededDetailPlanSuccess {
 
 function distance(a: Vec3, b: Vec3): number {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+/** World lengths in metres along one part's local axes. */
+function worldDimensions(part: PartRecord, document: ProjectDocument): Vec3 {
+  const min = { x: Infinity, y: Infinity, z: Infinity }
+  const max = { x: -Infinity, y: -Infinity, z: -Infinity }
+  for (const vertex of part.mesh.vertices) {
+    min.x = Math.min(min.x, vertex.position.x)
+    min.y = Math.min(min.y, vertex.position.y)
+    min.z = Math.min(min.z, vertex.position.z)
+    max.x = Math.max(max.x, vertex.position.x)
+    max.y = Math.max(max.y, vertex.position.y)
+    max.z = Math.max(max.z, vertex.position.z)
+  }
+  const e = createNodeWorldMatrix(part, document).elements
+  return {
+    x: (max.x - min.x) * Math.hypot(e[0], e[1], e[2]),
+    y: (max.y - min.y) * Math.hypot(e[4], e[5], e[6]),
+    z: (max.z - min.z) * Math.hypot(e[8], e[9], e[10]),
+  }
+}
+
+function expectDimensions(actual: Vec3, expected: Vec3, digits = 6): void {
+  expect(actual.x).toBeCloseTo(expected.x, digits)
+  expect(actual.y).toBeCloseTo(expected.y, digits)
+  expect(actual.z).toBeCloseTo(expected.z, digits)
+}
+
+function materializedDocument(
+  document: ProjectDocument,
+  planned: SeededDetailPlanSuccess,
+  parentGroupId: string | null,
+): { document: ProjectDocument; parts: PartRecord[] } {
+  const group = createSeededDetailGroup('detail-group', 'Industrial Details', parentGroupId)
+  const parts = materializeSeededDetailParts(planned, group.id)
+  return {
+    document: {
+      ...document,
+      groups: [...document.groups, group],
+      parts: [...document.parts, ...parts],
+    },
+    parts,
+  }
+}
+
+function expectedPresetDimensions(
+  preset: DetailPresetKind,
+  partId: string,
+  scale: number,
+): Vec3 | null {
+  if (preset === 'vent') {
+    if (/^detail-\d+$/.test(partId)) {
+      return { x: 0.8 * scale, y: 0.05 * scale, z: 0.6 * scale }
+    }
+    if (/-louver-\d+$/.test(partId)) {
+      return { x: 0.62 * scale, y: 0.03 * scale, z: 0.06 * scale }
+    }
+    return null
+  }
+  if (preset === 'access-cover') {
+    if (/^detail-\d+$/.test(partId)) {
+      return { x: 0.7 * scale, y: 0.05 * scale, z: 0.7 * scale }
+    }
+    if (/-handle$/.test(partId)) {
+      return { x: 0.14 * scale, y: 0.08 * scale, z: 0.14 * scale }
+    }
+    return null
+  }
+  if (preset === 'machinery') {
+    if (/^detail-\d+$/.test(partId)) {
+      return { x: 0.9 * scale, y: 0.6 * scale, z: 0.6 * scale }
+    }
+    if (/-drum$/.test(partId)) {
+      return { x: 0.36 * scale, y: 0.9 * scale, z: 0.36 * scale }
+    }
+    return null
+  }
+  if (/^detail-\d+$/.test(partId)) {
+    return { x: 0.16 * scale, y: 0.16 * scale, z: 0.16 * scale }
+  }
+  return null
+}
+
+function conduitRunEndpoints(
+  placements: readonly SeededDetailPlacement[],
+  index: number,
+  scale: number,
+): { from: Vec3; to: Vec3 } {
+  const lift = 0.16 * scale
+  const lifted = (placement: SeededDetailPlacement): Vec3 => ({
+    x: placement.anchor.x + placement.normal.x * lift,
+    y: placement.anchor.y + placement.normal.y * lift,
+    z: placement.anchor.z + placement.normal.z * lift,
+  })
+  return { from: lifted(placements[index]), to: lifted(placements[index + 1]) }
 }
 
 describe('seeded detail planner (rei.1)', () => {
@@ -276,6 +379,149 @@ describe('seeded detail planner (rei.1)', () => {
     const junction = planned.parts[0]
     expect(junction.geometry.kind).toBe('primitive')
     expect(junction.name).toBe('Conduit 1')
+  })
+
+  it('materializes planned primitive sizes for all four presets', () => {
+    const document = wallDocument()
+    const scale = 0.55
+    for (const preset of DETAIL_PRESET_VALUES) {
+      const planned = expectPlan(
+        plan(document, {
+          preset,
+          seed: 901,
+          density: 0.05,
+          maxCount: 2,
+          clearance: 0.05,
+          scale,
+        }),
+      )
+      const { document: full, parts } = materializedDocument(document, planned, null)
+      expect(parts.length).toBeGreaterThan(0)
+      let measured = 0
+      for (const part of parts) {
+        const expected = expectedPresetDimensions(preset, part.id, scale)
+        if (expected === null) continue
+        measured += 1
+        expectDimensions(worldDimensions(part, full), expected)
+      }
+      expect(measured).toBeGreaterThan(0)
+      if (preset === 'conduit') {
+        const runs = parts.filter((part) => part.id.includes('-run-'))
+        expect(runs.length).toBe(Math.max(0, planned.placements.length - 1))
+        runs.forEach((run, runIndex) => {
+          const { from, to } = conduitRunEndpoints(planned.placements, runIndex, scale)
+          const length = distance(from, to)
+          expectDimensions(worldDimensions(run, full), {
+            x: 0.08,
+            y: length,
+            z: 0.08,
+          })
+          const world = createNodeWorldMatrix(run, full)
+          const direction = new THREE.Vector3(to.x - from.x, to.y - from.y, to.z - from.z)
+            .normalize()
+          const axis = new THREE.Vector3(0, 1, 0)
+            .transformDirection(world)
+            .normalize()
+          expect(axis.dot(direction)).toBeCloseTo(1, 6)
+        })
+      }
+    }
+  })
+
+  it('matches the documented vent slat and access-cover handle dimensions', () => {
+    const document = wallDocument()
+    const vent = expectPlan(
+      plan(document, {
+        preset: 'vent',
+        seed: 901,
+        density: 0.22,
+        maxCount: 1,
+        clearance: 0.12,
+        scale: 0.55,
+      }),
+    )
+    const ventDoc = materializedDocument(document, vent, null)
+    const slat = ventDoc.parts.find((part) => part.id.endsWith('-louver-1'))!
+    expectDimensions(worldDimensions(slat, ventDoc.document), {
+      x: 0.341,
+      y: 0.0165,
+      z: 0.033,
+    })
+
+    const cover = expectPlan(
+      plan(document, {
+        preset: 'access-cover',
+        seed: 901,
+        density: 0.22,
+        maxCount: 1,
+        clearance: 0.12,
+        scale: 0.45,
+      }),
+    )
+    const coverDoc = materializedDocument(document, cover, null)
+    const handle = coverDoc.parts.find((part) => part.id.endsWith('-handle'))!
+    expectDimensions(worldDimensions(handle, coverDoc.document), {
+      x: 0.063,
+      y: 0.036,
+      z: 0.063,
+    })
+  })
+
+  it('preserves planned sizes under rotated and uniformly scaled parents', () => {
+    const rotation = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0.35, 0.7, -0.2, 'XYZ'),
+    )
+    const parent = createGroup({
+      id: 'mount',
+      name: 'Mount',
+      transform: transform(
+        { x: 1.5, y: 0.5, z: -2 },
+        { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w },
+        { x: 0.8, y: 0.8, z: 0.8 },
+      ),
+    })
+    const base = wallDocument()
+    const document: ProjectDocument = { ...base, groups: [parent] }
+    const scale = 0.55
+    for (const preset of DETAIL_PRESET_VALUES) {
+      const planned = expectPlan(
+        plan(document, {
+          preset,
+          seed: 901,
+          density: 0.05,
+          maxCount: 2,
+          clearance: 0.05,
+          scale,
+          parentGroupId: 'mount',
+        }),
+      )
+      const { document: full, parts } = materializedDocument(document, planned, 'mount')
+      for (const part of parts) {
+        const expected = expectedPresetDimensions(preset, part.id, scale)
+        if (expected === null) continue
+        expectDimensions(worldDimensions(part, full), expected)
+      }
+      if (preset === 'conduit') {
+        const runs = parts.filter((part) => part.id.includes('-run-'))
+        expect(runs.length).toBe(Math.max(0, planned.placements.length - 1))
+        runs.forEach((run, runIndex) => {
+          const { from, to } = conduitRunEndpoints(planned.placements, runIndex, scale)
+          const length = distance(from, to)
+          expectDimensions(worldDimensions(run, full), {
+            x: 0.08,
+            y: length,
+            z: 0.08,
+          })
+          const world = createNodeWorldMatrix(run, full)
+          const direction = new THREE.Vector3(to.x - from.x, to.y - from.y, to.z - from.z)
+            .normalize()
+          const axis = new THREE.Vector3(0, 1, 0)
+            .transformDirection(world)
+            .normalize()
+          expect(axis.dot(direction)).toBeCloseTo(1, 6)
+        })
+      }
+    }
   })
 
   it('stream matches the pinned mulberry32 convention', () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import {
   createGroup,
@@ -185,7 +185,388 @@ function inside(box: ReturnType<typeof windowKeepOut>, point: { x: number; y: nu
   )
 }
 
+function worldDimensions(part: PartRecord, document: ProjectDocument) {
+  const min = { x: Infinity, y: Infinity, z: Infinity }
+  const max = { x: -Infinity, y: -Infinity, z: -Infinity }
+  for (const vertex of part.mesh.vertices) {
+    min.x = Math.min(min.x, vertex.position.x)
+    min.y = Math.min(min.y, vertex.position.y)
+    min.z = Math.min(min.z, vertex.position.z)
+    max.x = Math.max(max.x, vertex.position.x)
+    max.y = Math.max(max.y, vertex.position.y)
+    max.z = Math.max(max.z, vertex.position.z)
+  }
+  const e = createNodeWorldMatrix(part, document).elements
+  return {
+    x: (max.x - min.x) * Math.hypot(e[0], e[1], e[2]),
+    y: (max.y - min.y) * Math.hypot(e[4], e[5], e[6]),
+    z: (max.z - min.z) * Math.hypot(e[8], e[9], e[10]),
+  }
+}
+
+function expectDimensions(
+  actual: { x: number; y: number; z: number },
+  expected: { x: number; y: number; z: number },
+): void {
+  expect(actual.x).toBeCloseTo(expected.x, 5)
+  expect(actual.y).toBeCloseTo(expected.y, 5)
+  expect(actual.z).toBeCloseTo(expected.z, 5)
+}
+
+function expectVentAndCover(
+  document: ProjectDocument,
+  options: { ventPrefix: string; coverPrefix: string },
+): void {
+  const slat = document.parts.find((part) => part.id === `${options.ventPrefix}-1-louver-1`)!
+  expectDimensions(worldDimensions(slat, document), {
+    x: 0.341,
+    y: 0.0165,
+    z: 0.033,
+  })
+  const ventPlate = document.parts.find((part) => part.id === `${options.ventPrefix}-1`)!
+  expectDimensions(worldDimensions(ventPlate, document), {
+    x: 0.44,
+    y: 0.0275,
+    z: 0.33,
+  })
+  const handle = document.parts.find((part) => part.id === `${options.coverPrefix}-1-handle`)!
+  expectDimensions(worldDimensions(handle, document), {
+    x: 0.063,
+    y: 0.036,
+    z: 0.063,
+  })
+  const coverPlate = document.parts.find((part) => part.id === `${options.coverPrefix}-1`)!
+  expectDimensions(worldDimensions(coverPlate, document), {
+    x: 0.315,
+    y: 0.0225,
+    z: 0.315,
+  })
+}
+
+function scaledPresetCommands(): unknown[] {
+  return [
+    presetCommand({
+      preset: 'vent',
+      groupId: 'vent-group',
+      idPrefix: 'vent',
+      seed: 901,
+      density: 0.22,
+      clearance: 0.12,
+      maxCount: 1,
+      scale: 0.55,
+      keepOuts: [],
+    }),
+    presetCommand({
+      preset: 'access-cover',
+      groupId: 'cover-group',
+      idPrefix: 'cover',
+      seed: 901,
+      density: 0.22,
+      clearance: 0.12,
+      maxCount: 1,
+      scale: 0.45,
+      keepOuts: [],
+    }),
+  ]
+}
+
+/** Minimal WebGL seam that records each rendered part's world-axis sizes. */
+class DimensionRenderer {
+  readonly dimensions = new Map<string, { x: number; y: number; z: number }>()
+  outputColorSpace = ''
+
+  setPixelRatio(): void {}
+  setSize(): void {}
+  setClearColor(): void {}
+  setRenderTarget(): void {}
+  clear(): void {}
+
+  render(scene: THREE.Scene): void {
+    scene.updateMatrixWorld(true)
+    this.dimensions.clear()
+    scene.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return
+      const partId = object.userData.partId
+      if (typeof partId !== 'string') return
+      const geometry = object.geometry as THREE.BufferGeometry
+      const position = geometry.getAttribute('position')
+      if (position === undefined) return
+      let minX = Infinity
+      let minY = Infinity
+      let minZ = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      let maxZ = -Infinity
+      for (let index = 0; index < position.count; index += 1) {
+        const x = position.getX(index)
+        const y = position.getY(index)
+        const z = position.getZ(index)
+        minX = Math.min(minX, x)
+        minY = Math.min(minY, y)
+        minZ = Math.min(minZ, z)
+        maxX = Math.max(maxX, x)
+        maxY = Math.max(maxY, y)
+        maxZ = Math.max(maxZ, z)
+      }
+      const e = object.matrix.elements
+      this.dimensions.set(partId, {
+        x: (maxX - minX) * Math.hypot(e[0], e[1], e[2]),
+        y: (maxY - minY) * Math.hypot(e[4], e[5], e[6]),
+        z: (maxZ - minZ) * Math.hypot(e[8], e[9], e[10]),
+      })
+    })
+  }
+
+  readRenderTargetPixels(
+    _target: unknown,
+    _x: number,
+    _y: number,
+    width: number,
+    height: number,
+    out: Uint8Array,
+  ): void {
+    for (let pixel = 0; pixel < width * height; pixel += 1) {
+      const offset = pixel * 4
+      out[offset] = 40
+      out[offset + 1] = 80
+      out[offset + 2] = 120
+      out[offset + 3] = 255
+    }
+  }
+
+  dispose(): void {}
+  forceContextLoss(): void {}
+}
+
+function previewSetup(document: ProjectDocument = districtDocument()) {
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => {
+      if (tag !== 'canvas') throw new Error(`unexpected element "${tag}"`)
+    },
+  })
+  const session = new EditorSession(document)
+  const renderer = new DimensionRenderer()
+  const api = createLiveEditorApi({
+    session,
+    getPartViewState: () => createPartViewState({}),
+    renderOptions: {
+      rendererFactory: () => renderer as unknown as THREE.WebGLRenderer,
+    },
+  })
+  return { session, api, renderer }
+}
+
 describe('detail-preset (rei.1)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('previews scaled vent and access-cover features at their planned dimensions', async () => {
+    const start = districtDocument()
+    const { session, api, renderer } = previewSetup(start)
+
+    const ventPreview = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      previewBatch: batch(0, [scaledPresetCommands()[0]]),
+    })
+    expect(ventPreview.ok).toBe(true)
+    const ventSlat = renderer.dimensions.get('vent-1-louver-1')!
+    expectDimensions(ventSlat, { x: 0.341, y: 0.0165, z: 0.033 })
+    const ventPlate = renderer.dimensions.get('vent-1')!
+    expectDimensions(ventPlate, { x: 0.44, y: 0.0275, z: 0.33 })
+
+    const coverPreview = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      previewBatch: batch(0, [scaledPresetCommands()[1]]),
+    })
+    expect(coverPreview.ok).toBe(true)
+    const handle = renderer.dimensions.get('cover-1-handle')!
+    expectDimensions(handle, { x: 0.063, y: 0.036, z: 0.063 })
+    const coverPlate = renderer.dimensions.get('cover-1')!
+    expectDimensions(coverPlate, { x: 0.315, y: 0.0225, z: 0.315 })
+
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+  })
+
+  it('commits scaled vent and access-cover features at planned dimensions with undo and redo', () => {
+    const start = districtDocument()
+    const { session, api } = setup(start)
+    const result = api.execute(batch(0, scaledPresetCommands()))
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    if (!result.ok) return
+    expectVentAndCover(session.document, { ventPrefix: 'vent', coverPrefix: 'cover' })
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toEqual(start)
+    expect(session.canRedo).toBe(true)
+    expect(session.redo()).toBe(true)
+    expectVentAndCover(session.document, { ventPrefix: 'vent', coverPrefix: 'cover' })
+  })
+
+  it('preserves planned sizes for every preset under a rotated and scaled parent', () => {
+    const rotation = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0.3, 0.65, -0.15, 'XYZ'),
+    )
+    const mount = createGroup({
+      id: 'group-mount',
+      name: 'Mount',
+      transform: {
+        position: { x: 1.25, y: 0.5, z: -1.75 },
+        rotation: { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w },
+        scale: { x: 0.8, y: 0.8, z: 0.8 },
+        pivot: ZERO,
+      },
+    })
+    const start = { ...districtDocument(), groups: [mount] }
+    const { session, api } = setup(start)
+    const scale = 0.55
+    const commands = [
+      presetCommand({
+        preset: 'vent',
+        groupId: 'vent-group',
+        idPrefix: 'vent',
+        parentGroupId: 'group-mount',
+        seed: 901,
+        density: 0.05,
+        clearance: 0.05,
+        maxCount: 2,
+        scale,
+        keepOuts: [],
+      }),
+      presetCommand({
+        preset: 'access-cover',
+        groupId: 'cover-group',
+        idPrefix: 'cover',
+        parentGroupId: 'group-mount',
+        seed: 901,
+        density: 0.05,
+        clearance: 0.05,
+        maxCount: 2,
+        scale,
+        keepOuts: [],
+      }),
+      presetCommand({
+        preset: 'machinery',
+        groupId: 'machine-group',
+        idPrefix: 'machine',
+        parentGroupId: 'group-mount',
+        seed: 901,
+        density: 0.05,
+        clearance: 0.05,
+        maxCount: 2,
+        scale,
+        keepOuts: [],
+      }),
+      presetCommand({
+        preset: 'conduit',
+        groupId: 'conduit-group',
+        idPrefix: 'conduit',
+        parentGroupId: 'group-mount',
+        seed: 901,
+        density: 0.05,
+        clearance: 0.05,
+        maxCount: 2,
+        scale,
+        keepOuts: [],
+      }),
+    ]
+    const result = api.execute(batch(0, commands))
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    if (!result.ok) return
+    const document = session.document
+
+    const louver = document.parts.find((part) => part.id === 'vent-1-louver-1')!
+    expectDimensions(worldDimensions(louver, document), {
+      x: 0.62 * scale,
+      y: 0.03 * scale,
+      z: 0.06 * scale,
+    })
+    const ventPlate = document.parts.find((part) => part.id === 'vent-1')!
+    expectDimensions(worldDimensions(ventPlate, document), {
+      x: 0.8 * scale,
+      y: 0.05 * scale,
+      z: 0.6 * scale,
+    })
+    const handle = document.parts.find((part) => part.id === 'cover-1-handle')!
+    expectDimensions(worldDimensions(handle, document), {
+      x: 0.14 * scale,
+      y: 0.08 * scale,
+      z: 0.14 * scale,
+    })
+    const coverPlate = document.parts.find((part) => part.id === 'cover-1')!
+    expectDimensions(worldDimensions(coverPlate, document), {
+      x: 0.7 * scale,
+      y: 0.05 * scale,
+      z: 0.7 * scale,
+    })
+    const housing = document.parts.find((part) => part.id === 'machine-1')!
+    expectDimensions(worldDimensions(housing, document), {
+      x: 0.9 * scale,
+      y: 0.6 * scale,
+      z: 0.6 * scale,
+    })
+    const drum = document.parts.find((part) => part.id === 'machine-1-drum')!
+    expectDimensions(worldDimensions(drum, document), {
+      x: 0.36 * scale,
+      y: 0.9 * scale,
+      z: 0.36 * scale,
+    })
+    const junction = document.parts.find((part) => part.id === 'conduit-1')!
+    expectDimensions(worldDimensions(junction, document), {
+      x: 0.16 * scale,
+      y: 0.16 * scale,
+      z: 0.16 * scale,
+    })
+    const runs = document.parts.filter((part) => part.id.includes('conduit-run-'))
+    expect(runs.length).toBeGreaterThan(0)
+    const placements = [
+      'conduit-1',
+      'conduit-2',
+    ].map((partId) => {
+      const part = document.parts.find((candidate) => candidate.id === partId)!
+      const world = createNodeWorldMatrix(part, document)
+      const position = new THREE.Vector3(0, 0, 0).applyMatrix4(world)
+      return position
+    })
+    const run = runs[0]
+    const runWorld = createNodeWorldMatrix(run, document)
+    const runScaleY = new THREE.Vector3(runWorld.elements[4], runWorld.elements[5], runWorld.elements[6]).length()
+    expect(runScaleY).toBeCloseTo(placements[0].distanceTo(placements[1]), 5)
+    const runDims = worldDimensions(run, document)
+    expect(runDims.x).toBeCloseTo(0.08, 5)
+    expect(runDims.y).toBeCloseTo(placements[0].distanceTo(placements[1]), 5)
+    expect(runDims.z).toBeCloseTo(0.08, 5)
+  })
+
+  it('leaves pre-existing authored geometry unchanged', () => {
+    const legacy = createPrimitivePart({
+      id: 'legacy-louver',
+      name: 'Legacy Louver',
+      kind: 'box',
+      transform: {
+        position: { x: 1, y: 1, z: 1 },
+        rotation: IDENTITY,
+        scale: UNIT,
+        pivot: ZERO,
+      },
+    })
+    const start = {
+      ...districtDocument(),
+      parts: [...districtDocument().parts, legacy],
+    }
+    const legacyBefore = JSON.stringify(partById(start, 'legacy-louver'))
+    const { session, api } = setup(start)
+    const result = api.execute(batch(0, scaledPresetCommands()))
+    expect(result.ok).toBe(true)
+    expect(JSON.stringify(partById(session.document, 'legacy-louver'))).toBe(legacyBefore)
+    expect(JSON.stringify(legacy)).toBe(legacyBefore)
+  })
+
   it('builds a detailed district with protected windows, predictable ids and one undo', () => {
     const document = districtDocument()
     const { session, api } = setup(document)

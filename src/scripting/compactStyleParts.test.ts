@@ -11,6 +11,7 @@ import {
 import { createPrimitivePart } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
+import { createNodeWorldMatrix } from '../scene/sceneMath'
 import {
   PAINT_PAGE_WIDTH,
   PAINT_SLOT_SIZE,
@@ -95,6 +96,25 @@ function findPart(document: ProjectDocument, partId: string): PartRecord {
   const part = document.parts.find((candidate) => candidate.id === partId)
   if (!part) throw new Error(`missing part ${partId}`)
   return part
+}
+
+function worldDimensions(part: PartRecord, document: ProjectDocument) {
+  const min = { x: Infinity, y: Infinity, z: Infinity }
+  const max = { x: -Infinity, y: -Infinity, z: -Infinity }
+  for (const vertex of part.mesh.vertices) {
+    min.x = Math.min(min.x, vertex.position.x)
+    min.y = Math.min(min.y, vertex.position.y)
+    min.z = Math.min(min.z, vertex.position.z)
+    max.x = Math.max(max.x, vertex.position.x)
+    max.y = Math.max(max.y, vertex.position.y)
+    max.z = Math.max(max.z, vertex.position.z)
+  }
+  const e = createNodeWorldMatrix(part, document).elements
+  return {
+    x: (max.x - min.x) * Math.hypot(e[0], e[1], e[2]),
+    y: (max.y - min.y) * Math.hypot(e[4], e[5], e[6]),
+    z: (max.z - min.z) * Math.hypot(e[8], e[9], e[10]),
+  }
 }
 
 function colorOf(document: ProjectDocument, faceId: string): Rgba {
@@ -314,6 +334,69 @@ describe('compact style_parts native equivalence', () => {
     )
     expect(session.undo()).toBe(true)
     expect(session.document).toEqual(start)
+  })
+
+  it('applies compact detail style at planned world dimensions for vent slats and cover handles', () => {
+    const start = detailDocument()
+    const { session, api } = setup(start)
+    // Native output of compact style_parts detail requests (outputGroupId maps
+    // to groupId; preset/seed/density/maxCount/scale/clearance/faceIds pass through).
+    const commands = [
+      {
+        type: 'detail-preset',
+        preset: 'vent',
+        groupId: 'detail-vent',
+        idPrefix: 'vent',
+        faceIds: ['part-wall-face-front'],
+        seed: 901,
+        density: 0.22,
+        clearance: 0.12,
+        maxCount: 1,
+        scale: 0.55,
+      },
+      {
+        type: 'detail-preset',
+        preset: 'access-cover',
+        groupId: 'detail-cover',
+        idPrefix: 'cover',
+        faceIds: ['part-wall-face-front'],
+        seed: 901,
+        density: 0.22,
+        clearance: 0.12,
+        maxCount: 1,
+        scale: 0.45,
+      },
+    ]
+    expect(validateEditBatch(batch(commands))).toEqual([])
+    const result = api.execute(batch(commands))
+    expect(result).toMatchObject({ ok: true, revision: 1 })
+    if (!result.ok) return
+
+    const slat = worldDimensions(findPart(session.document, 'vent-1-louver-1'), session.document)
+    expect(slat.x).toBeCloseTo(0.341, 6)
+    expect(slat.y).toBeCloseTo(0.0165, 6)
+    expect(slat.z).toBeCloseTo(0.033, 6)
+    const ventPlate = worldDimensions(findPart(session.document, 'vent-1'), session.document)
+    expect(ventPlate.x).toBeCloseTo(0.44, 6)
+    expect(ventPlate.y).toBeCloseTo(0.0275, 6)
+    expect(ventPlate.z).toBeCloseTo(0.33, 6)
+    const handle = worldDimensions(findPart(session.document, 'cover-1-handle'), session.document)
+    expect(handle.x).toBeCloseTo(0.063, 6)
+    expect(handle.y).toBeCloseTo(0.036, 6)
+    expect(handle.z).toBeCloseTo(0.063, 6)
+    const coverPlate = worldDimensions(findPart(session.document, 'cover-1'), session.document)
+    expect(coverPlate.x).toBeCloseTo(0.315, 6)
+    expect(coverPlate.y).toBeCloseTo(0.0225, 6)
+    expect(coverPlate.z).toBeCloseTo(0.315, 6)
+    expect(findPart(session.document, 'part-wall')).toEqual(findPart(start, 'part-wall'))
+    expect(findPart(session.document, 'window-neighbor')).toEqual(
+      findPart(start, 'window-neighbor'),
+    )
+    expect(session.undo()).toBe(true)
+    expect(session.document).toEqual(start)
+    expect(session.redo()).toBe(true)
+    const redoSlat = worldDimensions(findPart(session.document, 'vent-1-louver-1'), session.document)
+    expect(redoSlat.x).toBeCloseTo(0.341, 6)
   })
 
   it('rejects invalid references, locks and atlas limits with no partial changes', () => {
