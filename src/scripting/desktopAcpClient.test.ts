@@ -481,6 +481,92 @@ describe('desktop ACP session adapter', () => {
     expect(client.getState().consent).toBe(false)
   })
 
+  it('surfaces guided and role-filtered specialist status updates without accepting role claims', async () => {
+    const specialist = {
+      mode: 'staged-single-context' as const,
+      roleConfigured: false,
+      activeRole: 'animation',
+      stage: 'animation',
+      revision: 10,
+      findings: [],
+      cancelled: false,
+      resumeAvailable: false,
+    }
+    const { client, service, emit } = setup({
+      profiles: profileView({ specialist }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    expect(client.getState().specialist).toEqual(specialist)
+    client.setConsent(true)
+    service.start.mockResolvedValueOnce(
+      sessionInfo({ specialist: { ...specialist, revision: 11 } }),
+    )
+    await client.start()
+    expect(client.getState().specialist?.revision).toBe(11)
+    emit({ ...status('ready'), specialist } as AcpEvent)
+
+    await client.prompt('Animate the indicator')
+    emit({
+      type: 'specialist',
+      seq: 2,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      specialist: {
+        ...specialist,
+        stage: 'reviewer',
+        findings: [
+          {
+            code: 'sampled-pose',
+            severity: 'warning',
+            ownerRole: 'geometry',
+            affectedIds: ['part-window'],
+          },
+        ],
+      },
+    })
+    expect(client.getState().specialist?.stage).toBe('reviewer')
+    expect(client.getState().specialist?.roleConfigured).toBe(false)
+    expect(client.getState().specialist?.findings[0].ownerRole).toBe('geometry')
+
+    // A stale-session event cannot mutate the visible specialist status.
+    emit({
+      type: 'specialist',
+      seq: 3,
+      sessionId: 'other-session',
+      specialist: { ...specialist, role: 'director', roleConfigured: true },
+    })
+    expect(client.getState().specialist?.roleConfigured).toBe(false)
+
+    await client.cancel()
+    expect(client.getState().specialist).toEqual({
+      ...specialist,
+      stage: 'reviewer',
+      findings: [
+        {
+          code: 'sampled-pose',
+          severity: 'warning',
+          ownerRole: 'geometry',
+          affectedIds: ['part-window'],
+        },
+      ],
+    })
+    emit({
+      type: 'specialist',
+      seq: 4,
+      sessionId: 'session-1',
+      turnId: 'turn-1',
+      specialist: {
+        ...specialist,
+        stage: 'reviewer',
+        cancelled: true,
+        resumeAvailable: true,
+      },
+    })
+    expect(client.getState().specialist?.cancelled).toBe(true)
+    expect(client.getState().specialist?.resumeAvailable).toBe(true)
+  })
+
   it('disposes by stopping the active child and ignores later updates', async () => {
     const { client, service, emit } = setup()
     await ready(client, emit)

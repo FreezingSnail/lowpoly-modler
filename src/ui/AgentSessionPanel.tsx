@@ -81,6 +81,100 @@ function recoveryMessage(problem: string | undefined): string {
   return `The harness executable was not found or is not executable. Choose its installed absolute path to recover.${detail}`
 }
 
+function specialistModeLabel(mode: string): string {
+  switch (mode) {
+    case 'staged-single-context':
+      return 'Guided single-context'
+    case 'role-filtered':
+      return 'Role-filtered specialist'
+    case 'isolated-specialists':
+      return 'Isolated specialists (host orchestrated)'
+    default:
+      return mode
+  }
+}
+
+function SpecialistStatus({
+  snapshot,
+}: {
+  snapshot: DesktopAcpState
+}) {
+  const specialist = snapshot.specialist
+  if (specialist === null) {
+    return null
+  }
+  return (
+    <section
+      className="agent-session-specialist"
+      data-agent-session-specialist=""
+      data-specialist-mode={specialist.mode}
+      data-specialist-role={specialist.role ?? ''}
+      data-specialist-role-configured={String(specialist.roleConfigured)}
+      data-specialist-active-role={specialist.activeRole ?? ''}
+      data-specialist-stage={specialist.stage ?? ''}
+      data-specialist-revision={
+        specialist.revision === undefined ? '' : String(specialist.revision)
+      }
+      data-specialist-cancelled={String(specialist.cancelled)}
+      data-specialist-resume-available={String(specialist.resumeAvailable)}
+      aria-label="Specialist workflow status"
+    >
+      <p className="panel-hint">
+        Workflow: <strong>{specialistModeLabel(specialist.mode)}</strong>
+        {specialist.roleConfigured && specialist.role !== undefined
+          ? ` · Role: ${specialist.role}`
+          : specialist.activeRole !== undefined
+            ? ` · Active role: ${specialist.activeRole}`
+            : ''}
+        {specialist.stage !== undefined ? ` · Stage: ${specialist.stage}` : ''}
+        {specialist.revision !== undefined
+          ? ` · Revision: ${specialist.revision}`
+          : ''}
+      </p>
+      {specialist.cancelled && (
+        <p
+          className="panel-status"
+          role="status"
+          aria-live="polite"
+          data-agent-session-specialist-cancelled=""
+        >
+          Turn cancelled.
+          {specialist.resumeAvailable
+            ? ' Send a new prompt to resume from a fresh summary.'
+            : ''}
+        </p>
+      )}
+      {specialist.findings.length > 0 && (
+        <ul
+          className="agent-session-findings"
+          aria-label="Review findings"
+          data-agent-session-findings=""
+        >
+          {specialist.findings.map((finding, index) => (
+            <li
+              key={`${finding.code}-${index}`}
+              data-agent-session-finding=""
+              data-finding-code={finding.code}
+              data-finding-severity={finding.severity}
+              data-finding-owner-role={finding.ownerRole ?? ''}
+            >
+              <span>
+                {finding.code} ({finding.severity})
+              </span>
+              {finding.ownerRole !== undefined && (
+                <span> → {finding.ownerRole}</span>
+              )}
+              {finding.affectedIds.length > 0 && (
+                <span> [{finding.affectedIds.join(', ')}]</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 function PermissionCard({
   snapshot,
   onPermission,
@@ -355,6 +449,8 @@ export function AgentSessionPanelView({
           )}
         </div>
       </div>
+
+      <SpecialistStatus snapshot={snapshot} />
 
       <details className="agent-session-details" data-agent-session-details="">
         <summary>Session details</summary>

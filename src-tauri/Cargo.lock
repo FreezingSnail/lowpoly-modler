@@ -2065,6 +2065,7 @@ name = "lowpoly-modler"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "modler-mcp",
  "modler-scene-ipc",
  "serde",
  "serde_json",

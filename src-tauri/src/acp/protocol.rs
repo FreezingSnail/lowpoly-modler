@@ -7,6 +7,8 @@ use agent_client_protocol::v1::schema::{
 };
 use serde::Serialize;
 
+pub use super::specialist::{AcpReviewFinding, AcpSpecialistStatus};
+
 /// Coarse session status shown by the editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +37,17 @@ pub enum AcpEvent {
         /// Negotiated agent capabilities, recorded on the ready event.
         #[serde(skip_serializing_if = "Option::is_none")]
         capabilities: Option<serde_json::Value>,
+        /// Bounded specialist status for configured sessions only.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        specialist: Option<AcpSpecialistStatus>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Specialist {
+        seq: u64,
+        session_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        specialist: AcpSpecialistStatus,
     },
     #[serde(rename_all = "camelCase")]
     ConfigOptions {
@@ -102,6 +115,7 @@ impl AcpEvent {
     pub fn set_seq(&mut self, value: u64) {
         match self {
             Self::Status { seq, .. }
+            | Self::Specialist { seq, .. }
             | Self::ConfigOptions { seq, .. }
             | Self::Message { seq, .. }
             | Self::ToolCall { seq, .. }
@@ -115,6 +129,7 @@ impl AcpEvent {
     pub fn seq(&self) -> u64 {
         match self {
             Self::Status { seq, .. }
+            | Self::Specialist { seq, .. }
             | Self::ConfigOptions { seq, .. }
             | Self::Message { seq, .. }
             | Self::ToolCall { seq, .. }
@@ -128,6 +143,7 @@ impl AcpEvent {
     pub fn session_id(&self) -> &str {
         match self {
             Self::Status { session_id, .. }
+            | Self::Specialist { session_id, .. }
             | Self::ConfigOptions { session_id, .. }
             | Self::Message { session_id, .. }
             | Self::ToolCall { session_id, .. }

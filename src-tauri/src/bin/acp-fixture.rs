@@ -19,9 +19,12 @@ use std::time::Duration;
 
 use modler_scene_ipc::{
     read_envelope, write_envelope, AttachmentState, Envelope, HelloFrame, RequestAction,
-    RequestFrame, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
+    RequestFrame, RequestPayload, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
+
+const SPECIALIST_ANIMATION_BATCH: &str =
+    include_str!("../../crates/modler-mcp/fixtures/specialist-kiosk-animation-batch.json");
 
 const SESSION_ID: &str = "fixture-session";
 const PERMISSION_ID: u64 = 900;
@@ -62,6 +65,9 @@ struct State {
     scene_ticket: Option<String>,
     scene_command: Option<String>,
     scene_done: bool,
+    specialist_turn: u32,
+    specialist_revision: u64,
+    specialist_stream: Option<UnixStream>,
 }
 
 impl State {
@@ -87,6 +93,9 @@ impl State {
             scene_ticket: None,
             scene_command: None,
             scene_done: false,
+            specialist_turn: 0,
+            specialist_revision: 0,
+            specialist_stream: None,
         }
     }
 }
@@ -248,7 +257,7 @@ fn handle_line(state: &mut State, out: &mut impl Write, line: &str) {
                 .cloned()
                 .unwrap_or(Value::Null);
             log_event(state, "request", None, Some(&id), Some(&payload));
-            handle_client_response(state, out, &id);
+            handle_client_response(state, out, &id, &payload);
         }
         (None, None) => {}
     }
@@ -354,6 +363,10 @@ fn handle_request(
 }
 
 fn handle_prompt(state: &mut State, out: &mut impl Write, id: &Value) {
+    if state.mode == "specialist" {
+        handle_specialist_prompt(state, out, id);
+        return;
+    }
     if state.scene_scenario.is_some() && !state.scene_done {
         state.scene_done = true;
         let summary = run_scene_flow(state);
@@ -456,7 +469,74 @@ fn handle_notification(state: &mut State, out: &mut impl Write, method: &str) {
     }
 }
 
-fn handle_client_response(state: &mut State, out: &mut impl Write, id: &Value) {
+fn handle_client_response(
+    state: &mut State,
+    out: &mut impl Write,
+    id: &Value,
+    payload: &Value,
+) {
+    if state.mode == "specialist"
+        && state.awaiting_permission
+        && id.as_u64() == Some(PERMISSION_ID)
+    {
+        state.awaiting_permission = false;
+        let outcome = payload
+            .get("params")
+            .and_then(|params| params.get("outcome"));
+        let option_id = outcome
+            .and_then(|outcome| outcome.get("optionId"))
+            .and_then(Value::as_str);
+        let denied = !matches!(option_id, Some(option) if option.contains("allow"));
+        log_event(
+            state,
+            "specialist-permission",
+            Some("session/request_permission"),
+            Some(&json!(PERMISSION_ID)),
+            Some(&json!({
+                "denied": denied,
+                "optionKind": if denied { "reject-or-cancel" } else { "allow" },
+                "sceneMutated": false,
+            })),
+        );
+        let revision = state.specialist_revision;
+        send_specialist_status(
+            state,
+            out,
+            json!({
+                "activeRole": "geometry",
+                "stage": "reviewer",
+                "revision": revision,
+                "findings": [{
+                    "code": "sampled-pose",
+                    "severity": "warning",
+                    "ownerRole": "geometry",
+                    "affectedIds": ["part-window"],
+                    "summary": "fixture summary /private/path must stay out of ACP status"
+                }],
+                "cancelled": false,
+                "resumeAvailable": false,
+            }),
+        );
+        emit_message(
+            state,
+            out,
+            if denied {
+                "Permission denied; routed correction is pending geometry review."
+            } else {
+                "Permission allowed; routed correction is pending geometry review."
+            },
+        );
+        if let Some(prompt_id) = state.pending_prompt.take() {
+            respond(
+                state,
+                out,
+                &prompt_id,
+                Some("session/prompt"),
+                json!({ "stopReason": "end_turn" }),
+            );
+        }
+        return;
+    }
     if state.awaiting_permission && id.as_u64() == Some(PERMISSION_ID) {
         state.awaiting_permission = false;
         state.permission_used = true;
@@ -493,6 +573,27 @@ fn handle_client_response(state: &mut State, out: &mut impl Write, id: &Value) {
 
 fn respond_cancelled(state: &mut State, out: &mut impl Write) {
     state.awaiting_cancel = false;
+    if state.mode == "specialist" {
+        let revision = state.specialist_revision;
+        send_specialist_status(
+            state,
+            out,
+            json!({
+                "activeRole": "geometry",
+                "stage": "geometry",
+                "revision": revision,
+                "cancelled": true,
+                "resumeAvailable": true,
+            }),
+        );
+        log_event(
+            state,
+            "specialist-cancelled",
+            Some("session/cancel"),
+            None,
+            Some(&json!({ "resumeAvailable": true, "revision": revision })),
+        );
+    }
     if let Some(prompt_id) = state.pending_prompt.take() {
         respond(
             state,
@@ -513,11 +614,15 @@ fn update(state: &mut State, out: &mut impl Write, update: Value) {
 }
 
 fn send_permission_request(state: &mut State, out: &mut impl Write) {
+    send_permission_request_titled(state, out, "Echo input");
+}
+
+fn send_permission_request_titled(state: &mut State, out: &mut impl Write, title: &str) {
     let params = json!({
         "sessionId": SESSION_ID,
         "toolCall": {
             "toolCallId": "tool-1",
-            "title": "Echo input",
+            "title": title,
             "kind": "read",
             "status": "in_progress",
         },
@@ -540,6 +645,316 @@ fn send_permission_request(state: &mut State, out: &mut impl Write) {
         message.get("params"),
     );
     send(out, &message);
+}
+
+fn emit_message(state: &mut State, out: &mut impl Write, text: &str) {
+    update(
+        state,
+        out,
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": text },
+        }),
+    );
+}
+
+fn send_specialist_status(state: &mut State, out: &mut impl Write, status: Value) {
+    let params = json!({
+        "sessionId": SESSION_ID,
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "" },
+        },
+        "_meta": { "modler/specialist": status },
+    });
+    notify(state, out, "session/update", params);
+}
+
+fn handle_specialist_prompt(state: &mut State, out: &mut impl Write, id: &Value) {
+    state.specialist_turn += 1;
+    let motion = state.scene_scenario.as_deref() == Some("specialist-motion");
+    match state.specialist_turn {
+        1 => {
+            if !specialist_connect(state) {
+                emit_message(state, out, "Scene attachment unavailable for specialist fixture.");
+                respond(
+                    state,
+                    out,
+                    id,
+                    Some("session/prompt"),
+                    json!({ "stopReason": "end_turn" }),
+                );
+                return;
+            }
+            let summary = specialist_request(
+                state,
+                RequestAction::Inspect,
+                Some(json!({ "kind": "summary" })),
+                None,
+                "specialist-inspect-1",
+            );
+            let revision = summary
+                .get("revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(if motion { 10 } else { 7 });
+            state.specialist_revision = revision;
+            log_event(
+                state,
+                "specialist-scene",
+                Some("inspect"),
+                None,
+                Some(&json!({
+                    "step": "inspect",
+                    "revision": revision,
+                    "scenario": state.scene_scenario,
+                })),
+            );
+            send_specialist_status(
+                state,
+                out,
+                json!({
+                    "role": "animation",
+                    "roleConfigured": true,
+                    "mode": "role-filtered",
+                    "activeRole": "animation",
+                    "stage": "animation",
+                    "revision": revision,
+                    "findings": [],
+                    "cancelled": false,
+                    "resumeAvailable": false,
+                }),
+            );
+            if motion {
+                let batch: Value =
+                    serde_json::from_str(SPECIALIST_ANIMATION_BATCH).unwrap_or(Value::Null);
+                let apply = specialist_request(
+                    state,
+                    RequestAction::Apply,
+                    None,
+                    Some(batch.clone()),
+                    "specialist-apply-1",
+                );
+                let revision = apply
+                    .get("revision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(11);
+                state.specialist_revision = revision;
+                log_event(
+                    state,
+                    "specialist-scene",
+                    Some("apply"),
+                    None,
+                    Some(&json!({
+                        "step": "apply",
+                        "revision": revision,
+                        "batch": batch,
+                        "result": apply,
+                    })),
+                );
+                send_specialist_status(
+                    state,
+                    out,
+                    json!({
+                        "activeRole": "animation",
+                        "stage": "animation",
+                        "revision": revision,
+                        "findings": [],
+                    }),
+                );
+            }
+            emit_message(
+                state,
+                out,
+                "Motion fixture applied; requesting restricted action.",
+            );
+            state.pending_prompt = Some(id.clone());
+            state.awaiting_permission = true;
+            send_permission_request_titled(
+                state,
+                out,
+                "Run restricted export outside trusted host configuration",
+            );
+        }
+        2 => {
+            let revision = state.specialist_revision;
+            send_specialist_status(
+                state,
+                out,
+                json!({
+                    "activeRole": "geometry",
+                    "stage": "geometry",
+                    "revision": revision,
+                    "findings": [{
+                        "code": "sampled-pose",
+                        "severity": "warning",
+                        "ownerRole": "geometry",
+                        "affectedIds": ["part-window"],
+                    }],
+                    "cancelled": false,
+                    "resumeAvailable": false,
+                }),
+            );
+            emit_message(state, out, "Applying routed geometry correction");
+            state.pending_prompt = Some(id.clone());
+            state.awaiting_cancel = true;
+        }
+        _ => {
+            let revision = state.specialist_revision;
+            send_specialist_status(
+                state,
+                out,
+                json!({
+                    "activeRole": "geometry",
+                    "stage": "geometry",
+                    "revision": revision,
+                    "findings": [{
+                        "code": "sampled-pose",
+                        "severity": "warning",
+                        "ownerRole": "geometry",
+                        "affectedIds": ["part-window"],
+                    }],
+                    "cancelled": false,
+                    "resumeAvailable": false,
+                }),
+            );
+            let fresh = if state.specialist_stream.is_some() {
+                specialist_request(
+                    state,
+                    RequestAction::Inspect,
+                    Some(json!({ "kind": "summary" })),
+                    None,
+                    "specialist-inspect-resume",
+                )
+            } else {
+                Value::Null
+            };
+            let fresh_revision = fresh
+                .get("revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(revision);
+            state.specialist_revision = fresh_revision;
+            log_event(
+                state,
+                "specialist-scene",
+                Some("resume"),
+                None,
+                Some(&json!({
+                    "step": "resume",
+                    "freshSummary": true,
+                    "revision": fresh_revision,
+                })),
+            );
+            emit_message(
+                state,
+                out,
+                "Resumed from a fresh summary after cancellation.",
+            );
+            respond(
+                state,
+                out,
+                id,
+                Some("session/prompt"),
+                json!({ "stopReason": "end_turn" }),
+            );
+        }
+    }
+}
+
+fn specialist_connect(state: &mut State) -> bool {
+    if state.specialist_stream.is_some() {
+        return true;
+    }
+    let Some(ticket) = state.scene_ticket.clone() else {
+        return false;
+    };
+    let Some(endpoint) = state.scene_endpoint.clone() else {
+        return false;
+    };
+    let Ok(mut stream) = UnixStream::connect(&endpoint) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let hello = Envelope::Hello(HelloFrame {
+        version: PROTOCOL_VERSION,
+        client_name: "acp-fixture-mcp".to_owned(),
+        attach_ticket: Some(ticket),
+        delegation: None,
+    });
+    if write_envelope(&mut stream, &hello, MAX_REQUEST_BYTES).is_err() {
+        return false;
+    }
+    match read_envelope(&mut stream, MAX_RESPONSE_BYTES) {
+        Ok(Envelope::Attachment(attachment))
+            if attachment.state == AttachmentState::Approved =>
+        {
+            log_event(
+                state,
+                "specialist-scene",
+                Some("hello"),
+                None,
+                Some(&json!({ "step": "hello", "state": "approved" })),
+            );
+            state.specialist_stream = Some(stream);
+            true
+        }
+        Ok(Envelope::Attachment(attachment)) => {
+            log_event(
+                state,
+                "specialist-scene",
+                Some("hello"),
+                None,
+                Some(&json!({ "step": "hello", "state": format!("{:?}", attachment.state) })),
+            );
+            false
+        }
+        _ => false,
+    }
+}
+
+fn specialist_request(
+    state: &mut State,
+    action: RequestAction,
+    query: Option<Value>,
+    batch: Option<Value>,
+    request_id: &str,
+) -> Value {
+    let Some(stream) = state.specialist_stream.as_mut() else {
+        return json!({ "errorCode": "scene-stream-missing" });
+    };
+    let frame = RequestFrame {
+        id: request_id.to_owned(),
+        action,
+        batch: batch
+            .as_ref()
+            .and_then(Value::as_object)
+            .cloned()
+            .map(RequestPayload::object),
+        query: query
+            .as_ref()
+            .and_then(Value::as_object)
+            .cloned()
+            .map(RequestPayload::object),
+        render: None,
+        export: None,
+        save: None,
+        snapshot: None,
+        new_project: None,
+        open_project: None,
+        import_model: None,
+        insert_component: None,
+        assign_normal_map: None,
+    };
+    if write_envelope(stream, &Envelope::Request(frame), MAX_REQUEST_BYTES).is_err() {
+        return json!({ "errorCode": "request-write-failed" });
+    }
+    match read_envelope(stream, MAX_RESPONSE_BYTES) {
+        Ok(Envelope::Result(result)) => Value::Object(result.data),
+        Ok(Envelope::Error(error)) => {
+            json!({ "errorCode": error.code, "message": error.message })
+        }
+        Ok(_) => json!({ "errorCode": "unexpected-scene-reply" }),
+        Err(error) => json!({ "errorCode": "scene-reply-failed", "message": error.to_string() }),
+    }
 }
 
 fn notify(state: &mut State, out: &mut impl Write, method: &str, params: Value) {

@@ -574,6 +574,136 @@ The deterministic simulated mode C benchmark fixture/report and recorder
 commands are documented in
 [specialist-benchmark.md](specialist-benchmark.md#mode-c-isolated-specialist-report).
 
+## Opt-in specialist workflows through Modler ACP
+
+`lowpoly-modler-ej2.12` exposes the same trusted, opt-in specialist
+configuration through the Modler ACP host without changing ordinary sessions.
+The ACP host owns a trusted local configuration path: the app config
+directory's `specialist-config.json` or the local
+`MODLER_ACP_SPECIALIST_CONFIG=<path>` host environment variable. Prompts,
+briefs, stages, handoffs, reviewer findings and agent metadata can never select
+or widen a role.
+
+- **Ordinary (default):** no trusted config is loaded. The helper argv remains
+  exactly `--profile compact`, the only MCP child environment entry is the
+  one-use `MODLER_MCP_ATTACH_TICKET`, and no specialist status is exposed.
+  Profiles, consent, tickets, grants, delegated ownership and single-agent
+  behavior are unchanged.
+- **Guided single-context:** a trusted config with `version: 1` and a `brief`
+  but no top-level `role`. The ACP host forwards `--specialist-config <path>`
+  to the bundled helper, reports mode `staged-single-context` with
+  `roleConfigured: false`, and keeps the ordinary compact catalog and tool
+  access.
+- **Role-filtered specialist:** a trusted config with an explicit top-level
+  `role` (`director`, `blockout`, `geometry`, `surface`, `animation` or
+  `reviewer`). The ACP host reports mode `role-filtered`, `roleConfigured:
+  true` and the fixed role; the helper enforces the role capability matrix and
+  delegated write ownership exactly as in standalone OpenCode.
+- **Isolated specialists (mode C):** a trusted config with
+  `workflow: "isolated-specialists"` is recognized as host orchestration, not
+  a single ACP session. Starting it returns bounded
+  `specialist_orchestration_required` and forwards nothing. The host runs
+  fresh role-configured contexts instead; mode C never forwards credentials,
+  transcripts, author self-assessment or unrestricted host tools/executables.
+  Such configuration fields are rejected by the ACP config loader and are
+  never present in ACP status, snapshots, events or UI.
+
+Trusted configs are validated with the same strict helper contract as
+standalone OpenCode, bounded to 64 KiB; malformed JSON, wrong versions,
+unknown roles, unsupported fields and credential/transcript/host-tool keys
+fail closed with static `invalid_specialist_config` and never echo paths or
+values. The ACP host still uses only the trusted local executable selected in
+the profile panel, requires the existing per-project consent checkbox, reserves
+and activates the same one-use attachment ticket, and releases grants/leases
+on stop, cancellation failure cleanup, project replacement, window close and
+shutdown.
+
+### ACP status, snapshots and UI
+
+For configured sessions the bounded status is additive on `acp_profiles`,
+`acp_subscribe` snapshots, `acp_start` session info, status/specialist events
+and the React `DesktopAcpState`/Agent session panel:
+
+```json
+{
+  "mode": "role-filtered",
+  "role": "animation",
+  "roleConfigured": true,
+  "activeRole": "animation",
+  "stage": "reviewer",
+  "revision": 11,
+  "findings": [
+    {
+      "code": "sampled-pose",
+      "severity": "warning",
+      "ownerRole": "geometry",
+      "affectedIds": ["part-window"]
+    }
+  ],
+  "cancelled": false,
+  "resumeAvailable": false
+}
+```
+
+Metadata updates may arrive through the bounded ACP extension
+`_meta["modler/specialist"]` (stage/activeRole, revision, structured finding
+codes/severity/owner/affected ids, cancellation flags). Unknown keys and free
+text such as summaries, paths or credentials are discarded; the trusted mode,
+configured role, `roleConfigured` flag and permissions never change from
+agent data. Review findings are bounded to 16 rows, 8 affected ids per finding
+and safe 64-byte tokens. Cancelling a turn marks `cancelled` and
+`resumeAvailable`; sending the next prompt clears them and resumes from a
+fresh summary. Stopping or restarting the session releases the old child's
+ticket/grant and reserves a fresh one.
+
+### Setup and recovery for both hosts
+
+**OpenCode (standalone or Modler ACP):**
+
+- Configure the local helper with `--specialist-config <absolute-path>` or
+  `MODLER_SPECIALIST_CONFIG=<absolute-path>`; add a top-level `"role"` only for
+  explicit role-filtered sessions. Keep one role config per fresh specialist
+  context for mode C; never pass host credentials, transcripts,
+  self-assessment or unrestricted host tools.
+- In Modler ACP, place the same trusted config at the app config directory as
+  `specialist-config.json` (or set `MODLER_ACP_SPECIALIST_CONFIG`), select the
+  local OpenCode executable as before, grant project consent and start. The
+  panel shows the configured workflow, role/active role, stage, revision and
+  structured findings.
+- Recovery: after `stale-revision` or `project-replaced`, inspect a fresh
+  summary before editing. After cancellation or an interrupted write, send a
+  new prompt (or call `specialist_resume` in the helper) to reconcile a fresh
+  summary and scoped reads; never replay the old batch. Stop and restart the
+  session to launch a fresh child and one-use ticket; a mode C host config
+  must be run through host orchestration as fresh role contexts rather than as
+  one ACP session.
+
+### Deterministic ACP fixture demonstration
+
+No live model run is claimed. `src-tauri/src/bin/acp-fixture.rs --mode
+specialist` replays deterministic native fixtures over the real ACP protocol
+and scene socket. `src-tauri/tests/acp_specialist.rs` drives:
+
+- a guided motion trusted config where injected metadata tries to claim a
+  `role`/`role-filtered` mode and is ignored; the panel status remains
+  `staged-single-context`, `roleConfigured: false`;
+- a role-configured `animation` session that inspects the shared
+  `specialist-kiosk-surface-summary.json` fixture, applies the shared
+  `specialist-kiosk-animation-batch.json` motion batch at revision 10 and
+  receives the shared `specialist-kiosk-animation-apply-result.json` result at
+  revision 11 (`clip-indicator`, `part-indicator`), matching the standalone
+  OpenCode animation fixture evidence;
+- a restricted-action permission request denied with `reject-once`, recording
+  no scene mutation and routing the `sampled-pose` finding to `geometry`;
+- turn cancellation surfacing `cancelled`/`resumeAvailable`, followed by a
+  resumed prompt that re-inspects a fresh summary at revision 11 and clears
+  the cancellation flags; and
+- exact helper forwarding assertions: one helper entry, compact profile plus
+  `--specialist-config`, only the redacted ticket env, no credentials,
+  transcripts, unrestricted host tools or mode C config forwarding. An
+  unconfigured session keeps `["--profile", "compact"]` and exposes no
+  specialist status.
+
 ## Host configuration and modeling brief
 
 ```json

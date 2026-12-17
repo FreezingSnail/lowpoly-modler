@@ -1017,6 +1017,12 @@ access.
   `agent-starting`, replay rejection, failed `session/new` cleanup and project
   replacement. It asserts the exact standard MCP entry and that the fixture log
   contains `[redacted]` instead of the ticket.
+- `cargo test --manifest-path src-tauri/Cargo.toml --test acp_specialist`
+  drives the independent ACP fixture in opt-in specialist mode through guided
+  and role-configured status, motion fixture apply, routed finding, denied
+  permission, cancellation and resume, and asserts exact helper argv/ticket
+  forwarding with no credentials, transcripts or unrestricted host tools
+  forwarded. It is deterministic fixture evidence, not a live model run.
 - `npm run desktop:test:build` and `npm run desktop:test:acp` drive the visible
   consent, start, permission and stop lifecycle in the packaged WKWebView
   against the independent ACP fixture.
@@ -1024,6 +1030,38 @@ access.
   [`test/desktop/specs/independent-client.e2e.mjs`](../test/desktop/specs/independent-client.e2e.mjs)
   and the real OpenCode flow in
   [`test/desktop/specs/opencode-flow.e2e.mjs`](../test/desktop/specs/opencode-flow.e2e.mjs).
+
+### Opt-in specialist workflows in Modler ACP
+
+The Modler ACP host can load one trusted local specialist config from the app
+config directory's `specialist-config.json` or the local host environment
+variable `MODLER_ACP_SPECIALIST_CONFIG=<path>`. When present, the host appends
+`--specialist-config <path>` to the bundled helper's existing compact argv in
+`session/new`; the executable profile selection, per-project consent, one-use
+ticket env, grant/lease lifecycle and single-agent default remain unchanged.
+When absent, the helper argv stays exactly `--profile compact` and no
+specialist status is exposed.
+
+A config with a `brief` and no top-level `role` is guided single-context
+(`mode: "staged-single-context"`, `roleConfigured: false`); an explicit
+top-level `role` opts into `mode: "role-filtered"` with the fixed role. A
+mode C `workflow: "isolated-specialists"` config is recognized as host
+orchestration and refused for a single ACP session with bounded
+`specialist_orchestration_required`; it never forwards credentials,
+transcripts, self-assessment or unrestricted host tools/executables.
+
+ACP profiles views, subscribe snapshots, session info, ordered status and
+`specialist` events and the React Agent session panel surface bounded
+`mode`, configured `role`/`roleConfigured`, `activeRole`, `stage`, current
+`revision`, structured `findings` (`code`, `severity`, `ownerRole`,
+`affectedIds`) and `cancelled`/`resumeAvailable` state. Metadata via
+`_meta["modler/specialist"]` can update display fields only; unknown fields,
+free text, paths and secrets are excluded and metadata can never grant a role
+or change permissions. Cancelling marks the turn cancelled and resumable; the
+next prompt clears the flags and resumes from a fresh summary, while stop or
+restart releases the old ticket/grant and launches a fresh child. See
+[specialist-workflow.md](specialist-workflow.md#opt-in-specialist-workflows-through-modler-acp)
+for setup, recovery and deterministic fixture evidence.
 
 The ticket mechanism is scoped to one window registration plus project
 generation. It does not add a second tool vocabulary, request format or

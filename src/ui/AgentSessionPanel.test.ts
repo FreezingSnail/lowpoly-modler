@@ -34,6 +34,7 @@ function snapshot(overrides: Partial<DesktopAcpState> = {}): DesktopAcpState {
     profilesLoading: false,
     configOptions: [],
     configSubmitting: false,
+    specialist: null,
     consent: false,
     ...overrides,
   }
@@ -217,6 +218,58 @@ describe('agent session panel view', () => {
     expect(markup).toContain('Reject once')
     expect(markup).toContain('data-agent-session-permission-cancel')
     expect(markup).not.toContain('checked')
+  })
+
+  it('renders bounded specialist mode, role, stage, revision, findings and cancellation', () => {
+    const { markup } = render({
+      status: 'ready',
+      session: {
+        sessionId: 'session-1',
+        profileId: 'opencode',
+        displayName: 'OpenCode',
+        workspace: '/app/agent-workspace',
+      },
+      specialist: {
+        mode: 'role-filtered',
+        role: 'animation',
+        roleConfigured: true,
+        activeRole: 'animation',
+        stage: 'reviewer',
+        revision: 11,
+        findings: [
+          {
+            code: 'sampled-pose',
+            severity: 'warning',
+            ownerRole: 'geometry',
+            affectedIds: ['part-window'],
+          },
+        ],
+        cancelled: true,
+        resumeAvailable: true,
+      },
+    })
+    expect(markup).toContain('data-agent-session-specialist')
+    expect(markup).toContain('data-specialist-mode="role-filtered"')
+    expect(markup).toContain('data-specialist-role="animation"')
+    expect(markup).toContain('data-specialist-role-configured="true"')
+    expect(markup).toContain('data-specialist-stage="reviewer"')
+    expect(markup).toContain('data-specialist-revision="11"')
+    expect(markup).toContain('Role-filtered specialist')
+    expect(markup).toContain('Role: animation')
+    expect(markup).toContain('Stage: reviewer')
+    expect(markup).toContain('Revision: 11')
+    expect(markup).toContain('data-agent-session-finding')
+    expect(markup).toContain('data-finding-code="sampled-pose"')
+    expect(markup).toContain('data-finding-owner-role="geometry"')
+    expect(markup).toContain('part-window')
+    expect(markup).toContain('data-agent-session-specialist-cancelled')
+    expect(markup).toContain('Turn cancelled.')
+    expect(markup).toContain('resume from a fresh summary')
+  })
+
+  it('keeps unconfigured sessions free of specialist status UI', () => {
+    const { markup } = render()
+    expect(markup).not.toContain('data-agent-session-specialist')
   })
 
   it('shows a readable failure and a deliberate restart action', () => {

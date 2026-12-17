@@ -6,6 +6,7 @@
 
 mod profile;
 mod protocol;
+mod specialist;
 mod worker;
 
 use std::collections::HashMap;
@@ -22,7 +23,13 @@ use crate::mcp_setup::{McpSetupResult, ACP_ATTACH_TICKET_ENV, ACP_SERVER_NAME};
 
 pub use profile::{AgentProfile, AgentProfileView, ProfileConfig, OPENCODE_PROFILE_ID};
 pub use protocol::{
-    AcpEvent, AcpPermissionOption, AcpStatus, AcpToolCall, MessageRole, ProtocolError,
+    AcpEvent, AcpPermissionOption, AcpReviewFinding, AcpSpecialistStatus, AcpStatus, AcpToolCall,
+    MessageRole, ProtocolError,
+};
+pub use specialist::{
+    AcpSpecialistHost, ACP_SPECIALIST_CONFIG_ENV, MODE_GUIDED_SINGLE_CONTEXT,
+    MODE_ISOLATED_SPECIALISTS, MODE_ROLE_FILTERED, SPECIALIST_CONFIG_FILENAME,
+    SPECIALIST_META_KEY,
 };
 use worker::{Command, RuntimeState};
 
@@ -93,6 +100,9 @@ pub struct AcpConfig {
     pub mcp_setup: McpSetupHook,
     /// Native attachment registry paired with these sessions.
     pub scene: Option<crate::scene::SceneManager>,
+    /// Trusted host specialist workflow configuration. Loaded only from local
+    /// app/host state; prompts and agent events can never select or widen it.
+    pub specialist_config: Option<PathBuf>,
 }
 
 impl AcpConfig {
@@ -109,6 +119,7 @@ impl AcpConfig {
                 development: false,
             }),
             scene: None,
+            specialist_config: None,
         }
     }
 }
@@ -119,15 +130,24 @@ impl AcpConfig {
 /// argv come from the verified compact setup command used by in-app ACP
 /// sessions (`--profile compact`); the external setup panel still serves the
 /// full default configuration.
-fn mcp_servers_for(setup: McpSetupResult, ticket: &str) -> Result<Vec<McpServer>, AcpError> {
+fn mcp_servers_for(
+    setup: McpSetupResult,
+    ticket: &str,
+    specialist_args: Vec<String>,
+) -> Result<Vec<McpServer>, AcpError> {
     match setup {
         McpSetupResult::Ready {
-            executable, args, ..
-        } => Ok(vec![McpServer::Stdio(
-            McpServerStdio::new(ACP_SERVER_NAME, executable)
-                .args(args)
-                .env(vec![EnvVariable::new(ACP_ATTACH_TICKET_ENV, ticket)]),
-        )]),
+            executable,
+            mut args,
+            ..
+        } => {
+            args.extend(specialist_args);
+            Ok(vec![McpServer::Stdio(
+                McpServerStdio::new(ACP_SERVER_NAME, executable)
+                    .args(args)
+                    .env(vec![EnvVariable::new(ACP_ATTACH_TICKET_ENV, ticket)]),
+            )])
+        }
         McpSetupResult::Unavailable { code, message, .. } => Err(AcpError::new(
             "mcp_setup_unavailable",
             format!("{code}: {message}"),
@@ -154,6 +174,8 @@ impl std::fmt::Debug for AcpConfig {
 pub struct AcpSnapshot {
     pub registration_id: String,
     pub project_generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialist: Option<AcpSpecialistStatus>,
 }
 
 /// Result returned by `acp_start`.
@@ -164,6 +186,8 @@ pub struct AcpSessionInfo {
     pub profile_id: String,
     pub display_name: String,
     pub workspace: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialist: Option<AcpSpecialistStatus>,
 }
 
 /// Result returned by `acp_prompt`.
@@ -180,6 +204,8 @@ pub struct PromptStarted {
 pub struct AcpProfilesView {
     pub workspace: String,
     pub profiles: Vec<AgentProfileView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialist: Option<AcpSpecialistStatus>,
 }
 
 struct Binding {
@@ -203,6 +229,8 @@ struct ManagerInner {
     bindings: Mutex<HashMap<String, Binding>>,
     sessions: Mutex<HashMap<String, SessionRecord>>,
     reaper: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    specialist: Option<AcpSpecialistHost>,
+    specialist_error: Option<AcpError>,
     next_session: AtomicU64,
     next_turn: AtomicU64,
 }
@@ -266,10 +294,18 @@ impl AcpManager {
         let mut config = AcpConfig::new(workspace);
         config.mcp_setup = Arc::new(crate::mcp_setup::mcp_setup_compact_command);
         config.scene = Some(scene);
+        config.specialist_config = specialist::app_specialist_config_path(config_dir);
         Self::new(config, profiles)
     }
 
     pub fn new(config: AcpConfig, profiles: ProfileConfig) -> Self {
+        let (specialist, specialist_error) = match &config.specialist_config {
+            Some(path) => match AcpSpecialistHost::load(path) {
+                Ok(host) => (Some(host), None),
+                Err(error) => (None, Some(error)),
+            },
+            None => (None, None),
+        };
         Self {
             inner: Arc::new(ManagerInner {
                 config,
@@ -277,10 +313,19 @@ impl AcpManager {
                 bindings: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
                 reaper: Mutex::new(Vec::new()),
+                specialist,
+                specialist_error,
                 next_session: AtomicU64::new(0),
                 next_turn: AtomicU64::new(0),
             }),
         }
+    }
+
+    fn specialist_initial(&self) -> Option<AcpSpecialistStatus> {
+        self.inner
+            .specialist
+            .as_ref()
+            .map(|host| host.initial_status().clone())
     }
 
     pub fn profiles(&self) -> AcpProfilesView {
@@ -297,6 +342,7 @@ impl AcpManager {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .list(),
+            specialist: self.specialist_initial(),
         }
     }
 
@@ -338,6 +384,7 @@ impl AcpManager {
         AcpSnapshot {
             registration_id,
             project_generation: generation,
+            specialist: self.specialist_initial(),
         }
     }
 
@@ -424,6 +471,20 @@ impl AcpManager {
                 .assert_agent_start_allowed(label, registration_id, generation)
                 .map_err(|message| AcpError::new("scene_conflict", message))?;
         }
+        if let Some(error) = &self.inner.specialist_error {
+            return Err(error.clone());
+        }
+        if self
+            .inner
+            .specialist
+            .as_ref()
+            .is_some_and(AcpSpecialistHost::requires_orchestrator)
+        {
+            return Err(AcpError::new(
+                "specialist_orchestration_required",
+                "Isolated specialist workflows are orchestrated by the host; start a role-configured session per fresh context instead.",
+            ));
+        }
 
         self.stop_label(label);
 
@@ -436,7 +497,13 @@ impl AcpManager {
             let ticket = scene
                 .reserve_agent_ticket(label, registration_id, generation, &session_id)
                 .map_err(|message| AcpError::new("ticket_unavailable", message))?;
-            match mcp_servers_for(setup, &ticket) {
+            let specialist_args = self
+                .inner
+                .specialist
+                .as_ref()
+                .map(AcpSpecialistHost::mcp_args)
+                .unwrap_or_default();
+            match mcp_servers_for(setup, &ticket, specialist_args) {
                 Ok(servers) => servers,
                 Err(error) => {
                     scene.release_agent_session(&session_id);
@@ -446,11 +513,13 @@ impl AcpManager {
         } else {
             Vec::new()
         };
+        let initial_specialist = self.specialist_initial();
         let state = Arc::new(RuntimeState::new(
             session_id.clone(),
             profile.clone(),
             sink,
             self.inner.config.stderr_limit,
+            initial_specialist.clone(),
         ));
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let thread_state = state.clone();
@@ -485,6 +554,7 @@ impl AcpManager {
             profile_id: profile.id,
             display_name: profile.display_name,
             workspace: workspace.to_string_lossy().into_owned(),
+            specialist: initial_specialist,
         };
         self.inner
             .sessions

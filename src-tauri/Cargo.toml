@@ -28,6 +28,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 modler-scene-ipc = { path = "crates/modler-scene-ipc" }
+modler-mcp = { path = "crates/modler-mcp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }

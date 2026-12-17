@@ -34,6 +34,7 @@ export interface AgentProfileView {
 export interface AcpProfilesView {
   workspace: string
   profiles: AgentProfileView[]
+  specialist?: AcpSpecialistStatus
 }
 
 export interface AcpSessionInfo {
@@ -41,6 +42,7 @@ export interface AcpSessionInfo {
   profileId: string
   displayName: string
   workspace: string
+  specialist?: AcpSpecialistStatus
 }
 
 export interface PromptStarted {
@@ -51,6 +53,31 @@ export interface PromptStarted {
 export interface AcpSnapshot {
   registrationId: string
   projectGeneration: number
+  specialist?: AcpSpecialistStatus
+}
+
+export interface AcpReviewFinding {
+  code: string
+  severity: 'info' | 'warning' | 'blocking'
+  ownerRole?: string
+  affectedIds: string[]
+}
+
+export type AcpSpecialistMode =
+  | 'staged-single-context'
+  | 'role-filtered'
+  | 'isolated-specialists'
+
+export interface AcpSpecialistStatus {
+  mode: AcpSpecialistMode
+  role?: string
+  roleConfigured: boolean
+  activeRole?: string
+  stage?: string
+  revision?: number
+  findings: AcpReviewFinding[]
+  cancelled: boolean
+  resumeAvailable: boolean
 }
 
 export interface AcpBinding {
@@ -95,6 +122,14 @@ export type AcpEvent =
       status: AcpStatus
       error?: ProtocolError
       capabilities?: unknown
+      specialist?: AcpSpecialistStatus
+    }
+  | {
+      type: 'specialist'
+      seq: number
+      sessionId: string
+      turnId?: string
+      specialist: AcpSpecialistStatus
     }
   | {
       type: 'message'
@@ -206,6 +241,7 @@ export interface DesktopAcpState {
   profilesLoading: boolean
   configOptions: AcpConfigOption[]
   configSubmitting: boolean
+  specialist: AcpSpecialistStatus | null
   /** Explicit permission for this harness to reach the current project. */
   consent: boolean
 }
@@ -373,6 +409,7 @@ function initialState(): DesktopAcpState {
     profilesLoading: false,
     configOptions: [],
     configSubmitting: false,
+    specialist: null,
     consent: false,
   }
 }
@@ -487,6 +524,9 @@ export function createDesktopAcpSession(
     }
 
     if (event.type === 'status') {
+      if (event.specialist !== undefined) {
+        publish({ specialist: event.specialist })
+      }
       if (event.status === 'ready') {
         publish({
           status: 'ready',
@@ -521,6 +561,11 @@ export function createDesktopAcpSession(
 
     if (event.type === 'error') {
       publish({ error: `${event.error.code}: ${event.error.message}` })
+      return
+    }
+
+    if (event.type === 'specialist') {
+      publish({ specialist: event.specialist })
       return
     }
 
@@ -618,6 +663,7 @@ export function createDesktopAcpSession(
         workspace: view.workspace,
         selectedProfileId: selected,
         profilesLoading: false,
+        specialist: view.specialist ?? null,
         error: null,
       })
     } catch (cause) {
@@ -674,6 +720,7 @@ export function createDesktopAcpSession(
     clearSession({
       status: 'idle',
       binding,
+      specialist: null,
       consent: false,
       transcript: [],
       tools: [],
@@ -692,9 +739,14 @@ export function createDesktopAcpSession(
     try {
       for (let attempt = 0; attempt < 5; attempt += 1) {
         try {
-          await service.subscribe(binding, (event) => handleEvent(event, epoch))
+          const snapshot = await service.subscribe(binding, (event) =>
+            handleEvent(event, epoch),
+          )
           if (disposed || epoch !== bindingEpoch) {
             return
+          }
+          if (snapshot.specialist !== undefined) {
+            publish({ specialist: snapshot.specialist })
           }
           return
         } catch (cause) {
@@ -771,6 +823,7 @@ export function createDesktopAcpSession(
       pendingPermission: null,
       permissionSubmitting: false,
       diagnostics: [],
+      specialist: null,
       error: null,
       selectedProfileId: profile.id,
     })
@@ -792,6 +845,7 @@ export function createDesktopAcpSession(
         status: 'starting',
         session: info,
         selectedProfileId: info.profileId,
+        specialist: info.specialist ?? null,
       })
       const buffered = startBuffer
       startBuffer = []
@@ -964,6 +1018,7 @@ export function createDesktopAcpSession(
       turnId: null,
       pendingPermission: null,
       permissionSubmitting: false,
+      specialist: null,
       error: null,
     }
     startToken += 1

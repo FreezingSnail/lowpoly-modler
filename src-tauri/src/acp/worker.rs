@@ -23,8 +23,9 @@ use tokio::sync::{mpsc, oneshot};
 use super::profile::AgentProfile;
 use super::protocol::{
     message_from_update, sanitize_diagnostic, stop_reason, tool_update, AcpEvent,
-    AcpPermissionOption, AcpStatus, Diagnostics, ProtocolError, ToolCalls,
+    AcpPermissionOption, AcpSpecialistStatus, AcpStatus, Diagnostics, ProtocolError, ToolCalls,
 };
+use super::specialist::SPECIALIST_META_KEY;
 use super::{AcpConfig, AcpError};
 
 const SCENE_INSTRUCTIONS: &str = include_str!("scene-instructions.md");
@@ -74,6 +75,7 @@ struct RuntimeInner {
     next_permission: AtomicU64,
     tool_calls: Mutex<ToolCalls>,
     diagnostics: Mutex<Diagnostics>,
+    specialist: Mutex<Option<AcpSpecialistStatus>>,
     emit_lock: Mutex<()>,
     terminal: AtomicBool,
     invalid_stdout: AtomicBool,
@@ -93,6 +95,7 @@ impl RuntimeState {
         profile: AgentProfile,
         sink: Arc<dyn super::AcpEventSink>,
         stderr_limit: usize,
+        specialist: Option<AcpSpecialistStatus>,
     ) -> Self {
         Self {
             session_id,
@@ -100,8 +103,98 @@ impl RuntimeState {
             sink,
             inner: RuntimeInner {
                 diagnostics: Mutex::new(Diagnostics::new(stderr_limit)),
+                specialist: Mutex::new(specialist),
                 ..RuntimeInner::default()
             },
+        }
+    }
+
+    fn specialist_status(&self) -> Option<AcpSpecialistStatus> {
+        self.inner
+            .specialist
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn emit_specialist(&self, specialist: AcpSpecialistStatus) {
+        self.emit(AcpEvent::Specialist {
+            seq: 0,
+            session_id: self.session_id.clone(),
+            turn_id: self.current_turn(),
+            specialist,
+        });
+    }
+
+    fn apply_specialist_meta(&self, meta: &agent_client_protocol::v1::schema::Meta) {
+        let Some(value) = meta.get(SPECIALIST_META_KEY) else {
+            return;
+        };
+        let updated = {
+            let mut slot = self
+                .inner
+                .specialist
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match slot.as_mut() {
+                Some(status) => {
+                    if status.merge_update(value) {
+                        Some(status.clone())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        if let Some(specialist) = updated {
+            self.emit_specialist(specialist);
+        }
+    }
+
+    fn note_specialist_cancelled(&self) {
+        let updated = {
+            let mut slot = self
+                .inner
+                .specialist
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match slot.as_mut() {
+                Some(status) => {
+                    if status.mark_cancelled() {
+                        Some(status.clone())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        if let Some(specialist) = updated {
+            self.emit_specialist(specialist);
+        }
+    }
+
+    fn note_specialist_resumed(&self) {
+        let updated = {
+            let mut slot = self
+                .inner
+                .specialist
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match slot.as_mut() {
+                Some(status) => {
+                    if status.mark_resumed() {
+                        Some(status.clone())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        if let Some(specialist) = updated {
+            self.emit_specialist(specialist);
         }
     }
 
@@ -126,6 +219,7 @@ impl RuntimeState {
             status,
             error,
             capabilities: None,
+            specialist: self.specialist_status(),
         });
     }
 
@@ -137,6 +231,7 @@ impl RuntimeState {
             status: AcpStatus::Ready,
             error: None,
             capabilities: serde_json::to_value(capabilities).ok(),
+            specialist: self.specialist_status(),
         });
     }
 
@@ -592,6 +687,7 @@ async fn run_protocol(
                                 continue;
                             }
                             state.set_turn(Some(turn_id.clone()));
+                            state.note_specialist_resumed();
                             let mut prompt = vec![text.into()];
                             prompt.extend(scene_context.clone());
                             let sent = cx.send_request(PromptRequest::new(
@@ -671,6 +767,7 @@ async fn run_protocol(
                 match command {
                     Some(Command::Cancel { turn_id }) if turn_id == prompt.turn_id => {
                         state.status(AcpStatus::Cancelling, Some(turn_id.clone()), None);
+                        state.note_specialist_cancelled();
                         state.cancel_permissions();
                         let _ = cx.send_notification(CancelNotification::new(agent_session_id.clone()));
                         let deadline = tokio::time::sleep(config.cancel_timeout);
@@ -760,6 +857,9 @@ struct PromptRun {
 fn handle_notification(state: Arc<RuntimeState>, notification: SessionNotification) {
     if state.agent_session().as_deref() != Some(notification.session_id.0.as_ref()) {
         return;
+    }
+    if let Some(meta) = &notification.meta {
+        state.apply_specialist_meta(meta);
     }
     if let SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
         state.emit(AcpEvent::ConfigOptions {
@@ -993,6 +1093,7 @@ mod tests {
             AgentProfile::opencode(PathBuf::from("/bin/sh")),
             sink.clone(),
             128,
+            None,
         ));
         (state, sink)
     }
