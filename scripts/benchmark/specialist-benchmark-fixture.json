@@ -1,0 +1,748 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-fixture",
+  "synthetic": true,
+  "fixtureId": "specialist-window-simulated-v1",
+  "attemptedRealCalls": 0,
+  "note": "Deterministic simulated fixture for the matched A/B/C specialist benchmark. All events, tokens, costs, renders and findings are simulated evidence, never live model results.",
+  "brief": {
+    "id": "specialist-window-occlusion-v1",
+    "promptSha256": "60641fb8d7b4eed321e001b08a83811d0c321f4ed0cefeac848a399236b30678"
+  },
+  "arms": [
+    {
+      "armId": "A",
+      "label": "ordinary-compact",
+      "contextMode": "single-context",
+      "stageSpecific": false,
+      "independentReview": false,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "provider": "simulated-fixture-provider"
+      },
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-specialist-fixture",
+        "role": "compact",
+        "toolsListWireBytes": 54692,
+        "toolCount": 24
+      },
+      "host": {
+        "name": "opencode",
+        "version": "2.3.2",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "compact",
+        "toolCount": 24,
+        "readOnly": false
+      },
+      "sessions": [
+        {
+          "sessionId": "A-compact",
+          "role": "compact",
+          "contextKind": "single",
+          "independent": false,
+          "usage": {
+            "own": {
+              "inputTokens": 4200,
+              "outputTokens": 1100,
+              "reasoningTokens": 350,
+              "totalTokens": 5650,
+              "costUsd": null,
+              "durationMs": 5200
+            }
+          },
+          "events": [
+            {
+              "tool": "specialist_brief",
+              "role": "compact",
+              "stageId": "director",
+              "requestBytes": 64,
+              "responseBytes": 620,
+              "elapsedMs": 25,
+              "offsetMs": 0
+            },
+            {
+              "tool": "inspect_scene",
+              "role": "compact",
+              "stageId": "blockout",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 48,
+              "responseBytes": 1800,
+              "elapsedMs": 40,
+              "offsetMs": 25
+            },
+            {
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "blockout",
+              "baseRevision": 0,
+              "revision": 4,
+              "requestBytes": 1400,
+              "responseBytes": 260,
+              "elapsedMs": 90,
+              "offsetMs": 65
+            },
+            {
+              "tool": "render_scene",
+              "role": "compact",
+              "stageId": "blockout",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 180,
+              "responseBytes": 9200,
+              "elapsedMs": 130,
+              "offsetMs": 155
+            },
+            {
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "geometry",
+              "baseRevision": 4,
+              "revision": 8,
+              "requestBytes": 1900,
+              "responseBytes": 280,
+              "elapsedMs": 100,
+              "offsetMs": 285
+            },
+            {
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "surface",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 800,
+              "responseBytes": 140,
+              "elapsedMs": 35,
+              "offsetMs": 385,
+              "errorCode": "stale-revision"
+            },
+            {
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "surface",
+              "baseRevision": 8,
+              "revision": 10,
+              "requestBytes": 980,
+              "responseBytes": 240,
+              "elapsedMs": 75,
+              "offsetMs": 420,
+              "retryOf": 5
+            },
+            {
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "animation",
+              "baseRevision": 10,
+              "revision": 11,
+              "requestBytes": 1200,
+              "responseBytes": 230,
+              "elapsedMs": 85,
+              "offsetMs": 495
+            },
+            {
+              "tool": "render_scene",
+              "role": "compact",
+              "stageId": "reviewer",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 190,
+              "responseBytes": 9300,
+              "elapsedMs": 125,
+              "offsetMs": 580
+            },
+            {
+              "tool": "review_model",
+              "role": "compact",
+              "stageId": "reviewer",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 320,
+              "responseBytes": 2400,
+              "elapsedMs": 110,
+              "offsetMs": 705
+            },
+            {
+              "tool": "specialist_handoff",
+              "role": "compact",
+              "stageId": "director",
+              "requestBytes": 480,
+              "responseBytes": 360,
+              "elapsedMs": 30,
+              "offsetMs": 815
+            }
+          ]
+        }
+      ],
+      "stages": [
+        { "stageId": "director", "role": "compact", "sessionId": "A-compact", "baselineRevision": 0, "resultRevision": 0 },
+        { "stageId": "blockout", "role": "compact", "sessionId": "A-compact", "baselineRevision": 0, "resultRevision": 4 },
+        { "stageId": "geometry", "role": "compact", "sessionId": "A-compact", "baselineRevision": 4, "resultRevision": 8 },
+        { "stageId": "surface", "role": "compact", "sessionId": "A-compact", "baselineRevision": 8, "resultRevision": 10 },
+        { "stageId": "animation", "role": "compact", "sessionId": "A-compact", "baselineRevision": 10, "resultRevision": 11 },
+        { "stageId": "reviewer", "role": "compact", "sessionId": "A-compact", "baselineRevision": 11, "resultRevision": 11 }
+      ],
+      "visualFindings": [
+        {
+          "findingId": "A-finding-occluded",
+          "stageId": "blockout",
+          "role": "compact",
+          "code": "front-window-occluded",
+          "severity": "error",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 4,
+          "status": "open",
+          "independent": false,
+          "summary": "Cover panel hides the window in the front view."
+        },
+        {
+          "findingId": "A-finding-fixed",
+          "stageId": "geometry",
+          "role": "compact",
+          "code": "front-window-occluded",
+          "severity": "info",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 8,
+          "status": "fixed",
+          "independent": false,
+          "summary": "Cover moved and the window is readable from the front view."
+        }
+      ],
+      "interventions": [
+        {
+          "interventionId": "A-int-1",
+          "stageId": "surface",
+          "kind": "recovery",
+          "revision": 8,
+          "summary": "Retried failed edit batch after stale-revision error."
+        }
+      ],
+      "renders": [
+        { "viewId": "front", "stageId": "reviewer", "role": "compact", "revision": 11, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "width": 512, "height": 512 },
+        { "viewId": "three-quarter", "stageId": "reviewer", "role": "compact", "revision": 11, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "width": 512, "height": 512 },
+        { "viewId": "side", "stageId": "reviewer", "role": "compact", "revision": 11, "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "width": 512, "height": 512 }
+      ],
+      "finish": {
+        "revision": 11,
+        "occlusionCorrected": true,
+        "paintPreserved": true,
+        "animationPreserved": true
+      }
+    },
+    {
+      "armId": "B",
+      "label": "staged-single-context",
+      "contextMode": "single-context",
+      "stageSpecific": true,
+      "independentReview": false,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "provider": "simulated-fixture-provider"
+      },
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-specialist-fixture",
+        "role": "compact",
+        "toolsListWireBytes": 54692,
+        "toolCount": 24
+      },
+      "host": {
+        "name": "opencode",
+        "version": "2.3.2",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "compact",
+        "toolCount": 24,
+        "readOnly": false
+      },
+      "sessions": [
+        {
+          "sessionId": "B-staged",
+          "role": "director",
+          "contextKind": "single",
+          "independent": false,
+          "usage": {
+            "own": {
+              "inputTokens": 5300,
+              "outputTokens": 1520,
+              "reasoningTokens": 500,
+              "totalTokens": 7320,
+              "costUsd": 0.222,
+              "durationMs": 6700
+            }
+          },
+          "roleUsage": {
+            "director": { "inputTokens": 500, "outputTokens": 150, "reasoningTokens": 40, "totalTokens": 690, "costUsd": 0.015, "durationMs": 400 },
+            "blockout": { "inputTokens": 1100, "outputTokens": 300, "reasoningTokens": 90, "totalTokens": 1490, "costUsd": 0.05, "durationMs": 1400 },
+            "geometry": { "inputTokens": 1500, "outputTokens": 450, "reasoningTokens": 210, "totalTokens": 2160, "costUsd": 0.075, "durationMs": 2300 },
+            "surface": { "inputTokens": 850, "outputTokens": 260, "reasoningTokens": 60, "totalTokens": 1170, "costUsd": 0.035, "durationMs": 1000 },
+            "animation": { "inputTokens": 700, "outputTokens": 190, "reasoningTokens": 45, "totalTokens": 935, "costUsd": 0.025, "durationMs": 850 },
+            "reviewer": { "inputTokens": 650, "outputTokens": 170, "reasoningTokens": 55, "totalTokens": 875, "costUsd": 0.022, "durationMs": 750 }
+          },
+          "events": [
+            { "tool": "specialist_brief", "role": "director", "stageId": "director", "requestBytes": 64, "responseBytes": 620, "elapsedMs": 20, "offsetMs": 0 },
+            { "tool": "specialist_handoff", "role": "director", "stageId": "director", "requestBytes": 420, "responseBytes": 300, "elapsedMs": 25, "offsetMs": 20 },
+            { "tool": "inspect_scene", "role": "blockout", "stageId": "blockout", "baseRevision": 0, "revision": 0, "requestBytes": 48, "responseBytes": 1700, "elapsedMs": 35, "offsetMs": 45 },
+            { "tool": "apply_edits", "role": "blockout", "stageId": "blockout", "baseRevision": 0, "revision": 4, "requestBytes": 1300, "responseBytes": 240, "elapsedMs": 80, "offsetMs": 80 },
+            { "tool": "render_scene", "role": "blockout", "stageId": "blockout", "baseRevision": 4, "revision": 4, "requestBytes": 170, "responseBytes": 8800, "elapsedMs": 115, "offsetMs": 160 },
+            { "tool": "inspect_scene", "role": "geometry", "stageId": "geometry", "baseRevision": 4, "revision": 4, "requestBytes": 52, "responseBytes": 1900, "elapsedMs": 38, "offsetMs": 275 },
+            { "tool": "apply_edits", "role": "geometry", "stageId": "geometry", "baseRevision": 4, "revision": 8, "requestBytes": 1750, "responseBytes": 250, "elapsedMs": 90, "offsetMs": 313 },
+            { "tool": "render_scene", "role": "geometry", "stageId": "geometry", "baseRevision": 8, "revision": 8, "requestBytes": 175, "responseBytes": 9000, "elapsedMs": 120, "offsetMs": 403 },
+            { "tool": "style_parts", "role": "surface", "stageId": "surface", "baseRevision": 8, "revision": 9, "requestBytes": 760, "responseBytes": 220, "elapsedMs": 65, "offsetMs": 523 },
+            { "tool": "apply_edits", "role": "surface", "stageId": "surface", "baseRevision": 9, "revision": 10, "requestBytes": 820, "responseBytes": 210, "elapsedMs": 60, "offsetMs": 588 },
+            { "tool": "apply_edits", "role": "animation", "stageId": "animation", "baseRevision": 10, "revision": 11, "requestBytes": 1100, "responseBytes": 220, "elapsedMs": 75, "offsetMs": 648 },
+            { "tool": "render_scene", "role": "reviewer", "stageId": "reviewer", "baseRevision": 11, "revision": 11, "requestBytes": 180, "responseBytes": 9100, "elapsedMs": 120, "offsetMs": 723 },
+            { "tool": "review_model", "role": "reviewer", "stageId": "reviewer", "baseRevision": 11, "revision": 11, "requestBytes": 310, "responseBytes": 2350, "elapsedMs": 105, "offsetMs": 843 },
+            { "tool": "specialist_handoff", "role": "reviewer", "stageId": "reviewer", "requestBytes": 450, "responseBytes": 340, "elapsedMs": 28, "offsetMs": 948 }
+          ]
+        }
+      ],
+      "stages": [
+        { "stageId": "director", "role": "director", "sessionId": "B-staged", "baselineRevision": 0, "resultRevision": 0 },
+        { "stageId": "blockout", "role": "blockout", "sessionId": "B-staged", "baselineRevision": 0, "resultRevision": 4 },
+        { "stageId": "geometry", "role": "geometry", "sessionId": "B-staged", "baselineRevision": 4, "resultRevision": 8 },
+        { "stageId": "surface", "role": "surface", "sessionId": "B-staged", "baselineRevision": 8, "resultRevision": 10 },
+        { "stageId": "animation", "role": "animation", "sessionId": "B-staged", "baselineRevision": 10, "resultRevision": 11 },
+        { "stageId": "reviewer", "role": "reviewer", "sessionId": "B-staged", "baselineRevision": 11, "resultRevision": 11 }
+      ],
+      "visualFindings": [
+        {
+          "findingId": "B-finding-occluded",
+          "stageId": "blockout",
+          "role": "blockout",
+          "code": "front-window-occluded",
+          "severity": "error",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 4,
+          "status": "open",
+          "independent": false,
+          "summary": "Cover panel hides the window in the front view."
+        },
+        {
+          "findingId": "B-finding-fixed",
+          "stageId": "reviewer",
+          "role": "reviewer",
+          "code": "front-window-occluded",
+          "severity": "info",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 11,
+          "status": "fixed",
+          "independent": false,
+          "summary": "Same-context review confirms the window is readable."
+        }
+      ],
+      "interventions": [
+        {
+          "interventionId": "B-int-1",
+          "stageId": "geometry",
+          "kind": "host",
+          "revision": 8,
+          "summary": "Host checkpoint confirmed the occlusion was cleared before the surface pass."
+        }
+      ],
+      "renders": [
+        { "viewId": "front", "stageId": "reviewer", "role": "reviewer", "revision": 11, "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "width": 512, "height": 512 },
+        { "viewId": "three-quarter", "stageId": "reviewer", "role": "reviewer", "revision": 11, "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "width": 512, "height": 512 },
+        { "viewId": "side", "stageId": "reviewer", "role": "reviewer", "revision": 11, "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "width": 512, "height": 512 }
+      ],
+      "finish": {
+        "revision": 11,
+        "occlusionCorrected": true,
+        "paintPreserved": true,
+        "animationPreserved": true
+      }
+    },
+    {
+      "armId": "C",
+      "label": "staged-isolated-specialists",
+      "contextMode": "fresh-contexts",
+      "stageSpecific": true,
+      "independentReview": true,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "provider": "simulated-fixture-provider"
+      },
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-specialist-fixture",
+        "role": "director",
+        "toolsListWireBytes": 17954,
+        "toolCount": 12
+      },
+      "host": {
+        "name": "opencode",
+        "version": "2.3.2",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "director",
+        "toolCount": 12,
+        "readOnly": false
+      },
+      "sessions": [
+        {
+          "sessionId": "C-director",
+          "role": "director",
+          "contextKind": "fresh",
+          "independent": false,
+          "usage": {
+            "own": {
+              "inputTokens": 400,
+              "outputTokens": 120,
+              "reasoningTokens": 30,
+              "totalTokens": 550,
+              "costUsd": 0.01,
+              "durationMs": 300
+            },
+            "subtree": {
+              "inputTokens": 4800,
+              "outputTokens": 1360,
+              "reasoningTokens": 460,
+              "totalTokens": 6620,
+              "costUsd": 0.195,
+              "durationMs": 6000
+            }
+          },
+          "events": [
+            { "tool": "specialist_brief", "role": "director", "stageId": "director", "requestBytes": 64, "responseBytes": 620, "elapsedMs": 20, "offsetMs": 0 },
+            { "tool": "specialist_handoff", "role": "director", "stageId": "director", "requestBytes": 400, "responseBytes": 290, "elapsedMs": 22, "offsetMs": 20 }
+          ]
+        },
+        {
+          "sessionId": "C-blockout",
+          "role": "blockout",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "bbbbbbbbbbbbbbbb",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "blockout",
+            "toolsListWireBytes": 34445,
+            "toolCount": 14
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "blockout",
+            "toolCount": 14,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 900,
+              "outputTokens": 250,
+              "reasoningTokens": 80,
+              "totalTokens": 1230,
+              "costUsd": 0.04,
+              "durationMs": 1200
+            }
+          },
+          "events": [
+            { "tool": "inspect_scene", "role": "blockout", "stageId": "blockout", "baseRevision": 0, "revision": 0, "requestBytes": 48, "responseBytes": 1700, "elapsedMs": 35, "offsetMs": 0 },
+            { "tool": "apply_edits", "role": "blockout", "stageId": "blockout", "baseRevision": 0, "revision": 4, "requestBytes": 1300, "responseBytes": 240, "elapsedMs": 82, "offsetMs": 35 },
+            { "tool": "render_scene", "role": "blockout", "stageId": "blockout", "baseRevision": 4, "revision": 4, "requestBytes": 170, "responseBytes": 8800, "elapsedMs": 118, "offsetMs": 117 }
+          ]
+        },
+        {
+          "sessionId": "C-geometry",
+          "role": "geometry",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "cccccccccccccccc",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "geometry",
+            "toolsListWireBytes": 45096,
+            "toolCount": 15
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "geometry",
+            "toolCount": 15,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 1400,
+              "outputTokens": 420,
+              "reasoningTokens": 200,
+              "totalTokens": 2020,
+              "costUsd": 0.07,
+              "durationMs": 2100
+            }
+          },
+          "events": [
+            { "tool": "inspect_scene", "role": "geometry", "stageId": "geometry", "baseRevision": 4, "revision": 4, "requestBytes": 52, "responseBytes": 1900, "elapsedMs": 36, "offsetMs": 0 },
+            { "tool": "apply_edits", "role": "geometry", "stageId": "geometry", "baseRevision": 4, "revision": 8, "requestBytes": 1700, "responseBytes": 250, "elapsedMs": 88, "offsetMs": 36 },
+            { "tool": "render_scene", "role": "geometry", "stageId": "geometry", "baseRevision": 8, "revision": 8, "requestBytes": 175, "responseBytes": 9000, "elapsedMs": 122, "offsetMs": 124 }
+          ]
+        },
+        {
+          "sessionId": "C-surface",
+          "role": "surface",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "dddddddddddddddd",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "surface",
+            "toolsListWireBytes": 27899,
+            "toolCount": 14
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "surface",
+            "toolCount": 14,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 800,
+              "outputTokens": 240,
+              "reasoningTokens": 60,
+              "totalTokens": 1100,
+              "costUsd": 0.03,
+              "durationMs": 900
+            }
+          },
+          "events": [
+            { "tool": "style_parts", "role": "surface", "stageId": "surface", "baseRevision": 8, "revision": 9, "requestBytes": 760, "responseBytes": 220, "elapsedMs": 62, "offsetMs": 0 },
+            { "tool": "apply_edits", "role": "surface", "stageId": "surface", "baseRevision": 9, "revision": 10, "requestBytes": 820, "responseBytes": 210, "elapsedMs": 58, "offsetMs": 62 }
+          ]
+        },
+        {
+          "sessionId": "C-animation",
+          "role": "animation",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "eeeeeeeeeeeeeeee",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "animation",
+            "toolsListWireBytes": 19800,
+            "toolCount": 11
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "animation",
+            "toolCount": 11,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 700,
+              "outputTokens": 180,
+              "reasoningTokens": 40,
+              "totalTokens": 920,
+              "costUsd": 0.025,
+              "durationMs": 800
+            }
+          },
+          "events": [
+            { "tool": "specialist_resume", "role": "animation", "stageId": "animation", "requestBytes": 180, "responseBytes": 420, "elapsedMs": 30, "offsetMs": 0 },
+            { "tool": "apply_edits", "role": "animation", "stageId": "animation", "baseRevision": 10, "revision": 11, "requestBytes": 1100, "responseBytes": 220, "elapsedMs": 74, "offsetMs": 30 }
+          ]
+        },
+        {
+          "sessionId": "C-reviewer",
+          "role": "reviewer",
+          "contextKind": "fresh",
+          "independent": true,
+          "parentSessionId": "C-director",
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "ffffffffffffffff",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "reviewer",
+            "toolsListWireBytes": 16207,
+            "toolCount": 10
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "reviewer",
+            "toolCount": 10,
+            "readOnly": true
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 600,
+              "outputTokens": 150,
+              "reasoningTokens": 50,
+              "totalTokens": 800,
+              "costUsd": 0.02,
+              "durationMs": 700
+            }
+          },
+          "events": [
+            { "tool": "render_preview", "role": "reviewer", "stageId": "reviewer", "baseRevision": 11, "revision": 11, "requestBytes": 190, "responseBytes": 8600, "elapsedMs": 112, "offsetMs": 0 },
+            { "tool": "review_model", "role": "reviewer", "stageId": "reviewer", "baseRevision": 11, "revision": 11, "requestBytes": 300, "responseBytes": 2300, "elapsedMs": 104, "offsetMs": 112 },
+            { "tool": "specialist_handoff", "role": "reviewer", "stageId": "reviewer", "requestBytes": 430, "responseBytes": 330, "elapsedMs": 26, "offsetMs": 216 }
+          ]
+        }
+      ],
+      "stages": [
+        { "stageId": "director", "role": "director", "sessionId": "C-director", "baselineRevision": 0, "resultRevision": 0 },
+        { "stageId": "blockout", "role": "blockout", "sessionId": "C-blockout", "baselineRevision": 0, "resultRevision": 4 },
+        { "stageId": "geometry", "role": "geometry", "sessionId": "C-geometry", "baselineRevision": 4, "resultRevision": 8 },
+        { "stageId": "surface", "role": "surface", "sessionId": "C-surface", "baselineRevision": 8, "resultRevision": 10 },
+        { "stageId": "animation", "role": "animation", "sessionId": "C-animation", "baselineRevision": 10, "resultRevision": 11 },
+        { "stageId": "reviewer", "role": "reviewer", "sessionId": "C-reviewer", "baselineRevision": 11, "resultRevision": 11 }
+      ],
+      "visualFindings": [
+        {
+          "findingId": "C-finding-occluded",
+          "stageId": "blockout",
+          "role": "blockout",
+          "code": "front-window-occluded",
+          "severity": "error",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 4,
+          "status": "open",
+          "independent": false,
+          "summary": "Cover panel hides the window in the front view."
+        },
+        {
+          "findingId": "C-finding-fixed",
+          "stageId": "reviewer",
+          "role": "reviewer",
+          "code": "front-window-occluded",
+          "severity": "info",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 11,
+          "status": "fixed",
+          "independent": true,
+          "summary": "Independent review confirms the window is readable from the fixed front view."
+        }
+      ],
+      "interventions": [
+        {
+          "interventionId": "C-int-1",
+          "stageId": "geometry",
+          "kind": "reviewer",
+          "revision": 8,
+          "summary": "Independent review routed the occlusion correction to geometry before finish."
+        }
+      ],
+      "renders": [
+        { "viewId": "front", "stageId": "reviewer", "role": "reviewer", "revision": 11, "sha256": "1111111111111111111111111111111111111111111111111111111111111111", "width": 512, "height": 512 },
+        { "viewId": "three-quarter", "stageId": "reviewer", "role": "reviewer", "revision": 11, "sha256": "2222222222222222222222222222222222222222222222222222222222222222", "width": 512, "height": 512 },
+        { "viewId": "side", "stageId": "reviewer", "role": "reviewer", "revision": 11, "sha256": "3333333333333333333333333333333333333333333333333333333333333333", "width": 512, "height": 512 }
+      ],
+      "finish": {
+        "revision": 11,
+        "occlusionCorrected": true,
+        "paintPreserved": true,
+        "animationPreserved": true
+      }
+    }
+  ]
+}

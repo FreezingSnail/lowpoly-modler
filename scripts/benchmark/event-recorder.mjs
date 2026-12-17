@@ -31,6 +31,17 @@ export const KNOWN_TOOLS = [
   'bake_surface_normals',
   'assign_normal_map',
   'get_modeling_reference',
+  'render_preview',
+  'inspect_object',
+  'review_model',
+  'create_part',
+  'repeat',
+  'assemble',
+  'build_assembly',
+  'style_parts',
+  'specialist_brief',
+  'specialist_handoff',
+  'specialist_resume',
 ]
 
 /** Tools whose first success marks delivery of the run. */

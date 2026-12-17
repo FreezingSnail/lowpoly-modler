@@ -1,0 +1,424 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-report",
+  "reportKind": "model-run",
+  "synthetic": false,
+  "simulated": false,
+  "fixtureId": null,
+  "source": null,
+  "note": "Published availability state for the matched A/B/C specialist benchmark. No live A/B/C model sessions were captured in this environment; every arm is explicitly unavailable with attemptedRealCalls: 0 and no result is claimed. Simulated fixture evidence is recorded separately and is never presented as a live model run.",
+  "evidenceStatus": "unavailable",
+  "evidence": {
+    "status": "unavailable",
+    "simulated": false,
+    "provenance": "unavailable",
+    "source": null,
+    "note": "No simulated fixture data is presented as live evidence; no result is claimed."
+  },
+  "realModelCalls": {
+    "status": "unavailable",
+    "attemptedRealCalls": 0,
+    "synthetic": false,
+    "note": "No live A/B/C specialist model sessions were captured; unavailable arms claim no result."
+  },
+  "brief": {
+    "id": "specialist-window-occlusion-v1",
+    "title": "Inspection kiosk with deliberate window occlusion",
+    "source": "specialist-benchmark-brief.json",
+    "promptSha256": "60641fb8d7b4eed321e001b08a83811d0c321f4ed0cefeac848a399236b30678",
+    "requestedFinishRevision": 11,
+    "disposableProject": {
+      "projectName": "SpecialistKioskBenchmark",
+      "resetBeforeRun": true,
+      "discardAfterRun": true,
+      "note": "Disposable native scene only; never reuse a user project."
+    },
+    "deliberateOcclusion": {
+      "id": "window-cover",
+      "code": "front-window-occluded",
+      "description": "A neutral cover panel hides the front window in the front view during blockout.",
+      "subjectId": "part-window",
+      "occluderId": "part-window-cover",
+      "viewId": "front",
+      "introducedAtStage": "blockout",
+      "correctedAtStage": "geometry"
+    },
+    "viewTargets": [
+      {
+        "id": "front",
+        "view": "front",
+        "cameraId": "front-camera",
+        "projection": "perspective",
+        "yawDegrees": 0,
+        "tiltDegrees": -20,
+        "zoom": 1,
+        "padding": 2
+      },
+      {
+        "id": "three-quarter",
+        "view": "three-quarter",
+        "cameraId": "three-quarter-camera",
+        "projection": "perspective",
+        "yawDegrees": 35,
+        "tiltDegrees": -25,
+        "zoom": 1,
+        "padding": 2
+      },
+      {
+        "id": "side",
+        "view": "side",
+        "cameraId": "side-camera",
+        "projection": "orthographic",
+        "yawDegrees": 90,
+        "tiltDegrees": -20,
+        "zoom": 1,
+        "padding": 1
+      }
+    ],
+    "stages": [
+      {
+        "id": "director",
+        "role": "director",
+        "objective": "Read the brief, route work and verify the requested finish revision."
+      },
+      {
+        "id": "blockout",
+        "role": "blockout",
+        "objective": "Build a neutral grouped blockout including the deliberate window cover."
+      },
+      {
+        "id": "geometry",
+        "role": "geometry",
+        "objective": "Develop the kiosk form and remove the window occlusion without losing required landmarks."
+      },
+      {
+        "id": "surface",
+        "role": "surface",
+        "objective": "Apply the requested matte paint and preserved surface markings without reshaping geometry."
+      },
+      {
+        "id": "animation",
+        "role": "animation",
+        "objective": "Preserve or author the short moving-indicator clip without altering finished geometry."
+      },
+      {
+        "id": "reviewer",
+        "role": "reviewer",
+        "objective": "Review fixed view targets, report visual findings and route supported corrections."
+      }
+    ],
+    "boundary": {
+      "client": "Public Modler MCP tools and opt-in specialist tools only; no repository source, fixtures or hidden scoring in the creating context.",
+      "project": "One fresh disposable native project per arm run; never open, mutate or save over a personal project.",
+      "isolation": "Reset to a fresh blank project before every arm run; isolated arm stages use fresh child contexts and one writer at a time.",
+      "capture": "Record real public MCP calls, retries, child-session usage and renders through the specialist event recorder."
+    }
+  },
+  "arms": [
+    {
+      "status": "unavailable",
+      "armId": "A",
+      "label": "ordinary-compact",
+      "definition": {
+        "armId": "A",
+        "label": "ordinary-compact",
+        "contextMode": "single-context",
+        "stageSpecific": false,
+        "independentReview": false,
+        "catalogMode": "compact",
+        "definition": "Ordinary compact profile: one generalist compact context completes the whole brief."
+      },
+      "simulated": false,
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "model": null,
+      "models": [],
+      "helper": null,
+      "helpers": [],
+      "hosts": [],
+      "host": null,
+      "capabilities": null,
+      "sessions": [],
+      "roles": {},
+      "stages": [],
+      "visualFindings": [],
+      "interventions": [],
+      "toolBytes": {
+        "status": "unavailable",
+        "requestBytes": null,
+        "responseBytes": null,
+        "totalBytes": null
+      },
+      "toolsListWireBytes": null,
+      "calls": null,
+      "failures": null,
+      "successes": null,
+      "retries": null,
+      "successfulRetries": null,
+      "retryFailures": null,
+      "callsByTool": {},
+      "failuresByErrorCode": {},
+      "time": {
+        "status": "unavailable",
+        "durationMs": null,
+        "reason": "arm-unavailable",
+        "toolTimeMs": null
+      },
+      "tokens": {
+        "status": "unavailable",
+        "inputTokens": null,
+        "outputTokens": null,
+        "reasoningTokens": null,
+        "totalTokens": null,
+        "reason": "arm-unavailable"
+      },
+      "cost": {
+        "status": "unavailable",
+        "costUsd": null,
+        "reason": "arm-unavailable"
+      },
+      "usageAggregation": null,
+      "renders": {
+        "status": "unavailable",
+        "fixedViewTargets": true,
+        "requiredViews": [],
+        "matchedViews": [],
+        "missingViews": [],
+        "views": {},
+        "items": []
+      },
+      "finish": null,
+      "missingTelemetry": [
+        "arm-unavailable:A:model-access-unavailable"
+      ],
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No verified live A arm model session was available in this environment; no model calls were attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "status": "unavailable",
+      "armId": "B",
+      "label": "staged-single-context",
+      "definition": {
+        "armId": "B",
+        "label": "staged-single-context",
+        "contextMode": "single-context",
+        "stageSpecific": true,
+        "independentReview": false,
+        "catalogMode": "stage-specific",
+        "definition": "Stage-specific prompts and tools in one shared context with same-context review."
+      },
+      "simulated": false,
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "model": null,
+      "models": [],
+      "helper": null,
+      "helpers": [],
+      "hosts": [],
+      "host": null,
+      "capabilities": null,
+      "sessions": [],
+      "roles": {},
+      "stages": [],
+      "visualFindings": [],
+      "interventions": [],
+      "toolBytes": {
+        "status": "unavailable",
+        "requestBytes": null,
+        "responseBytes": null,
+        "totalBytes": null
+      },
+      "toolsListWireBytes": null,
+      "calls": null,
+      "failures": null,
+      "successes": null,
+      "retries": null,
+      "successfulRetries": null,
+      "retryFailures": null,
+      "callsByTool": {},
+      "failuresByErrorCode": {},
+      "time": {
+        "status": "unavailable",
+        "durationMs": null,
+        "reason": "arm-unavailable",
+        "toolTimeMs": null
+      },
+      "tokens": {
+        "status": "unavailable",
+        "inputTokens": null,
+        "outputTokens": null,
+        "reasoningTokens": null,
+        "totalTokens": null,
+        "reason": "arm-unavailable"
+      },
+      "cost": {
+        "status": "unavailable",
+        "costUsd": null,
+        "reason": "arm-unavailable"
+      },
+      "usageAggregation": null,
+      "renders": {
+        "status": "unavailable",
+        "fixedViewTargets": true,
+        "requiredViews": [],
+        "matchedViews": [],
+        "missingViews": [],
+        "views": {},
+        "items": []
+      },
+      "finish": null,
+      "missingTelemetry": [
+        "arm-unavailable:B:model-access-unavailable"
+      ],
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No verified live B arm model session was available for staged single-context runs; no model calls were attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "status": "unavailable",
+      "armId": "C",
+      "label": "staged-isolated-specialists",
+      "definition": {
+        "armId": "C",
+        "label": "staged-isolated-specialists",
+        "contextMode": "fresh-contexts",
+        "stageSpecific": true,
+        "independentReview": true,
+        "catalogMode": "role-filtered",
+        "definition": "Same stages across fresh child contexts with an independent read-only reviewer."
+      },
+      "simulated": false,
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "model": null,
+      "models": [],
+      "helper": null,
+      "helpers": [],
+      "hosts": [],
+      "host": null,
+      "capabilities": null,
+      "sessions": [],
+      "roles": {},
+      "stages": [],
+      "visualFindings": [],
+      "interventions": [],
+      "toolBytes": {
+        "status": "unavailable",
+        "requestBytes": null,
+        "responseBytes": null,
+        "totalBytes": null
+      },
+      "toolsListWireBytes": null,
+      "calls": null,
+      "failures": null,
+      "successes": null,
+      "retries": null,
+      "successfulRetries": null,
+      "retryFailures": null,
+      "callsByTool": {},
+      "failuresByErrorCode": {},
+      "time": {
+        "status": "unavailable",
+        "durationMs": null,
+        "reason": "arm-unavailable",
+        "toolTimeMs": null
+      },
+      "tokens": {
+        "status": "unavailable",
+        "inputTokens": null,
+        "outputTokens": null,
+        "reasoningTokens": null,
+        "totalTokens": null,
+        "reason": "arm-unavailable"
+      },
+      "cost": {
+        "status": "unavailable",
+        "costUsd": null,
+        "reason": "arm-unavailable"
+      },
+      "usageAggregation": null,
+      "renders": {
+        "status": "unavailable",
+        "fixedViewTargets": true,
+        "requiredViews": [],
+        "matchedViews": [],
+        "missingViews": [],
+        "views": {},
+        "items": []
+      },
+      "finish": null,
+      "missingTelemetry": [
+        "arm-unavailable:C:model-access-unavailable"
+      ],
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No verified live C arm model sessions or child specialists were available; no model calls were attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    }
+  ],
+  "summary": {
+    "armsTotal": 3,
+    "armsAvailable": 0,
+    "armsUnavailable": 3,
+    "sessionsTotal": 0,
+    "stagesTotal": 0,
+    "visualFindings": 0,
+    "interventions": 0,
+    "byArm": [
+      {
+        "armId": "A",
+        "label": "ordinary-compact",
+        "status": "unavailable",
+        "sessions": 0,
+        "calls": null,
+        "retries": null,
+        "tokens": null,
+        "costUsd": null,
+        "finish": null,
+        "renders": "unavailable"
+      },
+      {
+        "armId": "B",
+        "label": "staged-single-context",
+        "status": "unavailable",
+        "sessions": 0,
+        "calls": null,
+        "retries": null,
+        "tokens": null,
+        "costUsd": null,
+        "finish": null,
+        "renders": "unavailable"
+      },
+      {
+        "armId": "C",
+        "label": "staged-isolated-specialists",
+        "status": "unavailable",
+        "sessions": 0,
+        "calls": null,
+        "retries": null,
+        "tokens": null,
+        "costUsd": null,
+        "finish": null,
+        "renders": "unavailable"
+      }
+    ],
+    "missingTelemetryCount": 7,
+    "claimedWin": null,
+    "claimPolicy": "Simulated fixture evidence is labelled and never presented as a live model result; no winner is claimed by recording alone."
+  },
+  "missingTelemetry": [
+    "arm-unavailable:A:model-access-unavailable",
+    "arm-unavailable:A:model-access-unavailable:No verified live A arm model session was available in this environment; no model calls were attempted and no result is claimed.",
+    "arm-unavailable:B:model-access-unavailable",
+    "arm-unavailable:B:model-access-unavailable:No verified live B arm model session was available for staged single-context runs; no model calls were attempted and no result is claimed.",
+    "arm-unavailable:C:model-access-unavailable",
+    "arm-unavailable:C:model-access-unavailable:No verified live C arm model sessions or child specialists were available; no model calls were attempted and no result is claimed.",
+    "real-model-runs:not-captured"
+  ]
+}

@@ -1,0 +1,4807 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-report",
+  "reportKind": "deterministic-fixture",
+  "synthetic": true,
+  "simulated": true,
+  "fixtureId": "specialist-window-simulated-v1",
+  "source": "specialist-window-simulated-v1",
+  "note": "Deterministic simulated fixture for the matched A/B/C specialist benchmark. All events, tokens, costs, renders and findings are simulated evidence, never live model results.",
+  "evidenceStatus": "synthetic-fixture",
+  "evidence": {
+    "status": "synthetic-fixture",
+    "simulated": true,
+    "provenance": "simulated-fixture",
+    "source": "specialist-window-simulated-v1",
+    "note": "All events, tokens, costs, renders and findings are simulated fixture data."
+  },
+  "realModelCalls": {
+    "status": "synthetic-fixture",
+    "attemptedRealCalls": 0,
+    "synthetic": true,
+    "note": "Deterministic simulated fixture; never counted as a live model run."
+  },
+  "brief": {
+    "id": "specialist-window-occlusion-v1",
+    "title": "Inspection kiosk with deliberate window occlusion",
+    "source": "specialist-benchmark-brief.json",
+    "promptSha256": "60641fb8d7b4eed321e001b08a83811d0c321f4ed0cefeac848a399236b30678",
+    "requestedFinishRevision": 11,
+    "disposableProject": {
+      "projectName": "SpecialistKioskBenchmark",
+      "resetBeforeRun": true,
+      "discardAfterRun": true,
+      "note": "Disposable native scene only; never reuse a user project."
+    },
+    "deliberateOcclusion": {
+      "id": "window-cover",
+      "code": "front-window-occluded",
+      "description": "A neutral cover panel hides the front window in the front view during blockout.",
+      "subjectId": "part-window",
+      "occluderId": "part-window-cover",
+      "viewId": "front",
+      "introducedAtStage": "blockout",
+      "correctedAtStage": "geometry"
+    },
+    "viewTargets": [
+      {
+        "id": "front",
+        "view": "front",
+        "cameraId": "front-camera",
+        "projection": "perspective",
+        "yawDegrees": 0,
+        "tiltDegrees": -20,
+        "zoom": 1,
+        "padding": 2
+      },
+      {
+        "id": "three-quarter",
+        "view": "three-quarter",
+        "cameraId": "three-quarter-camera",
+        "projection": "perspective",
+        "yawDegrees": 35,
+        "tiltDegrees": -25,
+        "zoom": 1,
+        "padding": 2
+      },
+      {
+        "id": "side",
+        "view": "side",
+        "cameraId": "side-camera",
+        "projection": "orthographic",
+        "yawDegrees": 90,
+        "tiltDegrees": -20,
+        "zoom": 1,
+        "padding": 1
+      }
+    ],
+    "stages": [
+      {
+        "id": "director",
+        "role": "director",
+        "objective": "Read the brief, route work and verify the requested finish revision."
+      },
+      {
+        "id": "blockout",
+        "role": "blockout",
+        "objective": "Build a neutral grouped blockout including the deliberate window cover."
+      },
+      {
+        "id": "geometry",
+        "role": "geometry",
+        "objective": "Develop the kiosk form and remove the window occlusion without losing required landmarks."
+      },
+      {
+        "id": "surface",
+        "role": "surface",
+        "objective": "Apply the requested matte paint and preserved surface markings without reshaping geometry."
+      },
+      {
+        "id": "animation",
+        "role": "animation",
+        "objective": "Preserve or author the short moving-indicator clip without altering finished geometry."
+      },
+      {
+        "id": "reviewer",
+        "role": "reviewer",
+        "objective": "Review fixed view targets, report visual findings and route supported corrections."
+      }
+    ],
+    "boundary": {
+      "client": "Public Modler MCP tools and opt-in specialist tools only; no repository source, fixtures or hidden scoring in the creating context.",
+      "project": "One fresh disposable native project per arm run; never open, mutate or save over a personal project.",
+      "isolation": "Reset to a fresh blank project before every arm run; isolated arm stages use fresh child contexts and one writer at a time.",
+      "capture": "Record real public MCP calls, retries, child-session usage and renders through the specialist event recorder."
+    }
+  },
+  "arms": [
+    {
+      "status": "available",
+      "armId": "A",
+      "label": "ordinary-compact",
+      "definition": {
+        "armId": "A",
+        "label": "ordinary-compact",
+        "contextMode": "single-context",
+        "stageSpecific": false,
+        "independentReview": false,
+        "catalogMode": "compact",
+        "definition": "Ordinary compact profile: one generalist compact context completes the whole brief."
+      },
+      "simulated": true,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "versionStatus": "recorded",
+        "provider": "simulated-fixture-provider"
+      },
+      "models": [
+        {
+          "id": "simulated-deepseek-v4.1-flash",
+          "version": "fixture-v1",
+          "versionStatus": "recorded",
+          "provider": "simulated-fixture-provider"
+        }
+      ],
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-specialist-fixture",
+        "role": "compact",
+        "toolsListWireBytes": 54692,
+        "toolCount": 24,
+        "commandCount": null
+      },
+      "helpers": [
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "c0f61ff4b261ab03",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "compact",
+          "toolsListWireBytes": 54692,
+          "toolCount": 24,
+          "commandCount": null
+        }
+      ],
+      "hosts": [
+        {
+          "name": "opencode",
+          "version": "2.3.2",
+          "runtime": "node",
+          "runtimeVersion": "26.0.0",
+          "platform": "darwin",
+          "architecture": "arm64",
+          "osVersion": "27.2.1 (26B131)"
+        }
+      ],
+      "host": {
+        "name": "opencode",
+        "version": "2.3.2",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "compact",
+        "roleFiltered": false,
+        "toolCount": 24,
+        "commandCount": null,
+        "readOnly": false
+      },
+      "sessions": [
+        {
+          "sessionId": "A-compact",
+          "role": "compact",
+          "roles": [
+            "compact"
+          ],
+          "contextKind": "single",
+          "independent": false,
+          "parentSessionId": null,
+          "childSessionIds": [],
+          "descendantSessionIds": [],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "rolesPresent": [
+            "compact"
+          ],
+          "calls": 11,
+          "successes": 10,
+          "failures": 1,
+          "retries": 1,
+          "successfulRetries": 1,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 7562,
+            "responseBytes": 24830,
+            "totalBytes": 32392
+          },
+          "toolsListWireBytes": 54692,
+          "toolTimeMs": 845,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "specialist_brief",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 64,
+              "responseBytes": 620,
+              "elapsedMs": 25,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "director"
+            },
+            {
+              "seq": 1,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 48,
+              "responseBytes": 1800,
+              "elapsedMs": 40,
+              "offsetMs": 25,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 2,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 4,
+              "requestBytes": 1400,
+              "responseBytes": 260,
+              "elapsedMs": 90,
+              "offsetMs": 65,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 3,
+              "tool": "render_scene",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 180,
+              "responseBytes": 9200,
+              "elapsedMs": 130,
+              "offsetMs": 155,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 4,
+              "tool": "apply_edits",
+              "baseRevision": 4,
+              "revision": 8,
+              "requestBytes": 1900,
+              "responseBytes": 280,
+              "elapsedMs": 100,
+              "offsetMs": 285,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "geometry"
+            },
+            {
+              "seq": 5,
+              "tool": "apply_edits",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 800,
+              "responseBytes": 140,
+              "elapsedMs": 35,
+              "offsetMs": 385,
+              "errorCode": "stale-revision",
+              "role": "compact",
+              "stageId": "surface"
+            },
+            {
+              "seq": 6,
+              "tool": "apply_edits",
+              "baseRevision": 8,
+              "revision": 10,
+              "requestBytes": 980,
+              "responseBytes": 240,
+              "elapsedMs": 75,
+              "offsetMs": 420,
+              "errorCode": null,
+              "retryOf": 5,
+              "role": "compact",
+              "stageId": "surface"
+            },
+            {
+              "seq": 7,
+              "tool": "apply_edits",
+              "baseRevision": 10,
+              "revision": 11,
+              "requestBytes": 1200,
+              "responseBytes": 230,
+              "elapsedMs": 85,
+              "offsetMs": 495,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "animation"
+            },
+            {
+              "seq": 8,
+              "tool": "render_scene",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 190,
+              "responseBytes": 9300,
+              "elapsedMs": 125,
+              "offsetMs": 580,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "reviewer"
+            },
+            {
+              "seq": 9,
+              "tool": "review_model",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 320,
+              "responseBytes": 2400,
+              "elapsedMs": 110,
+              "offsetMs": 705,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "reviewer"
+            },
+            {
+              "seq": 10,
+              "tool": "specialist_handoff",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 480,
+              "responseBytes": 360,
+              "elapsedMs": 30,
+              "offsetMs": 815,
+              "errorCode": null,
+              "role": "compact",
+              "stageId": "director"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 4200,
+              "outputTokens": 1100,
+              "reasoningTokens": 350,
+              "totalTokens": 5650,
+              "costUsd": null,
+              "durationMs": 5200
+            },
+            "subtree": null,
+            "tokensStatus": "measured",
+            "costStatus": "unavailable",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": null,
+            "roleUsage": null
+          }
+        }
+      ],
+      "roles": {
+        "compact": {
+          "role": "compact",
+          "sessionIds": [
+            "A-compact"
+          ],
+          "calls": 11,
+          "successes": 10,
+          "failures": 1,
+          "retries": 1,
+          "successfulRetries": 1,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 5,
+            "inspect_scene": 1,
+            "render_scene": 2,
+            "review_model": 1,
+            "specialist_brief": 1,
+            "specialist_handoff": 1
+          },
+          "failuresByErrorCode": {
+            "stale-revision": 1
+          },
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 7562,
+            "responseBytes": 24830,
+            "totalBytes": 32392
+          },
+          "toolsListWireBytes": 54692,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 845,
+          "time": {
+            "status": "measured",
+            "durationMs": 5200,
+            "toolTimeMs": 845
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 4200,
+            "outputTokens": 1100,
+            "reasoningTokens": 350,
+            "totalTokens": 5650,
+            "reason": null
+          },
+          "cost": {
+            "status": "unavailable",
+            "costUsd": null,
+            "reason": "sessions-unavailable=1"
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "compact",
+                "toolsListWireBytes": 54692,
+                "toolCount": 24,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "compact",
+                "roleFiltered": false,
+                "toolCount": 24,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [
+            {
+              "findingId": "A-finding-occluded",
+              "stageId": "blockout",
+              "role": "compact",
+              "code": "front-window-occluded",
+              "severity": "error",
+              "subjectId": "part-window",
+              "viewId": "front",
+              "revision": 4,
+              "status": "open",
+              "independent": false,
+              "summary": "Cover panel hides the window in the front view."
+            },
+            {
+              "findingId": "A-finding-fixed",
+              "stageId": "geometry",
+              "role": "compact",
+              "code": "front-window-occluded",
+              "severity": "info",
+              "subjectId": "part-window",
+              "viewId": "front",
+              "revision": 8,
+              "status": "fixed",
+              "independent": false,
+              "summary": "Cover moved and the window is readable from the front view."
+            }
+          ],
+          "findingsCount": 2,
+          "interventions": [
+            {
+              "interventionId": "A-int-1",
+              "stageId": "surface",
+              "kind": "recovery",
+              "revision": 8,
+              "summary": "Retried failed edit batch after stale-revision error."
+            }
+          ],
+          "interventionsCount": 1,
+          "renders": {
+            "status": "recorded",
+            "count": 3,
+            "views": [
+              "front",
+              "three-quarter",
+              "side"
+            ],
+            "items": [
+              {
+                "viewId": "front",
+                "view": "front",
+                "cameraId": "front-camera",
+                "projection": "perspective",
+                "yawDegrees": 0,
+                "tiltDegrees": -20,
+                "zoom": 1,
+                "padding": 2,
+                "stageId": "reviewer",
+                "role": "compact",
+                "revision": 11,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "width": 512,
+                "height": 512
+              },
+              {
+                "viewId": "three-quarter",
+                "view": "three-quarter",
+                "cameraId": "three-quarter-camera",
+                "projection": "perspective",
+                "yawDegrees": 35,
+                "tiltDegrees": -25,
+                "zoom": 1,
+                "padding": 2,
+                "stageId": "reviewer",
+                "role": "compact",
+                "revision": 11,
+                "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "width": 512,
+                "height": 512
+              },
+              {
+                "viewId": "side",
+                "view": "side",
+                "cameraId": "side-camera",
+                "projection": "orthographic",
+                "yawDegrees": 90,
+                "tiltDegrees": -20,
+                "zoom": 1,
+                "padding": 1,
+                "stageId": "reviewer",
+                "role": "compact",
+                "revision": 11,
+                "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "width": 512,
+                "height": 512
+              }
+            ]
+          }
+        }
+      },
+      "stages": [
+        {
+          "stageId": "director",
+          "briefRole": "director",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 0,
+          "resultRevision": 0,
+          "objective": "Read the brief, route work and verify the requested finish revision.",
+          "metrics": {
+            "calls": 2,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 544,
+            "responseBytes": 980,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "blockout",
+          "briefRole": "blockout",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 0,
+          "resultRevision": 4,
+          "objective": "Build a neutral grouped blockout including the deliberate window cover.",
+          "metrics": {
+            "calls": 3,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1628,
+            "responseBytes": 11260,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "geometry",
+          "briefRole": "geometry",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 4,
+          "resultRevision": 8,
+          "objective": "Develop the kiosk form and remove the window occlusion without losing required landmarks.",
+          "metrics": {
+            "calls": 1,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1900,
+            "responseBytes": 280,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "surface",
+          "briefRole": "surface",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 8,
+          "resultRevision": 10,
+          "objective": "Apply the requested matte paint and preserved surface markings without reshaping geometry.",
+          "metrics": {
+            "calls": 2,
+            "failures": 1,
+            "retries": 1,
+            "successfulRetries": 1,
+            "requestBytes": 1780,
+            "responseBytes": 380,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "animation",
+          "briefRole": "animation",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 10,
+          "resultRevision": 11,
+          "objective": "Preserve or author the short moving-indicator clip without altering finished geometry.",
+          "metrics": {
+            "calls": 1,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1200,
+            "responseBytes": 230,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "reviewer",
+          "briefRole": "reviewer",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 11,
+          "resultRevision": 11,
+          "objective": "Review fixed view targets, report visual findings and route supported corrections.",
+          "metrics": {
+            "calls": 2,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 510,
+            "responseBytes": 11700,
+            "bytesStatus": "measured"
+          }
+        }
+      ],
+      "visualFindings": [
+        {
+          "findingId": "A-finding-occluded",
+          "stageId": "blockout",
+          "role": "compact",
+          "code": "front-window-occluded",
+          "severity": "error",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 4,
+          "status": "open",
+          "independent": false,
+          "summary": "Cover panel hides the window in the front view."
+        },
+        {
+          "findingId": "A-finding-fixed",
+          "stageId": "geometry",
+          "role": "compact",
+          "code": "front-window-occluded",
+          "severity": "info",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 8,
+          "status": "fixed",
+          "independent": false,
+          "summary": "Cover moved and the window is readable from the front view."
+        }
+      ],
+      "interventions": [
+        {
+          "interventionId": "A-int-1",
+          "stageId": "surface",
+          "kind": "recovery",
+          "revision": 8,
+          "summary": "Retried failed edit batch after stale-revision error."
+        }
+      ],
+      "toolBytes": {
+        "status": "measured",
+        "requestBytes": 7562,
+        "responseBytes": 24830,
+        "totalBytes": 32392
+      },
+      "toolsListWireBytes": 54692,
+      "calls": 11,
+      "failures": 1,
+      "successes": 10,
+      "retries": 1,
+      "successfulRetries": 1,
+      "retryFailures": 0,
+      "callsByTool": {
+        "apply_edits": 5,
+        "inspect_scene": 1,
+        "render_scene": 2,
+        "review_model": 1,
+        "specialist_brief": 1,
+        "specialist_handoff": 1
+      },
+      "failuresByErrorCode": {
+        "stale-revision": 1
+      },
+      "time": {
+        "status": "measured",
+        "durationMs": 5200,
+        "reason": null,
+        "toolTimeMs": 845
+      },
+      "tokens": {
+        "status": "measured",
+        "inputTokens": 4200,
+        "outputTokens": 1100,
+        "reasoningTokens": 350,
+        "totalTokens": 5650,
+        "reason": null
+      },
+      "cost": {
+        "status": "unavailable",
+        "costUsd": null,
+        "reason": "sessions-unavailable=1"
+      },
+      "usageAggregation": {
+        "ownSessionsCounted": 1,
+        "subtreeRollupsExcludedFromTotals": true,
+        "duplicateEventsRejected": true,
+        "sessionIds": [
+          "A-compact"
+        ]
+      },
+      "renders": {
+        "status": "complete",
+        "fixedViewTargets": true,
+        "requiredViews": [
+          "front",
+          "three-quarter",
+          "side"
+        ],
+        "matchedViews": [
+          "front",
+          "three-quarter",
+          "side"
+        ],
+        "missingViews": [],
+        "views": {
+          "front": {
+            "status": "matched",
+            "render": {
+              "viewId": "front",
+              "view": "front",
+              "cameraId": "front-camera",
+              "projection": "perspective",
+              "yawDegrees": 0,
+              "tiltDegrees": -20,
+              "zoom": 1,
+              "padding": 2,
+              "stageId": "reviewer",
+              "role": "compact",
+              "revision": 11,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "width": 512,
+              "height": 512
+            }
+          },
+          "three-quarter": {
+            "status": "matched",
+            "render": {
+              "viewId": "three-quarter",
+              "view": "three-quarter",
+              "cameraId": "three-quarter-camera",
+              "projection": "perspective",
+              "yawDegrees": 35,
+              "tiltDegrees": -25,
+              "zoom": 1,
+              "padding": 2,
+              "stageId": "reviewer",
+              "role": "compact",
+              "revision": 11,
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "width": 512,
+              "height": 512
+            }
+          },
+          "side": {
+            "status": "matched",
+            "render": {
+              "viewId": "side",
+              "view": "side",
+              "cameraId": "side-camera",
+              "projection": "orthographic",
+              "yawDegrees": 90,
+              "tiltDegrees": -20,
+              "zoom": 1,
+              "padding": 1,
+              "stageId": "reviewer",
+              "role": "compact",
+              "revision": 11,
+              "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "width": 512,
+              "height": 512
+            }
+          }
+        },
+        "items": [
+          {
+            "viewId": "front",
+            "view": "front",
+            "cameraId": "front-camera",
+            "projection": "perspective",
+            "yawDegrees": 0,
+            "tiltDegrees": -20,
+            "zoom": 1,
+            "padding": 2,
+            "stageId": "reviewer",
+            "role": "compact",
+            "revision": 11,
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "width": 512,
+            "height": 512
+          },
+          {
+            "viewId": "three-quarter",
+            "view": "three-quarter",
+            "cameraId": "three-quarter-camera",
+            "projection": "perspective",
+            "yawDegrees": 35,
+            "tiltDegrees": -25,
+            "zoom": 1,
+            "padding": 2,
+            "stageId": "reviewer",
+            "role": "compact",
+            "revision": 11,
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "width": 512,
+            "height": 512
+          },
+          {
+            "viewId": "side",
+            "view": "side",
+            "cameraId": "side-camera",
+            "projection": "orthographic",
+            "yawDegrees": 90,
+            "tiltDegrees": -20,
+            "zoom": 1,
+            "padding": 1,
+            "stageId": "reviewer",
+            "role": "compact",
+            "revision": 11,
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "width": 512,
+            "height": 512
+          }
+        ]
+      },
+      "finish": {
+        "requestedRevision": 11,
+        "actualRevision": 11,
+        "matchesRequested": true,
+        "revisionStatus": "matched",
+        "occlusionCorrected": true,
+        "paintPreserved": true,
+        "animationPreserved": true,
+        "status": "met"
+      },
+      "missingTelemetry": [
+        "arm:A:cost:unavailable",
+        "session:A:A-compact:costUsd:unavailable",
+        "role:A:compact:cost:unavailable"
+      ]
+    },
+    {
+      "status": "available",
+      "armId": "B",
+      "label": "staged-single-context",
+      "definition": {
+        "armId": "B",
+        "label": "staged-single-context",
+        "contextMode": "single-context",
+        "stageSpecific": true,
+        "independentReview": false,
+        "catalogMode": "stage-specific",
+        "definition": "Stage-specific prompts and tools in one shared context with same-context review."
+      },
+      "simulated": true,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "versionStatus": "recorded",
+        "provider": "simulated-fixture-provider"
+      },
+      "models": [
+        {
+          "id": "simulated-deepseek-v4.1-flash",
+          "version": "fixture-v1",
+          "versionStatus": "recorded",
+          "provider": "simulated-fixture-provider"
+        }
+      ],
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-specialist-fixture",
+        "role": "compact",
+        "toolsListWireBytes": 54692,
+        "toolCount": 24,
+        "commandCount": null
+      },
+      "helpers": [
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "c0f61ff4b261ab03",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "compact",
+          "toolsListWireBytes": 54692,
+          "toolCount": 24,
+          "commandCount": null
+        }
+      ],
+      "hosts": [
+        {
+          "name": "opencode",
+          "version": "2.3.2",
+          "runtime": "node",
+          "runtimeVersion": "26.0.0",
+          "platform": "darwin",
+          "architecture": "arm64",
+          "osVersion": "27.2.1 (26B131)"
+        }
+      ],
+      "host": {
+        "name": "opencode",
+        "version": "2.3.2",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "compact",
+        "roleFiltered": false,
+        "toolCount": 24,
+        "commandCount": null,
+        "readOnly": false
+      },
+      "sessions": [
+        {
+          "sessionId": "B-staged",
+          "role": "director",
+          "roles": [
+            "animation",
+            "blockout",
+            "director",
+            "geometry",
+            "reviewer",
+            "surface"
+          ],
+          "contextKind": "single",
+          "independent": false,
+          "parentSessionId": null,
+          "childSessionIds": [],
+          "descendantSessionIds": [],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "rolesPresent": [
+            "animation",
+            "blockout",
+            "director",
+            "geometry",
+            "reviewer",
+            "surface"
+          ],
+          "calls": 14,
+          "successes": 14,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 7599,
+            "responseBytes": 35250,
+            "totalBytes": 42849
+          },
+          "toolsListWireBytes": 54692,
+          "toolTimeMs": 976,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "specialist_brief",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 64,
+              "responseBytes": 620,
+              "elapsedMs": 20,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "director",
+              "stageId": "director"
+            },
+            {
+              "seq": 1,
+              "tool": "specialist_handoff",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 420,
+              "responseBytes": 300,
+              "elapsedMs": 25,
+              "offsetMs": 20,
+              "errorCode": null,
+              "role": "director",
+              "stageId": "director"
+            },
+            {
+              "seq": 2,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 48,
+              "responseBytes": 1700,
+              "elapsedMs": 35,
+              "offsetMs": 45,
+              "errorCode": null,
+              "role": "blockout",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 3,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 4,
+              "requestBytes": 1300,
+              "responseBytes": 240,
+              "elapsedMs": 80,
+              "offsetMs": 80,
+              "errorCode": null,
+              "role": "blockout",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 4,
+              "tool": "render_scene",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 170,
+              "responseBytes": 8800,
+              "elapsedMs": 115,
+              "offsetMs": 160,
+              "errorCode": null,
+              "role": "blockout",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 5,
+              "tool": "inspect_scene",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 52,
+              "responseBytes": 1900,
+              "elapsedMs": 38,
+              "offsetMs": 275,
+              "errorCode": null,
+              "role": "geometry",
+              "stageId": "geometry"
+            },
+            {
+              "seq": 6,
+              "tool": "apply_edits",
+              "baseRevision": 4,
+              "revision": 8,
+              "requestBytes": 1750,
+              "responseBytes": 250,
+              "elapsedMs": 90,
+              "offsetMs": 313,
+              "errorCode": null,
+              "role": "geometry",
+              "stageId": "geometry"
+            },
+            {
+              "seq": 7,
+              "tool": "render_scene",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 175,
+              "responseBytes": 9000,
+              "elapsedMs": 120,
+              "offsetMs": 403,
+              "errorCode": null,
+              "role": "geometry",
+              "stageId": "geometry"
+            },
+            {
+              "seq": 8,
+              "tool": "style_parts",
+              "baseRevision": 8,
+              "revision": 9,
+              "requestBytes": 760,
+              "responseBytes": 220,
+              "elapsedMs": 65,
+              "offsetMs": 523,
+              "errorCode": null,
+              "role": "surface",
+              "stageId": "surface"
+            },
+            {
+              "seq": 9,
+              "tool": "apply_edits",
+              "baseRevision": 9,
+              "revision": 10,
+              "requestBytes": 820,
+              "responseBytes": 210,
+              "elapsedMs": 60,
+              "offsetMs": 588,
+              "errorCode": null,
+              "role": "surface",
+              "stageId": "surface"
+            },
+            {
+              "seq": 10,
+              "tool": "apply_edits",
+              "baseRevision": 10,
+              "revision": 11,
+              "requestBytes": 1100,
+              "responseBytes": 220,
+              "elapsedMs": 75,
+              "offsetMs": 648,
+              "errorCode": null,
+              "role": "animation",
+              "stageId": "animation"
+            },
+            {
+              "seq": 11,
+              "tool": "render_scene",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 180,
+              "responseBytes": 9100,
+              "elapsedMs": 120,
+              "offsetMs": 723,
+              "errorCode": null,
+              "role": "reviewer",
+              "stageId": "reviewer"
+            },
+            {
+              "seq": 12,
+              "tool": "review_model",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 310,
+              "responseBytes": 2350,
+              "elapsedMs": 105,
+              "offsetMs": 843,
+              "errorCode": null,
+              "role": "reviewer",
+              "stageId": "reviewer"
+            },
+            {
+              "seq": 13,
+              "tool": "specialist_handoff",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 450,
+              "responseBytes": 340,
+              "elapsedMs": 28,
+              "offsetMs": 948,
+              "errorCode": null,
+              "role": "reviewer",
+              "stageId": "reviewer"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 5300,
+              "outputTokens": 1520,
+              "reasoningTokens": 500,
+              "totalTokens": 7320,
+              "costUsd": 0.222,
+              "durationMs": 6700
+            },
+            "subtree": null,
+            "tokensStatus": "measured",
+            "costStatus": "measured",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": null,
+            "roleUsage": {
+              "director": {
+                "inputTokens": 500,
+                "outputTokens": 150,
+                "reasoningTokens": 40,
+                "totalTokens": 690,
+                "costUsd": 0.015,
+                "durationMs": 400
+              },
+              "blockout": {
+                "inputTokens": 1100,
+                "outputTokens": 300,
+                "reasoningTokens": 90,
+                "totalTokens": 1490,
+                "costUsd": 0.05,
+                "durationMs": 1400
+              },
+              "geometry": {
+                "inputTokens": 1500,
+                "outputTokens": 450,
+                "reasoningTokens": 210,
+                "totalTokens": 2160,
+                "costUsd": 0.075,
+                "durationMs": 2300
+              },
+              "surface": {
+                "inputTokens": 850,
+                "outputTokens": 260,
+                "reasoningTokens": 60,
+                "totalTokens": 1170,
+                "costUsd": 0.035,
+                "durationMs": 1000
+              },
+              "animation": {
+                "inputTokens": 700,
+                "outputTokens": 190,
+                "reasoningTokens": 45,
+                "totalTokens": 935,
+                "costUsd": 0.025,
+                "durationMs": 850
+              },
+              "reviewer": {
+                "inputTokens": 650,
+                "outputTokens": 170,
+                "reasoningTokens": 55,
+                "totalTokens": 875,
+                "costUsd": 0.022,
+                "durationMs": 750
+              }
+            }
+          }
+        }
+      ],
+      "roles": {
+        "animation": {
+          "role": "animation",
+          "sessionIds": [
+            "B-staged"
+          ],
+          "calls": 1,
+          "successes": 1,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1100,
+            "responseBytes": 220,
+            "totalBytes": 1320
+          },
+          "toolsListWireBytes": 54692,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 75,
+          "time": {
+            "status": "measured",
+            "durationMs": 850,
+            "toolTimeMs": 75
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 700,
+            "outputTokens": 190,
+            "reasoningTokens": 45,
+            "totalTokens": 935,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.025,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "compact",
+                "toolsListWireBytes": 54692,
+                "toolCount": 24,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "compact",
+                "roleFiltered": false,
+                "toolCount": 24,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "blockout": {
+          "role": "blockout",
+          "sessionIds": [
+            "B-staged"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1,
+            "inspect_scene": 1,
+            "render_scene": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1518,
+            "responseBytes": 10740,
+            "totalBytes": 12258
+          },
+          "toolsListWireBytes": 54692,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 230,
+          "time": {
+            "status": "measured",
+            "durationMs": 1400,
+            "toolTimeMs": 230
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 1100,
+            "outputTokens": 300,
+            "reasoningTokens": 90,
+            "totalTokens": 1490,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.05,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "compact",
+                "toolsListWireBytes": 54692,
+                "toolCount": 24,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "compact",
+                "roleFiltered": false,
+                "toolCount": 24,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [
+            {
+              "findingId": "B-finding-occluded",
+              "stageId": "blockout",
+              "role": "blockout",
+              "code": "front-window-occluded",
+              "severity": "error",
+              "subjectId": "part-window",
+              "viewId": "front",
+              "revision": 4,
+              "status": "open",
+              "independent": false,
+              "summary": "Cover panel hides the window in the front view."
+            }
+          ],
+          "findingsCount": 1,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "director": {
+          "role": "director",
+          "sessionIds": [
+            "B-staged"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "specialist_brief": 1,
+            "specialist_handoff": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 484,
+            "responseBytes": 920,
+            "totalBytes": 1404
+          },
+          "toolsListWireBytes": 54692,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 45,
+          "time": {
+            "status": "measured",
+            "durationMs": 400,
+            "toolTimeMs": 45
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 500,
+            "outputTokens": 150,
+            "reasoningTokens": 40,
+            "totalTokens": 690,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.015,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "compact",
+                "toolsListWireBytes": 54692,
+                "toolCount": 24,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "compact",
+                "roleFiltered": false,
+                "toolCount": 24,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "geometry": {
+          "role": "geometry",
+          "sessionIds": [
+            "B-staged"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1,
+            "inspect_scene": 1,
+            "render_scene": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1977,
+            "responseBytes": 11150,
+            "totalBytes": 13127
+          },
+          "toolsListWireBytes": 54692,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 248,
+          "time": {
+            "status": "measured",
+            "durationMs": 2300,
+            "toolTimeMs": 248
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 1500,
+            "outputTokens": 450,
+            "reasoningTokens": 210,
+            "totalTokens": 2160,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.075,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "compact",
+                "toolsListWireBytes": 54692,
+                "toolCount": 24,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "compact",
+                "roleFiltered": false,
+                "toolCount": 24,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [
+            {
+              "interventionId": "B-int-1",
+              "stageId": "geometry",
+              "kind": "host",
+              "revision": 8,
+              "summary": "Host checkpoint confirmed the occlusion was cleared before the surface pass."
+            }
+          ],
+          "interventionsCount": 1,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "reviewer": {
+          "role": "reviewer",
+          "sessionIds": [
+            "B-staged"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "render_scene": 1,
+            "review_model": 1,
+            "specialist_handoff": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 940,
+            "responseBytes": 11790,
+            "totalBytes": 12730
+          },
+          "toolsListWireBytes": 54692,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 253,
+          "time": {
+            "status": "measured",
+            "durationMs": 750,
+            "toolTimeMs": 253
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 650,
+            "outputTokens": 170,
+            "reasoningTokens": 55,
+            "totalTokens": 875,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.022,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "compact",
+                "toolsListWireBytes": 54692,
+                "toolCount": 24,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "compact",
+                "roleFiltered": false,
+                "toolCount": 24,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [
+            {
+              "findingId": "B-finding-fixed",
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "code": "front-window-occluded",
+              "severity": "info",
+              "subjectId": "part-window",
+              "viewId": "front",
+              "revision": 11,
+              "status": "fixed",
+              "independent": false,
+              "summary": "Same-context review confirms the window is readable."
+            }
+          ],
+          "findingsCount": 1,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "recorded",
+            "count": 3,
+            "views": [
+              "front",
+              "three-quarter",
+              "side"
+            ],
+            "items": [
+              {
+                "viewId": "front",
+                "view": "front",
+                "cameraId": "front-camera",
+                "projection": "perspective",
+                "yawDegrees": 0,
+                "tiltDegrees": -20,
+                "zoom": 1,
+                "padding": 2,
+                "stageId": "reviewer",
+                "role": "reviewer",
+                "revision": 11,
+                "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "width": 512,
+                "height": 512
+              },
+              {
+                "viewId": "three-quarter",
+                "view": "three-quarter",
+                "cameraId": "three-quarter-camera",
+                "projection": "perspective",
+                "yawDegrees": 35,
+                "tiltDegrees": -25,
+                "zoom": 1,
+                "padding": 2,
+                "stageId": "reviewer",
+                "role": "reviewer",
+                "revision": 11,
+                "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "width": 512,
+                "height": 512
+              },
+              {
+                "viewId": "side",
+                "view": "side",
+                "cameraId": "side-camera",
+                "projection": "orthographic",
+                "yawDegrees": 90,
+                "tiltDegrees": -20,
+                "zoom": 1,
+                "padding": 1,
+                "stageId": "reviewer",
+                "role": "reviewer",
+                "revision": 11,
+                "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "width": 512,
+                "height": 512
+              }
+            ]
+          }
+        },
+        "surface": {
+          "role": "surface",
+          "sessionIds": [
+            "B-staged"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1,
+            "style_parts": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1580,
+            "responseBytes": 430,
+            "totalBytes": 2010
+          },
+          "toolsListWireBytes": 54692,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 125,
+          "time": {
+            "status": "measured",
+            "durationMs": 1000,
+            "toolTimeMs": 125
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 850,
+            "outputTokens": 260,
+            "reasoningTokens": 60,
+            "totalTokens": 1170,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.035,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "compact",
+            "toolsListWireBytes": 54692,
+            "toolCount": 24,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "roleFiltered": false,
+            "toolCount": 24,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "compact",
+                "toolsListWireBytes": 54692,
+                "toolCount": 24,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "compact",
+                "roleFiltered": false,
+                "toolCount": 24,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        }
+      },
+      "stages": [
+        {
+          "stageId": "director",
+          "briefRole": "director",
+          "role": "director",
+          "sessionId": "B-staged",
+          "baselineRevision": 0,
+          "resultRevision": 0,
+          "objective": "Read the brief, route work and verify the requested finish revision.",
+          "metrics": {
+            "calls": 2,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 484,
+            "responseBytes": 920,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "blockout",
+          "briefRole": "blockout",
+          "role": "blockout",
+          "sessionId": "B-staged",
+          "baselineRevision": 0,
+          "resultRevision": 4,
+          "objective": "Build a neutral grouped blockout including the deliberate window cover.",
+          "metrics": {
+            "calls": 3,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1518,
+            "responseBytes": 10740,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "geometry",
+          "briefRole": "geometry",
+          "role": "geometry",
+          "sessionId": "B-staged",
+          "baselineRevision": 4,
+          "resultRevision": 8,
+          "objective": "Develop the kiosk form and remove the window occlusion without losing required landmarks.",
+          "metrics": {
+            "calls": 3,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1977,
+            "responseBytes": 11150,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "surface",
+          "briefRole": "surface",
+          "role": "surface",
+          "sessionId": "B-staged",
+          "baselineRevision": 8,
+          "resultRevision": 10,
+          "objective": "Apply the requested matte paint and preserved surface markings without reshaping geometry.",
+          "metrics": {
+            "calls": 2,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1580,
+            "responseBytes": 430,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "animation",
+          "briefRole": "animation",
+          "role": "animation",
+          "sessionId": "B-staged",
+          "baselineRevision": 10,
+          "resultRevision": 11,
+          "objective": "Preserve or author the short moving-indicator clip without altering finished geometry.",
+          "metrics": {
+            "calls": 1,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1100,
+            "responseBytes": 220,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "reviewer",
+          "briefRole": "reviewer",
+          "role": "reviewer",
+          "sessionId": "B-staged",
+          "baselineRevision": 11,
+          "resultRevision": 11,
+          "objective": "Review fixed view targets, report visual findings and route supported corrections.",
+          "metrics": {
+            "calls": 3,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 940,
+            "responseBytes": 11790,
+            "bytesStatus": "measured"
+          }
+        }
+      ],
+      "visualFindings": [
+        {
+          "findingId": "B-finding-occluded",
+          "stageId": "blockout",
+          "role": "blockout",
+          "code": "front-window-occluded",
+          "severity": "error",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 4,
+          "status": "open",
+          "independent": false,
+          "summary": "Cover panel hides the window in the front view."
+        },
+        {
+          "findingId": "B-finding-fixed",
+          "stageId": "reviewer",
+          "role": "reviewer",
+          "code": "front-window-occluded",
+          "severity": "info",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 11,
+          "status": "fixed",
+          "independent": false,
+          "summary": "Same-context review confirms the window is readable."
+        }
+      ],
+      "interventions": [
+        {
+          "interventionId": "B-int-1",
+          "stageId": "geometry",
+          "kind": "host",
+          "revision": 8,
+          "summary": "Host checkpoint confirmed the occlusion was cleared before the surface pass."
+        }
+      ],
+      "toolBytes": {
+        "status": "measured",
+        "requestBytes": 7599,
+        "responseBytes": 35250,
+        "totalBytes": 42849
+      },
+      "toolsListWireBytes": 54692,
+      "calls": 14,
+      "failures": 0,
+      "successes": 14,
+      "retries": 0,
+      "successfulRetries": 0,
+      "retryFailures": 0,
+      "callsByTool": {
+        "apply_edits": 4,
+        "inspect_scene": 2,
+        "render_scene": 3,
+        "review_model": 1,
+        "specialist_brief": 1,
+        "specialist_handoff": 2,
+        "style_parts": 1
+      },
+      "failuresByErrorCode": {},
+      "time": {
+        "status": "measured",
+        "durationMs": 6700,
+        "reason": null,
+        "toolTimeMs": 976
+      },
+      "tokens": {
+        "status": "measured",
+        "inputTokens": 5300,
+        "outputTokens": 1520,
+        "reasoningTokens": 500,
+        "totalTokens": 7320,
+        "reason": null
+      },
+      "cost": {
+        "status": "measured",
+        "costUsd": 0.222,
+        "reason": null
+      },
+      "usageAggregation": {
+        "ownSessionsCounted": 1,
+        "subtreeRollupsExcludedFromTotals": true,
+        "duplicateEventsRejected": true,
+        "sessionIds": [
+          "B-staged"
+        ]
+      },
+      "renders": {
+        "status": "complete",
+        "fixedViewTargets": true,
+        "requiredViews": [
+          "front",
+          "three-quarter",
+          "side"
+        ],
+        "matchedViews": [
+          "front",
+          "three-quarter",
+          "side"
+        ],
+        "missingViews": [],
+        "views": {
+          "front": {
+            "status": "matched",
+            "render": {
+              "viewId": "front",
+              "view": "front",
+              "cameraId": "front-camera",
+              "projection": "perspective",
+              "yawDegrees": 0,
+              "tiltDegrees": -20,
+              "zoom": 1,
+              "padding": 2,
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "revision": 11,
+              "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "width": 512,
+              "height": 512
+            }
+          },
+          "three-quarter": {
+            "status": "matched",
+            "render": {
+              "viewId": "three-quarter",
+              "view": "three-quarter",
+              "cameraId": "three-quarter-camera",
+              "projection": "perspective",
+              "yawDegrees": 35,
+              "tiltDegrees": -25,
+              "zoom": 1,
+              "padding": 2,
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "revision": 11,
+              "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "width": 512,
+              "height": 512
+            }
+          },
+          "side": {
+            "status": "matched",
+            "render": {
+              "viewId": "side",
+              "view": "side",
+              "cameraId": "side-camera",
+              "projection": "orthographic",
+              "yawDegrees": 90,
+              "tiltDegrees": -20,
+              "zoom": 1,
+              "padding": 1,
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "revision": 11,
+              "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "width": 512,
+              "height": 512
+            }
+          }
+        },
+        "items": [
+          {
+            "viewId": "front",
+            "view": "front",
+            "cameraId": "front-camera",
+            "projection": "perspective",
+            "yawDegrees": 0,
+            "tiltDegrees": -20,
+            "zoom": 1,
+            "padding": 2,
+            "stageId": "reviewer",
+            "role": "reviewer",
+            "revision": 11,
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "width": 512,
+            "height": 512
+          },
+          {
+            "viewId": "three-quarter",
+            "view": "three-quarter",
+            "cameraId": "three-quarter-camera",
+            "projection": "perspective",
+            "yawDegrees": 35,
+            "tiltDegrees": -25,
+            "zoom": 1,
+            "padding": 2,
+            "stageId": "reviewer",
+            "role": "reviewer",
+            "revision": 11,
+            "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "width": 512,
+            "height": 512
+          },
+          {
+            "viewId": "side",
+            "view": "side",
+            "cameraId": "side-camera",
+            "projection": "orthographic",
+            "yawDegrees": 90,
+            "tiltDegrees": -20,
+            "zoom": 1,
+            "padding": 1,
+            "stageId": "reviewer",
+            "role": "reviewer",
+            "revision": 11,
+            "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "width": 512,
+            "height": 512
+          }
+        ]
+      },
+      "finish": {
+        "requestedRevision": 11,
+        "actualRevision": 11,
+        "matchesRequested": true,
+        "revisionStatus": "matched",
+        "occlusionCorrected": true,
+        "paintPreserved": true,
+        "animationPreserved": true,
+        "status": "met"
+      },
+      "missingTelemetry": []
+    },
+    {
+      "status": "available",
+      "armId": "C",
+      "label": "staged-isolated-specialists",
+      "definition": {
+        "armId": "C",
+        "label": "staged-isolated-specialists",
+        "contextMode": "fresh-contexts",
+        "stageSpecific": true,
+        "independentReview": true,
+        "catalogMode": "role-filtered",
+        "definition": "Same stages across fresh child contexts with an independent read-only reviewer."
+      },
+      "simulated": true,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "versionStatus": "recorded",
+        "provider": "simulated-fixture-provider"
+      },
+      "models": [
+        {
+          "id": "simulated-deepseek-v4.1-flash",
+          "version": "fixture-v1",
+          "versionStatus": "recorded",
+          "provider": "simulated-fixture-provider"
+        }
+      ],
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-specialist-fixture",
+        "role": "director",
+        "toolsListWireBytes": 17954,
+        "toolCount": 12,
+        "commandCount": null
+      },
+      "helpers": [
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "c0f61ff4b261ab03",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "director",
+          "toolsListWireBytes": 17954,
+          "toolCount": 12,
+          "commandCount": null
+        },
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "bbbbbbbbbbbbbbbb",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "blockout",
+          "toolsListWireBytes": 34445,
+          "toolCount": 14,
+          "commandCount": null
+        },
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "cccccccccccccccc",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "geometry",
+          "toolsListWireBytes": 45096,
+          "toolCount": 15,
+          "commandCount": null
+        },
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "dddddddddddddddd",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "surface",
+          "toolsListWireBytes": 27899,
+          "toolCount": 14,
+          "commandCount": null
+        },
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "eeeeeeeeeeeeeeee",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "animation",
+          "toolsListWireBytes": 19800,
+          "toolCount": 11,
+          "commandCount": null
+        },
+        {
+          "serverName": "lowpoly-modler",
+          "serverVersion": "0.1.0",
+          "protocolVersion": "2025-11-25",
+          "profile": "debug",
+          "catalogProfile": "compact",
+          "buildId": "4b5036d4d93b70e6",
+          "catalogFingerprint": "ffffffffffffffff",
+          "schemaFingerprint": null,
+          "binarySha256": null,
+          "identityStatus": "match",
+          "verified": true,
+          "verifiedWith": "synthetic-specialist-fixture",
+          "role": "reviewer",
+          "toolsListWireBytes": 16207,
+          "toolCount": 10,
+          "commandCount": null
+        }
+      ],
+      "hosts": [
+        {
+          "name": "opencode",
+          "version": "2.3.2",
+          "runtime": "node",
+          "runtimeVersion": "26.0.0",
+          "platform": "darwin",
+          "architecture": "arm64",
+          "osVersion": "27.2.1 (26B131)"
+        }
+      ],
+      "host": {
+        "name": "opencode",
+        "version": "2.3.2",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "director",
+        "roleFiltered": true,
+        "toolCount": 12,
+        "commandCount": null,
+        "readOnly": false
+      },
+      "sessions": [
+        {
+          "sessionId": "C-director",
+          "role": "director",
+          "roles": [
+            "director"
+          ],
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": null,
+          "childSessionIds": [
+            "C-blockout",
+            "C-geometry",
+            "C-surface",
+            "C-animation",
+            "C-reviewer"
+          ],
+          "descendantSessionIds": [
+            "C-blockout",
+            "C-geometry",
+            "C-surface",
+            "C-animation",
+            "C-reviewer"
+          ],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "director",
+            "toolsListWireBytes": 17954,
+            "toolCount": 12,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "director",
+            "roleFiltered": true,
+            "toolCount": 12,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "rolesPresent": [
+            "director"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 464,
+            "responseBytes": 910,
+            "totalBytes": 1374
+          },
+          "toolsListWireBytes": 17954,
+          "toolTimeMs": 42,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "specialist_brief",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 64,
+              "responseBytes": 620,
+              "elapsedMs": 20,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "director",
+              "stageId": "director"
+            },
+            {
+              "seq": 1,
+              "tool": "specialist_handoff",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 400,
+              "responseBytes": 290,
+              "elapsedMs": 22,
+              "offsetMs": 20,
+              "errorCode": null,
+              "role": "director",
+              "stageId": "director"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 400,
+              "outputTokens": 120,
+              "reasoningTokens": 30,
+              "totalTokens": 550,
+              "costUsd": 0.01,
+              "durationMs": 300
+            },
+            "subtree": {
+              "inputTokens": 4800,
+              "outputTokens": 1360,
+              "reasoningTokens": 460,
+              "totalTokens": 6620,
+              "costUsd": 0.195,
+              "durationMs": 6000
+            },
+            "tokensStatus": "measured",
+            "costStatus": "measured",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": true,
+            "roleUsage": null
+          }
+        },
+        {
+          "sessionId": "C-blockout",
+          "role": "blockout",
+          "roles": [
+            "blockout"
+          ],
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "childSessionIds": [],
+          "descendantSessionIds": [],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "bbbbbbbbbbbbbbbb",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "blockout",
+            "toolsListWireBytes": 34445,
+            "toolCount": 14,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "blockout",
+            "roleFiltered": true,
+            "toolCount": 14,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "rolesPresent": [
+            "blockout"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1518,
+            "responseBytes": 10740,
+            "totalBytes": 12258
+          },
+          "toolsListWireBytes": 34445,
+          "toolTimeMs": 235,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 48,
+              "responseBytes": 1700,
+              "elapsedMs": 35,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "blockout",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 4,
+              "requestBytes": 1300,
+              "responseBytes": 240,
+              "elapsedMs": 82,
+              "offsetMs": 35,
+              "errorCode": null,
+              "role": "blockout",
+              "stageId": "blockout"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 170,
+              "responseBytes": 8800,
+              "elapsedMs": 118,
+              "offsetMs": 117,
+              "errorCode": null,
+              "role": "blockout",
+              "stageId": "blockout"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 900,
+              "outputTokens": 250,
+              "reasoningTokens": 80,
+              "totalTokens": 1230,
+              "costUsd": 0.04,
+              "durationMs": 1200
+            },
+            "subtree": null,
+            "tokensStatus": "measured",
+            "costStatus": "measured",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": null,
+            "roleUsage": null
+          }
+        },
+        {
+          "sessionId": "C-geometry",
+          "role": "geometry",
+          "roles": [
+            "geometry"
+          ],
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "childSessionIds": [],
+          "descendantSessionIds": [],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "cccccccccccccccc",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "geometry",
+            "toolsListWireBytes": 45096,
+            "toolCount": 15,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "geometry",
+            "roleFiltered": true,
+            "toolCount": 15,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "rolesPresent": [
+            "geometry"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1927,
+            "responseBytes": 11150,
+            "totalBytes": 13077
+          },
+          "toolsListWireBytes": 45096,
+          "toolTimeMs": 246,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 52,
+              "responseBytes": 1900,
+              "elapsedMs": 36,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "geometry",
+              "stageId": "geometry"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 4,
+              "revision": 8,
+              "requestBytes": 1700,
+              "responseBytes": 250,
+              "elapsedMs": 88,
+              "offsetMs": 36,
+              "errorCode": null,
+              "role": "geometry",
+              "stageId": "geometry"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 175,
+              "responseBytes": 9000,
+              "elapsedMs": 122,
+              "offsetMs": 124,
+              "errorCode": null,
+              "role": "geometry",
+              "stageId": "geometry"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 1400,
+              "outputTokens": 420,
+              "reasoningTokens": 200,
+              "totalTokens": 2020,
+              "costUsd": 0.07,
+              "durationMs": 2100
+            },
+            "subtree": null,
+            "tokensStatus": "measured",
+            "costStatus": "measured",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": null,
+            "roleUsage": null
+          }
+        },
+        {
+          "sessionId": "C-surface",
+          "role": "surface",
+          "roles": [
+            "surface"
+          ],
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "childSessionIds": [],
+          "descendantSessionIds": [],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "dddddddddddddddd",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "surface",
+            "toolsListWireBytes": 27899,
+            "toolCount": 14,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "surface",
+            "roleFiltered": true,
+            "toolCount": 14,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "rolesPresent": [
+            "surface"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1580,
+            "responseBytes": 430,
+            "totalBytes": 2010
+          },
+          "toolsListWireBytes": 27899,
+          "toolTimeMs": 120,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "style_parts",
+              "baseRevision": 8,
+              "revision": 9,
+              "requestBytes": 760,
+              "responseBytes": 220,
+              "elapsedMs": 62,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "surface",
+              "stageId": "surface"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 9,
+              "revision": 10,
+              "requestBytes": 820,
+              "responseBytes": 210,
+              "elapsedMs": 58,
+              "offsetMs": 62,
+              "errorCode": null,
+              "role": "surface",
+              "stageId": "surface"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 800,
+              "outputTokens": 240,
+              "reasoningTokens": 60,
+              "totalTokens": 1100,
+              "costUsd": 0.03,
+              "durationMs": 900
+            },
+            "subtree": null,
+            "tokensStatus": "measured",
+            "costStatus": "measured",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": null,
+            "roleUsage": null
+          }
+        },
+        {
+          "sessionId": "C-animation",
+          "role": "animation",
+          "roles": [
+            "animation"
+          ],
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "childSessionIds": [],
+          "descendantSessionIds": [],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "eeeeeeeeeeeeeeee",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "animation",
+            "toolsListWireBytes": 19800,
+            "toolCount": 11,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "animation",
+            "roleFiltered": true,
+            "toolCount": 11,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "rolesPresent": [
+            "animation"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1280,
+            "responseBytes": 640,
+            "totalBytes": 1920
+          },
+          "toolsListWireBytes": 19800,
+          "toolTimeMs": 104,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "specialist_resume",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 180,
+              "responseBytes": 420,
+              "elapsedMs": 30,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "animation",
+              "stageId": "animation"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 10,
+              "revision": 11,
+              "requestBytes": 1100,
+              "responseBytes": 220,
+              "elapsedMs": 74,
+              "offsetMs": 30,
+              "errorCode": null,
+              "role": "animation",
+              "stageId": "animation"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 700,
+              "outputTokens": 180,
+              "reasoningTokens": 40,
+              "totalTokens": 920,
+              "costUsd": 0.025,
+              "durationMs": 800
+            },
+            "subtree": null,
+            "tokensStatus": "measured",
+            "costStatus": "measured",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": null,
+            "roleUsage": null
+          }
+        },
+        {
+          "sessionId": "C-reviewer",
+          "role": "reviewer",
+          "roles": [
+            "reviewer"
+          ],
+          "contextKind": "fresh",
+          "independent": true,
+          "parentSessionId": "C-director",
+          "childSessionIds": [],
+          "descendantSessionIds": [],
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "ffffffffffffffff",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "reviewer",
+            "toolsListWireBytes": 16207,
+            "toolCount": 10,
+            "commandCount": null
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.3.2",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1 (26B131)"
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "reviewer",
+            "roleFiltered": true,
+            "toolCount": 10,
+            "commandCount": null,
+            "readOnly": true
+          },
+          "rolesPresent": [
+            "reviewer"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 920,
+            "responseBytes": 11230,
+            "totalBytes": 12150
+          },
+          "toolsListWireBytes": 16207,
+          "toolTimeMs": 242,
+          "events": [
+            {
+              "seq": 0,
+              "tool": "render_preview",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 190,
+              "responseBytes": 8600,
+              "elapsedMs": 112,
+              "offsetMs": 0,
+              "errorCode": null,
+              "role": "reviewer",
+              "stageId": "reviewer"
+            },
+            {
+              "seq": 1,
+              "tool": "review_model",
+              "baseRevision": 11,
+              "revision": 11,
+              "requestBytes": 300,
+              "responseBytes": 2300,
+              "elapsedMs": 104,
+              "offsetMs": 112,
+              "errorCode": null,
+              "role": "reviewer",
+              "stageId": "reviewer"
+            },
+            {
+              "seq": 2,
+              "tool": "specialist_handoff",
+              "baseRevision": null,
+              "revision": null,
+              "requestBytes": 430,
+              "responseBytes": 330,
+              "elapsedMs": 26,
+              "offsetMs": 216,
+              "errorCode": null,
+              "role": "reviewer",
+              "stageId": "reviewer"
+            }
+          ],
+          "usage": {
+            "own": {
+              "inputTokens": 600,
+              "outputTokens": 150,
+              "reasoningTokens": 50,
+              "totalTokens": 800,
+              "costUsd": 0.02,
+              "durationMs": 700
+            },
+            "subtree": null,
+            "tokensStatus": "measured",
+            "costStatus": "measured",
+            "timeStatus": "measured",
+            "subtreeMatchesComputed": null,
+            "roleUsage": null
+          }
+        }
+      ],
+      "roles": {
+        "animation": {
+          "role": "animation",
+          "sessionIds": [
+            "C-animation"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1,
+            "specialist_resume": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1280,
+            "responseBytes": 640,
+            "totalBytes": 1920
+          },
+          "toolsListWireBytes": 19800,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 104,
+          "time": {
+            "status": "measured",
+            "durationMs": 800,
+            "toolTimeMs": 104
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 700,
+            "outputTokens": 180,
+            "reasoningTokens": 40,
+            "totalTokens": 920,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.025,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "eeeeeeeeeeeeeeee",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "animation",
+            "toolsListWireBytes": 19800,
+            "toolCount": 11,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "animation",
+            "roleFiltered": true,
+            "toolCount": 11,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "eeeeeeeeeeeeeeee",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "animation",
+                "toolsListWireBytes": 19800,
+                "toolCount": 11,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "animation",
+                "roleFiltered": true,
+                "toolCount": 11,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "blockout": {
+          "role": "blockout",
+          "sessionIds": [
+            "C-blockout"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1,
+            "inspect_scene": 1,
+            "render_scene": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1518,
+            "responseBytes": 10740,
+            "totalBytes": 12258
+          },
+          "toolsListWireBytes": 34445,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 235,
+          "time": {
+            "status": "measured",
+            "durationMs": 1200,
+            "toolTimeMs": 235
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 900,
+            "outputTokens": 250,
+            "reasoningTokens": 80,
+            "totalTokens": 1230,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.04,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "bbbbbbbbbbbbbbbb",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "blockout",
+            "toolsListWireBytes": 34445,
+            "toolCount": 14,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "blockout",
+            "roleFiltered": true,
+            "toolCount": 14,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "bbbbbbbbbbbbbbbb",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "blockout",
+                "toolsListWireBytes": 34445,
+                "toolCount": 14,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "blockout",
+                "roleFiltered": true,
+                "toolCount": 14,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [
+            {
+              "findingId": "C-finding-occluded",
+              "stageId": "blockout",
+              "role": "blockout",
+              "code": "front-window-occluded",
+              "severity": "error",
+              "subjectId": "part-window",
+              "viewId": "front",
+              "revision": 4,
+              "status": "open",
+              "independent": false,
+              "summary": "Cover panel hides the window in the front view."
+            }
+          ],
+          "findingsCount": 1,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "director": {
+          "role": "director",
+          "sessionIds": [
+            "C-director"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "specialist_brief": 1,
+            "specialist_handoff": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 464,
+            "responseBytes": 910,
+            "totalBytes": 1374
+          },
+          "toolsListWireBytes": 17954,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 42,
+          "time": {
+            "status": "measured",
+            "durationMs": 300,
+            "toolTimeMs": 42
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 400,
+            "outputTokens": 120,
+            "reasoningTokens": 30,
+            "totalTokens": 550,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.01,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "c0f61ff4b261ab03",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "director",
+            "toolsListWireBytes": 17954,
+            "toolCount": 12,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "director",
+            "roleFiltered": true,
+            "toolCount": 12,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "c0f61ff4b261ab03",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "director",
+                "toolsListWireBytes": 17954,
+                "toolCount": 12,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "director",
+                "roleFiltered": true,
+                "toolCount": 12,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "geometry": {
+          "role": "geometry",
+          "sessionIds": [
+            "C-geometry"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1,
+            "inspect_scene": 1,
+            "render_scene": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1927,
+            "responseBytes": 11150,
+            "totalBytes": 13077
+          },
+          "toolsListWireBytes": 45096,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 246,
+          "time": {
+            "status": "measured",
+            "durationMs": 2100,
+            "toolTimeMs": 246
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 1400,
+            "outputTokens": 420,
+            "reasoningTokens": 200,
+            "totalTokens": 2020,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.07,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "cccccccccccccccc",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "geometry",
+            "toolsListWireBytes": 45096,
+            "toolCount": 15,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "geometry",
+            "roleFiltered": true,
+            "toolCount": 15,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "cccccccccccccccc",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "geometry",
+                "toolsListWireBytes": 45096,
+                "toolCount": 15,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "geometry",
+                "roleFiltered": true,
+                "toolCount": 15,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [
+            {
+              "interventionId": "C-int-1",
+              "stageId": "geometry",
+              "kind": "reviewer",
+              "revision": 8,
+              "summary": "Independent review routed the occlusion correction to geometry before finish."
+            }
+          ],
+          "interventionsCount": 1,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        },
+        "reviewer": {
+          "role": "reviewer",
+          "sessionIds": [
+            "C-reviewer"
+          ],
+          "calls": 3,
+          "successes": 3,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "render_preview": 1,
+            "review_model": 1,
+            "specialist_handoff": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 920,
+            "responseBytes": 11230,
+            "totalBytes": 12150
+          },
+          "toolsListWireBytes": 16207,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 242,
+          "time": {
+            "status": "measured",
+            "durationMs": 700,
+            "toolTimeMs": 242
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 600,
+            "outputTokens": 150,
+            "reasoningTokens": 50,
+            "totalTokens": 800,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.02,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "ffffffffffffffff",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "reviewer",
+            "toolsListWireBytes": 16207,
+            "toolCount": 10,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "reviewer",
+            "roleFiltered": true,
+            "toolCount": 10,
+            "commandCount": null,
+            "readOnly": true
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "ffffffffffffffff",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "reviewer",
+                "toolsListWireBytes": 16207,
+                "toolCount": 10,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "reviewer",
+                "roleFiltered": true,
+                "toolCount": 10,
+                "commandCount": null,
+                "readOnly": true
+              }
+            ]
+          },
+          "visualFindings": [
+            {
+              "findingId": "C-finding-fixed",
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "code": "front-window-occluded",
+              "severity": "info",
+              "subjectId": "part-window",
+              "viewId": "front",
+              "revision": 11,
+              "status": "fixed",
+              "independent": true,
+              "summary": "Independent review confirms the window is readable from the fixed front view."
+            }
+          ],
+          "findingsCount": 1,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "recorded",
+            "count": 3,
+            "views": [
+              "front",
+              "three-quarter",
+              "side"
+            ],
+            "items": [
+              {
+                "viewId": "front",
+                "view": "front",
+                "cameraId": "front-camera",
+                "projection": "perspective",
+                "yawDegrees": 0,
+                "tiltDegrees": -20,
+                "zoom": 1,
+                "padding": 2,
+                "stageId": "reviewer",
+                "role": "reviewer",
+                "revision": 11,
+                "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                "width": 512,
+                "height": 512
+              },
+              {
+                "viewId": "three-quarter",
+                "view": "three-quarter",
+                "cameraId": "three-quarter-camera",
+                "projection": "perspective",
+                "yawDegrees": 35,
+                "tiltDegrees": -25,
+                "zoom": 1,
+                "padding": 2,
+                "stageId": "reviewer",
+                "role": "reviewer",
+                "revision": 11,
+                "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "width": 512,
+                "height": 512
+              },
+              {
+                "viewId": "side",
+                "view": "side",
+                "cameraId": "side-camera",
+                "projection": "orthographic",
+                "yawDegrees": 90,
+                "tiltDegrees": -20,
+                "zoom": 1,
+                "padding": 1,
+                "stageId": "reviewer",
+                "role": "reviewer",
+                "revision": 11,
+                "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+                "width": 512,
+                "height": 512
+              }
+            ]
+          }
+        },
+        "surface": {
+          "role": "surface",
+          "sessionIds": [
+            "C-surface"
+          ],
+          "calls": 2,
+          "successes": 2,
+          "failures": 0,
+          "retries": 0,
+          "successfulRetries": 0,
+          "retryFailures": 0,
+          "callsByTool": {
+            "apply_edits": 1,
+            "style_parts": 1
+          },
+          "failuresByErrorCode": {},
+          "toolBytes": {
+            "status": "measured",
+            "requestBytes": 1580,
+            "responseBytes": 430,
+            "totalBytes": 2010
+          },
+          "toolsListWireBytes": 27899,
+          "toolsListWireBytesStatus": "recorded",
+          "toolTimeMs": 120,
+          "time": {
+            "status": "measured",
+            "durationMs": 900,
+            "toolTimeMs": 120
+          },
+          "tokens": {
+            "status": "measured",
+            "inputTokens": 800,
+            "outputTokens": 240,
+            "reasoningTokens": 60,
+            "totalTokens": 1100,
+            "reason": null
+          },
+          "cost": {
+            "status": "measured",
+            "costUsd": 0.03,
+            "reason": null
+          },
+          "model": {
+            "id": "simulated-deepseek-v4.1-flash",
+            "version": "fixture-v1",
+            "versionStatus": "recorded",
+            "provider": "simulated-fixture-provider"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "4b5036d4d93b70e6",
+            "catalogFingerprint": "dddddddddddddddd",
+            "schemaFingerprint": null,
+            "binarySha256": null,
+            "identityStatus": "match",
+            "verified": true,
+            "verifiedWith": "synthetic-specialist-fixture",
+            "role": "surface",
+            "toolsListWireBytes": 27899,
+            "toolCount": 14,
+            "commandCount": null
+          },
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "surface",
+            "roleFiltered": true,
+            "toolCount": 14,
+            "commandCount": null,
+            "readOnly": false
+          },
+          "identities": {
+            "models": [
+              {
+                "id": "simulated-deepseek-v4.1-flash",
+                "version": "fixture-v1",
+                "versionStatus": "recorded",
+                "provider": "simulated-fixture-provider"
+              }
+            ],
+            "helpers": [
+              {
+                "serverName": "lowpoly-modler",
+                "serverVersion": "0.1.0",
+                "protocolVersion": "2025-11-25",
+                "profile": "debug",
+                "catalogProfile": "compact",
+                "buildId": "4b5036d4d93b70e6",
+                "catalogFingerprint": "dddddddddddddddd",
+                "schemaFingerprint": null,
+                "binarySha256": null,
+                "identityStatus": "match",
+                "verified": true,
+                "verifiedWith": "synthetic-specialist-fixture",
+                "role": "surface",
+                "toolsListWireBytes": 27899,
+                "toolCount": 14,
+                "commandCount": null
+              }
+            ],
+            "capabilities": [
+              {
+                "profile": "compact",
+                "catalogRole": "surface",
+                "roleFiltered": true,
+                "toolCount": 14,
+                "commandCount": null,
+                "readOnly": false
+              }
+            ]
+          },
+          "visualFindings": [],
+          "findingsCount": 0,
+          "interventions": [],
+          "interventionsCount": 0,
+          "renders": {
+            "status": "unavailable",
+            "count": 0,
+            "views": [],
+            "items": []
+          }
+        }
+      },
+      "stages": [
+        {
+          "stageId": "director",
+          "briefRole": "director",
+          "role": "director",
+          "sessionId": "C-director",
+          "baselineRevision": 0,
+          "resultRevision": 0,
+          "objective": "Read the brief, route work and verify the requested finish revision.",
+          "metrics": {
+            "calls": 2,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 464,
+            "responseBytes": 910,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "blockout",
+          "briefRole": "blockout",
+          "role": "blockout",
+          "sessionId": "C-blockout",
+          "baselineRevision": 0,
+          "resultRevision": 4,
+          "objective": "Build a neutral grouped blockout including the deliberate window cover.",
+          "metrics": {
+            "calls": 3,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1518,
+            "responseBytes": 10740,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "geometry",
+          "briefRole": "geometry",
+          "role": "geometry",
+          "sessionId": "C-geometry",
+          "baselineRevision": 4,
+          "resultRevision": 8,
+          "objective": "Develop the kiosk form and remove the window occlusion without losing required landmarks.",
+          "metrics": {
+            "calls": 3,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1927,
+            "responseBytes": 11150,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "surface",
+          "briefRole": "surface",
+          "role": "surface",
+          "sessionId": "C-surface",
+          "baselineRevision": 8,
+          "resultRevision": 10,
+          "objective": "Apply the requested matte paint and preserved surface markings without reshaping geometry.",
+          "metrics": {
+            "calls": 2,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1580,
+            "responseBytes": 430,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "animation",
+          "briefRole": "animation",
+          "role": "animation",
+          "sessionId": "C-animation",
+          "baselineRevision": 10,
+          "resultRevision": 11,
+          "objective": "Preserve or author the short moving-indicator clip without altering finished geometry.",
+          "metrics": {
+            "calls": 2,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 1280,
+            "responseBytes": 640,
+            "bytesStatus": "measured"
+          }
+        },
+        {
+          "stageId": "reviewer",
+          "briefRole": "reviewer",
+          "role": "reviewer",
+          "sessionId": "C-reviewer",
+          "baselineRevision": 11,
+          "resultRevision": 11,
+          "objective": "Review fixed view targets, report visual findings and route supported corrections.",
+          "metrics": {
+            "calls": 3,
+            "failures": 0,
+            "retries": 0,
+            "successfulRetries": 0,
+            "requestBytes": 920,
+            "responseBytes": 11230,
+            "bytesStatus": "measured"
+          }
+        }
+      ],
+      "visualFindings": [
+        {
+          "findingId": "C-finding-occluded",
+          "stageId": "blockout",
+          "role": "blockout",
+          "code": "front-window-occluded",
+          "severity": "error",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 4,
+          "status": "open",
+          "independent": false,
+          "summary": "Cover panel hides the window in the front view."
+        },
+        {
+          "findingId": "C-finding-fixed",
+          "stageId": "reviewer",
+          "role": "reviewer",
+          "code": "front-window-occluded",
+          "severity": "info",
+          "subjectId": "part-window",
+          "viewId": "front",
+          "revision": 11,
+          "status": "fixed",
+          "independent": true,
+          "summary": "Independent review confirms the window is readable from the fixed front view."
+        }
+      ],
+      "interventions": [
+        {
+          "interventionId": "C-int-1",
+          "stageId": "geometry",
+          "kind": "reviewer",
+          "revision": 8,
+          "summary": "Independent review routed the occlusion correction to geometry before finish."
+        }
+      ],
+      "toolBytes": {
+        "status": "measured",
+        "requestBytes": 7689,
+        "responseBytes": 35100,
+        "totalBytes": 42789
+      },
+      "toolsListWireBytes": 161401,
+      "calls": 15,
+      "failures": 0,
+      "successes": 15,
+      "retries": 0,
+      "successfulRetries": 0,
+      "retryFailures": 0,
+      "callsByTool": {
+        "apply_edits": 4,
+        "inspect_scene": 2,
+        "render_preview": 1,
+        "render_scene": 2,
+        "review_model": 1,
+        "specialist_brief": 1,
+        "specialist_handoff": 2,
+        "specialist_resume": 1,
+        "style_parts": 1
+      },
+      "failuresByErrorCode": {},
+      "time": {
+        "status": "measured",
+        "durationMs": 6000,
+        "reason": null,
+        "toolTimeMs": 989
+      },
+      "tokens": {
+        "status": "measured",
+        "inputTokens": 4800,
+        "outputTokens": 1360,
+        "reasoningTokens": 460,
+        "totalTokens": 6620,
+        "reason": null
+      },
+      "cost": {
+        "status": "measured",
+        "costUsd": 0.195,
+        "reason": null
+      },
+      "usageAggregation": {
+        "ownSessionsCounted": 6,
+        "subtreeRollupsExcludedFromTotals": true,
+        "duplicateEventsRejected": true,
+        "sessionIds": [
+          "C-director",
+          "C-blockout",
+          "C-geometry",
+          "C-surface",
+          "C-animation",
+          "C-reviewer"
+        ]
+      },
+      "renders": {
+        "status": "complete",
+        "fixedViewTargets": true,
+        "requiredViews": [
+          "front",
+          "three-quarter",
+          "side"
+        ],
+        "matchedViews": [
+          "front",
+          "three-quarter",
+          "side"
+        ],
+        "missingViews": [],
+        "views": {
+          "front": {
+            "status": "matched",
+            "render": {
+              "viewId": "front",
+              "view": "front",
+              "cameraId": "front-camera",
+              "projection": "perspective",
+              "yawDegrees": 0,
+              "tiltDegrees": -20,
+              "zoom": 1,
+              "padding": 2,
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "revision": 11,
+              "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+              "width": 512,
+              "height": 512
+            }
+          },
+          "three-quarter": {
+            "status": "matched",
+            "render": {
+              "viewId": "three-quarter",
+              "view": "three-quarter",
+              "cameraId": "three-quarter-camera",
+              "projection": "perspective",
+              "yawDegrees": 35,
+              "tiltDegrees": -25,
+              "zoom": 1,
+              "padding": 2,
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "revision": 11,
+              "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+              "width": 512,
+              "height": 512
+            }
+          },
+          "side": {
+            "status": "matched",
+            "render": {
+              "viewId": "side",
+              "view": "side",
+              "cameraId": "side-camera",
+              "projection": "orthographic",
+              "yawDegrees": 90,
+              "tiltDegrees": -20,
+              "zoom": 1,
+              "padding": 1,
+              "stageId": "reviewer",
+              "role": "reviewer",
+              "revision": 11,
+              "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+              "width": 512,
+              "height": 512
+            }
+          }
+        },
+        "items": [
+          {
+            "viewId": "front",
+            "view": "front",
+            "cameraId": "front-camera",
+            "projection": "perspective",
+            "yawDegrees": 0,
+            "tiltDegrees": -20,
+            "zoom": 1,
+            "padding": 2,
+            "stageId": "reviewer",
+            "role": "reviewer",
+            "revision": 11,
+            "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "width": 512,
+            "height": 512
+          },
+          {
+            "viewId": "three-quarter",
+            "view": "three-quarter",
+            "cameraId": "three-quarter-camera",
+            "projection": "perspective",
+            "yawDegrees": 35,
+            "tiltDegrees": -25,
+            "zoom": 1,
+            "padding": 2,
+            "stageId": "reviewer",
+            "role": "reviewer",
+            "revision": 11,
+            "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+            "width": 512,
+            "height": 512
+          },
+          {
+            "viewId": "side",
+            "view": "side",
+            "cameraId": "side-camera",
+            "projection": "orthographic",
+            "yawDegrees": 90,
+            "tiltDegrees": -20,
+            "zoom": 1,
+            "padding": 1,
+            "stageId": "reviewer",
+            "role": "reviewer",
+            "revision": 11,
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "width": 512,
+            "height": 512
+          }
+        ]
+      },
+      "finish": {
+        "requestedRevision": 11,
+        "actualRevision": 11,
+        "matchesRequested": true,
+        "revisionStatus": "matched",
+        "occlusionCorrected": true,
+        "paintPreserved": true,
+        "animationPreserved": true,
+        "status": "met"
+      },
+      "missingTelemetry": []
+    }
+  ],
+  "summary": {
+    "armsTotal": 3,
+    "armsAvailable": 3,
+    "armsUnavailable": 0,
+    "sessionsTotal": 8,
+    "stagesTotal": 18,
+    "visualFindings": 6,
+    "interventions": 3,
+    "byArm": [
+      {
+        "armId": "A",
+        "label": "ordinary-compact",
+        "status": "available",
+        "sessions": 1,
+        "calls": 11,
+        "retries": 1,
+        "tokens": 5650,
+        "costUsd": null,
+        "finish": {
+          "requestedRevision": 11,
+          "actualRevision": 11,
+          "matchesRequested": true,
+          "revisionStatus": "matched",
+          "occlusionCorrected": true,
+          "paintPreserved": true,
+          "animationPreserved": true,
+          "status": "met"
+        },
+        "renders": "complete"
+      },
+      {
+        "armId": "B",
+        "label": "staged-single-context",
+        "status": "available",
+        "sessions": 1,
+        "calls": 14,
+        "retries": 0,
+        "tokens": 7320,
+        "costUsd": 0.222,
+        "finish": {
+          "requestedRevision": 11,
+          "actualRevision": 11,
+          "matchesRequested": true,
+          "revisionStatus": "matched",
+          "occlusionCorrected": true,
+          "paintPreserved": true,
+          "animationPreserved": true,
+          "status": "met"
+        },
+        "renders": "complete"
+      },
+      {
+        "armId": "C",
+        "label": "staged-isolated-specialists",
+        "status": "available",
+        "sessions": 6,
+        "calls": 15,
+        "retries": 0,
+        "tokens": 6620,
+        "costUsd": 0.195,
+        "finish": {
+          "requestedRevision": 11,
+          "actualRevision": 11,
+          "matchesRequested": true,
+          "revisionStatus": "matched",
+          "occlusionCorrected": true,
+          "paintPreserved": true,
+          "animationPreserved": true,
+          "status": "met"
+        },
+        "renders": "complete"
+      }
+    ],
+    "missingTelemetryCount": 4,
+    "claimedWin": null,
+    "claimPolicy": "Simulated fixture evidence is labelled and never presented as a live model result; no winner is claimed by recording alone."
+  },
+  "missingTelemetry": [
+    "arm:A:cost:unavailable",
+    "real-model-runs:not-captured",
+    "role:A:compact:cost:unavailable",
+    "session:A:A-compact:costUsd:unavailable"
+  ]
+}

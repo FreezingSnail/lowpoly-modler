@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "id": "specialist-window-occlusion-v1",
+  "title": "Inspection kiosk with deliberate window occlusion",
+  "prompt": "Using only the public lowpoly modler MCP tools on a fresh disposable blank project, build a small inspection kiosk with a grounded base, a tapered enclosure, a painted front panel, a readable front window, side vents and a small moving indicator driven by a short clip. A neutral cover panel must deliberately block the front window during blockout. Correct that occlusion so the finished project at revision 11 shows the front window unobstructed from the front and three-quarter views, while preserving the paint and the indicator animation. Leave the finished project saved and report the requested finish revision.",
+  "promptSha256": "60641fb8d7b4eed321e001b08a83811d0c321f4ed0cefeac848a399236b30678",
+  "requestedFinishRevision": 11,
+  "boundary": {
+    "client": "Public Modler MCP tools and opt-in specialist tools only; no repository source, fixtures or hidden scoring in the creating context.",
+    "project": "One fresh disposable native project per arm run; never open, mutate or save over a personal project.",
+    "isolation": "Reset to a fresh blank project before every arm run; isolated arm stages use fresh child contexts and one writer at a time.",
+    "capture": "Record real public MCP calls, retries, child-session usage and renders through the specialist event recorder."
+  },
+  "disposableProject": {
+    "projectName": "SpecialistKioskBenchmark",
+    "resetBeforeRun": true,
+    "discardAfterRun": true,
+    "note": "Disposable native scene only; never reuse a user project."
+  },
+  "deliberateOcclusion": {
+    "id": "window-cover",
+    "code": "front-window-occluded",
+    "description": "A neutral cover panel hides the front window in the front view during blockout.",
+    "subjectId": "part-window",
+    "occluderId": "part-window-cover",
+    "viewId": "front",
+    "introducedAtStage": "blockout",
+    "correctedAtStage": "geometry"
+  },
+  "viewTargets": [
+    {
+      "id": "front",
+      "view": "front",
+      "cameraId": "front-camera",
+      "projection": "perspective",
+      "yawDegrees": 0,
+      "tiltDegrees": -20,
+      "zoom": 1,
+      "padding": 2
+    },
+    {
+      "id": "three-quarter",
+      "view": "three-quarter",
+      "cameraId": "three-quarter-camera",
+      "projection": "perspective",
+      "yawDegrees": 35,
+      "tiltDegrees": -25,
+      "zoom": 1,
+      "padding": 2
+    },
+    {
+      "id": "side",
+      "view": "side",
+      "cameraId": "side-camera",
+      "projection": "orthographic",
+      "yawDegrees": 90,
+      "tiltDegrees": -20,
+      "zoom": 1,
+      "padding": 1
+    }
+  ],
+  "stages": [
+    {
+      "id": "director",
+      "role": "director",
+      "objective": "Read the brief, route work and verify the requested finish revision."
+    },
+    {
+      "id": "blockout",
+      "role": "blockout",
+      "objective": "Build a neutral grouped blockout including the deliberate window cover."
+    },
+    {
+      "id": "geometry",
+      "role": "geometry",
+      "objective": "Develop the kiosk form and remove the window occlusion without losing required landmarks."
+    },
+    {
+      "id": "surface",
+      "role": "surface",
+      "objective": "Apply the requested matte paint and preserved surface markings without reshaping geometry."
+    },
+    {
+      "id": "animation",
+      "role": "animation",
+      "objective": "Preserve or author the short moving-indicator clip without altering finished geometry."
+    },
+    {
+      "id": "reviewer",
+      "role": "reviewer",
+      "objective": "Review fixed view targets, report visual findings and route supported corrections."
+    }
+  ],
+  "budget": {
+    "maxCalls": 120,
+    "maxWallMs": 900000,
+    "maxTokens": null,
+    "maxRequestBytes": null,
+    "note": "One disposable project per arm run with fixed views and bounded public calls; unknown token caps stay null."
+  }
+}

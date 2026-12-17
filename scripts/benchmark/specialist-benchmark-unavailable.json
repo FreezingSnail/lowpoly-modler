@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-model-run",
+  "synthetic": false,
+  "attemptedRealCalls": 0,
+  "note": "Published availability state for the matched A/B/C specialist benchmark. No live A/B/C model sessions were captured in this environment; every arm is explicitly unavailable with attemptedRealCalls: 0 and no result is claimed. Simulated fixture evidence is recorded separately and is never presented as a live model run.",
+  "brief": {
+    "id": "specialist-window-occlusion-v1",
+    "promptSha256": "60641fb8d7b4eed321e001b08a83811d0c321f4ed0cefeac848a399236b30678"
+  },
+  "arms": [
+    {
+      "armId": "A",
+      "label": "ordinary-compact",
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "status": "unavailable",
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No verified live A arm model session was available in this environment; no model calls were attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "armId": "B",
+      "label": "staged-single-context",
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "status": "unavailable",
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No verified live B arm model session was available for staged single-context runs; no model calls were attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "armId": "C",
+      "label": "staged-isolated-specialists",
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "status": "unavailable",
+      "unavailable": {
+        "code": "model-access-unavailable",
+        "reason": "No verified live C arm model sessions or child specialists were available; no model calls were attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    }
+  ]
+}
