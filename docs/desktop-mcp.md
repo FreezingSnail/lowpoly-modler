@@ -404,6 +404,24 @@ The compact
 `tools/list` responses in `inputSchema.examples` provide one minimal request
 per tool for discovery.
 
+### Opt-in specialist brief and handoff
+
+An unconfigured helper keeps the exact full and compact catalogs, fingerprints
+and instructions above. A trusted host can opt in with
+`--specialist-config <path>` or `MODLER_SPECIALIST_CONFIG=<path>` to append
+three bounded tools: `specialist_brief` (the immutable host-owned versioned
+modeling brief with user intent, units, palette, stage, objective, protected
+landmarks, stable ids, approved checkpoints, view references and project
+baseline), `specialist_handoff` (strict version 1 handoff/result with changes,
+outstanding findings and next role) and `specialist_resume` (fresh summary plus
+scoped reads before trusting cached ids). Approvals and checkpoints come only
+from the trusted host configuration; handoffs with approval, checkpoint,
+transcript, credential or token fields are rejected. Stale revisions, replaced
+projects and unverifiable cached ids fail closed with bounded errors that do
+not echo caller text. See
+[specialist-workflow.md](./specialist-workflow.md) for the full schema,
+lifecycle and verification commands.
+
 ## Paste the configuration
 
 Put the configuration in your OpenCode project config or global config. From a

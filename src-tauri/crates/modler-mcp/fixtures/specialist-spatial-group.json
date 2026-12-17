@@ -1,0 +1,10 @@
+{
+  "kind": "spatial",
+  "revision": 8,
+  "clipId": null,
+  "frame": null,
+  "nodeId": "group-kiosk",
+  "nodeKind": "group",
+  "name": "Kiosk",
+  "parentGroupId": null
+}

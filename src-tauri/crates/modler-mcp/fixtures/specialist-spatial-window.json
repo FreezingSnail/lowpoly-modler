@@ -1,0 +1,10 @@
+{
+  "kind": "spatial",
+  "revision": 8,
+  "clipId": null,
+  "frame": null,
+  "nodeId": "part-window",
+  "nodeKind": "part",
+  "name": "Window",
+  "parentGroupId": "group-kiosk"
+}

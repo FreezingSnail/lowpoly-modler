@@ -1,0 +1,19 @@
+{
+  "inspect": "specialist-summary-fresh.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary-fresh.json"
+    },
+    {
+      "query": { "kind": "spatial", "nodeId": "part-window" },
+      "result": {
+        "error": {
+          "code": "unknown-node",
+          "message": "The node does not exist."
+        }
+      }
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

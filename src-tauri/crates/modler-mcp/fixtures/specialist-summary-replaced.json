@@ -1,0 +1,21 @@
+{
+  "kind": "summary",
+  "revision": 7,
+  "projectName": "Other Kiosk",
+  "generation": "project#1.2.session.1",
+  "selection": {
+    "partCount": 0,
+    "groupCount": 0,
+    "faceCount": 0
+  },
+  "totals": {
+    "partCount": 1,
+    "groupCount": 0,
+    "faceCount": 6,
+    "paintableFaceCount": 0,
+    "clipCount": 0,
+    "materialCount": 0
+  },
+  "groups": [],
+  "nextCursor": null
+}

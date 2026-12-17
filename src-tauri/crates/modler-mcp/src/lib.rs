@@ -29,6 +29,7 @@ use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYT
 
 pub mod compact_render_preview;
 pub mod diagnose;
+pub mod specialist;
 
 mod compact_adapter;
 mod compact_assemble;
@@ -5773,6 +5774,7 @@ pub struct SceneServer {
     catalog_profile: CatalogProfile,
     tools: Vec<Tool>,
     transport: Arc<dyn SceneTransport>,
+    specialist: Option<Arc<specialist::SpecialistHost>>,
 }
 
 impl SceneServer {
@@ -5791,7 +5793,19 @@ impl SceneServer {
             catalog_profile,
             tools,
             transport,
+            specialist: None,
         }
+    }
+
+    /// Enable the opt-in host-owned specialist workflow. This appends three
+    /// bounded tools at runtime without changing the embedded full/compact
+    /// catalogs, fingerprints or unconfigured instructions.
+    pub fn with_specialist(mut self, host: Arc<specialist::SpecialistHost>) -> Self {
+        if self.specialist.is_none() {
+            self.tools.extend(specialist::opt_in_tools());
+        }
+        self.specialist = Some(host);
+        self
     }
 
     /// Dispatch one tool call without going through MCP framing.
@@ -5848,6 +5862,22 @@ impl SceneServer {
                     .await
                     .into(),
             ),
+            specialist::SPECIALIST_BRIEF_TOOL if self.specialist.is_some() => {
+                let host = self.specialist.as_ref().expect("specialist host present");
+                Ok(specialist::brief_value(host, &arguments).into())
+            }
+            specialist::SPECIALIST_HANDOFF_TOOL if self.specialist.is_some() => {
+                let host = self.specialist.as_ref().expect("specialist host present");
+                Ok(specialist::handoff_tool_value(host, self.transport.as_ref(), arguments)
+                    .await
+                    .into())
+            }
+            specialist::SPECIALIST_RESUME_TOOL if self.specialist.is_some() => {
+                let host = self.specialist.as_ref().expect("specialist host present");
+                Ok(specialist::resume_value(host, self.transport.as_ref(), arguments)
+                    .await
+                    .into())
+            }
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,
@@ -7340,9 +7370,17 @@ impl ServerHandler for SceneServer {
             serde_json::to_value(embedded_build_identity_for(self.catalog_profile))
                 .expect("build identity serializes to JSON"),
         );
-        let instructions = match self.catalog_profile {
+        let base_instructions = match self.catalog_profile {
             CatalogProfile::Full => SERVER_INSTRUCTIONS,
             CatalogProfile::Compact => COMPACT_SERVER_INSTRUCTIONS,
+        };
+        let instructions = if self.specialist.is_some() {
+            format!(
+                "{base_instructions}{}",
+                specialist::SERVER_INSTRUCTIONS_SUFFIX
+            )
+        } else {
+            base_instructions.to_owned()
         };
         let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(

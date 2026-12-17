@@ -1,0 +1,18 @@
+{
+  "inspect": "specialist-summary.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary-fresh.json"
+    },
+    {
+      "query": { "kind": "spatial", "nodeId": "part-window" },
+      "result": "specialist-spatial-window.json"
+    },
+    {
+      "query": { "kind": "spatial", "nodeId": "group-kiosk" },
+      "result": "specialist-spatial-group.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

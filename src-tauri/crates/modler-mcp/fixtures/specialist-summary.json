@@ -1,0 +1,30 @@
+{
+  "kind": "summary",
+  "revision": 7,
+  "projectName": "Kiosk",
+  "generation": "project#1.1.session.0",
+  "selection": {
+    "partCount": 0,
+    "groupCount": 0,
+    "faceCount": 0
+  },
+  "totals": {
+    "partCount": 3,
+    "groupCount": 1,
+    "faceCount": 18,
+    "paintableFaceCount": 2,
+    "clipCount": 0,
+    "materialCount": 0
+  },
+  "groups": [
+    {
+      "groupId": "group-kiosk",
+      "parentGroupId": null,
+      "partCount": 3,
+      "groupCount": 0,
+      "faceCount": 18,
+      "paintableFaceCount": 2
+    }
+  ],
+  "nextCursor": null
+}

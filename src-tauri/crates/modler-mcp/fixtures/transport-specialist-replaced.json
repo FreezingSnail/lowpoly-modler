@@ -1,0 +1,10 @@
+{
+  "inspect": "specialist-summary-replaced.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary-replaced.json"
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

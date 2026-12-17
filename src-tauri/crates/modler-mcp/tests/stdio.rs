@@ -32,6 +32,7 @@ impl McpClient {
     fn spawn_binary(binary: &Path, transport_fixture: Option<&str>) -> Self {
         let mut command = Command::new(binary);
         command.env_remove("MODLER_MCP_PROFILE");
+        command.env_remove("MODLER_SPECIALIST_CONFIG");
         if let Some(name) = transport_fixture {
             command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
         }
@@ -45,12 +46,32 @@ impl McpClient {
     ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
         command.env_remove("MODLER_MCP_PROFILE");
+        command.env_remove("MODLER_SPECIALIST_CONFIG");
         if let Some(profile) = env_profile {
             command.env("MODLER_MCP_PROFILE", profile);
         }
         if let Some(name) = transport_fixture {
             command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
         }
+        command.args(args);
+        Self::start(command)
+    }
+
+    fn spawn_profile_with_specialist(
+        transport_fixture: Option<&str>,
+        args: &[&str],
+        env_profile: Option<&str>,
+        specialist_config: &str,
+    ) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+        command.env_remove("MODLER_MCP_PROFILE");
+        if let Some(profile) = env_profile {
+            command.env("MODLER_MCP_PROFILE", profile);
+        }
+        if let Some(name) = transport_fixture {
+            command.env("MODLER_MCP_FIXTURE_TRANSPORT", fixture_dir().join(name));
+        }
+        command.env("MODLER_SPECIALIST_CONFIG", fixture_dir().join(specialist_config));
         command.args(args);
         Self::start(command)
     }
@@ -3377,4 +3398,327 @@ fn compact_review_model_mid_review_race_and_stale_pin_abort_stale() {
     assert_eq!(pinned["isError"], true);
     assert_eq!(pinned["structuredContent"]["code"], "stale-revision");
     mismatch.finish();
+}
+
+#[test]
+fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
+    // Unconfigured full and compact catalogs keep their exact tool lists,
+    // fingerprints and instructions.
+    let mut full = McpClient::spawn_profile(None, &[], None);
+    let init = full.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(meta["catalogProfile"], "full");
+    assert_eq!(meta["catalogFingerprint"], modler_mcp::expected_catalog_fingerprint());
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(!instructions.contains("specialist_brief"));
+    let listed = full.request("tools/list", json!({}));
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, modler_mcp::EXPECTED_TOOL_NAMES);
+    assert!(!names.iter().any(|name| name.starts_with("specialist_")));
+    let unknown = full.request(
+        "tools/call",
+        json!({ "name": "specialist_brief", "arguments": {} }),
+    );
+    assert!(unknown["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("unknown tool")));
+    full.finish();
+
+    let mut compact = McpClient::spawn_profile(None, &["--profile", "compact"], None);
+    compact.initialize();
+    let listed = compact.request("tools/list", json!({}));
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert!(!names.iter().any(|name| name.starts_with("specialist_")));
+    compact.finish();
+
+    // Opt-in full: base tools plus the three bounded specialist tools.
+    let mut configured = McpClient::spawn_profile_with_specialist(
+        None,
+        &[],
+        None,
+        "specialist-config.json",
+    );
+    let init = configured.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(meta["catalogFingerprint"], modler_mcp::expected_catalog_fingerprint());
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    for marker in ["specialist_brief", "specialist_handoff", "specialist_resume", "data", "approvals"] {
+        assert!(instructions.contains(marker), "configured instructions mention {marker}");
+    }
+    let listed = configured.request("tools/list", json!({}));
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = modler_mcp::EXPECTED_TOOL_NAMES.to_vec();
+    expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume"]);
+    assert_eq!(names, expected);
+    configured.finish();
+
+    // Opt-in compact keeps the compact base plus the same three tools.
+    let mut configured_compact = McpClient::spawn_profile_with_specialist(
+        None,
+        &["--profile", "compact"],
+        None,
+        "specialist-config.json",
+    );
+    configured_compact.initialize();
+    let listed = configured_compact.request("tools/list", json!({}));
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = modler_mcp::COMPACT_TOOL_NAMES.to_vec();
+    expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume"]);
+    assert_eq!(names, expected);
+    configured_compact.finish();
+}
+
+#[test]
+fn specialist_handoff_roundtrip_and_rejections_over_stdio() {
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-roundtrip.json"),
+        &[],
+        None,
+        "specialist-config.json",
+    );
+    client.initialize();
+
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false);
+    assert_eq!(brief["structuredContent"]["dataOnly"], true);
+    assert_eq!(
+        brief["structuredContent"]["brief"]["approvedCheckpoints"][0]["id"],
+        "brief-approved"
+    );
+    assert_text_matches_structured(&brief);
+
+    let handoff_a = json!({
+        "version": 1,
+        "fromRole": "blockout",
+        "nextRole": "geometry",
+        "baseline": {
+            "projectName": "Kiosk",
+            "generation": "project#1.1.session.0",
+            "revision": 7
+        },
+        "changes": [{
+            "targetId": "part-window",
+            "kind": "updated",
+            "summary": "Placed the window opening."
+        }],
+        "outstandingFindings": [{
+            "code": "window-visibility",
+            "severity": "warning",
+            "subjectId": "part-window",
+            "summary": "Check front visibility before paint."
+        }]
+    });
+    let accepted_a = client.call_tool("specialist_handoff", handoff_a);
+    assert_eq!(accepted_a["isError"], false);
+    assert_eq!(accepted_a["structuredContent"]["activeRole"], "geometry");
+    assert_eq!(accepted_a["structuredContent"]["changes"][0]["targetId"], "part-window");
+    assert_text_matches_structured(&accepted_a);
+
+    let accepted_b = client.call_tool(
+        "specialist_handoff",
+        json!({
+            "version": 1,
+            "fromRole": "geometry",
+            "nextRole": "surface",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 7
+            },
+            "changes": [{
+                "targetId": "part-window",
+                "kind": "preserved",
+                "summary": "Kept approved window proportions."
+            }],
+            "outstandingFindings": []
+        }),
+    );
+    assert_eq!(accepted_b["isError"], false);
+    assert_eq!(accepted_b["structuredContent"]["activeRole"], "surface");
+
+    let rejected = client.call_tool(
+        "specialist_handoff",
+        json!({
+            "version": 1,
+            "fromRole": "surface",
+            "nextRole": "geometry",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 7
+            },
+            "changes": [],
+            "outstandingFindings": [],
+            "transcript": "secret-stdio-transcript"
+        }),
+    );
+    assert_eq!(rejected["isError"], true);
+    assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
+    assert!(!rejected.to_string().contains("secret-stdio-transcript"));
+    assert_text_matches_structured(&rejected);
+
+    let brief_after = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(
+        brief_after["structuredContent"]["brief"]["approvedCheckpoints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(brief_after["structuredContent"]["activeRole"], "surface");
+    client.finish();
+
+    let handoff_for = |transport: &str| {
+        let mut client = McpClient::spawn_profile_with_specialist(
+            Some(transport),
+            &[],
+            None,
+            "specialist-config.json",
+        );
+        client.initialize();
+        let result = client.call_tool(
+            "specialist_handoff",
+            json!({
+                "version": 1,
+                "fromRole": "blockout",
+                "nextRole": "geometry",
+                "baseline": {
+                    "projectName": "Kiosk",
+                    "generation": "project#1.1.session.0",
+                    "revision": 7
+                },
+                "changes": [],
+                "outstandingFindings": []
+            }),
+        );
+        client.finish();
+        result
+    };
+
+    let stale = handoff_for("transport-specialist-stale.json");
+    assert_eq!(stale["isError"], true);
+    assert_eq!(stale["structuredContent"]["code"], "stale-revision");
+    assert_text_matches_structured(&stale);
+
+    let replaced = handoff_for("transport-specialist-replaced.json");
+    assert_eq!(replaced["isError"], true);
+    assert_eq!(replaced["structuredContent"]["code"], "project-replaced");
+    assert_text_matches_structured(&replaced);
+}
+
+#[test]
+fn specialist_resume_reconciles_summary_and_scoped_reads_over_stdio() {
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-resume.json"),
+        &[],
+        None,
+        "specialist-config.json",
+    );
+    client.initialize();
+    let resumed = client.call_tool(
+        "specialist_resume",
+        json!({ "cachedIds": ["part-window", "group-kiosk"] }),
+    );
+    assert_eq!(resumed["isError"], false);
+    assert_eq!(resumed["structuredContent"]["baselineExpired"], true);
+    assert_eq!(resumed["structuredContent"]["reconciled"]["revision"], 8);
+    assert_eq!(
+        resumed["structuredContent"]["verifiedIds"],
+        json!(["part-window", "group-kiosk"])
+    );
+    assert_eq!(
+        resumed["structuredContent"]["scopedReads"][0]["nodeKind"],
+        "part"
+    );
+    assert_eq!(
+        resumed["structuredContent"]["scopedReads"][1]["nodeKind"],
+        "group"
+    );
+    assert_text_matches_structured(&resumed);
+    client.finish();
+
+    let mut stale = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-stale-id.json"),
+        &[],
+        None,
+        "specialist-config.json",
+    );
+    stale.initialize();
+    let rejected = stale.call_tool(
+        "specialist_resume",
+        json!({ "cachedIds": ["part-window"] }),
+    );
+    assert_eq!(rejected["isError"], true);
+    assert_eq!(rejected["structuredContent"]["code"], "stale-id");
+    assert!(rejected["structuredContent"].get("verifiedIds").is_none());
+    assert_text_matches_structured(&rejected);
+    stale.finish();
+}
+
+#[test]
+fn invalid_specialist_host_config_fails_closed_before_protocol_frames() {
+    let missing = fixture_dir().join("missing-specialist-config.json");
+    for mode in ["env", "flag"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+        command
+            .env_remove("MODLER_MCP_FIXTURE_TRANSPORT")
+            .env_remove("MODLER_MCP_PROFILE")
+            .env_remove("MODLER_SPECIALIST_CONFIG")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if mode == "env" {
+            command.env("MODLER_SPECIALIST_CONFIG", &missing);
+        } else {
+            command
+                .arg("--specialist-config")
+                .arg(&missing);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{mode}");
+        assert!(output.stdout.is_empty(), "{mode}: no MCP frames before validation");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("invalid specialist host configuration"),
+            "{mode}: {stderr}"
+        );
+        assert!(!stderr.contains("missing-specialist-config"), "{mode}: no path leak");
+    }
+
+    let invalid = fixture_dir().join("modeling-examples.invalid.json");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_modler-mcp"));
+    command
+        .env_remove("MODLER_MCP_FIXTURE_TRANSPORT")
+        .env_remove("MODLER_MCP_PROFILE")
+        .env("MODLER_SPECIALIST_CONFIG", &invalid)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("invalid specialist host configuration"), "{stderr}");
+    assert!(!stderr.contains("modeling-examples"), "no path leak: {stderr}");
 }
