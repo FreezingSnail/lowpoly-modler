@@ -351,6 +351,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(reviewModel.description).toContain('focusIds')
     expect(reviewModel.description).toContain('detailPairs')
     expect(reviewModel.description).toContain('captureBaseline')
+    expect(reviewModel.description).toContain('compareTo')
     assertNoCombinators(reviewModel.inputSchema, reviewModel.name)
     expect(reviewModel.inputSchema.type).toBe('object')
     expect(reviewModel.inputSchema.additionalProperties).toBe(false)
@@ -360,6 +361,7 @@ describe('generated MCP apply_edits schema', () => {
     ).toEqual([
       'baseRevision',
       'captureBaseline',
+      'compareTo',
       'includePreview',
       'views',
       'gapTolerance',

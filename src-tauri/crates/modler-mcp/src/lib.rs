@@ -192,7 +192,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 365_479;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 56_595;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 57_435;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -7791,12 +7791,12 @@ reacquire revision, inspect uncertain edits. Never replay prior ids.";
 /// advertised compact wrappers, text-only review default and apply_edits
 /// fallback. Kept bounded like the full-profile guide.
 const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly compact. summary first: inspect_scene \
-{query:{kind:\"summary\"}} gives revision/identity/totals; named targets: scoped parts/faces, not blanket full inspect_scene({}); summary selection has counts only, resolve selected ids via full read. \
+{query:{kind:\"summary\"}} gives revision/identity/totals; scoped parts/faces, not blanket full inspect_scene({}); summary selection has counts only, resolve selected ids via full read. \
 Workflow: blockout->silhouette->paint->delivery. Wrappers: create_part->assemble, \
 repeat, style_parts, build_assembly, render_preview, \
-inspect_object, review_model (text-only; visibilityChecks measure pixels; captureBaseline:true stores bounded fixed-framing baseline + baselineId/scope receipt; focusIds/detailPairs give coverage/span/overhang/coplanar warnings; includePreview:true adds preview); \
+inspect_object, review_model (text-only; visibilityChecks; captureBaseline:true stores fixed-framing baseline+baselineId; compareTo:\"<baselineId>\" reports silhouette IoU, visibility, counts/area, appearance, skipped deltas; focusIds/detailPairs warn span/overhang/coplanar; includePreview:true adds preview); \
 apply_edits advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
-revision, never retries. On stale-revision/uncertain writes reinspect/recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW quats; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
+revision, never retries. On stale-revision/uncertain writes reinspect/recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW quats. Reference: get_modeling_reference topic=primitives, \
 topic=query, topic=examples. Render early two views; silhouette before surface detail; final contact/appearance checks. Paint unmapped faces one undoable batch: make-face-paintable then \
 fill-face. unsaved projects: save/snapshot revision-pinned, no path. After \
 project-replaced/scene-reset use fresh summary or query-free full inspect_scene; \
@@ -15138,6 +15138,7 @@ mod tests {
             "review_model",
             "visibilityChecks",
             "captureBaseline",
+            "compareTo",
             "baselineId",
             "focusIds/detailPairs",
             "text-only",
@@ -15191,6 +15192,7 @@ mod tests {
             "review_model",
             "visibilitychecks",
             "capturebaseline",
+            "compareto",
             "baselineid",
             "focusids",
             "detailpairs",
@@ -15701,6 +15703,7 @@ mod tests {
         for field in [
             "baseRevision",
             "captureBaseline",
+            "compareTo",
             "includePreview",
             "views",
             "gapTolerance",
@@ -15716,6 +15719,8 @@ mod tests {
             );
         }
         assert_eq!(review_props["captureBaseline"]["type"], json!("boolean"));
+        assert_eq!(review_props["compareTo"]["type"], json!("string"));
+        assert_eq!(review_props["compareTo"]["maxLength"], json!(256));
         assert_eq!(review_props["focusIds"]["maxItems"], json!(16));
         assert_eq!(review_props["detailPairs"]["maxItems"], json!(16));
         assert_eq!(

@@ -3636,6 +3636,102 @@ fn compact_review_model_capture_baseline_returns_handle_and_scope_receipt_over_s
 }
 
 #[test]
+fn compact_review_model_compare_to_captured_baseline_over_stdio_is_bounded_and_read_only() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-review-model-compare.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let capture = client.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": 7,
+            "captureBaseline": true,
+            "visibilityChecks": [{
+                "cameraId": "front-camera",
+                "targetIds": ["window"]
+            }]
+        }),
+    );
+    assert_eq!(capture["isError"], false, "{capture}");
+    let handle = capture["structuredContent"]["baseline"]["baselineId"]
+        .as_str()
+        .expect("captured baselineId")
+        .to_owned();
+    assert!(handle.starts_with("bl-"));
+
+    let compared = client.call_tool(
+        "review_model",
+        json!({"baseRevision": 7, "compareTo": handle}),
+    );
+    assert_eq!(compared["isError"], false, "{compared}");
+    assert_eq!(compared["content"].as_array().unwrap().len(), 1);
+    assert_eq!(compared["content"][0]["type"], "text");
+    let summary = bounded_review_summary(&compared);
+    assert_eq!(summary["comparison"]["baselineId"], handle);
+    assert_eq!(summary["comparison"]["views"]["total"], 1);
+    assert_eq!(summary["comparison"]["views"]["compared"], 1);
+    assert_eq!(summary["comparison"]["views"]["skipped"], 0);
+    assert_eq!(summary["comparison"]["countsDelta"]["faceCount"], 0);
+    assert_eq!(summary["comparison"]["countsDelta"]["triangleCount"], 0);
+    assert_eq!(summary["comparison"]["surfaceDelta"]["mappedAreaFraction"], 0.0);
+    assert_eq!(
+        summary["comparison"]["surfaceDelta"]["normalMappedAreaFraction"],
+        0.0
+    );
+    assert!(summary["comparison"]["note"]
+        .as_str()
+        .unwrap()
+        .contains("never prove visual improvement"));
+    assert_eq!(summary["coverage"]["comparison"], "partial");
+    assert!(summary.get("omittedFindings").is_some());
+    assert!(!summary["next"].as_array().unwrap().is_empty());
+
+    let value = &compared["structuredContent"];
+    assert_eq!(value["readOnly"], true);
+    let comparison = &value["baselineComparison"];
+    assert_eq!(comparison["kind"], "model-baseline-comparison");
+    assert_eq!(comparison["requested"], true);
+    assert_eq!(comparison["readOnly"], true);
+    assert_eq!(comparison["baselineId"], handle);
+    assert_eq!(comparison["baselineRevision"], 7);
+    assert_eq!(comparison["currentRevision"], 7);
+    let view = &comparison["views"][0];
+    assert_eq!(view["status"], "compared");
+    assert_eq!(view["cameraMatricesReused"], true);
+    assert_eq!(view["targets"]["window"]["status"], "compared");
+    assert_eq!(view["targets"]["window"]["visibility"]["change"], "none");
+    assert!(comparison["caveats"].as_array().unwrap().iter().any(|caveat| {
+        caveat.as_str().unwrap().contains("without auto-fitting")
+    }));
+
+    // Mixed options and invalid handles reject with fresh-capture guidance.
+    for (arguments, path) in [
+        (
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "compareTo": handle,
+                "visibilityChecks": [{
+                    "cameraId": "front-camera",
+                    "targetIds": ["window"]
+                }]
+            }),
+            "compareTo",
+        ),
+        (json!({"baseRevision": 7, "compareTo": 17}), "compareTo"),
+        (json!({"baseRevision": 7, "compareTo": ""}), "compareTo"),
+    ] {
+        let rejected = client.call_tool("review_model", arguments);
+        assert_eq!(rejected["isError"], true);
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-arguments");
+        assert_eq!(rejected["structuredContent"]["details"]["path"], path);
+    }
+    client.finish();
+}
+
+#[test]
 fn compact_review_model_focus_and_detail_pairs_over_stdio_are_bounded_and_caveated() {
     let mut client = McpClient::spawn_profile(
         Some("transport-review-model-focus.json"),
@@ -4238,12 +4334,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 19_857);
-    assert_eq!(tools_bytes["blockout"], 36_348);
-    assert_eq!(tools_bytes["geometry"], 46_999);
-    assert_eq!(tools_bytes["surface"], 29_802);
-    assert_eq!(tools_bytes["animation"], 21_703);
-    assert_eq!(tools_bytes["reviewer"], 18_110);
+    assert_eq!(tools_bytes["director"], 20_697);
+    assert_eq!(tools_bytes["blockout"], 37_188);
+    assert_eq!(tools_bytes["geometry"], 47_839);
+    assert_eq!(tools_bytes["surface"], 30_642);
+    assert_eq!(tools_bytes["animation"], 22_543);
+    assert_eq!(tools_bytes["reviewer"], 18_950);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),

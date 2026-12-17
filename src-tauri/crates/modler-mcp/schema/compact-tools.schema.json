@@ -553,6 +553,10 @@
             "type": "boolean",
             "description": "With visiblePixelTargets (or alone for the scene mask), return bit-packed scene/visible/silhouette ID masks and baseline metrics (membership, counts, mapped/normal-mapped world surface fractions) in visiblePixels/baselineMetrics. Incompatible with views/frames."
           },
+          "storedCamera": {
+            "type": "object",
+            "description": "Internal/advanced fixed matrices {viewMatrix,projectionMatrix,pivot,angleDegrees,...} reused verbatim without auto-fitting for baseline comparison; rejects fit/camera selectors."
+          },
           "views": {
             "type": "array",
             "items": {
@@ -2901,7 +2905,7 @@
     {
       "name": "review_model",
       "title": "Review model measurements and findings",
-      "description": "Read-only review of bounds, contact, intersections, geometry, materials and parts. Text-only; includePreview:true adds a preview; captureBaseline:true stores a bounded in-memory fixed-framing baseline (1-3 visibilityChecks views, opaque baselineId + scope receipt). visibilityChecks measure <=3 views (16 ids); focusIds/detailPairs give coverage, span/overhang or coplanar warnings (not defects); never edits.",
+      "description": "Read-only review of bounds/contact/intersections/geometry/materials/parts. Text-only; includePreview adds preview; captureBaseline:true stores fixed-framing baseline + baselineId; compareTo:\"<id>\" compares silhouette IoU, visibility, counts, area, appearance (not with captureBaseline); visibilityChecks <=3 views/16 ids; focusIds/detailPairs warn span/overhang/coplanar; never edits.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -2925,6 +2929,12 @@
             "type": "boolean",
             "default": false,
             "description": "Capture an immutable fixed-framing baseline (1-3 views from visibilityChecks, up to 16 targets per view) in a generation-scoped in-memory cache (max 4, 30 min TTL, 8 MiB, oldest eviction; expires on helper restart, revocation or project replacement) and return an opaque baselineId plus scope receipt. Read-only: never edits or changes selection/playhead/history/revision."
+          },
+          "compareTo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Opaque baselineId returned by captureBaseline:true to compare against at the current baseRevision. Mutually exclusive with captureBaseline. Reuses stored fixed camera matrices without auto-fitting; reports silhouette IoU, visibility/surface/count deltas, per-target visibility changes and fixed-view appearance (lighting changes confound color); flags missing/changed cameras, deleted targets, altered membership and incompatible poses, skipping uncertain deltas. Unknown/expired/evicted/replaced/revoked handles reject with fresh-capture guidance. Read-only."
           },
           "includePreview": {
             "type": "boolean",

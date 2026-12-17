@@ -104,7 +104,11 @@ Every role also receives `specialist_brief`, `specialist_handoff` and
 `specialist_resume`. All roles can inspect, render, preview, inspect an object
 and review the model; `review_model` keeps its read-only fixed-framing baseline
 capture (`captureBaseline:true` with 1–3 visibility checks) and bounded in-memory
-baseline cache available to every role because it never edits the scene; only
+baseline cache available to every role because it never edits the scene; the
+baseline comparison (`compareTo:"<baselineId>"`) also stays read-only for every
+role, reusing stored fixed matrices and reporting silhouette IoU, visibility,
+counts/area, fixed-view appearance, lighting confounders and skipped
+uncertain deltas without changing selection/playhead/history/revision; only
 `reviewer` is read-only (every advertised tool has
 `readOnlyHint: true`); only `director` advertises `export_scene`, with metadata
 `exportAuthorized: true` and `exportAuthorization: "trusted-host-config"`.
@@ -310,16 +314,16 @@ the existing 13/21 base expectations and `extraTools` behavior.
 
 UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 (debug helper, detached transport; unconfigured compact `tools/list` stays
-56,595 bytes and full stays 365,479 bytes):
+57,435 bytes and full stays 365,479 bytes):
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `director` | 19,857 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
-| `blockout` | 36,348 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 46,999 | 10,074 | 5,434 | 20,180 | 7,596 | 7,838 | 983 |
-| `surface` | 29,802 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 21,703 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
-| `reviewer` | 18,110 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
+| `director` | 20,697 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
+| `blockout` | 37,188 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
+| `geometry` | 47,839 | 10,074 | 5,434 | 20,180 | 7,596 | 7,838 | 983 |
+| `surface` | 30,642 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
+| `animation` | 22,543 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
+| `reviewer` | 18,950 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio

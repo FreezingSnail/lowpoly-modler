@@ -178,6 +178,17 @@ export interface TurntableFixedOrthographicCameraOptions {
   readonly far?: number
 }
 
+export interface TurntableFixedCameraMatricesOptions {
+  /** Column-major 16-number view matrix to apply verbatim (no auto-fit). */
+  readonly viewMatrix: readonly number[]
+  /** Column-major 16-number projection matrix to apply verbatim. */
+  readonly projectionMatrix: readonly number[]
+  /** Pivot used for the heading rotation and camera-relative composition. */
+  readonly pivot: Vec3
+  /** Raster projection reported by the pinned camera. */
+  readonly rasterProjection?: 'orthographic' | 'perspective'
+}
+
 export interface TurntableRenderOptions {
   /** Cancel between frames. The capture always releases its resources. */
   readonly signal?: AbortSignal
@@ -198,6 +209,12 @@ export interface TurntableRenderOptions {
    * frame, mutually exclusive with `camera`. Same single-frame guard.
    */
   readonly fixedOrthographicCamera?: TurntableFixedOrthographicCameraOptions
+  /**
+   * Stored baseline camera matrices reused verbatim without auto-fitting
+   * (compact baseline comparison): mutually exclusive with camera/
+   * fixedOrthographicCamera and only allowed for one pinned frame.
+   */
+  readonly fixedCameraMatrices?: TurntableFixedCameraMatricesOptions
   /**
    * Test seam. The real path constructs an offscreen `WebGLRenderer`; tests
    * can substitute a recorder without changing the capture code.
@@ -554,13 +571,19 @@ export async function renderTurntableFrames(
     options.anglesDegrees === undefined
       ? shotAngles(angleSettings)
       : normalizeAngles(options.anglesDegrees)
-  if (options.camera !== undefined && options.fixedOrthographicCamera !== undefined) {
+  if (
+    (options.camera !== undefined && options.fixedOrthographicCamera !== undefined)
+    || (options.fixedCameraMatrices !== undefined
+      && (options.camera !== undefined || options.fixedOrthographicCamera !== undefined))
+  ) {
     throw new RangeError(
-      'Turntable fixed cameras are mutually exclusive: supply only one of camera / fixedOrthographicCamera.',
+      'Turntable fixed cameras are mutually exclusive: supply only one of camera / fixedOrthographicCamera / fixedCameraMatrices.',
     )
   }
   if (
-    (options.camera !== undefined || options.fixedOrthographicCamera !== undefined)
+    (options.camera !== undefined
+      || options.fixedOrthographicCamera !== undefined
+      || options.fixedCameraMatrices !== undefined)
     && (options.anglesDegrees === undefined || anglesDegrees.length !== 1)
   ) {
     throw new RangeError(
@@ -594,6 +617,32 @@ export async function renderTurntableFrames(
         settings.cellHeight,
         fitBounds,
       )
+  const fixedCameraMatrices = options.fixedCameraMatrices ?? null
+  if (fixedCameraMatrices !== null) {
+    if (
+      fixedCameraMatrices.viewMatrix.length !== 16
+      || !fixedCameraMatrices.viewMatrix.every((value) => Number.isFinite(value))
+      || fixedCameraMatrices.projectionMatrix.length !== 16
+      || !fixedCameraMatrices.projectionMatrix.every((value) => Number.isFinite(value))
+      || !Number.isFinite(fixedCameraMatrices.pivot.x)
+      || !Number.isFinite(fixedCameraMatrices.pivot.y)
+      || !Number.isFinite(fixedCameraMatrices.pivot.z)
+    ) {
+      throw new RangeError(
+        'Turntable fixed camera matrices must be finite 16-number matrices with a finite pivot.',
+      )
+    }
+  }
+  const capturePivot = fixedCameraMatrices === null
+    ? framing.pivot
+    : new THREE.Vector3(
+        fixedCameraMatrices.pivot.x,
+        fixedCameraMatrices.pivot.y,
+        fixedCameraMatrices.pivot.z,
+      )
+  const captureFraming: TurntableFraming = fixedCameraMatrices === null
+    ? framing
+    : { ...framing, pivot: capturePivot }
 
   throwIfAborted(options.signal)
 
@@ -674,8 +723,8 @@ export async function renderTurntableFrames(
 
     const pivotGroup = new THREE.Group()
     pivotGroup.name = 'TurntablePivot'
-    pivotGroup.position.copy(framing.pivot)
-    documentScene.root.position.copy(framing.pivot).multiplyScalar(-1)
+    pivotGroup.position.copy(capturePivot)
+    documentScene.root.position.copy(capturePivot).multiplyScalar(-1)
     pivotGroup.add(documentScene.root)
     if (outlineRequested) {
       const outlinePoints = collectOutlineSegments(snapshot.document, hiddenPartIds, poseOverrides)
@@ -693,55 +742,71 @@ export async function renderTurntableFrames(
           new THREE.LineBasicMaterial({ color: 0x000000 }),
         )
         lines.name = 'TurntableOutlines'
-        lines.position.copy(framing.pivot).multiplyScalar(-1)
+        lines.position.copy(capturePivot).multiplyScalar(-1)
         pivotGroup.add(lines)
       }
     }
     scene.add(pivotGroup)
 
-    const camera: THREE.OrthographicCamera | THREE.PerspectiveCamera = perspectiveCamera !== null
-      ? new THREE.PerspectiveCamera(
-          perspectiveCamera.fovDegrees,
-          perspectiveCamera.aspect,
-          perspectiveCamera.near,
-          perspectiveCamera.far,
-        )
-      : fixedOrthographicCamera !== null
-        ? new THREE.OrthographicCamera(
-            (-fixedOrthographicCamera.height * fixedOrthographicCamera.aspect) / 2,
-            (fixedOrthographicCamera.height * fixedOrthographicCamera.aspect) / 2,
-            fixedOrthographicCamera.height / 2,
-            -fixedOrthographicCamera.height / 2,
-            fixedOrthographicCamera.near,
-            fixedOrthographicCamera.far,
-          )
-        : new THREE.OrthographicCamera(
-            -framing.halfWidth,
-            framing.halfWidth,
-            framing.halfHeight,
-            -framing.halfHeight,
-            framing.near,
-            framing.far,
-          )
-    if (perspectiveCamera !== null) {
-      camera.position.copy(perspectiveCamera.position)
-      camera.up.copy(perspectiveCamera.up)
-      camera.lookAt(perspectiveCamera.target)
-    } else if (fixedOrthographicCamera !== null) {
-      camera.position.copy(fixedOrthographicCamera.position)
-      camera.up.copy(fixedOrthographicCamera.up)
-      camera.lookAt(fixedOrthographicCamera.target)
+    let camera: THREE.OrthographicCamera | THREE.PerspectiveCamera
+    if (fixedCameraMatrices !== null) {
+      camera = fixedCameraMatrices.rasterProjection === 'perspective'
+        ? new THREE.PerspectiveCamera(45, settings.cellWidth / settings.cellHeight, 0.01, 1000)
+        : new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000)
+      const inverse = new THREE.Matrix4().fromArray(fixedCameraMatrices.viewMatrix).invert()
+      camera.matrixAutoUpdate = false
+      camera.matrixWorldAutoUpdate = false
+      camera.matrixWorld.copy(inverse)
+      camera.matrixWorldInverse.fromArray(fixedCameraMatrices.viewMatrix)
+      camera.projectionMatrix.fromArray(fixedCameraMatrices.projectionMatrix)
+      camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
+      camera.updateMatrixWorld = () => {}
+      camera.updateProjectionMatrix = () => {}
     } else {
-      camera.position.copy(framing.cameraPosition)
-      camera.rotation.set(
-        THREE.MathUtils.degToRad(snapshot.tiltDegrees),
-        0,
-        0,
-        'YXZ',
-      )
+      camera = perspectiveCamera !== null
+        ? new THREE.PerspectiveCamera(
+            perspectiveCamera.fovDegrees,
+            perspectiveCamera.aspect,
+            perspectiveCamera.near,
+            perspectiveCamera.far,
+          )
+        : fixedOrthographicCamera !== null
+          ? new THREE.OrthographicCamera(
+              (-fixedOrthographicCamera.height * fixedOrthographicCamera.aspect) / 2,
+              (fixedOrthographicCamera.height * fixedOrthographicCamera.aspect) / 2,
+              fixedOrthographicCamera.height / 2,
+              -fixedOrthographicCamera.height / 2,
+              fixedOrthographicCamera.near,
+              fixedOrthographicCamera.far,
+            )
+          : new THREE.OrthographicCamera(
+              -framing.halfWidth,
+              framing.halfWidth,
+              framing.halfHeight,
+              -framing.halfHeight,
+              framing.near,
+              framing.far,
+            )
+      if (perspectiveCamera !== null) {
+        camera.position.copy(perspectiveCamera.position)
+        camera.up.copy(perspectiveCamera.up)
+        camera.lookAt(perspectiveCamera.target)
+      } else if (fixedOrthographicCamera !== null) {
+        camera.position.copy(fixedOrthographicCamera.position)
+        camera.up.copy(fixedOrthographicCamera.up)
+        camera.lookAt(fixedOrthographicCamera.target)
+      } else {
+        camera.position.copy(framing.cameraPosition)
+        camera.rotation.set(
+          THREE.MathUtils.degToRad(snapshot.tiltDegrees),
+          0,
+          0,
+          'YXZ',
+        )
+      }
+      camera.updateMatrixWorld(true)
+      camera.updateProjectionMatrix()
     }
-    camera.updateMatrixWorld(true)
-    camera.updateProjectionMatrix()
 
     // D04: supply the D03 grain frame from the ACTUAL raster camera and
     // this capture's individual cell height (legacy orthographic, fixed
@@ -816,13 +881,14 @@ export async function renderTurntableFrames(
 
     return {
       frames,
-      rasterProjection: perspectiveCamera === null ? 'orthographic' : 'perspective',
+      rasterProjection: fixedCameraMatrices?.rasterProjection
+        ?? (perspectiveCamera === null ? 'orthographic' : 'perspective'),
       viewMatrix: [...camera.matrixWorldInverse.elements],
       projectionMatrix: [...camera.projectionMatrix.elements],
       antialias: effectiveAntialias,
       outline: outlineRequested,
       glow: glowReport,
-      framing,
+      framing: captureFraming,
       settings,
       anglesDegrees,
     }

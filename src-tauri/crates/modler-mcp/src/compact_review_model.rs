@@ -58,7 +58,7 @@ const VISIBILITY_PRESETS: [&str; 6] = [
 ];
 const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame.";
 
-const ALLOWED_FIELDS: [&str; 10] = [
+const ALLOWED_FIELDS: [&str; 11] = [
     "baseRevision",
     "includePreview",
     "views",
@@ -69,6 +69,7 @@ const ALLOWED_FIELDS: [&str; 10] = [
     "focusIds",
     "detailPairs",
     "captureBaseline",
+    "compareTo",
 ];
 
 const TARGET_ALLOWED_FIELDS: [&str; 5] = [
@@ -155,6 +156,7 @@ struct ReviewRequest {
     focus_ids: Vec<String>,
     detail_pairs: Vec<DetailPair>,
     capture_baseline: bool,
+    compare_to: Option<String>,
 }
 
 const FOCUS_GUIDANCE: &str = "Supply focusIds as 1-16 distinct stored part id strings read before general sampling; unknown or group ids reject.";
@@ -565,7 +567,7 @@ impl ReviewRequest {
             let _ = key;
             return Err(argument_error(
                 "arguments",
-                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks, focusIds, detailPairs, captureBaseline.",
+                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks, focusIds, detailPairs, captureBaseline, compareTo.",
                 "Supply only the documented review fields; use inspect_scene or render_preview for other reads.",
             ));
         }
@@ -700,6 +702,28 @@ impl ReviewRequest {
                 ));
             }
         };
+        let compare_to = match arguments.get("compareTo") {
+            None => None,
+            Some(Value::String(handle))
+                if !handle.trim().is_empty() && handle.len() <= 256 =>
+            {
+                Some(handle.clone())
+            }
+            Some(_) => {
+                return Err(argument_error(
+                    "compareTo",
+                    "review_model.compareTo must be a non-empty opaque baselineId string returned by captureBaseline:true (offending path: compareTo).",
+                    BASELINE_GUIDANCE,
+                ));
+            }
+        };
+        if capture_baseline && compare_to.is_some() {
+            return Err(argument_error(
+                "compareTo",
+                "review_model.compareTo and captureBaseline are mutually exclusive (offending path: compareTo).",
+                "Capture a fresh baseline in one call with captureBaseline:true, then compare in a later call with compareTo:\"<baselineId>\" and the current baseRevision.",
+            ));
+        }
         if capture_baseline {
             let Some(checks) = &visibility_checks else {
                 return Err(argument_error(
@@ -741,6 +765,7 @@ impl ReviewRequest {
             focus_ids,
             detail_pairs,
             capture_baseline,
+            compare_to,
         })
     }
 }
@@ -2311,6 +2336,16 @@ fn project_capture_view(
     if let Some(camera_id) = render_value.get("cameraId").and_then(Value::as_str) {
         camera_matrices.insert("cameraId".to_owned(), json!(camera_id));
     }
+    if let Some(pivot) = render_value.get("rasterPivot").filter(|value| value.is_object()) {
+        camera_matrices.insert("pivot".to_owned(), pivot.clone());
+    }
+    if let Some(angle) = render_value
+        .get("rasterAngleDegrees")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+    {
+        camera_matrices.insert("angleDegrees".to_owned(), json!(angle));
+    }
 
     let measurement = project_visibility_measurement(render_value, &group.target_ids)
         .map_err(|_| BaselineCaptureFailure::Unsupported("visiblePixels"))?;
@@ -2473,7 +2508,17 @@ fn project_capture_view(
             "surface": metrics["scope"]["surface"],
         }),
     );
+    view.insert(
+        "scene".to_owned(),
+        json!({
+            "counts": metrics["scene"]["counts"],
+            "surface": metrics["scene"]["surface"],
+        }),
+    );
     view.insert("targets".to_owned(), Value::Object(target_rows));
+    if let Some(appearance) = render_value.get("appearance").filter(|value| value.is_object()) {
+        view.insert("appearance".to_owned(), appearance.clone());
+    }
     view.insert(
         "masks".to_owned(),
         json!({
@@ -2737,6 +2782,1479 @@ async fn capture_baseline_snapshot(
     Ok(Ok((stored, insert)))
 }
 
+fn decode_bits_base64(input: &str) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for byte in input.bytes() {
+        if byte == b'=' {
+            continue;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push(((buffer >> bits) & 0xff) as u8);
+            buffer &= (1u32 << bits).wrapping_sub(1);
+        }
+    }
+    if bits >= 6 {
+        return None;
+    }
+    Some(output)
+}
+
+fn mask_iou(base: Option<&Value>, current: Option<&Value>) -> Value {
+    let base_text = base.and_then(Value::as_str);
+    let current_text = current.and_then(Value::as_str);
+    let (Some(base_text), Some(current_text)) = (base_text, current_text) else {
+        return json!({
+            "status": "unmeasured",
+            "reason": "mask-unavailable",
+            "iou": null,
+        });
+    };
+    let (Some(base_bytes), Some(current_bytes)) = (
+        decode_bits_base64(base_text),
+        decode_bits_base64(current_text),
+    ) else {
+        return json!({
+            "status": "unmeasured",
+            "reason": "mask-invalid",
+            "iou": null,
+        });
+    };
+    if base_bytes.len() != current_bytes.len() {
+        return json!({
+            "status": "unmeasured",
+            "reason": "mask-size-changed",
+            "iou": null,
+        });
+    }
+    let mut baseline_pixels = 0u64;
+    let mut current_pixels = 0u64;
+    let mut intersection = 0u64;
+    let mut union = 0u64;
+    for (left, right) in base_bytes.iter().zip(current_bytes.iter()) {
+        baseline_pixels += u64::from(left.count_ones());
+        current_pixels += u64::from(right.count_ones());
+        intersection += u64::from((left & right).count_ones());
+        union += u64::from((left | right).count_ones());
+    }
+    if union == 0 {
+        return json!({
+            "status": "unmeasured",
+            "reason": "empty-union",
+            "baselinePixels": baseline_pixels,
+            "currentPixels": current_pixels,
+            "intersection": 0,
+            "union": 0,
+            "iou": null,
+        });
+    }
+    json!({
+        "status": "measured",
+        "baselinePixels": baseline_pixels,
+        "currentPixels": current_pixels,
+        "intersection": intersection,
+        "union": union,
+        "iou": round_ratio(intersection as f64 / union as f64),
+    })
+}
+
+fn round_ratio(value: f64) -> f64 {
+    let rounded = (value * 1_000_000.0).round() / 1_000_000.0;
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
+}
+
+fn round_delta(value: f64) -> f64 {
+    let rounded = (value * 1_000_000.0).round() / 1_000_000.0;
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
+}
+
+const COUNT_FIELDS: [&str; 10] = [
+    "partCount",
+    "groupCount",
+    "faceCount",
+    "paintableFaceCount",
+    "clipCount",
+    "materialCount",
+    "vertexCount",
+    "triangleCount",
+    "mappedFaceCount",
+    "normalMappedFaceCount",
+];
+
+fn compare_counts(base: Option<&Value>, current: Option<&Value>) -> Value {
+    let Some(base_value) = base else {
+        return json!({
+            "status": "unmeasured",
+            "reason": "baseline-counts-missing",
+            "baseline": Value::Null,
+            "current": current.cloned().unwrap_or(Value::Null),
+            "delta": Value::Null,
+        });
+    };
+    let Some(current_value) = current else {
+        return json!({
+            "status": "unmeasured",
+            "reason": "current-counts-missing",
+            "baseline": base_value,
+            "current": Value::Null,
+            "delta": Value::Null,
+        });
+    };
+    let mut baseline = Map::new();
+    let mut current_out = Map::new();
+    let mut delta = Map::new();
+    let mut complete = true;
+    for field in COUNT_FIELDS {
+        let b = base_value.get(field).and_then(Value::as_u64);
+        let c = current_value.get(field).and_then(Value::as_u64);
+        match (b, c) {
+            (Some(b), Some(c)) => {
+                baseline.insert(field.to_owned(), json!(b));
+                current_out.insert(field.to_owned(), json!(c));
+                let diff = c as i128 - b as i128;
+                delta.insert(field.to_owned(), json!(diff as i64));
+            }
+            _ => {
+                complete = false;
+                baseline.insert(field.to_owned(), Value::Null);
+                current_out.insert(field.to_owned(), Value::Null);
+                delta.insert(field.to_owned(), Value::Null);
+            }
+        }
+    }
+    json!({
+        "status": if complete { "measured" } else { "partial" },
+        "baseline": Value::Object(baseline),
+        "current": Value::Object(current_out),
+        "delta": Value::Object(delta),
+    })
+}
+
+fn surface_fraction_delta(
+    base_surface: &Value,
+    current_surface: &Value,
+    fraction_field: &str,
+) -> (Value, &'static str, Value, Value) {
+    let base_fraction = base_surface
+        .get(fraction_field)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite());
+    let current_fraction = current_surface
+        .get(fraction_field)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite());
+    let base_reason = base_surface.get("unmeasuredReason").cloned().unwrap_or(Value::Null);
+    let current_reason = current_surface.get("unmeasuredReason").cloned().unwrap_or(Value::Null);
+    match (base_fraction, current_fraction) {
+        (Some(base), Some(current)) => (
+            json!(round_delta(current - base)),
+            "measured",
+            base_reason,
+            current_reason,
+        ),
+        (None, _) => (
+            Value::Null,
+            "unmeasured",
+            base_reason,
+            current_reason,
+        ),
+        (_, None) => (
+            Value::Null,
+            "unmeasured",
+            base_reason,
+            current_reason,
+        ),
+    }
+}
+
+fn compare_surface(base: Option<&Value>, current: Option<&Value>) -> Value {
+    let Some(base_value) = base else {
+        return json!({
+            "status": "unmeasured",
+            "reason": "baseline-surface-missing",
+            "baseline": Value::Null,
+            "current": current.cloned().unwrap_or(Value::Null),
+            "delta": Value::Null,
+        });
+    };
+    let Some(current_value) = current else {
+        return json!({
+            "status": "unmeasured",
+            "reason": "current-surface-missing",
+            "baseline": base_value,
+            "current": Value::Null,
+            "delta": Value::Null,
+        });
+    };
+    let number_field = |value: &Value, field: &str| -> Option<f64> {
+        value
+            .get(field)
+            .and_then(Value::as_f64)
+            .filter(|number| number.is_finite())
+    };
+    let area_delta = |field: &str| -> Value {
+        match (number_field(base_value, field), number_field(current_value, field)) {
+            (Some(base), Some(current)) => json!(round_delta(current - base)),
+            _ => Value::Null,
+        }
+    };
+    let base_measured = number_field(base_value, "measuredArea").unwrap_or(0.0);
+    let current_measured = number_field(current_value, "measuredArea").unwrap_or(0.0);
+    let (mapped_fraction_delta, mapped_status, base_mapped_reason, current_mapped_reason) =
+        surface_fraction_delta(base_value, current_value, "mappedAreaFraction");
+    let (
+        normal_fraction_delta,
+        normal_status,
+        base_normal_reason,
+        current_normal_reason,
+    ) = surface_fraction_delta(base_value, current_value, "normalMappedAreaFraction");
+    let mapped_measured = base_measured > 0.0
+        && current_measured > 0.0
+        && mapped_status == "measured";
+    let normal_measured = base_measured > 0.0
+        && current_measured > 0.0
+        && normal_status == "measured";
+    let mut delta = Map::new();
+    delta.insert("measuredArea".to_owned(), area_delta("measuredArea"));
+    delta.insert("mappedArea".to_owned(), area_delta("mappedArea"));
+    delta.insert("normalMappedArea".to_owned(), area_delta("normalMappedArea"));
+    delta.insert("mappedAreaFraction".to_owned(), mapped_fraction_delta);
+    delta.insert(
+        "mappedAreaFractionStatus".to_owned(),
+        json!(if mapped_measured { "measured" } else { "unmeasured" }),
+    );
+    delta.insert(
+        "mappedAreaFractionUnmeasured".to_owned(),
+        if mapped_measured {
+            Value::Null
+        } else {
+            json!({
+                "baselineReason": base_mapped_reason,
+                "currentReason": current_mapped_reason,
+                "denominator": if base_measured <= 0.0 || current_measured <= 0.0 {
+                    "empty-denominator"
+                } else {
+                    "unmeasured"
+                },
+            })
+        },
+    );
+    delta.insert("normalMappedAreaFraction".to_owned(), normal_fraction_delta);
+    delta.insert(
+        "normalMappedAreaFractionStatus".to_owned(),
+        json!(if normal_measured { "measured" } else { "unmeasured" }),
+    );
+    delta.insert(
+        "normalMappedAreaFractionUnmeasured".to_owned(),
+        if normal_measured {
+            Value::Null
+        } else {
+            json!({
+                "baselineReason": base_normal_reason,
+                "currentReason": current_normal_reason,
+                "denominator": if base_measured <= 0.0 || current_measured <= 0.0 {
+                    "empty-denominator"
+                } else {
+                    "unmeasured"
+                },
+            })
+        },
+    );
+    for field in [
+        "faceCount",
+        "mappedFaceCount",
+        "paintableFaceCount",
+        "normalMappedFaceCount",
+    ] {
+        let base = base_value.get(field).and_then(Value::as_u64);
+        let current = current_value.get(field).and_then(Value::as_u64);
+        delta.insert(
+            field.to_owned(),
+            match (base, current) {
+                (Some(b), Some(c)) => json!(c as i128 as i64 - b as i128 as i64),
+                _ => Value::Null,
+            },
+        );
+    }
+    json!({
+        "status": "measured",
+        "baseline": base_value,
+        "current": current_value,
+        "delta": Value::Object(delta),
+        "caveats": [
+            "mapped and normal-mapped world surface fractions are area ratios only; a higher UV fraction cannot prove that markings survived",
+            "empty measured denominators are reported as unmeasured, never as a zero fraction delta",
+        ],
+    })
+}
+
+fn appearance_lighting(app: Option<&Value>) -> Option<Value> {
+    app.and_then(|value| value.get("lighting"))
+        .filter(|value| value.is_object())
+        .cloned()
+}
+
+fn appearance_mean_rgb(
+    app: Option<&Value>,
+    scope: &str,
+    target_id: Option<&str>,
+) -> Option<[f64; 3]> {
+    let app = app?;
+    let entry = match target_id {
+        None => app.get(scope),
+        Some(id) => app.get("targets").and_then(|targets| targets.get(id)),
+    }?;
+    let rgb = entry.get("meanRgb")?.as_array()?;
+    if rgb.len() != 3 {
+        return None;
+    }
+    let channels = rgb
+        .iter()
+        .map(Value::as_f64)
+        .collect::<Option<Vec<_>>>()?;
+    Some([channels[0], channels[1], channels[2]])
+}
+
+fn appearance_color_delta(
+    baseline: [f64; 3],
+    current: [f64; 3],
+) -> ([f64; 3], bool) {
+    let delta = [
+        round_delta(current[0] - baseline[0]),
+        round_delta(current[1] - baseline[1]),
+        round_delta(current[2] - baseline[2]),
+    ];
+    let changed = delta
+        .iter()
+        .any(|channel| channel.abs() >= 0.5);
+    (delta, changed)
+}
+
+fn compare_color_appearance(
+    baseline: Option<[f64; 3]>,
+    current: Option<[f64; 3]>,
+    coverage_constant: bool,
+    lighting_changed: bool,
+    lighting_unmeasured: bool,
+) -> Value {
+    if !coverage_constant {
+        return json!({
+            "status": "skipped",
+            "reason": "coverage-changed",
+            "coverageConstant": false,
+            "lightingChanged": lighting_changed,
+            "confounded": lighting_changed,
+        });
+    }
+    if baseline.is_none() || current.is_none() {
+        return json!({
+            "status": "unmeasured",
+            "reason": "mean-color-unavailable",
+            "coverageConstant": true,
+            "lightingChanged": lighting_changed,
+            "confounded": lighting_changed,
+        });
+    }
+    if lighting_unmeasured {
+        return json!({
+            "status": "unmeasured",
+            "reason": "lighting-unavailable",
+            "coverageConstant": true,
+            "lightingChanged": false,
+            "confounded": false,
+        });
+    }
+    let (baseline, current) = (baseline.unwrap(), current.unwrap());
+    let (delta, changed) = appearance_color_delta(baseline, current);
+    if lighting_changed {
+        json!({
+            "status": "confounded",
+            "reason": "lighting-changed",
+            "coverageConstant": true,
+            "lightingChanged": true,
+            "confounded": true,
+            "baselineMeanRgb": baseline,
+            "currentMeanRgb": current,
+            "deltaRgb": delta,
+            "channelChanged": changed,
+            "note": "Lighting changed between baseline and current render; fixed-view color change is confounded and cannot establish repaint or visual improvement.",
+        })
+    } else {
+        json!({
+            "status": if changed { "changed" } else { "unchanged" },
+            "coverageConstant": true,
+            "lightingChanged": false,
+            "confounded": false,
+            "baselineMeanRgb": baseline,
+            "currentMeanRgb": current,
+            "deltaRgb": delta,
+            "note": "Fixed-view mean color over identical visible coverage; numeric color delta never proves visual improvement.",
+        })
+    }
+}
+
+fn compare_appearance_scope(
+    base_app: Option<&Value>,
+    current_app: Option<&Value>,
+    target_id: Option<&str>,
+    coverage_constant: bool,
+    lighting_changed: bool,
+    lighting_unmeasured: bool,
+) -> Value {
+    if !coverage_constant {
+        return compare_color_appearance(None, None, false, lighting_changed, lighting_unmeasured);
+    }
+    if base_app.is_none() || current_app.is_none() {
+        return json!({
+            "status": "unmeasured",
+            "reason": "appearance-unavailable",
+            "coverageConstant": true,
+            "lightingChanged": lighting_changed,
+            "confounded": lighting_changed,
+        });
+    }
+    let baseline = appearance_mean_rgb(base_app, "scene", target_id);
+    let current = appearance_mean_rgb(current_app, "scene", target_id);
+    compare_color_appearance(
+        baseline,
+        current,
+        true,
+        lighting_changed,
+        lighting_unmeasured,
+    )
+}
+
+fn current_target_visibility(render: &Value, target_id: &str) -> Value {
+    let visible_pixels = render["visiblePixels"]["visibility"][target_id]
+        .get("visiblePixels")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            render["visiblePixels"]["counts"][target_id]
+                .as_u64()
+        });
+    let silhouette_pixels = render["visiblePixels"]["visibility"][target_id]
+        .get("silhouettePixels")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            render["visiblePixels"]["silhouettes"][target_id]
+                .as_u64()
+        });
+    let ratio = render["visiblePixels"]["visibility"][target_id]
+        .get("visibilityRatio")
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            match (visible_pixels, silhouette_pixels) {
+                (Some(visible), Some(silhouette)) if silhouette > 0 => {
+                    Some(visible as f64 / silhouette as f64)
+                }
+                _ => None,
+            }
+        });
+    let approximate = render["visiblePixels"]["visibility"][target_id]
+        .get("approximate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let status = match (visible_pixels, silhouette_pixels) {
+        (_, Some(0)) => "unmeasurable",
+        (Some(0), Some(_)) => "occluded",
+        (Some(visible), Some(silhouette)) if visible >= silhouette => "visible",
+        (Some(_), Some(_)) => "partial",
+        _ => "unmeasured",
+    };
+    json!({
+        "status": status,
+        "visiblePixels": visible_pixels,
+        "silhouettePixels": silhouette_pixels,
+        "visibilityRatio": ratio.map(round_ratio),
+        "approximate": approximate,
+    })
+}
+
+fn push_unique_string(list: &mut Vec<String>, value: &str) {
+    if !list.iter().any(|existing| existing == value) {
+        list.push(value.to_owned());
+    }
+}
+
+fn compare_view_flag_finding(
+    code: &str,
+    view_key: &str,
+    reason: &str,
+    extra: Value,
+) -> Value {
+    let mut map = Map::new();
+    map.insert("code".to_owned(), json!(code));
+    map.insert("evidence".to_owned(), json!("measured"));
+    map.insert("view".to_owned(), json!(view_key));
+    map.insert("reason".to_owned(), json!(reason));
+    map.insert(
+        "note".to_owned(),
+        json!("Baseline view correspondence is uncertain; affected deltas were skipped and no zero value is reported."),
+    );
+    if let Value::Object(extra) = extra {
+        for (key, value) in extra {
+            map.insert(key, value);
+        }
+    }
+    Value::Object(map)
+}
+
+fn skipped_compare_view(
+    view: &Value,
+    reason: &str,
+    flag: &str,
+    detail: &str,
+) -> Value {
+    let key = view
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown-view");
+    let finding_code = match flag {
+        "camera-missing" => "compare-camera-missing",
+        "camera-changed" => "compare-camera-changed",
+        "pose-incompatible" => "compare-pose-incompatible",
+        "camera-matrices-mismatch" => "compare-camera-matrices-mismatch",
+        _ => "compare-view-unavailable",
+    };
+    json!({
+        "key": key,
+        "camera": view.get("camera").cloned().unwrap_or(Value::Null),
+        "pose": view.get("pose").cloned().unwrap_or(Value::Null),
+        "viewport": view.get("viewport").cloned().unwrap_or(Value::Null),
+        "status": "skipped",
+        "reason": reason,
+        "flags": [flag],
+        "skippedDeltas": [{
+            "view": key,
+            "reason": reason,
+            "detail": detail,
+        }],
+        "findings": [compare_view_flag_finding(
+            finding_code,
+            key,
+            reason,
+            json!({ "detail": detail, "camera": view.get("camera").cloned().unwrap_or(Value::Null) }),
+        )],
+        "targets": {},
+        "silhouetteIoU": { "status": "unmeasured", "reason": reason, "iou": null },
+    })
+}
+
+async fn compare_baseline_view(
+    transport: &dyn SceneTransport,
+    pinned: u64,
+    baseline_id: &str,
+    view_index: usize,
+    view: &Value,
+    fallback_scene_counts: Option<&Value>,
+    fallback_scene_surface: Option<&Value>,
+) -> Result<Value, CallToolResult> {
+    let Some(_view_object) = view.as_object() else {
+        return Ok(skipped_compare_view(
+            view,
+            "invalid-baseline-view",
+            "invalid-baseline-view",
+            "The stored baseline view record is malformed.",
+        ));
+    };
+    let key = view
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown-view")
+        .to_owned();
+    let matrices = view.get("cameraMatrices").and_then(Value::as_object);
+    let Some(matrices) = matrices else {
+        return Ok(skipped_compare_view(
+            view,
+            "camera-matrices-missing",
+            "camera-missing",
+            "The stored baseline view has no camera matrices.",
+        ));
+    };
+    let Some(view_matrix) = matrices.get("viewMatrix").filter(|value| value.is_array()) else {
+        return Ok(skipped_compare_view(
+            view,
+            "camera-matrices-missing",
+            "camera-missing",
+            "The stored baseline view has no view matrix.",
+        ));
+    };
+    let Some(projection_matrix) = matrices
+        .get("projectionMatrix")
+        .filter(|value| value.is_array())
+    else {
+        return Ok(skipped_compare_view(
+            view,
+            "camera-matrices-missing",
+            "camera-missing",
+            "The stored baseline view has no projection matrix.",
+        ));
+    };
+    let pivot = matrices
+        .get("pivot")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({ "x": 0.0, "y": 0.0, "z": 0.0 }));
+    let angle_degrees = matrices
+        .get("angleDegrees")
+        .and_then(Value::as_f64)
+        .or_else(|| matrices.get("renderHeadingDegrees").and_then(Value::as_f64))
+        .unwrap_or(0.0);
+    let pose = view.get("pose").cloned().unwrap_or_else(|| json!({ "rest": true }));
+    let pose_clip = pose.get("clipId").and_then(Value::as_str).map(str::to_owned);
+    let pose_frame = pose.get("frame").and_then(Value::as_u64);
+    if pose_clip.is_some() && pose_frame.is_none() {
+        return Ok(skipped_compare_view(
+            view,
+            "pose-incompatible",
+            "pose-incompatible",
+            "The stored baseline pose names a clip without a frame.",
+        ));
+    }
+    let viewport = view.get("viewport").cloned().unwrap_or(Value::Null);
+    let width = viewport
+        .get("width")
+        .and_then(Value::as_u64)
+        .filter(|value| (16..=1024).contains(value))
+        .unwrap_or(BASELINE_VIEW_SIZE);
+    let height = viewport
+        .get("height")
+        .and_then(Value::as_u64)
+        .filter(|value| (16..=1024).contains(value))
+        .unwrap_or(BASELINE_VIEW_SIZE);
+    let base_targets = view
+        .get("targets")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut target_ids: Vec<String> = view
+        .get("scope")
+        .and_then(|scope| scope.get("targetIds"))
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if target_ids.is_empty() {
+        target_ids = base_targets.keys().cloned().collect();
+    }
+    let mut stored_camera = Map::new();
+    stored_camera.insert("viewMatrix".to_owned(), view_matrix.clone());
+    stored_camera.insert("projectionMatrix".to_owned(), projection_matrix.clone());
+    stored_camera.insert("pivot".to_owned(), pivot);
+    stored_camera.insert("angleDegrees".to_owned(), json!(angle_degrees));
+    for field in ["renderHeadingDegrees", "rasterProjection", "framing"] {
+        if let Some(value) = matrices.get(field) {
+            let target_field = if field == "framing" { "framing" } else { field };
+            stored_camera.insert(target_field.to_owned(), value.clone());
+        }
+    }
+    if let Some(camera_id) = matrices.get("cameraId").and_then(Value::as_str) {
+        stored_camera.insert("cameraId".to_owned(), json!(camera_id));
+    }
+    if let Some(fixed_camera) = matrices
+        .get("fixedCamera")
+        .filter(|value| value.is_object())
+    {
+        stored_camera.insert("expectedFixedCamera".to_owned(), fixed_camera.clone());
+    }
+    stored_camera.insert("tolerateMissingTargets".to_owned(), json!(true));
+    let mut render_request = Map::new();
+    render_request.insert("baseRevision".to_owned(), json!(pinned));
+    render_request.insert("width".to_owned(), json!(width));
+    render_request.insert("height".to_owned(), json!(height));
+    render_request.insert("visiblePixelTargets".to_owned(), json!(target_ids));
+    render_request.insert("visiblePixelMasks".to_owned(), json!(true));
+    render_request.insert(
+        "storedCamera".to_owned(),
+        Value::Object(stored_camera),
+    );
+    if let Some(clip_id) = &pose_clip {
+        render_request.insert("clipId".to_owned(), json!(clip_id));
+    }
+    if let Some(frame) = pose_frame {
+        render_request.insert("frame".to_owned(), json!(frame));
+    }
+    let render_value = match transport.render(Value::Object(render_request)).await {
+        Ok(value) => value,
+        Err(error) => return Err(transport_error_result(error)),
+    };
+    if render_value.get("ok").and_then(Value::as_bool) == Some(false) {
+        let code = render_value
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("render-failed");
+        let message = render_value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("baseline comparison render failed");
+        if code == "stale-revision" {
+            return Err(tool_error(
+                "stale-revision",
+                &format!(
+                    "review_model pinned revision {pinned} but baseline comparison render reported stale-revision; no comparison rows were mixed. Reinspect and retry."
+                ),
+            ));
+        }
+        let (reason, flag) = match code {
+            "camera-missing" | "unknown-camera" => ("camera-missing", "camera-missing"),
+            "camera-changed" => ("camera-changed", "camera-changed"),
+            "unknown-clip" => ("pose-incompatible", "pose-incompatible"),
+            "invalid-arguments" if pose_clip.is_some() || pose_frame.is_some() => {
+                ("pose-incompatible", "pose-incompatible")
+            }
+            "empty-scene" => ("no-geometry", "scene-empty"),
+            _ => ("render-failed", "render-failed"),
+        };
+        let mut skipped = skipped_compare_view(view, reason, flag, message);
+        if flag == "pose-incompatible" {
+            skipped["poseStatus"] = json!("incompatible");
+        }
+        return Ok(skipped);
+    }
+    let Some(revision) = response_revision(&render_value) else {
+        return Err(incompatible(
+            "The Modler app returned an unexpected baseline comparison render result.",
+        ));
+    };
+    if revision != pinned {
+        return Err(stale_revision(pinned, revision));
+    }
+    let matrices_reused = render_value.get("viewMatrix") == Some(view_matrix)
+        && render_value.get("projectionMatrix") == Some(projection_matrix);
+    if !matrices_reused {
+        return Ok(skipped_compare_view(
+            view,
+            "camera-matrices-mismatch",
+            "camera-matrices-mismatch",
+            "The comparison render did not reuse the stored fixed camera matrices.",
+        ));
+    }
+    let base_app = view.get("appearance");
+    let current_app = render_value.get("appearance");
+    let base_lighting = appearance_lighting(base_app);
+    let current_lighting = appearance_lighting(current_app);
+    let lighting_unmeasured = base_lighting.is_none() || current_lighting.is_none();
+    let lighting_changed = match (&base_lighting, &current_lighting) {
+        (Some(base), Some(current)) => base != current,
+        _ => false,
+    };
+    let base_masks = view.get("masks");
+    let current_masks = render_value
+        .get("visiblePixels")
+        .and_then(|value| value.get("masks"));
+    let scene_iou = mask_iou(
+        base_masks.and_then(|masks| masks.get("scene")),
+        current_masks.and_then(|masks| masks.get("scene")),
+    );
+    let current_targets_metrics = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("targets"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let missing_targets: Vec<String> = render_value
+        .get("missingVisiblePixelTargets")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut flags: Vec<String> = Vec::new();
+    let mut skipped_deltas: Vec<Value> = Vec::new();
+    let mut findings: Vec<Value> = Vec::new();
+    if lighting_changed {
+        push_unique_string(&mut flags, "lighting-changed");
+    }
+    if let Some(iou) = scene_iou.get("iou").and_then(Value::as_f64) {
+        if iou < 0.999999 {
+            findings.push(json!({
+                "code": "compare-silhouette-change",
+                "evidence": "measured",
+                "view": key,
+                "scope": "scene",
+                "baselinePixels": scene_iou["baselinePixels"],
+                "currentPixels": scene_iou["currentPixels"],
+                "intersection": scene_iou["intersection"],
+                "union": scene_iou["union"],
+                "iou": iou,
+                "note": "Scene silhouette masks changed under the stored fixed camera; inspect the paired view or preview before treating this as an improvement.",
+            }));
+        }
+    }
+    let scene_visible_constant = base_masks
+        .and_then(|masks| masks.get("scene"))
+        .and_then(Value::as_str)
+        .zip(
+            current_masks
+                .and_then(|masks| masks.get("scene"))
+                .and_then(Value::as_str),
+        )
+        .is_some_and(|(left, right)| left == right)
+        && current_app
+            .and_then(|app| app.get("scene"))
+            .and_then(|scene| scene.get("visiblePixels"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0;
+    let scene_appearance = compare_appearance_scope(
+        base_app,
+        current_app,
+        None,
+        scene_visible_constant,
+        lighting_changed,
+        lighting_unmeasured,
+    );
+    if scene_appearance.get("status").and_then(Value::as_str) == Some("skipped") {
+        skipped_deltas.push(json!({
+            "view": key,
+            "scope": "scene",
+            "reason": "appearance-coverage-changed",
+            "detail": scene_appearance.get("reason").cloned().unwrap_or(Value::Null),
+        }));
+    }
+    if scene_appearance.get("status").and_then(Value::as_str) == Some("changed") {
+        findings.push(json!({
+            "code": "compare-appearance-change",
+            "evidence": "measured",
+            "view": key,
+            "scope": "scene",
+            "baselineMeanRgb": scene_appearance["baselineMeanRgb"],
+            "currentMeanRgb": scene_appearance["currentMeanRgb"],
+            "deltaRgb": scene_appearance["deltaRgb"],
+            "note": "Fixed-view mean color changed at constant visible coverage; verify markings visually and never infer visual improvement from the numeric delta alone.",
+        }));
+    }
+    if lighting_changed && !lighting_unmeasured {
+        findings.push(json!({
+            "code": "compare-lighting-confounded",
+            "evidence": "measured",
+            "view": key,
+            "confounded": true,
+            "note": "Lighting inputs changed between baseline and comparison; fixed-view color changes are reported as confounded and cannot establish repaint or visual improvement.",
+        }));
+    }
+    let mut target_rows = Map::new();
+    let mut deleted_targets: Vec<String> = Vec::new();
+    let mut membership_changed = false;
+    for target_id in &target_ids {
+        let Some(base_row) = base_targets.get(target_id) else {
+            target_rows.insert(
+                target_id.clone(),
+                json!({
+                    "status": "skipped",
+                    "reason": "baseline-target-missing",
+                }),
+            );
+            skipped_deltas.push(json!({
+                "view": key,
+                "target": target_id,
+                "reason": "baseline-target-missing",
+            }));
+            continue;
+        };
+        let base_member_ids: Vec<String> = base_row
+            .get("memberPartIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current_metric = current_targets_metrics.get(target_id);
+        if missing_targets.iter().any(|id| id == target_id) || current_metric.is_none() {
+            deleted_targets.push(target_id.clone());
+            push_unique_string(&mut flags, "target-deleted");
+            skipped_deltas.push(json!({
+                "view": key,
+                "target": target_id,
+                "reason": "target-deleted",
+            }));
+            findings.push(json!({
+                "code": "compare-target-deleted",
+                "evidence": "measured",
+                "view": key,
+                "nodeId": target_id,
+                "affectedIds": [target_id],
+                "baselineMemberPartIds": base_member_ids,
+                "note": "The baseline target no longer exists; its visibility, silhouette, geometry and appearance deltas were skipped rather than reported as zero.",
+            }));
+            target_rows.insert(
+                target_id.clone(),
+                json!({
+                    "status": "skipped",
+                    "reason": "target-deleted",
+                    "baselineMemberPartIds": base_member_ids,
+                }),
+            );
+            continue;
+        }
+        let current_metric = current_metric.unwrap();
+        let current_member_ids: Vec<String> = current_metric
+            .get("memberPartIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if current_member_ids != base_member_ids {
+            membership_changed = true;
+            push_unique_string(&mut flags, "membership-changed");
+            skipped_deltas.push(json!({
+                "view": key,
+                "target": target_id,
+                "reason": "membership-changed",
+            }));
+            findings.push(json!({
+                "code": "compare-membership-changed",
+                "evidence": "measured",
+                "view": key,
+                "nodeId": target_id,
+                "affectedIds": [target_id],
+                "baselineMemberPartIds": base_member_ids,
+                "currentMemberPartIds": current_member_ids,
+                "note": "The target scope membership changed; per-target delta correspondence is uncertain and was skipped.",
+            }));
+            target_rows.insert(
+                target_id.clone(),
+                json!({
+                    "status": "skipped",
+                    "reason": "membership-changed",
+                    "kind": current_metric.get("kind").cloned().unwrap_or(Value::Null),
+                    "baselineMemberPartIds": base_member_ids,
+                    "currentMemberPartIds": current_member_ids,
+                }),
+            );
+            continue;
+        }
+        let counts = compare_counts(
+            base_row.get("counts"),
+            current_metric.get("counts"),
+        );
+        let surface = compare_surface(
+            base_row.get("surface"),
+            current_metric.get("surface"),
+        );
+        let baseline_visibility = json!({
+            "status": base_row.get("status").cloned().unwrap_or(Value::Null),
+            "visiblePixels": base_row.get("visiblePixels").cloned().unwrap_or(Value::Null),
+            "silhouettePixels": base_row.get("silhouettePixels").cloned().unwrap_or(Value::Null),
+            "visibilityRatio": base_row.get("visibilityRatio").cloned().unwrap_or(Value::Null),
+            "approximate": base_row.get("approximate").cloned().unwrap_or(Value::Null),
+        });
+        let current_visibility = current_target_visibility(&render_value, target_id);
+        let base_visible = base_row
+            .get("visiblePixels")
+            .and_then(Value::as_u64);
+        let current_visible = current_visibility
+            .get("visiblePixels")
+            .and_then(Value::as_u64);
+        let visible_delta = match (base_visible, current_visible) {
+            (Some(base), Some(current)) => Some(current as i128 - base as i128),
+            _ => None,
+        };
+        let base_ratio = base_row
+            .get("visibilityRatio")
+            .and_then(Value::as_f64);
+        let current_ratio = current_visibility
+            .get("visibilityRatio")
+            .and_then(Value::as_f64);
+        let ratio_delta = match (base_ratio, current_ratio) {
+            (Some(base), Some(current)) => Some(round_ratio(current - base)),
+            _ => None,
+        };
+        let change = match (visible_delta, current_visibility["status"].as_str()) {
+            (Some(delta), _) if delta < 0 => "loss",
+            (Some(delta), _) if delta > 0 => "gain",
+            (Some(_), Some("unmeasurable")) => "unmeasured",
+            (Some(_), _) => "none",
+            _ => "unmeasured",
+        };
+        if let Some(delta) = visible_delta {
+            if delta != 0 {
+                let code = if delta < 0 {
+                    "compare-visibility-loss"
+                } else {
+                    "compare-visibility-gain"
+                };
+                findings.push(json!({
+                    "code": code,
+                    "evidence": "measured",
+                    "view": key,
+                    "nodeId": target_id,
+                    "affectedIds": [target_id],
+                    "baselineVisiblePixels": base_visible,
+                    "currentVisiblePixels": current_visible,
+                    "delta": delta as i64,
+                    "baselineStatus": baseline_visibility["status"],
+                    "currentStatus": current_visibility["status"],
+                    "note": if delta < 0 {
+                        "Target visible pixels decreased under the stored fixed framing; inspect the occluder or geometry before any repair."
+                    } else {
+                        "Target visible pixels increased under the stored fixed framing; a numeric gain never proves visual improvement by itself."
+                    },
+                }));
+            }
+        }
+        let target_silhouette_iou = mask_iou(
+            base_row
+                .get("masks")
+                .and_then(|masks| masks.get("silhouette")),
+            current_masks
+                .and_then(|masks| masks.get("silhouette"))
+                .and_then(|silhouette| silhouette.get(target_id)),
+        );
+        if let Some(iou) = target_silhouette_iou.get("iou").and_then(Value::as_f64) {
+            if iou < 0.999999 {
+                findings.push(json!({
+                    "code": "compare-silhouette-change",
+                    "evidence": "measured",
+                    "view": key,
+                    "scope": "target",
+                    "nodeId": target_id,
+                    "affectedIds": [target_id],
+                    "baselinePixels": target_silhouette_iou["baselinePixels"],
+                    "currentPixels": target_silhouette_iou["currentPixels"],
+                    "intersection": target_silhouette_iou["intersection"],
+                    "union": target_silhouette_iou["union"],
+                    "iou": iou,
+                    "note": "Target silhouette mask changed under the stored fixed camera; inspect the paired view before treating this as an improvement.",
+                }));
+            }
+        }
+        let mapped_delta = surface["delta"]["mappedAreaFraction"].as_f64();
+        let mapped_face_delta = surface["delta"]["mappedFaceCount"].as_i64();
+        if surface["delta"]["mappedAreaFractionStatus"].as_str() == Some("measured")
+            && mapped_delta.is_some_and(|value| value < -0.000001)
+            || mapped_face_delta.is_some_and(|value| value < 0)
+        {
+            findings.push(json!({
+                "code": "compare-mapped-area-regression",
+                "evidence": "measured",
+                "view": key,
+                "nodeId": target_id,
+                "affectedIds": [target_id],
+                "baselineMappedAreaFraction": surface["baseline"]["mappedAreaFraction"],
+                "currentMappedAreaFraction": surface["current"]["mappedAreaFraction"],
+                "deltaMappedAreaFraction": surface["delta"]["mappedAreaFraction"],
+                "deltaMappedFaceCount": surface["delta"]["mappedFaceCount"],
+                "deltaFaceCount": surface["delta"]["faceCount"],
+                "note": "Mapped world surface area fraction or mapped face count decreased; a higher UV fraction cannot prove markings survived and geometry counts alone do not prove paint retention.",
+            }));
+        } else if surface["delta"]["mappedAreaFractionStatus"].as_str() == Some("measured")
+            && mapped_delta.is_some_and(|value| value > 0.000001)
+        {
+            findings.push(json!({
+                "code": "compare-mapped-area-increase",
+                "evidence": "measured",
+                "view": key,
+                "nodeId": target_id,
+                "affectedIds": [target_id],
+                "baselineMappedAreaFraction": surface["baseline"]["mappedAreaFraction"],
+                "currentMappedAreaFraction": surface["current"]["mappedAreaFraction"],
+                "deltaMappedAreaFraction": surface["delta"]["mappedAreaFraction"],
+                "deltaFaceCount": surface["delta"]["faceCount"],
+                "note": "Mapped world surface area fraction increased; a higher UV fraction cannot prove that markings survived or were painted correctly.",
+            }));
+        }
+        let normal_delta = surface["delta"]["normalMappedAreaFraction"].as_f64();
+        if surface["delta"]["normalMappedAreaFractionStatus"].as_str() == Some("measured")
+            && normal_delta.is_some_and(|value| value.abs() > 0.000001)
+        {
+            let regression = normal_delta.unwrap_or(0.0) < 0.0;
+            findings.push(json!({
+                "code": if regression {
+                    "compare-normal-mapped-area-regression"
+                } else {
+                    "compare-normal-mapped-area-increase"
+                },
+                "evidence": "measured",
+                "view": key,
+                "nodeId": target_id,
+                "affectedIds": [target_id],
+                "baselineNormalMappedAreaFraction": surface["baseline"]["normalMappedAreaFraction"],
+                "currentNormalMappedAreaFraction": surface["current"]["normalMappedAreaFraction"],
+                "deltaNormalMappedAreaFraction": surface["delta"]["normalMappedAreaFraction"],
+                "note": "Normal-mapped world surface area fraction is tracked independently from mapped UV area.",
+            }));
+        }
+        if let (Some(face_delta), Some(tri_delta)) = (
+            surface["delta"]["faceCount"].as_i64(),
+            counts["delta"]["triangleCount"].as_i64(),
+        ) {
+            if face_delta != 0 || tri_delta != 0 {
+                findings.push(json!({
+                    "code": "compare-count-change",
+                    "evidence": "measured",
+                    "view": key,
+                    "nodeId": target_id,
+                    "affectedIds": [target_id],
+                    "deltaFaceCount": face_delta,
+                    "deltaTriangleCount": tri_delta,
+                    "deltaPartCount": counts["delta"]["partCount"],
+                    "note": "Measured geometry counts changed; counts alone are not a quality or improvement claim.",
+                }));
+            }
+        }
+        let base_visible_mask = base_row
+            .get("masks")
+            .and_then(|masks| masks.get("visible"));
+        let current_visible_mask = current_masks
+            .and_then(|masks| masks.get("visible"))
+            .and_then(|visible| visible.get(target_id));
+        let coverage_constant = base_visible_mask
+            .and_then(Value::as_str)
+            .zip(current_visible_mask.and_then(Value::as_str))
+            .is_some_and(|(left, right)| left == right)
+            && base_visible.is_some_and(|value| value > 0)
+            && base_visible == current_visible;
+        let target_appearance = compare_appearance_scope(
+            base_app,
+            current_app,
+            Some(target_id),
+            coverage_constant,
+            lighting_changed,
+            lighting_unmeasured,
+        );
+        if target_appearance.get("status").and_then(Value::as_str) == Some("skipped") {
+            skipped_deltas.push(json!({
+                "view": key,
+                "target": target_id,
+                "reason": "appearance-coverage-changed",
+                "detail": target_appearance.get("reason").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        if target_appearance.get("status").and_then(Value::as_str) == Some("changed") {
+            findings.push(json!({
+                "code": "compare-appearance-change",
+                "evidence": "measured",
+                "view": key,
+                "scope": "target",
+                "nodeId": target_id,
+                "affectedIds": [target_id],
+                "baselineMeanRgb": target_appearance["baselineMeanRgb"],
+                "currentMeanRgb": target_appearance["currentMeanRgb"],
+                "deltaRgb": target_appearance["deltaRgb"],
+                "note": "Fixed-view mean color changed at constant visible coverage; verify markings visually and never infer visual improvement from the numeric delta alone.",
+            }));
+        }
+        target_rows.insert(
+            target_id.clone(),
+            json!({
+                "status": "compared",
+                "kind": current_metric.get("kind").cloned().unwrap_or(Value::Null),
+                "memberPartIds": current_member_ids,
+                "counts": counts,
+                "surface": surface,
+                "visibility": {
+                    "baseline": baseline_visibility,
+                    "current": current_visibility,
+                    "delta": {
+                        "visiblePixels": visible_delta.map(|value| value as i64),
+                        "visibilityRatio": ratio_delta,
+                    },
+                    "change": change,
+                },
+                "silhouetteIoU": target_silhouette_iou,
+                "appearance": target_appearance,
+            }),
+        );
+    }
+    let scope_membership_changed = membership_changed || !deleted_targets.is_empty();
+    let current_scope = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("scope"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let scope = if scope_membership_changed {
+        json!({
+            "status": "skipped",
+            "reason": "membership-changed",
+            "baselineTargetIds": view.get("scope").and_then(|scope| scope.get("targetIds")).cloned().unwrap_or(Value::Null),
+            "currentTargetIds": current_scope.get("targetIds").cloned().unwrap_or(Value::Null),
+            "deletedTargetIds": deleted_targets,
+        })
+    } else {
+        json!({
+            "status": "measured",
+            "counts": compare_counts(
+                view.get("scope").and_then(|scope| scope.get("counts")),
+                current_scope.get("counts"),
+            ),
+            "surface": compare_surface(
+                view.get("scope").and_then(|scope| scope.get("surface")),
+                current_scope.get("surface"),
+            ),
+        })
+    };
+    let base_scene_counts = view
+        .get("scene")
+        .and_then(|scene| scene.get("counts"))
+        .or_else(|| if view_index == 0 { fallback_scene_counts } else { None });
+    let base_scene_surface = view
+        .get("scene")
+        .and_then(|scene| scene.get("surface"))
+        .or_else(|| if view_index == 0 { fallback_scene_surface } else { None });
+    let current_scene_counts = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("scene"))
+        .and_then(|scene| scene.get("counts"));
+    let current_scene_surface = render_value
+        .get("baselineMetrics")
+        .and_then(|value| value.get("scene"))
+        .and_then(|scene| scene.get("surface"));
+    let scene = json!({
+        "counts": compare_counts(base_scene_counts, current_scene_counts),
+        "surface": compare_surface(base_scene_surface, current_scene_surface),
+    });
+    // Surface findings are only explicit at target scope above; add a scope/
+    // scene-level surface regression finding once for the whole scene when
+    // no target carried the change (for example a deleted or extra part).
+    let scene_counts = &scene["counts"];
+    let scene_surface = &scene["surface"];
+    if target_ids.is_empty() {
+        if let (Some(face_delta), Some(tri_delta)) = (
+            scene_surface["delta"]["faceCount"].as_i64(),
+            scene_counts["delta"]["triangleCount"].as_i64(),
+        ) {
+            if face_delta != 0 || tri_delta != 0 {
+                findings.push(json!({
+                    "code": "compare-count-change",
+                    "evidence": "measured",
+                    "view": key,
+                    "scope": "scene",
+                    "affectedIds": [],
+                    "deltaFaceCount": face_delta,
+                    "deltaTriangleCount": tri_delta,
+                    "note": "Measured scene geometry counts changed; counts alone are not a quality or improvement claim.",
+                }));
+            }
+        }
+    }
+    let status = if !deleted_targets.is_empty() || membership_changed {
+        "partial"
+    } else {
+        "compared"
+    };
+    if !deleted_targets.is_empty() {
+        push_unique_string(&mut flags, "target-deleted");
+    }
+    let mut view_flags = flags.iter().map(|flag| json!(flag)).collect::<Vec<_>>();
+    if view_flags.is_empty() {
+        view_flags = Vec::new();
+    }
+    Ok(json!({
+        "key": key,
+        "baselineId": baseline_id,
+        "camera": view.get("camera").cloned().unwrap_or(Value::Null),
+        "pose": pose,
+        "poseStatus": "same",
+        "viewport": viewport,
+        "status": status,
+        "cameraMatricesReused": true,
+        "silhouetteIoU": scene_iou,
+        "appearance": {
+            "lighting": {
+                "changed": lighting_changed,
+                "unmeasured": lighting_unmeasured,
+                "baseline": base_lighting,
+                "current": current_lighting,
+            },
+            "confounded": lighting_changed,
+            "scene": scene_appearance,
+            "targets": target_rows.iter().filter_map(|(id, row)| {
+                row.get("appearance").map(|appearance| (id.clone(), appearance.clone()))
+            }).collect::<Map<String, Value>>(),
+        },
+        "scene": scene,
+        "scope": scope,
+        "targets": Value::Object(target_rows),
+        "missingTargetIds": missing_targets,
+        "deletedTargetIds": deleted_targets,
+        "flags": view_flags,
+        "skippedDeltas": skipped_deltas,
+        "findings": findings,
+    }))
+}
+
+fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views: Vec<Value>) -> Value {
+    let baseline_id = snapshot
+        .get("baselineId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut flags: Vec<String> = Vec::new();
+    let mut findings: Vec<Value> = Vec::new();
+    let mut skipped_deltas: Vec<Value> = Vec::new();
+    let mut views_compared = 0u64;
+    let mut views_skipped = 0u64;
+    let mut targets_compared = 0u64;
+    let mut targets_skipped = 0u64;
+    let mut visibility_loss_count = 0u64;
+    let mut visibility_gain_count = 0u64;
+    let mut appearance_changed_count = 0u64;
+    let mut appearance_confounded = false;
+    let mut silhouette_values: Vec<f64> = Vec::new();
+    let mut scene_comparison: Option<Value> = None;
+    let mut scope_comparison: Option<Value> = None;
+    for view in &views {
+        let status = view.get("status").and_then(Value::as_str).unwrap_or("");
+        if status == "skipped" {
+            views_skipped += 1;
+            if let Some(iou) = view
+                .get("silhouetteIoU")
+                .and_then(|value| value.get("iou"))
+                .and_then(Value::as_f64)
+            {
+                silhouette_values.push(iou);
+            }
+        } else {
+            views_compared += 1;
+            if scene_comparison.is_none() {
+                scene_comparison = view.get("scene").cloned();
+                scope_comparison = view.get("scope").cloned();
+            }
+            if let Some(iou) = view
+                .get("silhouetteIoU")
+                .and_then(|value| value.get("iou"))
+                .and_then(Value::as_f64)
+            {
+                silhouette_values.push(iou);
+            }
+            if let Some(targets) = view.get("targets").and_then(Value::as_object) {
+                for (id, row) in targets {
+                    match row.get("status").and_then(Value::as_str) {
+                        Some("compared") => {
+                            targets_compared += 1;
+                            match row["visibility"]["change"].as_str() {
+                                Some("loss") => visibility_loss_count += 1,
+                                Some("gain") => visibility_gain_count += 1,
+                                _ => {}
+                            }
+                            if row["appearance"]["status"].as_str() == Some("changed") {
+                                appearance_changed_count += 1;
+                            }
+                            if row["appearance"]["confounded"].as_bool() == Some(true) {
+                                appearance_confounded = true;
+                            }
+                        }
+                        _ => {
+                            targets_skipped += 1;
+                            let _ = id;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(view_flags) = view.get("flags").and_then(Value::as_array) {
+            for flag in view_flags.iter().filter_map(Value::as_str) {
+                push_unique_string(&mut flags, flag);
+            }
+        }
+        if let Some(view_findings) = view.get("findings").and_then(Value::as_array) {
+            findings.extend(view_findings.iter().cloned());
+        }
+        if let Some(view_skipped) = view.get("skippedDeltas").and_then(Value::as_array) {
+            skipped_deltas.extend(view_skipped.iter().cloned());
+        }
+        if view["appearance"]["confounded"].as_bool() == Some(true) {
+            appearance_confounded = true;
+        }
+    }
+    let mean_iou = if silhouette_values.is_empty() {
+        Value::Null
+    } else {
+        json!(round_ratio(
+            silhouette_values.iter().sum::<f64>() / silhouette_values.len() as f64
+        ))
+    };
+    let status = if views_skipped > 0 || !skipped_deltas.is_empty() || appearance_confounded {
+        "partial"
+    } else {
+        "complete"
+    };
+    let mut caveats = vec![
+        json!("Comparison reuses stored fixed camera matrices without auto-fitting; skipped deltas where cameras, poses, targets or membership were uncertain."),
+        json!("Silhouette IoU comes from bit-packed masks at the captured sample size; visibility counts are pixel-center samples."),
+        json!("Mapped world surface area fractions are area ratios only; a higher UV fraction cannot prove markings survived."),
+        json!("Appearance compares fixed-view mean visible RGB at constant coverage; lighting changes are reported as confounders."),
+        json!("Numeric deltas (silhouette, visibility, counts, area, color) never prove visual improvement; inspect paired images or render previews."),
+    ];
+    if appearance_confounded {
+        caveats.push(json!("Lighting changed between capture and comparison, so color differences are confounded."));
+    }
+    let mut summary = Map::new();
+    summary.insert("viewsTotal".to_owned(), json!(views.len()));
+    summary.insert("viewsCompared".to_owned(), json!(views_compared));
+    summary.insert("viewsSkipped".to_owned(), json!(views_skipped));
+    summary.insert("meanSilhouetteIoU".to_owned(), mean_iou);
+    summary.insert("targetsCompared".to_owned(), json!(targets_compared));
+    summary.insert("targetsSkipped".to_owned(), json!(targets_skipped));
+    summary.insert("visibilityLossCount".to_owned(), json!(visibility_loss_count));
+    summary.insert("visibilityGainCount".to_owned(), json!(visibility_gain_count));
+    summary.insert("appearanceChangedCount".to_owned(), json!(appearance_changed_count));
+    summary.insert("lightingConfounded".to_owned(), json!(appearance_confounded));
+    summary.insert("skippedDeltas".to_owned(), json!(skipped_deltas.len()));
+    summary.insert("flags".to_owned(), json!(flags));
+    json!({
+        "kind": "model-baseline-comparison",
+        "requested": true,
+        "baselineId": baseline_id,
+        "baselineRevision": snapshot.get("revision").cloned().unwrap_or(Value::Null),
+        "currentRevision": current_revision,
+        "generation": snapshot.get("generation").cloned().unwrap_or(Value::Null),
+        "readOnly": true,
+        "status": status,
+        "summary": Value::Object(summary),
+        "baseline": {
+            "scope": snapshot.get("scope").cloned().unwrap_or(Value::Null),
+            "targets": snapshot.get("targets").cloned().unwrap_or(Value::Null),
+            "counts": snapshot.get("counts").cloned().unwrap_or(Value::Null),
+            "surface": snapshot.get("surface").cloned().unwrap_or(Value::Null),
+        },
+        "scene": scene_comparison.unwrap_or_else(|| json!({
+            "counts": { "status": "unmeasured", "reason": "no-comparable-view" },
+            "surface": { "status": "unmeasured", "reason": "no-comparable-view" },
+        })),
+        "scope": scope_comparison.unwrap_or(Value::Null),
+        "views": Value::Array(views),
+        "flags": flags,
+        "skippedDeltas": skipped_deltas,
+        "findings": findings,
+        "caveats": caveats,
+    })
+}
+
 #[derive(Debug, Clone)]
 struct SummaryCoverage {
     spatial_measured: u64,
@@ -2751,6 +4269,9 @@ struct SummaryCoverage {
     focus_count: u64,
     focus_spatial_measured: u64,
     focus_partial_count: u64,
+    comparison_requested: bool,
+    comparison_partial: bool,
+    comparison_skipped_deltas: u64,
 }
 
 impl SummaryCoverage {
@@ -2806,6 +4327,16 @@ impl SummaryCoverage {
                 }),
             );
         }
+        if self.comparison_requested {
+            map.insert(
+                "comparison".to_owned(),
+                json!(status(self.comparison_partial)),
+            );
+            map.insert(
+                "comparisonSkippedDeltas".to_owned(),
+                json!(self.comparison_skipped_deltas),
+            );
+        }
         if !reasons.is_empty() {
             map.insert("reasons".to_owned(), json!(reasons));
         }
@@ -2859,6 +4390,20 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
                 .is_some_and(|reasons| !reasons.is_empty())
         })
         .count() as u64;
+    let comparison = &review["baselineComparison"];
+    let comparison_requested = comparison
+        .get("requested")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let comparison_partial = comparison
+        .get("status")
+        .and_then(Value::as_str)
+        == Some("partial");
+    let comparison_skipped_deltas = comparison
+        .get("skippedDeltas")
+        .and_then(Value::as_array)
+        .map(|entries| entries.len() as u64)
+        .unwrap_or(0);
     SummaryCoverage {
         spatial_measured,
         spatial_total,
@@ -2876,6 +4421,9 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
         focus_count,
         focus_spatial_measured,
         focus_partial_count,
+        comparison_requested,
+        comparison_partial,
+        comparison_skipped_deltas,
     }
 }
 
@@ -3105,6 +4653,12 @@ fn summarize_limitations(
                 .to_owned(),
         );
     }
+    if coverage.comparison_requested {
+        limitations.push(
+            "baseline comparison reuses stored fixed camera matrices without auto-fitting; skipped deltas where cameras, poses, targets or membership are uncertain; silhouette IoU uses bit-packed masks at the captured sample size; mapped and normal-mapped area fractions are ratios only and a higher UV fraction cannot prove markings survived; fixed-view mean color is confounded by lighting changes; numeric deltas never prove visual improvement"
+                .to_owned(),
+        );
+    }
     if review["facts"]["targetComparison"]["status"].as_str()
         == Some("incomplete")
     {
@@ -3185,6 +4739,27 @@ fn summarize_findings(
                 &mut collapsed,
                 format!("target:{axis}"),
                 finding,
+            );
+        }
+    }
+
+    // 1b. Fixed-framing baseline comparison findings (ranked with measured
+    // facts; no defect or improvement claim is inferred from a delta).
+    if let Some(comparison_findings) = review["baselineComparison"]["findings"].as_array() {
+        for finding in comparison_findings {
+            let code = finding.get("code").and_then(Value::as_str).unwrap_or("compare");
+            let view = finding.get("view").and_then(Value::as_str).unwrap_or("");
+            let target = finding
+                .get("nodeId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let key = format!("comparison:{code}:{view}:{target}");
+            push_summary_finding(
+                &mut findings,
+                &mut seen,
+                &mut collapsed,
+                key,
+                finding.clone(),
             );
         }
     }
@@ -3762,6 +5337,51 @@ fn summarize_next_calls(
                     );
                 }
             }
+            "compare-visibility-loss" | "compare-visibility-gain"
+            | "compare-appearance-change" | "compare-silhouette-change"
+            | "compare-count-change" | "compare-mapped-area-regression"
+            | "compare-mapped-area-increase"
+            | "compare-normal-mapped-area-regression"
+            | "compare-normal-mapped-area-increase" => {
+                if let Some(id) = finding
+                    .get("nodeId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| finding_affected_ids(finding).into_iter().next())
+                {
+                    push_next_call(
+                        &mut calls,
+                        &mut seen,
+                        json!({
+                            "tool": "inspect_object",
+                            "arguments": { "nodeId": id, "baseRevision": revision }
+                        }),
+                    );
+                } else {
+                    push_next_call(
+                        &mut calls,
+                        &mut seen,
+                        json!({
+                            "tool": "review_model",
+                            "arguments": { "baseRevision": revision, "includePreview": true }
+                        }),
+                    );
+                }
+            }
+            "compare-camera-missing" | "compare-camera-changed"
+            | "compare-pose-incompatible" | "compare-target-deleted"
+            | "compare-membership-changed" | "compare-lighting-confounded"
+            | "compare-camera-matrices-mismatch"
+            | "compare-view-unavailable" => {
+                push_next_call(
+                    &mut calls,
+                    &mut seen,
+                    json!({
+                        "tool": "review_model",
+                        "arguments": { "baseRevision": revision, "includePreview": true }
+                    }),
+                );
+            }
             "aabb-overlap" | "near-gap" | "possible-isolation"
             | "detail-overhang" | "detail-gap" | "near-coplanar-pair"
             | "possible-enclosure" => {
@@ -4043,6 +5663,66 @@ fn summarize_baseline(review: &Value) -> Option<Value> {
     }))
 }
 
+fn summarize_comparison(review: &Value) -> Option<Value> {
+    let comparison = review.get("baselineComparison")?;
+    if comparison.get("requested").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let summary = &comparison["summary"];
+    let scene = &comparison["scene"];
+    let counts_delta = &scene["counts"]["delta"];
+    let surface_delta = &scene["surface"]["delta"];
+    let mut counts = Map::new();
+    for field in [
+        "faceCount",
+        "triangleCount",
+        "partCount",
+        "mappedFaceCount",
+        "normalMappedFaceCount",
+    ] {
+        counts.insert(field.to_owned(), counts_delta[field].clone());
+    }
+    let mut surface = Map::new();
+    for field in [
+        "measuredArea",
+        "mappedArea",
+        "mappedAreaFraction",
+        "mappedAreaFractionStatus",
+        "mappedAreaFractionUnmeasured",
+        "normalMappedArea",
+        "normalMappedAreaFraction",
+        "normalMappedAreaFractionStatus",
+        "normalMappedAreaFractionUnmeasured",
+    ] {
+        surface.insert(field.to_owned(), surface_delta[field].clone());
+    }
+    Some(json!({
+        "baselineId": comparison["baselineId"],
+        "status": comparison["status"],
+        "views": {
+            "total": summary["viewsTotal"],
+            "compared": summary["viewsCompared"],
+            "skipped": summary["viewsSkipped"],
+        },
+        "meanSilhouetteIoU": summary["meanSilhouetteIoU"],
+        "countsDelta": Value::Object(counts),
+        "surfaceDelta": Value::Object(surface),
+        "visibility": {
+            "loss": summary["visibilityLossCount"],
+            "gain": summary["visibilityGainCount"],
+        },
+        "appearance": {
+            "changed": summary["appearanceChangedCount"],
+            "lightingConfounded": summary["lightingConfounded"],
+        },
+        "targetsCompared": summary["targetsCompared"],
+        "targetsSkipped": summary["targetsSkipped"],
+        "skippedDeltas": summary["skippedDeltas"],
+        "flags": comparison["flags"],
+        "note": "Numeric deltas never prove visual improvement; inspect paired views or render a preview.",
+    }))
+}
+
 fn build_summary_value(
     revision: u64,
     coverage: &SummaryCoverage,
@@ -4057,6 +5737,7 @@ fn build_summary_value(
     total_visibility_rows: usize,
     next_calls: &[Value],
     baseline: Option<&Value>,
+    comparison: Option<&Value>,
 ) -> Value {
     let mut map = Map::new();
     map.insert("revision".to_owned(), json!(revision));
@@ -4094,6 +5775,9 @@ fn build_summary_value(
     if let Some(baseline) = baseline {
         map.insert("baseline".to_owned(), baseline.clone());
     }
+    if let Some(comparison) = comparison {
+        map.insert("comparison".to_owned(), comparison.clone());
+    }
     map.insert("next".to_owned(), Value::Array(next_calls.to_vec()));
     Value::Object(map)
 }
@@ -4115,6 +5799,7 @@ fn bounded_review_text(
     let focus_rows = summarize_focus_rows(review);
     let visibility_rows = summarize_visibility_rows(review);
     let baseline_summary = summarize_baseline(review);
+    let comparison_summary = summarize_comparison(review);
     let total_findings = findings.len();
     let total_focus = focus_rows.len();
     let total_visibility = visibility_rows.len();
@@ -4144,6 +5829,7 @@ fn bounded_review_text(
             total_visibility,
             &next_calls,
             baseline_summary.as_ref(),
+            comparison_summary.as_ref(),
         );
         let text = compact_json(&summary);
         if text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -4163,7 +5849,7 @@ fn bounded_review_text(
             break;
         }
         if kept_findings == 0 && kept_focus == 0 && kept_visibility == 0 {
-            let fallback = json!({
+            let mut fallback = json!({
                 "revision": revision,
                 "coverage": coverage.value(&incomplete),
                 "incomplete": incomplete.clone(),
@@ -4174,6 +5860,9 @@ fn bounded_review_text(
                 "omittedVisibility": total_visibility,
                 "next": [{ "tool": "inspect_scene", "arguments": { "query": { "kind": "summary" } } }]
             });
+            if let Some(comparison) = &comparison_summary {
+                fallback["comparison"] = comparison.clone();
+            }
             let fallback_text = compact_json(&fallback);
             best = Some(if fallback_text.len() <= MAX_REVIEW_TEXT_BYTES {
                 fallback_text
@@ -4288,6 +5977,29 @@ async fn execute_review(
         let now = guard.now_ms();
         guard.observe_generation(generation, now);
     }
+    // Baseline comparison handle lookup happens once, scoped to the editor
+    // session, grant and project generation. Unknown, stale, expired,
+    // evicted, replaced or revoked handles reject with fresh-capture
+    // guidance; arbitrary historical revisions are never accepted instead.
+    let compare_snapshot = if let Some(handle) = &request.compare_to {
+        let Some(generation) = &generation else {
+            return Err(tool_error(
+                "unknown-baseline",
+                &format!(
+                    "Baseline handle {handle} cannot be compared because the summary reported no project generation. {BASELINE_GUIDANCE}"
+                ),
+            ));
+        };
+        let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+        match guard.lookup(generation, handle) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                return Err(tool_error(error.code(), &error.message(handle)));
+            }
+        }
+    } else {
+        None
+    };
 
     // 1b. Optional visibility checks: one native ID pass per distinct
     // view/pose, pinned to the same baseRevision. All occluders stay present
@@ -5688,6 +7400,40 @@ async fn execute_review(
     }
     actions.truncate(MAX_SUGGESTED_ACTIONS);
 
+    // Fixed-framing baseline comparison (2uz.4): each stored view is
+    // re-rendered through the stored fixed matrices without auto-fitting.
+    // Missing cameras, incompatible poses, deleted targets and changed
+    // membership are flagged and affected deltas are skipped, never zeroed.
+    let baseline_comparison = if let (Some(handle), Some(snapshot)) =
+        (&request.compare_to, &compare_snapshot)
+    {
+        let stored_views = snapshot
+            .get("views")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let fallback_counts = snapshot.get("counts");
+        let fallback_surface = snapshot.get("surface");
+        let mut views = Vec::with_capacity(stored_views.len());
+        for (index, view) in stored_views.iter().enumerate() {
+            views.push(
+                compare_baseline_view(
+                    transport,
+                    pinned,
+                    handle,
+                    index,
+                    view,
+                    fallback_counts,
+                    fallback_surface,
+                )
+                .await?,
+            );
+        }
+        Some(aggregate_baseline_comparison(snapshot, pinned, views))
+    } else {
+        None
+    };
+
     // Optional preview at the same pinned revision.
     let (preview_value, preview_png) = if request.include_preview {
         let mut preview_arguments = Map::new();
@@ -5860,6 +7606,14 @@ async fn execute_review(
             facts.insert("focus".to_owned(), focus.clone());
         }
     }
+    if let Some(comparison) = baseline_comparison {
+        if let Some(object) = review.as_object_mut() {
+            object.insert(
+                "baselineComparison".to_owned(),
+                comparison,
+            );
+        }
+    }
 
     let text = bounded_review_text(&review, pinned, preview_png.is_some());
     let mut result = CallToolResult::structured(review);
@@ -5930,6 +7684,7 @@ pub(crate) async fn review_model_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
     use crate::{SceneServer, SceneTransportError, TransportFuture};
     use std::collections::VecDeque;
     use std::path::PathBuf;
@@ -7869,6 +9624,149 @@ mod tests {
         response
     }
 
+    fn patch_baseline_count_and_surface_slots(
+        reply: &mut Value,
+        mut patch: impl FnMut(&mut Value),
+    ) {
+        patch(&mut reply["baselineMetrics"]["targets"]["window"]["counts"]);
+        patch(&mut reply["baselineMetrics"]["targets"]["window"]["surface"]);
+        patch(&mut reply["baselineMetrics"]["scope"]["counts"]);
+        patch(&mut reply["baselineMetrics"]["scope"]["surface"]);
+        patch(&mut reply["baselineMetrics"]["scene"]["counts"]);
+        patch(&mut reply["baselineMetrics"]["scene"]["surface"]);
+    }
+
+    fn assign_baseline_surface_slots(reply: &mut Value, surface: &Value) {
+        reply["baselineMetrics"]["targets"]["window"]["surface"] = surface.clone();
+        reply["baselineMetrics"]["scope"]["surface"] = surface.clone();
+        reply["baselineMetrics"]["scene"]["surface"] = surface.clone();
+    }
+
+    fn compare_mask(prefix_bytes: usize) -> String {
+        let mut bytes = vec![0u8; 2048];
+        for byte in bytes.iter_mut().take(prefix_bytes.min(2048)) {
+            *byte = 0xff;
+        }
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn compare_lighting() -> Value {
+        json!({
+            "background": "transparent",
+            "ditheredLighting": true,
+            "antialias": false,
+            "outline": false,
+            "glow": false,
+            "grain": null,
+            "directionSpace": "world",
+            "ambient": null,
+            "directional": null,
+            "pointLights": [],
+        })
+    }
+
+    fn compare_capture_reply_for(targets: &[(&str, u64, u64, Option<f64>, bool)]) -> Value {
+        let mut reply = baseline_reply(7, targets, true);
+        let mask = compare_mask(256);
+        reply["visiblePixels"]["masks"]["scene"] = json!(mask);
+        for (id, _, _, _, _) in targets {
+            reply["visiblePixels"]["masks"]["visible"][*id] = json!(mask);
+            reply["visiblePixels"]["masks"]["silhouette"][*id] = json!(mask);
+        }
+        reply["rasterPivot"] = json!({ "x": 0.0, "y": 0.0, "z": 0.0 });
+        reply["rasterAngleDegrees"] = json!(0.0);
+        let mut appearance_targets = Map::new();
+        for (id, _, _, _, _) in targets {
+            appearance_targets.insert(
+                (*id).to_owned(),
+                json!({ "visiblePixels": 100, "meanRgb": [120.0, 80.0, 40.0] }),
+            );
+        }
+        reply["appearance"] = json!({
+            "lighting": compare_lighting(),
+            "scene": { "visiblePixels": 100, "meanRgb": [120.0, 80.0, 40.0] },
+            "targets": Value::Object(appearance_targets),
+            "caveats": [],
+        });
+        reply
+    }
+
+    fn compare_capture_reply() -> Value {
+        compare_capture_reply_for(&[("window", 100, 120, Some(0.833333), false)])
+    }
+
+    fn two_base_scripts() -> Vec<(Value, Value)> {
+        let mut script = base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        );
+        script.extend(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        script
+    }
+
+    async fn capture_and_compare(
+        capture_reply: Value,
+        compare_replies: Vec<Value>,
+    ) -> (CallToolResult, Arc<MockTransport>) {
+        let mut transport = MockTransport::with_script(two_base_scripts());
+        let mut replies = vec![capture_reply.clone(), capture_reply];
+        replies.extend(compare_replies);
+        transport.render_replies = Mutex::new(replies.into());
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let captured = review_model_value(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "visibilityChecks": [{"cameraId": "front-camera", "targetIds": ["window"]}]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await;
+        assert_eq!(
+            captured.is_error,
+            Some(false),
+            "capture failed: {:?}",
+            structured(&captured)
+        );
+        let handle = structured(&captured)["baseline"]["baselineId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let compared = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": handle})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        (compared, transport)
+    }
+
+    fn parse_summary(result: &CallToolResult) -> Value {
+        let texts = text_blocks(result);
+        assert_eq!(texts.len(), 1);
+        assert!(
+            texts[0].len() <= MAX_REVIEW_TEXT_BYTES,
+            "summary {} bytes",
+            texts[0].len()
+        );
+        serde_json::from_str(&texts[0]).expect("bounded summary JSON")
+    }
+
     #[test]
     fn baseline_cache_bounds_ttl_eviction_and_lifecycle_reasons() {
         let now = Arc::new(Mutex::new(0u64));
@@ -8925,6 +10823,729 @@ mod tests {
             structured(&result)["message"],
             "review_model focusIds/detailPairs must name stored part ids; \"group-root\" is not a part."
         );
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn compare_identical_baseline_reports_no_change_and_reuses_fixed_matrices() {
+        let (result, transport) = capture_and_compare(
+            compare_capture_reply(),
+            vec![compare_capture_reply()],
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let value = structured(&result);
+        let comparison = &value["baselineComparison"];
+        assert_eq!(comparison["requested"], true);
+        assert_eq!(comparison["readOnly"], true);
+        assert_eq!(comparison["status"], "complete");
+        let view = &comparison["views"][0];
+        assert_eq!(view["status"], "compared");
+        assert_eq!(view["cameraMatricesReused"], true);
+        assert_eq!(view["silhouetteIoU"]["iou"], 1.0);
+        assert_eq!(view["scene"]["counts"]["delta"]["faceCount"], 0);
+        assert_eq!(view["scene"]["counts"]["delta"]["triangleCount"], 0);
+        assert_eq!(view["scene"]["surface"]["delta"]["mappedAreaFraction"], 0.0);
+        assert_eq!(
+            view["scene"]["surface"]["delta"]["normalMappedAreaFraction"],
+            0.0
+        );
+        let target = &view["targets"]["window"];
+        assert_eq!(target["status"], "compared");
+        assert_eq!(target["visibility"]["change"], "none");
+        assert_eq!(target["appearance"]["status"], "unchanged");
+        assert_eq!(view["findings"].as_array().unwrap().len(), 0);
+        assert_eq!(comparison["findings"].as_array().unwrap().len(), 0);
+        let summary = parse_summary(&result);
+        assert_eq!(summary["comparison"]["status"], "complete");
+        assert_eq!(summary["comparison"]["meanSilhouetteIoU"], 1.0);
+        assert_eq!(summary["comparison"]["countsDelta"]["faceCount"], 0);
+        assert_eq!(summary["comparison"]["surfaceDelta"]["mappedAreaFraction"], 0.0);
+        assert!(!summary["next"].as_array().unwrap().is_empty());
+        let renders = transport.renders.lock().unwrap();
+        assert_eq!(renders.len(), 3);
+        let request = &renders[2];
+        assert_eq!(request["baseRevision"], 7);
+        assert_eq!(request["width"], 128);
+        assert_eq!(request["height"], 128);
+        assert_eq!(request["visiblePixelMasks"], true);
+        assert_eq!(request["visiblePixelTargets"], json!(["window"]));
+        let stored = &request["storedCamera"];
+        assert_eq!(stored["viewMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(stored["projectionMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(stored["angleDegrees"], 0.0);
+        assert_eq!(stored["pivot"], json!({"x": 0.0, "y": 0.0, "z": 0.0}));
+        assert_eq!(stored["cameraId"], "front-camera");
+        assert_eq!(stored["tolerateMissingTargets"], true);
+        drop(renders);
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn compare_occluded_repainted_and_corrected_variants_report_changes() {
+        // Deliberate occluder: visibility loss at the stored fixed framing.
+        let mut occluded = compare_capture_reply();
+        occluded["visiblePixels"]["visibility"]["window"]["visiblePixels"] = json!(0);
+        occluded["visiblePixels"]["visibility"]["window"]["visibilityRatio"] = json!(0.0);
+        occluded["visiblePixels"]["visibility"]["window"]["status"] = json!("occluded");
+        occluded["visiblePixels"]["counts"]["window"] = json!(0);
+        occluded["visiblePixels"]["masks"]["visible"]["window"] = json!(compare_mask(0));
+        occluded["appearance"]["targets"]["window"]["visiblePixels"] = json!(0);
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![occluded],
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let comparison = &structured(&result)["baselineComparison"];
+        let target = &comparison["views"][0]["targets"]["window"];
+        assert_eq!(target["visibility"]["change"], "loss");
+        assert_eq!(target["visibility"]["delta"]["visiblePixels"], -100);
+        assert_eq!(target["visibility"]["current"]["status"], "occluded");
+        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["code"] == "compare-visibility-loss"
+                && finding["nodeId"] == "window"
+                && finding["delta"] == -100
+        }));
+        let summary = parse_summary(&result);
+        assert_eq!(summary["comparison"]["visibility"]["loss"], 1);
+        assert!(summary["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["code"] == "compare-visibility-loss"
+        }));
+
+        // Repaint: fixed-view color changes at constant coverage.
+        let mut repainted = compare_capture_reply();
+        repainted["appearance"]["scene"]["meanRgb"] = json!([220.0, 80.0, 40.0]);
+        repainted["appearance"]["targets"]["window"]["meanRgb"] = json!([220.0, 80.0, 40.0]);
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![repainted],
+        )
+        .await;
+        let comparison = &structured(&result)["baselineComparison"];
+        let target = &comparison["views"][0]["targets"]["window"];
+        assert_eq!(target["appearance"]["status"], "changed");
+        assert_eq!(target["appearance"]["deltaRgb"], json!([100.0, 0.0, 0.0]));
+        assert_eq!(target["appearance"]["confounded"], false);
+        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["code"] == "compare-appearance-change"
+                && finding["deltaRgb"] == json!([100.0, 0.0, 0.0])
+        }));
+        let summary = parse_summary(&result);
+        assert!(summary["comparison"]["appearance"]["changed"].as_u64().unwrap() >= 1);
+
+        // Corrected variant: visibility restored without claiming improvement.
+        let mut corrected = compare_capture_reply();
+        corrected["visiblePixels"]["visibility"]["window"]["visiblePixels"] = json!(120);
+        corrected["visiblePixels"]["visibility"]["window"]["visibilityRatio"] = json!(1.0);
+        corrected["visiblePixels"]["visibility"]["window"]["status"] = json!("visible");
+        corrected["visiblePixels"]["counts"]["window"] = json!(120);
+        corrected["visiblePixels"]["masks"]["scene"] = json!(compare_mask(512));
+        corrected["visiblePixels"]["masks"]["visible"]["window"] = json!(compare_mask(512));
+        corrected["visiblePixels"]["masks"]["silhouette"]["window"] = json!(compare_mask(512));
+        corrected["appearance"]["targets"]["window"]["visiblePixels"] = json!(120);
+        let mut baseline_occluded = compare_capture_reply();
+        baseline_occluded["visiblePixels"]["visibility"]["window"]["visiblePixels"] = json!(20);
+        baseline_occluded["visiblePixels"]["visibility"]["window"]["visibilityRatio"] = json!(0.166667);
+        baseline_occluded["visiblePixels"]["counts"]["window"] = json!(20);
+        let (result, _) = capture_and_compare(baseline_occluded, vec![corrected]).await;
+        let comparison = &structured(&result)["baselineComparison"];
+        let target = &comparison["views"][0]["targets"]["window"];
+        assert_eq!(target["visibility"]["change"], "gain");
+        assert_eq!(target["visibility"]["delta"]["visiblePixels"], 100);
+        assert_eq!(comparison["views"][0]["silhouetteIoU"]["iou"], 0.5);
+        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["code"] == "compare-visibility-gain"
+                && finding["note"].as_str().unwrap().contains("never proves visual improvement")
+        }));
+        let summary = parse_summary(&result);
+        assert_eq!(summary["comparison"]["visibility"]["gain"], 1);
+    }
+
+    #[tokio::test]
+    async fn compare_lost_uvs_while_face_count_rises_and_tracks_normal_mapped_area() {
+        let mut lost_uv = compare_capture_reply();
+        patch_baseline_count_and_surface_slots(&mut lost_uv, |container| {
+            container["faceCount"] = json!(18);
+            container["triangleCount"] = json!(36);
+            container["mappedFaceCount"] = json!(0);
+            container["normalMappedFaceCount"] = json!(0);
+        });
+        let lost_uv_surface = json!({
+            "unit": "square-meters",
+            "measuredArea": 24.0,
+            "mappedArea": 0.0,
+            "mappedAreaFraction": 0.0,
+            "normalMappedArea": 0.0,
+            "normalMappedAreaFraction": 0.0,
+            "faceCount": 18,
+            "mappedFaceCount": 0,
+            "paintableFaceCount": 2,
+            "normalMappedFaceCount": 0,
+            "unmeasuredReason": null,
+        });
+        assign_baseline_surface_slots(&mut lost_uv, &lost_uv_surface);
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![lost_uv],
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let comparison = &structured(&result)["baselineComparison"];
+        let target = &comparison["views"][0]["targets"]["window"];
+        assert_eq!(target["counts"]["delta"]["faceCount"], 12);
+        assert_eq!(target["counts"]["delta"]["triangleCount"], 24);
+        assert_eq!(
+            target["surface"]["delta"]["mappedAreaFractionStatus"],
+            "measured"
+        );
+        assert_eq!(target["surface"]["delta"]["mappedAreaFraction"], -0.25);
+        assert_eq!(target["surface"]["delta"]["mappedFaceCount"], -1);
+        assert_eq!(
+            target["surface"]["delta"]["normalMappedAreaFraction"],
+            -0.125
+        );
+        let findings = comparison["findings"].as_array().unwrap();
+        assert!(findings.iter().any(|finding| {
+            finding["code"] == "compare-mapped-area-regression"
+                && finding["deltaFaceCount"] == 12
+                && finding["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("higher UV fraction cannot prove markings survived")
+        }));
+        assert!(findings.iter().any(|finding| {
+            finding["code"] == "compare-normal-mapped-area-regression"
+                && finding["deltaNormalMappedAreaFraction"] == -0.125
+        }));
+        assert!(findings.iter().any(|finding| {
+            finding["code"] == "compare-count-change"
+                && finding["deltaFaceCount"] == 12
+        }));
+        let summary = parse_summary(&result);
+        assert_eq!(
+            summary["comparison"]["surfaceDelta"]["mappedAreaFraction"],
+            -0.25
+        );
+        assert_eq!(
+            summary["comparison"]["surfaceDelta"]["normalMappedAreaFraction"],
+            -0.125
+        );
+
+        // Normal-mapped area tracked independently: mapped UV fraction is
+        // unchanged while the normal-mapped fraction drops to zero.
+        let mut normal_lost = compare_capture_reply();
+        patch_baseline_count_and_surface_slots(&mut normal_lost, |container| {
+            container["normalMappedFaceCount"] = json!(0);
+        });
+        patch_baseline_count_and_surface_slots(&mut normal_lost, |container| {
+            if container.get("normalMappedArea").is_some() {
+                container["normalMappedArea"] = json!(0.0);
+                container["normalMappedAreaFraction"] = json!(0.0);
+                container["normalMappedFaceCount"] = json!(0);
+            }
+        });
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![normal_lost],
+        )
+        .await;
+        let target = &structured(&result)["baselineComparison"]["views"][0]["targets"]["window"];
+        assert_eq!(target["surface"]["delta"]["mappedAreaFraction"], 0.0);
+        assert_eq!(
+            target["surface"]["delta"]["normalMappedAreaFraction"],
+            -0.125
+        );
+        let findings = structured(&result)["baselineComparison"]["findings"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(findings.iter().any(|finding| {
+            finding["code"] == "compare-normal-mapped-area-regression"
+        }));
+        assert!(!findings.iter().any(|finding| {
+            finding["code"] == "compare-mapped-area-regression"
+        }));
+    }
+
+    #[tokio::test]
+    async fn compare_flags_missing_cameras_poses_targets_membership_and_skips_deltas() {
+        // Deleted target and membership changes skip uncertain target deltas.
+        let mut deleted = compare_capture_reply();
+        deleted["baselineMetrics"]["targets"]
+            .as_object_mut()
+            .unwrap()
+            .remove("window");
+        deleted["visiblePixels"]["visibility"]
+            .as_object_mut()
+            .unwrap()
+            .remove("window");
+        deleted["visiblePixels"]["counts"]["window"] = json!(0);
+        deleted["visiblePixels"]["masks"]["visible"]
+            .as_object_mut()
+            .unwrap()
+            .remove("window");
+        deleted["missingVisiblePixelTargets"] = json!(["window"]);
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![deleted],
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let comparison = &structured(&result)["baselineComparison"];
+        assert_eq!(comparison["status"], "partial");
+        let view = &comparison["views"][0];
+        assert_eq!(view["status"], "partial");
+        assert_eq!(view["targets"]["window"]["status"], "skipped");
+        assert_eq!(view["targets"]["window"]["reason"], "target-deleted");
+        assert!(view["targets"]["window"].get("visibility").is_none());
+        assert!(view["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["code"] == "compare-target-deleted"
+                && finding["nodeId"] == "window"
+        }));
+        assert!(comparison["skippedDeltas"].as_array().unwrap().iter().any(|entry| {
+            entry["reason"] == "target-deleted"
+        }));
+        let summary = parse_summary(&result);
+        assert_eq!(summary["coverage"]["comparison"], "partial");
+        assert!(summary["comparison"]["flags"].as_array().unwrap().iter().any(|flag| {
+            flag == "target-deleted"
+        }));
+
+        let mut membership = compare_capture_reply();
+        membership["baselineMetrics"]["targets"]["window"]["memberPartIds"] =
+            json!(["window", "extra"]);
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![membership],
+        )
+        .await;
+        let comparison = &structured(&result)["baselineComparison"];
+        let view = &comparison["views"][0];
+        assert_eq!(view["targets"]["window"]["reason"], "membership-changed");
+        assert_eq!(view["scope"]["status"], "skipped");
+        assert_eq!(view["scope"]["reason"], "membership-changed");
+        assert!(view["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["code"] == "compare-membership-changed"
+                && finding["currentMemberPartIds"] == json!(["window", "extra"])
+        }));
+
+        // Missing or changed saved cameras and incompatible poses skip the view.
+        for (code, expected_reason, expected_finding) in [
+            ("camera-missing", "camera-missing", "compare-camera-missing"),
+            ("camera-changed", "camera-changed", "compare-camera-changed"),
+            ("unknown-clip", "pose-incompatible", "compare-pose-incompatible"),
+        ] {
+            let mut failed = compare_capture_reply();
+            failed["ok"] = json!(false);
+            failed["code"] = json!(code);
+            failed["message"] = json!("stored baseline camera/pose unavailable");
+            if code == "unknown-clip" {
+                failed.as_object_mut().unwrap().remove("revision");
+            }
+            let (result, _) = capture_and_compare(
+                compare_capture_reply(),
+                vec![failed],
+            )
+            .await;
+            assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+            let comparison = &structured(&result)["baselineComparison"];
+            let view = &comparison["views"][0];
+            assert_eq!(view["status"], "skipped");
+            assert_eq!(view["reason"], expected_reason);
+            assert!(view["flags"].as_array().unwrap().iter().any(|flag| flag == expected_reason));
+            assert!(view["findings"].as_array().unwrap().iter().any(|finding| {
+                finding["code"] == expected_finding
+            }));
+            assert!(comparison["skippedDeltas"].as_array().unwrap().iter().any(|entry| {
+                entry["reason"] == expected_reason
+            }));
+            let summary = parse_summary(&result);
+            assert_eq!(summary["coverage"]["comparison"], "partial");
+            assert_eq!(
+                summary["comparison"]["views"]["skipped"],
+                1
+            );
+        }
+
+        // A render that fails to reuse stored camera matrices is not trusted.
+        let mut mismatched = compare_capture_reply();
+        mismatched["viewMatrix"][0] = json!(2.0);
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![mismatched],
+        )
+        .await;
+        let view = &structured(&result)["baselineComparison"]["views"][0];
+        assert_eq!(view["status"], "skipped");
+        assert_eq!(view["reason"], "camera-matrices-mismatch");
+    }
+
+    #[tokio::test]
+    async fn compare_empty_denominators_are_unmeasured_and_lighting_confounds_color() {
+        let mut empty_baseline = compare_capture_reply();
+        let zero_surface = json!({
+            "unit": "square-meters",
+            "measuredArea": 0.0,
+            "mappedArea": 0.0,
+            "mappedAreaFraction": null,
+            "normalMappedArea": 0.0,
+            "normalMappedAreaFraction": null,
+            "faceCount": 0,
+            "mappedFaceCount": 0,
+            "paintableFaceCount": 0,
+            "normalMappedFaceCount": 0,
+            "unmeasuredReason": "zero-surface-area",
+        });
+        assign_baseline_surface_slots(&mut empty_baseline, &zero_surface);
+        let mut empty_current = compare_capture_reply();
+        assign_baseline_surface_slots(&mut empty_current, &zero_surface);
+        let (result, _) = capture_and_compare(empty_baseline, vec![empty_current]).await;
+        let view = &structured(&result)["baselineComparison"]["views"][0];
+        let surface_delta = &view["scene"]["surface"]["delta"];
+        assert_eq!(surface_delta["mappedAreaFraction"], Value::Null);
+        assert_eq!(surface_delta["mappedAreaFractionStatus"], "unmeasured");
+        assert_eq!(
+            surface_delta["mappedAreaFractionUnmeasured"]["denominator"],
+            "empty-denominator"
+        );
+        assert_eq!(surface_delta["normalMappedAreaFraction"], Value::Null);
+        assert_eq!(
+            surface_delta["normalMappedAreaFractionUnmeasured"]["denominator"],
+            "empty-denominator"
+        );
+        let target_surface = &view["targets"]["window"]["surface"]["delta"];
+        assert_eq!(target_surface["mappedAreaFraction"], Value::Null);
+        assert_eq!(target_surface["mappedAreaFractionStatus"], "unmeasured");
+
+        // Lighting changes confound fixed-view color differences.
+        let mut relit = compare_capture_reply();
+        relit["appearance"]["lighting"]["ditheredLighting"] = json!(false);
+        relit["appearance"]["lighting"]["directional"] = json!({
+            "color": [255.0, 240.0, 220.0],
+            "intensity": 2.0,
+            "direction": {"x": 0.0, "y": -1.0, "z": 0.0}
+        });
+        relit["appearance"]["targets"]["window"]["meanRgb"] = json!([200.0, 180.0, 160.0]);
+        let (result, _) = capture_and_compare(
+            compare_capture_reply(),
+            vec![relit],
+        )
+        .await;
+        let comparison = &structured(&result)["baselineComparison"];
+        let target = &comparison["views"][0]["targets"]["window"];
+        assert_eq!(target["appearance"]["status"], "confounded");
+        assert_eq!(target["appearance"]["confounded"], true);
+        assert_eq!(comparison["views"][0]["appearance"]["lighting"]["changed"], true);
+        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["code"] == "compare-lighting-confounded"
+        }));
+        let summary = parse_summary(&result);
+        assert_eq!(
+            summary["comparison"]["appearance"]["lightingConfounded"],
+            true
+        );
+        assert_eq!(summary["comparison"]["status"], "partial");
+    }
+
+    async fn capture_baseline_for_test(
+        clock: Option<Arc<Mutex<u64>>>,
+    ) -> (SceneServer, Arc<MockTransport>, String) {
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            compare_capture_reply(),
+            compare_capture_reply(),
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        if let Some(clock) = clock {
+            server.set_baseline_clock(move || *clock.lock().unwrap());
+        }
+        let capture = review_model_value(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "visibilityChecks": [{"cameraId": "front-camera", "targetIds": ["window"]}]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await;
+        assert_eq!(capture.is_error, Some(false));
+        let handle = structured(&capture)["baseline"]["baselineId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (server, transport, handle)
+    }
+
+    fn push_summary_reply(transport: &MockTransport, summary: Value) {
+        transport
+            .script
+            .lock()
+            .unwrap()
+            .push_back((json!({"kind":"summary"}), summary));
+    }
+
+    fn assert_handle_rejection(result: &CallToolResult, code: &str) {
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(result)["code"], code);
+        assert!(structured(result)["message"]
+            .as_str()
+            .unwrap()
+            .contains("Capture a fresh baseline"));
+    }
+
+    #[tokio::test]
+    async fn compare_rejects_invalid_args_and_unknown_expired_evicted_replaced_revoked_handles() {
+        // Invalid arguments reject before transport and with compareTo path.
+        for bad in [
+            json!({"baseRevision": 7, "compareTo": ""}),
+            json!({"baseRevision": 7, "compareTo": 42}),
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "compareTo": "bl-1234",
+                "visibilityChecks": [{"cameraId": "front-camera", "targetIds": ["window"]}]
+            }),
+        ] {
+            let transport = Arc::new(MockTransport::default());
+            let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+            let rejected = review_model_value(&server, bad.as_object().unwrap().clone()).await;
+            assert_eq!(rejected.is_error, Some(true));
+            assert_eq!(structured(&rejected)["code"], "invalid-arguments");
+            assert_eq!(structured(&rejected)["details"]["path"], "compareTo");
+            assert!(transport.queries.lock().unwrap().is_empty());
+        }
+
+        // Unknown handle rejects with fresh-capture guidance.
+        let transport = Arc::new(MockTransport::with_script(vec![(
+            json!({"kind":"summary"}),
+            fixture("review-model-summary.json"),
+        )]));
+        let server = SceneServer::with_profile(transport, CatalogProfile::Compact);
+        let unknown = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": "bl-unknown"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        assert_handle_rejection(&unknown, "unknown-baseline");
+
+        // Expired handle via injected clock.
+        let now = Arc::new(Mutex::new(0u64));
+        let (server, transport, handle) =
+            capture_baseline_for_test(Some(now.clone())).await;
+        *now.lock().unwrap() = BASELINE_TTL_MS;
+        push_summary_reply(
+            &transport,
+            fixture("review-model-summary.json"),
+        );
+        let expired = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": handle})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        assert_handle_rejection(&expired, "baseline-expired");
+
+        // Evicted handle: adding four newer baselines evicts the original.
+        let (server, transport, handle) = capture_baseline_for_test(None).await;
+        {
+            let mut cache = server.baseline_cache.lock().unwrap();
+            for index in 0..4u64 {
+                cache
+                    .capture(
+                        "project#1.1.session.0",
+                        json!({"kind":"test","index":index}),
+                        1,
+                    )
+                    .unwrap();
+            }
+        }
+        push_summary_reply(&transport, fixture("review-model-summary.json"));
+        let evicted = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": handle})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        assert_handle_rejection(&evicted, "baseline-evicted");
+
+        // Replaced handle via project generation change.
+        let (server, transport, handle) = capture_baseline_for_test(None).await;
+        let mut replaced_summary = fixture("review-model-summary.json");
+        replaced_summary["generation"] = json!("project#2.1.session.1");
+        push_summary_reply(&transport, replaced_summary);
+        let replaced = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": handle})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        assert_handle_rejection(&replaced, "baseline-replaced");
+
+        // Revoked handle after grant/session loss.
+        let (server, transport, handle) = capture_baseline_for_test(None).await;
+        {
+            let mut cache = server.baseline_cache.lock().unwrap();
+            cache.invalidate_revoked();
+        }
+        push_summary_reply(&transport, fixture("review-model-summary.json"));
+        let revoked = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": handle})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        assert_handle_rejection(&revoked, "baseline-revoked");
+    }
+
+    #[tokio::test]
+    async fn compare_rejects_stale_revision_during_comparison_render() {
+        let mut stale = compare_capture_reply();
+        stale["ok"] = json!(false);
+        stale["code"] = json!("stale-revision");
+        stale["message"] = json!("Inspect the scene and retry with the current revision.");
+        let (result, transport) = capture_and_compare(
+            compare_capture_reply(),
+            vec![stale],
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(structured(&result)["code"], "stale-revision");
+        assert!(structured(&result)["message"]
+            .as_str()
+            .unwrap()
+            .contains("no comparison rows were mixed"));
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn compare_summary_is_bounded_with_omitted_counts_and_next_calls() {
+        let targets: Vec<(&str, u64, u64, Option<f64>, bool)> = (0..16)
+            .map(|index| {
+                let id = match index {
+                    0 => "t0",
+                    1 => "t1",
+                    2 => "t2",
+                    3 => "t3",
+                    4 => "t4",
+                    5 => "t5",
+                    6 => "t6",
+                    7 => "t7",
+                    8 => "t8",
+                    9 => "t9",
+                    10 => "t10",
+                    11 => "t11",
+                    12 => "t12",
+                    13 => "t13",
+                    14 => "t14",
+                    _ => "t15",
+                };
+                (id, 100, 120, Some(0.833333), false)
+            })
+            .collect();
+        let capture = compare_capture_reply_for(&targets);
+        let mut current = compare_capture_reply_for(&targets);
+        for (id, _, _, _, _) in &targets {
+            current["visiblePixels"]["visibility"][*id]["visiblePixels"] = json!(0);
+            current["visiblePixels"]["visibility"][*id]["visibilityRatio"] = json!(0.0);
+            current["visiblePixels"]["visibility"][*id]["status"] = json!("occluded");
+            current["visiblePixels"]["counts"][*id] = json!(0);
+            current["visiblePixels"]["masks"]["visible"][*id] = json!(compare_mask(0));
+            current["appearance"]["targets"][*id]["visiblePixels"] = json!(0);
+        }
+        // Capture targets need all 16 in scope; build custom capture call.
+        let mut transport = MockTransport::with_script({
+            let mut script = base_script(
+                "review-model-intersections-empty.json",
+                "review-model-contact-correct.json",
+                "review-model-spatial-cap-correct.json",
+                0.0,
+                0.05,
+            );
+            script.extend(base_script(
+                "review-model-intersections-empty.json",
+                "review-model-contact-correct.json",
+                "review-model-spatial-cap-correct.json",
+                0.0,
+                0.05,
+            ));
+            script
+        });
+        let mut capture_reply = capture;
+        capture_reply["rasterPivot"] = json!({"x":0.0,"y":0.0,"z":0.0});
+        capture_reply["appearance"] = json!({
+            "lighting": compare_lighting(),
+            "scene": {"visiblePixels": 1600, "meanRgb": [120.0,80.0,40.0]},
+            "targets": targets.iter().map(|(id, _, _, _, _)| ((*id).to_owned(), json!({"visiblePixels":100,"meanRgb":[120.0,80.0,40.0]}))).collect::<serde_json::Map<String,Value>>(),
+            "caveats": []
+        });
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            capture_reply.clone(),
+            capture_reply,
+            current,
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let ids: Vec<&str> = targets.iter().map(|(id, _, _, _, _)| *id).collect();
+        let captured = review_model_value(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "visibilityChecks": [{"cameraId": "front-camera", "targetIds": ids}]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await;
+        assert_eq!(captured.is_error, Some(false), "{:?}", structured(&captured));
+        let handle = structured(&captured)["baseline"]["baselineId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let result = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": handle})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let texts = text_blocks(&result);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        assert!(texts[0].len() <= 4 * 1024);
+        let summary: Value = serde_json::from_str(&texts[0]).unwrap();
+        assert!(summary["comparison"].is_object());
+        assert_eq!(summary["coverage"]["comparison"], "partial");
+        assert!(summary["omittedFindings"].as_u64().unwrap() > 0);
+        assert!(!summary["next"].as_array().unwrap().is_empty());
+        assert_eq!(summary["comparison"]["views"]["total"], 1);
+        assert_eq!(summary["comparison"]["visibility"]["loss"], 16);
+        let comparison = &structured(&result)["baselineComparison"];
+        assert!(comparison["findings"].as_array().unwrap().len() >= 16);
         assert_no_apply(&transport);
     }
 }

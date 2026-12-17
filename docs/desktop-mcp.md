@@ -339,6 +339,25 @@ later `compareTo`. Capture is read-only (never changes selection, playhead,
 dirty state, history or revision); stale revisions, invalid scopes and oversized
 snapshots reject with fresh-capture guidance, while unsupported native
 measurements degrade to `captured:false` so ordinary review stays available.
+Later pass `compareTo:"<baselineId>"` with the current `baseRevision` (mutually
+exclusive with `captureBaseline`) to compare against that stored snapshot. The
+comparison re-renders each stored view through its stored fixed camera
+matrices and pivot without auto-fitting, so changed geometry cannot move the
+frame. Missing or changed saved cameras, incompatible clip/frame poses,
+deleted targets and altered group membership are flagged and their affected
+deltas are skipped rather than reported as zero. Reported measurements include
+silhouette intersection over union from the stored and current binary masks,
+per-target visibility changes, geometry/triangle counts, mapped world surface
+area divided by measured surface area and independently tracked normal-mapped
+area (empty denominators stay unmeasured), plus fixed-view mean color changes
+at constant visible coverage; lighting changes are reported as confounders and
+a higher UV fraction cannot prove markings survived. Numeric deltas never prove
+visual improvement. Unknown, stale, expired, evicted, replaced or revoked
+handles reject with fresh-capture guidance, and comparison is read-only (no
+selection, playhead, dirty, history or revision changes). The bounded text
+summary carries a compact `comparison` block with coverage, deltas, flags and
+next calls while full per-view/target drill-down remains in
+`structuredContent.baselineComparison`.
 Optional `focusIds` (1–16 distinct stored part ids) are read before general
 sampling: focused nodes are measured first and the general sample fills only
 the remaining 32-part budget, so a focus beyond part 32 still receives spatial
@@ -384,9 +403,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 365,479 | baseline |
-| compact | 56,595 | −308,884 bytes (−84.51%) |
+| compact | 57,435 | −308,044 bytes (−84.28%) |
 
-The compact catalog artifact itself is 103,647 bytes vs 545,328 bytes for the
+The compact catalog artifact itself is 104,617 bytes vs 545,328 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -441,8 +460,8 @@ recompute instead of replaying.
 8. `inspect_object({nodeId|selection:true, baseRevision?})` — targeted
    spatial plus contact-graph bounds, +Y top/bottom, touching ids and gap/
    isolation evidence without mesh rows.
-9. `review_model({baseRevision, target?, gapTolerance?, nearGap?, visibilityChecks?, focusIds?, detailPairs?, captureBaseline?})` —
-   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, bounded focus and visibility measurements, omitted counts and concrete next calls; no image block). `visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]` measures target visible/silhouette pixels and ratios through the native ID pass (up to 3 distinct views, 16 ids per view, one pass per distinct view/pose, all occluders present, optional clip/frame pose), distinguishing zero silhouette (unmeasurable in framing), zero visible with positive silhouette (occluded in that view), and alpha/subpixel approximations. `captureBaseline:true` with 1–3 fixed `visibilityChecks` views stores an immutable fixed-framing baseline in a generation-scoped in-memory cache (max 4, 30-minute TTL, 8 MiB, oldest eviction; expires on restart, revocation or project replacement) and returns an opaque `baselineId` plus a small scope receipt; it records camera matrices, viewport, pose, resolved membership, counts, mapped/normal-mapped world surface fractions, silhouette masks, per-target visibility and optional thumbnails without changing selection, playhead, dirty state, history or revision. `focusIds` prioritize up to 16 stored part ids before general sampling with coverage or explicit incomplete reasons (a truncated search never labels unchecked or candidate parts isolated or defect-free; relevant focus beyond part 32 is still measured or reasoned). `detailPairs:[{detailId,supportId}]` measure projected spans and overhang in the support face plane with tolerance (overhang/gap are measurements, near-coplanar pairs are candidate warnings requiring overlapping projected faces, nearly parallel normals and small plane distance; bounds alone never prove a defect and intentional contact/overlap alone warrants no defect claim). Full measured facts, pass/partial/fail target comparisons, heuristic flags, focus coverage, surface evidence, baseline receipt, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
+9. `review_model({baseRevision, target?, gapTolerance?, nearGap?, visibilityChecks?, focusIds?, detailPairs?, captureBaseline?, compareTo?})` —
+   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, bounded focus/visibility/comparison measurements, omitted counts and concrete next calls; no image block). `visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]` measures target visible/silhouette pixels and ratios through the native ID pass (up to 3 distinct views, 16 ids per view, one pass per distinct view/pose, all occluders present, optional clip/frame pose), distinguishing zero silhouette (unmeasurable in framing), zero visible with positive silhouette (occluded in that view), and alpha/subpixel approximations. `captureBaseline:true` with 1–3 fixed `visibilityChecks` views stores an immutable fixed-framing baseline in a generation-scoped in-memory cache (max 4, 30-minute TTL, 8 MiB, oldest eviction; expires on restart, revocation or project replacement) and returns an opaque `baselineId` plus a small scope receipt; it records camera matrices, viewport, pose, resolved membership, counts, mapped/normal-mapped world surface fractions, silhouette masks, per-target visibility, fixed-view appearance and optional thumbnails without changing selection, playhead, dirty state, history or revision. `compareTo:"<baselineId>"` (mutually exclusive with capture) re-renders stored views without auto-fitting and reports scene/target silhouette IoU from masks, per-target visibility loss/gain, geometry/triangle counts, mapped and normal-mapped world surface area fractions with unmeasured empty denominators, fixed-view mean color changes at constant coverage with lighting changes reported as confounders, and skipped deltas when cameras are missing/changed, poses incompatible, targets deleted or membership altered; stale/unknown/expired/evicted/replaced/revoked handles reject with fresh-capture guidance and numeric deltas never prove visual improvement. `focusIds` prioritize up to 16 stored part ids before general sampling with coverage or explicit incomplete reasons (a truncated search never labels unchecked or candidate parts isolated or defect-free; relevant focus beyond part 32 is still measured or reasoned). `detailPairs:[{detailId,supportId}]` measure projected spans and overhang in the support face plane with tolerance (overhang/gap are measurements, near-coplanar pairs are candidate warnings requiring overlapping projected faces, nearly parallel normals and small plane distance; bounds alone never prove a defect and intentional contact/overlap alone warrants no defect claim). Full measured facts, pass/partial/fail target comparisons, heuristic flags, focus coverage, surface evidence, baseline receipt, baselineComparison drill-down, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
 10. Correct findings with `assemble` (for example re-`placement` with the right
     `gap`/face) or `apply_edits` for any command outside the wrappers, then
     verify with the targeted `inspect_object`/`review_model` checks and a fresh

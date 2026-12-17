@@ -388,6 +388,8 @@ export type SceneRenderFailureCode =
   | 'unknown-part'
   | 'unknown-group'
   | 'unknown-camera'
+  | 'camera-missing'
+  | 'camera-changed'
   | 'unknown-node'
   | 'render-failed'
   | 'scene-too-large'
@@ -472,6 +474,14 @@ export interface SceneRenderRequest {
    * Incompatible with contact sheets (`views`/`frames`).
    */
   visiblePixelMasks?: boolean
+  /**
+   * Stored baseline camera (compact `review_model` compareTo): reuse exact
+   * column-major view/projection matrices, pivot and rotation without any
+   * auto-fit. Mutually exclusive with fit and camera selectors. Optional
+   * `tolerateMissingTargets` skips deleted visiblePixelTargets ids and
+   * reports them in `missingVisiblePixelTargets` instead of failing.
+   */
+  storedCamera?: SceneRenderStoredCameraRequest
   /**
    * Explicit fixed camera (R04): absolute pose + lens, fixed across
    * frames (clip samples never recenter it). Mutually exclusive with
@@ -569,6 +579,57 @@ export const MAX_CONTACT_SHEET_SIDE = 1024
 export type SceneRenderBackground =
   | readonly [number, number, number]
   | 'transparent'
+
+/** Stored fixed camera inputs for baseline comparison renders (2uz.4). */
+export interface SceneRenderStoredCameraRequest {
+  viewMatrix: number[]
+  projectionMatrix: number[]
+  /** Pivot for the heading rotation and camera-relative composition. */
+  pivot: Vec3
+  /** Scene +Y rotation in degrees applied about the pivot (no auto-fit). */
+  angleDegrees: number
+  renderHeadingDegrees?: number
+  rasterProjection?: 'orthographic' | 'perspective'
+  framing?: Record<string, unknown>
+  cameraId?: string
+  expectedFixedCamera?: Record<string, unknown>
+  tolerateMissingTargets?: boolean
+}
+
+/** Effective lighting inputs reported with fixed-view appearance summaries. */
+export interface SceneAppearanceLighting {
+  background: 'transparent' | [number, number, number]
+  ditheredLighting: boolean
+  antialias: boolean
+  outline: boolean
+  glow: boolean
+  grain: { cellPx: number; strength: number; bands: number } | null
+  directionSpace: 'world' | 'camera'
+  ambient: { color: [number, number, number]; intensity: number } | null
+  directional: {
+    color: [number, number, number]
+    intensity: number
+    direction: Vec3
+  } | null
+  pointLights: Array<{
+    id: string
+    color: [number, number, number]
+    position: Vec3
+    intensity: number
+    range: number
+  }>
+}
+
+/** Fixed-view appearance summary over visible rendered pixels. */
+export interface SceneAppearanceSummary {
+  lighting: SceneAppearanceLighting
+  scene: { visiblePixels: number; meanRgb: [number, number, number] | null }
+  targets: Record<
+    string,
+    { visiblePixels: number; meanRgb: [number, number, number] | null }
+  >
+  caveats: string[]
+}
 
 /** Explicit fixed-camera request fields (R04); lens rules in the parser. */
 export interface SceneRenderFixedCameraRequest {
@@ -781,6 +842,14 @@ export interface SceneRenderSuccess {
    * pose for the requested targets and the whole scene.
    */
   baselineMetrics?: SceneBaselineMetrics
+  /** Fixed-view appearance summary, present only when visiblePixelMasks is true. */
+  appearance?: SceneAppearanceSummary
+  /** Pivot actually used for the raster camera composition (additive). */
+  rasterPivot?: Vec3
+  /** Scene +Y rotation actually applied about rasterPivot (additive). */
+  rasterAngleDegrees?: number
+  /** Deleted visiblePixelTargets ids skipped under storedCamera.tolerateMissingTargets. */
+  missingVisiblePixelTargets?: string[]
   /** Contact-sheet grid columns actually used (V03), when `views` was supplied. */
   columns?: number
   /**
@@ -887,6 +956,7 @@ const REQUEST_FIELDS = new Set([
   'outline',
   'visiblePixelTargets',
   'visiblePixelMasks',
+  'storedCamera',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -925,6 +995,250 @@ export function requireVisiblePixelTargets(
     )
   }
   return ids
+}
+
+const STORED_CAMERA_FIELDS = new Set([
+  'viewMatrix',
+  'projectionMatrix',
+  'pivot',
+  'angleDegrees',
+  'renderHeadingDegrees',
+  'rasterProjection',
+  'framing',
+  'cameraId',
+  'expectedFixedCamera',
+  'tolerateMissingTargets',
+])
+
+function requireFiniteMatrix(value: unknown, field: string): number[] {
+  if (
+    !Array.isArray(value)
+    || value.length !== 16
+    || !value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `render_scene.storedCamera.${field} must be a 16-number finite matrix.`,
+    )
+  }
+  return [...value] as number[]
+}
+
+function requireStoredCamera(value: unknown): SceneRenderStoredCameraRequest | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.storedCamera must be an object.',
+    )
+  }
+  for (const key of Object.keys(value)) {
+    if (!STORED_CAMERA_FIELDS.has(key)) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.storedCamera does not accept field "${key}".`,
+      )
+    }
+  }
+  const viewMatrix = requireFiniteMatrix(value.viewMatrix, 'viewMatrix')
+  const projectionMatrix = requireFiniteMatrix(value.projectionMatrix, 'projectionMatrix')
+  const pivot = value.pivot
+  if (
+    !isRecord(pivot)
+    || typeof pivot.x !== 'number' || !Number.isFinite(pivot.x)
+    || typeof pivot.y !== 'number' || !Number.isFinite(pivot.y)
+    || typeof pivot.z !== 'number' || !Number.isFinite(pivot.z)
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.storedCamera.pivot must be a finite {x,y,z} vector.',
+    )
+  }
+  if (
+    typeof value.angleDegrees !== 'number'
+    || !Number.isFinite(value.angleDegrees)
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.storedCamera.angleDegrees must be finite.',
+    )
+  }
+  let renderHeadingDegrees: number | undefined
+  if (value.renderHeadingDegrees !== undefined) {
+    if (typeof value.renderHeadingDegrees !== 'number' || !Number.isFinite(value.renderHeadingDegrees)) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.storedCamera.renderHeadingDegrees must be finite.',
+      )
+    }
+    renderHeadingDegrees = value.renderHeadingDegrees
+  }
+  let rasterProjection: 'orthographic' | 'perspective' | undefined
+  if (value.rasterProjection !== undefined) {
+    if (value.rasterProjection !== 'orthographic' && value.rasterProjection !== 'perspective') {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.storedCamera.rasterProjection must be perspective or orthographic.',
+      )
+    }
+    rasterProjection = value.rasterProjection
+  }
+  let framing: Record<string, unknown> | undefined
+  if (value.framing !== undefined) {
+    if (!isRecord(value.framing)) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.storedCamera.framing must be an object.',
+      )
+    }
+    framing = value.framing
+  }
+  let cameraId: string | undefined
+  if (value.cameraId !== undefined) {
+    if (typeof value.cameraId !== 'string' || value.cameraId.trim().length === 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.storedCamera.cameraId must be a non-empty string.',
+      )
+    }
+    cameraId = value.cameraId
+  }
+  let expectedFixedCamera: Record<string, unknown> | undefined
+  if (value.expectedFixedCamera !== undefined) {
+    if (!isRecord(value.expectedFixedCamera)) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.storedCamera.expectedFixedCamera must be an object.',
+      )
+    }
+    expectedFixedCamera = value.expectedFixedCamera
+  }
+  let tolerateMissingTargets: boolean | undefined
+  if (value.tolerateMissingTargets !== undefined) {
+    if (typeof value.tolerateMissingTargets !== 'boolean') {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.storedCamera.tolerateMissingTargets must be a boolean.',
+      )
+    }
+    tolerateMissingTargets = value.tolerateMissingTargets
+  }
+  return {
+    viewMatrix,
+    projectionMatrix,
+    pivot: { x: pivot.x as number, y: pivot.y as number, z: pivot.z as number },
+    angleDegrees: value.angleDegrees,
+    ...(renderHeadingDegrees === undefined ? {} : { renderHeadingDegrees }),
+    ...(rasterProjection === undefined ? {} : { rasterProjection }),
+    ...(framing === undefined ? {} : { framing }),
+    ...(cameraId === undefined ? {} : { cameraId }),
+    ...(expectedFixedCamera === undefined ? {} : { expectedFixedCamera }),
+    ...(tolerateMissingTargets === undefined ? {} : { tolerateMissingTargets }),
+  }
+}
+
+function vec3EqualApprox(a: unknown, b: unknown, tolerance = 1e-6): boolean {
+  if (!isRecord(a) || !isRecord(b)) return false
+  return (['x', 'y', 'z'] as const).every((axis) => {
+    const av = a[axis]
+    const bv = b[axis]
+    return typeof av === 'number' && typeof bv === 'number'
+      && Number.isFinite(av) && Number.isFinite(bv)
+      && Math.abs(av - bv) <= tolerance
+  })
+}
+
+function namedCameraMatchesStoredCamera(
+  record: { position: Vec3; target: Vec3; up?: Vec3; projection?: string; fovDegrees?: number; orthoHeight?: number },
+  expected: Record<string, unknown>,
+): boolean {
+  if (isRecord(expected.position) && !vec3EqualApprox(record.position, expected.position)) {
+    return false
+  }
+  if (isRecord(expected.target) && !vec3EqualApprox(record.target, expected.target)) {
+    return false
+  }
+  const currentUp = record.up ?? { x: 0, y: 1, z: 0 }
+  if (isRecord(expected.up) && !vec3EqualApprox(currentUp, expected.up)) {
+    return false
+  }
+  const currentProjection = record.projection
+    ?? (record.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+  if (typeof expected.projection === 'string' && currentProjection !== expected.projection) {
+    return false
+  }
+  if (expected.projection === 'orthographic'
+    && typeof record.orthoHeight === 'number'
+    && typeof expected.orthoHeight === 'number'
+    && Math.abs(record.orthoHeight - expected.orthoHeight) > 1e-6) {
+    return false
+  }
+  if (expected.projection === 'perspective'
+    && typeof record.fovDegrees === 'number'
+    && typeof expected.fovDegrees === 'number'
+    && Math.abs(record.fovDegrees - expected.fovDegrees) > 1e-6) {
+    return false
+  }
+  return true
+}
+
+export function collectAppearanceLighting(
+  document: ProjectDocument,
+  effective: {
+    background: SceneRenderBackground | undefined
+    ditheredLighting: boolean
+    antialias: boolean
+    outline: boolean
+    glow: boolean
+  },
+): SceneAppearanceLighting {
+  const presentation = document.presentation
+  const background = effective.background === undefined || effective.background === 'transparent'
+    ? 'transparent' as const
+    : [effective.background[0], effective.background[1], effective.background[2]] as [number, number, number]
+  return {
+    background,
+    ditheredLighting: effective.ditheredLighting,
+    antialias: effective.antialias,
+    outline: effective.outline,
+    glow: effective.glow,
+    grain: presentation?.grain === undefined
+      ? null
+      : {
+          cellPx: presentation.grain.cellPx,
+          strength: presentation.grain.strength,
+          bands: presentation.grain.bands,
+        },
+    directionSpace: presentation?.directionSpace === 'camera' ? 'camera' : 'world',
+    ambient: presentation?.ambient === undefined
+      ? null
+      : {
+          color: [
+            presentation.ambient.color[0],
+            presentation.ambient.color[1],
+            presentation.ambient.color[2],
+          ],
+          intensity: presentation.ambient.intensity,
+        },
+    directional: presentation?.directional === undefined
+      ? null
+      : {
+          color: [
+            presentation.directional.color[0],
+            presentation.directional.color[1],
+            presentation.directional.color[2],
+          ],
+          intensity: presentation.directional.intensity,
+          direction: { ...presentation.directional.direction },
+        },
+    pointLights: (presentation?.pointLights ?? []).map((light) => ({
+      id: light.id,
+      color: [light.color[0], light.color[1], light.color[2]],
+      position: { ...light.position },
+      intensity: light.intensity,
+      range: light.range,
+    })),
+  }
 }
 
 /**
@@ -1573,6 +1887,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
   const visiblePixelMasks = value.visiblePixelMasks === undefined
     ? undefined
     : requireRenderBoolean(value.visiblePixelMasks, 'visiblePixelMasks')
+  const storedCamera = requireStoredCamera(value.storedCamera)
   const view = requireView(value.view)
   const preset = view === undefined ? undefined : SCENE_RENDER_VIEW_PRESETS[view]
   // Precedence per axis: explicit angle > view preset > legacy default.
@@ -1792,6 +2107,34 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     }
   }
 
+  if (storedCamera !== undefined) {
+    const storedConflicts: Array<[boolean, string]> = [
+      [cameraMode !== undefined, 'render_scene.cameraMode'],
+      [camera !== undefined, 'render_scene.camera'],
+      [cameraId !== undefined, 'render_scene.cameraId'],
+      [view !== undefined, 'render_scene.view'],
+      [value.yawDegrees !== undefined, 'render_scene.yawDegrees'],
+      [value.tiltDegrees !== undefined, 'render_scene.tiltDegrees'],
+      [targetPartIds !== undefined, 'render_scene.targetPartIds'],
+      [targetGroupIds !== undefined, 'render_scene.targetGroupIds'],
+      [value.padding !== undefined, 'render_scene.padding'],
+      [value.zoom !== undefined, 'render_scene.zoom'],
+      [projection !== undefined, 'render_scene.projection'],
+      [fovDegrees !== undefined, 'render_scene.fovDegrees'],
+      [isolateNodeIds !== undefined, 'render_scene.isolateNodeIds'],
+      [contactViews !== undefined, 'render_scene.views'],
+      [contactFrames !== undefined, 'render_scene.frames'],
+    ]
+    for (const [present, field] of storedConflicts) {
+      if (present) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.storedCamera is incompatible with ${field}; reuse stored fixed matrices without fit controls.`,
+        )
+      }
+    }
+  }
+
   if (
     isolateNodeIds !== undefined
     && cameraMode !== 'physical'
@@ -1892,6 +2235,23 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     }
     lightDirection = { x, y, z }
   }
+  if (storedCamera !== undefined) {
+    const lateStoredConflicts: Array<[boolean, string]> = [
+      [previewBatch !== undefined, 'render_scene.previewBatch'],
+      [bakeCandidateId !== undefined, 'render_scene.bakeCandidateId'],
+      [hidePartIds !== undefined, 'render_scene.hidePartIds'],
+      [removePartIds !== undefined, 'render_scene.removePartIds'],
+      [lightDirection !== undefined, 'render_scene.lightDirection'],
+    ]
+    for (const [present, field] of lateStoredConflicts) {
+      if (present) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.storedCamera is incompatible with ${field}; reuse stored fixed matrices without fit controls.`,
+        )
+      }
+    }
+  }
 
   const width = requireDimension(value.width, 'width', DEFAULT_SCENE_RENDER_WIDTH)
   const height = requireDimension(value.height, 'height', DEFAULT_SCENE_RENDER_HEIGHT)
@@ -1934,6 +2294,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(outline === undefined ? {} : { outline }),
     ...(visiblePixelTargets === undefined ? {} : { visiblePixelTargets }),
     ...(visiblePixelMasks === undefined ? {} : { visiblePixelMasks }),
+    ...(storedCamera === undefined ? {} : { storedCamera }),
     ...(contactViews === undefined ? {} : { views: contactViews }),
     ...(contactFrames === undefined ? {} : { frames: contactFrames }),
     ...((contactColumns ?? framesColumns) === undefined
@@ -2262,10 +2623,56 @@ export async function renderScenePng(
     )
     return renderFramesSheet(document, revision, request, options, layout)
   }
-  if (request.visiblePixelTargets !== undefined) {
-    // Validate target ids before rendering any pixels: unknown ids and ids
-    // matching both a part and a group fail with their stable codes.
-    resolveVisiblePixelTargets(document, request.visiblePixelTargets)
+  const storedCamera = request.storedCamera
+  let effectiveVisiblePixelTargets = request.visiblePixelTargets
+  let missingVisiblePixelTargets: string[] | undefined
+  if (storedCamera !== undefined) {
+    if (storedCamera.cameraId !== undefined) {
+      const record = namedCameras(document).find(
+        (candidate) => candidate.id === storedCamera.cameraId,
+      )
+      if (record === undefined) {
+        throw new SceneRenderError(
+          'camera-missing',
+          `stored baseline camera "${storedCamera.cameraId}" is missing from the current project.`,
+        )
+      }
+      if (
+        storedCamera.expectedFixedCamera !== undefined
+        && !namedCameraMatchesStoredCamera(record, storedCamera.expectedFixedCamera)
+      ) {
+        throw new SceneRenderError(
+          'camera-changed',
+          `stored baseline camera "${storedCamera.cameraId}" changed pose or lens since capture.`,
+        )
+      }
+    }
+  }
+  if (effectiveVisiblePixelTargets !== undefined) {
+    if (storedCamera?.tolerateMissingTargets === true) {
+      missingVisiblePixelTargets = []
+      const kept: string[] = []
+      for (const id of effectiveVisiblePixelTargets) {
+        const partMatch = document.parts.some((part) => part.id === id)
+        const groupMatch = document.groups.some((group) => group.id === id)
+        if (partMatch && groupMatch) {
+          throw new SceneRenderError(
+            'unknown-node',
+            `render_scene visiblePixelTargets id "${id}" is ambiguous: matches both a part and a group.`,
+          )
+        }
+        if (partMatch || groupMatch) {
+          kept.push(id)
+        } else {
+          missingVisiblePixelTargets!.push(id)
+        }
+      }
+      effectiveVisiblePixelTargets = kept
+    } else {
+      // Validate target ids before rendering any pixels: unknown ids and ids
+      // matching both a part and a group fail with their stable codes.
+      resolveVisiblePixelTargets(document, effectiveVisiblePixelTargets)
+    }
   }
   const poseOverrides = clipPoseOverrides(document, request)
   // Presentation resolution (R12): explicit per-render options win
@@ -2349,6 +2756,11 @@ export async function renderScenePng(
   let turntableCamera: TurntablePerspectiveCameraOptions | undefined = options.camera
   let headingDegrees = request.yawDegrees
   let turntableAnglesDegrees: readonly number[] = [request.yawDegrees]
+  if (storedCamera !== undefined) {
+    turntableCamera = undefined
+    headingDegrees = storedCamera.angleDegrees
+    turntableAnglesDegrees = [storedCamera.angleDegrees]
+  }
   if (request.cameraMode === 'physical' && request.projection !== 'orthographic') {
     const base = framing as CameraFraming
     const aspect = request.width / request.height
@@ -2402,12 +2814,12 @@ export async function renderScenePng(
   // suppresses the computed metadata.
   let fixedCamera: SceneRenderFixedCamera | undefined
   let fixedOrthographicCamera: TurntableFixedOrthographicCameraOptions | undefined =
-    options.fixedOrthographicCamera
+    storedCamera === undefined ? options.fixedOrthographicCamera : undefined
   // Named camera resolution (R07): a saved record renders exactly like
   // the equivalent explicit fixed camera; unknown ids fail by name.
-  let explicitCamera = request.camera
+  let explicitCamera = storedCamera === undefined ? request.camera : undefined
   let resolvedCameraId: string | undefined
-  if (explicitCamera === undefined && request.cameraId !== undefined) {
+  if (storedCamera === undefined && explicitCamera === undefined && request.cameraId !== undefined) {
     const record = namedCameras(document).find(
       (candidate) => candidate.id === request.cameraId,
     )
@@ -2570,6 +2982,18 @@ export async function renderScenePng(
         ...(fixedOrthographicCamera === undefined
           ? {}
           : { fixedOrthographicCamera }),
+        ...(storedCamera === undefined
+          ? {}
+          : {
+              fixedCameraMatrices: {
+                viewMatrix: storedCamera.viewMatrix,
+                projectionMatrix: storedCamera.projectionMatrix,
+                pivot: storedCamera.pivot,
+                ...(storedCamera.rasterProjection === undefined
+                  ? {}
+                  : { rasterProjection: storedCamera.rasterProjection }),
+              },
+            }),
       },
     )
     frame = result.frames[0]
@@ -2582,6 +3006,10 @@ export async function renderScenePng(
       x: result.framing.pivot.x,
       y: result.framing.pivot.y,
       z: result.framing.pivot.z,
+    }
+    if (storedCamera !== undefined) {
+      turntablePivot = { ...storedCamera.pivot }
+      rasterProjection = storedCamera.rasterProjection ?? rasterProjection
     }
   } catch (error) {
     if (error instanceof SceneRenderError) {
@@ -2603,9 +3031,52 @@ export async function renderScenePng(
   }
 
   const png = framePng(frame)
+  if (storedCamera?.framing !== undefined) {
+    framing = storedCamera.framing as unknown as typeof framing
+  }
   // Render heading = the request yaw handed to the turntable renderer;
   // framing reports its negation (editor-camera yaw). Normalize -0.
-  const renderHeadingDegrees = framing.yawDegrees === 0 ? 0 : -framing.yawDegrees
+  const framingYaw = typeof (framing as { yawDegrees?: unknown }).yawDegrees === 'number'
+    ? (framing as { yawDegrees: number }).yawDegrees
+    : 0
+  const renderHeadingDegrees = storedCamera?.renderHeadingDegrees
+    ?? (framingYaw === 0 ? 0 : -framingYaw)
+  const appearanceLighting = request.visiblePixelMasks === true
+    ? collectAppearanceLighting(document, {
+        background: effectiveBackground,
+        ditheredLighting: effectiveDitheredLighting,
+        antialias: effectiveAntialias,
+        outline: effectiveOutline,
+        glow: effectiveGlow,
+      })
+    : undefined
+  const visiblePixelsResult = effectiveVisiblePixelTargets === undefined
+    && request.visiblePixelMasks !== true
+    ? undefined
+    : countVisiblePixels(
+        document,
+        poseOverrides,
+        {
+          viewMatrix,
+          projectionMatrix,
+          pivot: turntablePivot,
+          angleDegrees: turntableAnglesDegrees[0] ?? 0,
+        },
+        effectiveVisiblePixelTargets ?? [],
+        request.width,
+        request.height,
+        request.visiblePixelMasks === true,
+        appearanceLighting === undefined
+          ? undefined
+          : { frame, lighting: appearanceLighting },
+      )
+  const appearanceSummary = visiblePixelsResult?.appearance
+  const visiblePixelsData = visiblePixelsResult === undefined
+    ? undefined
+    : (() => {
+        const { appearance: _appearance, ...rest } = visiblePixelsResult
+        return rest
+      })()
   return {
     ok: true,
     revision,
@@ -2629,30 +3100,21 @@ export async function renderScenePng(
     antialias: effectiveAntialias,
     outline: effectiveOutline,
     ...(glowReport === undefined ? {} : { glow: glowReport }),
-    ...(request.visiblePixelTargets === undefined && request.visiblePixelMasks !== true
-      ? {}
-      : {
-          visiblePixels: countVisiblePixels(
-            document,
-            poseOverrides,
-            {
-              viewMatrix,
-              projectionMatrix,
-              pivot: turntablePivot,
-              angleDegrees: turntableAnglesDegrees[0] ?? 0,
-            },
-            request.visiblePixelTargets ?? [],
-            request.width,
-            request.height,
-            request.visiblePixelMasks === true,
-          ),
-        }),
+    ...(request.visiblePixelMasks === true
+      ? {
+          rasterPivot: { ...turntablePivot },
+          rasterAngleDegrees: turntableAnglesDegrees[0] ?? 0,
+        }
+      : {}),
+    ...(missingVisiblePixelTargets === undefined ? {} : { missingVisiblePixelTargets }),
+    ...(visiblePixelsData === undefined ? {} : { visiblePixels: visiblePixelsData }),
+    ...(appearanceSummary === undefined ? {} : { appearance: appearanceSummary }),
     ...(request.visiblePixelMasks === true
       ? {
           baselineMetrics: collectBaselineMetrics(
             document,
             poseOverrides,
-            request.visiblePixelTargets ?? [],
+            effectiveVisiblePixelTargets ?? [],
           ),
         }
       : {}),
@@ -3231,6 +3693,10 @@ export function countVisiblePixels(
   width: number,
   height: number,
   includeMasks = false,
+  appearanceContext?: {
+    frame: TurntableFrame
+    lighting: SceneAppearanceLighting
+  },
 ): {
   sampleWidth: number
   sampleHeight: number
@@ -3252,6 +3718,7 @@ export function countVisiblePixels(
     visible: Record<string, string>
     silhouette: Record<string, string>
   }
+  appearance?: SceneAppearanceSummary
 } {
   const targetParts = targetIds.length === 0
     ? new Map<string, Set<string>>()
@@ -3363,6 +3830,72 @@ export function countVisiblePixels(
   const caveats: string[] = []
   if (alphaApproximated) caveats.push('alpha-approximated')
   if (subpixel) caveats.push('subpixel-target')
+  let appearance: SceneAppearanceSummary | undefined
+  if (appearanceContext !== undefined) {
+    const frame = appearanceContext.frame
+    const frameWidth = frame.width
+    const frameHeight = frame.height
+    const rgbAt = (sampleX: number, sampleY: number): [number, number, number] => {
+      const fx = Math.min(
+        frameWidth - 1,
+        Math.max(0, Math.floor(((sampleX + 0.5) * frameWidth) / sampleWidth)),
+      )
+      const fy = Math.min(
+        frameHeight - 1,
+        Math.max(0, Math.floor(((sampleY + 0.5) * frameHeight) / sampleHeight)),
+      )
+      const offset = (fy * frameWidth + fx) * 4
+      return [
+        frame.rgba[offset] ?? 0,
+        frame.rgba[offset + 1] ?? 0,
+        frame.rgba[offset + 2] ?? 0,
+      ]
+    }
+    const meanRgb = (
+      included: (partId: string) => boolean,
+    ): { visiblePixels: number; meanRgb: [number, number, number] | null } => {
+      let red = 0
+      let green = 0
+      let blue = 0
+      let pixels = 0
+      for (let py = 0; py < sampleHeight; py += 1) {
+        for (let px = 0; px < sampleWidth; px += 1) {
+          const owner = allOwners[py * sampleWidth + px]
+          if (owner === 0) continue
+          const partId = partIdByIndex.get(owner)
+          if (partId === undefined || !included(partId)) continue
+          const [r, g, b] = rgbAt(px, py)
+          red += r
+          green += g
+          blue += b
+          pixels += 1
+        }
+      }
+      return {
+        visiblePixels: pixels,
+        meanRgb: pixels === 0
+          ? null
+          : [
+              Math.round((red / pixels) * 1000) / 1000,
+              Math.round((green / pixels) * 1000) / 1000,
+              Math.round((blue / pixels) * 1000) / 1000,
+            ],
+      }
+    }
+    const appearanceTargets: SceneAppearanceSummary['targets'] = {}
+    for (const id of targetIds) {
+      const memberSet = targetParts.get(id) ?? new Set<string>()
+      appearanceTargets[id] = meanRgb((partId) => memberSet.has(partId))
+    }
+    appearance = {
+      lighting: appearanceContext.lighting,
+      scene: meanRgb(() => true),
+      targets: appearanceTargets,
+      caveats: [
+        'meanRgb is a fixed-view average over visible pixels; it can be confounded by lighting, shading, alpha and coverage changes',
+      ],
+    }
+  }
   return {
     sampleWidth,
     sampleHeight,
@@ -3380,5 +3913,6 @@ export function countVisiblePixels(
           },
         }
       : {}),
+    ...(appearance === undefined ? {} : { appearance }),
   }
 }

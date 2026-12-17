@@ -100,6 +100,37 @@
   "ditheredLighting": true,
   "antialias": false,
   "outline": false,
+  "rasterPivot": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+  },
+  "rasterAngleDegrees": 0,
+  "appearance": {
+    "lighting": {
+      "background": "transparent",
+      "ditheredLighting": true,
+      "antialias": false,
+      "outline": false,
+      "glow": false,
+      "grain": null,
+      "directionSpace": "world",
+      "ambient": null,
+      "directional": null,
+      "pointLights": []
+    },
+    "scene": {
+      "visiblePixels": 0,
+      "meanRgb": null
+    },
+    "targets": {
+      "window": {
+        "visiblePixels": 0,
+        "meanRgb": null
+      }
+    },
+    "caveats": []
+  },
   "visiblePixels": {
     "sampleWidth": 128,
     "sampleHeight": 128,
