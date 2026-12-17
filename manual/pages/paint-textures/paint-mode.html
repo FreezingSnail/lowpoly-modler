@@ -1,0 +1,282 @@
+<!--
+title: Paint mode and painting tools
+description: Enter Paint mode, read its target header, make solid faces paintable, and paint pixel textures in the 3D viewport or the 2D canvas.
+section: paint-textures
+order: 10
+-->
+<h1>Paint mode and painting tools</h1>
+<p class="lede">
+  Paint mode is where faces receive pixel colour and height. A floating Paint panel shows
+  exactly which part, face, page and channel you are editing; the toolbar exposes the
+  tools; and the 3D viewport and 2D texture canvas share one live stroke and one undo
+  history.
+</p>
+
+<h2 id="entering-paint-mode">Entering Paint mode and reading the panel</h2>
+<p>
+  Select a part, then click <strong>Paint</strong> in the toolbar modes or press
+  <kbd>5</kbd>. The status line reads
+  <code>Paint mode · drag on the model or 2D canvas to paint</code>. Clicking
+  <strong>Paint</strong> again or pressing <kbd>5</kbd> returns to Object mode. The Paint
+  panel floats at the lower left of the viewport; it can be collapsed with
+  <strong>Collapse</strong> / <strong>Expand</strong> and resized by dragging its right
+  edge (or focusing the separator and using <kbd>ArrowLeft</kbd> / <kbd>ArrowRight</kbd>,
+  260–560 px).
+</p>
+
+<h3>The header target, page and channel</h3>
+<p>The panel header answers what an edit will touch before you paint:</p>
+<ul>
+  <li>The part name, or <code>No part selected</code>.</li>
+  <li>The face, <code>No face selected</code>, <code>Face &lt;faceId&gt;</code>, or
+    <code>Face &lt;faceId&gt; · solid</code> when the selected face has no texture mapping
+    yet.</li>
+  <li>The active page label, or <code>No page</code>. Slot atlas pages are labelled by their
+    1-based page number (<code>1</code>, <code>2</code>, …); imported images use their
+    source name. With more than one page available the label adds
+    <code>· page 2 / 3</code>.</li>
+  <li>The page size (<code>256 × 265</code> or <code>128 × 128</code> for atlas pages, or
+    the source dimensions for an imported image).</li>
+  <li>A <strong>Color</strong> / <strong>Height</strong> channel toggle in both the panel
+    and the Paint toolbar, plus the current channel label.</li>
+  <li><strong>Reveal face's page</strong> switches the 2D canvas to the selected face's
+    mapped page. It is disabled with the title
+    <code>Selected face is not mapped to a paint page</code> when the face is solid or no
+    face is selected.</li>
+</ul>
+<p>
+  Selecting a mapped face switches the 2D canvas to its image automatically. When a part
+  has both an imported image and atlas faces, selecting a face jumps to the correct image.
+</p>
+
+<h2 id="solid-and-paintable-faces">Solid faces versus paintable faces</h2>
+<p>
+  Every face is either <strong>solid</strong> (no texture mapping, <code>textureId</code>
+  is empty, and it renders from its solid colour) or <strong>mapped</strong> to a texture
+  page. Only mapped faces can receive brush strokes, fills or shapes. Primitives added
+  from <strong>Add</strong> in the Parts sidebar allocate all faces on the shared project
+  atlas when possible, with status
+  <code>Added Box · paint-ready texture</code>. Imported glTF/GLB meshes may already carry
+  imported image pages, or may contain solid faces that still need allocation.
+</p>
+
+<h3>Allocating paint to solid faces</h3>
+<p>
+  Select the part and one or more solid faces. In Paint mode the toolbar button
+  <strong>Make paintable</strong> is enabled for the primary part's selected solid faces
+  (it is also offered beside the status line). The Paint panel additionally shows
+  <code>Selected face is solid — no paint page yet.</code> with a
+  <strong>Make face paintable</strong> button. Both run the same allocation:
+</p>
+<ul>
+  <li>Each selected solid face receives the first free 32 × 32 slot on the shared project
+    atlas (<code>project-atlas</code>), or a new overflow page when every page is full.</li>
+    <li>The slot is initialised with the face's <code>baseColor</code> and planar UVs fitted
+    into the slot without distortion.</li>
+  <li>Faces already mapped to a texture are left exactly as they are.</li>
+  <li>One undo step restores the previous document; the status reports
+    <code>Made 1 face paintable on the project atlas. Cmd/Ctrl+Z to undo</code> or the plural
+    form. A selection that also included already textured faces reports
+    <code>Made 1 solid face paintable · 1 already textured face left unchanged.</code></li>
+</ul>
+<p>
+  Errors leave the document unchanged, for example
+  <code>Select a part and one or more solid faces first.</code>,
+  <code>Select one or more solid faces to make paintable.</code>, or
+  <code>Selected faces already use a texture. Make paintable applies to solid faces only.</code>
+  A degenerate face that cannot be projected fails with an allocation message and allocates
+  nothing.
+</p>
+<p>
+  Trying to fill, stroke or draw on a solid face does not allocate anything. It reports
+  <code>Solid face · no paint texture · choose Make paintable, then retry</code>.
+</p>
+
+<h3>Empty states</h3>
+<ul>
+  <li>No part selected: <code>Select a part with a paint texture.</code></li>
+  <li>Selected part has no texture: <code>This part has no paint texture yet.</code> plus
+    <code>Make the selected solid face paintable to allocate a page.</code> when the face is
+    solid, or <code>Select a mapped face, or make a solid face paintable.</code> otherwise.
+    A <strong>Make face paintable</strong> button appears when applicable.</li>
+  <li>Imported image active but the selected part has no face on it:
+    <code>No face on this image · select a face that uses it to paint</code>.</li>
+</ul>
+
+<h2 id="painting-tools-and-channels">Painting tools and channels</h2>
+<p>
+  The Paint toolbar contains the channel toggle, colour/height input, all painting tools,
+  <strong>Brush</strong> size, <strong>Texture size</strong>, and the external-app panel.
+  Tools stamp whole texels with hard edges; there is no softness/hardness control, no
+  symmetry toggle, no named palette picker and no built-in dithering brush. The only
+  colour input is the <strong>Paint color</strong> swatch (opaque <code>#rrggbb</code>,
+  default <code>#e0533d</code>).
+</p>
+<table>
+  <thead>
+    <tr><th scope="col">Control</th><th scope="col">What it does</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Color</strong> / <strong>Height</strong></td>
+      <td>Chooses the target channel. Colour edits RGBA page pixels; Height edits only the
+        page's grayscale height layer and leaves colour untouched.</td>
+    </tr>
+    <tr>
+      <td><strong>Pencil</strong></td>
+      <td>Press or drag on a mapped face in the 3D viewport or 2D canvas to paint the
+        current colour (or height value). Neighbouring pointer samples are joined, so a drag
+        paints a continuous line. The square brush size is set by <strong>Brush</strong>
+        (1–16 texels, default 1).</td>
+    </tr>
+    <tr>
+      <td><strong>Eraser</strong></td>
+      <td>Same gesture as Pencil. In the colour channel it restores the face's
+        <code>baseColor</code> (the slot's allocated colour or the imported face colour), not
+        transparency. In the height channel it writes neutral <code>128</code>.</td>
+    </tr>
+    <tr>
+      <td><strong>Fill Face</strong></td>
+      <td>Click a mapped face to fill every texel covered by its UV polygon, clipped to its
+        32 × 32 slot for atlas faces. In the colour channel it uses the paint colour; in the
+        height channel it fills with the current height value. Moving more than 4 px before
+        release cancels the fill. A solid target reports the solid-face status.</td>
+    </tr>
+    <tr>
+      <td><strong>Line</strong></td>
+      <td>A two-click 2D canvas tool. The first click fixes the mapped face and page and
+        starts a live preview; moving shows the line; the second click commits it; <kbd>Esc</kbd>
+        cancels. In the height channel it stamps the current height value.</td>
+    </tr>
+    <tr>
+      <td><strong>Rectangle</strong></td>
+      <td>Same two-click, preview-and-<kbd>Esc</kbd> behaviour on the 2D canvas, drawing a
+        one-texel rectangle outline between the first click and the opposite corner. In the
+        height channel it stamps the current height value.</td>
+    </tr>
+    <tr>
+      <td><strong>Eyedropper</strong></td>
+      <td>Click a pixel in the 3D viewport or 2D canvas to sample it. Colour channel copies
+        the sampled RGB to the paint swatch and switches to Pencil, with
+        <code>Picked #rrggbb · Pencil</code>; transparent or missed samples report
+        <code>Eyedropper missed · color unchanged</code>. Height channel copies the stored
+        height byte to the height value and switches to Pencil, with
+        <code>Picked height 128 · Pencil</code> or
+        <code>Eyedropper missed · height unchanged</code>. Sampling never edits pixels or
+        adds an undo step.</td>
+    </tr>
+    <tr>
+      <td><strong>Brush</strong></td>
+      <td>Whole-pixel square brush edge, 1–16, used by Pencil and Eraser in both channels.
+        Values are clamped to the range.</td>
+    </tr>
+    <tr>
+      <td><strong>Texture size</strong></td>
+      <td>Project atlas preset: <strong>Standard · 256 × 265</strong> (default) or
+        <strong>Compact · 128 × 128</strong>. Disabled while an edit or export is active; see
+        <a href="paint-textures/pages-uv-and-sheets/#atlas-pages">Atlas pages, sizes and overflow</a>.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>Color channel versus Height channel</h3>
+<p>
+  The <strong>Color</strong> channel paints RGBA pixels into the page (<code>Color</code>
+  appears in the header channel label). The <strong>Height</strong> channel shows the
+  page's separate grayscale height field in the 2D canvas and routes Pencil, Eraser,
+  Fill Face, Line, Rectangle and Eyedropper to that field only. Its value control is a
+  0–255 slider plus number box (default <code>128</code>); the panel note reads
+  <code>Height tools paint elevation only — colour is untouched. 128 is flat.</code>.
+</p>
+<p>
+  Height painting needs an existing height layer. Before one exists the canvas hint reads
+  <code>Height · create a height layer first · colour untouched</code>, strokes are
+  ignored, and switching the channel does not create a layer for you. Create, replace,
+  reset and seed controls live in the
+  <a href="normal-relief/relief-maps-and-height/#height-layer">Relief section</a>.
+</p>
+
+<h2 id="canvas-controls">3D and 2D canvas controls</h2>
+<p>
+  The 3D viewport paints directly on the model; the 2D canvas paints the active page at
+  nearest-neighbour scale. Both send the same stroke records into one transaction, so a
+  drag that moves across slots or pages still commits as one undo step. The 2D canvas
+  draws UV guides on top:
+</p>
+<ul>
+  <li>A polygon guide for every face mapped into the active page (including other parts on
+    a shared atlas), with the hovered and selected faces emphasised.</li>
+  <li>A dashed slot outline for the selected atlas face and an outline around its UV loop.
+    Imported images hide the fixed-slot outline and draw each face's UV loop at source
+    resolution.</li>
+  <li><strong>Guides</strong> toggles the overlay. <strong>Inspect</strong> makes clicks
+    select a face for editing without painting, with status
+    <code>Inspecting face · click the canvas to paint when ready</code>.</li>
+  <li><strong>−</strong> / <strong>+</strong> and the mouse wheel change zoom (<code>×1</code>
+    by default, reset when the active page changes). The zoom readout shows the current
+    factor. Large imported images start fitted to the panel while keeping source pixels
+    intact.</li>
+  <li>With more than one page, a page picker shows <strong>Page 1 / N</strong>, a
+    <strong>Search pages…</strong> box (matches label, id, or dimensions such as
+    <code>512×256</code>) and a button per page. No matches shows
+    <code>No pages match “query”.</code></li>
+</ul>
+<p>
+  On an atlas page, painting stays inside the face's 32 × 32 slot. On an imported image,
+  3D strokes are clipped to the hit face's UV polygon so paint cannot cross a UV seam,
+  while 2D strokes edit source pixels directly; overlapping UVs intentionally share pixels
+  and the hint says <code>Overlapping UVs share pixels · painting updates every connected surface</code>.
+  Locked or hidden parts cannot be painted: the hint reads
+  <code>Locked part · unlock it to paint in 2D or 3D</code> or
+  <code>Hidden part · show it to paint</code>, and blocked attempts report the edit-policy
+  reason.
+</p>
+
+<figure>
+  <img src="assets/images/bvq3-paint-crate.png" alt="Paint mode with a painted wooden crate: 3D viewport, Paint panel showing Color channel and Relief controls, and the Parts sidebar with Normal bake panel" width="1280" height="900" loading="lazy" decoding="async">
+  <figcaption>
+    Current-build Paint mode after the <a href="paint-textures/worked-example-painted-crate/">painted crate example</a>.
+    The header names the part, face, page and channel; the 3D view and 2D page update
+    together.
+  </figcaption>
+</figure>
+
+<h2 id="undo-and-cancel">Undo, cancel and recovery</h2>
+<ul>
+  <li>Every committed stroke, Fill Face, Line, Rectangle, allocation or page edit is one
+    undo step. A stroke previews live while dragging and commits on pointer release with
+    <code>Painted · Cmd/Ctrl+Z to undo</code>; an unchanged stroke reports
+    <code>Paint unchanged</code> and adds no history step.</li>
+  <li>Toolbar <strong>Undo</strong> / <strong>Redo</strong> and
+    <kbd>Cmd/Ctrl+Z</kbd> / <kbd>Shift</kbd>+<kbd>Cmd/Ctrl+Z</kbd> step through the shared
+    history. Pressing <kbd>Cmd/Ctrl+Z</kbd> mid-stroke cancels the active stroke
+    (<code>Paint cancelled</code>) instead of undoing an earlier edit.</li>
+  <li><kbd>Esc</kbd> cancels a staged Line or Rectangle preview. A pointer cancel cancels
+    an in-flight stroke.</li>
+  <li>Staged normal-map files and height seeds own their own <strong>Apply</strong> /
+    <strong>Cancel</strong> controls. Switching the active page or part discards a staged
+    selection instead of applying it to a different target.</li>
+  <li>Painting is disabled while an alternate-PNG preview or staged height seed is shown;
+    the hint explains which preview owns the canvas.</li>
+</ul>
+
+<h2 id="pitfalls">Common paint pitfalls</h2>
+<blockquote>
+  <p><strong>Wrong face or page.</strong> The header is the source of truth. A solid face
+  has no pixels to paint; click <strong>Reveal face's page</strong> if the 2D canvas is
+  showing another page. On a shared atlas, painting a slot changes every part that
+  references that page.</p>
+  <p><strong>Locked or hidden part.</strong> Unlock or show the part before painting or
+  changing a page's height/normal layer.</p>
+  <p><strong>Imported image semantics differ.</strong> Imported images paint source pixels
+  at their own resolution; overlapping UVs share pixels and 2D strokes are not slot-clipped.</p>
+</blockquote>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="paint-textures/worked-example-painted-crate/">Worked example: paint a crate</a> — full step-by-step run.</li>
+  <li><a href="paint-textures/pages-uv-and-sheets/">Pages, UVs, sheets and links</a> — atlases, shared scope, per-copy overrides, UV projection and packing.</li>
+  <li><a href="paint-textures/dithering-and-retro-look/">Dithering and the retro look</a> — viewport shading, grain and pattern presets.</li>
+  <li><a href="normal-relief/relief-maps-and-height/">Normal maps and height fields</a> — height brush tools, PNG normals and lit preview.</li>
+  <li><a href="modeling/">Modeling reference</a> and <a href="getting-started/">Getting started</a> for primitives, selection and groups.</li>
+</ul>

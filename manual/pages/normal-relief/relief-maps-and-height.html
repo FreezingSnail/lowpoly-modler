@@ -1,0 +1,285 @@
+<!--
+title: Normal maps and height fields
+description: Assign tangent-space normal PNGs, create and paint grayscale height fields, seed height from colour, tune relief strength and enabled state, and preview under a movable light.
+section: normal-relief
+order: 10
+-->
+<h1>Normal maps and height fields</h1>
+<p class="lede">
+  Relief adds directional surface detail without changing geometry. The relief layer
+  belongs to a texture page, not to a part: every face referencing that page shares its
+  source, strength and enabled state. A page's layer is either an imported normal PNG or
+  an editable height field whose normals are derived automatically.
+</p>
+
+<figure>
+  <img src="assets/images/bvq3-height-relief-flow.svg" alt="Diagram: colour paint can seed an editable height field or remain colour; height derives island-aware OpenGL tangent normals; an external normal PNG is staged, validated, optionally green-inverted once for DirectX input, and stored as an immutable layer; both export as linear normalTexture with generated tangents and strength scale" width="960" height="440" loading="lazy" decoding="async">
+  <figcaption>Two relief sources per page: editable height with derived normals, or an imported normal PNG.</figcaption>
+</figure>
+
+<h2 id="relief-section">Finding the relief controls</h2>
+<p>
+  Select a part and face in <strong>Paint</strong> mode so the header names the target page.
+  The <strong>Relief · Color</strong> or <strong>Relief · Height</strong> block sits in the
+  Paint panel beneath the canvas controls. Its state line reads one of:
+</p>
+<ul>
+  <li><code>No normal map · page W×H</code> when the page has no relief layer.</li>
+  <li><code>Normal on · strength 1.6 · page W×H = map W×H</code> (or
+    <code>Normal off</code>) for a PNG source.</li>
+  <li><code>Height on · strength 1.6 · page W×H = map W×H</code> (or
+    <code>Height off</code>) for a height field.</li>
+</ul>
+<p>
+  The once-per-page rule is visible immediately below: the scope line reports
+  <code>Used by &lt;part&gt;</code>, <code>Shared page — affects N parts (e.g. A, B)</code>
+  or <code>Not used by any part face</code>, with <strong>Show affected parts</strong> to
+  list every referencing part (see
+  <a href="paint-textures/pages-uv-and-sheets/#shared-scope">Shared page scope</a>).
+  If any referencing part is locked or hidden, page-level relief buttons are disabled or
+  reject with:
+</p>
+<blockquote>
+  <p><code>Normal map edit rejected: paint page "&lt;id&gt;" is shared with inaccessible part(s) &lt;names&gt;. Unlock or show them before editing this page.</code></p>
+</blockquote>
+<p>
+  If faces on the page resolve to an unlit material, the panel adds:
+  <em>Some faces on this page are unlit — light and normal changes are invisible on unlit
+  materials; they keep their authored colour.</em> Unlit surfaces never bind the normal
+  layer, in the viewport or in export.
+</p>
+
+<h2 id="normal-png">Importing and managing a normal PNG</h2>
+<ol>
+  <li>With the target page active, click <strong>Import normal PNG</strong>. Once a layer
+    exists the button label changes to <strong>Replace normal PNG</strong>. The file
+    picker accepts PNG images only.</li>
+  <li>The chosen file is <strong>staged</strong>, not applied. The bar shows
+    <code>Staged: &lt;filename&gt;</code>, a checkbox
+    <strong>DirectX input (invert green once)</strong> (off by default), and
+    <strong>Apply normal</strong> / <strong>Cancel</strong>.</li>
+  <li><strong>Apply normal</strong> validates and commits the layer as one undo step.
+    <strong>Cancel</strong> leaves the document, history and any previous layer untouched.
+    Staged files are pinned to the page, project revision and referencing parts at
+    selection time; switching the active page or part discards the staged file with
+    <code>Staged normal map discarded: the paint page changed before it was applied.</code>
+  </li>
+</ol>
+<p>Validation requirements and failures:</p>
+<ul>
+  <li>8-bit RGB or RGBA PNG; alpha is ignored and treated as opaque. Grayscale, indexed,
+    other channel counts, non-8-bit depths, corrupt data and non-PNG files are rejected
+    with a message naming the reason, for example
+    <code>Normal map import rejected: the PNG uses 16-bit channels; expected an 8-bit RGB or RGBA normal map.</code>
+  </li>
+  <li>Dimensions must match the paint page exactly, for example
+    <code>Normal map import rejected: the PNG is 512x512 but the paint page is 256x265. Normal maps must match the page dimensions exactly.</code>
+    For a shared atlas page, the PNG must be that atlas page's dimensions (for example
+    256 × 265), not a single 32 × 32 slot.</li>
+  <li>By default bytes are stored verbatim in canonical tangent space (OpenGL convention,
+    +Y up). Enable <strong>DirectX input (invert green once)</strong> only for a
+    DirectX-convention source; it flips the green channel exactly once and re-encodes RGB
+    before storing.</li>
+  <li>A failed import or stale project keeps the previous layer. Apply replaces the
+    existing source in one undo step; removing is a separate action.</li>
+</ul>
+<p>
+  A stored PNG layer is immutable in Paint: you cannot paint height or colour into it.
+  <strong>Replace normal PNG</strong> swaps in another file, <strong>Remove normal</strong>
+  deletes the layer (and its bytes) as one undo step. Assigning or removing affects every
+  face on the shared page.
+</p>
+
+<h2 id="height-layer">Creating and painting an editable height layer</h2>
+<ol>
+  <li>
+    Switch to the <strong>Height</strong> channel using the header toggle, toolbar toggle
+    or the Relief section's <strong>Paint height</strong> button (while active the button
+    reads <strong>Painting height</strong>). Until a height layer exists the canvas hint
+    reads <code>Height · create a height layer first · colour untouched</code>.
+  </li>
+  <li>
+    Click <strong>Create height layer</strong> when the page has no relief layer, or
+    <strong>Replace with height layer</strong> when the page currently carries a PNG normal
+    map. Creating initialises a neutral 128 height field with the page's single-channel
+    8-bit PNG source; replacing a PNG is an explicit choice that discards that PNG layer
+    and carries its enabled/strength values over. The colour buffer is untouched.
+  </li>
+  <li>
+    In the Height channel, set the elevation with the 0–255 slider/number pair
+    (default <code>128</code>). The panel note reads
+    <code>Height tools paint elevation only — colour is untouched. 128 is flat.</code>
+    Use Pencil, Eraser (writes 128), Fill Face, Line, Rectangle and Eyedropper exactly as in
+    the colour channel; the 2D canvas displays the grayscale height field instead of
+    colour.
+  </li>
+  <li>
+    <strong>Reset height</strong> resets the whole page's height field to neutral 128 as
+    one undo step, preserving enabled/strength. <strong>Disable normal</strong> /
+    <strong>Enable normal</strong> toggles the layer without deleting bytes.
+  </li>
+</ol>
+<p>
+  Height data lives beside the RGBA colour page, never inside it. Colour repainting never
+  changes height, and height painting never changes colour. Copying, mirroring, resizing
+  the project atlas and packing a sheet carry the height/PNG layer with the pixels; some
+  destructive remaps that would conflict with relief fail their preflight rather than
+  silently dropping it.
+</p>
+
+<h2 id="seed-height">Seed height from colour</h2>
+<p>
+  <strong>Seed height from colour</strong> (visible in the Relief section) derives an
+  editable height field from the page's current colour paint. Controls:
+</p>
+<ul>
+  <li><strong>Invert seed</strong> checkbox: stores <code>255 − luminance</code> instead of
+    luminance.</li>
+  <li><strong>Scope</strong> select: <strong>Whole page</strong> or
+    <strong>Selected region (face)</strong>. The face option is disabled until a mapped
+    face is selected on this page; the mapping uses the face's UV coverage polygon.</li>
+  <li><strong>Seed height from colour</strong> stages a preview; the document is not yet
+    changed. The 2D canvas shows the would-be height field in grayscale, painting is
+    disabled, and the summary line reports
+    <code>Source page: &lt;label&gt; (&lt;W&gt;×&lt;H&gt;) · Seed height from colour paint on page "&lt;id&gt;" — scope: …; N texel(s) seeded …</code>
+    including what happens outside the scope (existing height retained, neutral created, or
+    an imported PNG replaced entirely).</li>
+  <li><strong>Apply seed</strong> commits the seed as one undo step and switches the
+    channel to <strong>Height</strong>; <strong>Cancel seed</strong> discards the preview.
+    Changing scope or <strong>Invert seed</strong> while staged recomputes the preview from
+    the same pinned snapshot. Switching page or part discards the staged seed with
+    <code>Staged height seed discarded: the paint page changed before it was applied.</code>
+  </li>
+</ul>
+<p>
+  The conversion is deterministic Rec. 601 luma:
+  <code>round((299·R + 587·G + 114·B) / 1000)</code>, or <code>255 − lum</code> with invert.
+  Transparent texels (alpha 0) are gaps: their colour is ignored and their existing height
+  is retained; opaque texels use RGB directly. Seeding is a snapshot — later colour edits
+  never move the seeded height. If the page already has a height layer, height outside the
+  scope (and in transparent gaps) is retained; with no height layer it starts neutral 128.
+  If the page carries an imported PNG normal map, seeding replaces it entirely and height
+  outside the scope becomes neutral 128; the preview summary warns about this before
+  <strong>Apply seed</strong>.
+</p>
+
+<h2 id="relief-controls">Strength, enabled state and removal</h2>
+<ul>
+  <li><strong>Strength</strong> is a continuous 0–4 control (slider step 0.05 and number
+    box; default <code>1</code>). Values are committed on pointer release, blur or
+    <kbd>Enter</kbd>; invalid text reports
+    <code>Normal map strength must be between 0 and 4, received "…".</code> Strength is
+    applied at draw time / export as a uniform or glTF scale; changing it never regenerates
+    or re-uploads the normal texture pixels.</li>
+  <li><strong>Enabled</strong>: <strong>Disable normal</strong> stops binding the layer
+    while keeping its source bytes; the button then reads <strong>Enable normal</strong>.
+    Disabled and strength 0 both render flat and allocate no GPU normal texture; the
+    authored bytes stay in the project.</li>
+  <li><strong>Remove normal</strong> deletes the layer and its bytes from the page as one
+    undo step. It differs from disabling: use Remove when you want the data gone, and
+    Disable/Enable when you want to compare appearance without deleting bytes.</li>
+  <li>On a page with no layer, strength/remove actions are unavailable and
+    <strong>Import normal PNG</strong> or <strong>Create height layer</strong> is the way
+    in.</li>
+</ul>
+
+<h2 id="lit-preview">Temporary lit preview</h2>
+<p>
+  <strong>Lit view</strong> (in the Relief controls, shown once a page can have relief) is
+  a session-only comparison mode that replaces the ordinary dithered shading with
+  continuous unbanded lighting and a movable comparison light. The button changes to
+  <strong>Flat view</strong>; two sliders appear:
+  <strong>Light azimuth</strong> (−180° to 180°) and <strong>Light elevation</strong>
+  (−90° to 90°). A viewport banner announces
+  <code>Lighting preview · Temporary comparison — not saved</code> with an
+  <strong>Exit lighting preview</strong> button.
+</p>
+<p>
+  Exit by clicking <strong>Exit lighting preview</strong>, clicking <strong>Flat view</strong>,
+  pressing <kbd>Esc</kbd> (when no dialog, menu, input or active gesture owns the key), or
+  leaving Paint mode by any path. Leaving restores the saved lighting with status
+  <code>Lighting preview off · saved lighting restored</code>. The preview never writes
+  the project, never changes the revision or dirty state, and ordinary dithered views and
+  unlit faces are unaffected. See also
+  <a href="paint-textures/dithering-and-retro-look/">Dithering and the retro look</a>.
+</p>
+
+<h2 id="relief-derivation">How height becomes normals</h2>
+<p>
+  Normals derive per mapped UV island from the height field using centered differences
+  over one texel. In upper-left image coordinates the tangent-space vector is
+  proportional to <code>(−horizontalSlope, +downwardSlope, 1)</code>, normalized and
+  encoded as <code>round((c·0.5 + 0.5)·255)</code>; neutral is
+  <code>(128, 128, 255)</code> and the convention is canonical OpenGL (+Y up). Samples
+  clamp to the texel's own island, so neighbouring slots, gaps, page edges and disconnected
+  islands do not bleed into each other. Mirrored UV loops retain their orientation.
+  Strength is applied once downstream (shader or glTF scale) and never enters derivation.
+  Unmapped and outside-island texels stay neutral.
+</p>
+
+<h2 id="export-import">Export, import and storage effects</h2>
+<ul>
+  <li><strong>GLB export</strong> writes each enabled, non-zero-strength page's relief as
+    a linear <code>normalTexture</code> on lit textured surfaces, with generated
+    <code>TANGENT</code> attributes (handedness in <code>w</code>) and the strength once
+    as <code>normalTextureInfo.scale</code>. PNG layers export their pixels; height layers
+    derive well-defined island normals at export. Disabled layers, strength 0, corrupt
+    bytes and unlit materials export flat without a normal texture. See
+    <a href="import-export/">Import, export and formats</a>.</li>
+  <li><strong>GLB/glTF import</strong> retains supported embedded or companion PNG
+    <code>normalTexture</code> bindings with their UVs and scale as page layers. Materials
+    without UVs, incompatible UV sets, unlit materials or unsupported encodings import
+    flat with targeted warnings rather than failing. See the technical
+    <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/gltf-import.md">glTF import notes</a>.</li>
+  <li><strong>Project archive</strong> (<code>.lowpoly</code>, format v26) persists both
+    source kinds. Corrupt declared bytes render flat and never block saving; replacing
+    the layer recovers it.</li>
+  <li><strong>Memory note:</strong> a mapped page costs <code>width × height × 4</code>
+    GPU bytes for its RGBA8 normal texture (4 MiB at 1024 × 1024). Plain, disabled,
+    removed and strength-0 pages cost zero normal bytes. Normal textures are not
+    deduplicated even for byte-identical pages.</li>
+  <li>Scripted tooling uses the bounded relief commands (<code>draw-height-shape</code>,
+    <code>generate-height-from-paint</code>, <code>set-relief-strength</code>,
+    <code>set-relief-enabled</code>, <code>remove-relief</code>) and
+    <code>assign_normal_map</code>; see
+    <a href="desktop-automation/">Desktop and automation</a> and the repository
+    <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/normal-maps.md">normal-maps technical notes</a>.</li>
+</ul>
+
+<h2 id="pitfalls">Pitfalls and troubleshooting</h2>
+<blockquote class="callout callout--warn">
+  <ul>
+    <li><strong>Two parts share the page.</strong> They share one relief layer, strength
+    and enabled state. Give a part its own sheet or page if it needs different relief;
+    equal paint on two pages does not imply equal normals because each page allocates
+    independently.</li>
+    <li><strong>PNG layer will not paint.</strong> PNG layers are replace/remove only.
+    Create a height layer (<strong>Replace with height layer</strong>) or seed one from
+    colour; both are explicit replacements of the PNG.</li>
+    <li><strong>Strength changes do nothing visible.</strong> Check <strong>Enabled</strong>,
+    strength greater than 0, a lit material, and that the active page is the one on the
+    selected face. Use <strong>Lit view</strong> to judge relief without dithering.</li>
+    <li><strong>Seed did not include a face or the whole page.</strong> Check
+    <strong>Scope</strong>; <strong>Selected region (face)</strong> needs a mapped face
+    selected on this page. A transparent gap keeps its previous height.</li>
+    <li><strong>Wrong dimensions.</strong> A normal PNG must match the full page size
+    (for example 256 × 265 for a standard atlas page), not a slot size.</li>
+    <li><strong>DirectX green inversion.</strong> Leave <strong>DirectX input</strong>
+    off for OpenGL-convention maps; enabling it on an already-OpenGL PNG inverts one
+    axis. See the technical
+    <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/normal-maps.md">normal maps notes</a>
+    for green-channel and tangent checks.</li>
+    <li><strong>Relief disappears in another renderer.</strong> Unlit materials never bind
+    normals; very old exports or missing UVs can also drop it. The export includes
+    tangents and scale.</li>
+  </ul>
+</blockquote>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="normal-relief/worked-example-height-relief/">Worked example: height field to normal relief</a></li>
+  <li><a href="normal-relief/normal-bake/">Normal bake</a> — bake geometry detail into normal layers.</li>
+  <li><a href="paint-textures/paint-mode/">Paint mode and painting tools</a> and <a href="paint-textures/pages-uv-and-sheets/">Pages, UVs, sheets and linked paint</a></li>
+  <li><a href="lighting-cameras/">Lighting, cameras and presentation</a></li>
+  <li><a href="import-export/">Import, export and formats</a></li>
+</ul>

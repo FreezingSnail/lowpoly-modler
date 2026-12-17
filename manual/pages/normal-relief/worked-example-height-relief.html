@@ -1,0 +1,144 @@
+<!--
+title: "Worked example: height field to normal relief"
+description: Build a recessed panel and raised rim with height tools, judge relief under the movable lit preview, and export it as a normal texture.
+section: normal-relief
+order: 30
+-->
+<h1>Worked example: height field to normal relief</h1>
+<p class="lede">
+  Starting from a painted box, this exercise paints a height field with the ordinary Paint
+  tools, derives normals automatically, checks them under the temporary comparison light,
+  and confirms the colour page stayed untouched.
+</p>
+
+<h2 id="before-you-start">Before you start</h2>
+<ul>
+  <li>Complete the <a href="paint-textures/worked-example-painted-crate/">painted crate example</a>
+    or start a fresh Box with a painted front face (<code>Fill Face</code> with a wood
+    colour such as <code>#a67044</code>) so relief is easy to see.</li>
+  <li>The active page can be the shared <code>project-atlas</code>; every face mapped to it
+    shares the height layer, strength and enabled state.</li>
+</ul>
+
+<h2 id="steps">Steps</h2>
+<ol>
+  <li>
+    In Paint mode, select the front face (using <strong>Inspect</strong> on the 2D canvas
+    or by clicking it in the 3D viewport). The header names the part, face, page and
+    channel. Create the crate colour base if you have not already: <strong>Color</strong>
+    channel, <strong>Fill Face</strong> with <code>#a67044</code>.
+  </li>
+  <li>
+    Click <strong>Height</strong> in the Paint header or toolbar. The hint reads
+    <code>Height · create a height layer first · colour untouched</code> because the page
+    has no height layer yet.
+  </li>
+  <li>
+    In the <strong>Relief</strong> section click <strong>Create height layer</strong>. The
+    panel state becomes
+    <code>Height on · strength 1 · page 256×265 = map 256×265</code> and the 2D canvas now
+    shows the grayscale height field (neutral <code>128</code> everywhere). Colour pixels
+    have not changed. The Height channel controls now show the elevation slider and
+    number box (currently 128).
+  </li>
+  <li>
+    Set the height value to <code>64</code>. Choose <strong>Fill Face</strong> and click
+    the front face on the 2D canvas (or in 3D). The whole selected face becomes a recessed
+    field (value 64). Status:
+    <code>Filled face height · Cmd/Ctrl+Z to undo</code>.
+  </li>
+  <li>
+    Set the height value to <code>224</code>. Choose <strong>Rectangle</strong> and draw
+    three nested outlines just inside the slot: first from the face's corner to its
+    opposite corner, then about 6% in on each side, then about 12% in. Each rectangle is
+    two 2D-canvas clicks (first click fixes the face, second commits the opposite corner);
+    the first click starts a preview and <kbd>Esc</kbd> cancels it. The three outlines form
+    a raised rim around the recessed centre.
+  </li>
+  <li>
+    Set the height value to <code>176</code> and choose <strong>Line</strong>. Draw two
+    diagonals from corner to corner across the recessed panel, crossing in the middle like
+    a raised brace. Each line is two clicks with a live preview.
+  </li>
+  <li>
+    In the Relief section set the strength number box (or slider) to <code>1.6</code> and
+    press <kbd>Enter</kbd> or click elsewhere to commit. The state line updates to
+    <code>Height on · strength 1.6 · page 256×265 = map 256×265</code>. Changing strength
+    only changes shading; the height bytes are not rewritten.
+  </li>
+  <li>
+    Click <strong>Lit view</strong>. The viewport switches to continuous unbanded lighting
+    with a movable sun and displays the banner
+    <code>Lighting preview · Temporary comparison — not saved</code>. Drag
+    <strong>Light azimuth</strong> and <strong>Light elevation</strong> to sweep the light
+    across the raised rim and recessed panel. The relief should stand out clearly instead
+    of being masked by ordinary dithering.
+  </li>
+  <li>
+    Switch the channel back to <strong>Color</strong> (while the lit preview can remain on
+    or be exited first). The painted wood page is unchanged; the height edits touched only
+    the grayscale layer. Switch to <strong>Height</strong> again to see the stored height.
+  </li>
+  <li>
+    Exit the preview via <strong>Exit lighting preview</strong>, <strong>Flat view</strong>,
+    <kbd>Esc</kbd>, or by leaving Paint. The saved lighting is restored and the project is
+    not marked changed by entering/leaving the preview. Use
+    <strong>Export → Export GLB</strong> to export the result: the relief becomes a linear
+    <code>normalTexture</code> with generated tangents and a scale of 1.6; the base-colour
+    texture remains the painted wood.
+  </li>
+</ol>
+
+<figure>
+  <img src="assets/images/bvq3-height-relief.png" alt="Height channel in Paint mode with a grayscale height field in the 2D canvas, Lit view banner and raised rim and brace relief visible on the crate's front face in the 3D viewport" width="1280" height="900" loading="lazy" decoding="async">
+  <figcaption>
+    Current build during step 8: the Height channel shows the grayscale page, Lit view is
+    active with the temporary comparison banner, and the raised rim/brace catch the
+    directional light while the colour page remains underneath.
+  </figcaption>
+</figure>
+
+<h2 id="expected-result">Expected result</h2>
+<ul>
+  <li>The page has a height normal layer with state <code>Height on · strength 1.6</code>
+    and dimensions 256 × 265.</li>
+  <li>On the lit preview, edges facing the movable light brighten and opposite edges darken
+    along the nested rim and diagonals; moving the light reverses them.</li>
+  <li>Switching to Color shows the original wood paint and crate markings unchanged.</li>
+  <li>The 2D grayscale page shows value 64 in the recessed face, bright rings for the rim
+    and brace lines, and neutral 128 outside the face's UV island (other slots stay flat).</li>
+  <li>The GLB export binds the normal texture only on lit textured surfaces, with tangents
+    and <code>normalTextureInfo.scale = 1.6</code>.</li>
+</ul>
+
+<h2 id="if-it-goes-wrong">If it goes wrong</h2>
+<ul>
+  <li><strong>Height tools do nothing.</strong> Check the channel is Height and a height
+    layer exists; before creating one the hint reads
+    <code>Height · create a height layer first · colour untouched</code>. On a PNG normal
+    page use <strong>Replace with height layer</strong> or
+    <strong>Seed height from colour</strong> explicitly.</li>
+  <li><strong>No relief visible on the model.</strong> Confirm the page shows
+    <code>Height on</code>, strength is above 0, the material is lit (unlit faces ignore
+    normals), and the active page matches the selected face. Toggle <strong>Lit view</strong>
+    to check without dithering.</li>
+  <li><strong>Another part changed.</strong> The page is shared. Check
+    <strong>Show affected parts</strong>; create a separate sheet for the part if it needs
+    its own relief.</li>
+  <li><strong>Height will not accept edits.</strong> A part sharing the page may be locked
+    or hidden. Unlock or show every referencing part; the panel explains the block.</li>
+  <li><strong>Strength input rejects.</strong> Strength is limited to 0–4; enter a decimal
+    like <code>1.25</code> and press <kbd>Enter</kbd> or blur the field.</li>
+  <li><strong>Relief appears inverted on one axis in another renderer.</strong> Check the
+    source convention; use <strong>DirectX input (invert green once)</strong> only for
+    DirectX-convention PNG maps.</li>
+</ul>
+
+<h2 id="next-steps">Next steps</h2>
+<ul>
+  <li><a href="normal-relief/relief-maps-and-height/">Normal maps and height fields</a> — seed height from colour, assign PNGs, strength and shared-page rules.</li>
+  <li><a href="normal-relief/normal-bake/">Normal bake</a> — bake real geometry into a normal layer and optionally remove the source detail.</li>
+  <li><a href="lighting-cameras/">Lighting, cameras and presentation</a> — save the lighting rig you want in the project.</li>
+  <li><a href="import-export/">Import, export and formats</a> — export the textured GLB and inspect it.</li>
+  <li><a href="tutorials/">Guided tutorials</a> — the full relief-prop project.</li>
+</ul>

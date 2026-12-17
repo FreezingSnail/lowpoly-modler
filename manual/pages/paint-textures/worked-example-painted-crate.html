@@ -1,0 +1,121 @@
+<!--
+title: "Worked example: paint a crate"
+description: Allocate atlas slots, lay down a crate texture with Fill Face, Line and Rectangle, and check the result in 2D and 3D.
+section: paint-textures
+order: 20
+-->
+<h1>Worked example: paint a crate</h1>
+<p class="lede">
+  This short exercise takes a fresh Box from solid geometry to a painted six-face crate
+  using only the current Paint toolbar. Every operation is one undo step, so you can step
+  back and try colours or shapes again.
+</p>
+
+<h2 id="before-you-start">Before you start</h2>
+<ul>
+  <li>Open a fresh <strong>New Session</strong> (or any blank project).</li>
+  <li>Use a window wide enough to see both the 3D viewport and the floating Paint panel.</li>
+</ul>
+
+<h2 id="steps">Steps</h2>
+<ol>
+  <li>
+    In the Parts sidebar click <strong>Add</strong>, then choose <strong>Box</strong>.
+    The status reports <code>Added Box · paint-ready texture</code>: all six faces have
+    been allocated 32 × 32 slots on the shared <code>project-atlas</code> page. The new
+    Box is selected.
+  </li>
+  <li>
+    Click <strong>Paint</strong> in the toolbar (or press <kbd>5</kbd>). The Paint panel
+    appears at the lower left, showing the part name <strong>Box</strong>. If you want to
+    paint one face deliberately, turn on <strong>Inspect</strong>, click the front slot in
+    the 2D canvas (the selected slot is outlined), then turn <strong>Inspect</strong> off.
+    The header now shows <code>Face …-face-front</code>, a page number and
+    <code>Color</code>.
+  </li>
+  <li>
+    Set the <strong>Paint color</strong> swatch to <code>#a67044</code> (warm wood).
+    Choose <strong>Fill Face</strong> and click the front face in the 3D viewport or its
+    slot on the 2D canvas. The whole face fills; status:
+    <code>Filled face · Cmd/Ctrl+Z to undo</code>. Repeat for the other visible faces if
+    you want a complete crate: top <code>#b88456</code>, sides <code>#9c6840</code>,
+    bottom <code>#704a2e</code>, back <code>#96643c</code>, left <code>#8c5e38</code>.
+  </li>
+  <li>
+    Set the swatch to <code>#4c2e1c</code> (dark seam). Choose <strong>Rectangle</strong>
+    and, on the 2D canvas, click the front slot once, then click its opposite corner; a
+    one-texel rectangle outline frames the face. Status:
+    <code>Rectangle drawn · Cmd/Ctrl+Z to undo</code>. Repeat on the other faces if
+    desired.</li>
+  <li>
+    Still with <code>#4c2e1c</code>, choose <strong>Line</strong> and draw two horizontal
+    plank seams across the face on the 2D canvas (roughly one-third and two-thirds down).
+    Each line is two clicks with a live preview; <kbd>Esc</kbd> cancels before the second
+    click.</li>
+  <li>
+    Set the swatch to <code>#d69e62</code> (light wood). With <strong>Line</strong> on the
+    2D canvas, draw a diagonal brace from one corner to the opposite corner. On the front
+    face you can also draw the other diagonal.</li>
+  <li>
+    Set the swatch to <code>#c44430</code> (stencil red). Using <strong>Rectangle</strong>
+    on the 2D canvas, draw a small inner frame centred on the front face (for example from
+    about 28% to 72% of the slot). This is the stencil mark. If you prefer a solid dab,
+    switch to <strong>Pencil</strong>, set <strong>Brush</strong> to <code>2</code> and
+    drag a few short strokes inside the frame in the 3D viewport or 2D canvas.</li>
+  <li>
+    Check the result. The 2D canvas shows only the selected slot changed; the 3D crate
+    updates live with nearest-neighbour pixels. The panel scope line reports
+    <code>Used by Box</code> because one part references the page. Press
+    <kbd>Cmd/Ctrl+Z</kbd> to step back through any stroke, fill or shape, or
+    <strong>Redo</strong> to restore it.
+  </li>
+</ol>
+
+<figure>
+  <img src="assets/images/bvq3-paint-crate.png" alt="Painted wooden crate with dark plank seams, light diagonal brace and red stencil frame in the 3D viewport, with the Paint panel showing Color channel, page 1, and the face target" width="1280" height="900" loading="lazy" decoding="async">
+  <figcaption>
+    Expected result: a six-slot painted atlas page and matching 3D crate. The header shows
+    part, face, page and <code>Color</code>; the Relief section reports
+    <code>No normal map</code> until a height or PNG layer is added.
+  </figcaption>
+</figure>
+
+<h2 id="expected-result">Expected result</h2>
+<ul>
+  <li>All six box faces are mapped to <code>project-atlas</code> and hold their painted
+    colours.</li>
+  <li>The front face shows a dark frame, two plank seams, a light diagonal brace and a
+    red inner frame.</li>
+  <li>The 2D canvas shows the six slot guides on the 256 × 265 page and highlights the
+    selected face; the 3D viewport renders the same pixels.</li>
+  <li>Saving and exporting a GLB carries the painted colour page as the crate's base
+    colour texture. No relief has been added yet.</li>
+</ul>
+
+<h2 id="if-it-goes-wrong">If it goes wrong</h2>
+<ul>
+  <li><strong>Nothing paints.</strong> The face may be solid or the part may be locked or
+    hidden. Check the header for <code>solid</code>, and look for
+    <code>Locked part · unlock it to paint in 2D or 3D</code> or
+    <code>Hidden part · show it to paint</code>.</li>
+  <li><strong>I painted over another face.</strong> In the shared atlas, face slots are
+    separate, but the 2D canvas edits whichever mapped face owns the pixel you clicked.
+    Use <strong>Reveal face's page</strong> and keep strokes inside the dashed selected
+    slot. Undo (<kbd>Cmd/Ctrl+Z</kbd>) reverses the last stroke.</li>
+  <li><strong>A Line or Rectangle is still previewing.</strong> Press <kbd>Esc</kbd> to
+    cancel it, or click the endpoint/opposite corner to commit.</li>
+  <li><strong>The Fill Face click did nothing.</strong> Dragging more than 4 px cancels a
+    fill; click without dragging. A same-colour fill reports
+    <code>Face unchanged · same color or empty region</code>.</li>
+  <li><strong>I want to inspect a face without painting.</strong> Toggle
+    <strong>Inspect</strong> in the 2D canvas controls, click the face, then toggle it off
+    before using paint tools.</li>
+</ul>
+
+<h2 id="next-steps">Next steps</h2>
+<ul>
+  <li><a href="paint-textures/pages-uv-and-sheets/">Pages, UVs, sheets and links</a> — share pages deliberately, create custom sheets, or inspect page scope.</li>
+  <li><a href="paint-textures/dithering-and-retro-look/">Dithering and the retro look</a> — turn on your preferred viewport shading.</li>
+  <li><a href="normal-relief/worked-example-height-relief/">Worked example: height field to normal relief</a> — continue with the same crate.</li>
+  <li><a href="import-export/">Import, export and formats</a> — export this painted crate as a GLB or save the project.</li>
+</ul>

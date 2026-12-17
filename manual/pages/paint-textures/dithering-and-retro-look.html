@@ -1,0 +1,94 @@
+<!--
+title: Dithering and the retro look
+description: Use Dithered lighting, shading looks and grain in the Light panel, and understand what is viewport shading versus exported texture pixels.
+section: paint-textures
+order: 40
+-->
+<h1>Dithering and the retro look</h1>
+<p class="lede">
+  Lowpoly Modler keeps crisp painted pixels as the source of truth. Its retro appearance
+  comes from viewport shading — ordered dithering and grain — not from painting special
+  dither colours into the texture.
+</p>
+
+<h2 id="dithered-lighting">Dithered lighting</h2>
+<p>
+  Open <strong>LIGHT</strong> in the toolbar to reach the lighting panel. Under the
+  <strong>Shading</strong> legend, <strong>Dithered lighting</strong> toggles the
+  project's saved shading effect (on by default for new projects). The shading look
+  buttons and current-look label are:
+</p>
+<table>
+  <thead>
+    <tr><th scope="col">Shading look</th><th scope="col">Grain defaults</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Flat</strong></td><td>No grain; unbanded shading while dithered lighting stays enabled.</td></tr>
+    <tr><td><strong>Retro</strong></td><td>3 px cells, 100% strength, 3 bands.</td></tr>
+    <tr><td><strong>Balanced</strong></td><td>2 px cells, 65% strength, 4 bands.</td></tr>
+    <tr><td><strong>Fine</strong></td><td>1.25 px cells, 40% strength, 6 bands.</td></tr>
+    <tr><td><strong>Cel</strong></td><td>2 px cells, 0% strength, 4 bands.</td></tr>
+  </tbody>
+</table>
+<p>
+  The current look label shows the derived state (<code>Flat</code>, <code>Retro</code>,
+  <code>Balanced</code>, <code>Fine</code>, <code>Cel</code>, <code>Legacy</code> or
+  <code>Custom</code> when grain fields diverge from a preset). <strong>Legacy reset</strong>
+  restores the legacy shading path and clears authored grain. When dithered lighting is
+  enabled, the grain fields are active:
+</p>
+<ul>
+  <li><strong>Grain size</strong> (slider and number, 1–6 logical pixels; aria label
+    <em>Grain size in logical pixels</em>).</li>
+  <li><strong>Grain strength</strong> percent (0–100%, number field and slider;
+    aria labels <em>Grain strength percent</em> and <em>Grain strength</em>).</li>
+  <li><strong>Grain bands</strong> (integer 2–16; aria label <em>Grain bands</em>).</li>
+</ul>
+<p>
+  Turning <strong>Dithered lighting</strong> off gives the unbanded legacy path without
+  changing saved paint pixels; grain fields become disabled. Shading, grain, sun, ambient
+  and point settings are saved with the project's presentation record. The
+  <strong>Glow</strong> button and <strong>Helpers</strong> toggle sit in the same section;
+  Helpers is display-only and session-only. Lighting details are in
+  <a href="lighting-cameras/">Lighting, cameras and presentation</a>.
+</p>
+
+<h2 id="what-is-not-a-paint-tool">What dithering is not</h2>
+<ul>
+  <li>There is no paint-time dithering brush, palette-ramp editor, colour-index mode or
+    symmetry mirror in Paint. The Paint toolbar offers one colour swatch, a 0–255 height
+    value, hard square Pencil/Eraser, Fill Face, Line, Rectangle and Eyedropper.</li>
+  <li>Dithering is anchored to texture texels and face space in the viewport, so it moves
+    coherently with the model while orbiting; it is not baked into the RGBA page.</li>
+  <li>Exports (GLB, sprite sheets, GIFs) use the authored pixels and project lighting
+    setup as documented in <a href="import-export/">Import, export and formats</a>; a glTF
+    consumer applies its own renderer lighting. The viewport's dithered look is not a
+    texture layer in the GLB.</li>
+  <li>For actual striped or panel-like pixel patterns in the texture, use the Sheet/UV
+    panel's <strong>Pattern preset</strong> tools
+    (<strong>Window grid</strong>, <strong>Vent slats</strong>, <strong>Crossed grille</strong>,
+    <strong>Hazard bands</strong>, <strong>Dotted lights</strong>,
+    <strong>Industrial panels</strong>) described in
+    <a href="paint-textures/pages-uv-and-sheets/#sheets-and-uv">Pages, UVs, sheets and linked paint</a>.</li>
+</ul>
+
+<h2 id="lit-comparison">Lit comparison versus ordinary shaded view</h2>
+<p>
+  In Paint mode the Relief section's <strong>Lit view</strong> toggles a temporary
+  comparison mode that switches to continuous unbanded lighting and a movable comparison
+  light (azimuth/elevation sliders). It is a session-only preview for judging normal-map
+  relief; ordinary dithered shading and the saved presentation are restored when you exit
+  via the viewport <strong>Exit lighting preview</strong> banner, the
+  <strong>Flat view</strong> button, <kbd>Esc</kbd>, or by leaving Paint. It never edits
+  the project or marks it unsaved. See
+  <a href="normal-relief/relief-maps-and-height/#lit-preview">Lit preview</a>.
+</p>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="paint-textures/paint-mode/">Paint mode and painting tools</a></li>
+  <li><a href="paint-textures/pages-uv-and-sheets/#sheets-and-uv">Pattern presets and custom sheets</a></li>
+  <li><a href="lighting-cameras/">Lighting, cameras and presentation</a></li>
+  <li><a href="normal-relief/relief-maps-and-height/">Normal maps and height fields</a></li>
+  <li><a href="import-export/">Import, export and formats</a></li>
+</ul>

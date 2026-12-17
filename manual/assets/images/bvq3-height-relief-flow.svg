@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-labelledby="bvq3-relief-title bvq3-relief-desc">
+  <title id="bvq3-relief-title">Height field, normal PNG and relief export flow</title>
+  <desc id="bvq3-relief-desc">Two source kinds feed a page relief layer. Height is painted or seeded from colour, derives island-aware OpenGL normals at draw time, and exports as normalTexture. An external normal PNG is validated, optionally green-inverted once for DirectX input, stored verbatim, and never painted over.</desc>
+  <defs>
+    <marker id="bvq3-relief-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10Z" fill="#151c28"/>
+    </marker>
+    <style>
+      .bg{fill:#fbf7ea}
+      .box{fill:#fffaf0;stroke:#151c28;stroke-width:1.5}
+      .putty{fill:#ebe2c9;stroke:#151c28;stroke-width:1.5}
+      .navy{fill:#151c28;stroke:#151c28;stroke-width:1.5}
+      .blue{fill:#eef4f7;stroke:#2a7ea8;stroke-width:1.5}
+      .amber{fill:#fbf0d7;stroke:#b9770b;stroke-width:1.5}
+      .b{font-family:Verdana,Tahoma,sans-serif;font-size:12px;font-weight:bold;fill:#151c28}
+      .m{font-family:"Lucida Console",Menlo,monospace;font-size:10px;fill:#454036}
+      .wm{font-family:"Lucida Console",Menlo,monospace;font-size:9.5px;font-weight:bold;fill:#f3ead2}
+      .line{stroke:#151c28;stroke-width:1.5;fill:none;marker-end:url(#bvq3-relief-arrow)}
+    </style>
+  </defs>
+  <rect class="bg" width="960" height="440"/>
+  <rect x="1" y="1" width="958" height="438" fill="none" stroke="#b3aa92"/>
+
+  <text class="b" x="18" y="24">HEIGHT SOURCE</text>
+  <text class="b" x="18" y="178">PNG SOURCE</text>
+
+  <!-- height row -->
+  <rect class="box" x="18" y="38" width="210" height="82" rx="2"/>
+  <text class="b" x="30" y="59">Colour paint</text>
+  <text class="m" x="30" y="77">RGBA page pixels</text>
+  <text class="m" x="30" y="94">read once at Seed time</text>
+
+  <path class="line" d="M228 76H248"/>
+  <rect class="putty" x="252" y="32" width="210" height="96" rx="2"/>
+  <text class="b" x="264" y="53">Seed height from colour</text>
+  <text class="m" x="264" y="71">Scope: Whole page or</text>
+  <text class="m" x="264" y="88">Selected region (face)</text>
+  <text class="m" x="264" y="105">Invert seed · Rec.601 luma</text>
+  <text class="m" x="264" y="121">preview, then Apply seed</text>
+
+  <path class="line" d="M462 76H482"/>
+  <rect class="box" x="486" y="32" width="210" height="96" rx="2"/>
+  <text class="b" x="498" y="53">Editable height field</text>
+  <text class="m" x="498" y="71">8-bit grayscale · 128 flat</text>
+  <text class="m" x="498" y="88">value 0–255</text>
+  <text class="m" x="498" y="105">colour stays untouched</text>
+  <text class="m" x="498" y="121">Reset / Replace controls</text>
+
+  <path class="line" d="M696 76H716"/>
+  <rect class="blue" x="720" y="28" width="222" height="108" rx="2"/>
+  <text class="b" x="732" y="49">Derived relief:</text>
+  <text class="b" x="732" y="67">island-aware normals</text>
+  <text class="m" x="732" y="85">neutral (128,128,255)</text>
+  <text class="m" x="732" y="102">OpenGL +Y convention</text>
+  <text class="m" x="732" y="119">samples clamped per island</text>
+  <text class="m" x="732" y="133">no bleed across seams</text>
+
+  <!-- PNG row -->
+  <rect class="box" x="18" y="196" width="210" height="96" rx="2"/>
+  <text class="b" x="30" y="217">Normal PNG</text>
+  <text class="m" x="30" y="235">8-bit RGB or RGBA</text>
+  <text class="m" x="30" y="252">exact page W × H</text>
+  <text class="m" x="30" y="269">alpha ignored</text>
+  <text class="m" x="30" y="285">Import / Replace normal PNG</text>
+
+  <path class="line" d="M228 242H248"/>
+  <rect class="putty" x="252" y="192" width="210" height="104" rx="2"/>
+  <text class="b" x="264" y="213">Staged selection</text>
+  <text class="m" x="264" y="231">DirectX input inverts green</text>
+  <text class="m" x="264" y="248">once, off by default</text>
+  <text class="m" x="264" y="265">Apply normal / Cancel</text>
+  <text class="m" x="264" y="282">page or part switch discards</text>
+
+  <path class="line" d="M462 242H482"/>
+  <rect class="box" x="486" y="192" width="210" height="104" rx="2"/>
+  <text class="b" x="498" y="213">PNG normal layer</text>
+  <text class="m" x="498" y="231">immutable source bytes</text>
+  <text class="m" x="498" y="248">replace or remove only</text>
+  <text class="m" x="498" y="265">cannot paint height into it</text>
+  <text class="m" x="498" y="282">validation matches page size</text>
+
+  <path class="line" d="M696 242H716"/>
+  <rect class="amber" x="720" y="192" width="222" height="104" rx="2"/>
+  <text class="b" x="732" y="213">Shared page result</text>
+  <text class="m" x="732" y="231">enabled on/off · strength 0–4</text>
+  <text class="m" x="732" y="248">strength never re-uploads pixels</text>
+  <text class="m" x="732" y="265">off or 0 = flat, zero GPU bytes</text>
+  <text class="m" x="732" y="282">bytes kept until Remove normal</text>
+
+  <!-- supporting row -->
+  <rect class="box" x="18" y="318" width="210" height="52" rx="2"/>
+  <text class="b" x="30" y="338">Colour page</text>
+  <text class="m" x="30" y="355">GLB base colour · untouched</text>
+
+  <rect class="box" x="486" y="318" width="456" height="52" rx="2"/>
+  <text class="b" x="498" y="338">Height channel tools</text>
+  <text class="m" x="498" y="355">Pencil · Eraser · Fill Face · Line · Rectangle · Eyedropper (0–255)</text>
+
+  <!-- export strip -->
+  <rect class="navy" x="18" y="388" width="924" height="40" rx="2"/>
+  <text class="wm" x="30" y="405">EXPORT  glTF normalTexture (linear) + generated TANGENT + normalTextureInfo.scale · unlit surfaces never bind relief</text>
+  <text class="wm" x="30" y="420">Height re-derives island normals at export · PNG exports stored pixels · disabled or strength 0 exports flat</text>
+</svg>

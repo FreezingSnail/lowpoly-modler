@@ -1,0 +1,331 @@
+<!--
+title: Pages, UVs, sheets and linked paint
+description: Understand atlas pages and sizes, shared page scope, per-copy paint overrides, custom sheets, UV projection and transforms, pattern presets, sheet packing and external texture workflows.
+section: paint-textures
+order: 30
+-->
+<h1>Pages, UVs, sheets and linked paint</h1>
+<p class="lede">
+  A texture page is the image pixels and metadata shared by every face that references it.
+  This chapter covers how pages are allocated and shared, how per-copy paint differs from
+  the source definition, and how the Sheet/UV panel edits arbitrary-UV sheets and patterns.
+</p>
+
+<figure>
+  <img src="assets/images/bvq3-paint-pipeline.svg" alt="Diagram: solid faces become 32 by 32 atlas slots, 3D and 2D tools write colour or height, imported sheets use arbitrary UVs, and pages export to GLB with normal textures and tangents and to .lowpoly archives" width="960" height="360" loading="lazy" decoding="async">
+  <figcaption>How faces, atlas slots, colour pages, height layers and export fit together.</figcaption>
+</figure>
+
+<h2 id="atlas-pages">Atlas pages, sizes and overflow</h2>
+<p>
+  New projects use one shared slot atlas named internally <code>project-atlas</code>.
+  Every allocated face takes a 32 × 32 pixel slot on it, so the 2D canvas shows one image
+  and a GLB embeds one colour texture. Slots are filled from the first free slot in page
+  order; existing bytes and mappings are never rewritten to make room.
+</p>
+<table>
+  <thead>
+    <tr><th scope="col">Texture size preset</th><th scope="col">Page dimensions</th><th scope="col">Slot grid</th><th scope="col">Capacity</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Standard · 256 × 265</strong> (default)</td><td>256 × 265 px</td><td>8 columns × 8 rows</td><td>64 slots (9 spare bottom rows)</td></tr>
+    <tr><td><strong>Compact · 128 × 128</strong></td><td>128 × 128 px</td><td>4 columns × 4 rows</td><td>16 slots</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>The <strong>Texture size</strong> select in the Paint toolbar chooses the project
+    page size. It is disabled while an edit or export is in progress. Resizing reflows
+    existing shared atlas pages slot-by-slot into the new size, copying each slot's pixels
+    and translating face UVs; relief layers are carried slot-by-slot. Legacy per-part
+    pages and imported images keep their own dimensions. A resize that cannot preserve
+    every slot (for example conflicting normal layers merging onto one page, or UVs
+    leaving a slot) rejects before changing anything and leaves the original project
+    intact.</li>
+  <li>When every atlas page is full, the allocator appends a new page instead of
+    overwriting or failing: <code>project-atlas-page-2</code>,
+    <code>project-atlas-page-3</code>, and so on, each at the current project size. A
+    fresh standard page gives another 64 slots.</li>
+  <li>There is no blank-page button in Paint. Pages appear through allocation (Add,
+    <strong>Make paintable</strong>, <strong>Create sheet</strong>) or model import.</li>
+  <li>Legacy projects with per-part pages keep those pages untouched; a legacy document
+    gains a shared atlas only when a face is next allocated.</li>
+</ul>
+
+<h3>Page picker and page labels</h3>
+<p>
+  When the selected part has more than one page available (multiple atlas pages, imported
+  images or legacy pages), the Paint panel shows a page picker with
+  <strong>Page 1 / N</strong>, a <strong>Search pages…</strong> box matching page labels,
+  ids, or dimension forms such as <code>512x256</code> and <code>512×256</code>, and one
+  button per page. Slot pages are labelled <code>1</code>, <code>2</code>, … and imported
+  images use their source name (falling back to <code>Image N</code>, with numeric suffix
+  when names repeat). The same label appears in the header target and the 2D page title.
+</p>
+
+<h2 id="shared-scope">Shared page scope and multi-part targets</h2>
+<p>
+  Pages are shared by reference. The Relief section of the Paint panel always states the
+  page scope before a page-level edit:
+</p>
+<ul>
+  <li><code>Not used by any part face</code> when no face references the page.</li>
+  <li><code>Used by &lt;part&gt;</code> for a single referencing part.</li>
+  <li><code>Shared page — affects &lt;N&gt; parts (e.g. name1, name2)</code> for more than
+    one referencing part, followed by <strong>Show affected parts</strong> /
+    <strong>Hide affected parts</strong>. Expanding lists every referencing part (locked
+    or hidden names are marked <code>(inaccessible)</code>) and ends with
+    <code>Edits affect every part listed.</code></li>
+</ul>
+<p>
+  Paint strokes, fills, height edits, normal-map assignment and strength/enabled changes
+  hit the page itself, so every face on every referencing part changes together. The 2D
+  canvas draws UV guides for every face mapped into the active page, across parts, while
+  the selected part controls pencil/fill targeting. If any referencing part is locked or
+  hidden, page-level normal/height actions are disabled or reject until you unlock or show
+  it.
+</p>
+<p>
+  Multi-part selection does not widen the Sheet/UV tools: those sections require faces on
+  one part and disable themselves with <code>Select faces on one part</code> otherwise.
+  Paint tools still follow the primary selected part and its active face/page.
+</p>
+
+<h2 id="linked-copy-paint">Per-copy paint and linked copies</h2>
+<p>
+  Linked copies of a group (created from the Parts sidebar with <strong>Link copy</strong>)
+  re-use the source definition and normally receive source paint when refreshed. In Paint
+  mode, selecting a source or copy inside a linked assembly shows a dedicated panel:
+</p>
+<ul>
+  <li>
+    <strong>Linked source paint</strong> appears when the selection is the source. It
+    states how many copies the source paint propagates to and how many copy-local faces
+    stay put, lists each copy with its status and <code>N copy-local face(s)</code>, and
+    offers <strong>Select copy</strong>. Its hint: <em>Select a copy to mark or release
+    copy-local faces. Paint made here follows every unprotected copy on refresh.</em>
+  </li>
+  <li>
+    <strong>Linked copy paint</strong> appears when the selection is inside a copy. Its
+    scope line names the copy and source, whether faces are marked copy-local, and how
+    many other copies are unaffected. Buttons:
+    <ul>
+      <li><strong>Mark N selected faces copy-local</strong> (or
+        <strong>Mark selected face copy-local</strong>) protects the selected mapped copy
+        faces; each mark is one undoable command.</li>
+      <li><strong>Show source</strong> selects the source group.</li>
+      <li><strong>Reset all markings</strong> releases all copy-local markings on this
+        copy; individual marked rows also have <strong>Reset</strong>.</li>
+      <li><strong>Refresh from source</strong> preflights the source/destination layout and
+        copies source paint into unprotected faces, keeping protected faces and adding one
+        undo step.</li>
+      <li><strong>Detach copy</strong> makes the copy ordinary geometry
+        (<code>Detached &lt;copy&gt; · paint is now ordinary geometry</code>).</li>
+    </ul>
+  </li>
+  <li>The <strong>Copy face</strong> dropdown lists mapped source↔copy face pairs; a
+    checked <code>✓</code> marks a protected row. Protected rows show
+    <code>&lt;copy&gt; ← &lt;source&gt;</code>, and missing source or destination faces
+    warn <code>source face missing — refresh blocked</code>. If refresh is blocked,
+    release the conflicting markings or detach the copy; other copies are untouched. With
+    no markings the panel shows <em>No copy-local markings yet. Painting this copy follows
+    the source until a face is marked here.</em></li>
+</ul>
+<p>
+  Editing the source does not immediately overwrite copies; <strong>Refresh from
+  source</strong> applies the propagation and skips copy-local faces. Marking faces,
+  refreshing and detaching are all one undo step and leave other copies untouched.
+</p>
+
+<h2 id="sheets-and-uv">Custom sheets, UV projection and transforms</h2>
+<p>
+  Below the canvas, the Paint panel's <strong>UV / Material</strong> section embeds the
+  Sheet/UV panel. Its availability mirrors edit policy: the part must be visible and
+  unlocked, and all selected faces must belong to that one part. Each section shows an
+  inline reason when disabled (for example <code>Select faces on one part</code>,
+  <code>Select exactly one face</code>, <code>Face is already mapped</code>,
+  <code>No paint sheet yet — create one first</code>, <code>Sheet layout is locked</code>,
+  <code>Atlas faces cannot be transformed</code>).
+</p>
+
+<h3>Paint sheet</h3>
+<p>
+  Fields: <strong>Name</strong> (default <code>Paint Sheet</code>), <strong>Width</strong>
+  (1024), <strong>Height</strong> (512), <strong>Background</strong>
+  (<code>#2080ff</code>), and <strong>Fill whole sheet</strong>. The
+  <strong>Create sheet</strong> button needs exactly one solid selected face.
+</p>
+<ul>
+  <li>Unchecked, it creates a new arbitrary-UV image sheet, fills it with the background,
+    and maps the face to slot 0 using an aspect-preserving, centred projection.</li>
+  <li>Checked, it stretches the face over the entire width × height rectangle (variable
+    resolution), so a long thin face uses every texel rather than a fitted patch.</li>
+  <li>The new sheet behaves like an imported image: painting writes source pixels at 1:1,
+    UV outlines show each face, and it is not slot-clipped. There is no region editor here;
+    a sheet can hold additional faces via <strong>Project UVs</strong>.</li>
+</ul>
+
+<h3>Project UVs</h3>
+<p>
+  Available for selected faces on one part that are either solid or already arbitrarily
+  mapped to one sheet; an unlocked, non-atlas target sheet must exist. Fields:
+  <strong>Sheet</strong> selector, <strong>Plane</strong> (<code>XY</code>,
+  <code>XZ</code>, <code>ZY</code>), rectangle <strong>X</strong>, <strong>Y</strong>,
+  <strong>W</strong>, <strong>H</strong> (defaults 0, 0, 512, 256), and
+  <strong>Flip U</strong> / <strong>Flip V</strong>. <strong>Preview</strong> computes the
+  new UV loops without touching the document and overlays them on the 2D canvas;
+  <strong>Apply projection</strong> commits them as one undo step. Pixels are never
+  touched and corner order is preserved; shared-edge corners land on identical UVs so
+  paint can flow across seams. Invalid rectangles, mismatched sheets, atlas targets,
+  degenerate/collapsed projections, locked layouts and out-of-bounds rectangles reject
+  with a clear message. Changing selection cancels an unapplied preview.
+</p>
+
+<h3>Transform UVs</h3>
+<p>
+  Moves UV loops of selected faces already mapped to one same arbitrary-UV sheet (atlas
+  and solid faces are rejected). Fields: <strong>Pivot X</strong>, <strong>Pivot Y</strong>,
+  <strong>Scale X</strong>, <strong>Scale Y</strong>, <strong>Quarter turns</strong>
+  (<code>0°</code>, <code>90° CW</code>, <code>180°</code>, <code>270° CW</code>),
+  <strong>Offset X</strong>, <strong>Offset Y</strong>. <strong>Preview</strong> overlays
+  the transformed loops; <strong>Apply transform</strong> commits them. Geometry and pixels
+  stay untouched; corners that share UVs move together. Any resulting UV outside 0–1
+  rejects the batch and names the offending faces.
+</p>
+
+<h3>Pattern preset</h3>
+<p>
+  Requires exactly one selected face. Choose a <strong>Preset</strong>:
+  <strong>Window grid</strong>, <strong>Vent slats</strong>, <strong>Crossed grille</strong>,
+  <strong>Hazard bands</strong>, <strong>Dotted lights</strong> or
+  <strong>Industrial panels</strong>. Set <strong>Seed</strong>, <strong>Color A</strong>
+  and <strong>Color B</strong>, then <strong>Preview preset</strong> (shows
+  <code>Preview — not applied</code> and the previewed loops on the canvas) and
+  <strong>Apply preset</strong>. Applying writes one undo step into the existing mapped
+  face's paint region; it does not allocate a new page.
+</p>
+
+<h3>Layout warnings and lock</h3>
+<p>
+  The <strong>Layout warnings</strong> block summarises the target sheet:
+  <code>N out of range · N degenerate · N overlapping pairs</code> (with
+  <code>overlap search truncated</code> when applicable), lists offending face ids and
+  highlights their UV loops on the canvas. The <strong>Lock layout</strong> /
+  <strong>Unlock layout</strong> button toggles the sheet's layout lock. A sheet needs
+  existing named regions to be locked; without them the button is disabled with
+  <code>Name regions before locking</code>. Named regions are part of a saved document or
+  scripted layout, not editable in this panel. While locked, pixel painting is still
+  allowed, but UV projection/transforms, geometry edits that remap the sheet, and pack
+  operations that would change it reject with <code>layout-locked</code>.
+</p>
+
+<h3>Alternate paint job preview</h3>
+<p>
+  With a locked target sheet, <strong>Preview alternate PNG</strong> opens a PNG picker
+  and shows the decoded image as a temporary viewport/canvas preview, with banner
+  <code>PREVIEW — alternate PNG paint job (&lt;label&gt;) · not saved</code> and a
+  <strong>Cancel preview</strong> button. The PNG must match the target sheet's exact
+  width × height; mismatches and decode failures show an inline error. The document,
+  pixels, revision and undo history are untouched; painting is disabled while the preview
+  is active. Layout drift, project replacement or a live-link change ends the preview.
+  Without a locked layout the control is disabled with
+  <code>Lock the sheet layout to preview an alternate paint job</code>. The panel also
+  shows <code>Face resolution: W × H texels (textureId)</code> for the selected face, or
+  <code>unmapped</code> / <code>no paint bounds</code>.
+</p>
+
+<h3>Material inspector in the same section</h3>
+<p>
+  Below the sheet controls, the <strong>UV / Material</strong> section also shows a
+  <strong>Material</strong> inspector for the selected faces' named material. A single
+  binding exposes <strong>Name</strong>, <strong>Colour</strong>, <strong>Unlit</strong>,
+  <strong>Emissive</strong>, <strong>Emission strength</strong>, <strong>Map tint</strong>,
+  <strong>Metallic</strong>, <strong>Roughness</strong>, <strong>Side mode</strong>
+  (Unspecified / Double-sided / Front only), <strong>Opacity (0–255)</strong>,
+  <strong>Alpha mode</strong> (Unspecified / OPAQUE / MASK / BLEND) and
+  <strong>Alpha cutoff</strong>; <strong>Apply</strong> commits one undo step and
+  <strong>Cancel</strong> or <kbd>Esc</kbd> reverts the draft. Mixed selections are listed
+  read-only, and locked user parts disable editing. Material edits never touch texture
+  pixels. Unlit is especially relevant to relief: unlit surfaces ignore normal layers.
+</p>
+
+<h2 id="pack-texture-sheet">Packing parts into one editable texture sheet</h2>
+<p>
+  <strong>Simplify Model</strong> in the top toolbar (and <strong>Simplify on Import</strong>
+  beside Import Model) previews seam merging and an optional editable texture pack for the
+  visible, unlocked scope. The preview reports a <code>Geometry:</code> line and a
+  <code>Sheet:</code> line; its actions are <strong>Apply geometry only</strong>,
+  <strong>Apply geometry + pack sheet</strong> (or <strong>Pack texture sheet only</strong>
+  when geometry is unchanged), and <strong>Cancel</strong>. If the default 32 px solid
+  island size overflows the sheet limits, retry with <strong>Retry 16 px</strong> or
+  <strong>Retry 8 px</strong>; a failed pack leaves the project, history and selection
+  untouched.
+</p>
+<p>
+  Packing preserves mapped faces' sampled appearance 1:1 (source footprints copied with
+  one-pixel clamp-to-edge gutter), gives solid faces independent projected islands, lays
+  regions out deterministically in a power-of-two sheet, remaps every in-scope face to the
+  new <code>Packed simplify sheet</code>, keeps textures still referenced outside scope,
+  and carries relief layers with their pixels. See
+  <a href="modeling/">Modeling reference and task examples</a> for seam merge details and
+  <a href="import-export/">Import, export and formats</a> for Simplify on Import and GLB
+  delivery.
+</p>
+
+<h2 id="texture-input-output">Imported images, texture I/O and external apps</h2>
+<ul>
+  <li><strong>Imported images</strong> arrive when you <strong>Import Model</strong> a
+    GLB/glTF with base-colour images (or companion PNG/JPG files). They keep their source
+    dimensions, upper-left per-corner UVs and clamp sampling, and appear as labelled pages
+    in Paint. Without UVs an image produces a solid material; <strong>Make paintable</strong>
+    can allocate the solid faces onto the project atlas while existing imported mappings
+    stay unchanged.</li>
+  <li><strong>Texture import/export in Paint.</strong> Paint has no standalone texture PNG
+    import, save-as-PNG, or export button. Authored pages travel inside the project
+    (<code>.lowpoly</code>) and in exported GLB files; imported textures come through
+    model import, and the alternate PNG preview is view-only. See
+    <a href="import-export/">Import, export and formats</a> for GLB modes and archive
+    portability.</li>
+  <li><strong>External app (desktop only).</strong> The Paint toolbar includes
+    <strong>Edit in External App</strong> with status (starting at <code>Not linked</code>),
+    <strong>Copy connection code</strong> and <strong>Disconnect</strong>. On the desktop
+    build it pins the active page, pairs with an external editor such as Aseprite, and
+    applies returned edits as undoable steps; local edits pause the link, and UV/layout
+    changes or project replacement end it. In the browser the button reports that external
+    texture linking requires the desktop app. See
+    <a href="desktop-automation/">Desktop and automation</a> for setup, pairing and
+    protections.</li>
+</ul>
+
+<h2 id="pitfalls">Pitfalls and troubleshooting</h2>
+<blockquote class="callout callout--warn">
+  <ul>
+    <li><strong>Wrong page selected.</strong> Painting edits the page shown in the 2D
+      canvas and named in the header. Use <strong>Reveal face's page</strong> to jump to
+      the selected face's page before painting or adjusting relief.</li>
+    <li><strong>Shared scope surprised you.</strong> Check the scope line before changing a
+      page; <em>Shared page — affects N parts</em> means every listed part changes,
+      including normal layers and strength. Give a part its own sheet if it needs different
+      relief or layout.</li>
+    <li><strong>UV overwrite or overlap.</strong> <strong>Project UVs</strong> and
+      <strong>Transform UVs</strong> move UVs without touching pixels; after applying,
+      check the <strong>Layout warnings</strong> block and the canvas preview. Overlapping
+      islands share pixels when painted; use a copy or separate rect to isolate them.</li>
+    <li><strong>Locked or hidden part.</strong> Unlock/show every part using the page
+      before page-level edits, Sheet/UV operations or packing.</li>
+    <li><strong>Alternate preview disabled.</strong> It needs a locked layout with exact
+      matching PNG dimensions; the panel explains why it is disabled.</li>
+    <li><strong>Page not changed by Texture size.</strong> Changing the select rebuilds
+      shared atlas pages only; imported images and legacy per-part pages keep their
+      dimensions.</li>
+  </ul>
+</blockquote>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="paint-textures/paint-mode/">Paint mode and painting tools</a></li>
+  <li><a href="paint-textures/worked-example-painted-crate/">Worked example: paint a crate</a></li>
+  <li><a href="paint-textures/dithering-and-retro-look/">Dithering and the retro look</a></li>
+  <li><a href="normal-relief/relief-maps-and-height/">Normal maps and height fields</a> — per-page relief layers share the same page scope rules.</li>
+  <li><a href="normal-relief/normal-bake/">Normal bake</a> — bakes detail to normal layers and can copy shared pages safely.</li>
+  <li><a href="desktop-automation/">Desktop and automation</a> and <a href="import-export/">Import, export and formats</a></li>
+</ul>

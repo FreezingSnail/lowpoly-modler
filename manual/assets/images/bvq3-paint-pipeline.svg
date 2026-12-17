@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="bvq3-paint-title bvq3-paint-desc">
+  <title id="bvq3-paint-title">Paint, page and UV data flow in Lowpoly Modler</title>
+  <desc id="bvq3-paint-desc">Solid faces become atlas slots through Make paintable. 2D and 3D tools write colour pixels or a separate height layer. Imported sheets use arbitrary UVs with project and transform controls, and authored pages export to GLB and .lowpoly.</desc>
+  <defs>
+    <marker id="bvq3-paint-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10Z" fill="#151c28"/>
+    </marker>
+    <style>
+      .bg{fill:#fbf7ea}
+      .box{fill:#fffaf0;stroke:#151c28;stroke-width:1.5}
+      .box-putty{fill:#ebe2c9;stroke:#151c28;stroke-width:1.5}
+      .box-navy{fill:#151c28;stroke:#151c28;stroke-width:1.5}
+      .b{font-family:Verdana,Tahoma,sans-serif;font-size:12px;font-weight:bold;fill:#151c28}
+      .m{font-family:"Lucida Console",Menlo,monospace;font-size:10px;fill:#454036}
+      .wm{font-family:"Lucida Console",Menlo,monospace;font-size:10px;font-weight:bold;fill:#f3ead2}
+      .acc{font-family:Verdana,Tahoma,sans-serif;font-size:11px;font-weight:bold;fill:#8a3d08}
+      .line{stroke:#151c28;stroke-width:1.5;fill:none;marker-end:url(#bvq3-paint-arrow)}
+    </style>
+  </defs>
+  <rect class="bg" width="960" height="360"/>
+  <rect x="1" y="1" width="958" height="358" fill="none" stroke="#b3aa92"/>
+
+  <!-- column 1: target -->
+  <rect class="box" x="18" y="26" width="164" height="72" rx="2"/>
+  <text class="b" x="30" y="47">Solid face</text>
+  <text class="m" x="30" y="65">textureId: null</text>
+  <text class="m" x="30" y="82">keeps baseColor</text>
+
+  <rect class="box-putty" x="18" y="124" width="164" height="58" rx="2"/>
+  <text class="b" x="30" y="145">Make paintable</text>
+  <text class="m" x="30" y="163">toolbar or Paint panel</text>
+
+  <path class="line" d="M100 98V122"/>
+
+  <rect class="box" x="18" y="208" width="164" height="132" rx="2"/>
+  <text class="b" x="30" y="229">Shared atlas slot</text>
+  <text class="m" x="30" y="247">32 × 32 px slot</text>
+  <text class="m" x="30" y="264">first free slot</text>
+  <text class="m" x="30" y="281">fill with baseColor</text>
+  <g transform="translate(30 294)">
+    <rect x="0" y="0" width="132" height="34" fill="#f3ead2" stroke="#151c28"/>
+    <g stroke="#b3aa92" stroke-width="1">
+      <path d="M16.5 0V34M33 0V34M49.5 0V34M66 0V34M82.5 0V34M99 0V34M115.5 0V34"/>
+      <path d="M0 6.8H132M0 13.6H132M0 20.4H132M0 27.2H132"/>
+    </g>
+    <rect x="0" y="0" width="16.5" height="6.8" fill="#ffb547" stroke="#151c28"/>
+    <rect x="16.5" y="0" width="16.5" height="6.8" fill="#c8963c" stroke="#151c28"/>
+  </g>
+
+  <!-- column 2: tools/channels -->
+  <path class="line" d="M182 268H198"/>
+  <rect class="box-navy" x="200" y="22" width="230" height="324" rx="2"/>
+  <text class="wm" x="214" y="44">3D VIEWPORT + 2D CANVAS</text>
+  <text class="wm" x="214" y="62">same stroke · same undo</text>
+  <text class="m" x="214" y="86" fill="#f3ead2">Pencil · Eraser · Fill Face</text>
+  <text class="m" x="214" y="103" fill="#f3ead2">Line · Rectangle · Eyedropper</text>
+  <text class="m" x="214" y="120" fill="#f3ead2">Brush 1–16 · hard square</text>
+
+  <rect x="212" y="138" width="206" height="82" fill="#222c3c" stroke="#8fd3ff"/>
+  <text class="wm" x="224" y="158">COLOR CHANNEL</text>
+  <text class="m" x="224" y="176" fill="#f3ead2">RGBA page pixels</text>
+  <text class="m" x="224" y="193" fill="#f3ead2">eraser restores baseColor</text>
+  <text class="m" x="224" y="209" fill="#f3ead2">height untouched</text>
+
+  <rect x="212" y="232" width="206" height="96" fill="#222c3c" stroke="#ffb547"/>
+  <text class="wm" x="224" y="252">HEIGHT CHANNEL</text>
+  <text class="m" x="224" y="270" fill="#f3ead2">separate grayscale layer</text>
+  <text class="m" x="224" y="287" fill="#f3ead2">0–255 value · 128 is flat</text>
+  <text class="m" x="224" y="304" fill="#f3ead2">colour pixels untouched</text>
+  <text class="m" x="224" y="321" fill="#f3ead2">needs a height layer</text>
+
+  <path class="line" d="M430 182H460"/>
+
+  <!-- column 3: pages / sheets / normals -->
+  <rect class="box" x="464" y="22" width="236" height="96" rx="2"/>
+  <text class="b" x="476" y="43">Atlas pages &amp; sizes</text>
+  <text class="m" x="476" y="61">256 × 265 = 64 slots (8 × 8)</text>
+  <text class="m" x="476" y="78">128 × 128 = 16 slots (4 × 4)</text>
+  <text class="m" x="476" y="95">overflow appends page-2 …</text>
+
+  <rect class="box" x="464" y="136" width="236" height="98" rx="2"/>
+  <text class="b" x="476" y="157">Imported / custom sheets</text>
+  <text class="m" x="476" y="175">Create sheet · Project UVs</text>
+  <text class="m" x="476" y="192">Transform UVs · Pattern preset</text>
+  <text class="m" x="476" y="209">source pixels at 1:1</text>
+
+  <rect class="box" x="464" y="250" width="236" height="88" rx="2"/>
+  <text class="b" x="476" y="271">Relief per page</text>
+  <text class="m" x="476" y="289">PNG normal or height field</text>
+  <text class="m" x="476" y="306">strength 0–4 · enabled on/off</text>
+  <text class="m" x="476" y="323">shared by all faces on page</text>
+
+  <path class="line" d="M700 70H732"/>
+  <path class="line" d="M700 185H732"/>
+  <path class="line" d="M700 294H732"/>
+
+  <!-- column 4: outputs -->
+  <rect class="box-putty" x="736" y="22" width="206" height="82" rx="2"/>
+  <text class="b" x="748" y="43">GLB export</text>
+  <text class="m" x="748" y="61">base colour texture(s)</text>
+  <text class="m" x="748" y="78">normalTexture + TANGENT</text>
+  <text class="m" x="748" y="95">strength as texture scale</text>
+
+  <rect class="box-putty" x="736" y="136" width="206" height="94" rx="2"/>
+  <text class="b" x="748" y="157">.lowpoly archive</text>
+  <text class="m" x="748" y="175">pages, pixels, UVs, sheets</text>
+  <text class="m" x="748" y="192">PNG normal or height bytes</text>
+  <text class="m" x="748" y="209">layout lock + overrides</text>
+
+  <rect class="box-putty" x="736" y="262" width="206" height="88" rx="2"/>
+  <text class="b" x="748" y="283">Viewport shading</text>
+  <text class="m" x="748" y="301">Dithered lighting + grain</text>
+  <text class="m" x="748" y="318">preview only, not in GLB</text>
+  <text class="m" x="748" y="335">Lit view is temporary</text>
+
+  <text class="acc" x="18" y="356">Targets follow the selected part; shared pages list every referencing part before you edit.</text>
+</svg>

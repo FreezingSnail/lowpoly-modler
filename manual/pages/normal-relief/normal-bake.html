@@ -1,0 +1,193 @@
+<!--
+title: Normal bake
+description: Use the Bake detail into normals panel to preview geometry-to-normal candidates, compare under two lights, and commit maps with optional eligible source removals.
+section: normal-relief
+order: 20
+-->
+<h1>Normal bake</h1>
+<p class="lede">
+  Normal bake projects visible surface detail from source parts onto UV-mapped receiver
+  parts and writes tangent-space normal layers. It runs as a cancellable preview job:
+  nothing in the open project changes until you explicitly commit a ready candidate.
+</p>
+
+<figure>
+  <img src="assets/images/bvq3-normal-bake-flow.svg" alt="Diagram: source and receiver parts feed Preview bake with projection distance, normal strength, replace layer and removal options; a ready candidate is compared before and after; Commit maps or Commit maps plus removals applies one undo step subject to stale guards and eligibility" width="960" height="440" loading="lazy" decoding="async">
+  <figcaption>The preview candidate is read-only until committed; edits or project replacement invalidate it.</figcaption>
+</figure>
+
+<h2 id="panel">The Bake detail into normals panel</h2>
+<p>
+  Find <strong>Bake detail into normals</strong> in the Parts sidebar (above the parts
+  list). It drives the same revision-pinned job path as the desktop/MCP
+  <code>bake_surface_normals</code> tool and the live editor API, so a candidate previewed
+  here matches a scripted bake of the same selection.
+</p>
+
+<h3>Choosing sources and receivers</h3>
+<ul>
+  <li><strong>Sources = selection</strong> copies the current selected part ids into the
+    source set; <strong>Receivers = selection</strong> copies them into the receiver set.
+    The list below shows the union of currently selected parts and both sets, with three
+    checkboxes per part: <code>source &lt;name&gt;</code>, <code>receiver</code>, and
+    <code>remove after bake</code>.</li>
+  <li>At least one source part and one receiver part are required. <strong>Preview bake</strong>
+    stays disabled otherwise and while a job is running.</li>
+  <li>Source parts must be static, visible, unlocked, non-keyed and not linked-instance
+    copies. Receiver parts must also be UV-mapped and lit; unlit faces never bind a normal
+    layer. The panel rejects any violation with a specific reason.</li>
+  <li>The panel selects whole parts. The scripted/MCP call can also name individual
+    receiver faces with <code>receiverFaceIds</code>; the panel itself uses part
+    selections.</li>
+</ul>
+
+<h3>Bake options</h3>
+<table>
+  <thead>
+    <tr><th scope="col">Control</th><th scope="col">Default</th><th scope="col">Effect</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Projection distance</strong></td>
+      <td><code>0.6</code></td>
+      <td>World-space search radius for casting rays from receiver texels toward source
+        geometry. Must be a finite positive number.</td>
+    </tr>
+    <tr>
+      <td><strong>Normal strength</strong></td>
+      <td><code>1</code></td>
+      <td>Strength stored on the baked page layer, in 0–4. It is applied as a shader/export
+        scale and never baked into pixel values.</td>
+    </tr>
+    <tr>
+      <td><strong>Replace existing normal layer</strong></td>
+      <td>off</td>
+      <td>Required to bake onto an affected page that already has a PNG or height normal
+        layer. Without it the bake fails with a message naming the existing layer.</td>
+    </tr>
+    <tr>
+      <td><code>remove after bake</code> checkboxes</td>
+      <td>off</td>
+      <td>Nominate source parts to delete in the same commit as the maps if they pass
+        coverage eligibility. They are never removed by Preview bake or maps-only commit.</td>
+    </tr>
+  </tbody>
+</table>
+<p>
+  Internally the panel's candidate uses 2×2 supersampling per texel and a 2-texel gutter
+  (<code>supersample: 2</code>, <code>gutter: 2</code>). These are not separate fields in
+  the panel; scripted <code>bake_surface_normals</code> calls can pass optional
+  <code>supersample</code> (integer 1–4) and <code>gutter</code> (integer 0–16). See
+  <a href="desktop-automation/">Desktop and automation</a>.
+</p>
+
+<h2 id="preview">Preview bake and candidate summary</h2>
+<ol>
+  <li>Click <strong>Preview bake</strong>. The panel pins the current revision, project
+    generation and document identity, then starts a background job. While it runs, the
+    summary reads <code>Baking normals… (validating)</code> then
+    <code>Baking normals… (baking)</code>, and <strong>Cancel bake</strong> appears.
+    The status line mirrors the phase.</li>
+  <li>Clicking <strong>Cancel bake</strong> aborts the worker and releases buffers; the
+    status reads <code>Normal bake cancelled · nothing changed</code>. Cancel remains
+    available while a finished candidate is ready so you can discard it before committing.</li>
+  <li>A ready candidate reports a compact summary:
+    <code>Bake ready · N hit texels · N missed · N conflicts · N texture bytes · N removable · N retained</code>.
+    Hit texels found source detail; misses found no source within the projection distance;
+    conflicts mark incompatible overlapping receiver UVs; removable/retained counts refer
+    to source parts eligible for deletion with the maps.</li>
+  <li>Any committed project edit, undo/redo, or project replacement while the job is
+    running or ready invalidates it (jobs also expire after ten minutes). The candidate
+    is discarded and the error reports
+    <code>Normal bake discarded · the project changed while baking · nothing applied</code>.
+    Re-run Preview bake on the new state; never expect a stale candidate to commit.</li>
+</ol>
+
+<h3>What a candidate changes on receivers</h3>
+<ul>
+  <li>If a receiver page is referenced only by the selected receivers, the bake reuses
+    that page and writes its normal layer.</li>
+  <li>If the page is shared with faces outside the receiver selection, the candidate copies
+    the page (cloning colour pixels verbatim) and remaps only the selected receiver faces
+    onto the copy. Other faces keep their original paint, materials and relief untouched.</li>
+  <li>If receiver UVs overlap incompatibly (disagreeing surface samples or resulting
+    normals at shared texels), those receivers are isolated onto padded UV islands on a
+    fresh sheet with 1:1 colour reprojection. Equivalent overlap is allowed.</li>
+  <li>Existing normal layers on affected pages are never overwritten unless
+    <strong>Replace existing normal layer</strong> is checked.</li>
+</ul>
+
+<h2 id="compare">Before/after comparison</h2>
+<p>
+  With a ready candidate selected, the panel shows comparison controls:
+</p>
+<ul>
+  <li><strong>Light left</strong> and <strong>Light right</strong> pick one of two
+    opposing world-space light directions; the selected button is pressed.</li>
+  <li><strong>Render before/after</strong> renders two 512 × 512 scene images through the
+    live API at the pinned revision: <strong>Before bake</strong> from the committed
+    document and <strong>After bake</strong> from the candidate document (applying the
+    selected proposed removals so you can judge coverage). Both renders are read-only;
+    they never edit the project, history or selection.</li>
+  <li>Changing the light button does not re-render automatically; press
+    <strong>Render before/after</strong> again to refresh. A failed render reports
+    <code>Before render failed · …</code> or <code>After render failed · …</code>.</li>
+</ul>
+
+<h2 id="commit">Commit maps or maps plus removals</h2>
+<ul>
+  <li><strong>Commit maps</strong> publishes only the candidate's normal layers and any
+    page copies/isolation in one undo step. It leaves every source part in place.</li>
+  <li><strong>Commit maps + removals</strong> is enabled only when at least one
+    <code>remove after bake</code> part is checked. Every named part must be an eligible
+    bake source in the candidate's eligibility report. If any named part is ineligible
+    (for example locked, hidden, keyed, linked, missing projection, ambiguous/sub-texel
+    projection, out of range, silhouette-forming or substantial-height detail), the whole
+    commit rejects, applies nothing, and leaves the candidate available for a maps-only or
+    eligible-subset retry. The note in the panel states: <em>Only eligible parts can be
+    removed with the maps (one undo restores both); ineligible detail stays and is
+    reported.</em></li>
+  <li>Commit synchronously re-verifies the pinned revision, generation and document
+    identity. A stale commit rejects with nothing applied; repeating a commit request
+    returns the recorded outcome instead of applying a second time.</li>
+  <li>Success reports
+    <code>Baked normals committed · revision N · Cmd/Ctrl+Z to undo</code>; one undo
+    restores both the normal layers and any removed source parts. Failure reports
+    <code>Normal bake commit failed · &lt;message&gt;</code> and leaves the document
+    untouched.</li>
+</ul>
+
+<h2 id="pitfalls">Pitfalls and troubleshooting</h2>
+<blockquote class="callout callout--warn">
+  <ul>
+    <li><strong>“Normal bake page … already has a … normal layer.”</strong> Check
+      <strong>Replace existing normal layer</strong> only when replacing is intended, or
+      clear the existing layer first.</li>
+    <li><strong>Stale or rejected bake.</strong> Editing the project after Preview bake
+      invalidates the candidate; press <strong>Preview bake</strong> again after edits.
+      A commit on an old candidate reports the job is not ready/invalidated and changes
+      nothing.</li>
+    <li><strong>Missed texels or retained detail.</strong> Increase <strong>Projection
+      distance</strong> if detail sits farther from the receiver surface, or inspect
+      whether the source is detached/silhouette-forming; such parts are intentionally
+      retained rather than deleted.</li>
+    <li><strong>Receivers are unlit or unmapped.</strong> Map them onto a page with Make
+      paintable and ensure the material is lit; baked normals are invisible on unlit
+      materials and are never exported for them.</li>
+    <li><strong>Shared page changes other parts.</strong> The candidate copies a shared
+      page so existing sharers keep their pixels, but baking deliberately affects only the
+      selected receivers. Review the selected receiver list before committing.</li>
+    <li><strong>Removal blocked.</strong> Only visible, unlocked, static, non-linked,
+      eligible source parts can be removed with the maps; release the checkbox to commit
+      maps only, or satisfy the reported eligibility reason first.</li>
+  </ul>
+</blockquote>
+
+<h2 id="related">Related chapters</h2>
+<ul>
+  <li><a href="normal-relief/relief-maps-and-height/">Normal maps and height fields</a> — layer controls, strength and lit preview.</li>
+  <li><a href="normal-relief/worked-example-height-relief/">Worked example: height field to normal relief</a></li>
+  <li><a href="modeling/">Modeling reference and task examples</a> — source geometry, groups and transforms.</li>
+  <li><a href="desktop-automation/">Desktop and automation</a> — scripted/MCP bake options.</li>
+  <li><a href="import-export/">Import, export and formats</a> — GLB normalTexture output.</li>
+</ul>
