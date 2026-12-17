@@ -1,0 +1,55 @@
+{
+  "dslVersion": 1,
+  "baseRevision": 9,
+  "label": "Kiosk surface palette, mapping and markings",
+  "commands": [
+    {
+      "type": "create-material",
+      "materialId": "mat-case",
+      "name": "Case coat",
+      "color": [85, 96, 112, 255]
+    },
+    {
+      "type": "assign-material",
+      "selector": { "partId": "case" },
+      "materialId": "mat-case"
+    },
+    {
+      "type": "create-material",
+      "materialId": "mat-trim",
+      "name": "Trim coat",
+      "color": [200, 150, 60, 255]
+    },
+    {
+      "type": "assign-material",
+      "selector": { "partId": "part-window" },
+      "materialId": "mat-trim"
+    },
+    {
+      "type": "make-face-paintable",
+      "faceId": "part-window-face-front"
+    },
+    {
+      "type": "paint-pattern",
+      "selector": { "faceIds": ["part-window-face-front"] },
+      "pattern": "window-grid",
+      "color": [200, 150, 60, 255],
+      "columns": 2,
+      "rows": 2
+    },
+    {
+      "type": "make-face-paintable",
+      "faceId": "case-face-front"
+    },
+    {
+      "type": "paint-stripes",
+      "selector": { "faceIds": ["case-face-front"] },
+      "direction": { "x": 0, "y": 1, "z": 0 },
+      "colors": [
+        [85, 96, 112, 255],
+        [200, 150, 60, 255]
+      ],
+      "period": 0.5
+    }
+  ]
+}

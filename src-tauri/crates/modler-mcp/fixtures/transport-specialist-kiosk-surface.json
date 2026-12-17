@@ -1,0 +1,31 @@
+{
+  "inspect": "specialist-kiosk-geometry-summary.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-geometry-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    }
+  ],
+  "apply": "specialist-kiosk-surface-apply-result.json",
+  "bake_surface_normals": {
+    "data": {
+      "ok": false,
+      "action": "start",
+      "code": "keyed",
+      "posePolicy": "strict",
+      "message": "Normal bake rejected (keyed): the selected source or receiver is animated (keyed); report the conflict or use explicit eligible posePolicy rigid-rest without deleting clips or source geometry."
+    }
+  },
+  "renderScript": [
+    "specialist-kiosk-geometry-preview.json",
+    "specialist-kiosk-surface-preview.json"
+  ]
+}

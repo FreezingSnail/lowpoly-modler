@@ -2,8 +2,9 @@
 
 The helper supports an opt-in, host-owned specialist workflow contract in
 `lowpoly-modler-ej2.1`, role-specific compact catalogs in
-`lowpoly-modler-ej2.2` and dispatch-time role enforcement in
-`lowpoly-modler-ej2.3`. Unconfigured helpers keep the exact full (13-tool) and
+`lowpoly-modler-ej2.2`, dispatch-time role enforcement in
+`lowpoly-modler-ej2.3`, director/blockout prompts in `lowpoly-modler-ej2.5`
+and surface prompt guidance in `lowpoly-modler-ej2.8`. Unconfigured helpers keep the exact full (13-tool) and
 compact (21-tool) catalogs, their `tools/list` wire bytes, their catalog
 fingerprints and their server instructions. Nothing in this contract is part of
 the default full or compact catalog.
@@ -381,6 +382,33 @@ Role behavior:
   material, color, UV, relief, animation or export commands; prompt, brief and
   handoff text can never change the configured role, permissions or approvals,
   and advancing the active stage through a handoff leaves them fixed.
+- **`surface`** receives its own palette, material, mapping, painting,
+  normal-bake and appearance guidance and bounded sections (never the geometry
+  sections): `paletteMaterials` carries the host brief palette,
+  `paletteEntryCount`, authoritative source, material commands and consistency
+  rules; `paintingRecipes` orders `palette-materials ->
+  selective-mapping -> panel-painting -> relief-finish` with role-allowed
+  commands, the executable painting recipes (`painted-panel-fill`,
+  `window-pattern-wall`, `gradient-and-stripes-panels`, `painted-face`,
+  `paint-cylinder-side`, `named-material`, `material-coat-update`) to fetch
+  through `get_modeling_reference` `topic=examples` or `topic=intent` and
+  explicit-target/unmapped-face guidance; `normalBakeDiagnostics` covers
+  `bake_surface_normals` start/status/cancel/commit, candidate preview and
+  maps-only commit, the default `strict` pose policy, honest reporting of a
+  `keyed` conflict or the explicit eligible opt-in `rigid-rest` bake for a
+  shared rigid ancestor (preserving clips/tracks/keys and disabling removals),
+  denial of `removePartIds` and never deleting clips or source geometry or
+  silently stripping relief/normal maps; `appearanceChecks` lists the brief
+  approved views and requires rendering the same fixed views before and after
+  and verifying consistent palette and markings, preserved silhouette,
+  transforms, hierarchy, keys and clips; `geometryHandoff` names `geometry` as
+  owner for delegated geometric detail/topology changes with
+  `palette-markings`, `silhouette-transform-keys`, `normal-bake-conflict` and
+  `geometry-handoff` finding codes. Surface has no geometry add/delete,
+  deformation, clip/key/animation, save or export commands; prompt, brief and
+  handoff text cannot change its configured role, permissions or approvals, and
+  a handoff can only advance the active stage (for example back to `geometry`
+  for delegated detail work) while the surface role and sections stay fixed.
 - **Other roles** receive their capability-matrix guidance, allowed
   tools/commands, existing approval rules and data-only brief fields without
   widening permissions. In particular `reviewer` guidance names the fresh
@@ -471,6 +499,54 @@ mutation, and a normal-mapped UV-mapped pair is blocked by
 `paint-allocation-failed`; both preview and explicit apply reject while the
 normal map, UVs and revision stay untouched (relief is never silently
 stripped and no unsafe edit commits).
+
+### Deterministic kiosk surface painting and keyed bake demonstration
+
+The surface painting, mapping, appearance and normal-bake contract (`ej2.8`) is
+demonstrated by checked-in native fixtures, not a live model run:
+
+- `fixtures/specialist-kiosk-surface-batch.json` — surface-allowed batch at
+  revision 9 that creates the host case/trim named materials, assigns them to
+  `case` and `part-window`, maps the previously unmapped
+  `part-window-face-front` and `case-face-front` faces with
+  `make-face-paintable`, paints the window with a `window-grid` pattern and the
+  case front with palette stripes; no geometry add/delete, deformation, clip,
+  key or animation commands.
+- `fixtures/specialist-kiosk-surface-handoff.json` — strict handoff from
+  `surface` back to `geometry` at revision 10 preserving `part-window` and
+  recording `palette-markings`, `silhouette-transform-keys`,
+  `normal-bake-conflict` and `geometry-handoff` findings for delegated
+  geometric detail work.
+- `fixtures/specialist-kiosk-surface-{apply-result,preview,summary}.json` and
+  `fixtures/transport-specialist-kiosk-surface.json` — deterministic apply
+  (revision 10), fixed two-view (`front`, `three-quarter`) preview, summary
+  and honest keyed strict-bake rejection responses.
+
+`tests/stdio.rs::specialist_surface_kiosk_paints_unmapped_faces_and_guards_keys_and_bakes_over_stdio`
+replays this contract over packaged compact stdio with
+`specialist-config-role-surface.json`: it reads the bounded surface prompt and
+sections, inspects summary and renders both approved fixed views before the
+edit, applies the palette/selective-mapping/painting batch at revision 10,
+renders the same views after, receives an honest `keyed` strict-bake rejection,
+proves geometry deletion/clip deletion/animation/export/save and bake
+`removePartIds` are denied with `role-not-allowed`, submits the explicit
+geometry handoff with all four surface findings, and confirms the host brief,
+approvals and configured surface permissions remain unchanged even after the
+active stage advances.
+
+`src/scripting/specialistSurfaceKiosk.test.ts` executes the same surface and
+geometry/blockout fixtures on a disposable native editor session through
+`EditorSession` and the live editor API (fixture evidence, not a live model
+run): it verifies the previously unmapped surfaces become mapped with the
+host palette and contrasting window markings, named materials resolve
+consistently, a keyed kiosk hierarchy keeps byte-identical transforms, clips
+and keys, silhouette bounds and protected-window visibility ratios hold in the
+same fixed `front` and `three-quarter` views, and both fixed views render the
+same painted/material materials. A native normal-bake case rejects a keyed
+strict bake with the typed `keyed` conflict, then commits an eligible
+explicit opt-in `posePolicy: "rigid-rest"` maps-only bake while keeping
+clips/tracks/keys byte-identical and rejecting `removePartIds` removals and
+undoing cleanly.
 
 ## Handoff/result contract
 
@@ -706,12 +782,20 @@ Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio
 tests pin these measured tool-list and reference byte snapshots.
 
+Configured surface prompt byte snapshots (compact stdio, fixture
+`specialist-config-role-surface.json` with the kiosk brief, UTF-8 JSON-RPC
+response line without trailing newline): `specialist_brief` line 33,812 bytes,
+prompt `textBytes` 3,525 (`truncated: false`, ceiling 4,096), prompt JSON
+15,364 bytes and prompt `sections` JSON 10,376 bytes. Unconfigured full
+(365,479) and compact (57,435) tool-list wire bytes, role tool-list bytes and
+role reference bytes above are unchanged.
+
 ## Verification
 
 ```sh
 cargo test --manifest-path src-tauri/crates/modler-mcp/Cargo.toml
 npm run mcp:schema:check
-npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts
+npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts src/scripting/specialistSurfaceKiosk.test.ts
 ```
 
 Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
@@ -721,8 +805,9 @@ Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src-tauri/crates/modler-mcp/tests/stdio.rs`,
 `src-tauri/crates/modler-mcp/tests/diagnose.rs`,
 `src-tauri/src/scene/{mod.rs,server.rs,tests.rs}`,
-`src/scripting/desktopSceneClient.test.ts` and
-`src/scripting/specialistGeometryKiosk.test.ts`, with disposable fixture
+`src/scripting/desktopSceneClient.test.ts`,
+`src/scripting/specialistGeometryKiosk.test.ts` and
+`src/scripting/specialistSurfaceKiosk.test.ts`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
 `specialist-config-role-*.json`, `specialist-config-kiosk-reviewer.json`,
 `specialist-config-invalid-role.json`,

@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "fromRole": "surface",
+  "nextRole": "geometry",
+  "baseline": {
+    "projectName": "Kiosk",
+    "generation": "project#1.1.session.0",
+    "revision": 10
+  },
+  "changes": [
+    {
+      "targetId": "case",
+      "kind": "updated",
+      "summary": "Assigned the host palette named materials (case and trim) to the case and window without reshaping geometry."
+    },
+    {
+      "targetId": "part-window-face-front",
+      "kind": "updated",
+      "summary": "Mapped the previously unmapped front window face and painted a trim window-grid marking; silhouette, transform and keys are unchanged."
+    },
+    {
+      "targetId": "case-face-front",
+      "kind": "updated",
+      "summary": "Mapped the front case face and painted palette stripes; front and three-quarter views show the same palette and markings."
+    },
+    {
+      "targetId": "part-window",
+      "kind": "preserved",
+      "summary": "Protected window bounds, hierarchy and keyed animation are unchanged; no clips, parts or groups were deleted."
+    }
+  ],
+  "outstandingFindings": [
+    {
+      "code": "palette-markings",
+      "severity": "info",
+      "subjectId": "part-window",
+      "summary": "Approved front and three-quarter views show the host case/trim palette and matching window-grid/stripe markings."
+    },
+    {
+      "code": "silhouette-transform-keys",
+      "severity": "info",
+      "subjectId": "group-kiosk",
+      "summary": "Painting, materials and selective mapping preserve silhouette bounds, transforms, hierarchy, clips and keys."
+    },
+    {
+      "code": "normal-bake-conflict",
+      "severity": "warning",
+      "subjectId": "case",
+      "summary": "Strict normal bake rejected the keyed selection with code keyed; the conflict was reported honestly instead of deleting clips or source geometry, and rigid-rest remains opt-in only when eligible."
+    },
+    {
+      "code": "geometry-handoff",
+      "severity": "warning",
+      "subjectId": "crown-shoulder",
+      "summary": "Requested crowning bevel and weld detail is geometric/topological work delegated to geometry; surface did not reshape or delete parts, groups or clips."
+    }
+  ]
+}

@@ -6100,6 +6100,401 @@ fn specialist_geometry_kiosk_form_development_guards_topology_and_hands_off_surf
 }
 
 #[test]
+fn specialist_surface_kiosk_paints_unmapped_faces_and_guards_keys_and_bakes_over_stdio() {
+    // Deterministic fixture contract for the surface palette, selective
+    // mapping, panel painting and normal-bake guidance (lowpoly-modler-ej2.8):
+    // no live model run; the checked-in kiosk surface batch, previews,
+    // handoff and keyed-bake rejection fixtures are replayed over packaged
+    // compact stdio.
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-kiosk-surface.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-surface.json",
+    );
+    let init = client.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "surface");
+    assert_eq!(meta["roleConfigured"], true);
+    assert_eq!(meta["exportAuthorized"], false);
+
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    assert_text_matches_structured(&brief);
+    // Measured configured surface prompt/catalog byte snapshot.
+    let brief_line_bytes = client.lines.last().expect("brief response line").len();
+    let brief_value = &brief["structuredContent"];
+    let brief_before = brief_value["brief"].clone();
+    let prompt = &brief_value["prompt"];
+    assert_eq!(prompt["role"], "surface");
+    assert_eq!(prompt["roleConfigured"], true);
+    assert_eq!(prompt["activeRole"], "surface");
+    assert_eq!(prompt["exportAuthorized"], false);
+    assert_eq!(prompt["approvalChanged"], false);
+    assert_eq!(brief_line_bytes, 33_812);
+    assert_eq!(prompt["textBytes"], 3_525);
+    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 15_364);
+    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 10_376);
+    assert_eq!(
+        prompt["allowedTools"],
+        json!(modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::Surface
+        )
+        .tools)
+    );
+    assert_eq!(
+        prompt["allowedCommands"],
+        json!(modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::Surface
+        )
+        .commands)
+    );
+    let prompt_text = prompt["text"].as_str().unwrap();
+    assert!(prompt_text.len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
+    assert_eq!(prompt["truncated"], false, "surface prompt must stay complete");
+    for marker in [
+        "Surface",
+        "palette",
+        "named materials",
+        "selective mapping",
+        "panel painting",
+        "make-face-paintable",
+        "Normal bake",
+        "posePolicy",
+        "rigid-rest",
+        "keyed",
+        "never delete clips or source geometry",
+        "removePartIds",
+        "delegate geometric detail and topology changes",
+        "approved fixed views",
+        "palette and markings",
+        "trusted-host-config",
+    ] {
+        assert!(prompt_text.contains(marker), "surface prompt missing {marker}");
+    }
+    for forbidden in [
+        "delete-part",
+        "delete-group",
+        "delete-clip",
+        "weld-parts",
+        "animate-rotation",
+        "export_scene",
+        "build_assembly",
+        "create_part",
+        "assemble",
+        "repeat",
+    ] {
+        assert!(
+            !prompt_text.contains(forbidden),
+            "surface prompt text leaked disallowed identifier {forbidden}"
+        );
+    }
+    assert_eq!(prompt["sections"]["briefData"]["palette"][0]["id"], "case");
+    assert_eq!(prompt["sections"]["briefData"]["palette"][1]["color"], "#c8963c");
+    assert_eq!(prompt["sections"]["paletteMaterials"]["palette"][0]["color"], "#556070");
+    assert_eq!(
+        prompt["sections"]["paletteMaterials"]["source"],
+        modler_mcp::specialist::SPECIALIST_PERMISSION_SOURCE
+    );
+    assert_eq!(
+        prompt["sections"]["paletteMaterials"]["approvalChanged"],
+        false
+    );
+    let order: Vec<&str> = prompt["sections"]["paintingRecipes"]["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "palette-materials",
+            "selective-mapping",
+            "panel-painting",
+            "relief-finish"
+        ]
+    );
+    let recipes: Vec<&str> = prompt["sections"]["paintingRecipes"]["recipes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|recipe| recipe["name"].as_str())
+        .collect();
+    assert_eq!(
+        recipes,
+        modler_mcp::specialist::SPECIALIST_SURFACE_RECIPES
+    );
+    for stage in prompt["sections"]["paintingRecipes"]["stages"]
+        .as_array()
+        .unwrap()
+    {
+        for command in stage["commands"].as_array().unwrap() {
+            let command = command.as_str().unwrap();
+            assert!(
+                modler_mcp::specialist::role_allows_command(
+                    modler_mcp::specialist::SpecialistRole::Surface,
+                    command,
+                ),
+                "surface painting stage leaked command {command}"
+            );
+        }
+    }
+    assert!(prompt["sections"]["normalBakeDiagnostics"]["keyedConflict"]
+        .as_str()
+        .unwrap()
+        .contains("never delete clips"));
+    assert!(prompt["sections"]["normalBakeDiagnostics"]["posePolicy"]
+        .as_str()
+        .unwrap()
+        .contains("rigid-rest"));
+    assert!(prompt["sections"]["normalBakeDiagnostics"]["noRemoval"]
+        .as_str()
+        .unwrap()
+        .contains("removePartIds"));
+    assert_eq!(
+        prompt["sections"]["appearanceChecks"]["approvedViews"][0]["view"],
+        "front"
+    );
+    assert!(prompt["sections"]["appearanceChecks"]["paletteAndMarkings"]
+        .as_str()
+        .unwrap()
+        .contains("fixed view"));
+    assert_eq!(prompt["sections"]["geometryHandoff"]["ownerRole"], "geometry");
+    assert_eq!(
+        prompt["sections"]["geometryHandoff"]["findingCodes"],
+        json!(modler_mcp::specialist::SPECIALIST_SURFACE_FINDING_CODES)
+    );
+    assert!(prompt["sections"].get("formDevelopment").is_none());
+
+    // Summary first, then render both approved views before the surface edit.
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    assert_eq!(summary["structuredContent"]["revision"], 9);
+    let before_preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 9,
+            "views": ["front", "three-quarter"]
+        }),
+    );
+    assert_eq!(before_preview["isError"], false, "{before_preview}");
+    assert_eq!(before_preview["structuredContent"]["revision"], 9);
+    assert_eq!(
+        before_preview["structuredContent"]["views"],
+        json!(["front", "three-quarter"])
+    );
+
+    // Deterministic surface batch: named palette materials, selective mapping
+    // of two previously unmapped faces and matching panel markings, all
+    // role-allowed with no geometry, clip or animation commands.
+    let batch: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-surface-batch.json"
+    ))
+    .expect("surface batch fixture parses");
+    let commands = batch["commands"].as_array().unwrap();
+    let mut kinds: Vec<&str> = Vec::new();
+    for command in commands {
+        let kind = command["type"].as_str().unwrap();
+        kinds.push(kind);
+        assert!(
+            modler_mcp::specialist::role_allows_command(
+                modler_mcp::specialist::SpecialistRole::Surface,
+                kind,
+            ),
+            "surface batch uses role-allowed command {kind}"
+        );
+        for forbidden in [
+            "delete-part",
+            "delete-group",
+            "delete-clip",
+            "weld-parts",
+            "bevel-edge",
+            "add-part",
+            "animate-rotation",
+        ] {
+            assert_ne!(kind, forbidden, "surface batch must not use {forbidden}");
+        }
+    }
+    for required in [
+        "create-material",
+        "assign-material",
+        "make-face-paintable",
+        "paint-pattern",
+        "paint-stripes",
+    ] {
+        assert!(
+            kinds.contains(&required),
+            "surface batch must include {required}"
+        );
+    }
+    assert!(commands.iter().any(|command| {
+        command["type"] == "make-face-paintable"
+            && command["faceId"] == "part-window-face-front"
+    }));
+    let applied = client.call_tool("apply_edits", batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 10);
+    assert_eq!(
+        applied["structuredContent"]["affected"]["faceIds"],
+        json!(["part-window-face-front", "case-face-front"])
+    );
+
+    // Same approved fixed views after the surface edit.
+    let after_preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 10,
+            "views": ["front", "three-quarter"]
+        }),
+    );
+    assert_eq!(after_preview["isError"], false, "{after_preview}");
+    assert_eq!(after_preview["structuredContent"]["revision"], 10);
+    assert_eq!(
+        after_preview["structuredContent"]["views"],
+        json!(["front", "three-quarter"])
+    );
+    let after_summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(after_summary["isError"], false, "{after_summary}");
+    assert_eq!(after_summary["structuredContent"]["revision"], 10);
+    assert_eq!(after_summary["structuredContent"]["totals"]["clipCount"], 1);
+    assert_eq!(after_summary["structuredContent"]["totals"]["materialCount"], 2);
+
+    // Keyed strict normal bake rejects honestly; surface reports the conflict
+    // instead of touching clips or source geometry, and removal is denied.
+    let keyed_bake = client.call_tool(
+        "bake_surface_normals",
+        json!({
+            "action": "start",
+            "baseRevision": 10,
+            "sourcePartIds": ["case"],
+            "receiverPartIds": ["part-window"],
+            "projectionDistance": 0.5,
+            "posePolicy": "strict"
+        }),
+    );
+    assert_eq!(keyed_bake["isError"], true, "{keyed_bake}");
+    assert_eq!(keyed_bake["structuredContent"]["code"], "keyed");
+    assert!(keyed_bake["structuredContent"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("never") || keyed_bake["structuredContent"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("rigid-rest"));
+    let removal = client.call_tool(
+        "bake_surface_normals",
+        json!({
+            "action": "commit",
+            "candidateId": "candidate-1",
+            "baseRevision": 10,
+            "removePartIds": ["case"]
+        }),
+    );
+    assert_eq!(removal["isError"], true, "{removal}");
+    assert_eq!(removal["structuredContent"]["code"], "role-not-allowed");
+    assert_eq!(removal["structuredContent"]["path"], "removePartIds");
+
+    // No geometry deletion, animation edit or delivery authority: denied by
+    // the trusted-config matrix.
+    for (tool, arguments) in [
+        ("export_scene", json!({ "baseRevision": 10 })),
+        ("save_project", json!({ "baseRevision": 10 })),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 10,
+                "commands": [{ "type": "delete-part", "partId": "case" }]
+            }),
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 10,
+                "commands": [{ "type": "delete-clip", "clipId": "clip-kiosk" }]
+            }),
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 10,
+                "commands": [{
+                    "type": "animate-rotation",
+                    "clipId": "clip-kiosk",
+                    "nodeIds": ["group-kiosk"],
+                    "ticks": 1,
+                    "startFrame": 0,
+                    "endFrame": 12
+                }]
+            }),
+        ),
+    ] {
+        let denied = client.call_tool(tool, arguments);
+        assert_eq!(denied["isError"], true, "{tool} {denied}");
+        assert_eq!(
+            denied["structuredContent"]["code"], "role-not-allowed",
+            "{tool} {denied}"
+        );
+    }
+
+    // Surface hands geometric detail/topology work back to geometry explicitly
+    // and records preserved silhouette/transforms/keys, palette/markings and
+    // the keyed normal-bake conflict.
+    let handoff: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-surface-handoff.json"
+    ))
+    .expect("surface handoff fixture parses");
+    let accepted = client.call_tool("specialist_handoff", handoff);
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    assert_text_matches_structured(&accepted);
+    let handoff_value = &accepted["structuredContent"];
+    assert_eq!(handoff_value["fromRole"], "surface");
+    assert_eq!(handoff_value["nextRole"], "geometry");
+    assert_eq!(handoff_value["activeRole"], "geometry");
+    assert_eq!(handoff_value["approvalChanged"], false);
+    let findings: Vec<&str> = handoff_value["outstandingFindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["code"].as_str())
+        .collect();
+    for code in modler_mcp::specialist::SPECIALIST_SURFACE_FINDING_CODES {
+        assert!(findings.contains(&code), "handoff findings missing {code}");
+    }
+    assert_eq!(handoff_value["changes"][3]["targetId"], "part-window");
+    assert_eq!(handoff_value["changes"][3]["kind"], "preserved");
+
+    // Host brief, approvals and configured surface permissions stay fixed
+    // across the prompt, paint batch, keyed bake rejection and handoff.
+    let brief_after = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief_after["isError"], false, "{brief_after}");
+    let after = &brief_after["structuredContent"];
+    assert_eq!(after["brief"], brief_before);
+    assert_eq!(after["prompt"]["role"], "surface");
+    assert_eq!(after["prompt"]["activeRole"], "geometry");
+    assert_eq!(after["prompt"]["allowedCommands"], prompt["allowedCommands"]);
+    assert_eq!(after["prompt"]["allowedTools"], prompt["allowedTools"]);
+    assert_eq!(after["prompt"]["approvalChanged"], false);
+    assert_eq!(
+        after["prompt"]["sections"]["approvalRules"]["approvedCheckpointIds"],
+        json!(["brief-approved"])
+    );
+    assert!(after["prompt"]["sections"]
+        .get("geometryHandoff")
+        .is_some());
+    client.finish();
+}
+
+#[test]
 fn kiosk_review_correction_loop_runs_over_compact_stdio() {
     let mut client = McpClient::spawn_profile(
         Some("transport-kiosk-review-loop.json"),

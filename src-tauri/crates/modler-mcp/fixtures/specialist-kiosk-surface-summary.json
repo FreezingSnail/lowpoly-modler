@@ -1,0 +1,46 @@
+{
+  "kind": "summary",
+  "revision": 10,
+  "projectName": "Kiosk",
+  "generation": "project#1.1.session.0",
+  "selection": {
+    "partCount": 0,
+    "groupCount": 0,
+    "faceCount": 0
+  },
+  "totals": {
+    "partCount": 9,
+    "groupCount": 3,
+    "faceCount": 88,
+    "paintableFaceCount": 4,
+    "clipCount": 1,
+    "materialCount": 2
+  },
+  "groups": [
+    {
+      "groupId": "group-kiosk",
+      "parentGroupId": null,
+      "partCount": 6,
+      "groupCount": 2,
+      "faceCount": 64,
+      "paintableFaceCount": 4
+    },
+    {
+      "groupId": "group-crown",
+      "parentGroupId": "group-kiosk",
+      "partCount": 3,
+      "groupCount": 0,
+      "faceCount": 22,
+      "paintableFaceCount": 0
+    },
+    {
+      "groupId": "group-access-detail",
+      "parentGroupId": "group-kiosk",
+      "partCount": 1,
+      "groupCount": 0,
+      "faceCount": 2,
+      "paintableFaceCount": 0
+    }
+  ],
+  "nextCursor": null
+}

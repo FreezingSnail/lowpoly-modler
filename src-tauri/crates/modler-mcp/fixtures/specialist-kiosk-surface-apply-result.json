@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "revision": 10,
+  "affected": {
+    "partIds": ["case", "part-window"],
+    "faceIds": ["part-window-face-front", "case-face-front"]
+  },
+  "label": "Kiosk surface palette, mapping and markings"
+}
