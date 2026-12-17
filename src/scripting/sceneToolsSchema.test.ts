@@ -2439,7 +2439,7 @@ describe('MCP scene tool schema', () => {
       examples: Array<{ name: string; commands: unknown[] }>
     }
     expect(registry.usage).toContain('baseRevision')
-    expect(registry.examples.length).toBe(36)
+    expect(registry.examples.length).toBe(41)
     for (const recipe of ['emissive-engine', 'unlit-bolts', 'translucent-glass']) {
       expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
     }
@@ -2466,6 +2466,11 @@ describe('MCP scene tool schema', () => {
       'gradient-and-stripes-panels',
       'material-coat-update',
       'pose-world-rotate-lookat',
+      'tapered-enclosure',
+      'lofted-shell',
+      'swept-trim',
+      'swept-trim-blocked-view',
+      'swept-trim-corrected-view',
     ]) {
       expect(registry.examples.map((example) => example.name), recipe).toContain(recipe)
     }
@@ -2514,6 +2519,7 @@ describe('MCP scene tool schema', () => {
       'create-shape',
       'create-arc',
       'set-dimensions',
+      'taper-part',
       'resize-part',
       'place-on-face',
       'fit-between',

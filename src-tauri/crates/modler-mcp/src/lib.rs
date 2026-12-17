@@ -7595,14 +7595,14 @@ const SERVER_INSTRUCTIONS: &str = "Lowpoly Modler scene tools. Creation workflow
 Start summary first: inspect_scene {query:{kind:\"summary\"}} gives revision, identity, totals; \
 for named targets use scoped parts/faces reads, not blanket full inspect_scene({}). \
 Summary selection has counts only; resolve selected ids with full inspect_scene({}). \
-Scale guidance to request/tools; keep inspections and advice read-only. \
+Scale to request/tools; keep inspections and advice read-only. \
 Pin every edit, render and export to an inspected revision — apply_edits never infers \
-revision, never coerces input, and never retries an edit; on stale-revision or \
+revision, never retries an edit; on stale-revision or \
 uncertain writes reinspect and recompute, never replay. \
 Conventions: +Y up, +Z front, parent-local placement, XYZW quaternions; scale and \
 palette from request. Reference: get_modeling_reference topic=primitives (axes), \
 topic=query, topic=examples (rotate-child-group), topic=command, topic=index. \
-Render early to check silhouette; add repetition/detail, then final contact and \
+Render early in two views to check silhouette before surface detail; add repetition/detail, then final contact and \
 appearance checks. Paint a known unmapped face in one undoable batch: \
 make-face-paintable then fill-face. Preserve unsaved projects: save/snapshot \
 revision-pinned, save returns no path. After project-replaced/scene-reset reconnect \
@@ -7616,18 +7616,17 @@ const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly Modler compact. summary first
 {query:{kind:\"summary\"}} gives revision, identity, totals; for named targets use scoped \
 parts/faces reads, never blanket full inspect_scene({}). summary selection has counts only; \
 resolve selected ids with full inspect_scene({}). Workflow: blockout -> silhouette -> paint \
--> detail -> delivery. Prefer compact wrappers: create_part -> assemble \
+-> delivery. Prefer wrappers: create_part -> assemble \
 (placement/attach/fit/connect/mirror), repeat, style_parts, build_assembly, render_preview, \
 inspect_object, review_model (text-only; includePreview:true adds same-revision preview); \
 apply_edits is advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
-revision, never coerces input, never retries. On stale-revision/uncertain writes reinspect and \
-recompute; never replay or reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW \
+revision, never retries. On stale-revision/uncertain writes reinspect, recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW \
 quaternions; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
-topic=query, topic=examples (also command, index, intent). Render early; final contact and \
+topic=query, topic=examples, command, index, intent. Render early in two views; check silhouette before surface detail; final contact and \
 appearance checks. Paint unmapped faces in one undoable batch: make-face-paintable then \
 fill-face. unsaved projects: save/snapshot revision-pinned, save returns no path. After \
 project-replaced/scene-reset use fresh summary (no cursor) or query-free full inspect_scene; \
-verify identity, reacquire revision. Keep inspections/advice read-only.";
+verify identity, reacquire revision. Keep reads/advice read-only.";
 
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
@@ -13218,7 +13217,7 @@ mod tests {
             "example list exceeds the 16 KiB bound"
         );
         let examples = value["examples"].as_array().unwrap();
-        assert_eq!(examples.len(), 36, "registry covers the required families");
+        assert_eq!(examples.len(), 41, "registry covers the required families");
         assert!(
             value["usage"].as_str().is_some_and(|usage| {
                 usage.contains("baseRevision")
@@ -13251,6 +13250,11 @@ mod tests {
             "gradient-and-stripes-panels",
             "material-coat-update",
             "pose-world-rotate-lookat",
+            "tapered-enclosure",
+            "lofted-shell",
+            "swept-trim",
+            "swept-trim-blocked-view",
+            "swept-trim-corrected-view",
         ] {
             assert!(names.contains(&recipe), "registry lists {recipe}");
         }
@@ -13298,6 +13302,7 @@ mod tests {
             "create-shape",
             "create-arc",
             "set-dimensions",
+            "taper-part",
             "resize-part",
             "place-on-face",
             "fit-between",
@@ -14319,6 +14324,13 @@ mod tests {
             ("sweep-beam", "sweep-beam"),
             ("mirror-wing-detail", "mirror-wing-detail"),
             ("loft a rail through three stations", "loft-rail"),
+            ("tapered enclosure", "tapered-enclosure"),
+            ("lofted shell", "lofted-shell"),
+            ("swept trim", "swept-trim"),
+            ("swept trim blocked view", "swept-trim-blocked-view"),
+            ("blocked view", "swept-trim-blocked-view"),
+            ("swept trim corrected view", "swept-trim-corrected-view"),
+            ("corrected view", "swept-trim-corrected-view"),
         ] {
             let result =
                 reference_command(&server, json!({ "topic": "intent", "intent": query })).await;
@@ -14781,6 +14793,8 @@ mod tests {
             "motion",
             "delivery",
             "Render early",
+            "two views",
+            "silhouette before surface detail",
             "unsaved",
             "project-replaced",
             "query-free",
@@ -14841,6 +14855,8 @@ mod tests {
             "paint",
             "delivery",
             "Render early",
+            "two views",
+            "silhouette before surface detail",
             "unsaved",
             "project-replaced",
             "query-free",
@@ -14898,6 +14914,8 @@ mod tests {
             "baserevision",
             "scale and palette",
             "silhouette",
+            "silhouette before surface detail",
+            "two views",
             "render early",
             "repetition and detail",
             "final contact and appearance checks",

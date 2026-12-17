@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 import {
   createProject,
   validateProjectDocument,
@@ -88,6 +89,19 @@ function extents(part: PartRecord): Vec3 {
 
 function localLength(part: PartRecord, axis: 'x' | 'y' | 'z'): number {
   return extents(part)[axis] * Math.abs(part.scale[axis])
+}
+
+function expectWorldBox(
+  api: LiveEditorApi,
+  nodeId: string,
+  min: Vec3,
+  max: Vec3,
+  digits = 5,
+): void {
+  const bounds = spatial(api, nodeId).bounds
+  if (bounds === null) throw new Error(`missing bounds for ${nodeId}`)
+  expectVecClose(bounds.world.min, min, digits)
+  expectVecClose(bounds.world.max, max, digits)
 }
 
 function pixelColorCount(
@@ -187,6 +201,68 @@ function galleryCase(
         6,
       )
     }
+  }
+}
+
+function viewKioskCase(blocked: boolean): (context: ExecutionContext) => void {
+  return ({ api, document }) => {
+    expect(
+      document.groups.find((group) => group.id === 'example-view-root')?.name,
+    ).toBe('View check kiosk')
+    expectWorldBox(api, 'example-view-body', { x: -1.2, y: 0, z: -0.5 }, {
+      x: 1.2,
+      y: 2.2,
+      z: 0.5,
+    })
+    expectWorldBox(api, 'example-view-plinth', { x: -1.3, y: 0, z: -0.6 }, {
+      x: 1.3,
+      y: 0.1,
+      z: 0.6,
+    })
+    expectWorldBox(api, 'example-view-window', { x: -0.5, y: 0.8, z: 0.5 }, {
+      x: 0.5,
+      y: 1.7,
+      z: 0.6,
+    })
+    const guard = spatial(api, 'example-view-guard').bounds!.world
+    const window = spatial(api, 'example-view-window').bounds!.world
+    const overlapX = guard.min.x < window.max.x && guard.max.x > window.min.x
+    const overlapY = guard.min.y < window.max.y && guard.max.y > window.min.y
+    if (blocked) {
+      expect(overlapX).toBe(true)
+      expect(overlapY).toBe(true)
+      expect(guard.min.z).toBeGreaterThan(window.max.z)
+      expect(guard.min.y).toBeLessThanOrEqual(1.25)
+      expect(guard.max.y).toBeGreaterThanOrEqual(1.25)
+    } else {
+      expect(overlapX).toBe(true)
+      expect(overlapY).toBe(false)
+      expect(guard.max.y).toBeLessThan(window.min.y)
+    }
+    const guardPart = findPart(document, 'example-view-guard')
+    expect(guardPart.mesh.vertices).toHaveLength(44)
+    expect(guardPart.mesh.faces).toHaveLength(42)
+    expect(signedVolume(guardPart)).toBeGreaterThan(0)
+    for (const face of guardPart.mesh.faces) {
+      expect(face.materialId).toBe('example-view-metal')
+    }
+    expectWorldBox(api, 'example-view-badge', { x: -0.2, y: 0.26, z: 0.51 }, {
+      x: 0.2,
+      y: 0.38,
+      z: 0.59,
+    })
+    const front = findFace(document, 'example-view-window-face-front')
+    expect(front.textureId).not.toBeNull()
+    expect(front.uvs).not.toBeNull()
+    expect(pixelColorCount(document, [70, 190, 230, 255])).toBeGreaterThan(0)
+    expect(
+      document.materials!.find((material) => material.id === 'example-view-metal'),
+    ).toMatchObject({
+      name: 'View kiosk trim',
+      color: [196, 150, 82, 255],
+      metallic: 0.5,
+      roughness: 0.35,
+    })
   }
 }
 
@@ -632,9 +708,291 @@ const expectations: Record<
       z: -1,
     })
   },
+  'tapered-enclosure': ({ api, document }) => {
+    expect(
+      document.groups.find((group) => group.id === 'example-taper-root')?.name,
+    ).toBe('Tapered enclosure')
+    const body = findPart(document, 'example-taper-body')
+    expect(body.parentGroupId).toBe('example-taper-root')
+    expectVecClose(body.scale, { x: 2, y: 3, z: 1.6 })
+    expectWorldBox(api, 'example-taper-body', { x: -1, y: 0, z: -0.8 }, {
+      x: 1,
+      y: 3,
+      z: 0.8,
+    })
+    const topX = body.mesh.vertices
+      .filter((vertex) => vertex.position.y === 0.5)
+      .map((vertex) => Math.abs(vertex.position.x))
+    const bottomX = body.mesh.vertices
+      .filter((vertex) => vertex.position.y === -0.5)
+      .map((vertex) => Math.abs(vertex.position.x))
+    expect(topX).toHaveLength(4)
+    expect(bottomX).toHaveLength(4)
+    expect(Math.max(...topX)).toBeCloseTo(0.31, 6)
+    expect(Math.max(...bottomX)).toBeCloseTo(0.5, 6)
+    expectWorldBox(api, 'example-taper-plinth', { x: -1.1, y: 0, z: -0.9 }, {
+      x: 1.1,
+      y: 0.2,
+      z: 0.9,
+    })
+    expectWorldBox(api, 'example-taper-cap', { x: -0.7, y: 3, z: -0.86 }, {
+      x: 0.7,
+      y: 3.16,
+      z: 0.86,
+    })
+    expectWorldBox(
+      api,
+      'example-taper-panel',
+      { x: -0.525, y: 0.925, z: 0.82 },
+      { x: 0.525, y: 2.075, z: 0.9 },
+    )
+    expectWorldBox(
+      api,
+      'example-taper-foot',
+      { x: -0.99, y: 0, z: 0.9 },
+      { x: -0.81, y: 0.1, z: 0.96 },
+    )
+    for (const [step, x] of [
+      [1, -0.3],
+      [2, 0.3],
+      [3, 0.9],
+    ] as const) {
+      expectVecClose(findPart(document, `example-taper-foot-copy-${step}`).position, {
+        x,
+        y: 0.05,
+        z: 0.93,
+      })
+    }
+    expect(
+      document.materials!.find((material) => material.id === 'example-taper-trim'),
+    ).toMatchObject({
+      name: 'Tapered trim metal',
+      color: [206, 170, 96, 255],
+      metallic: 0.55,
+      roughness: 0.35,
+    })
+    for (const partId of ['example-taper-cap', 'example-taper-plinth']) {
+      for (const face of findPart(document, partId).mesh.faces) {
+        expect(face.materialId).toBe('example-taper-trim')
+      }
+    }
+    const front = findFace(document, 'example-taper-panel-face-front')
+    expect(front.textureId).not.toBeNull()
+    expect(front.uvs).not.toBeNull()
+    expect(pixelColorCount(document, [70, 190, 230, 255])).toBeGreaterThan(0)
+  },
+  'lofted-shell': ({ api, document }) => {
+    expect(
+      document.groups.find((group) => group.id === 'example-shell-root')?.name,
+    ).toBe('Lofted shell')
+    const body = findPart(document, 'example-shell-body')
+    expect(body.parentGroupId).toBe('example-shell-root')
+    expectVecClose(body.position, { x: 0, y: 0.85, z: 0 })
+    expectWorldBox(api, 'example-shell-body', { x: -1.2, y: 0.15, z: -2.85 }, {
+      x: 1.2,
+      y: 1.55,
+      z: 2.2,
+    })
+    expect(body.mesh.vertices.length).toBeGreaterThan(0)
+    expect(body.mesh.faces.length).toBeGreaterThan(0)
+    expect(signedVolume(body)).toBeGreaterThan(0)
+    expectWorldBox(api, 'example-shell-skid', { x: -1.05, y: 0, z: -2.1 }, {
+      x: 1.05,
+      y: 0.16,
+      z: 2.1,
+    })
+    expectWorldBox(api, 'example-shell-hatch', { x: -0.45, y: 1.38, z: -0.95 }, {
+      x: 0.45,
+      y: 1.66,
+      z: -0.05,
+    })
+    expectWorldBox(api, 'example-shell-panel', { x: -0.5, y: 0.59, z: 2.2 }, {
+      x: 0.5,
+      y: 1.11,
+      z: 2.28,
+    })
+    expectVecClose(findPart(document, 'example-shell-rivet').position, {
+      x: -0.45,
+      y: 0.66,
+      z: 2.3,
+    })
+    for (const [step, x] of [
+      [1, -0.15],
+      [2, 0.15],
+      [3, 0.45],
+    ] as const) {
+      expectVecClose(findPart(document, `example-shell-rivet-copy-${step}`).position, {
+        x,
+        y: 0.66,
+        z: 2.3,
+      })
+    }
+    expect(
+      document.materials!.find((material) => material.id === 'example-shell-trim'),
+    ).toMatchObject({
+      name: 'Shell trim',
+      color: [196, 150, 82, 255],
+      metallic: 0.5,
+      roughness: 0.4,
+    })
+    for (const partId of ['example-shell-hatch', 'example-shell-skid']) {
+      for (const face of findPart(document, partId).mesh.faces) {
+        expect(face.materialId).toBe('example-shell-trim')
+      }
+    }
+    const front = findFace(document, 'example-shell-panel-face-front')
+    expect(front.textureId).not.toBeNull()
+    expect(front.uvs).not.toBeNull()
+    expect(pixelColorCount(document, [70, 200, 240, 255])).toBeGreaterThan(0)
+  },
+  'swept-trim': ({ api, document }) => {
+    expect(
+      document.groups.find((group) => group.id === 'example-trim-root')?.name,
+    ).toBe('Swept trim console')
+    expectWorldBox(api, 'example-trim-body', { x: -1.2, y: 0.1, z: -0.5 }, {
+      x: 1.2,
+      y: 2.1,
+      z: 0.5,
+    })
+    expectWorldBox(api, 'example-trim-plinth', { x: -1.3, y: 0, z: -0.6 }, {
+      x: 1.3,
+      y: 0.1,
+      z: 0.6,
+    })
+    const rail = findPart(document, 'example-trim-rail')
+    expect(rail.parentGroupId).toBe('example-trim-root')
+    expect(rail.mesh.vertices).toHaveLength(52)
+    expect(rail.mesh.faces).toHaveLength(50)
+    expect(signedVolume(rail)).toBeGreaterThan(0)
+    expectWorldBox(api, 'example-trim-rail', { x: -1.12, y: 1.65, z: 0.5 }, {
+      x: 1.12,
+      y: 1.95,
+      z: 0.68,
+    }, 2)
+    expect(
+      document.materials!.find((material) => material.id === 'example-trim-metal'),
+    ).toMatchObject({
+      name: 'Swept trim metal',
+      color: [196, 150, 82, 255],
+      metallic: 0.55,
+      roughness: 0.3,
+    })
+    for (const face of rail.mesh.faces) {
+      expect(face.materialId).toBe('example-trim-metal')
+    }
+    expectWorldBox(api, 'example-trim-panel', { x: -0.65, y: 0.7, z: 0.5 }, {
+      x: 0.65,
+      y: 1.5,
+      z: 0.58,
+    })
+    expectVecClose(findPart(document, 'example-trim-rivet').position, {
+      x: -0.5,
+      y: 1.44,
+      z: 0.6,
+    })
+    for (const [step, x] of [
+      [1, 0],
+      [2, 0.5],
+    ] as const) {
+      expectVecClose(findPart(document, `example-trim-rivet-copy-${step}`).position, {
+        x,
+        y: 1.44,
+        z: 0.6,
+      })
+    }
+    const front = findFace(document, 'example-trim-panel-face-front')
+    expect(front.textureId).not.toBeNull()
+    expect(front.uvs).not.toBeNull()
+    expect(pixelColorCount(document, [64, 200, 230, 255])).toBeGreaterThan(0)
+  },
+  'swept-trim-blocked-view': viewKioskCase(true),
+  'swept-trim-corrected-view': viewKioskCase(false),
 }
 
+class StubRenderer {
+  readonly partIds = new Set<string>()
+  outputColorSpace = ''
+  signature = 0
+
+  setPixelRatio(): void {}
+  setSize(): void {}
+  setClearColor(): void {}
+  setRenderTarget(): void {}
+  clear(): void {}
+  render(scene: THREE.Scene): void {
+    scene.updateMatrixWorld(true)
+    let signature = 0
+    scene.traverse((object) => {
+      if (
+        object instanceof THREE.Mesh &&
+        typeof object.userData.partId === 'string'
+      ) {
+        this.partIds.add(object.userData.partId)
+      }
+      if (!(object instanceof THREE.Mesh)) return
+      const materials = Array.isArray(object.material)
+        ? object.material
+        : [object.material]
+      for (const candidate of materials) {
+        const color = (candidate as THREE.ShaderMaterial).uniforms?.uColor
+          ?.value as THREE.Color | undefined
+        signature =
+          (signature * 31 + Math.round((color?.r ?? 0) * 255)) % 251
+      }
+    })
+    this.signature = signature
+  }
+  readRenderTargetPixels(
+    _target: unknown,
+    _x: number,
+    _y: number,
+    _width: number,
+    _height: number,
+    out: Uint8Array,
+  ): void {
+    for (let pixel = 0; pixel < _width * _height; pixel += 1) {
+      const offset = pixel * 4
+      out[offset] = this.signature
+      out[offset + 1] = 40
+      out[offset + 2] = 80
+      out[offset + 3] = 255
+    }
+  }
+  dispose(): void {}
+  forceContextLoss(): void {}
+}
+
+const formDevelopmentRecipes: Array<{
+  name: string
+  parts: string[]
+}> = [
+  { name: 'tapered-enclosure', parts: ['example-taper-body', 'example-taper-panel'] },
+  { name: 'lofted-shell', parts: ['example-shell-body', 'example-shell-panel'] },
+  { name: 'swept-trim', parts: ['example-trim-rail', 'example-trim-panel'] },
+  {
+    name: 'swept-trim-blocked-view',
+    parts: ['example-view-window', 'example-view-guard'],
+  },
+  {
+    name: 'swept-trim-corrected-view',
+    parts: ['example-view-window', 'example-view-guard'],
+  },
+]
+
 describe('published modeling examples execute on disposable projects', () => {
+  beforeAll(() => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') throw new Error(`unexpected element "${tag}"`)
+        return {}
+      },
+    })
+  })
+
+  afterAll(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('explains which stable ids and baseRevision to substitute', () => {
     expect(registry.usage).toContain('baseRevision')
     expect(registry.usage).toContain('example-')
@@ -677,6 +1035,68 @@ describe('published modeling examples execute on disposable projects', () => {
       expect(session.document.groups, example.name).toHaveLength(0)
       expect(session.document.clips, example.name).toHaveLength(0)
       expect(session.canUndo, example.name).toBe(false)
+    })
+  }
+
+  for (const recipe of formDevelopmentRecipes) {
+    it(`${recipe.name}: renders front and three-quarter views read-only`, async () => {
+      const example = registry.examples.find(
+        (candidate) => candidate.name === recipe.name,
+      )
+      if (example === undefined) throw new Error(`missing recipe ${recipe.name}`)
+      const session = new EditorSession(
+        createProject({
+          id: `project-render-${recipe.name}`,
+          name: `Render ${recipe.name}`,
+        }),
+      )
+      const renderer = new StubRenderer()
+      const api = createLiveEditorApi({
+        session,
+        renderOptions: {
+          rendererFactory: () => renderer as unknown as THREE.WebGLRenderer,
+        },
+      })
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: clone(example.commands),
+      })
+      expect(result.ok, recipe.name).toBe(true)
+      expect(session.revision).toBe(1)
+      const documentBeforeRender = session.document
+      for (const view of [
+        { name: 'front', yawDegrees: 0, tiltDegrees: -20 },
+        { name: 'three-quarter', yawDegrees: 45, tiltDegrees: -35 },
+      ]) {
+        renderer.partIds.clear()
+        const render = await api.renderScene({
+          baseRevision: 1,
+          width: 96,
+          height: 96,
+          yawDegrees: view.yawDegrees,
+          tiltDegrees: view.tiltDegrees,
+        })
+        expect(
+          render.ok,
+          `${recipe.name} ${view.name}: ${render.ok ? '' : `${render.code}: ${render.message}`}`,
+        ).toBe(true)
+        if (!render.ok) continue
+        expect(render.revision).toBe(1)
+        expect(render.width).toBe(96)
+        expect(render.height).toBe(96)
+        expect(render.png.length).toBeGreaterThan(0)
+        for (const partId of recipe.parts) {
+          expect(
+            renderer.partIds.has(partId),
+            `${recipe.name} ${view.name} missing ${partId}`,
+          ).toBe(true)
+        }
+      }
+      expect(session.document).toBe(documentBeforeRender)
+      expect(session.revision).toBe(1)
+      expect(session.undo()).toBe(true)
+      expect(session.document.parts).toHaveLength(0)
     })
   }
 })

@@ -949,6 +949,584 @@
           "targetNodeId": "example-target"
         }
       ]
+    },
+    {
+      "name": "tapered-enclosure",
+      "title": "Tapered enclosure",
+      "description": "Tapered box silhouette; then plinth, cap, face-placed panel and feet; detail with mapped window-grid and trim material.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-taper-root",
+          "name": "Tapered enclosure"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-taper-body",
+          "primitive": "box",
+          "name": "Tapered body",
+          "position": { "x": 0, "y": 1.5, "z": 0 },
+          "scale": { "x": 2, "y": 3, "z": 1.6 },
+          "baseColor": [88, 104, 120, 255],
+          "parentGroupId": "example-taper-root"
+        },
+        {
+          "type": "taper-part",
+          "partId": "example-taper-body",
+          "axis": "y",
+          "interpolation": "smooth",
+          "profile": [
+            { "t": 0, "scale": [1, 1] },
+            { "t": 0.55, "scale": [1, 0.86] },
+            { "t": 1, "scale": [1, 0.62] }
+          ]
+        },
+        {
+          "type": "add-part",
+          "partId": "example-taper-plinth",
+          "primitive": "box",
+          "name": "Tapered plinth",
+          "position": { "x": 0, "y": 0.1, "z": 0 },
+          "scale": { "x": 2.2, "y": 0.2, "z": 1.8 },
+          "baseColor": [48, 56, 66, 255],
+          "parentGroupId": "example-taper-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-taper-cap",
+          "primitive": "box",
+          "name": "Tapered cap",
+          "position": { "x": 0, "y": 3.08, "z": 0 },
+          "scale": { "x": 1.4, "y": 0.16, "z": 1.72 },
+          "baseColor": [48, 56, 66, 255],
+          "parentGroupId": "example-taper-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-taper-panel",
+          "primitive": "box",
+          "name": "Tapered front display",
+          "position": { "x": 0, "y": 1.5, "z": 0.9 },
+          "scale": { "x": 1.05, "y": 1.15, "z": 0.08 },
+          "baseColor": [28, 34, 40, 255],
+          "parentGroupId": "example-taper-root"
+        },
+        {
+          "type": "place-on-face",
+          "nodeId": "example-taper-panel",
+          "faceRef": { "partId": "example-taper-body", "name": "front" },
+          "axis": { "x": 0, "y": 0, "z": -1 },
+          "gap": 0.02
+        },
+        {
+          "type": "add-part",
+          "partId": "example-taper-foot",
+          "primitive": "box",
+          "name": "Tapered foot",
+          "position": { "x": -0.9, "y": 0.05, "z": 0.93 },
+          "scale": { "x": 0.18, "y": 0.1, "z": 0.06 },
+          "baseColor": [201, 164, 98, 255],
+          "parentGroupId": "example-taper-root"
+        },
+        {
+          "type": "linear-array",
+          "partId": "example-taper-foot",
+          "offset": { "x": 0.6, "y": 0, "z": 0 },
+          "count": 4,
+          "idPrefix": "example-taper-foot-copy"
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-taper-trim",
+          "name": "Tapered trim metal",
+          "color": [206, 170, 96, 255],
+          "metallic": 0.55,
+          "roughness": 0.35
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-taper-cap" },
+          "materialId": "example-taper-trim"
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-taper-plinth" },
+          "materialId": "example-taper-trim"
+        },
+        {
+          "type": "make-face-paintable",
+          "faceRef": { "partId": "example-taper-panel", "name": "front" }
+        },
+        {
+          "type": "paint-pattern",
+          "faceRef": { "partId": "example-taper-panel", "name": "front" },
+          "pattern": "window-grid",
+          "color": [70, 190, 230, 255],
+          "columns": 3,
+          "rows": 2
+        }
+      ]
+    },
+    {
+      "name": "lofted-shell",
+      "title": "Lofted shell",
+      "description": "Outline loft through rounded-rectangle stations and round start cap; then skid, hatch, panel, rivets; mapped window-grid and trim.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-shell-root",
+          "name": "Lofted shell"
+        },
+        {
+          "type": "loft-profile",
+          "partId": "example-shell-body",
+          "name": "Lofted shell body",
+          "position": { "x": 0, "y": 0.85, "z": 0 },
+          "baseColor": [96, 112, 104, 255],
+          "parentGroupId": "example-shell-root",
+          "profileMode": "outline",
+          "axis": "z",
+          "segments": 12,
+          "interpolation": "smooth",
+          "subdivisions": 2,
+          "smoothShading": true,
+          "capStart": { "type": "round", "depth": 0.45, "steps": 3 },
+          "capEnd": "flat",
+          "stations": [
+            {
+              "at": -2.4,
+              "shape": "rounded-rectangle",
+              "width": 1.4,
+              "height": 0.85,
+              "cornerRadii": [0.25, 0.25, 0.25, 0.25]
+            },
+            {
+              "at": -1.2,
+              "shape": "rounded-rectangle",
+              "width": 2.0,
+              "height": 1.2,
+              "cornerRadii": [0.35, 0.35, 0.35, 0.35]
+            },
+            {
+              "at": 0,
+              "shape": "rounded-rectangle",
+              "width": 2.4,
+              "height": 1.4,
+              "cornerRadii": [0.4, 0.4, 0.4, 0.4]
+            },
+            {
+              "at": 1.1,
+              "shape": "rounded-rectangle",
+              "width": 2.0,
+              "height": 1.25,
+              "cornerRadii": [0.35, 0.35, 0.35, 0.35]
+            },
+            {
+              "at": 2.2,
+              "shape": "rounded-rectangle",
+              "width": 1.4,
+              "height": 0.9,
+              "cornerRadii": [0.25, 0.25, 0.25, 0.25]
+            }
+          ]
+        },
+        {
+          "type": "add-part",
+          "partId": "example-shell-skid",
+          "primitive": "box",
+          "name": "Shell skid",
+          "position": { "x": 0, "y": 0.08, "z": 0 },
+          "scale": { "x": 2.1, "y": 0.16, "z": 4.2 },
+          "baseColor": [52, 58, 62, 255],
+          "parentGroupId": "example-shell-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-shell-hatch",
+          "primitive": "cylinder",
+          "name": "Hatch turret",
+          "position": { "x": 0, "y": 1.52, "z": -0.5 },
+          "scale": { "x": 0.9, "y": 0.28, "z": 0.9 },
+          "segments": 16,
+          "smoothShading": true,
+          "baseColor": [196, 150, 82, 255],
+          "parentGroupId": "example-shell-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-shell-panel",
+          "primitive": "box",
+          "name": "Shell display",
+          "position": { "x": 0, "y": 0.85, "z": 2.24 },
+          "scale": { "x": 1.0, "y": 0.52, "z": 0.08 },
+          "baseColor": [28, 34, 40, 255],
+          "parentGroupId": "example-shell-root"
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-shell-trim",
+          "name": "Shell trim",
+          "color": [196, 150, 82, 255],
+          "metallic": 0.5,
+          "roughness": 0.4
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-shell-hatch" },
+          "materialId": "example-shell-trim"
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-shell-skid" },
+          "materialId": "example-shell-trim"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-shell-rivet",
+          "primitive": "box",
+          "name": "Shell rivet",
+          "position": { "x": -0.45, "y": 0.66, "z": 2.3 },
+          "scale": { "x": 0.07, "y": 0.07, "z": 0.04 },
+          "baseColor": [232, 210, 160, 255],
+          "parentGroupId": "example-shell-root"
+        },
+        {
+          "type": "linear-array",
+          "partId": "example-shell-rivet",
+          "offset": { "x": 0.3, "y": 0, "z": 0 },
+          "count": 4,
+          "idPrefix": "example-shell-rivet-copy"
+        },
+        {
+          "type": "make-face-paintable",
+          "faceRef": { "partId": "example-shell-panel", "name": "front" }
+        },
+        {
+          "type": "paint-pattern",
+          "faceRef": { "partId": "example-shell-panel", "name": "front" },
+          "pattern": "window-grid",
+          "color": [70, 200, 240, 255],
+          "columns": 3,
+          "rows": 2
+        }
+      ]
+    },
+    {
+      "name": "swept-trim",
+      "title": "Swept trim",
+      "description": "Rounded-box body; then spline-swept crown trim and display; detail with mapped window-grid, trim material and rivets.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-trim-root",
+          "name": "Swept trim console"
+        },
+        {
+          "type": "create-shape",
+          "shape": "rounded-box",
+          "partId": "example-trim-body",
+          "name": "Trim body",
+          "position": { "x": 0, "y": 1.1, "z": 0 },
+          "width": 2.4,
+          "height": 2.0,
+          "depth": 1.0,
+          "cornerRadii": [0.3, 0.3, 0.3, 0.3],
+          "cornerSteps": 3,
+          "baseColor": [88, 102, 116, 255],
+          "parentGroupId": "example-trim-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-trim-plinth",
+          "primitive": "box",
+          "name": "Trim plinth",
+          "position": { "x": 0, "y": 0.05, "z": 0 },
+          "scale": { "x": 2.6, "y": 0.1, "z": 1.2 },
+          "baseColor": [48, 56, 66, 255],
+          "parentGroupId": "example-trim-root"
+        },
+        {
+          "type": "sweep-profile",
+          "partId": "example-trim-rail",
+          "name": "Swept crown trim",
+          "position": { "x": 0, "y": 1.72, "z": 0.57 },
+          "baseColor": [196, 150, 82, 255],
+          "parentGroupId": "example-trim-root",
+          "pathInterpolation": "catmull-rom",
+          "steps": 12,
+          "smoothShading": true,
+          "sectionAxis": { "x": 0, "y": 1, "z": 0 },
+          "path": [
+            { "x": -1.1, "y": 0, "z": 0 },
+            { "x": -0.55, "y": 0.12, "z": 0.02 },
+            { "x": 0, "y": 0.16, "z": 0.04 },
+            { "x": 0.55, "y": 0.12, "z": 0.02 },
+            { "x": 1.1, "y": 0, "z": 0 }
+          ],
+          "section": [
+            { "x": -0.07, "y": -0.07 },
+            { "x": 0.07, "y": -0.07 },
+            { "x": 0.07, "y": 0.07 },
+            { "x": -0.07, "y": 0.07 }
+          ]
+        },
+        {
+          "type": "add-part",
+          "partId": "example-trim-panel",
+          "primitive": "box",
+          "name": "Trim display",
+          "position": { "x": 0, "y": 1.1, "z": 0.54 },
+          "scale": { "x": 1.3, "y": 0.8, "z": 0.08 },
+          "baseColor": [28, 34, 40, 255],
+          "parentGroupId": "example-trim-root"
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-trim-metal",
+          "name": "Swept trim metal",
+          "color": [196, 150, 82, 255],
+          "metallic": 0.55,
+          "roughness": 0.3
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-trim-rail" },
+          "materialId": "example-trim-metal"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-trim-rivet",
+          "primitive": "box",
+          "name": "Trim rivet",
+          "position": { "x": -0.5, "y": 1.44, "z": 0.6 },
+          "scale": { "x": 0.08, "y": 0.08, "z": 0.04 },
+          "baseColor": [232, 210, 160, 255],
+          "parentGroupId": "example-trim-root"
+        },
+        {
+          "type": "linear-array",
+          "partId": "example-trim-rivet",
+          "offset": { "x": 0.5, "y": 0, "z": 0 },
+          "count": 3,
+          "idPrefix": "example-trim-rivet-copy"
+        },
+        {
+          "type": "make-face-paintable",
+          "faceRef": { "partId": "example-trim-panel", "name": "front" }
+        },
+        {
+          "type": "paint-pattern",
+          "faceRef": { "partId": "example-trim-panel", "name": "front" },
+          "pattern": "window-grid",
+          "color": [64, 200, 230, 255],
+          "columns": 3,
+          "rows": 2
+        }
+      ]
+    },
+    {
+      "name": "swept-trim-blocked-view",
+      "title": "Blocked view",
+      "description": "Kiosk with mapped window and guard trim swept across its front (+Z), occluding the window in the front view.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-view-root",
+          "name": "View check kiosk"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-body",
+          "primitive": "box",
+          "name": "Kiosk body",
+          "position": { "x": 0, "y": 1.1, "z": 0 },
+          "scale": { "x": 2.4, "y": 2.2, "z": 1.0 },
+          "baseColor": [88, 102, 116, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-plinth",
+          "primitive": "box",
+          "name": "Kiosk plinth",
+          "position": { "x": 0, "y": 0.05, "z": 0 },
+          "scale": { "x": 2.6, "y": 0.1, "z": 1.2 },
+          "baseColor": [48, 56, 66, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-window",
+          "primitive": "box",
+          "name": "Kiosk window",
+          "position": { "x": 0, "y": 1.25, "z": 0.55 },
+          "scale": { "x": 1.0, "y": 0.9, "z": 0.1 },
+          "baseColor": [28, 34, 40, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-view-metal",
+          "name": "View kiosk trim",
+          "color": [196, 150, 82, 255],
+          "metallic": 0.5,
+          "roughness": 0.35
+        },
+        {
+          "type": "sweep-profile",
+          "partId": "example-view-guard",
+          "name": "Window guard trim",
+          "position": { "x": 0, "y": 1.32, "z": 0.69 },
+          "baseColor": [196, 150, 82, 255],
+          "parentGroupId": "example-view-root",
+          "pathInterpolation": "catmull-rom",
+          "steps": 10,
+          "smoothShading": true,
+          "sectionAxis": { "x": 0, "y": 1, "z": 0 },
+          "path": [
+            { "x": -0.85, "y": 0, "z": 0 },
+            { "x": -0.45, "y": -0.08, "z": 0 },
+            { "x": 0, "y": -0.12, "z": 0 },
+            { "x": 0.45, "y": -0.08, "z": 0 },
+            { "x": 0.85, "y": 0, "z": 0 }
+          ],
+          "section": [
+            { "x": -0.07, "y": -0.07 },
+            { "x": 0.07, "y": -0.07 },
+            { "x": 0.07, "y": 0.07 },
+            { "x": -0.07, "y": 0.07 }
+          ]
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-view-guard" },
+          "materialId": "example-view-metal"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-badge",
+          "primitive": "box",
+          "name": "Kiosk badge",
+          "position": { "x": 0, "y": 0.32, "z": 0.55 },
+          "scale": { "x": 0.4, "y": 0.12, "z": 0.08 },
+          "baseColor": [70, 190, 230, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "make-face-paintable",
+          "faceRef": { "partId": "example-view-window", "name": "front" }
+        },
+        {
+          "type": "paint-pattern",
+          "faceRef": { "partId": "example-view-window", "name": "front" },
+          "pattern": "window-grid",
+          "color": [70, 190, 230, 255],
+          "columns": 2,
+          "rows": 2
+        }
+      ]
+    },
+    {
+      "name": "swept-trim-corrected-view",
+      "title": "Corrected view",
+      "description": "Same kiosk with guard trim moved to the lower frame so the window front projection stays clear; mapped window intact.",
+      "commands": [
+        {
+          "type": "create-group",
+          "groupId": "example-view-root",
+          "name": "View check kiosk"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-body",
+          "primitive": "box",
+          "name": "Kiosk body",
+          "position": { "x": 0, "y": 1.1, "z": 0 },
+          "scale": { "x": 2.4, "y": 2.2, "z": 1.0 },
+          "baseColor": [88, 102, 116, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-plinth",
+          "primitive": "box",
+          "name": "Kiosk plinth",
+          "position": { "x": 0, "y": 0.05, "z": 0 },
+          "scale": { "x": 2.6, "y": 0.1, "z": 1.2 },
+          "baseColor": [48, 56, 66, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-window",
+          "primitive": "box",
+          "name": "Kiosk window",
+          "position": { "x": 0, "y": 1.25, "z": 0.55 },
+          "scale": { "x": 1.0, "y": 0.9, "z": 0.1 },
+          "baseColor": [28, 34, 40, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "create-material",
+          "materialId": "example-view-metal",
+          "name": "View kiosk trim",
+          "color": [196, 150, 82, 255],
+          "metallic": 0.5,
+          "roughness": 0.35
+        },
+        {
+          "type": "sweep-profile",
+          "partId": "example-view-guard",
+          "name": "Window guard trim",
+          "position": { "x": 0, "y": 0.64, "z": 0.57 },
+          "baseColor": [196, 150, 82, 255],
+          "parentGroupId": "example-view-root",
+          "pathInterpolation": "catmull-rom",
+          "steps": 10,
+          "smoothShading": true,
+          "sectionAxis": { "x": 0, "y": 1, "z": 0 },
+          "path": [
+            { "x": -0.85, "y": 0, "z": 0 },
+            { "x": -0.45, "y": -0.08, "z": 0 },
+            { "x": 0, "y": -0.12, "z": 0 },
+            { "x": 0.45, "y": -0.08, "z": 0 },
+            { "x": 0.85, "y": 0, "z": 0 }
+          ],
+          "section": [
+            { "x": -0.07, "y": -0.07 },
+            { "x": 0.07, "y": -0.07 },
+            { "x": 0.07, "y": 0.07 },
+            { "x": -0.07, "y": 0.07 }
+          ]
+        },
+        {
+          "type": "assign-material",
+          "selector": { "partId": "example-view-guard" },
+          "materialId": "example-view-metal"
+        },
+        {
+          "type": "add-part",
+          "partId": "example-view-badge",
+          "primitive": "box",
+          "name": "Kiosk badge",
+          "position": { "x": 0, "y": 0.32, "z": 0.55 },
+          "scale": { "x": 0.4, "y": 0.12, "z": 0.08 },
+          "baseColor": [70, 190, 230, 255],
+          "parentGroupId": "example-view-root"
+        },
+        {
+          "type": "make-face-paintable",
+          "faceRef": { "partId": "example-view-window", "name": "front" }
+        },
+        {
+          "type": "paint-pattern",
+          "faceRef": { "partId": "example-view-window", "name": "front" },
+          "pattern": "window-grid",
+          "color": [70, 190, 230, 255],
+          "columns": 2,
+          "rows": 2
+        }
+      ]
     }
   ]
 }

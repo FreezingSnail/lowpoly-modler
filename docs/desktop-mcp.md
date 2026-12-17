@@ -85,8 +85,9 @@ available, and keep inspection/advice read-only. Pin every
 edit/render/export to an inspected revision (`apply_edits` never infers
 revision, coerces input, or retries an edit), use +Y up / +Z front /
 parent-local placement / XYZW quaternions, derive scale and palette from
-the request, render early to check the silhouette, add repetition and
-detail, make final contact and appearance checks, and preserve unsaved
+the request, render early in two views to check the silhouette before surface
+detail, add repetition and detail, make final contact and appearance checks,
+and preserve unsaved
 projects (save returns no path). Paint a known unmapped face in one
 undoable batch (`make-face-paintable`, then `fill-face`). Detail that used
 to be repeated inline — command constraints, primitive axes/dimensions,
@@ -2160,6 +2161,35 @@ eleven named parts (`gallery-superellipsoid` … `gallery-torus`) commit
 in one revision, later commands may target any of them by stable
 `partId` in the same batch, elements are discoverable with paged
 `part-topology` queries, and one undo removes the whole gallery.
+
+#### Form-development recipes and silhouette review
+
+The offline recipe registry also publishes executable form-development
+batches ordered from primary silhouette through secondary forms to selective
+detailing. List `{ "topic": "examples" }` or find one by name or plain
+language with `{ "topic": "intent", "intent": "tapered enclosure" }` (likewise
+`lofted shell`, `swept trim`, `blocked view` and `corrected view`):
+
+- `tapered-enclosure` — box body and profile `taper-part` narrowing the
+  enclosure toward its top, then plinth, cap, face-placed front display and a
+  repeated foot row, finished with an assigned trim material and a mapped
+  window-grid display face.
+- `lofted-shell` — outline-mode `loft-profile` through rounded-rectangle
+  stations with a round start cap, then skid, hatch turret, display panel and
+  a rivet row, finished with trim material and mapped window-grid paint.
+- `swept-trim` — rounded-box body and plinth, then a spline-swept crown trim
+  from `sweep-profile` and a front display, finished with trim material,
+  rivets and mapped window-grid paint.
+- `swept-trim-blocked-view` and `swept-trim-corrected-view` — the same kiosk
+  body, mapped window and trim guard; the blocked example sweeps the guard
+  across the window front (+Z occluder) while the corrected example moves it
+  down to the lower frame so the window's front projection stays clear.
+
+Review the silhouette in a small set of views before adding surface detail,
+then confirm mapped/painted faces and material appearance. Each recipe is one
+validated revision-pinned batch (well under the 64-command ceiling) that
+applies and undoes as a single step; replace the fetched `baseRevision` with
+the inspected revision and fetch its named page for the complete commands.
 
 #### Framing a close-up: targets, padding, zoom and named views
 
