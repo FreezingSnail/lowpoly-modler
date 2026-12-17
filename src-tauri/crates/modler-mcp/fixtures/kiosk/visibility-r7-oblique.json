@@ -1,0 +1,34 @@
+{
+  "ok": true,
+  "revision": 7,
+  "width": 256,
+  "height": 256,
+  "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIUlEQVR4XmP438DwnxLMQIlmkN5RA0bDYDQdQDLhwOcFAIAAfh8jLniJAAAAAElFTkSuQmCC",
+  "visiblePixels": {
+    "sampleWidth": 256,
+    "sampleHeight": 256,
+    "counts": {
+      "window": 0,
+      "indicator": 120
+    },
+    "silhouettes": {
+      "window": 460,
+      "indicator": 120
+    },
+    "visibility": {
+      "window": {
+        "visiblePixels": 0,
+        "silhouettePixels": 460,
+        "visibilityRatio": 0,
+        "approximate": false
+      },
+      "indicator": {
+        "visiblePixels": 120,
+        "silhouettePixels": 120,
+        "visibilityRatio": 1,
+        "approximate": false
+      }
+    },
+    "caveats": []
+  }
+}

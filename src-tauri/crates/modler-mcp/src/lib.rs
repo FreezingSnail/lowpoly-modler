@@ -695,6 +695,10 @@ struct FixtureFile {
     bake_surface_normals: Option<FixtureStep>,
     #[serde(default, alias = "inspectScript")]
     inspect_script: Option<Vec<FixtureInspectRoute>>,
+    #[serde(default, alias = "applyScript")]
+    apply_script: Option<Vec<FixtureStep>>,
+    #[serde(default, alias = "renderScript")]
+    render_script: Option<Vec<FixtureStep>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -756,7 +760,11 @@ pub struct FixtureTransport {
     inspect_script: Option<Vec<(Value, FixtureBehavior)>>,
     inspect_script_cursor: Option<Arc<std::sync::Mutex<usize>>>,
     apply: FixtureBehavior,
+    apply_script: Option<Vec<FixtureBehavior>>,
+    apply_script_cursor: Option<Arc<std::sync::Mutex<usize>>>,
     render: Option<FixtureBehavior>,
+    render_script: Option<Vec<FixtureBehavior>>,
+    render_script_cursor: Option<Arc<std::sync::Mutex<usize>>>,
     export: Option<FixtureBehavior>,
     save_project: Option<FixtureBehavior>,
     snapshot_project: Option<FixtureBehavior>,
@@ -795,15 +803,43 @@ impl FixtureTransport {
         let inspect_script_cursor = inspect_script
             .as_ref()
             .map(|_| Arc::new(std::sync::Mutex::new(0usize)));
+        let apply_script = fixture
+            .apply_script
+            .map(|steps| {
+                steps
+                    .into_iter()
+                    .map(|step| FixtureBehavior::resolve(step, &base))
+                    .collect::<Result<Vec<_>, String>>()
+            })
+            .transpose()?;
+        let apply_script_cursor = apply_script
+            .as_ref()
+            .map(|_| Arc::new(std::sync::Mutex::new(0usize)));
+        let render_script = fixture
+            .render_script
+            .map(|steps| {
+                steps
+                    .into_iter()
+                    .map(|step| FixtureBehavior::resolve(step, &base))
+                    .collect::<Result<Vec<_>, String>>()
+            })
+            .transpose()?;
+        let render_script_cursor = render_script
+            .as_ref()
+            .map(|_| Arc::new(std::sync::Mutex::new(0usize)));
         Ok(Self {
             inspect: FixtureBehavior::resolve(fixture.inspect, &base)?,
             inspect_script,
             inspect_script_cursor,
             apply: FixtureBehavior::resolve(fixture.apply, &base)?,
+            apply_script,
+            apply_script_cursor,
             render: fixture
                 .render
                 .map(|step| FixtureBehavior::resolve(step, &base))
                 .transpose()?,
+            render_script,
+            render_script_cursor,
             export: fixture
                 .export
                 .map(|step| FixtureBehavior::resolve(step, &base))
@@ -879,11 +915,39 @@ impl SceneTransport for FixtureTransport {
     }
 
     fn apply(&self, _batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
-        Box::pin(async move { self.apply.call() })
+        Box::pin(async move {
+            if let (Some(script), Some(cursor)) =
+                (&self.apply_script, &self.apply_script_cursor)
+            {
+                let mut index = cursor.lock().unwrap();
+                let step = script.get(*index).ok_or_else(|| {
+                    SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        "The fixture transport has no scripted apply response.",
+                    )
+                })?;
+                *index += 1;
+                return step.call();
+            }
+            self.apply.call()
+        })
     }
 
     fn render(&self, _request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
+            if let (Some(script), Some(cursor)) =
+                (&self.render_script, &self.render_script_cursor)
+            {
+                let mut index = cursor.lock().unwrap();
+                let step = script.get(*index).ok_or_else(|| {
+                    SceneTransportError::new(
+                        codes::INCOMPATIBLE,
+                        "The fixture transport has no scripted render response.",
+                    )
+                })?;
+                *index += 1;
+                return step.call();
+            }
             match &self.render {
                 Some(render) => render.call(),
                 None => Err(SceneTransportError::new(
@@ -7790,17 +7854,23 @@ reacquire revision, inspect uncertain edits. Never replay prior ids.";
 /// Compact-profile creation guide: same safety/revision rules plus the
 /// advertised compact wrappers, text-only review default and apply_edits
 /// fallback. Kept bounded like the full-profile guide.
-const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly compact. summary first: inspect_scene \
-{query:{kind:\"summary\"}} gives revision/identity/totals; scoped parts/faces, not blanket full inspect_scene({}); summary selection has counts only, resolve selected ids via full read. \
-Workflow: blockout->silhouette->paint->delivery. Wrappers: create_part->assemble, \
-repeat, style_parts, build_assembly, render_preview, \
-inspect_object, review_model (text-only; visibilityChecks; captureBaseline:true stores fixed-framing baseline+baselineId; compareTo:\"<baselineId>\" reports silhouette IoU, visibility, counts/area, appearance, skipped deltas; focusIds/detailPairs warn span/overhang/coplanar; includePreview:true adds preview); \
-apply_edits advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
-revision, never retries. On stale-revision/uncertain writes reinspect/recompute; never replay/reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW quats. Reference: get_modeling_reference topic=primitives, \
-topic=query, topic=examples. Render early two views; silhouette before surface detail; final contact/appearance checks. Paint unmapped faces one undoable batch: make-face-paintable then \
-fill-face. unsaved projects: save/snapshot revision-pinned, no path. After \
-project-replaced/scene-reset use fresh summary or query-free full inspect_scene; \
-verify identity/reacquire revision. Keep reads read-only.";
+const COMPACT_SERVER_INSTRUCTIONS: &str = "summary first: inspect_scene summary gives revision/identity/totals; \
+scoped parts/faces; summary selection has counts only; resolve selected ids via full read. \
+blockout->silhouette->paint->delivery. create_part->assemble, repeat, style_parts, \
+build_assembly, render_preview, inspect_object, review_model (text-only; visibilityChecks; \
+focusIds/detailPairs; includePreview:true; captureBaseline->baselineId; \
+compareTo->IoU/visibility/counts/area/appearance). apply_edits advanced fallback. \
+Identify important features; captureBaseline before major changes; inspect small view set; \
+correct one supported issue; remeasure; stop when targets met/evidence end; skip extras for simple edits. \
+Destructive: weld-preview first; separate explicit authorization to apply. \
+Pin edits/renders/exports to inspected revision; apply_edits never infers revision, never retries. \
+stale-revision/uncertain writes: reinspect/recompute; never replay/reuse prior ids. \
+Conventions: +Y up, +Z front, parent-local, XYZW quats. \
+get_modeling_reference topic=primitives, topic=query, topic=examples. \
+Render early two views; silhouette before surface detail; final contact/appearance checks. \
+Paint unmapped faces one undoable batch: make-face-paintable then fill-face. \
+unsaved: save/snapshot pinned, no path. project-replaced: fresh summary or query-free \
+full inspect_scene; verify identity/reacquire revision. reads read-only.";
 
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
@@ -15144,6 +15214,14 @@ mod tests {
             "text-only",
             "includePreview:true",
             "advanced fallback",
+            "important features",
+            "captureBaseline before major changes",
+            "small view set",
+            "correct one supported issue",
+            "remeasure",
+            "simple edits",
+            "weld-preview",
+            "separate explicit authorization",
         ] {
             assert!(
                 instructions.contains(marker),
@@ -15199,6 +15277,16 @@ mod tests {
             "text-only",
             "includepreview:true",
             "advanced fallback",
+            "targeted review and correction loop",
+            "important features",
+            "small set of views",
+            "correct one supported issue",
+            "remeasure",
+            "simple edits",
+            "weld-preview",
+            "explicit authorization",
+            "paint and animation survived",
+            "incomplete or missing",
         ] {
             assert!(
                 acp_lower.contains(marker),

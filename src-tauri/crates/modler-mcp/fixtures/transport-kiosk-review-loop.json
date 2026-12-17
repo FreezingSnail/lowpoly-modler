@@ -1,0 +1,629 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "kiosk/summary-r0.json"
+    },
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "kiosk/summary-r6.json"
+    },
+    {
+      "query": {
+        "kind": "intersections"
+      },
+      "result": "kiosk/intersections-r6.json"
+    },
+    {
+      "query": {
+        "kind": "contact-graph",
+        "tolerance": 0.0,
+        "nearGap": 0.05
+      },
+      "result": "kiosk/contact-r6.json"
+    },
+    {
+      "query": {
+        "kind": "geometry"
+      },
+      "result": "kiosk/geometry-r6.json"
+    },
+    {
+      "query": {
+        "kind": "materials"
+      },
+      "result": "kiosk/materials-r6.json"
+    },
+    {
+      "query": {
+        "kind": "parts",
+        "fields": []
+      },
+      "result": "kiosk/parts-r6.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "base"
+      },
+      "result": "kiosk/spatial/base-r6.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "case"
+      },
+      "result": "kiosk/spatial/case-r6.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "window"
+      },
+      "result": "kiosk/spatial/window-r6.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "indicator"
+      },
+      "result": "kiosk/spatial/indicator-r6.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vent-slat"
+      },
+      "result": "kiosk/spatial/vent-slat-r6.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vents-1"
+      },
+      "result": "kiosk/spatial/vents-1-r6.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vents-2"
+      },
+      "result": "kiosk/spatial/vents-2-r6.json"
+    },
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "kiosk/summary-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "window"
+      },
+      "result": "kiosk/spatial/window-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "cover"
+      },
+      "result": "kiosk/spatial/cover-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "case"
+      },
+      "result": "kiosk/spatial/case-r7.json"
+    },
+    {
+      "query": {
+        "kind": "intersections"
+      },
+      "result": "kiosk/intersections-r7.json"
+    },
+    {
+      "query": {
+        "kind": "intersections",
+        "nodeIds": [
+          "window",
+          "cover",
+          "case"
+        ]
+      },
+      "result": "kiosk/intersections-r7.json"
+    },
+    {
+      "query": {
+        "kind": "contact-graph",
+        "tolerance": 0.0,
+        "nearGap": 0.05
+      },
+      "result": "kiosk/contact-r7.json"
+    },
+    {
+      "query": {
+        "kind": "geometry",
+        "surfaceNodeIds": [
+          "window",
+          "cover",
+          "case"
+        ],
+        "detailPairs": [
+          {
+            "detailId": "window",
+            "supportId": "case"
+          }
+        ]
+      },
+      "result": "kiosk/geometry-r7.json"
+    },
+    {
+      "query": {
+        "kind": "materials"
+      },
+      "result": "kiosk/materials-r7.json"
+    },
+    {
+      "query": {
+        "kind": "parts",
+        "fields": []
+      },
+      "result": "kiosk/parts-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "base"
+      },
+      "result": "kiosk/spatial/base-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "indicator"
+      },
+      "result": "kiosk/spatial/indicator-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vent-slat"
+      },
+      "result": "kiosk/spatial/vent-slat-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vents-1"
+      },
+      "result": "kiosk/spatial/vents-1-r7.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vents-2"
+      },
+      "result": "kiosk/spatial/vents-2-r7.json"
+    },
+    {
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 7,
+        "command": {
+          "type": "weld-parts",
+          "partIds": [
+            "cover",
+            "case"
+          ],
+          "destinationId": "case"
+        }
+      },
+      "result": {
+        "data": {
+          "kind": "weld-preview",
+          "ok": true,
+          "status": "ready",
+          "revision": 7,
+          "baseRevision": 7,
+          "command": {
+            "type": "weld-parts",
+            "partIds": [
+              "cover",
+              "case"
+            ],
+            "destinationId": "case"
+          },
+          "impact": {
+            "destinationId": "case",
+            "retainedPartIds": [
+              "case"
+            ],
+            "removedPartIds": [
+              "cover"
+            ],
+            "retainedPartCount": 1,
+            "removedPartCount": 1,
+            "addedTextureIds": [],
+            "removedTextureIds": [],
+            "retainedTextureIds": [
+              "texture-front"
+            ],
+            "idListsTruncated": false,
+            "geometry": {
+              "before": {
+                "partCount": 2,
+                "faceCount": 12,
+                "triangleCount": 12,
+                "vertexCount": 16
+              },
+              "after": {
+                "partCount": 1,
+                "faceCount": 10,
+                "triangleCount": 10,
+                "vertexCount": 12
+              },
+              "faceDelta": -2,
+              "triangleDelta": -2,
+              "vertexDelta": -4
+            },
+            "paint": {
+              "solidFaceCount": 9,
+              "textureFaceCount": 1,
+              "bakedFaceCount": 0
+            },
+            "materials": {
+              "beforeAssignedFaceCount": 4,
+              "afterAssignedFaceCount": 3,
+              "beforeMaterialIds": [
+                "material-case",
+                "material-trim"
+              ],
+              "afterMaterialIds": [
+                "material-case",
+                "material-trim"
+              ],
+              "removedMaterialIds": [],
+              "addedMaterialIds": [],
+              "materialRecordCountBefore": 2,
+              "materialRecordCountAfter": 2
+            },
+            "relief": {
+              "conflictingTextureIds": [],
+              "retainedNormalMapTextureIds": []
+            },
+            "animation": {
+              "affectedClipIds": [],
+              "affectedClipCount": 0,
+              "affectedTrackCount": 0,
+              "affectedKeyCount": 0,
+              "preservedClipCount": 1,
+              "preservedTrackCount": 1,
+              "preservedKeyCount": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "kiosk/summary-r8.json"
+    },
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "kiosk/summary-r8.json"
+    },
+    {
+      "query": {
+        "kind": "intersections"
+      },
+      "result": "kiosk/intersections-r8.json"
+    },
+    {
+      "query": {
+        "kind": "contact-graph",
+        "tolerance": 0.0,
+        "nearGap": 0.05
+      },
+      "result": "kiosk/contact-r8.json"
+    },
+    {
+      "query": {
+        "kind": "geometry"
+      },
+      "result": "kiosk/geometry-r8.json"
+    },
+    {
+      "query": {
+        "kind": "materials"
+      },
+      "result": "kiosk/materials-r8.json"
+    },
+    {
+      "query": {
+        "kind": "parts",
+        "fields": []
+      },
+      "result": "kiosk/parts-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "base"
+      },
+      "result": "kiosk/spatial/base-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "case"
+      },
+      "result": "kiosk/spatial/case-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "window"
+      },
+      "result": "kiosk/spatial/window-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "indicator"
+      },
+      "result": "kiosk/spatial/indicator-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vent-slat"
+      },
+      "result": "kiosk/spatial/vent-slat-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vents-1"
+      },
+      "result": "kiosk/spatial/vents-1-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "vents-2"
+      },
+      "result": "kiosk/spatial/vents-2-r8.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "cover"
+      },
+      "result": "kiosk/spatial/cover-r8.json"
+    }
+  ],
+  "apply": "apply-success-result.json",
+  "applyScript": [
+    {
+      "data": {
+        "ok": true,
+        "revision": 1,
+        "affected": {
+          "partIds": [
+            "base",
+            "case"
+          ],
+          "faceIds": [],
+          "groupIds": [
+            "kiosk"
+          ],
+          "materialIds": [
+            "mat-trim"
+          ]
+        },
+        "label": "Build kiosk assembly"
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 2,
+        "affected": {
+          "partIds": [
+            "window"
+          ],
+          "faceIds": []
+        },
+        "label": "Create window"
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 3,
+        "affected": {
+          "partIds": [
+            "indicator"
+          ],
+          "faceIds": []
+        },
+        "label": "Create indicator"
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 4,
+        "affected": {
+          "partIds": [
+            "vent-slat"
+          ],
+          "faceIds": []
+        },
+        "label": "Create vent slat"
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 5,
+        "affected": {
+          "partIds": [
+            "vents-1",
+            "vents-2"
+          ],
+          "faceIds": []
+        },
+        "label": "Repeat vent slats",
+        "compact": {
+          "revision": 5,
+          "createdPartIds": [
+            "vents-1",
+            "vents-2"
+          ],
+          "createdGroupIds": [],
+          "createdClipIds": [],
+          "removedPartIds": [],
+          "removedGroupIds": [],
+          "removedClipIds": [],
+          "added": {
+            "partCount": 2,
+            "groupCount": 0,
+            "faceCount": 12,
+            "clipCount": 0
+          },
+          "removed": {
+            "partCount": 0,
+            "groupCount": 0,
+            "faceCount": 0,
+            "clipCount": 0
+          },
+          "faceDelta": 12,
+          "totals": {
+            "partCount": 7,
+            "groupCount": 1,
+            "faceCount": 42,
+            "paintableFaceCount": 4,
+            "clipCount": 1
+          },
+          "truncated": false
+        }
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 6,
+        "affected": {
+          "partIds": [
+            "case"
+          ],
+          "faceIds": [
+            "case-face-front"
+          ]
+        },
+        "label": "Paint kiosk front",
+        "style": {
+          "kind": "stripes",
+          "commands": 2,
+          "counts": {
+            "parts": 1,
+            "faces": 1,
+            "textures": 1
+          }
+        }
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 7,
+        "affected": {
+          "partIds": [
+            "cover"
+          ],
+          "faceIds": []
+        },
+        "label": "Add blocking cover"
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 8,
+        "affected": {
+          "partIds": [
+            "cover"
+          ],
+          "faceIds": []
+        },
+        "label": "Move cover aside",
+        "compact": {
+          "revision": 8,
+          "createdPartIds": [],
+          "createdGroupIds": [],
+          "createdClipIds": [],
+          "removedPartIds": [],
+          "removedGroupIds": [],
+          "removedClipIds": [],
+          "added": {
+            "partCount": 0,
+            "groupCount": 0,
+            "faceCount": 0,
+            "clipCount": 0
+          },
+          "removed": {
+            "partCount": 0,
+            "groupCount": 0,
+            "faceCount": 0,
+            "clipCount": 0
+          },
+          "faceDelta": 0,
+          "totals": {
+            "partCount": 8,
+            "groupCount": 1,
+            "faceCount": 48,
+            "paintableFaceCount": 4,
+            "clipCount": 1
+          },
+          "truncated": false
+        }
+      }
+    }
+  ],
+  "render": "render-preview-result.json",
+  "renderScript": [
+    "kiosk/visibility-r6-front.json",
+    "kiosk/visibility-r6-oblique.json",
+    "kiosk/baseline-r6-front.json",
+    "kiosk/baseline-r6-oblique.json",
+    "kiosk/visibility-r7-front.json",
+    "kiosk/visibility-r7-oblique.json",
+    "kiosk/preview-r7.json",
+    "kiosk/compare-r8-front.json",
+    "kiosk/compare-r8-oblique.json",
+    "kiosk/preview-r8.json"
+  ],
+  "snapshot_project": {
+    "data": {
+      "ok": true,
+      "revision": 8,
+      "generation": "project#kiosk.session.0",
+      "filename": "Inspection kiosk.lowpoly",
+      "mediaType": "application/zip",
+      "byteLength": 22,
+      "bytes": "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA=="
+    }
+  }
+}

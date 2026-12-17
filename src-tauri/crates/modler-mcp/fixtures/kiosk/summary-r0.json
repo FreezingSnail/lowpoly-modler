@@ -1,0 +1,20 @@
+{
+  "kind": "summary",
+  "revision": 0,
+  "projectName": "Inspection kiosk",
+  "generation": "project#kiosk.session.0",
+  "selection": {
+    "partCount": 0,
+    "groupCount": 0,
+    "faceCount": 0
+  },
+  "totals": {
+    "partCount": 0,
+    "groupCount": 0,
+    "faceCount": 0,
+    "paintableFaceCount": 0,
+    "clipCount": 0
+  },
+  "groups": [],
+  "nextCursor": null
+}

@@ -5064,3 +5064,655 @@ fn specialist_role_enforcement_keeps_grant_errors_and_unconfigured_behavior_over
     assert_eq!(guided_export["isError"], false, "{guided_export}");
     guided.finish();
 }
+
+fn host_visible_content(result: &Value) -> String {
+    let mut host = String::new();
+    for block in result["content"].as_array().into_iter().flatten() {
+        match block["type"].as_str() {
+            Some("text") => {
+                if let Some(text) = block["text"].as_str() {
+                    host.push_str(text);
+                }
+            }
+            Some("image") => {
+                if let Some(data) = block["data"].as_str() {
+                    host.push_str(data);
+                }
+            }
+            _ => {}
+        }
+    }
+    host
+}
+
+/// Apply the OpenCode-like 51,200-character retention cap to the ordered
+/// host-visible content blocks (text first, optional base64 image after).
+fn retained_host_content(result: &Value, markers: &[&str]) -> String {
+    const OPENCODE_TEXT_CHAR_LIMIT: usize = 51_200;
+    let host = host_visible_content(result);
+    let retained: String = host.chars().take(OPENCODE_TEXT_CHAR_LIMIT).collect();
+    let first_text = result["content"][0]["text"]
+        .as_str()
+        .expect("first content block is text");
+    assert!(
+        retained.starts_with(first_text),
+        "host cap must retain the complete bounded text block"
+    );
+    for marker in markers {
+        assert!(
+            retained.contains(marker),
+            "host-retained content missing {marker}"
+        );
+    }
+    retained
+}
+
+#[test]
+fn kiosk_review_correction_loop_runs_over_compact_stdio() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-kiosk-review-loop.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    let initialized = client.initialize();
+    let instructions = initialized["result"]["instructions"]
+        .as_str()
+        .expect("compact initialize carries server instructions");
+    for marker in [
+        "important features",
+        "captureBaseline before major changes",
+        "small view set",
+        "correct one supported issue",
+        "remeasure",
+        "simple edits",
+        "weld-preview",
+        "separate explicit authorization",
+    ] {
+        assert!(
+            instructions.contains(marker),
+            "compact initialize guide missing targeted loop marker {marker}"
+        );
+    }
+    assert!(instructions.len() <= 1400);
+
+    let listed = client.request("tools/list", json!({}));
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert_eq!(names.len(), 21);
+
+    // 1. Summary first at revision 0.
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false);
+    assert_eq!(summary["structuredContent"]["revision"], 0);
+    let mut revision = summary["structuredContent"]["revision"].as_u64().unwrap();
+
+    // 2. Batched creation: build_assembly, create_part, repeat, style_parts.
+    let built = client.call_tool(
+        "build_assembly",
+        json!({
+            "baseRevision": revision,
+            "palette": { "case": "#556070", "trim": "#2d3138" },
+            "steps": [
+                { "op": "group", "groupId": "kiosk", "name": "Kiosk" },
+                {
+                    "op": "create_part",
+                    "partId": "base",
+                    "parentGroupId": "kiosk",
+                    "primitive": "box",
+                    "dimensions": { "x": 2, "y": 0.2, "z": 1 },
+                    "position": { "x": 0, "y": 0.1, "z": 0 },
+                    "colorRef": "case"
+                },
+                {
+                    "op": "create_part",
+                    "partId": "case",
+                    "parentGroupId": "kiosk",
+                    "primitive": "box",
+                    "dimensions": { "x": 1.8, "y": 1, "z": 0.8 },
+                    "placement": { "relativeTo": "base", "face": "top" },
+                    "colorRef": "case"
+                },
+                {
+                    "op": "style",
+                    "style": "material",
+                    "materialAction": "create",
+                    "materialId": "mat-trim",
+                    "materialName": "Trim",
+                    "color": "#2d3138",
+                    "partIds": ["case"]
+                }
+            ]
+        }),
+    );
+    assert_eq!(built["isError"], false, "{built}");
+    assert_eq!(built["structuredContent"]["revision"], 1);
+    assert_eq!(built["structuredContent"]["assembly"]["steps"], 4);
+    assert_eq!(built["structuredContent"]["assembly"]["commands"], 10);
+    revision = 1;
+
+    for (tool, arguments, expected_revision) in [
+        (
+            "create_part",
+            json!({
+                "baseRevision": revision,
+                "partId": "window",
+                "parentGroupId": "kiosk",
+                "primitive": "box",
+                "dimensions": { "x": 0.6, "y": 0.45, "z": 0.06 },
+                "position": { "x": 0, "y": 0.775, "z": 0.43 },
+                "color": "#bfe3f2"
+            }),
+            2u64,
+        ),
+        (
+            "create_part",
+            json!({
+                "baseRevision": revision + 1,
+                "partId": "indicator",
+                "parentGroupId": "kiosk",
+                "primitive": "box",
+                "dimensions": { "x": 0.15, "y": 0.15, "z": 0.15 },
+                "position": { "x": 0.55, "y": 1.08, "z": 0.08 },
+                "color": "#f2a63c"
+            }),
+            3u64,
+        ),
+        (
+            "create_part",
+            json!({
+                "baseRevision": revision + 2,
+                "partId": "vent-slat",
+                "parentGroupId": "kiosk",
+                "primitive": "box",
+                "dimensions": { "x": 0.05, "y": 0.4, "z": 0.4 },
+                "position": { "x": 0.925, "y": 0.6, "z": 0 },
+                "color": "#2d3138"
+            }),
+            4u64,
+        ),
+        (
+            "repeat",
+            json!({
+                "baseRevision": revision + 3,
+                "kind": "linear",
+                "partId": "vent-slat",
+                "count": 3,
+                "offset": { "x": 0.05, "y": 0, "z": 0 },
+                "idPrefix": "vents"
+            }),
+            5u64,
+        ),
+        (
+            "style_parts",
+            json!({
+                "baseRevision": revision + 4,
+                "style": "stripes",
+                "faceIds": ["case-face-front"],
+                "palette": ["#556070", "#2d3138"],
+                "period": 0.5
+            }),
+            6u64,
+        ),
+    ] {
+        let result = client.call_tool(tool, arguments);
+        assert_eq!(result["isError"], false, "{tool} {result}");
+        assert_eq!(result["structuredContent"]["revision"], expected_revision);
+        revision = expected_revision;
+    }
+    assert_eq!(revision, 6);
+
+    // 3. Capture a fixed-framing baseline at two views/poses before the cover
+    // blocks the window.
+    let capture = client.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": revision,
+            "captureBaseline": true,
+            "visibilityChecks": [
+                { "view": "front", "targetIds": ["window", "indicator"], "clipId": "idle", "frame": 0 },
+                { "view": "three-quarter", "targetIds": ["window", "indicator"], "clipId": "idle", "frame": 0 }
+            ]
+        }),
+    );
+    assert_eq!(capture["isError"], false, "{capture}");
+    let capture_summary = bounded_review_summary(&capture);
+    let baseline_id = capture_summary["baseline"]["baselineId"]
+        .as_str()
+        .expect("captureBaseline returns an opaque baselineId")
+        .to_owned();
+    assert!(baseline_id.starts_with("bl-"));
+    assert_eq!(capture_summary["baseline"]["captured"], true);
+    assert_eq!(capture_summary["baseline"]["views"], 2);
+    assert_eq!(
+        capture_summary["baseline"]["targetIds"],
+        json!(["window", "indicator"])
+    );
+    let capture_text = capture["content"][0]["text"].as_str().unwrap();
+    retained_host_content(
+        &capture,
+        &["\"baseline\"", "\"baselineId\"", "\"coverage\"", "\"next\""],
+    );
+    assert!(capture_text.len() <= 4096);
+
+    // 4. Add a cover that blocks the front window.
+    let cover = client.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": revision,
+            "partId": "cover",
+            "parentGroupId": "kiosk",
+            "primitive": "box",
+            "dimensions": { "x": 0.8, "y": 0.55, "z": 0.06 },
+            "position": { "x": 0, "y": 0.775, "z": 0.49 },
+            "color": "#2d3138"
+        }),
+    );
+    assert_eq!(cover["isError"], false, "{cover}");
+    assert_eq!(cover["structuredContent"]["revision"], 7);
+    revision = 7;
+
+    // 5. Visual inspection with visibilityChecks, focusIds, detailPairs and
+    // same-revision preview image.
+    let review = client.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": revision,
+            "includePreview": true,
+            "visibilityChecks": [
+                { "view": "front", "targetIds": ["window", "indicator"], "clipId": "idle", "frame": 0 },
+                { "view": "three-quarter", "targetIds": ["window", "indicator"], "clipId": "idle", "frame": 0 }
+            ],
+            "focusIds": ["window", "cover"],
+            "detailPairs": [{ "detailId": "window", "supportId": "case" }]
+        }),
+    );
+    assert_eq!(review["isError"], false, "{review}");
+    assert_eq!(review["content"].as_array().unwrap().len(), 2);
+    assert_eq!(review["content"][0]["type"], "text");
+    assert_eq!(review["content"][1]["type"], "image");
+    assert_eq!(review["content"][1]["mimeType"], "image/png");
+    let review_summary = bounded_review_summary(&review);
+    assert_eq!(review_summary["coverage"]["visibility"], "complete");
+    assert_eq!(review_summary["coverage"]["focus"]["ids"], 3);
+    assert_eq!(review_summary["coverage"]["focus"]["spatialMeasured"], 3);
+    let findings = review_summary["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|finding| {
+        finding["code"] == "target-occluded"
+            && finding["nodeId"] == "window"
+            && finding["view"] == "front"
+            && finding["visiblePixels"] == 0
+            && finding["silhouettePixels"] == 460
+    }));
+    assert!(review_summary["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|call| call["tool"] == "inspect_object"
+            && call["arguments"]["nodeId"] == "window"));
+    retained_host_content(
+        &review,
+        &["\"coverage\"", "\"findings\"", "\"visibility\"", "\"next\""],
+    );
+
+    // 6. Consequence preview for a destructive weld: read-only, no apply.
+    let weld_preview = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "weld-preview",
+                "baseRevision": revision,
+                "command": {
+                    "type": "weld-parts",
+                    "partIds": ["cover", "case"],
+                    "destinationId": "case"
+                }
+            }
+        }),
+    );
+    assert_eq!(weld_preview["isError"], false, "{weld_preview}");
+    assert_eq!(weld_preview["structuredContent"]["status"], "ready");
+    assert_eq!(
+        weld_preview["structuredContent"]["impact"]["removedPartIds"],
+        json!(["cover"])
+    );
+    assert_eq!(
+        weld_preview["structuredContent"]["impact"]["animation"]["preservedClipCount"],
+        1
+    );
+
+    // 7. Explicit, separate authorized correction: move the cover aside. The
+    // preview granted no authority; this is its own revision-pinned call.
+    let corrected = client.call_tool(
+        "assemble",
+        json!({
+            "baseRevision": revision,
+            "mode": "placement",
+            "partId": "cover",
+            "placement": { "relativeTo": "case", "face": "right", "gap": 0.02 }
+        }),
+    );
+    assert_eq!(corrected["isError"], false, "{corrected}");
+    assert_eq!(corrected["structuredContent"]["revision"], 8);
+    revision = 8;
+
+    // Verify clip/paint counts survived the correction.
+    let verified = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(verified["isError"], false);
+    assert_eq!(verified["structuredContent"]["revision"], revision);
+    assert_eq!(verified["structuredContent"]["totals"]["clipCount"], 1);
+    assert_eq!(verified["structuredContent"]["totals"]["partCount"], 8);
+    assert_eq!(
+        verified["structuredContent"]["totals"]["paintableFaceCount"],
+        4
+    );
+
+    // 8. Re-measure against the captured baseline: paint and animation pose
+    // retained, views compared, no skipped deltas.
+    let compared = client.call_tool(
+        "review_model",
+        json!({ "baseRevision": revision, "compareTo": baseline_id }),
+    );
+    assert_eq!(compared["isError"], false, "{compared}");
+    assert_eq!(compared["content"].as_array().unwrap().len(), 1);
+    assert_eq!(compared["content"][0]["type"], "text");
+    let compared_summary = bounded_review_summary(&compared);
+    assert_eq!(compared_summary["comparison"]["baselineId"], baseline_id);
+    assert_eq!(compared_summary["comparison"]["views"]["total"], 2);
+    assert_eq!(compared_summary["comparison"]["views"]["compared"], 2);
+    assert_eq!(compared_summary["comparison"]["views"]["skipped"], 0);
+    assert_eq!(compared_summary["coverage"]["comparison"], "complete");
+    assert_eq!(
+        compared_summary["comparison"]["countsDelta"]["mappedFaceCount"],
+        0
+    );
+    assert_eq!(
+        compared_summary["comparison"]["surfaceDelta"]["mappedAreaFraction"],
+        0.0
+    );
+    assert_eq!(
+        compared_summary["comparison"]["surfaceDelta"]["normalMappedAreaFraction"],
+        0.0
+    );
+    assert_eq!(compared_summary["comparison"]["visibility"]["loss"], 0);
+    assert_eq!(compared_summary["comparison"]["visibility"]["gain"], 0);
+    assert_eq!(compared_summary["comparison"]["appearance"]["changed"], 0);
+    assert_eq!(
+        compared_summary["comparison"]["appearance"]["lightingConfounded"],
+        false
+    );
+    assert!(compared_summary["comparison"]["note"]
+        .as_str()
+        .unwrap()
+        .contains("never prove visual improvement"));
+    let comparison = &compared["structuredContent"]["baselineComparison"];
+    assert_eq!(comparison["status"], "complete");
+    assert_eq!(comparison["baselineRevision"], 6);
+    assert_eq!(comparison["currentRevision"], 8);
+    assert_eq!(comparison["views"].as_array().unwrap().len(), 2);
+    for view in comparison["views"].as_array().unwrap() {
+        assert_eq!(view["status"], "compared");
+        assert_eq!(view["cameraMatricesReused"], true);
+        assert_eq!(view["poseStatus"], "same");
+        assert_eq!(
+            view["pose"],
+            json!({ "clipId": "idle", "frame": 0, "rest": false })
+        );
+        assert_eq!(
+            view["targets"]["window"]["visibility"]["change"],
+            "none"
+        );
+        assert_eq!(
+            view["targets"]["window"]["surface"]["delta"]["mappedAreaFraction"],
+            0.0
+        );
+        assert_eq!(
+            view["targets"]["window"]["appearance"]["status"],
+            "unchanged"
+        );
+    }
+    retained_host_content(
+        &compared,
+        &["\"coverage\"", "\"comparison\"", "\"countsDelta\"", "\"next\""],
+    );
+
+    // 9. Same two views after the correction, plus path-free delivery.
+    let preview = client.call_tool(
+        "render_preview",
+        json!({ "baseRevision": revision, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    assert_eq!(preview["content"][0]["type"], "image");
+    assert_eq!(preview["structuredContent"]["revision"], revision);
+    assert_eq!(
+        preview["structuredContent"]["views"],
+        json!(["front", "three-quarter"])
+    );
+
+    let snapshot = client.call_tool("snapshot_project", json!({ "baseRevision": revision }));
+    assert_eq!(snapshot["isError"], false, "{snapshot}");
+    assert_eq!(snapshot["structuredContent"]["revision"], revision);
+    assert_eq!(snapshot["structuredContent"]["mediaType"], "application/zip");
+    assert_eq!(
+        snapshot["structuredContent"]["filename"],
+        "Inspection kiosk.lowpoly"
+    );
+    assert!(!compact(&snapshot).contains("/Users/"));
+    client.finish();
+}
+
+#[test]
+fn kiosk_interrupted_attempt_recovers_by_inspection_without_replay() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-kiosk-interrupted.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["structuredContent"]["revision"], 0);
+
+    // Unknown outcome: the first create_part may have committed. The helper
+    // must not retry; the caller inspects before deciding.
+    let unknown = client.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": 0,
+            "partId": "base",
+            "primitive": "box",
+            "dimensions": { "x": 2, "y": 0.2, "z": 1 },
+            "position": { "x": 0, "y": 0.1, "z": 0 }
+        }),
+    );
+    assert_eq!(unknown["isError"], true, "{unknown}");
+    assert_eq!(unknown["structuredContent"]["code"], "edit-outcome-unknown");
+    assert!(unknown["structuredContent"]["guidance"]
+        .as_str()
+        .unwrap()
+        .contains("do not replay"));
+    assert!(!compact(&unknown).contains("secret-token-xyz"));
+    assert!(!compact(&unknown).contains("/Users/"));
+
+    // Recovery inspection proves the interrupted edit committed at revision 1.
+    let recovered = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(recovered["isError"], false);
+    assert_eq!(recovered["structuredContent"]["revision"], 1);
+    assert_eq!(recovered["structuredContent"]["totals"]["partCount"], 1);
+
+    // A stale revision-pinned retry rejects unchanged; reinspection recovers.
+    let stale = client.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": 0,
+            "partId": "cover",
+            "primitive": "box",
+            "dimensions": { "x": 0.8, "y": 0.55, "z": 0.06 },
+            "position": { "x": 0, "y": 0.775, "z": 0.49 }
+        }),
+    );
+    assert_eq!(stale["isError"], true, "{stale}");
+    assert_eq!(stale["structuredContent"]["code"], "stale-revision");
+    assert_eq!(stale["structuredContent"]["revision"], 1);
+    assert_eq!(stale["structuredContent"]["reference"], "inspect_scene {\"query\":{\"kind\":\"summary\"}}");
+
+    let reinspected = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(reinspected["structuredContent"]["revision"], 1);
+
+    // A cancelled destructive preview publishes no predictions and no apply.
+    let cancelled = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "weld-preview",
+                "baseRevision": 1,
+                "command": {
+                    "type": "weld-parts",
+                    "partIds": ["base", "case"],
+                    "destinationId": "base"
+                }
+            }
+        }),
+    );
+    assert_eq!(cancelled["isError"], false, "{cancelled}");
+    assert_eq!(cancelled["structuredContent"]["status"], "blocked");
+    assert_eq!(cancelled["structuredContent"]["code"], "invalid-batch");
+    assert_eq!(
+        cancelled["structuredContent"]["blockers"][0]["code"],
+        "weld-cancelled"
+    );
+    assert!(cancelled["structuredContent"].get("impact").is_none());
+
+    // Recompute the correction against the freshly inspected revision.
+    let corrected = client.call_tool(
+        "create_part",
+        json!({
+            "baseRevision": 1,
+            "partId": "cover",
+            "primitive": "box",
+            "dimensions": { "x": 0.8, "y": 0.55, "z": 0.06 },
+            "position": { "x": 0, "y": 0.775, "z": 0.49 }
+        }),
+    );
+    assert_eq!(corrected["isError"], false, "{corrected}");
+    assert_eq!(corrected["structuredContent"]["revision"], 2);
+    let final_summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(final_summary["structuredContent"]["revision"], 2);
+    assert_eq!(final_summary["structuredContent"]["totals"]["partCount"], 2);
+    client.finish();
+}
+
+#[test]
+fn review_model_incomplete_checks_and_missing_image_support_no_visual_claim() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-kiosk-review-incomplete.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let result = client.call_tool("review_model", json!({ "baseRevision": 7 }));
+    assert_eq!(result["isError"], false, "{result}");
+    // No includePreview request means no image block: text only.
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+    assert_eq!(result["content"][0]["type"], "text");
+    let summary = bounded_review_summary(&result);
+    assert_eq!(summary["coverage"]["spatialComplete"], false);
+    assert_eq!(summary["coverage"]["spatial"], json!([3, 40]));
+    assert!(!summary["incomplete"].as_array().unwrap().is_empty());
+    let limitations = summary["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(limitations.contains("spatial coverage partial"));
+    assert!(limitations.contains("no edits or repairs were applied"));
+    assert_eq!(result["structuredContent"]["preview"]["included"], false);
+    assert!(result["structuredContent"]["suggestedActions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|action| action
+            .as_str()
+            .unwrap()
+            .contains("incomplete or truncated")));
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("visual improvement verified"));
+    assert!(!text.contains("all checks complete"));
+    client.finish();
+}
+
+#[test]
+fn kiosk_loop_profiles_keep_full_and_compact_contracts() {
+    for (args, expected_tools, expected_profile) in [
+        (
+            vec![],
+            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
+            "full",
+        ),
+        (
+            vec!["--profile", "compact"],
+            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            "compact",
+        ),
+    ] {
+        let mut client = McpClient::spawn_profile(None, &args, None);
+        let init = client.initialize();
+        let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+        assert_eq!(meta["catalogProfile"], expected_profile);
+        assert_eq!(
+            meta["catalogFingerprint"],
+            modler_mcp::expected_catalog_fingerprint_for(match expected_profile {
+                "full" => modler_mcp::CatalogProfile::Full,
+                _ => modler_mcp::CatalogProfile::Compact,
+            })
+        );
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(!instructions.contains("specialist_brief"));
+        if expected_profile == "compact" {
+            for marker in [
+                "important features",
+                "captureBaseline before major changes",
+                "weld-preview",
+                "separate explicit authorization",
+            ] {
+                assert!(instructions.contains(marker), "compact guide missing {marker}");
+            }
+        } else {
+            assert!(!instructions.contains("create_part"));
+            assert!(instructions.contains("Never replay"));
+        }
+        let listed = client.request("tools/list", json!({}));
+        let names: Vec<_> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, expected_tools);
+        assert_eq!(names.len(), if expected_profile == "compact" { 21 } else { 13 });
+        client.finish();
+    }
+}

@@ -405,3 +405,130 @@ describe('event recorder CLI', () => {
     expect(result.stdout).toBe('')
   })
 })
+
+describe('review-loop metadata extension', () => {
+  it('records optional coverage, checks, missing data, output bytes and interventions without changing legacy events', () => {
+    const legacy = sanitizeEvent({ tool: 'inspect_scene', revision: 0 })
+    expect(legacy).toEqual({
+      seq: null,
+      tool: 'inspect_scene',
+      baseRevision: null,
+      revision: 0,
+      requestBytes: null,
+      responseBytes: null,
+      elapsedMs: null,
+      offsetMs: null,
+      errorCode: null,
+    })
+    const enriched = sanitizeEvent({
+      tool: 'review_model',
+      baseRevision: 7,
+      revision: 7,
+      coverage: 'partial',
+      checks: [
+        { name: 'geometry', status: 'pass' },
+        { name: 'comparison', status: 'not-measured' },
+      ],
+      missingChecks: ['preview'],
+      missingImages: ['front'],
+      outputBytes: 3200,
+      intervention: 'user-correction',
+    })
+    expect(enriched).toMatchObject({
+      tool: 'review_model',
+      coverage: 'partial',
+      checks: [
+        { name: 'geometry', status: 'pass' },
+        { name: 'comparison', status: 'not-measured' },
+      ],
+      missingChecks: ['preview'],
+      missingImages: ['front'],
+      outputBytes: 3200,
+      intervention: 'user-correction',
+    })
+    expect(Object.keys(legacy)).not.toContain('coverage')
+    expect(Object.keys(legacy)).not.toContain('outputBytes')
+
+    const summary = summarizeEvents([
+      {
+        tool: 'review_model',
+        coverage: 'complete',
+        checks: [{ name: 'geometry', status: 'pass' }],
+        missingChecks: [],
+        missingImages: [],
+        outputBytes: 100,
+      },
+      enriched,
+    ])
+    expect(summary.coverage).toEqual({
+      complete: 1,
+      partial: 1,
+      unavailable: 0,
+    })
+    expect(summary.checks).toEqual({
+      pass: 2,
+      partial: 0,
+      fail: 0,
+      unavailable: 0,
+      notMeasured: 1,
+    })
+    expect(summary.missingChecks).toEqual({
+      count: 2,
+      names: ['comparison', 'preview'],
+    })
+    expect(summary.missingImages).toEqual({ count: 1, names: ['front'] })
+    expect(summary.outputBytes).toBe(3300)
+    expect(summary.interventions).toEqual({ 'user-correction': 1 })
+  })
+
+  it('keeps outputBytes unknown when any event omits it and prints optional fields only when recorded', () => {
+    const partial = summarizeEvents([
+      { tool: 'review_model', outputBytes: 100 },
+      { tool: 'inspect_scene' },
+    ])
+    expect(partial.outputBytes).toBeNull()
+    const legacy = summarizeEvents([{ tool: 'inspect_scene', revision: 0 }])
+    expect(legacy).not.toHaveProperty('outputBytes')
+    expect(legacy).not.toHaveProperty('coverage')
+    expect(legacy).not.toHaveProperty('missingChecks')
+    expect(legacy).not.toHaveProperty('interventions')
+    const text = formatReport(buildReport([{ tool: 'inspect_scene', revision: 0 }], HISTORICAL))
+    expect(text).not.toContain('output-bytes:')
+    expect(text).not.toContain('missing-checks:')
+
+    const enrichedText = formatReport(
+      buildReport(
+        [
+          {
+            tool: 'review_model',
+            coverage: 'partial',
+            checks: [{ name: 'geometry', status: 'pass' }],
+            missingChecks: ['comparison'],
+            missingImages: ['front'],
+            outputBytes: 120,
+            intervention: 'user-correction',
+          },
+        ],
+        HISTORICAL,
+      ),
+    )
+    expect(enrichedText).toContain('output-bytes: 120')
+    expect(enrichedText).toContain('coverage: complete=0, partial=1, unavailable=0')
+    expect(enrichedText).toContain('missing-checks: 1 (comparison)')
+    expect(enrichedText).toContain('missing-images: 1 (front)')
+    expect(enrichedText).toContain('interventions: user-correction=1')
+  })
+
+  it.each([
+    ['invalid coverage', { tool: 'review_model', coverage: 'mostly' }],
+    ['empty check name', { tool: 'review_model', checks: [{ name: '', status: 'pass' }] }],
+    ['invalid check status', { tool: 'review_model', checks: [{ name: 'geometry', status: 'ok' }] }],
+    ['unknown check field', { tool: 'review_model', checks: [{ name: 'geometry', status: 'pass', extra: true }] }],
+    ['duplicate missing check', { tool: 'review_model', missingChecks: ['preview', 'preview'] }],
+    ['bad missing image', { tool: 'review_model', missingImages: ['/Users/x/front'] }],
+    ['negative output bytes', { tool: 'review_model', outputBytes: -1 }],
+    ['invalid intervention', { tool: 'review_model', intervention: 'auto-fix' }],
+  ])('rejects %s', (_label, input) => {
+    expect(() => sanitizeEvent(input)).toThrowError(TypeError)
+  })
+})

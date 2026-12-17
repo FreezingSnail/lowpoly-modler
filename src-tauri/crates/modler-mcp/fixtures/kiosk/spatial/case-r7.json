@@ -1,0 +1,150 @@
+{
+  "kind": "spatial",
+  "revision": 7,
+  "clipId": null,
+  "frame": null,
+  "nodeId": "case",
+  "nodeKind": "part",
+  "name": "Case",
+  "parentGroupId": "kiosk",
+  "local": {
+    "position": {
+      "x": 0,
+      "y": 0.7,
+      "z": 0
+    },
+    "rotation": {
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "scale": {
+      "x": 1.8,
+      "y": 1,
+      "z": 0.8
+    },
+    "pivot": {
+      "x": 0,
+      "y": 0,
+      "z": 0
+    }
+  },
+  "parentMatrix": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1
+  ],
+  "worldMatrix": [
+    1.8,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0.8,
+    0,
+    0,
+    0.7,
+    0,
+    1
+  ],
+  "worldPivot": {
+    "x": 0,
+    "y": 0.7,
+    "z": 0
+  },
+  "basis": {
+    "x": {
+      "x": 1,
+      "y": 0,
+      "z": 0
+    },
+    "y": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+    },
+    "z": {
+      "x": 0,
+      "y": 0,
+      "z": 1
+    }
+  },
+  "determinant": 1.4400000000000002,
+  "worldTrs": {
+    "position": {
+      "x": 0,
+      "y": 0.7,
+      "z": 0
+    },
+    "rotation": {
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "scale": {
+      "x": 1.8,
+      "y": 1,
+      "z": 0.8
+    }
+  },
+  "worldTrsDiagnostic": null,
+  "bounds": {
+    "local": {
+      "min": {
+        "x": -0.5,
+        "y": -0.5,
+        "z": -0.5
+      },
+      "max": {
+        "x": 0.5,
+        "y": 0.5,
+        "z": 0.5
+      },
+      "size": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      }
+    },
+    "world": {
+      "min": {
+        "x": -0.9,
+        "y": 0.2,
+        "z": -0.4
+      },
+      "max": {
+        "x": 0.9,
+        "y": 1.2,
+        "z": 0.4
+      },
+      "size": {
+        "x": 1.8,
+        "y": 1,
+        "z": 0.8
+      }
+    },
+    "oriented": null,
+    "orientedDiagnostic": null,
+    "vertexCount": 8
+  }
+}

@@ -1,0 +1,632 @@
+{
+  "schemaVersion": 1,
+  "kind": "kiosk-review-loop-benchmark-report",
+  "reportKind": "deterministic-fixture",
+  "synthetic": true,
+  "evidenceStatus": "synthetic-fixture",
+  "evidence": {
+    "status": "synthetic-fixture",
+    "deterministic": true,
+    "source": "kiosk-review-loop-deterministic-v1",
+    "brief": {
+      "id": "inspection-kiosk-review-loop",
+      "title": "Inspection kiosk targeted review and correction loop"
+    },
+    "nativeFixtures": "transport-kiosk-review-loop.json",
+    "stdioHarness": "src-tauri/crates/modler-mcp/tests/stdio.rs",
+    "hostTextCap": {
+      "characters": 51200,
+      "enforcedBy": "opencode-like-host-retention",
+      "reviewTextLimitBytes": 4096
+    },
+    "note": "Deterministic reporting fixture only. These are recorded-shape synthetic events for the kiosk review/correction loop, not real Modler MCP calls and not model runs. Native and packaged stdio proofs live in the Rust fixture/stdio tests."
+  },
+  "realModelCalls": {
+    "status": "not-run",
+    "attemptedRealCalls": 0,
+    "synthetic": true,
+    "claimedResult": null
+  },
+  "modelRuns": {
+    "status": "unavailable",
+    "reason": "deterministic fixture only; no live model session was run",
+    "attemptedRealCalls": 0,
+    "claimedResult": null,
+    "runs": []
+  },
+  "profiles": {
+    "full": {
+      "toolCount": 13,
+      "tools": [
+        "inspect_scene",
+        "apply_edits",
+        "render_scene",
+        "export_scene",
+        "save_project",
+        "snapshot_project",
+        "new_project",
+        "open_project",
+        "import_model",
+        "insert_component",
+        "bake_surface_normals",
+        "assign_normal_map",
+        "get_modeling_reference"
+      ]
+    },
+    "compact": {
+      "toolCount": 21,
+      "tools": [
+        "inspect_scene",
+        "apply_edits",
+        "render_scene",
+        "export_scene",
+        "save_project",
+        "snapshot_project",
+        "new_project",
+        "open_project",
+        "import_model",
+        "insert_component",
+        "bake_surface_normals",
+        "assign_normal_map",
+        "get_modeling_reference",
+        "create_part",
+        "repeat",
+        "assemble",
+        "style_parts",
+        "build_assembly",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ],
+      "compactOnlyTools": [
+        "create_part",
+        "repeat",
+        "assemble",
+        "style_parts",
+        "build_assembly",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ]
+    },
+    "compatibility": {
+      "fullToolCountPreserved": true,
+      "compactToolCountPreserved": true,
+      "fullExcludesCompactOnly": true,
+      "compactIncludesAllFull": true
+    }
+  },
+  "runs": [
+    {
+      "runId": "complete-loop",
+      "title": "Complete kiosk loop with baseline, correction and remeasurement",
+      "synthetic": true,
+      "events": [
+        {
+          "seq": 0,
+          "tool": "inspect_scene",
+          "baseRevision": null,
+          "revision": 0,
+          "requestBytes": 72,
+          "responseBytes": 260,
+          "elapsedMs": 8,
+          "offsetMs": 10,
+          "errorCode": null,
+          "outputBytes": 260
+        },
+        {
+          "seq": 1,
+          "tool": "build_assembly",
+          "baseRevision": 0,
+          "revision": 1,
+          "requestBytes": 880,
+          "responseBytes": 460,
+          "elapsedMs": 42,
+          "offsetMs": 60,
+          "errorCode": null,
+          "outputBytes": 460
+        },
+        {
+          "seq": 2,
+          "tool": "create_part",
+          "baseRevision": 1,
+          "revision": 2,
+          "requestBytes": 240,
+          "responseBytes": 220,
+          "elapsedMs": 18,
+          "offsetMs": 90,
+          "errorCode": null,
+          "outputBytes": 220
+        },
+        {
+          "seq": 3,
+          "tool": "create_part",
+          "baseRevision": 2,
+          "revision": 3,
+          "requestBytes": 250,
+          "responseBytes": 220,
+          "elapsedMs": 17,
+          "offsetMs": 120,
+          "errorCode": null,
+          "outputBytes": 220
+        },
+        {
+          "seq": 4,
+          "tool": "create_part",
+          "baseRevision": 3,
+          "revision": 4,
+          "requestBytes": 250,
+          "responseBytes": 220,
+          "elapsedMs": 16,
+          "offsetMs": 150,
+          "errorCode": null,
+          "outputBytes": 220
+        },
+        {
+          "seq": 5,
+          "tool": "repeat",
+          "baseRevision": 4,
+          "revision": 5,
+          "requestBytes": 230,
+          "responseBytes": 360,
+          "elapsedMs": 19,
+          "offsetMs": 180,
+          "errorCode": null,
+          "outputBytes": 360
+        },
+        {
+          "seq": 6,
+          "tool": "style_parts",
+          "baseRevision": 5,
+          "revision": 6,
+          "requestBytes": 310,
+          "responseBytes": 280,
+          "elapsedMs": 20,
+          "offsetMs": 210,
+          "errorCode": null,
+          "outputBytes": 280
+        },
+        {
+          "seq": 7,
+          "tool": "review_model",
+          "baseRevision": 6,
+          "revision": 6,
+          "requestBytes": 520,
+          "responseBytes": 2200,
+          "elapsedMs": 180,
+          "offsetMs": 400,
+          "errorCode": null,
+          "coverage": "complete",
+          "checks": [
+            {
+              "name": "geometry",
+              "status": "pass"
+            },
+            {
+              "name": "visibility",
+              "status": "pass"
+            },
+            {
+              "name": "baseline",
+              "status": "pass"
+            }
+          ],
+          "missingChecks": [],
+          "missingImages": [],
+          "outputBytes": 2200
+        },
+        {
+          "seq": 8,
+          "tool": "create_part",
+          "baseRevision": 6,
+          "revision": 7,
+          "requestBytes": 260,
+          "responseBytes": 220,
+          "elapsedMs": 18,
+          "offsetMs": 440,
+          "errorCode": null,
+          "outputBytes": 220
+        },
+        {
+          "seq": 9,
+          "tool": "review_model",
+          "baseRevision": 7,
+          "revision": 7,
+          "requestBytes": 760,
+          "responseBytes": 4096,
+          "elapsedMs": 320,
+          "offsetMs": 780,
+          "errorCode": null,
+          "coverage": "complete",
+          "checks": [
+            {
+              "name": "geometry",
+              "status": "pass"
+            },
+            {
+              "name": "visibility",
+              "status": "pass"
+            },
+            {
+              "name": "focus",
+              "status": "pass"
+            },
+            {
+              "name": "preview",
+              "status": "pass"
+            }
+          ],
+          "missingChecks": [],
+          "missingImages": [],
+          "outputBytes": 4096
+        },
+        {
+          "seq": 10,
+          "tool": "inspect_scene",
+          "baseRevision": 7,
+          "revision": 7,
+          "requestBytes": 260,
+          "responseBytes": 900,
+          "elapsedMs": 35,
+          "offsetMs": 830,
+          "errorCode": null,
+          "outputBytes": 900
+        },
+        {
+          "seq": 11,
+          "tool": "assemble",
+          "baseRevision": 7,
+          "revision": 8,
+          "requestBytes": 230,
+          "responseBytes": 380,
+          "elapsedMs": 22,
+          "offsetMs": 870,
+          "errorCode": null,
+          "outputBytes": 380,
+          "intervention": "user-correction"
+        },
+        {
+          "seq": 12,
+          "tool": "inspect_scene",
+          "baseRevision": 8,
+          "revision": 8,
+          "requestBytes": 72,
+          "responseBytes": 300,
+          "elapsedMs": 9,
+          "offsetMs": 900,
+          "errorCode": null,
+          "outputBytes": 300
+        },
+        {
+          "seq": 13,
+          "tool": "review_model",
+          "baseRevision": 8,
+          "revision": 8,
+          "requestBytes": 300,
+          "responseBytes": 1900,
+          "elapsedMs": 210,
+          "offsetMs": 1130,
+          "errorCode": null,
+          "coverage": "complete",
+          "checks": [
+            {
+              "name": "geometry",
+              "status": "pass"
+            },
+            {
+              "name": "comparison",
+              "status": "pass"
+            },
+            {
+              "name": "paint",
+              "status": "pass"
+            },
+            {
+              "name": "animation",
+              "status": "pass"
+            }
+          ],
+          "missingChecks": [],
+          "missingImages": [],
+          "outputBytes": 1900
+        },
+        {
+          "seq": 14,
+          "tool": "render_preview",
+          "baseRevision": 8,
+          "revision": 8,
+          "requestBytes": 180,
+          "responseBytes": 4096,
+          "elapsedMs": 150,
+          "offsetMs": 1300,
+          "errorCode": null,
+          "checks": [
+            {
+              "name": "preview",
+              "status": "pass"
+            }
+          ],
+          "missingChecks": [],
+          "missingImages": [],
+          "outputBytes": 4096
+        },
+        {
+          "seq": 15,
+          "tool": "snapshot_project",
+          "baseRevision": 8,
+          "revision": 8,
+          "requestBytes": 72,
+          "responseBytes": 180,
+          "elapsedMs": 12,
+          "offsetMs": 1330,
+          "errorCode": null,
+          "outputBytes": 180
+        }
+      ],
+      "hostText": {
+        "textCharacterCap": 51200,
+        "maxReviewTextBytes": 4096,
+        "retainedAllText": true
+      },
+      "metrics": {
+        "calls": 16,
+        "failures": 0,
+        "invalidCalls": 0,
+        "retries": 0,
+        "completed": true,
+        "callsByTool": {
+          "assemble": 1,
+          "build_assembly": 1,
+          "create_part": 4,
+          "inspect_scene": 3,
+          "render_preview": 1,
+          "repeat": 1,
+          "review_model": 3,
+          "snapshot_project": 1,
+          "style_parts": 1
+        },
+        "failuresByErrorCode": {},
+        "requestBytes": 4886,
+        "responseBytes": 16292,
+        "outputBytes": 16292,
+        "coverage": {
+          "complete": 3,
+          "partial": 0,
+          "unavailable": 0
+        },
+        "checks": {
+          "pass": 12,
+          "partial": 0,
+          "fail": 0,
+          "unavailable": 0,
+          "notMeasured": 0
+        },
+        "missingChecks": {
+          "count": 0,
+          "names": []
+        },
+        "missingImages": {
+          "count": 0,
+          "names": []
+        },
+        "interventions": {
+          "user-correction": 1
+        },
+        "userCorrections": 1,
+        "explicitAuthorizations": 0
+      },
+      "claims": {
+        "visualVerification": {
+          "status": "supported",
+          "supported": true,
+          "reason": null
+        },
+        "paintRetention": {
+          "status": "supported",
+          "supported": true,
+          "reason": null
+        },
+        "animationPreservation": {
+          "status": "supported",
+          "supported": true,
+          "reason": null
+        }
+      }
+    },
+    {
+      "runId": "incomplete-evidence",
+      "title": "Incomplete checks and missing preview images make no visual claim",
+      "synthetic": true,
+      "events": [
+        {
+          "seq": 0,
+          "tool": "inspect_scene",
+          "baseRevision": null,
+          "revision": 7,
+          "requestBytes": 72,
+          "responseBytes": 260,
+          "elapsedMs": 8,
+          "offsetMs": 10,
+          "errorCode": null,
+          "outputBytes": 260
+        },
+        {
+          "seq": 1,
+          "tool": "review_model",
+          "baseRevision": 7,
+          "revision": 7,
+          "requestBytes": 520,
+          "responseBytes": 3200,
+          "elapsedMs": 190,
+          "offsetMs": 220,
+          "errorCode": null,
+          "coverage": "partial",
+          "checks": [
+            {
+              "name": "geometry",
+              "status": "pass"
+            },
+            {
+              "name": "visibility",
+              "status": "pass"
+            },
+            {
+              "name": "preview",
+              "status": "not-measured"
+            },
+            {
+              "name": "paint",
+              "status": "unavailable"
+            },
+            {
+              "name": "animation",
+              "status": "unavailable"
+            },
+            {
+              "name": "comparison",
+              "status": "not-measured"
+            }
+          ],
+          "missingChecks": [
+            "comparison",
+            "preview",
+            "paint",
+            "animation"
+          ],
+          "missingImages": [
+            "front",
+            "three-quarter"
+          ],
+          "outputBytes": 3200
+        }
+      ],
+      "hostText": {
+        "textCharacterCap": 51200,
+        "maxReviewTextBytes": 4096,
+        "retainedAllText": true
+      },
+      "metrics": {
+        "calls": 2,
+        "failures": 0,
+        "invalidCalls": 0,
+        "retries": 0,
+        "completed": false,
+        "callsByTool": {
+          "inspect_scene": 1,
+          "review_model": 1
+        },
+        "failuresByErrorCode": {},
+        "requestBytes": 592,
+        "responseBytes": 3460,
+        "outputBytes": 3460,
+        "coverage": {
+          "complete": 0,
+          "partial": 1,
+          "unavailable": 0
+        },
+        "checks": {
+          "pass": 2,
+          "partial": 0,
+          "fail": 0,
+          "unavailable": 2,
+          "notMeasured": 2
+        },
+        "missingChecks": {
+          "count": 4,
+          "names": [
+            "animation",
+            "comparison",
+            "paint",
+            "preview"
+          ]
+        },
+        "missingImages": {
+          "count": 2,
+          "names": [
+            "front",
+            "three-quarter"
+          ]
+        },
+        "interventions": {},
+        "userCorrections": 0,
+        "explicitAuthorizations": 0
+      },
+      "claims": {
+        "visualVerification": {
+          "status": "unverified",
+          "supported": false,
+          "reason": "review-coverage-partial; missing-checks:animation,comparison,paint,preview; missing-images:front,three-quarter; check:preview:not-measured"
+        },
+        "paintRetention": {
+          "status": "unverified",
+          "supported": false,
+          "reason": "review-coverage-partial; missing-checks:animation,comparison,paint,preview; missing-images:front,three-quarter; check:comparison:not-measured; check:paint:unavailable"
+        },
+        "animationPreservation": {
+          "status": "unverified",
+          "supported": false,
+          "reason": "review-coverage-partial; missing-checks:animation,comparison,paint,preview; missing-images:front,three-quarter; check:comparison:not-measured; check:animation:unavailable"
+        }
+      }
+    }
+  ],
+  "summary": {
+    "runCount": 2,
+    "calls": 18,
+    "failures": 0,
+    "retries": 0,
+    "callsByTool": {
+      "assemble": 1,
+      "build_assembly": 1,
+      "create_part": 4,
+      "inspect_scene": 4,
+      "render_preview": 1,
+      "repeat": 1,
+      "review_model": 4,
+      "snapshot_project": 1,
+      "style_parts": 1
+    },
+    "failuresByErrorCode": {},
+    "requestBytes": 5478,
+    "responseBytes": 19752,
+    "outputBytes": 19752,
+    "coverage": {
+      "complete": 3,
+      "partial": 1,
+      "unavailable": 0
+    },
+    "checks": {
+      "pass": 14,
+      "partial": 0,
+      "fail": 0,
+      "unavailable": 2,
+      "notMeasured": 2
+    },
+    "missingChecks": {
+      "count": 4,
+      "names": [
+        "animation",
+        "comparison",
+        "paint",
+        "preview"
+      ]
+    },
+    "missingImages": {
+      "count": 2,
+      "names": [
+        "front",
+        "three-quarter"
+      ]
+    },
+    "interventions": {
+      "user-correction": 1
+    },
+    "userCorrections": 1,
+    "explicitAuthorizations": 0,
+    "claims": {
+      "supported": 3,
+      "unverified": 3
+    },
+    "claimedWin": null
+  }
+}

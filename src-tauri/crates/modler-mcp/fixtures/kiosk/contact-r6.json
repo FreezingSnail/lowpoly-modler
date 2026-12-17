@@ -1,0 +1,153 @@
+{
+  "kind": "contact-graph",
+  "revision": 6,
+  "scope": {
+    "groupId": null,
+    "partId": null,
+    "includeDescendants": false
+  },
+  "pose": {
+    "clipId": null,
+    "frame": null
+  },
+  "tolerance": 0,
+  "nearGap": 0.05,
+  "anchors": {
+    "provided": false,
+    "anchorIds": [],
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0,
+    "unanchoredComponentCount": 0,
+    "unanchoredPartIds": [],
+    "unanchoredPartIdsTruncated": false
+  },
+  "measurements": {
+    "measured": true,
+    "scopedPartCount": 7,
+    "hiddenPartCount": 0,
+    "polygonCount": 42,
+    "triangleCount": 42,
+    "vertexCount": 56,
+    "candidatePairCount": 4,
+    "contactPairCount": 4,
+    "nearGapPairCount": 0,
+    "clearancePairCount": 0,
+    "isolatedPartCount": 0,
+    "componentCount": 1,
+    "anchoredPartCount": 0,
+    "unanchoredPartCount": 0
+  },
+  "estimate": {
+    "label": "estimated-submission",
+    "measured": false,
+    "basis": "geometry-counts",
+    "partCount": 7,
+    "faceCount": 42,
+    "triangleCount": 42,
+    "vertexCount": 56
+  },
+  "search": {
+    "pairChecksPerformed": 4,
+    "triangleChecksPerformed": 16,
+    "pairCheckBudget": 512,
+    "triangleCheckBudget": 250000,
+    "truncated": false,
+    "incompleteReason": null
+  },
+  "pairs": [
+    {
+      "pairId": "base::case",
+      "partIds": [
+        "base",
+        "case"
+      ],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": {
+        "x": 0,
+        "y": 0.4,
+        "z": 0
+      },
+      "hiddenPartIds": [],
+      "complete": true
+    },
+    {
+      "pairId": "case::window",
+      "partIds": [
+        "case",
+        "window"
+      ],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": {
+        "x": 0,
+        "y": 0.4,
+        "z": 0
+      },
+      "hiddenPartIds": [],
+      "complete": true
+    },
+    {
+      "pairId": "case::indicator",
+      "partIds": [
+        "case",
+        "indicator"
+      ],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": {
+        "x": 0,
+        "y": 0.4,
+        "z": 0
+      },
+      "hiddenPartIds": [],
+      "complete": true
+    },
+    {
+      "pairId": "case::vent-slat",
+      "partIds": [
+        "case",
+        "vent-slat"
+      ],
+      "relation": "contact",
+      "boundsOverlap": true,
+      "gap": 0,
+      "contactPoint": {
+        "x": 0,
+        "y": 0.4,
+        "z": 0
+      },
+      "hiddenPartIds": [],
+      "complete": true
+    }
+  ],
+  "assemblies": [],
+  "components": [
+    {
+      "componentId": "base",
+      "partIds": [
+        "base",
+        "case",
+        "window",
+        "indicator",
+        "vent-slat",
+        "vents-1",
+        "vents-2"
+      ],
+      "partCount": 7,
+      "contactPairCount": 4,
+      "anchored": false,
+      "partIdsTruncated": false
+    }
+  ],
+  "totalComponentCount": 1,
+  "componentsTruncated": false,
+  "isolatedPartIds": [],
+  "isolatedPartIdsTruncated": false,
+  "hiddenPartIds": [],
+  "hiddenPartIdsTruncated": false,
+  "nextCursor": null
+}

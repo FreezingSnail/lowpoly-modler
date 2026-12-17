@@ -1,0 +1,119 @@
+{
+  "kind": "geometry",
+  "revision": 8,
+  "scope": {
+    "groupId": null,
+    "partId": null,
+    "includeDescendants": false
+  },
+  "rankBy": "triangles",
+  "totals": {
+    "partCount": 8,
+    "groupCount": 1,
+    "polygonCount": 48,
+    "triangleCount": 48,
+    "vertexCount": 64,
+    "uniqueEdgeCount": 96,
+    "hiddenPartCount": 0
+  },
+  "parts": [
+    {
+      "partId": "base",
+      "name": "Base",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "case",
+      "name": "Case",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "window",
+      "name": "Window",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "indicator",
+      "name": "Indicator",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "vent-slat",
+      "name": "Vent slat",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "vents-1",
+      "name": "Vent slat 1",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "vents-2",
+      "name": "Vent slat 2",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "cover",
+      "name": "Cover",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "kiosk",
+      "name": "Kiosk",
+      "parentGroupId": null,
+      "partCount": 8,
+      "polygonCount": 48,
+      "triangleCount": 48,
+      "vertexCount": 64,
+      "hiddenPartCount": 0
+    }
+  ],
+  "candidates": [],
+  "totalCandidateCount": 0,
+  "candidatesTruncated": false,
+  "pairChecksPerformed": 28,
+  "searchTruncated": false,
+  "nextCursor": null
+}

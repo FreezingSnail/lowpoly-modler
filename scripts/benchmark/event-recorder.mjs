@@ -58,6 +58,12 @@ const EVENT_FIELDS = new Set([
   'offsetMs',
   'errorCode',
   'retryOf',
+  'coverage',
+  'checks',
+  'missingChecks',
+  'missingImages',
+  'outputBytes',
+  'intervention',
 ])
 
 const META_FIELDS = new Set([
@@ -66,9 +72,19 @@ const META_FIELDS = new Set([
   'requestBytes',
   'responseBytes',
   'retryOf',
+  'coverage',
+  'checks',
+  'missingChecks',
+  'missingImages',
+  'outputBytes',
+  'intervention',
 ])
 
 const ERROR_CODE_PATTERN = /^[a-z][a-z0-9-]*$/
+const CHECK_NAME_PATTERN = /^[a-z][a-z0-9-]{0,63}$/
+const COVERAGE_VALUES = ['complete', 'partial', 'unavailable']
+const CHECK_STATUSES = ['pass', 'partial', 'fail', 'unavailable', 'not-measured']
+const INTERVENTION_VALUES = ['user-correction', 'explicit-authorization', 'user-intervention', 'cancel']
 
 function optionalCount(field, value) {
   if (value === undefined || value === null) return null
@@ -94,6 +110,64 @@ function optionalErrorCode(value) {
     !ERROR_CODE_PATTERN.test(value)
   ) {
     throw new TypeError('invalid error code')
+  }
+  return value
+}
+
+function optionalCoverage(value) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !COVERAGE_VALUES.includes(value)) {
+    throw new TypeError('invalid coverage')
+  }
+  return value
+}
+
+function optionalChecks(value) {
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.length > 64) {
+    throw new TypeError('invalid checks')
+  }
+  const seen = new Set()
+  return value.map((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new TypeError('invalid checks')
+    }
+    for (const key of Object.keys(entry)) {
+      if (key !== 'name' && key !== 'status') {
+        throw new TypeError('invalid checks')
+      }
+    }
+    const name = entry.name
+    if (typeof name !== 'string' || !CHECK_NAME_PATTERN.test(name) || seen.has(name)) {
+      throw new TypeError('invalid checks')
+    }
+    seen.add(name)
+    if (typeof entry.status !== 'string' || !CHECK_STATUSES.includes(entry.status)) {
+      throw new TypeError('invalid checks')
+    }
+    return { name, status: entry.status }
+  })
+}
+
+function optionalNameList(value) {
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.length > 64) {
+    throw new TypeError('invalid missing list')
+  }
+  const seen = new Set()
+  return value.map((entry) => {
+    if (typeof entry !== 'string' || !CHECK_NAME_PATTERN.test(entry) || seen.has(entry)) {
+      throw new TypeError('invalid missing list')
+    }
+    seen.add(entry)
+    return entry
+  })
+}
+
+function optionalIntervention(value) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !INTERVENTION_VALUES.includes(value)) {
+    throw new TypeError('invalid intervention')
   }
   return value
 }
@@ -128,6 +202,18 @@ export function sanitizeEvent(input) {
   if (input.retryOf !== undefined && input.retryOf !== null) {
     clean.retryOf = optionalCount('retryOf', input.retryOf)
   }
+  const coverage = optionalCoverage(input.coverage)
+  if (coverage !== undefined) clean.coverage = coverage
+  const checks = optionalChecks(input.checks)
+  if (checks !== undefined) clean.checks = checks
+  const missingChecks = optionalNameList(input.missingChecks)
+  if (missingChecks !== undefined) clean.missingChecks = missingChecks
+  const missingImages = optionalNameList(input.missingImages)
+  if (missingImages !== undefined) clean.missingImages = missingImages
+  const outputBytes = optionalCount('outputBytes', input.outputBytes)
+  if (outputBytes !== null) clean.outputBytes = outputBytes
+  const intervention = optionalIntervention(input.intervention)
+  if (intervention !== undefined) clean.intervention = intervention
   return clean
 }
 
@@ -184,6 +270,13 @@ export function summarizeEvents(events) {
   let responseBytes = 0
   let bytesComplete = sanitized.length > 0
   let offsetsComplete = sanitized.length > 0
+  let coverageCounts = null
+  let checkCounts = null
+  let missingChecksSeen = null
+  let missingImagesSeen = null
+  let outputBytesTotal = 0
+  let outputBytesRecorded = 0
+  let interventions = null
 
   for (const event of sanitized) {
     callsByTool[event.tool] = (callsByTool[event.tool] ?? 0) + 1
@@ -218,9 +311,49 @@ export function summarizeEvents(events) {
       sawDelivery = true
       deliveryMs = event.offsetMs
     }
+    if (event.coverage !== undefined) {
+      coverageCounts ??= { complete: 0, partial: 0, unavailable: 0 }
+      coverageCounts[event.coverage] += 1
+    }
+    if (event.checks !== undefined) {
+      checkCounts ??= { pass: 0, partial: 0, fail: 0, unavailable: 0, notMeasured: 0 }
+      for (const check of event.checks) {
+        if (check.status === 'not-measured') {
+          checkCounts.notMeasured += 1
+          missingChecksSeen ??= new Set()
+          if (!missingChecksSeen.has(check.name)) missingChecksSeen.add(check.name)
+        } else {
+          checkCounts[check.status] += 1
+          if (check.status === 'unavailable') {
+            missingChecksSeen ??= new Set()
+            if (!missingChecksSeen.has(check.name)) missingChecksSeen.add(check.name)
+          }
+        }
+      }
+    }
+    if (event.missingChecks !== undefined) {
+      missingChecksSeen ??= new Set()
+      for (const name of event.missingChecks) {
+        missingChecksSeen.add(name)
+      }
+    }
+    if (event.missingImages !== undefined) {
+      missingImagesSeen ??= new Set()
+      for (const name of event.missingImages) {
+        missingImagesSeen.add(name)
+      }
+    }
+    if (event.outputBytes !== undefined) {
+      outputBytesRecorded += 1
+      outputBytesTotal += event.outputBytes
+    }
+    if (event.intervention !== undefined) {
+      interventions ??= {}
+      interventions[event.intervention] = (interventions[event.intervention] ?? 0) + 1
+    }
   }
 
-  return {
+  const summary = {
     calls: sanitized.length,
     failures,
     invalidCalls: failures,
@@ -237,6 +370,24 @@ export function summarizeEvents(events) {
     deliveryMs,
     durationMs: offsetsComplete ? durationMs : null,
   }
+  if (coverageCounts !== null) summary.coverage = coverageCounts
+  if (checkCounts !== null) summary.checks = checkCounts
+  if (missingChecksSeen !== null) {
+    const names = [...missingChecksSeen].sort()
+    summary.missingChecks = { count: names.length, names }
+  }
+  if (missingImagesSeen !== null) {
+    const names = [...missingImagesSeen].sort()
+    summary.missingImages = { count: names.length, names }
+  }
+  if (outputBytesRecorded > 0) {
+    summary.outputBytes =
+      outputBytesRecorded === sanitized.length ? outputBytesTotal : null
+  }
+  if (interventions !== null) {
+    summary.interventions = sortedCounts(interventions)
+  }
+  return summary
 }
 
 /** Build the portable report object written by `--out`. */
@@ -280,6 +431,34 @@ export function formatReport(report) {
     `failures-by-error-code: ${formatCounts(summary.failuresByErrorCode)}`,
     `request-bytes: ${formatValue(summary.requestBytes)}`,
     `response-bytes: ${formatValue(summary.responseBytes)}`,
+    ...(summary.outputBytes !== undefined
+      ? [`output-bytes: ${formatValue(summary.outputBytes)}`]
+      : []),
+    ...(summary.coverage !== undefined
+      ? [`coverage: ${formatCounts(summary.coverage)}`]
+      : []),
+    ...(summary.checks !== undefined
+      ? [`checks: ${formatCounts(summary.checks)}`]
+      : []),
+    ...(summary.missingChecks !== undefined
+      ? [
+          `missing-checks: ${summary.missingChecks.count}` +
+            (summary.missingChecks.names.length > 0
+              ? ` (${summary.missingChecks.names.join(', ')})`
+              : ''),
+        ]
+      : []),
+    ...(summary.missingImages !== undefined
+      ? [
+          `missing-images: ${summary.missingImages.count}` +
+            (summary.missingImages.names.length > 0
+              ? ` (${summary.missingImages.names.join(', ')})`
+              : ''),
+        ]
+      : []),
+    ...(summary.interventions !== undefined
+      ? [`interventions: ${formatCounts(summary.interventions)}`]
+      : []),
     `first-render-ms: ${formatValue(summary.firstRenderMs)}`,
     `delivery-ms: ${formatValue(summary.deliveryMs)}`,
     `duration-ms: ${formatValue(summary.durationMs)}`,
@@ -291,6 +470,21 @@ export function formatReport(report) {
     `historical-latency-ms: ${formatValue(historical.latencyMs)}`,
     `historical-total-calls: ${formatValue(historical.totalCalls)}`,
   ].join('\n')
+}
+
+function optionalMeta(clean) {
+  const out = {}
+  for (const key of [
+    'coverage',
+    'checks',
+    'missingChecks',
+    'missingImages',
+    'outputBytes',
+    'intervention',
+  ]) {
+    if (clean[key] !== undefined) out[key] = clean[key]
+  }
+  return out
 }
 
 /**
@@ -338,6 +532,7 @@ export function createEventRecorder({ now = Date.now } = {}) {
         responseBytes: cleanMeta.responseBytes,
         elapsedMs: Math.max(0, now() - started),
         ...retry,
+        ...optionalMeta(cleanMeta),
       })
       return result
     } catch (error) {
@@ -356,6 +551,7 @@ export function createEventRecorder({ now = Date.now } = {}) {
         elapsedMs: Math.max(0, now() - started),
         errorCode: code,
         ...retry,
+        ...optionalMeta(cleanMeta),
       })
       throw error
     }

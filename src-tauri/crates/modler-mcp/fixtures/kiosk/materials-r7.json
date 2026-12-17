@@ -1,0 +1,41 @@
+{
+  "kind": "materials",
+  "revision": 7,
+  "items": [
+    {
+      "id": "material-case",
+      "name": "Case paint",
+      "color": [
+        85,
+        96,
+        112,
+        255
+      ],
+      "unlit": null,
+      "emissive": null,
+      "mapTint": null,
+      "alphaMode": null,
+      "alphaCutoff": null,
+      "faceCount": 48,
+      "partCount": 8
+    },
+    {
+      "id": "material-trim",
+      "name": "Trim",
+      "color": [
+        45,
+        49,
+        56,
+        255
+      ],
+      "unlit": null,
+      "emissive": null,
+      "mapTint": null,
+      "alphaMode": null,
+      "alphaCutoff": null,
+      "faceCount": 0,
+      "partCount": 0
+    }
+  ],
+  "nextCursor": null
+}

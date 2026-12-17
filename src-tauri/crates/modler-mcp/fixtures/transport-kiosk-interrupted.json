@@ -1,0 +1,155 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "kiosk/summary-r0.json"
+    },
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": {
+        "data": {
+          "kind": "summary",
+          "revision": 1,
+          "projectName": "Interrupted kiosk",
+          "generation": "project#kiosk-interrupted.session.0",
+          "selection": {
+            "partCount": 0,
+            "groupCount": 0,
+            "faceCount": 0
+          },
+          "totals": {
+            "partCount": 1,
+            "groupCount": 0,
+            "faceCount": 6,
+            "paintableFaceCount": 0,
+            "clipCount": 0
+          },
+          "groups": [],
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": {
+        "data": {
+          "kind": "summary",
+          "revision": 1,
+          "projectName": "Interrupted kiosk",
+          "generation": "project#kiosk-interrupted.session.0",
+          "selection": {
+            "partCount": 0,
+            "groupCount": 0,
+            "faceCount": 0
+          },
+          "totals": {
+            "partCount": 1,
+            "groupCount": 0,
+            "faceCount": 6,
+            "paintableFaceCount": 0,
+            "clipCount": 0
+          },
+          "groups": [],
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 1,
+        "command": {
+          "type": "weld-parts",
+          "partIds": [
+            "base",
+            "case"
+          ],
+          "destinationId": "base"
+        }
+      },
+      "result": {
+        "data": {
+          "kind": "weld-preview",
+          "ok": false,
+          "status": "blocked",
+          "code": "invalid-batch",
+          "revision": 1,
+          "baseRevision": 1,
+          "blockers": [
+            {
+              "code": "weld-cancelled",
+              "path": "command",
+              "commandIndex": 0,
+              "field": "type",
+              "message": "Weld was cancelled before it committed; nothing was applied"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": {
+        "data": {
+          "kind": "summary",
+          "revision": 2,
+          "projectName": "Interrupted kiosk",
+          "generation": "project#kiosk-interrupted.session.0",
+          "selection": {
+            "partCount": 0,
+            "groupCount": 0,
+            "faceCount": 0
+          },
+          "totals": {
+            "partCount": 2,
+            "groupCount": 0,
+            "faceCount": 12,
+            "paintableFaceCount": 0,
+            "clipCount": 0
+          },
+          "groups": [],
+          "nextCursor": null
+        }
+      }
+    }
+  ],
+  "apply": "apply-success-result.json",
+  "applyScript": [
+    {
+      "error": {
+        "code": "edit-outcome-unknown",
+        "message": "The edit may have committed at /Users/example-user/secret-token-xyz; inspect before editing again."
+      }
+    },
+    {
+      "data": {
+        "ok": false,
+        "code": "stale-revision",
+        "revision": 1,
+        "issues": []
+      }
+    },
+    {
+      "data": {
+        "ok": true,
+        "revision": 2,
+        "affected": {
+          "partIds": [
+            "cover"
+          ],
+          "faceIds": []
+        },
+        "label": "Place cover after recovery"
+      }
+    }
+  ]
+}

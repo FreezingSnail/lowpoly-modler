@@ -1,0 +1,195 @@
+{
+  "kind": "geometry",
+  "revision": 7,
+  "scope": {
+    "groupId": null,
+    "partId": null,
+    "includeDescendants": false
+  },
+  "rankBy": "triangles",
+  "totals": {
+    "partCount": 8,
+    "groupCount": 1,
+    "polygonCount": 48,
+    "triangleCount": 48,
+    "vertexCount": 64,
+    "uniqueEdgeCount": 96,
+    "hiddenPartCount": 0
+  },
+  "parts": [
+    {
+      "partId": "base",
+      "name": "Base",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "case",
+      "name": "Case",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "window",
+      "name": "Window",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "indicator",
+      "name": "Indicator",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "vent-slat",
+      "name": "Vent slat",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "vents-1",
+      "name": "Vent slat 1",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "vents-2",
+      "name": "Vent slat 2",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    },
+    {
+      "partId": "cover",
+      "name": "Cover",
+      "parentGroupId": "kiosk",
+      "hidden": false,
+      "polygonCount": 6,
+      "triangleCount": 6,
+      "vertexCount": 8,
+      "uniqueEdgeCount": 12
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "kiosk",
+      "name": "Kiosk",
+      "parentGroupId": null,
+      "partCount": 8,
+      "polygonCount": 48,
+      "triangleCount": 48,
+      "vertexCount": 64,
+      "hiddenPartCount": 0
+    }
+  ],
+  "candidates": [],
+  "totalCandidateCount": 0,
+  "candidatesTruncated": false,
+  "pairChecksPerformed": 28,
+  "searchTruncated": false,
+  "nextCursor": null,
+  "surfaceEvidence": {
+    "pose": "rest",
+    "tolerance": 0.001,
+    "angleToleranceDegrees": 5,
+    "detailPairs": [
+      {
+        "detailId": "window",
+        "supportId": "case",
+        "status": "measured",
+        "reason": null,
+        "supportFaceId": "case-face-front",
+        "supportNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "supportPlaneOffset": 0.4,
+        "detailSpan": {
+          "u": [
+            0,
+            0.4
+          ],
+          "v": [
+            0,
+            0.3
+          ]
+        },
+        "supportSpan": {
+          "u": [
+            0,
+            1
+          ],
+          "v": [
+            0,
+            1
+          ]
+        },
+        "overhang": {
+          "u": 0,
+          "v": 0,
+          "max": 0,
+          "sides": {
+            "uMin": 0,
+            "uMax": 0,
+            "vMin": 0,
+            "vMax": 0
+          }
+        },
+        "detailPlaneDistance": {
+          "min": 0.06,
+          "max": 0.12
+        },
+        "withinSupport": true,
+        "tolerance": 0.001,
+        "detailVertexCount": 8,
+        "supportVertexCount": 8,
+        "facesTruncated": false
+      }
+    ],
+    "coplanar": {
+      "candidates": [],
+      "totalCandidateCount": 0,
+      "candidatesTruncated": false,
+      "maxCandidates": 32
+    },
+    "search": {
+      "partsScanned": 3,
+      "facesScanned": 18,
+      "maxFacesPerPart": 512,
+      "facePairsChecked": 36,
+      "facePairBudget": 50000,
+      "truncated": false,
+      "incompleteReason": null,
+      "truncatedFacePartIds": []
+    }
+  }
+}

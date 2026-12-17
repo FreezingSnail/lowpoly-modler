@@ -102,7 +102,14 @@ variant of this guide that names the advertised wrappers (`create_part`,
 `assemble`, `repeat`, `style_parts`, `build_assembly`, `render_preview`,
 `inspect_object`, `review_model`), the text-only review default (`includePreview:true` adds an
 optional same-revision sheet), and `apply_edits` as the advanced fallback.
-The in-app ACP scene prompt carries the same compact workflow guidance.
+It also teaches the targeted review/correction loop: identify important
+features, capture a fixed-framing baseline before major changes, inspect a
+small set of views, correct one supported issue, remeasure with `compareTo` to
+check paint and animation survived, and stop once targets are met or evidence
+runs out. Simple edits do not require extra review calls. Destructive work is
+previewed first with `inspect_scene` `weld-preview` and needs separate explicit
+authorization before applying; a preview grants no authority. The in-app ACP
+scene prompt carries the same compact workflow and targeted-loop guidance.
 
 The installed app does not need Node, npm, Vite or the legacy browser bridge.
 The helper is a native sibling executable inside the app bundle and talks to
@@ -468,6 +475,39 @@ recompute instead of replaying.
     render.
 11. Deliver with `snapshot_project`, `save_project` or `export_scene`, all
     pinned to the verified revision and path-free.
+
+For a targeted review and correction loop, identify the important features
+first, capture a fixed-framing baseline with `review_model({baseRevision,
+captureBaseline:true, visibilityChecks:[...]})` before a major change, build
+with the batched wrappers, inspect a small set of views with `review_model`
+(`visibilityChecks`, `focusIds`, `detailPairs`, optional `includePreview:true`)
+or `render_preview`, correct one supported issue, then remeasure with
+`compareTo:"<baselineId>"` to check paint and animation survived and show the
+same views again. Stop once targets are met or evidence runs out; simple edits
+do not require extra review calls. Never claim visual verification from numeric
+deltas alone or when checks or images are incomplete or missing: the bounded
+text keeps coverage, incomplete checks, limitations and next calls, and
+`structuredContent` keeps the full evidence. Interrupted attempts (`stale-revision`,
+`edit-outcome-unknown`, cancellation or a lost reply) recover by inspecting
+affected state and recomputing, never by replaying a write or reusing prior
+ids. For destructive work, preview consequences with
+`inspect_scene({query:{kind:"weld-preview",...}})` first; a preview grants no
+authority, so apply only with separate explicit authorization and a separate
+`apply_edits` batch.
+
+The kiosk demonstration is checked in as native fixtures
+(`src-tauri/crates/modler-mcp/fixtures/transport-kiosk-review-loop.json`,
+`transport-kiosk-interrupted.json`,
+`transport-kiosk-review-incomplete.json` and the `fixtures/kiosk/` rows) and
+exercised over packaged stdio by
+`src-tauri/crates/modler-mcp/tests/stdio.rs`: summary → batched creation →
+baseline capture → blocking cover → `review_model` with visibility, focus,
+detail-pair and preview evidence → `weld-preview` consequence preview →
+explicit authorized `assemble` correction → `compareTo` remeasurement
+confirming paint/animation retention → two-view `render_preview` and path-free
+delivery, under an OpenCode-like 51,200-character host retention cap. Separate
+tests prove interrupted recovery without replay, no unsupported visual claim
+with incomplete checks/missing images, and full/compact profile compatibility.
 
 `get_modeling_reference` still serves the offline command catalog during the
 compact workflow: `topic=primitives` lists axes, dimensions, face names and the
@@ -3333,7 +3373,15 @@ The Meridian battle benchmark is packaged under `scripts/benchmark/`:
   public-client boundary. It captures tool names, base/result revisions,
   request/response byte counts, sanitized error codes and elapsed/offset
   times. Payloads, prompts, raw error text, pairing codes and filesystem
-  paths are rejected rather than recorded.
+  paths are rejected rather than recorded. Optional review-loop metadata stays
+  additive and absent from legacy events: `coverage`
+  (`complete`/`partial`/`unavailable`), `checks` (`name`/`status` rows),
+  `missingChecks`, `missingImages`, host-visible `outputBytes` and
+  `intervention` (`user-correction`, `explicit-authorization`,
+  `user-intervention`, `cancel`). When present, the summary reports coverage
+  and check counts, unique missing check/image names, summed output bytes (or
+  `null` when any event omits them) and intervention counts without changing
+  existing reports.
 
 Record an example run and print comparable call, failure, first-render
 and delivery metrics:
@@ -3583,6 +3631,44 @@ helper binaries and hosts; record their events in the same schema instead of
 substituting deterministic fixtures. Follow-up `lowpoly-modler-dtw.19` tracks
 capturing those blocked real model runs after the helper is rebuilt from the
 same checkout for both catalog profiles.
+
+#### Kiosk review/correction loop fixture and report
+
+`kiosk-review-loop.mjs` records the targeted loop’s deterministic fixture
+evidence separately from model runs. It replays
+`kiosk-review-loop-fixture.json` through the extended `event-recorder.mjs`
+contract and writes `kiosk-review-loop-sample-report.json` with:
+
+- `reportKind: "deterministic-fixture"`, `synthetic: true`,
+  `evidenceStatus: "synthetic-fixture"`, `evidence` provenance, and
+  `realModelCalls: {status:"not-run", attemptedRealCalls:0, claimedResult:null}`;
+  `modelRuns` stays explicitly `unavailable` with no runs or claimed win.
+- per-run call counts by tool, request/response/output bytes, coverage
+  counts, check status counts, unique `missingChecks`/`missingImages`, user
+  correction/intervention counts and the 51,200-character OpenCode-like host
+  retention cap with the 4,096-byte review text limit.
+- explicit claims (`visualVerification`, `paintRetention`,
+  `animationPreservation`) that become `unverified` with reasons whenever
+  coverage is partial or checks/images are missing; the incomplete-evidence
+  fixture makes no supported visual, paint or animation claim.
+- profile compatibility read from the checked-in public catalogs: full
+  13-tool and compact 21-tool counts, compact-only wrapper list and parity
+  flags.
+
+```sh
+node scripts/benchmark/kiosk-review-loop.mjs --example \
+  --out scripts/benchmark/kiosk-review-loop-sample-report.json
+node scripts/benchmark/kiosk-review-loop.mjs --check-fixtures
+npx vitest run scripts/benchmark/event-recorder.test.mjs \
+  scripts/benchmark/kiosk-review-loop.test.mjs
+cargo test --manifest-path src-tauri/crates/modler-mcp/Cargo.toml kiosk
+cargo test --manifest-path src-tauri/crates/modler-mcp/Cargo.toml review_model_incomplete_checks
+```
+
+The deterministic report is fixture evidence, not a model run; the packaged
+stdio proof is the native `stdio.rs` kiosk tests. A real agent evaluation
+belongs to `lowpoly-modler-2uz.11` and must be recorded separately from these
+fixture reports.
 
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized

@@ -1,0 +1,29 @@
+{
+  "kind": "summary",
+  "revision": 7,
+  "projectName": "Inspection kiosk",
+  "generation": "project#kiosk.session.0",
+  "selection": {
+    "partCount": 0,
+    "groupCount": 0,
+    "faceCount": 0
+  },
+  "totals": {
+    "partCount": 8,
+    "groupCount": 1,
+    "faceCount": 48,
+    "paintableFaceCount": 4,
+    "clipCount": 1
+  },
+  "groups": [
+    {
+      "groupId": "kiosk",
+      "parentGroupId": null,
+      "partCount": 8,
+      "groupCount": 0,
+      "faceCount": 48,
+      "paintableFaceCount": 4
+    }
+  ],
+  "nextCursor": null
+}

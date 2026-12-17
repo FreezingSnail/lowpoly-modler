@@ -1,0 +1,33 @@
+{
+  "kind": "parts",
+  "revision": 6,
+  "scope": {
+    "groupId": null,
+    "partId": null,
+    "includeDescendants": false
+  },
+  "items": [
+    {
+      "id": "base"
+    },
+    {
+      "id": "case"
+    },
+    {
+      "id": "window"
+    },
+    {
+      "id": "indicator"
+    },
+    {
+      "id": "vent-slat"
+    },
+    {
+      "id": "vents-1"
+    },
+    {
+      "id": "vents-2"
+    }
+  ],
+  "nextCursor": null
+}
