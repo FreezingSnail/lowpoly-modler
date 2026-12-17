@@ -275,6 +275,48 @@ fn compact_specialist_role_helpers_match_role_catalogs_and_report_extra_tools() 
 }
 
 #[test]
+fn specialist_role_helpers_stay_consistent_for_every_role_with_enforcement() {
+    let fixture = |name: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(name)
+    };
+    let roles = [
+        ("director", 9usize, "not-applicable", false, true),
+        ("blockout", 11, "match", false, false),
+        ("geometry", 12, "match", false, false),
+        ("surface", 11, "match", false, false),
+        ("animation", 8, "match", false, false),
+        ("reviewer", 7, "not-applicable", true, false),
+    ];
+    for (role, base_tools, schema_status, read_only, export_authorized) in roles {
+        let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
+        opts.catalog_profile = modler_mcp::CatalogProfile::Compact;
+        opts.helper_args = vec![
+            "--profile".to_owned(),
+            "compact".to_owned(),
+            "--specialist-config".to_owned(),
+            fixture(&format!("specialist-config-role-{role}.json"))
+                .display()
+                .to_string(),
+        ];
+        let report = run_diagnostic(&real_helper(), &opts)
+            .unwrap_or_else(|error| panic!("{role} role helper failed: {error}"));
+        assert!(report.matches_expected(), "{role}: {report:#?}");
+        assert_eq!(report.expected_tools.len(), base_tools, "{role}");
+        assert_eq!(report.advertised_tools.len(), base_tools + 3, "{role}");
+        assert_eq!(report.extra_tools.len(), 3, "{role}");
+        assert_eq!(report.schema_status, schema_status, "{role}");
+        let specialist = report.specialist.as_ref().expect("role metadata");
+        assert_eq!(specialist.role, role);
+        assert!(specialist.role_configured);
+        assert_eq!(specialist.read_only, read_only, "{role}");
+        assert_eq!(specialist.export_authorized, export_authorized, "{role}");
+        assert_eq!(specialist.capability_matrix.len(), 6, "{role}");
+    }
+}
+
+#[test]
 fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
     let fixture = |name: &str| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

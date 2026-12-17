@@ -691,6 +691,8 @@ struct FixtureFile {
     insert_component: Option<FixtureStep>,
     #[serde(default)]
     assign_normal_map: Option<FixtureStep>,
+    #[serde(default)]
+    bake_surface_normals: Option<FixtureStep>,
     #[serde(default, alias = "inspectScript")]
     inspect_script: Option<Vec<FixtureInspectRoute>>,
 }
@@ -763,6 +765,7 @@ pub struct FixtureTransport {
     import_model: Option<FixtureBehavior>,
     insert_component: Option<FixtureBehavior>,
     assign_normal_map: Option<FixtureBehavior>,
+    bake_surface_normals: Option<FixtureBehavior>,
 }
 
 impl FixtureTransport {
@@ -831,6 +834,10 @@ impl FixtureTransport {
                 .transpose()?,
             assign_normal_map: fixture
                 .assign_normal_map
+                .map(|step| FixtureBehavior::resolve(step, &base))
+                .transpose()?,
+            bake_surface_normals: fixture
+                .bake_surface_normals
                 .map(|step| FixtureBehavior::resolve(step, &base))
                 .transpose()?,
         })
@@ -999,6 +1006,21 @@ impl SceneTransport for FixtureTransport {
                 None => Err(SceneTransportError::new(
                     codes::APP_UNAVAILABLE,
                     "The fixture transport has no assign normal map response.",
+                )),
+            }
+        })
+    }
+
+    fn bake_surface_normals(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            match &self.bake_surface_normals {
+                Some(bake_surface_normals) => bake_surface_normals.call(),
+                None => Err(SceneTransportError::new(
+                    codes::APP_UNAVAILABLE,
+                    "The fixture transport has no bake normal response.",
                 )),
             }
         })
@@ -6097,9 +6119,13 @@ impl SceneServer {
         if self.catalog_profile != CatalogProfile::Compact {
             return None;
         }
-        self.specialist
-            .as_ref()
-            .and_then(|host| host.configured_role())
+        self.enforcement_role()
+    }
+
+    /// Only an explicit host role opts into restrictions. The current brief
+    /// stage can change on handoff and must never determine permissions.
+    fn enforcement_role(&self) -> Option<specialist::SpecialistRole> {
+        self.specialist.as_ref().and_then(|host| host.configured_role())
     }
 
     /// Dispatch one tool call without going through MCP framing.
@@ -6108,6 +6134,11 @@ impl SceneServer {
         name: &str,
         arguments: JsonObject,
     ) -> Result<CallToolResponse, McpError> {
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) = specialist::validate_role_tool(role, name) {
+                return Ok(specialist::role_denial_result(role, denial).into());
+            }
+        }
         match name {
             INSPECT_SCENE => Ok(self.inspect_value(arguments).await.into()),
             APPLY_EDITS => Ok(self.apply_value(arguments).await.into()),
@@ -6244,6 +6275,11 @@ impl SceneServer {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
             }
         };
+        if let (Some(role), Some(query_value)) = (self.enforcement_role(), query.as_ref()) {
+            if let Err(denial) = specialist::validate_role_inspect_query(role, query_value) {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
 
         match self.transport.inspect(query).await {
             Ok(value) => {
@@ -6259,6 +6295,11 @@ impl SceneServer {
 
     async fn apply_value(&self, arguments: JsonObject) -> CallToolResult {
         let batch = Value::Object(arguments);
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) = specialist::validate_role_apply_batch(role, &batch, "") {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         match self.transport.apply(batch).await {
             Ok(value) => apply_result(value),
             Err(error) => transport_error_result(error),
@@ -6266,12 +6307,26 @@ impl SceneServer {
     }
 
     async fn create_part_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         let batch = match compact_create_part::compile_create_part(&arguments) {
             Ok(batch) => batch,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
             }
         };
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_expanded_batch(role, &batch, None)
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         match self.transport.apply(batch).await {
             Ok(value) => apply_result(value),
             Err(error) => transport_error_result(error),
@@ -6279,12 +6334,26 @@ impl SceneServer {
     }
 
     async fn repeat_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         let batch = match compact_repeat::compile_repeat(&arguments) {
             Ok(batch) => batch,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
             }
         };
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_expanded_batch(role, &batch, None)
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         match self.transport.apply(batch).await {
             Ok(value) => apply_result(value),
             Err(error) => transport_error_result(error),
@@ -6292,12 +6361,26 @@ impl SceneServer {
     }
 
     async fn assemble_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         let batch = match compact_assemble::compile_assemble(&arguments) {
             Ok(batch) => batch,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
             }
         };
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_expanded_batch(role, &batch, None)
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         match self.transport.apply(batch).await {
             Ok(value) => apply_result(value),
             Err(error) => transport_error_result(error),
@@ -6305,12 +6388,26 @@ impl SceneServer {
     }
 
     async fn style_parts_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         let plan = match compact_style_parts::compile_style_parts(&arguments) {
             Ok(plan) => plan,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
             }
         };
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_expanded_batch(role, &plan.batch, None)
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         match self.transport.apply(plan.batch.clone()).await {
             Ok(value) => {
                 let reported = compact_style_parts::with_style_report(value, &plan);
@@ -6321,12 +6418,29 @@ impl SceneServer {
     }
 
     async fn build_assembly_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         let plan = match compact_build_assembly::compile_build_assembly(&arguments) {
             Ok(plan) => plan,
             Err(error) => {
                 return tool_argument_error_dynamic(&error.message, &error.path, &error.guidance);
             }
         };
+        if let Some(role) = self.enforcement_role() {
+            let mapped = |index: usize| plan.role_step_path(index);
+            if let Err(denial) = specialist::validate_role_expanded_batch(
+                role,
+                &plan.batch,
+                Some(&mapped as &dyn Fn(usize) -> String),
+            ) {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         if plan.preflight {
             let query = plan.preflight_query();
             let Some(query_object) = query.as_object().cloned() else {
@@ -6356,6 +6470,13 @@ impl SceneServer {
     }
 
     async fn render_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_render_arguments(role, &arguments)
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
         if let Err(error) = render_projection_request(&arguments) {
             return tool_argument_error(&error.message, error.path, &error.guidance);
         }
@@ -6417,6 +6538,13 @@ impl SceneServer {
     async fn bake_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Err(message) = bake_request(&arguments) {
             return tool_error("invalid-arguments", &message);
+        }
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_bake_arguments(role, &arguments)
+            {
+                return specialist::role_denial_result(role, denial);
+            }
         }
         let request = Value::Object(arguments);
         match self.transport.bake_surface_normals(request).await {
@@ -7779,6 +7907,8 @@ mod tests {
         inspect_reply: Mutex<Option<Value>>,
         render_reply: Mutex<Option<Value>>,
         render_error: Mutex<Option<SceneTransportError>>,
+        inspect_error: Mutex<Option<SceneTransportError>>,
+        apply_error: Mutex<Option<SceneTransportError>>,
     }
 
     impl SceneTransport for RecordingTransport {
@@ -7788,6 +7918,9 @@ mod tests {
         ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async move {
                 *self.query.lock().unwrap() = Some(query.map(Value::Object));
+                if let Some(error) = self.inspect_error.lock().unwrap().clone() {
+                    return Err(error);
+                }
                 Ok(self
                     .inspect_reply
                     .lock()
@@ -7800,6 +7933,9 @@ mod tests {
         fn apply(&self, batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async move {
                 *self.batch.lock().unwrap() = Some(batch);
+                if let Some(error) = self.apply_error.lock().unwrap().clone() {
+                    return Err(error);
+                }
                 let value = self
                     .reply
                     .lock()
@@ -19609,5 +19745,736 @@ mod tests {
                 .unwrap_err();
             assert!(error.message.contains("unknown tool"), "{name}");
         }
+    }
+
+    fn specialist_role_host_for_test(role: &str) -> Arc<specialist::SpecialistHost> {
+        let config = include_str!("../fixtures/specialist-config-role-director.json")
+            .replacen(
+                "\"role\": \"director\"",
+                &format!("\"role\": \"{role}\""),
+                1,
+            );
+        Arc::new(
+            specialist::SpecialistHost::from_json_str(&config)
+                .expect("role fixture config is valid"),
+        )
+    }
+
+    fn specialist_role_server(
+        role: &str,
+        transport: Arc<RecordingTransport>,
+    ) -> SceneServer {
+        SceneServer::with_profile(transport, CatalogProfile::Compact)
+            .with_specialist(specialist_role_host_for_test(role))
+    }
+
+    async fn role_dispatch(
+        server: &SceneServer,
+        name: &str,
+        arguments: Value,
+    ) -> CallToolResult {
+        match server
+            .dispatch(
+                name,
+                arguments
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+            .await
+            .expect("configured tool dispatches")
+        {
+            CallToolResponse::Complete(result) => result,
+            other => panic!("expected complete tool response, got {other:?}"),
+        }
+    }
+
+    fn assert_role_denied(
+        result: &CallToolResult,
+        expected_path: Option<&str>,
+        forbidden_echo: Option<&str>,
+    ) {
+        assert_eq!(result.is_error, Some(true), "{:?}", result.structured_content);
+        let value = structured(result);
+        assert_eq!(value["code"], specialist::ERR_ROLE_NOT_ALLOWED);
+        assert_eq!(value["ok"], false);
+        if let Some(path) = expected_path {
+            assert_eq!(value["path"], path);
+            assert_eq!(value["details"]["path"], path);
+        }
+        let text = text_of(result);
+        assert!(text.len() <= 1024, "role denial must stay bounded: {text}");
+        if let Some(secret) = forbidden_echo {
+            assert!(!text.contains(secret), "role denial leaked caller text");
+            assert!(!value.to_string().contains(secret), "structured denial leaked caller text");
+        }
+    }
+
+    fn add_part_command(part_id: &str) -> Value {
+        json!({
+            "type": "add-part",
+            "partId": part_id,
+            "primitive": "box",
+            "position": { "x": 0.0, "y": 0.0, "z": 0.0 }
+        })
+    }
+
+    #[tokio::test]
+    async fn specialist_forbidden_mixed_batches_fail_atomically_with_indexed_paths() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = specialist_role_server("geometry", transport.clone());
+        let allowed = add_part_command("part-ok");
+        let forbidden = json!({
+            "type": "fill-face",
+            "faceRef": { "partId": "part-ok", "name": "front" },
+            "color": [10, 20, 30, 255]
+        });
+
+        let mixed = role_dispatch(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [allowed.clone(), forbidden.clone()]
+            }),
+        )
+        .await;
+        assert_role_denied(&mixed, Some("commands[1].type"), Some("fill-face"));
+        assert!(transport.batch.lock().unwrap().is_none(), "mixed batch forwarded");
+
+        let chunks = role_dispatch(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "chunks": [
+                    { "commands": [allowed.clone()] },
+                    { "commands": [forbidden.clone()] }
+                ]
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &chunks,
+            Some("chunks[1].commands[0].type"),
+            Some("fill-face"),
+        );
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        let nested_forbidden = role_dispatch(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [{
+                    "type": "add-part",
+                    "primitive": "box",
+                    "partId": "part-ok",
+                    "commands": [forbidden.clone()]
+                }]
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &nested_forbidden,
+            Some("commands[0].commands[0].type"),
+            Some("fill-face"),
+        );
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        let nested_allowed = role_dispatch(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [{
+                    "type": "add-part",
+                    "primitive": "box",
+                    "partId": "part-ok",
+                    "commands": [allowed.clone()]
+                }]
+            }),
+        )
+        .await;
+        assert_role_denied(&nested_allowed, Some("commands[0].commands"), None);
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        for (label, batch, path) in [
+            (
+                "unknown command",
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "commands": [{ "type": "secret-command-id" }]
+                }),
+                "commands[0].type",
+            ),
+            (
+                "missing type",
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "commands": [{ "partId": "secret-part-id" }]
+                }),
+                "commands[0].type",
+            ),
+            (
+                "non-string type",
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "commands": [{ "type": { "secret": "secret-part-id" } }]
+                }),
+                "commands[0].type",
+            ),
+            (
+                "non-object command",
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "commands": ["secret-part-id"]
+                }),
+                "commands[0]",
+            ),
+            (
+                "malformed chunks",
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "chunks": [{ "commands": [{ "type": "secret-command-id" }] }]
+                }),
+                "chunks[0].commands[0].type",
+            ),
+            (
+                "missing chunks",
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "chunks": [{}]
+                }),
+                "chunks[0].commands",
+            ),
+        ] {
+            let result = role_dispatch(&server, APPLY_EDITS, batch).await;
+            assert_role_denied(&result, Some(path), Some("secret"));
+            assert!(transport.batch.lock().unwrap().is_none(), "{label} forwarded");
+        }
+
+        // Secondary unrestricted read tools validate embedded batches too.
+        let rendered = role_dispatch(
+            &server,
+            RENDER_SCENE,
+            json!({
+                "baseRevision": 7,
+                "previewBatch": {
+                    "dslVersion": 1,
+                    "baseRevision": 7,
+                    "commands": [forbidden.clone()]
+                }
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &rendered,
+            Some("previewBatch.commands[0].type"),
+            Some("fill-face"),
+        );
+        assert!(transport.render.lock().unwrap().is_none());
+
+        let inspected = role_dispatch(
+            &server,
+            INSPECT_SCENE,
+            json!({
+                "query": {
+                    "kind": "edit-batch-preflight",
+                    "baseRevision": 7,
+                    "commands": [forbidden.clone()]
+                }
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &inspected,
+            Some("query.commands[0].type"),
+            Some("fill-face"),
+        );
+        assert!(transport.query.lock().unwrap().is_none());
+
+        let surface_transport = Arc::new(RecordingTransport::default());
+        let surface = specialist_role_server("surface", surface_transport.clone());
+        let weld_preview = role_dispatch(
+            &surface,
+            INSPECT_SCENE,
+            json!({
+                "query": {
+                    "kind": "weld-preview",
+                    "baseRevision": 7,
+                    "command": { "type": "weld-parts" }
+                }
+            }),
+        )
+        .await;
+        assert_role_denied(&weld_preview, Some("query.command.type"), Some("weld-parts"));
+        assert!(surface_transport.query.lock().unwrap().is_none());
+
+        // Valid role-allowed batches still forward unchanged.
+        let allowed_result = role_dispatch(
+            &server,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [allowed]
+            }),
+        )
+        .await;
+        assert_eq!(allowed_result.is_error, Some(false));
+        assert!(transport.batch.lock().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn specialist_wrapped_compact_batches_validate_expanded_commands() {
+        let transport = Arc::new(RecordingTransport::default());
+        let geometry = specialist_role_server("geometry", transport.clone());
+        let blockout = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact)
+            .with_specialist(specialist_role_host_for_test("blockout"));
+        let surface = specialist_role_server("surface", transport.clone());
+
+        // Blockout assemble connect expands to connect-points, which is
+        // geometry-only in the matrix: denied before forwarding.
+        let connect = role_dispatch(
+            &blockout,
+            ASSEMBLE,
+            json!({
+                "baseRevision": 7,
+                "mode": "connect",
+                "partId": "strut-1",
+                "primitive": "box",
+                "from": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "to": { "x": 1.0, "y": 0.0, "z": 0.0 },
+                "size": 0.2
+            }),
+        )
+        .await;
+        assert_role_denied(&connect, Some("commands[0].type"), Some("connect-points"));
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        let created = role_dispatch(
+            &blockout,
+            CREATE_PART,
+            json!({
+                "baseRevision": 7,
+                "partId": "crate-1",
+                "primitive": "box",
+                "dimensions": { "x": 1.0, "y": 1.0, "z": 1.0 }
+            }),
+        )
+        .await;
+        assert_eq!(created.is_error, Some(false));
+        assert!(transport.batch.lock().unwrap().is_some());
+        *transport.batch.lock().unwrap() = None;
+
+        // Geometry build_assembly compiles steps; a material style step
+        // expands to surface commands and is denied with the step path.
+        let assembly_denied = role_dispatch(
+            &geometry,
+            BUILD_ASSEMBLY,
+            json!({
+                "baseRevision": 7,
+                "preflight": true,
+                "steps": [
+                    { "op": "group", "groupId": "group-a", "name": "Group A" },
+                    {
+                        "op": "style",
+                        "style": "material",
+                        "partIds": ["part-a"],
+                        "materialId": "mat-a",
+                        "materialAction": "create",
+                        "materialName": "Mat A",
+                        "color": "#ffffff"
+                    }
+                ]
+            }),
+        )
+        .await;
+        assert_role_denied(&assembly_denied, Some("steps[1].op"), Some("mat-a"));
+        assert!(transport.batch.lock().unwrap().is_none());
+        assert!(transport.query.lock().unwrap().is_none());
+
+        let nested_assembly = role_dispatch(
+            &geometry,
+            BUILD_ASSEMBLY,
+            json!({
+                "baseRevision": 7,
+                "steps": [
+                    { "op": "group", "groupId": "group-a", "name": "Group A" },
+                    {
+                        "op": "create_part",
+                        "partId": "part-a",
+                        "primitive": "box",
+                        "dimensions": { "x": 1.0, "y": 1.0, "z": 1.0 },
+                        "commands": [
+                            { "type": "fill-face", "faceId": "secret-face-id", "color": [1, 2, 3, 255] }
+                        ]
+                    }
+                ]
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &nested_assembly,
+            Some("steps[1].commands[0].type"),
+            Some("secret-face-id"),
+        );
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        let assembly_allowed = role_dispatch(
+            &geometry,
+            BUILD_ASSEMBLY,
+            json!({
+                "baseRevision": 7,
+                "steps": [
+                    { "op": "group", "groupId": "group-a", "name": "Group A" },
+                    {
+                        "op": "create_part",
+                        "partId": "part-a",
+                        "primitive": "box",
+                        "dimensions": { "x": 1.0, "y": 1.0, "z": 1.0 },
+                        "parentGroupId": "group-a"
+                    }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(assembly_allowed.is_error, Some(false));
+        assert!(transport.batch.lock().unwrap().is_some());
+        *transport.batch.lock().unwrap() = None;
+
+        let styled = role_dispatch(
+            &surface,
+            STYLE_PARTS,
+            json!({
+                "baseRevision": 7,
+                "style": "color",
+                "partIds": ["part-a"],
+                "color": "#ff0000"
+            }),
+        )
+        .await;
+        assert_eq!(styled.is_error, Some(false));
+        assert!(transport.batch.lock().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn specialist_reviewer_is_read_only_even_for_unadvertised_tools() {
+        let transport = Arc::new(RecordingTransport::default());
+        let reviewer = specialist_role_server("reviewer", transport.clone());
+        let cases = [
+            (
+                APPLY_EDITS,
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "commands": [add_part_command("secret-part-id")]
+                }),
+            ),
+            (EXPORT_SCENE, json!({ "baseRevision": 7 })),
+            (SAVE_PROJECT, json!({ "baseRevision": 7 })),
+            (NEW_PROJECT, json!({ "baseRevision": 7, "template": "blank" })),
+            (OPEN_PROJECT, json!({ "baseRevision": 7 })),
+            (IMPORT_MODEL, json!({ "baseRevision": 7 })),
+            (INSERT_COMPONENT, json!({ "baseRevision": 7 })),
+            (
+                BAKE_SURFACE_NORMALS,
+                json!({ "action": "status", "jobId": "secret-job-id" }),
+            ),
+            (
+                ASSIGN_NORMAL_MAP,
+                json!({ "baseRevision": 7, "textureId": "secret-texture-id" }),
+            ),
+            (
+                CREATE_PART,
+                json!({
+                    "baseRevision": 7, "partId": "secret-part-id",
+                    "primitive": "box", "dimensions": { "x": 1.0 }
+                }),
+            ),
+            (
+                REPEAT,
+                json!({
+                    "baseRevision": 7, "partId": "secret-part-id",
+                    "idPrefix": "row", "kind": "linear", "count": 2,
+                    "offset": { "x": 1.0, "y": 0.0, "z": 0.0 }
+                }),
+            ),
+            (
+                ASSEMBLE,
+                json!({
+                    "baseRevision": 7, "partId": "secret-part-id",
+                    "placement": { "relativeTo": "secret-target-id" }
+                }),
+            ),
+            (
+                STYLE_PARTS,
+                json!({
+                    "baseRevision": 7, "style": "color",
+                    "partIds": ["secret-part-id"], "color": "#ffffff"
+                }),
+            ),
+            (
+                BUILD_ASSEMBLY,
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{ "op": "group", "groupId": "secret-group-id", "name": "G" }]
+                }),
+            ),
+        ];
+        for (tool, arguments) in cases {
+            let result = role_dispatch(&reviewer, tool, arguments).await;
+            assert_role_denied(&result, None, Some("secret"));
+        }
+        let unknown = role_dispatch(
+            &reviewer,
+            "secret-tool-id",
+            json!({ "secret": "secret-value" }),
+        )
+        .await;
+        assert_role_denied(&unknown, None, Some("secret-tool-id"));
+        assert!(transport.batch.lock().unwrap().is_none());
+        assert!(transport.export.lock().unwrap().is_none());
+        assert!(transport.save.lock().unwrap().is_none());
+        assert!(transport.new_project.lock().unwrap().is_none());
+        assert!(transport.open_project.lock().unwrap().is_none());
+        assert!(transport.import_model.lock().unwrap().is_none());
+        assert!(transport.insert_component.lock().unwrap().is_none());
+        assert!(transport.assign_normal_map.lock().unwrap().is_none());
+        assert!(transport.bake.lock().unwrap().is_none());
+
+        // Shared read-only paths remain available, including candidate
+        // previews, inspection, renders and snapshots.
+        let inspect = role_dispatch(
+            &reviewer,
+            INSPECT_SCENE,
+            json!({ "query": { "kind": "summary" } }),
+        )
+        .await;
+        assert_eq!(inspect.is_error, Some(false));
+        assert!(transport.query.lock().unwrap().is_some());
+
+        let render = role_dispatch(
+            &reviewer,
+            RENDER_SCENE,
+            json!({ "baseRevision": 7, "bakeCandidateId": "candidate-1" }),
+        )
+        .await;
+        assert_eq!(render.is_error, Some(false));
+        assert!(transport.render.lock().unwrap().is_some());
+
+        let snapshot = role_dispatch(
+            &reviewer,
+            SNAPSHOT_PROJECT,
+            json!({ "baseRevision": 7 }),
+        )
+        .await;
+        assert_eq!(snapshot.is_error, Some(false));
+        assert!(transport.snapshot.lock().unwrap().is_some());
+
+        let reference = role_dispatch(
+            &reviewer,
+            GET_MODELING_REFERENCE,
+            json!({ "topic": "index" }),
+        )
+        .await;
+        assert_eq!(reference.is_error, Some(false));
+        assert_eq!(structured(&reference)["role"], "reviewer");
+    }
+
+    #[tokio::test]
+    async fn specialist_director_export_authorization_and_artist_denials() {
+        let transport = Arc::new(RecordingTransport::default());
+        let director = specialist_role_server("director", transport.clone());
+        let exported = role_dispatch(&director, EXPORT_SCENE, json!({ "baseRevision": 7 })).await;
+        assert_eq!(exported.is_error, Some(false));
+        assert!(transport.export.lock().unwrap().is_some());
+        let saved = role_dispatch(&director, SAVE_PROJECT, json!({ "baseRevision": 7 })).await;
+        assert_eq!(saved.is_error, Some(false));
+        assert!(transport.save.lock().unwrap().is_some());
+        for (tool, arguments) in [
+            (
+                APPLY_EDITS,
+                json!({
+                    "dslVersion": 1, "baseRevision": 7,
+                    "commands": [add_part_command("part-a")]
+                }),
+            ),
+            (IMPORT_MODEL, json!({ "baseRevision": 7 })),
+            (
+                CREATE_PART,
+                json!({
+                    "baseRevision": 7, "partId": "part-a", "primitive": "box",
+                    "dimensions": { "x": 1.0 }
+                }),
+            ),
+            (
+                BAKE_SURFACE_NORMALS,
+                json!({ "action": "status", "jobId": "job-1" }),
+            ),
+        ] {
+            let denied = role_dispatch(&director, tool, arguments).await;
+            assert_role_denied(&denied, None, None);
+        }
+        assert!(transport.batch.lock().unwrap().is_none());
+        assert!(transport.import_model.lock().unwrap().is_none());
+        assert!(transport.bake.lock().unwrap().is_none());
+
+        for role in ["blockout", "geometry", "surface", "animation", "reviewer"] {
+            let transport = Arc::new(RecordingTransport::default());
+            let server = specialist_role_server(role, transport.clone());
+            let denied = role_dispatch(&server, EXPORT_SCENE, json!({ "baseRevision": 7 })).await;
+            assert_role_denied(&denied, None, None);
+            assert!(
+                transport.export.lock().unwrap().is_none(),
+                "{role} export must not forward"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn specialist_surface_bake_rejects_removal_and_keeps_read_only_jobs() {
+        let transport = Arc::new(RecordingTransport::default());
+        let surface = specialist_role_server("surface", transport.clone());
+
+        for (label, arguments) in [
+            (
+                "start rigid-rest preview",
+                json!({
+                    "action": "start",
+                    "baseRevision": 7,
+                    "sourcePartIds": ["source"],
+                    "receiverPartIds": ["receiver"],
+                    "projectionDistance": 0.5,
+                    "posePolicy": "rigid-rest"
+                }),
+            ),
+            ("status", json!({ "action": "status", "jobId": "job-1" })),
+            (
+                "cancel",
+                json!({ "action": "cancel", "candidateId": "candidate-1" }),
+            ),
+            (
+                "commit maps only",
+                json!({
+                    "action": "commit",
+                    "candidateId": "candidate-1",
+                    "baseRevision": 7
+                }),
+            ),
+        ] {
+            let result = role_dispatch(&surface, BAKE_SURFACE_NORMALS, arguments).await;
+            assert_eq!(result.is_error, Some(false), "{label}");
+            assert!(transport.bake.lock().unwrap().is_some(), "{label} forwarded");
+        }
+
+        let removal_transport = Arc::new(RecordingTransport::default());
+        let surface = specialist_role_server("surface", removal_transport.clone());
+        let removal = role_dispatch(
+            &surface,
+            BAKE_SURFACE_NORMALS,
+            json!({
+                "action": "commit",
+                "candidateId": "candidate-1",
+                "baseRevision": 7,
+                "removePartIds": ["secret-source-id"]
+            }),
+        )
+        .await;
+        assert_role_denied(&removal, Some("removePartIds"), Some("secret-source-id"));
+        assert!(removal_transport.bake.lock().unwrap().is_none());
+
+        // Non-surface roles cannot call bake even for status.
+        let geometry_transport = Arc::new(RecordingTransport::default());
+        let geometry = specialist_role_server("geometry", geometry_transport.clone());
+        let denied = role_dispatch(
+            &geometry,
+            BAKE_SURFACE_NORMALS,
+            json!({ "action": "status", "jobId": "job-1" }),
+        )
+        .await;
+        assert_role_denied(&denied, None, None);
+        assert!(geometry_transport.bake.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn specialist_role_checks_keep_transport_grant_and_replacement_errors_authoritative() {
+        let transport = Arc::new(RecordingTransport::default());
+        *transport.render_error.lock().unwrap() = Some(SceneTransportError::new(
+            codes::ACCESS_DENIED,
+            "The user disconnected this scene connection.",
+        ));
+        let geometry = specialist_role_server("geometry", transport.clone());
+        let denied = role_dispatch(
+            &geometry,
+            RENDER_SCENE,
+            json!({ "baseRevision": 7 }),
+        )
+        .await;
+        assert_eq!(denied.is_error, Some(true));
+        assert_eq!(structured(&denied)["code"], codes::ACCESS_DENIED);
+
+        *transport.render_error.lock().unwrap() = None;
+        *transport.apply_error.lock().unwrap() = Some(SceneTransportError::new(
+            codes::PROJECT_REPLACED,
+            "The project was replaced.",
+        ));
+        let replaced = role_dispatch(
+            &geometry,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [add_part_command("part-ok")]
+            }),
+        )
+        .await;
+        assert_eq!(replaced.is_error, Some(true));
+        assert_eq!(structured(&replaced)["code"], codes::PROJECT_REPLACED);
+        assert!(transport.batch.lock().unwrap().is_some(), "allowed batch forwarded before transport authority");
+
+        *transport.apply_error.lock().unwrap() = None;
+        *transport.inspect_error.lock().unwrap() = Some(SceneTransportError::new(
+            codes::ACCESS_DENIED,
+            "The user disconnected this scene connection.",
+        ));
+        let inspect = role_dispatch(
+            &geometry,
+            INSPECT_SCENE,
+            json!({ "query": { "kind": "summary" } }),
+        )
+        .await;
+        assert_eq!(structured(&inspect)["code"], codes::ACCESS_DENIED);
+
+        // Without a specialist config, the same batch and export forward
+        // exactly as before (no role policy interception).
+        let plain_transport = Arc::new(RecordingTransport::default());
+        let plain = SceneServer::with_profile(plain_transport.clone(), CatalogProfile::Compact);
+        let mixed = role_dispatch(
+            &plain,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    add_part_command("part-ok"),
+                    { "type": "fill-face", "faceRef": { "partId": "part-ok", "name": "front" }, "color": [1, 2, 3, 255] }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(mixed.is_error, Some(false));
+        assert!(plain_transport.batch.lock().unwrap().is_some());
+        let plain_export = role_dispatch(&plain, EXPORT_SCENE, json!({ "baseRevision": 7 })).await;
+        assert_eq!(plain_export.is_error, Some(false));
+        let unknown = plain
+            .dispatch("unknown-tool", Map::new())
+            .await
+            .unwrap_err();
+        assert!(unknown.message.contains("unknown tool"));
     }
 }

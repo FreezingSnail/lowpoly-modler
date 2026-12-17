@@ -1,0 +1,91 @@
+{
+  "inspect": "scene-inspection.json",
+  "apply": "apply-success-result.json",
+  "render": "render-result.json",
+  "export": "export-result.json",
+  "save_project": {
+    "data": {
+      "ok": true,
+      "outcome": "saved",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "savedRevision": 7
+    }
+  },
+  "snapshot_project": {
+    "data": {
+      "ok": true,
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "filename": "Snapshot fixture.lowpoly",
+      "mediaType": "application/zip",
+      "byteLength": 4,
+      "bytes": "UEsDBA=="
+    }
+  },
+  "new_project": {
+    "data": {
+      "ok": true,
+      "outcome": "created",
+      "revision": 8,
+      "generation": "project#1.2.session.1",
+      "template": "blank",
+      "dirty": false,
+      "savedRevision": 8
+    }
+  },
+  "open_project": {
+    "data": {
+      "ok": true,
+      "outcome": "pending",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "requestId": "open-1"
+    }
+  },
+  "import_model": {
+    "data": {
+      "ok": true,
+      "outcome": "pending",
+      "kind": "import",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "requestId": "import-1"
+    }
+  },
+  "insert_component": {
+    "data": {
+      "ok": true,
+      "outcome": "pending",
+      "kind": "component",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "requestId": "component-1"
+    }
+  },
+  "assign_normal_map": {
+    "data": {
+      "ok": true,
+      "outcome": "pending",
+      "kind": "normal-map",
+      "revision": 7,
+      "generation": "project#1.1.session.0",
+      "dirty": false,
+      "requestId": "normal-map-1"
+    }
+  },
+  "bake_surface_normals": {
+    "data": {
+      "ok": true,
+      "action": "status",
+      "jobId": "bake-job-1",
+      "status": "ready",
+      "candidateId": "candidate-1",
+      "revision": 7
+    }
+  }
+}

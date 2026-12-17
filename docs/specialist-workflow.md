@@ -1,11 +1,25 @@
 # Opt-in specialist brief and handoff
 
 The helper supports an opt-in, host-owned specialist workflow contract in
-`lowpoly-modler-ej2.1` and role-specific compact catalogs in
-`lowpoly-modler-ej2.2`. Unconfigured helpers keep the exact full (13-tool) and
+`lowpoly-modler-ej2.1`, role-specific compact catalogs in
+`lowpoly-modler-ej2.2` and dispatch-time role enforcement in
+`lowpoly-modler-ej2.3`. Unconfigured helpers keep the exact full (13-tool) and
 compact (21-tool) catalogs, their `tools/list` wire bytes, their catalog
 fingerprints and their server instructions. Nothing in this contract is part of
 the default full or compact catalog.
+
+## Choose the level of guidance
+
+| Workflow | Host configuration | Effect |
+| --- | --- | --- |
+| Standard (default) | Run the usual full or compact helper without specialist configuration | One agent can work across the whole model. No roles or handoffs are required. |
+| Guided | Supply a brief and omit the top-level `role` | The agent can use stages and handoffs while keeping its usual tools and commands. |
+| Restricted specialist | Supply a brief and an explicit top-level `role` | The helper enforces the selected role's permissions on both profiles. Compact also narrows discovery. |
+
+Use guided or restricted sessions when a smaller model benefits from extra
+structure. The helper never selects a mode based on model identity. A change
+to `brief.stage` or a handoff cannot change permissions. Existing editor
+grants, locks, revision checks and validation apply in every mode.
 
 ## Enable
 
@@ -99,11 +113,66 @@ Only designated artists (`blockout`, `geometry`, `surface`, `animation`) get
 published in the capability matrix metadata and served by the role-filtered
 reference.
 
-This increment publishes and validates advertised capabilities only. Actual
-dispatch-time permission enforcement and write serialization remain scoped to
-`lowpoly-modler-ej2.3` and `lowpoly-modler-ej2.4`; unknown configured roles and
-malformed role configuration already fail closed at startup, and role-filtered
-catalogs/reference results match the advertised capability matrix.
+Use `roleConfigured` to tell whether the matrix applies at dispatch. When
+false, the reported stage and its matrix entry are guidance only. When true,
+the explicit role remains fixed across handoffs. Unknown or malformed roles
+fail closed at startup.
+
+### Dispatch-time permission enforcement
+
+The capability matrix is enforced at dispatch and after compact expansion, not
+only by catalog filtering, whenever the trusted host configuration supplies an
+explicit `"role"`. The role is fixed by that trusted session configuration (a
+handoff cannot change permissions), and an allowed operation still intersects
+with the existing scene grants: transport grant revocation (`access-denied`),
+`scene-reset`, `project-replaced` and editor validation remain authoritative
+for every forwarded request. Guided configs without `"role"` and unconfigured
+helpers skip role dispatch and keep their usual tools and commands.
+
+- **Tool policy:** every MCP tool path is checked before forwarding. `reviewer`
+  is strictly read-only: mutate, save, import, export and authoring wrapper
+  calls fail closed with `role-not-allowed` even if a host invokes an
+  unadvertised tool name. All roles may use read-only `inspect_scene`,
+  `render_scene` (including read-only `previewBatch` previews of role-allowed
+  commands and normal-bake `bakeCandidateId` candidate previews),
+  `get_modeling_reference`, `render_preview`, `inspect_object`, `review_model`,
+  `snapshot_project`, and the three specialist tools. Only `director` may call
+  `export_scene`, with the matrix's trusted-host authorization; `director` may
+  also `save_project`. `new_project`, `open_project`, `import_model` and
+  `insert_component` are outside every role matrix and fail closed when a role
+  is configured. Compact wrappers are limited to their designated roles:
+  `create_part`/`repeat`/`assemble` for `blockout` and `geometry`,
+  `build_assembly` for `geometry`, `style_parts` for `surface`, and
+  `bake_surface_normals`/`assign_normal_map` for `surface`.
+- **Batch policy:** `apply_edits` validates the complete envelope (both
+  `commands` and `chunks`) against the role's allowed command matrix before any
+  forwarding or mutation. Mixed batches fail atomically with a bounded indexed
+  `role-not-allowed` error (`path`/`details.path` such as `commands[1].type`,
+  `chunks[1].commands[0].type`, or `steps[1].op`). Unknown, malformed,
+  non-string/missing `type`, nested command containers and unsupported
+  operations fail closed the same way. Compact wrappers validate their compiled
+  native batch before forwarding; `build_assembly` maps expanded command
+  denials back to the originating step path. Embedded batches inside
+  unrestricted read tools (`render_scene.previewBatch`,
+  `inspect_scene` edit-batch-preflight batches and weld-preview commands) are
+  checked the same way so secondary tools cannot bypass the matrix.
+- **Normal bake:** surface artists may start/status/cancel/commit normal bakes
+  (including explicit `posePolicy: "rigid-rest"` previews and maps-only
+  commits) without committing unwanted geometry. Non-empty `removePartIds` is
+  denied with `role-not-allowed` at `removePartIds`; surface artists cannot
+  delete geometry through bake removal.
+- **Bounded errors:** denials carry static bounded messages, the configured
+  role and role guidance plus an indexed path only; they never echo caller
+  command names, ids, secrets or file paths.
+- **Unconfigured and legacy behavior:** an unconfigured helper or guided
+  config without `"role"` bypasses role dispatch entirely; unconfigured helpers
+  preserve their exact 13/21 base tools, wire bytes, fingerprints and
+  instructions. Configured role `tools/list` and reference snapshots remain
+  unchanged. Malformed/unknown role configuration still fails closed at
+  startup.
+
+Write serialization and interrupted-handoff recovery remain scoped to
+`lowpoly-modler-ej2.4`.
 
 ## Host configuration and modeling brief
 
@@ -262,9 +331,16 @@ npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchema
 ```
 
 Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
+`src-tauri/crates/modler-mcp/src/lib.rs`,
 `src-tauri/crates/modler-mcp/src/diagnose.rs`,
 `src-tauri/crates/modler-mcp/tests/stdio.rs` and
 `src-tauri/crates/modler-mcp/tests/diagnose.rs`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
 `specialist-config-role-*.json`, `specialist-config-invalid-role.json`,
 `specialist-config-malformed-role.json` and `transport-specialist-*`.
+Dispatch enforcement tests cover forbidden mixed batches/chunks/nested
+operations with indexed atomic errors, wrapped/expanded and compound batches,
+asynchronous bake/job paths, unknown tool/command paths, reviewer read-only
+denial, director export authorization, surface bake-removal denial, permitted
+review and normal-bake previews/status, grant/access-denied and project
+replacement authority, and unconfigured compatibility.

@@ -1,0 +1,14 @@
+{
+  "inspect": {
+    "error": {
+      "code": "access-denied",
+      "message": "The user disconnected this scene connection."
+    }
+  },
+  "apply": {
+    "error": {
+      "code": "project-replaced",
+      "message": "The project was replaced."
+    }
+  }
+}

@@ -4343,3 +4343,413 @@ fn invalid_specialist_host_config_fails_closed_before_protocol_frames() {
     assert!(stderr.contains("invalid specialist host configuration"), "{stderr}");
     assert!(!stderr.contains("modeling-examples"), "no path leak: {stderr}");
 }
+
+fn assert_stdio_role_denied(result: &Value, path: Option<&str>, forbidden: Option<&str>) {
+    assert_eq!(result["isError"], true, "{result}");
+    let value = &result["structuredContent"];
+    assert_eq!(value["code"], "role-not-allowed", "{value}");
+    assert_eq!(value["ok"], false, "{value}");
+    if let Some(path) = path {
+        assert_eq!(value["path"], path, "{value}");
+        assert_eq!(value["details"]["path"], path, "{value}");
+    }
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 1024, "bounded role error: {text}");
+    assert_text_matches_structured(result);
+    if let Some(secret) = forbidden {
+        assert!(!text.contains(secret), "role error echoed caller text");
+        assert!(!result.to_string().contains(secret), "role error leaked caller text");
+    }
+}
+
+#[test]
+fn specialist_role_enforcement_over_stdio_covers_batches_wrappers_and_unknowns() {
+    let mut geometry = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-enforcement.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-geometry.json",
+    );
+    geometry.initialize();
+
+    let add = json!({
+        "type": "add-part",
+        "partId": "part-ok",
+        "primitive": "box",
+        "position": { "x": 0.0, "y": 0.0, "z": 0.0 }
+    });
+    let fill = json!({
+        "type": "fill-face",
+        "faceRef": { "partId": "part-ok", "name": "front" },
+        "color": [10, 20, 30, 255]
+    });
+    let mixed = geometry.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [add.clone(), fill.clone()]
+        }),
+    );
+    assert_stdio_role_denied(&mixed, Some("commands[1].type"), Some("fill-face"));
+
+    let chunks = geometry.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "chunks": [
+                { "commands": [add.clone()] },
+                { "commands": [fill.clone()] }
+            ]
+        }),
+    );
+    assert_stdio_role_denied(
+        &chunks,
+        Some("chunks[1].commands[0].type"),
+        Some("fill-face"),
+    );
+
+    let nested = geometry.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{
+                "type": "add-part",
+                "primitive": "box",
+                "partId": "part-ok",
+                "commands": [fill.clone()]
+            }]
+        }),
+    );
+    assert_stdio_role_denied(
+        &nested,
+        Some("commands[0].commands[0].type"),
+        Some("fill-face"),
+    );
+
+    let unknown_command = geometry.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{ "type": "secret-command-id" }]
+        }),
+    );
+    assert_stdio_role_denied(
+        &unknown_command,
+        Some("commands[0].type"),
+        Some("secret-command-id"),
+    );
+
+    let wrapped_connect = geometry.call_tool(
+        "assemble",
+        json!({
+            "baseRevision": 7,
+            "mode": "connect",
+            "partId": "strut-1",
+            "primitive": "box",
+            "from": { "x": 0.0, "y": 0.0, "z": 0.0 },
+            "to": { "x": 1.0, "y": 0.0, "z": 0.0 },
+            "size": 0.2
+        }),
+    );
+    assert_eq!(wrapped_connect["isError"], false, "{wrapped_connect}");
+
+    let blockout_connect = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-enforcement.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-blockout.json",
+    );
+    let mut blockout_connect = blockout_connect;
+    blockout_connect.initialize();
+    let denied_connect = blockout_connect.call_tool(
+        "assemble",
+        json!({
+            "baseRevision": 7,
+            "mode": "connect",
+            "partId": "strut-1",
+            "primitive": "box",
+            "from": { "x": 0.0, "y": 0.0, "z": 0.0 },
+            "to": { "x": 1.0, "y": 0.0, "z": 0.0 },
+            "size": 0.2
+        }),
+    );
+    assert_stdio_role_denied(&denied_connect, Some("commands[0].type"), Some("connect-points"));
+    blockout_connect.finish();
+
+    let assembly = geometry.call_tool(
+        "build_assembly",
+        json!({
+            "baseRevision": 7,
+            "steps": [
+                { "op": "group", "groupId": "group-a", "name": "Group A" },
+                {
+                    "op": "style",
+                    "style": "material",
+                    "partIds": ["part-a"],
+                    "materialId": "mat-a",
+                    "materialAction": "create",
+                    "materialName": "Mat A",
+                    "color": "#ffffff"
+                }
+            ]
+        }),
+    );
+    assert_stdio_role_denied(&assembly, Some("steps[1].op"), Some("mat-a"));
+
+    let preview_batch = geometry.call_tool(
+        "render_scene",
+        json!({
+            "baseRevision": 7,
+            "previewBatch": {
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [fill.clone()]
+            }
+        }),
+    );
+    assert_stdio_role_denied(
+        &preview_batch,
+        Some("previewBatch.commands[0].type"),
+        Some("fill-face"),
+    );
+
+    let preflight = geometry.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "edit-batch-preflight",
+                "baseRevision": 7,
+                "commands": [fill.clone()]
+            }
+        }),
+    );
+    assert_stdio_role_denied(
+        &preflight,
+        Some("query.commands[0].type"),
+        Some("fill-face"),
+    );
+
+    let unknown_tool = geometry.call_tool("secret-tool-id", json!({ "secret": "value" }));
+    assert_stdio_role_denied(&unknown_tool, None, Some("secret-tool-id"));
+
+    let denied_export = geometry.call_tool("export_scene", json!({ "baseRevision": 7 }));
+    assert_stdio_role_denied(&denied_export, None, None);
+
+    let allowed_apply = geometry.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [add]
+        }),
+    );
+    assert_eq!(allowed_apply["isError"], false, "{allowed_apply}");
+    geometry.finish();
+}
+
+#[test]
+fn specialist_role_enforcement_over_stdio_covers_reviewer_bake_and_director() {
+    let mut reviewer = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-enforcement.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-reviewer.json",
+    );
+    reviewer.initialize();
+    for (tool, arguments) in [
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1, "baseRevision": 7,
+                "commands": [{ "type": "add-part", "primitive": "box", "partId": "secret-part-id" }]
+            }),
+        ),
+        ("save_project", json!({ "baseRevision": 7 })),
+        ("export_scene", json!({ "baseRevision": 7 })),
+        ("import_model", json!({ "baseRevision": 7 })),
+        ("new_project", json!({ "baseRevision": 7, "template": "blank" })),
+        ("open_project", json!({ "baseRevision": 7 })),
+        ("insert_component", json!({ "baseRevision": 7 })),
+        (
+            "bake_surface_normals",
+            json!({ "action": "status", "jobId": "secret-job-id" }),
+        ),
+        (
+            "assign_normal_map",
+            json!({ "baseRevision": 7, "textureId": "secret-texture-id" }),
+        ),
+    ] {
+        let result = reviewer.call_tool(tool, arguments);
+        assert_stdio_role_denied(&result, None, Some("secret"));
+    }
+    let render = reviewer.call_tool(
+        "render_scene",
+        json!({ "baseRevision": 7, "bakeCandidateId": "candidate-1" }),
+    );
+    assert_eq!(render["isError"], false, "{render}");
+    reviewer.finish();
+
+    // Reviewer review preview is permitted and remains read-only.
+    let mut reviewer_preview = McpClient::spawn_profile_with_specialist(
+        Some("transport-review-model-correct.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-reviewer.json",
+    );
+    reviewer_preview.initialize();
+    let reviewed = reviewer_preview.call_tool(
+        "review_model",
+        json!({ "baseRevision": 7, "includePreview": true }),
+    );
+    assert_eq!(reviewed["isError"], false, "{reviewed}");
+    assert_eq!(reviewed["structuredContent"]["readOnly"], true);
+    assert!(reviewed["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|block| block["type"] == "image"));
+    reviewer_preview.finish();
+
+    // Surface bake read-only/status/start work, but removal is denied.
+    let mut surface = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-enforcement.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-surface.json",
+    );
+    surface.initialize();
+    let baked = surface.call_tool(
+        "bake_surface_normals",
+        json!({
+            "action": "start",
+            "baseRevision": 7,
+            "sourcePartIds": ["source"],
+            "receiverPartIds": ["receiver"],
+            "projectionDistance": 0.5,
+            "posePolicy": "rigid-rest"
+        }),
+    );
+    assert_eq!(baked["isError"], false, "{baked}");
+    let status = surface.call_tool(
+        "bake_surface_normals",
+        json!({ "action": "status", "jobId": "bake-job-1" }),
+    );
+    assert_eq!(status["isError"], false, "{status}");
+    let stale_job = surface.call_tool(
+        "assign_normal_map",
+        json!({ "baseRevision": 7, "textureId": "page" }),
+    );
+    assert_eq!(stale_job["isError"], false, "{stale_job}");
+    let removal = surface.call_tool(
+        "bake_surface_normals",
+        json!({
+            "action": "commit",
+            "candidateId": "candidate-1",
+            "baseRevision": 7,
+            "removePartIds": ["secret-source-id"]
+        }),
+    );
+    assert_stdio_role_denied(&removal, Some("removePartIds"), Some("secret-source-id"));
+    surface.finish();
+
+    let mut director = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-enforcement.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-director.json",
+    );
+    director.initialize();
+    let exported = director.call_tool("export_scene", json!({ "baseRevision": 7 }));
+    assert_eq!(exported["isError"], false, "{exported}");
+    let denied_bake = director.call_tool(
+        "bake_surface_normals",
+        json!({ "action": "status", "jobId": "bake-job-1" }),
+    );
+    assert_stdio_role_denied(&denied_bake, None, None);
+    director.finish();
+}
+
+#[test]
+fn specialist_role_enforcement_keeps_grant_errors_and_unconfigured_behavior_over_stdio() {
+    let mut revoked = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-access-denied.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-geometry.json",
+    );
+    revoked.initialize();
+    let access_denied = revoked.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(access_denied["isError"], true, "{access_denied}");
+    assert_eq!(
+        access_denied["structuredContent"]["code"],
+        "access-denied",
+        "{access_denied}"
+    );
+    let project_replaced = revoked.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [{ "type": "add-part", "primitive": "box", "partId": "part-ok" }]
+        }),
+    );
+    assert_eq!(project_replaced["isError"], true, "{project_replaced}");
+    assert_eq!(
+        project_replaced["structuredContent"]["code"],
+        "project-replaced",
+        "{project_replaced}"
+    );
+    revoked.finish();
+
+    let mut unconfigured = McpClient::spawn_profile(
+        Some("transport-specialist-enforcement.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    unconfigured.initialize();
+    let mixed = unconfigured.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [
+                { "type": "add-part", "primitive": "box", "partId": "part-ok" },
+                { "type": "fill-face", "faceRef": { "partId": "part-ok", "name": "front" }, "color": [1, 2, 3, 255] }
+            ]
+        }),
+    );
+    assert_eq!(mixed["isError"], false, "{mixed}");
+    unconfigured.finish();
+
+    // Guided legacy config without a role keeps usual tools/commands; only
+    // an explicit top-level role opts into dispatch restrictions.
+    let mut guided = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-enforcement.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config.json",
+    );
+    guided.initialize();
+    let guided_mixed = guided.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "commands": [
+                { "type": "add-part", "primitive": "box", "partId": "part-ok" },
+                { "type": "fill-face", "faceRef": { "partId": "part-ok", "name": "front" }, "color": [1, 2, 3, 255] }
+            ]
+        }),
+    );
+    assert_eq!(guided_mixed["isError"], false, "{guided_mixed}");
+    let guided_export = guided.call_tool("export_scene", json!({ "baseRevision": 7 }));
+    assert_eq!(guided_export["isError"], false, "{guided_export}");
+    guided.finish();
+}

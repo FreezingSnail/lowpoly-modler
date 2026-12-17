@@ -134,6 +134,15 @@ impl AssemblyPlan {
         })
     }
 
+    /// Error path for a role-policy denial at one compiled command index,
+    /// mapped back to the originating `steps[i].op` step.
+    pub(crate) fn role_step_path(&self, index: usize) -> String {
+        match self.command_steps.get(index) {
+            Some(step) => format!("steps[{step}].op"),
+            None => format!("commands[{index}].type"),
+        }
+    }
+
     fn map_path(&self, path: &str) -> String {
         let Some(rest) = path.strip_prefix("commands[") else {
             return path.to_owned();

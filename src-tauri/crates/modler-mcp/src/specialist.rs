@@ -791,6 +791,403 @@ pub fn server_role_instruction_note(role: SpecialistRole) -> String {
     )
 }
 
+/// Error code for a role-denied tool, command or batch operation.
+pub const ERR_ROLE_NOT_ALLOWED: &str = "role-not-allowed";
+
+const ROLE_TOOL_DENIED_MESSAGE: &str =
+    "This tool is outside the configured specialist role capability matrix; use only the tools advertised for the role.";
+const ROLE_COMMAND_DENIED_MESSAGE: &str =
+    "A command or operation in this request is outside the configured specialist role capability matrix; nothing was forwarded or applied. Use role-allowed commands from get_modeling_reference or metadata.";
+const ROLE_NESTED_DENIED_MESSAGE: &str =
+    "Nested or unsupported batch operations are not allowed for a configured specialist role; nothing was forwarded or applied.";
+const ROLE_REMOVAL_DENIED_MESSAGE: &str =
+    "This specialist role cannot remove geometry through a normal bake; commit the bake without removePartIds or hand the task to an authorized role.";
+const ROLE_DENIED_GUIDANCE: &str =
+    "Follow the role guidance and advertised allowed tools/commands; the trusted host configuration owns the role and existing scene grants remain authoritative.";
+
+/// Bounded role-policy denial. Paths contain only fixed field tokens and
+/// numeric indices, never caller text, ids or secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleDenial {
+    pub path: Option<String>,
+    pub message: &'static str,
+}
+
+impl RoleDenial {
+    fn tool() -> Self {
+        Self {
+            path: None,
+            message: ROLE_TOOL_DENIED_MESSAGE,
+        }
+    }
+
+    fn command_at(path: String) -> Self {
+        Self {
+            path: Some(path),
+            message: ROLE_COMMAND_DENIED_MESSAGE,
+        }
+    }
+
+    fn nested_at(path: String) -> Self {
+        Self {
+            path: Some(path),
+            message: ROLE_NESTED_DENIED_MESSAGE,
+        }
+    }
+
+    fn removal_at(path: &str) -> Self {
+        Self {
+            path: Some(path.to_owned()),
+            message: ROLE_REMOVAL_DENIED_MESSAGE,
+        }
+    }
+}
+
+/// Shape one bounded role denial as a tool error without echoing caller data.
+pub(crate) fn role_denial_result(
+    role: SpecialistRole,
+    denial: RoleDenial,
+) -> crate::CallToolResult {
+    let mut value = json!({
+        "ok": false,
+        "code": ERR_ROLE_NOT_ALLOWED,
+        "role": role.as_str(),
+        "roleGuidance": role_guidance(role),
+        "message": denial.message,
+        "guidance": ROLE_DENIED_GUIDANCE,
+    });
+    if let Some(path) = &denial.path {
+        let bounded: String = path.chars().take(128).collect();
+        value["path"] = json!(bounded);
+        value["details"] = json!({
+            "path": bounded,
+            "reason": "invalid-field",
+            "allowedFields": [],
+            "guidance": ROLE_DENIED_GUIDANCE,
+        });
+    }
+    crate::tool_result(value, true)
+}
+
+/// Enforce the tool-level capability matrix for one configured role. The
+/// trusted session/config role is authoritative; only director carries export
+/// authorization. Specialist brief/handoff/resume remain available to every
+/// configured role and read-only inspection/render/review tools are shared.
+pub fn validate_role_tool(role: SpecialistRole, tool: &str) -> Result<(), RoleDenial> {
+    if SPECIALIST_TOOL_NAMES.contains(&tool) {
+        return Ok(());
+    }
+    let capability = role_capability(role);
+    if tool == crate::EXPORT_SCENE && !capability.export_authorized {
+        return Err(RoleDenial::tool());
+    }
+    if capability.read_only && !capability.tools.contains(&tool) {
+        return Err(RoleDenial::tool());
+    }
+    if capability.tools.contains(&tool) {
+        Ok(())
+    } else {
+        Err(RoleDenial::tool())
+    }
+}
+
+/// Enforce surface artist restrictions on normal-bake arguments: bake removal
+/// (removePartIds) is geometry deletion and is denied for non-director roles.
+pub(crate) fn validate_role_bake_arguments(
+    role: SpecialistRole,
+    arguments: &Map<String, Value>,
+) -> Result<(), RoleDenial> {
+    let removal = arguments
+        .get("removePartIds")
+        .and_then(Value::as_array)
+        .is_some_and(|ids| !ids.is_empty());
+    if removal && !role_capability(role).export_authorized {
+        return Err(RoleDenial::removal_at("removePartIds"));
+    }
+    validate_role_raw_nested_batches(role, arguments, "")
+}
+
+fn join_path(prefix: &str, segment: &str) -> String {
+    if prefix.is_empty() {
+        segment.to_owned()
+    } else {
+        format!("{prefix}.{segment}")
+    }
+}
+
+fn is_canonical_command_name(name: &str) -> bool {
+    crate::reference_index_rows()
+        .iter()
+        .any(|row| row.name == name)
+}
+
+fn scan_nested_role_operations(
+    role: SpecialistRole,
+    value: &Value,
+    base: &str,
+    depth: usize,
+) -> Result<(), RoleDenial> {
+    if depth > 16 {
+        return Err(RoleDenial::nested_at(base.to_owned()));
+    }
+    match value {
+        Value::Object(map) => {
+            for (key, nested) in map {
+                if key == "commands" {
+                    let prefix = join_path(base, "commands");
+                    validate_role_command_list(role, nested, &prefix, None)?;
+                    return Err(RoleDenial::nested_at(prefix));
+                }
+                if key == "chunks" {
+                    let prefix = join_path(base, "chunks");
+                    validate_role_chunks(role, nested, &prefix)?;
+                    return Err(RoleDenial::nested_at(prefix));
+                }
+                if key == "type" {
+                    if let Some(name) = nested.as_str() {
+                        if is_canonical_command_name(name) {
+                            let path = join_path(base, "type");
+                            if !role_allows_command(role, name) {
+                                return Err(RoleDenial::command_at(path));
+                            }
+                            return Err(RoleDenial::nested_at(path));
+                        }
+                    }
+                }
+                scan_nested_role_operations(role, nested, base, depth + 1)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let indexed = format!("{base}[{index}]");
+                let indexed: String = indexed.chars().take(128).collect();
+                scan_nested_role_operations(role, item, &indexed, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_role_command_list(
+    role: SpecialistRole,
+    value: &Value,
+    prefix: &str,
+    mapped_path: Option<&dyn Fn(usize) -> String>,
+) -> Result<(), RoleDenial> {
+    let Some(commands) = value.as_array() else {
+        return Err(RoleDenial::command_at(prefix.to_owned()));
+    };
+    for (index, command) in commands.iter().enumerate() {
+        let base = format!("{prefix}[{index}]");
+        let error_path = match mapped_path {
+            Some(map) => map(index),
+            None => format!("{base}.type"),
+        };
+        let Some(object) = command.as_object() else {
+            return Err(RoleDenial::command_at(base));
+        };
+        let Some(type_value) = object.get("type") else {
+            return Err(RoleDenial::command_at(error_path));
+        };
+        let Some(type_name) = type_value.as_str() else {
+            return Err(RoleDenial::command_at(error_path));
+        };
+        if !role_allows_command(role, type_name) {
+            return Err(RoleDenial::command_at(error_path));
+        }
+        for (key, nested) in object {
+            if key == "type" {
+                continue;
+            }
+            if key == "commands" {
+                let nested_prefix = format!("{base}.commands");
+                validate_role_command_list(role, nested, &nested_prefix, None)?;
+                return Err(RoleDenial::nested_at(nested_prefix));
+            }
+            if key == "chunks" {
+                let nested_prefix = format!("{base}.chunks");
+                validate_role_chunks(role, nested, &nested_prefix)?;
+                return Err(RoleDenial::nested_at(nested_prefix));
+            }
+            let nested_base = match mapped_path {
+                Some(map) => map(index),
+                None => base.clone(),
+            };
+            scan_nested_role_operations(role, nested, &nested_base, 0)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_role_chunks(
+    role: SpecialistRole,
+    value: &Value,
+    prefix: &str,
+) -> Result<(), RoleDenial> {
+    let Some(chunks) = value.as_array() else {
+        return Err(RoleDenial::command_at(prefix.to_owned()));
+    };
+    for (index, chunk) in chunks.iter().enumerate() {
+        let chunk_base = format!("{prefix}[{index}]");
+        let Some(object) = chunk.as_object() else {
+            return Err(RoleDenial::command_at(chunk_base));
+        };
+        let commands_prefix = format!("{chunk_base}.commands");
+        let Some(commands) = object.get("commands") else {
+            return Err(RoleDenial::command_at(commands_prefix));
+        };
+        validate_role_command_list(role, commands, &commands_prefix, None)?;
+        for (key, nested) in object {
+            if key == "commands" {
+                continue;
+            }
+            if key == "chunks" || key == "commands" {
+                return Err(RoleDenial::nested_at(format!("{chunk_base}.{key}")));
+            }
+            scan_nested_role_operations(role, nested, &chunk_base, 0)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate one apply_edits/previewBatch envelope (including chunks and any
+/// nested command containers) against the role-allowed command matrix before
+/// any forwarding. `prefix` is empty for direct arguments or a fixed field
+/// name such as `previewBatch` or `query`.
+pub(crate) fn validate_role_apply_batch(
+    role: SpecialistRole,
+    value: &Value,
+    prefix: &str,
+) -> Result<(), RoleDenial> {
+    let Some(object) = value.as_object() else {
+        return Err(RoleDenial::command_at(join_path(prefix, "commands")));
+    };
+    let has_commands = object.contains_key("commands");
+    let has_chunks = object.contains_key("chunks");
+    for (key, nested) in object {
+        if key == "commands" || key == "chunks" {
+            continue;
+        }
+        scan_nested_role_operations(role, nested, prefix, 0)?;
+    }
+    if !has_commands && !has_chunks {
+        scan_nested_role_operations(role, value, prefix, 0)?;
+        return Err(RoleDenial::command_at(join_path(prefix, "commands")));
+    }
+    if let Some(commands) = object.get("commands") {
+        validate_role_command_list(
+            role,
+            commands,
+            &join_path(prefix, "commands"),
+            None,
+        )?;
+    }
+    if let Some(chunks) = object.get("chunks") {
+        validate_role_chunks(role, chunks, &join_path(prefix, "chunks"))?;
+    }
+    Ok(())
+}
+
+/// Validate a compiled compact batch before forwarding it to the native
+/// editor. `mapped_path` lets assembly reports map command indices back onto
+/// their originating step paths.
+pub(crate) fn validate_role_expanded_batch(
+    role: SpecialistRole,
+    batch: &Value,
+    mapped_path: Option<&dyn Fn(usize) -> String>,
+) -> Result<(), RoleDenial> {
+    let Some(object) = batch.as_object() else {
+        return Err(RoleDenial::command_at("commands".to_owned()));
+    };
+    let Some(commands) = object.get("commands") else {
+        return Err(RoleDenial::command_at("commands".to_owned()));
+    };
+    validate_role_command_list(role, commands, "commands", mapped_path)
+}
+
+/// Validate role-sensitive batch/command fields embedded in inspect_scene
+/// queries (edit-batch-preflight commands/chunks and weld-preview command).
+pub(crate) fn validate_role_inspect_query(
+    role: SpecialistRole,
+    query: &Map<String, Value>,
+) -> Result<(), RoleDenial> {
+    if query.contains_key("commands") || query.contains_key("chunks") {
+        validate_role_apply_batch(role, &Value::Object(query.clone()), "query")?;
+    }
+    if let Some(command) = query.get("command") {
+        let Some(object) = command.as_object() else {
+            return Err(RoleDenial::command_at("query.command".to_owned()));
+        };
+        let Some(name) = object.get("type").and_then(Value::as_str) else {
+            return Err(RoleDenial::command_at("query.command.type".to_owned()));
+        };
+        if !role_allows_command(role, name) {
+            return Err(RoleDenial::command_at("query.command.type".to_owned()));
+        }
+    }
+    for (key, nested) in query {
+        if matches!(key.as_str(), "commands" | "chunks" | "command") {
+            continue;
+        }
+        scan_nested_role_operations(role, nested, "query", 0)?;
+    }
+    Ok(())
+}
+
+/// Validate raw compact-wrapper or unknown fields that hide command
+/// containers (commands/chunks anywhere outside the documented envelope).
+pub(crate) fn validate_role_raw_nested_batches(
+    role: SpecialistRole,
+    arguments: &Map<String, Value>,
+    prefix: &str,
+) -> Result<(), RoleDenial> {
+    for (key, nested) in arguments {
+        if key == "commands" {
+            let path = join_path(prefix, "commands");
+            validate_role_command_list(role, nested, &path, None)?;
+            return Err(RoleDenial::nested_at(path));
+        }
+        if key == "chunks" {
+            let path = join_path(prefix, "chunks");
+            validate_role_chunks(role, nested, &path)?;
+            return Err(RoleDenial::nested_at(path));
+        }
+        let child_prefix = if key == "steps" {
+            join_path(prefix, "steps")
+        } else {
+            prefix.to_owned()
+        };
+        scan_nested_role_operations(role, nested, &child_prefix, 0)?;
+    }
+    Ok(())
+}
+
+/// Validate role-sensitive embedded batch fields in render_scene
+/// (previewBatch). Candidate preview fields remain read-only and available.
+pub(crate) fn validate_role_render_arguments(
+    role: SpecialistRole,
+    arguments: &Map<String, Value>,
+) -> Result<(), RoleDenial> {
+    for (key, nested) in arguments {
+        if key == "previewBatch" {
+            validate_role_apply_batch(role, nested, "previewBatch")?;
+            continue;
+        }
+        if key == "commands" {
+            validate_role_command_list(role, nested, "commands", None)?;
+            return Err(RoleDenial::nested_at("commands".to_owned()));
+        }
+        if key == "chunks" {
+            validate_role_chunks(role, nested, "chunks")?;
+            return Err(RoleDenial::nested_at("chunks".to_owned()));
+        }
+        scan_nested_role_operations(role, nested, "", 0)?;
+    }
+    Ok(())
+}
+
 /// Pinned project identity and revision carried by a brief or handoff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1106,8 +1503,7 @@ struct ResumeRequest {
 
 /// Host-owned specialist session state. The brief (including host-approved
 /// checkpoints) is immutable; only the active stage advances through accepted
-/// handoffs. Write ownership and permission enforcement are intentionally
-/// left to future increments.
+/// handoffs. Only the explicit configuration role controls dispatch.
 pub struct SpecialistHost {
     config: SpecialistHostConfig,
     state: Mutex<SpecialistState>,
@@ -2507,6 +2903,48 @@ mod tests {
             SpecialistHost::from_json_str(&role_config(role))
                 .expect("role config valid"),
         )
+    }
+
+    #[tokio::test]
+    async fn only_explicit_roles_restrict_dispatch_across_brief_stages() {
+        use rmcp::model::CallToolResponse;
+
+        for profile in [crate::CatalogProfile::Full, crate::CatalogProfile::Compact] {
+            for stage in [SpecialistRole::Blockout, SpecialistRole::Reviewer] {
+                for explicit in [false, true] {
+                    let mut config = base_config();
+                    config.brief.stage = stage;
+                    config.role = explicit.then_some(stage);
+                    let host = Arc::new(SpecialistHost::from_config(config).unwrap());
+                    let server =
+                        SceneServer::with_profile(Arc::new(crate::DetachedTransport), profile)
+                            .with_specialist(host);
+                    // Blockout excludes fill-face. Reviewer excludes apply_edits entirely.
+                    let batch = json!({
+                        "dslVersion": 1, "baseRevision": 7,
+                        "commands": [{"type": "fill-face", "faceId": "face-top", "color": [1, 2, 3, 255]}]
+                    });
+                    let response = server
+                        .dispatch(crate::APPLY_EDITS, batch.as_object().unwrap().clone())
+                        .await
+                        .unwrap();
+                    let CallToolResponse::Complete(result) = response else {
+                        panic!("expected complete response");
+                    };
+                    // APP_UNAVAILABLE proves the ordinary request reached the detached editor.
+                    let expected = if explicit {
+                        ERR_ROLE_NOT_ALLOWED
+                    } else {
+                        codes::APP_UNAVAILABLE
+                    };
+                    assert_eq!(
+                        structured(&result)["code"],
+                        expected,
+                        "{profile:?} {stage:?} explicit={explicit}"
+                    );
+                }
+            }
+        }
     }
 
     fn compact_role_server(role: SpecialistRole) -> crate::SceneServer {

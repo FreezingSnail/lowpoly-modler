@@ -439,7 +439,10 @@ transcript, credential or token fields are rejected. Stale revisions, replaced
 projects and unverifiable cached ids fail closed with bounded errors that do
 not echo caller text.
 
-The configuration may also select a specialist `"role"` (`director`,
+For stage guidance with ordinary tool access, omit the top-level `"role"`.
+The brief stage and handoffs never impose permissions. No model requires
+specialist configuration. To opt into strict checks on either profile,
+the host can explicitly select a specialist `"role"` (`director`,
 `blockout`, `geometry`, `surface`, `animation` or `reviewer`). With the compact
 profile, the role filters `tools/list` to its capability matrix (base compact
 tools in release order plus the three specialist tools), filters the
@@ -452,8 +455,15 @@ inspect/render/review; `reviewer` is read-only; only `director` advertises
 13 base tools, legacy configs without `"role"` stay byte-compatible, and unknown
 or malformed roles fail closed at startup. Diagnostics understand the role
 metadata and expected role catalogs while keeping the three specialist tools in
-`extraTools`. Dispatch-time permission enforcement and write serialization
-remain separate follow-up increments. See
+`extraTools`. Dispatch now enforces the same role matrix on every native tool
+path and on expanded/compound batches (including `apply_edits` commands and
+chunks, compact wrapper expansions, `build_assembly` steps and embedded
+preview/preflight batches) before forwarding, with bounded indexed
+`role-not-allowed` errors; reviewer remains strictly read-only, only director
+exports, and surface bake commits cannot remove geometry. Existing scene grant
+revocation/`access-denied` and `project-replaced` authority is unchanged;
+unconfigured catalogs remain byte-identical. Write serialization remains a
+separate follow-up increment. See
 [specialist-workflow.md](./specialist-workflow.md) for the full schema,
 capability matrix, measured role catalog/reference bytes, lifecycle and
 verification commands.
