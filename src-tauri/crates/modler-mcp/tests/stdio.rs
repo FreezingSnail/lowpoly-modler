@@ -4342,7 +4342,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     // Snapshot the measured role tools/list UTF-8 wire bytes.
     assert_eq!(tools_bytes["director"], 26_662);
     assert_eq!(tools_bytes["blockout"], 43_153);
-    assert_eq!(tools_bytes["geometry"], 53_804);
+    assert_eq!(tools_bytes["geometry"], 53_860);
     assert_eq!(tools_bytes["surface"], 36_607);
     assert_eq!(tools_bytes["animation"], 28_508);
     assert_eq!(tools_bytes["reviewer"], 24_915);
@@ -4359,12 +4359,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         ("blockout:intent", 7_488),
         ("blockout:command", 7_198),
         ("blockout:denied", 961),
-        ("geometry:index", 10_074),
-        ("geometry:query", 5_434),
-        ("geometry:examples", 20_180),
-        ("geometry:intent", 7_596),
-        ("geometry:command", 7_838),
-        ("geometry:denied", 983),
+        ("geometry:index", 10_186),
+        ("geometry:query", 5_546),
+        ("geometry:examples", 20_292),
+        ("geometry:intent", 7_708),
+        ("geometry:command", 7_950),
+        ("geometry:denied", 1_095),
         ("surface:index", 11_008),
         ("surface:query", 5_384),
         ("surface:examples", 8_918),
@@ -5720,6 +5720,377 @@ fn specialist_blockout_kiosk_prompt_and_handoff_demo_over_stdio() {
     assert_eq!(after["prompt"]["role"], "blockout");
     assert_eq!(after["prompt"]["activeRole"], "geometry");
     assert_eq!(after["prompt"]["allowedCommands"], prompt["allowedCommands"]);
+    assert_eq!(after["prompt"]["approvalChanged"], false);
+    assert_eq!(
+        after["prompt"]["sections"]["approvalRules"]["approvedCheckpointIds"],
+        json!(["brief-approved"])
+    );
+    client.finish();
+}
+
+#[test]
+fn specialist_geometry_kiosk_form_development_guards_topology_and_hands_off_surface_over_stdio() {
+    // Deterministic fixture contract for the geometry form-development
+    // demonstration (lowpoly-modler-ej2.7): no live model run; the checked-in
+    // kiosk geometry batch, preview, blocked/unsupported weld-preview and
+    // surface handoff fixtures are replayed over packaged compact stdio.
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-kiosk-geometry.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-geometry.json",
+    );
+    let init = client.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "geometry");
+    assert_eq!(meta["roleConfigured"], true);
+    assert_eq!(meta["exportAuthorized"], false);
+
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    assert_text_matches_structured(&brief);
+    let brief_value = &brief["structuredContent"];
+    let brief_before = brief_value["brief"].clone();
+    let prompt = &brief_value["prompt"];
+    assert_eq!(prompt["role"], "geometry");
+    assert_eq!(prompt["exportAuthorized"], false);
+    assert_eq!(prompt["approvalChanged"], false);
+    assert_eq!(
+        prompt["allowedTools"],
+        json!(modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::Geometry
+        )
+        .tools)
+    );
+    assert_eq!(
+        prompt["allowedCommands"],
+        json!(modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::Geometry
+        )
+        .commands)
+    );
+    let prompt_text = prompt["text"].as_str().unwrap();
+    assert!(prompt_text.len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
+    assert_eq!(prompt["truncated"], false, "geometry prompt must stay complete");
+    for marker in [
+        "Geometry",
+        "loft",
+        "sweep",
+        "taper",
+        "bevel",
+        "smoothing",
+        "assembly",
+        "procedural detail",
+        "approved silhouette",
+        "Attachment constraints",
+        "weld-preview",
+        "worker-unavailable",
+        "blocked",
+        "silently strip relief",
+        "surface damage",
+        "tapered-enclosure",
+        "lofted-shell",
+        "swept-trim",
+        "trusted-host-config",
+    ] {
+        assert!(prompt_text.contains(marker), "geometry prompt missing {marker}");
+    }
+    assert!(prompt["sections"]["briefData"].get("palette").is_none());
+    assert_eq!(
+        prompt["sections"]["briefData"]["paletteReservedForSurface"],
+        true
+    );
+    let order: Vec<&str> = prompt["sections"]["formDevelopment"]["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "primary-silhouette",
+            "shaped-transitions",
+            "assembly",
+            "procedural-detail"
+        ]
+    );
+    assert_eq!(
+        prompt["sections"]["formDevelopment"]["recipes"][0]["name"],
+        "tapered-enclosure"
+    );
+    assert_eq!(
+        prompt["sections"]["silhouettePreservation"]["protectedLandmarks"][0]["id"],
+        "part-window"
+    );
+    assert_eq!(
+        prompt["sections"]["silhouettePreservation"]["approvedViews"][0]["view"],
+        "front"
+    );
+    assert_eq!(
+        prompt["sections"]["topologyImpact"]["checkFirst"],
+        true
+    );
+    assert!(prompt["sections"]["topologyImpact"]["weldPreview"]
+        .as_str()
+        .unwrap()
+        .contains("weld-preview"));
+    assert!(prompt["sections"]["topologyImpact"]["unsupported"]
+        .as_str()
+        .unwrap()
+        .contains("worker-unavailable"));
+    assert_eq!(prompt["sections"]["surfaceHandoff"]["ownerRole"], "surface");
+    assert_eq!(
+        prompt["sections"]["surfaceHandoff"]["findingCodes"],
+        json!([
+            "silhouette",
+            "attachment-constraint",
+            "topology-impact",
+            "surface-handoff"
+        ])
+    );
+
+    // Summary first, then render both approved views before the geometry edit.
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    assert_eq!(summary["structuredContent"]["revision"], 8);
+    let before_preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 8,
+            "views": ["front", "three-quarter"]
+        }),
+    );
+    assert_eq!(before_preview["isError"], false, "{before_preview}");
+    assert_eq!(before_preview["structuredContent"]["revision"], 8);
+    assert_eq!(
+        before_preview["structuredContent"]["views"],
+        json!(["front", "three-quarter"])
+    );
+    assert_eq!(
+        before_preview["structuredContent"]["cells"].as_array().unwrap().len(),
+        2
+    );
+
+    // Deterministic geometry form-development batch: shaped transition (taper,
+    // bevel, sweep, smoothing), assembly grouping and procedural detail, all
+    // role-allowed with no paint/material/color commands.
+    let batch: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-geometry-batch.json"
+    ))
+    .expect("geometry batch fixture parses");
+    let commands = batch["commands"].as_array().unwrap();
+    let mut kinds: Vec<&str> = Vec::new();
+    for command in commands {
+        let kind = command["type"].as_str().unwrap();
+        kinds.push(kind);
+        assert!(
+            modler_mcp::specialist::role_allows_command(
+                modler_mcp::specialist::SpecialistRole::Geometry,
+                kind,
+            ),
+            "geometry batch uses role-allowed command {kind}"
+        );
+        assert!(command.get("baseColor").is_none(), "neutral geometry has no paint");
+        assert!(command.get("color").is_none(), "neutral geometry has no paint");
+        assert!(command.get("materialId").is_none(), "neutral geometry has no material");
+    }
+    for required in [
+        "taper-part",
+        "bevel-edge",
+        "sweep-profile",
+        "smooth-part",
+        "group-parts",
+        "detail-preset",
+    ] {
+        assert!(
+            kinds.contains(&required),
+            "geometry batch must develop forms with {required}"
+        );
+    }
+    assert!(
+        commands
+            .iter()
+            .any(|command| command["type"] == "taper-part" && command["partId"] == "crown-shoulder"),
+        "shaped transition fixture uses a tapered shoulder"
+    );
+    assert!(commands.iter().any(|command| {
+        command["type"] == "detail-preset"
+            && command["preset"] == "access-cover"
+            && command["faceIds"] == json!(["case-face-left"])
+    }));
+    let applied = client.call_tool("apply_edits", batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 9);
+    let affected = applied["structuredContent"]["affected"]["partIds"]
+        .as_array()
+        .unwrap();
+    for id in ["crown-shoulder", "crown-cap", "canopy-trim"] {
+        assert!(affected.iter().any(|value| value == id), "missing affected {id}");
+    }
+
+    // Same approved views after the edit: protected window remains readable.
+    let after_preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 9,
+            "views": ["front", "three-quarter"]
+        }),
+    );
+    assert_eq!(after_preview["isError"], false, "{after_preview}");
+    assert_eq!(after_preview["structuredContent"]["revision"], 9);
+    assert_eq!(
+        after_preview["structuredContent"]["views"],
+        json!(["front", "three-quarter"])
+    );
+    assert_eq!(
+        after_preview["structuredContent"]["cells"].as_array().unwrap().len(),
+        2
+    );
+    let after_summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(after_summary["isError"], false, "{after_summary}");
+    assert_eq!(after_summary["structuredContent"]["revision"], 9);
+
+    // Topology edit impact first: a blocked weld preview reports relief/UV
+    // risk with no impact predictions and no applied write.
+    let blocked_weld = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "weld-preview",
+                "baseRevision": 9,
+                "command": {
+                    "type": "weld-parts",
+                    "partIds": ["canopy-trim", "crown-shoulder"],
+                    "destinationId": "crown-shoulder"
+                }
+            }
+        }),
+    );
+    assert_eq!(blocked_weld["isError"], false, "{blocked_weld}");
+    let blocked = &blocked_weld["structuredContent"];
+    assert_eq!(blocked["status"], "blocked");
+    assert_eq!(blocked["code"], "invalid-batch");
+    assert!(blocked.get("impact").is_none(), "blocked preview publishes no impact");
+    assert_eq!(
+        blocked["blockers"][0]["code"],
+        "paint-allocation-failed"
+    );
+    assert!(blocked["blockers"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("normal map"));
+
+    // Unsupported weld preview on the synchronous transport fails honestly
+    // with worker-unavailable and predicts nothing.
+    let unsupported_weld = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "weld-preview",
+                "baseRevision": 9,
+                "command": {
+                    "type": "weld-parts",
+                    "partIds": ["crown-cap", "crown-shoulder"],
+                    "destinationId": "crown-shoulder"
+                }
+            }
+        }),
+    );
+    assert_eq!(unsupported_weld["isError"], true, "{unsupported_weld}");
+    assert_eq!(
+        unsupported_weld["structuredContent"]["code"],
+        "worker-unavailable"
+    );
+    assert!(unsupported_weld["structuredContent"].get("impact").is_none());
+
+    // No unsafe edit was committed: the revision and summary are unchanged
+    // after both preview failures.
+    let unchanged = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(unchanged["isError"], false, "{unchanged}");
+    assert_eq!(unchanged["structuredContent"]["revision"], 9);
+
+    // No paint or delivery authority: denied by the trusted-config matrix.
+    for (tool, arguments) in [
+        ("export_scene", json!({ "baseRevision": 9 })),
+        ("save_project", json!({ "baseRevision": 9 })),
+        ("style_parts", json!({
+            "baseRevision": 9,
+            "style": "color",
+            "partIds": ["canopy-trim"],
+            "color": "#c8963c"
+        })),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 9,
+                "commands": [{
+                    "type": "fill-face",
+                    "faceId": "case-face-front",
+                    "color": [1, 2, 3, 255]
+                }]
+            }),
+        ),
+    ] {
+        let denied = client.call_tool(tool, arguments);
+        assert_eq!(denied["isError"], true, "{tool} {denied}");
+        assert_eq!(
+            denied["structuredContent"]["code"], "role-not-allowed",
+            "{tool} {denied}"
+        );
+    }
+
+    // Explicit surface handoff records preserved silhouette/attachments,
+    // topology impact and required surface work.
+    let handoff: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-geometry-handoff.json"
+    ))
+    .expect("geometry handoff fixture parses");
+    let accepted = client.call_tool("specialist_handoff", handoff);
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    assert_text_matches_structured(&accepted);
+    let handoff_value = &accepted["structuredContent"];
+    assert_eq!(handoff_value["fromRole"], "geometry");
+    assert_eq!(handoff_value["nextRole"], "surface");
+    assert_eq!(handoff_value["activeRole"], "surface");
+    assert_eq!(handoff_value["approvalChanged"], false);
+    let findings: Vec<&str> = handoff_value["outstandingFindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["code"].as_str())
+        .collect();
+    for code in [
+        "silhouette",
+        "attachment-constraint",
+        "topology-impact",
+        "surface-handoff",
+    ] {
+        assert!(findings.contains(&code), "handoff findings missing {code}");
+    }
+    assert_eq!(handoff_value["changes"][3]["targetId"], "part-window");
+    assert_eq!(handoff_value["changes"][3]["kind"], "preserved");
+
+    // Host brief, approvals and configured geometry permissions stay fixed
+    // across the prompt, geometry batch, weld previews and handoff.
+    let brief_after = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief_after["isError"], false, "{brief_after}");
+    let after = &brief_after["structuredContent"];
+    assert_eq!(after["brief"], brief_before);
+    assert_eq!(after["prompt"]["role"], "geometry");
+    assert_eq!(after["prompt"]["activeRole"], "surface");
+    assert_eq!(after["prompt"]["allowedCommands"], prompt["allowedCommands"]);
+    assert_eq!(after["prompt"]["allowedTools"], prompt["allowedTools"]);
     assert_eq!(after["prompt"]["approvalChanged"], false);
     assert_eq!(
         after["prompt"]["sections"]["approvalRules"]["approvedCheckpointIds"],

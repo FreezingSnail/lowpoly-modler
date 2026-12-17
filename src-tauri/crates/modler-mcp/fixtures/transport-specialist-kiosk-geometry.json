@@ -1,0 +1,55 @@
+{
+  "inspect": "specialist-summary-fresh.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary-fresh.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-geometry-summary.json"
+    },
+    {
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 9,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["canopy-trim", "crown-shoulder"],
+          "destinationId": "crown-shoulder"
+        }
+      },
+      "result": "specialist-kiosk-geometry-weld-blocked.json"
+    },
+    {
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 9,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["crown-cap", "crown-shoulder"],
+          "destinationId": "crown-shoulder"
+        }
+      },
+      "result": {
+        "error": {
+          "code": "worker-unavailable",
+          "message": "weld-preview requires the asynchronous desktop worker path; this transport cannot run the cancellable Weld worker."
+        }
+      }
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-geometry-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-geometry-summary.json"
+    }
+  ],
+  "apply": "specialist-kiosk-geometry-apply-result.json",
+  "renderScript": [
+    "specialist-kiosk-blockout-preview.json",
+    "specialist-kiosk-geometry-preview.json"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "revision": 9,
+  "affected": {
+    "partIds": [
+      "crown-shoulder",
+      "crown-cap",
+      "canopy-trim",
+      "side-access-0"
+    ],
+    "faceIds": []
+  },
+  "label": "Kiosk geometry form development"
+}

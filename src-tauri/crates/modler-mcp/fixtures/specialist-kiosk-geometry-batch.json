@@ -1,0 +1,121 @@
+{
+  "dslVersion": 1,
+  "baseRevision": 8,
+  "label": "Kiosk geometry form development",
+  "commands": [
+    {
+      "type": "add-part",
+      "partId": "crown-shoulder",
+      "parentGroupId": "group-kiosk",
+      "primitive": "box",
+      "name": "Crown shoulder",
+      "position": {
+        "x": 0,
+        "y": 1.32,
+        "z": 0
+      }
+    },
+    {
+      "type": "set-dimensions",
+      "partId": "crown-shoulder",
+      "dimensions": {
+        "x": 1.8,
+        "y": 0.24,
+        "z": 0.8
+      }
+    },
+    {
+      "type": "taper-part",
+      "partId": "crown-shoulder",
+      "axis": "y",
+      "interpolation": "smooth",
+      "profile": [
+        { "t": 0, "scale": [1, 1] },
+        { "t": 0.55, "scale": [0.94, 0.92] },
+        { "t": 1, "scale": [0.68, 0.62] }
+      ]
+    },
+    {
+      "type": "add-part",
+      "partId": "crown-cap",
+      "parentGroupId": "group-kiosk",
+      "primitive": "box",
+      "name": "Crown cap",
+      "position": {
+        "x": 0,
+        "y": 1.5,
+        "z": 0
+      }
+    },
+    {
+      "type": "set-dimensions",
+      "partId": "crown-cap",
+      "dimensions": {
+        "x": 1.22,
+        "y": 0.12,
+        "z": 0.5
+      }
+    },
+    {
+      "type": "bevel-edge",
+      "partId": "crown-cap",
+      "vertexIds": ["crown-cap-vertex-4", "crown-cap-vertex-5"],
+      "width": 0.04,
+      "segments": 2
+    },
+    {
+      "type": "sweep-profile",
+      "partId": "canopy-trim",
+      "parentGroupId": "group-kiosk",
+      "name": "Canopy trim",
+      "position": {
+        "x": 0,
+        "y": 1.13,
+        "z": 0.44
+      },
+      "pathInterpolation": "catmull-rom",
+      "steps": 16,
+      "smoothShading": true,
+      "sectionAxis": { "x": 0, "y": 1, "z": 0 },
+      "path": [
+        { "x": -0.78, "y": 0, "z": 0 },
+        { "x": -0.4, "y": 0.05, "z": 0.03 },
+        { "x": 0, "y": 0.07, "z": 0.04 },
+        { "x": 0.4, "y": 0.05, "z": 0.03 },
+        { "x": 0.78, "y": 0, "z": 0 }
+      ],
+      "section": [
+        { "x": -0.03, "y": -0.03 },
+        { "x": 0.03, "y": -0.03 },
+        { "x": 0.03, "y": 0.03 },
+        { "x": -0.03, "y": 0.03 }
+      ]
+    },
+    {
+      "type": "smooth-part",
+      "partId": "canopy-trim",
+      "iterations": 1,
+      "strength": 0.15
+    },
+    {
+      "type": "group-parts",
+      "partIds": ["crown-shoulder", "crown-cap", "canopy-trim"],
+      "groupId": "group-crown",
+      "name": "Crown assembly"
+    },
+    {
+      "type": "detail-preset",
+      "preset": "access-cover",
+      "groupId": "group-access-detail",
+      "groupName": "Side access detail",
+      "idPrefix": "side-access",
+      "parentGroupId": "group-kiosk",
+      "faceIds": ["case-face-left"],
+      "seed": 42,
+      "density": 1,
+      "clearance": 0.02,
+      "scale": 0.5,
+      "maxCount": 2
+    }
+  ]
+}

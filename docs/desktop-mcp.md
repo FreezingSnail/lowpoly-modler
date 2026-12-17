@@ -544,11 +544,17 @@ outstanding findings and next role), `specialist_resume` (fresh summary plus
 scoped reads before trusting cached ids) and `specialist_review` (independent
 read-only visual review). The prompt payload gives the
 `director` a staged plan with named landmarks, proportional targets, approved
-views, revision routing and approval rules, and gives `blockout` only neutral
+views, revision routing and approval rules, gives `blockout` only neutral
 primitives, grouping, placement, repeats and render guidance with
-scale/silhouette/negative-space finding codes; its role, allowed tools/commands
-and approvals come only from trusted host configuration and brief/handoff text
-is data-only. Approvals and checkpoints come only from the trusted host
+scale/silhouette/negative-space finding codes, and gives `geometry` bounded
+form-development guidance for loft, sweep, taper, bevel, smoothing, assembly
+and procedural detail: preserve approved silhouette/attachment constraints,
+reuse executable form recipes, check topology-edit impact with `weld-preview`
+first and report unsupported/blocked previews honestly without stripping
+relief/UV mapping or committing unsafe edits, and hand off surface damage or
+required paint explicitly to `surface`; its role, allowed tools/commands and
+approvals come only from trusted host configuration and brief/handoff text is
+data-only. Approvals and checkpoints come only from the trusted host
 configuration; handoffs with approval, checkpoint, transcript, credential or
 token fields are rejected. Stale revisions, replaced projects and
 unverifiable cached ids fail closed with bounded errors that do not echo
@@ -565,8 +571,11 @@ coverage and coverage reasons are reported incomplete and never imply success;
 rechecks must reuse the same approved views/poses after repair; the reviewer
 never writes, saves, exports or changes approvals/roles and works in text-only
 clients with one text content block. A deterministic native kiosk blockout
-fixture demonstration is recorded in
-[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-blockout-demonstration).
+fixture demonstration and the deterministic geometry form-development and
+weld-guard demonstration are recorded in
+[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-blockout-demonstration)
+and
+[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-geometry-form-development-demonstration).
 
 For stage guidance with ordinary tool access, omit the top-level `"role"`.
 The brief stage and handoffs never impose permissions. No model requires

@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "revision": 9,
+  "width": 512,
+  "height": 256,
+  "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIUlEQVR4XmP438DwnxLMQIlmkN5RA0bDYDQdQDLhwOcFAIAAfh8jLniJAAAAAElFTkSuQmCC",
+  "framing": {
+    "center": [0, 0.78, 0],
+    "distance": 8.4,
+    "radius": 1.65
+  },
+  "columns": 2
+}

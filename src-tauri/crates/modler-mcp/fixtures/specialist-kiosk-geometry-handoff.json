@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "fromRole": "geometry",
+  "nextRole": "surface",
+  "baseline": {
+    "projectName": "Kiosk",
+    "generation": "project#1.1.session.0",
+    "revision": 9
+  },
+  "changes": [
+    {
+      "targetId": "group-crown",
+      "kind": "created",
+      "summary": "Grouped a tapered crown shoulder, beveled crown cap and smoothed swept canopy trim as the shaped transition above the case."
+    },
+    {
+      "targetId": "canopy-trim",
+      "kind": "created",
+      "summary": "Swept a resolved trim profile above the protected window so the front and three-quarter silhouettes stay clear."
+    },
+    {
+      "targetId": "group-access-detail",
+      "kind": "created",
+      "summary": "Added seeded procedural access-cover detail on the case left face away from the protected window and vents."
+    },
+    {
+      "targetId": "part-window",
+      "kind": "preserved",
+      "summary": "Protected window footprint and placement are unchanged; front and three-quarter visibility were checked before and after."
+    }
+  ],
+  "outstandingFindings": [
+    {
+      "code": "silhouette",
+      "severity": "info",
+      "subjectId": "part-window",
+      "summary": "Approved front and three-quarter silhouettes preserve the protected window; crown and trim stay clear of the window and side vents."
+    },
+    {
+      "code": "attachment-constraint",
+      "severity": "info",
+      "subjectId": "group-crown",
+      "summary": "Crown parts stay attached under the kiosk group hierarchy with stable ids and no detached detail."
+    },
+    {
+      "code": "topology-impact",
+      "severity": "warning",
+      "subjectId": "crown-shoulder",
+      "summary": "Weld preview was blocked for relief/UV preservation and unavailable on the synchronous transport; no weld was applied and relief, UV paint and keys are unchanged."
+    },
+    {
+      "code": "surface-handoff",
+      "severity": "warning",
+      "subjectId": "group-crown",
+      "summary": "Geometry remains neutral: surface stage must assign palette colors, materials and any paint/UV/relief work explicitly and preserve the approved geometry."
+    }
+  ]
+}

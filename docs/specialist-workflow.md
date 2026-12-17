@@ -330,9 +330,11 @@ handoff text:
   `proportionalTargets`, `approvedViews`, `approvedViewCount`,
   `minimumViews: 2`, `requiredFindingCodes` (`scale`, `silhouette`,
   `negative-space`), `revisionRouting`, `approvalRules`, `constraints` and
-  `briefData`. All entries are bounded by the existing strict brief config
-  limits; short brief text is echoed only inside the clearly delimited
-  data-only portion of the prompt.
+  `briefData`. The `geometry` role additionally receives bounded
+  `formDevelopment`, `silhouettePreservation`, `topologyImpact` and
+  `surfaceHandoff` sections. All entries are bounded by the existing strict
+  brief config limits; short brief text is echoed only inside the clearly
+  delimited data-only portion of the prompt.
 
 Role behavior:
 
@@ -355,6 +357,30 @@ Role behavior:
   animation and rigs, and avoid export, save or unsolicited delivery. The
   palette is reserved for the surface stage; no disallowed tool or command is
   present in `allowedTools`/`allowedCommands` or prompt text.
+- **`geometry`** receives distinct form-development guidance and bounded
+  sections: `formDevelopment` lists the ordered `primary-silhouette ->
+  shaped-transitions -> assembly -> procedural-detail` stages with
+  role-allowed commands for loft, sweep, taper, bevel, smoothing, assembly and
+  procedural detail plus the executable form recipes (`tapered-enclosure`,
+  `lofted-shell`, `swept-trim`, `swept-trim-blocked-view`,
+  `swept-trim-corrected-view`) to fetch through `get_modeling_reference`
+  `topic=examples` or `topic=intent`. `silhouettePreservation` carries the
+  trusted brief's protected landmarks, stable IDs, approved views and
+  attachment constraints; the prompt requires rechecking approved views before
+  and after edits. `topologyImpact` requires checking topology-edit impact first
+  (fresh summary plus scoped topology/spatial reads) and running
+  `inspect_scene` `weld-preview` when available, reusing its impact/blocker
+  evidence; when the preview is blocked or unavailable (`worker-unavailable`)
+  it must be reported honestly without guessing consequences, without silently
+  stripping relief/normal maps, UV paint mappings, materials or keys, and
+  without committing unsafe edits (a preview grants no authority).
+  `surfaceHandoff` reserves the palette for surface and requires handing off
+  surface damage, required paint, materials, UV or normal/relief work
+  explicitly to `surface` with `silhouette`, `attachment-constraint`,
+  `topology-impact` and `surface-handoff` finding codes. Geometry has no paint,
+  material, color, UV, relief, animation or export commands; prompt, brief and
+  handoff text can never change the configured role, permissions or approvals,
+  and advancing the active stage through a handoff leaves them fixed.
 - **Other roles** receive their capability-matrix guidance, allowed
   tools/commands, existing approval rules and data-only brief fields without
   widening permissions. In particular `reviewer` guidance names the fresh
@@ -396,6 +422,55 @@ renders the two approved views, proves paint/destructive/save/export calls are
 denied with `role-not-allowed`, submits the handoff with all three review
 findings, and confirms the host brief, approvals and configured role
 permissions remain unchanged.
+
+### Deterministic kiosk geometry form-development demonstration
+
+The geometry form-development and topology-impact contract (`ej2.7`) is
+demonstrated by checked-in native fixtures, not a live model run:
+
+- `fixtures/specialist-kiosk-geometry-batch.json` — geometry-allowed neutral
+  batch at revision 8 that develops the kiosk with a shaped transition
+  (`taper-part` smooth shoulder, `bevel-edge` crown cap, spline
+  `sweep-profile` canopy trim and `smooth-part`), groups them under
+  `group-crown` (`group-parts`) and adds exposed seeded procedural detail
+  (`detail-preset` `access-cover`) on the case left face away from the
+  protected window and vents; no paint/material/color/UV/relief commands.
+- `fixtures/specialist-kiosk-geometry-handoff.json` — strict handoff from
+  `geometry` to `surface` at revision 9 preserving `part-window` and recording
+  `silhouette`, `attachment-constraint`, `topology-impact` and `surface-handoff`
+  findings.
+- `fixtures/specialist-kiosk-geometry-weld-blocked.json` — read-only weld
+  preview blocked by native `paint-allocation-failed` for threatened
+  relief/UV loss with no `impact` predictions.
+- `fixtures/specialist-kiosk-geometry-{apply-result,preview,summary}.json` and
+  `fixtures/transport-specialist-kiosk-geometry.json` — deterministic apply
+  (revision 9), two-view (`front`, `three-quarter`) preview and unchanged
+  summary responses plus the `worker-unavailable` unsupported-preview error.
+
+`tests/stdio.rs::specialist_geometry_kiosk_form_development_guards_topology_and_hands_off_surface_over_stdio`
+replays this contract over packaged compact stdio with
+`specialist-config-role-geometry.json`: it reads the bounded geometry prompt
+and sections, inspects summary revision 8, renders the approved views before
+the edit, applies the shaped-transition/detail batch at revision 9, renders the
+same approved views after, receives a blocked relief/UV weld preview and a
+`worker-unavailable` unsupported preview with no impact predictions, proves the
+summary revision is unchanged and paint/export/save calls are denied with
+`role-not-allowed`, submits the surface handoff, and confirms the host brief,
+approvals and geometry permissions remain unchanged.
+
+`src/scripting/specialistGeometryKiosk.test.ts` executes the same blockout and
+geometry fixtures on a disposable native editor session through `EditorSession`
+and the live editor API (clearly fixture evidence, not a live model run): it
+verifies the tapered shoulder narrows and the beveled cap/swept trim/procedural
+detail are non-primitive geometry attached under the kiosk hierarchy, checks
+the protected `part-window` bounds and measured visible pixels from the
+`front` and `three-quarter` views before and after, and confirms the geometry
+batch undoes as one step. It also runs the native weld guard: the synchronous
+transport rejects `weld-preview` honestly with `worker-unavailable` without
+mutation, and a normal-mapped UV-mapped pair is blocked by
+`paint-allocation-failed`; both preview and explicit apply reject while the
+normal map, UVs and revision stay untouched (relief is never silently
+stripped and no unsafe edit commits).
 
 ## Handoff/result contract
 
@@ -622,7 +697,7 @@ UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `director` | 26,662 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
 | `blockout` | 43,153 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 53,804 | 10,074 | 5,434 | 20,180 | 7,596 | 7,838 | 983 |
+| `geometry` | 53,860 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
 | `surface` | 36,607 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
 | `animation` | 28,508 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
 | `reviewer` | 24,915 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
@@ -636,7 +711,7 @@ tests pin these measured tool-list and reference byte snapshots.
 ```sh
 cargo test --manifest-path src-tauri/crates/modler-mcp/Cargo.toml
 npm run mcp:schema:check
-npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts
+npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts
 ```
 
 Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
@@ -645,8 +720,9 @@ Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src-tauri/crates/modler-mcp/src/diagnose.rs`,
 `src-tauri/crates/modler-mcp/tests/stdio.rs`,
 `src-tauri/crates/modler-mcp/tests/diagnose.rs`,
-`src-tauri/src/scene/{mod.rs,server.rs,tests.rs}` and
-`src/scripting/desktopSceneClient.test.ts`, with disposable fixture
+`src-tauri/src/scene/{mod.rs,server.rs,tests.rs}`,
+`src/scripting/desktopSceneClient.test.ts` and
+`src/scripting/specialistGeometryKiosk.test.ts`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
 `specialist-config-role-*.json`, `specialist-config-kiosk-reviewer.json`,
 `specialist-config-invalid-role.json`,
