@@ -335,6 +335,40 @@ describe('project texture resize', () => {
     }
   })
 
+  it('keeps named-material bindings and emissive carriers when reflowing slots', () => {
+    const box = boxPart('resize-materials-box')
+    let document = createProject({ parts: [box] })
+    document = allocateUv(document, box.id, allFaceIds(box)).document
+    const boundFaceId = allFaceIds(box)[0]
+    document = {
+      ...document,
+      materials: [
+        { id: 'mat-steel', name: 'Steel', color: [100, 110, 120, 255] },
+      ],
+      parts: document.parts.map((part) => ({
+        ...part,
+        mesh: {
+          ...part.mesh,
+          faces: part.mesh.faces.map((face) =>
+            face.id === boundFaceId
+              ? {
+                  ...face,
+                  materialId: 'mat-steel',
+                  emissive: [0.25, 0.5, 0.75] as [number, number, number],
+                }
+              : face,
+          ),
+        },
+      })),
+    }
+
+    const resized = resizeProjectTexture(document, 128, 128)
+    const { face } = mappedFace(resized, boundFaceId)
+
+    expect(face.materialId).toBe('mat-steel')
+    expect(face.emissive).toEqual([0.25, 0.5, 0.75])
+  })
+
   it('records a size on an unpainted project without touching other textures', () => {
     const box = boxPart('unpainted-box')
     const pixels = new Uint8Array(2 * 2 * 4)

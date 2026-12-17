@@ -74,6 +74,9 @@ order: 10
     atlas (<code>project-atlas</code>), or a new overflow page when every page is full.</li>
     <li>The slot is initialised with the face's <code>baseColor</code> and planar UVs fitted
     into the slot without distortion.</li>
+  <li>The face's named material binding and authored settings (shading, sidedness,
+    unlit, emissive, map tint, alpha) are preserved; allocation only adds the texture
+    mapping and slot pixels.</li>
   <li>Faces already mapped to a texture are left exactly as they are.</li>
   <li>One undo step restores the previous document; the status reports
     <code>Made 1 face paintable on the project atlas. Cmd/Ctrl+Z to undo</code> or the plural

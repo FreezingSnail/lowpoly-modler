@@ -110,6 +110,41 @@ function chairDocument(options: {
 }
 
 describe('makeFacesPaintable', () => {
+  it('keeps a solid face named-material binding and emissive carrier when mapping it', () => {
+    const start = chairDocument()
+    const withBinding: ProjectDocument = {
+      ...start,
+      materials: [
+        { id: 'mat-steel', name: 'Steel', color: [100, 110, 120, 255] },
+      ],
+      parts: start.parts.map((part) => ({
+        ...part,
+        mesh: {
+          ...part.mesh,
+          faces: part.mesh.faces.map((face) =>
+            face.id === 'solid-face'
+              ? {
+                  ...face,
+                  materialId: 'mat-steel',
+                  emissive: [0.3, 0.5, 0.7] as [number, number, number],
+                }
+              : face,
+          ),
+        },
+      })),
+    }
+
+    const result = makeFacesPaintable(withBinding, 'part-chair', ['solid-face'])
+
+    expect(result.ok).toBe(true)
+    const created = result.document.parts[0].mesh.faces.find(
+      (face) => face.id === 'solid-face',
+    )!
+    expect(created.textureId).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    expect(created.materialId).toBe('mat-steel')
+    expect(created.emissive).toEqual([0.3, 0.5, 0.7])
+  })
+
   it('allocates a project-atlas region for a selected solid imported face', () => {
     const start = chairDocument()
     const importedBefore = start.textures[0].pixels

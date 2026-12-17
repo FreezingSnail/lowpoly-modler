@@ -41,6 +41,37 @@ function boxDocument(): ProjectDocument {
   })
 }
 
+function authoredBoxDocument(
+  faceId: string,
+): ProjectDocument {
+  const document = boxDocument()
+  return {
+    ...document,
+    materials: [
+      { id: 'mat-steel', name: 'Steel', color: [100, 110, 120, 255] },
+    ],
+    parts: document.parts.map((part) =>
+      part.id !== 'box'
+        ? part
+        : {
+            ...part,
+            mesh: {
+              ...part.mesh,
+              faces: part.mesh.faces.map((face) =>
+                face.id === faceId
+                  ? {
+                      ...face,
+                      materialId: 'mat-steel',
+                      emissive: [0.2, 0.4, 0.6] as [number, number, number],
+                    }
+                  : face,
+              ),
+            },
+          },
+    ),
+  }
+}
+
 function findPart(document: ProjectDocument, partId: string): PartRecord {
   const part = document.parts.find((candidate) => candidate.id === partId)
   if (part === undefined) {
@@ -253,6 +284,33 @@ describe('allocateUv', () => {
         texture.pixels.slice(256 * PAINT_PAGE_WIDTH * 4, 256 * PAINT_PAGE_WIDTH * 4 + 4),
       ),
     ).toEqual([0, 0, 0, 0])
+  })
+
+  it('preserves the named material binding and emissive carrier when mapping a solid face', () => {
+    const faceId = boxDocument().parts[0].mesh.faces[0].id
+    const start = authoredBoxDocument(faceId)
+
+    const result = allocateUv(start, 'box', [faceId])
+
+    assertValidProjectDocument(result.document)
+    const mapped = findFace(findPart(result.document, 'box'), faceId)
+    expect(mapped.textureId).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    expect(mapped.slot).not.toBeNull()
+    expect(mapped.materialId).toBe('mat-steel')
+    expect(mapped.emissive).toEqual([0.2, 0.4, 0.6])
+  })
+
+  it('preserves the named material binding and emissive carrier through allocateUvEdit', () => {
+    const faceId = boxDocument().parts[0].mesh.faces[0].id
+    const start = authoredBoxDocument(faceId)
+    const session = new EditorSession(start)
+
+    expect(session.apply(allocateUvEdit('box', [faceId]))).toBe(true)
+
+    const mapped = findFace(findPart(session.document, 'box'), faceId)
+    expect(mapped.textureId).toBe(PROJECT_ATLAS_TEXTURE_ID)
+    expect(mapped.materialId).toBe('mat-steel')
+    expect(mapped.emissive).toEqual([0.2, 0.4, 0.6])
   })
 
   it('preserves a painted cap, its UVs and neighbours when new sides are allocated', () => {

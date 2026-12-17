@@ -22,6 +22,7 @@ import {
 } from '../editor/document'
 import {
   PAINT_SLOT_SIZE,
+  carriedFaceFields,
   projectAtlasPageIndex,
   projectAtlasPages,
   projectAtlasTextureId,
@@ -312,6 +313,7 @@ function rebuildAtlas(
       vertexIds: [...entry.face.vertexIds],
       baseColor: entry.face.baseColor,
       ...authoredFaceFlags(entry.face),
+      ...carriedFaceFields(entry.face),
       textureId: destination.id,
       slot: pageIndex * capacity + localSlot,
       uvs: translateSlotUvs(

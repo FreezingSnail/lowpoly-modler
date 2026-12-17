@@ -34,7 +34,11 @@ import {
   type TextureRecord,
   type Uv,
 } from '../editor/document'
-import { projectFace, type FaceProjection } from './allocateUv'
+import {
+  carriedFaceFields,
+  projectFace,
+  type FaceProjection,
+} from './allocateUv'
 import {
   copyReliefRect,
   createNeutralReliefField,
@@ -837,21 +841,6 @@ function chooseSheetTextureId(document: ProjectDocument): string {
 
 function faceKey(partId: string, faceId: string): string {
   return `${partId}\u0000${faceId}`
-}
-
-/**
- * Authored face settings this remap must carry verbatim. `authoredFaceFlags`
- * deliberately omits the named-material binding and emissive carrier, so a
- * pack would otherwise silently drop them; packing one face to one region
- * never merges discoveries, so both stay exact.
- */
-function carriedFaceFields(face: Face): Pick<Face, 'materialId' | 'emissive'> {
-  return {
-    ...(face.materialId != null ? { materialId: face.materialId } : {}),
-    ...(face.emissive === undefined
-      ? {}
-      : { emissive: [...face.emissive] as [number, number, number] }),
-  }
 }
 
 /** Internal plan shared by the pure preview and the pixel-building apply. */

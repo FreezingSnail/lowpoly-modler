@@ -68,6 +68,21 @@ export const PROJECT_ATLAS_TEXTURE_ID = 'project-atlas'
 
 const PROJECT_ATLAS_PAGE_PATTERN = /^project-atlas-page-([1-9][0-9]*)$/
 
+/**
+ * Authored face settings `authoredFaceFlags` deliberately omits: the named
+ * material binding and the anonymous emissive carrier. Any remap that rebuilds
+ * a face record without clearing its material identity must carry these
+ * verbatim so mapping a solid face keeps its binding.
+ */
+export function carriedFaceFields(face: Face): Pick<Face, 'materialId' | 'emissive'> {
+  return {
+    ...(face.materialId != null ? { materialId: face.materialId } : {}),
+    ...(face.emissive === undefined
+      ? {}
+      : { emissive: [...face.emissive] as [number, number, number] }),
+  }
+}
+
 /** Distance between the first and last texel centre inside one slot. */
 const SLOT_CENTRE_SPAN = PAINT_SLOT_SIZE - 1
 
@@ -778,6 +793,7 @@ export function allocateUv(
       vertexIds: [...projection.face.vertexIds],
       baseColor: projection.face.baseColor,
       ...authoredFaceFlags(projection.face),
+      ...carriedFaceFields(projection.face),
       textureId: state.record.id,
       slot: state.pageIndex * capacity + localSlot,
       uvs,

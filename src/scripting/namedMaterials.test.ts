@@ -34,6 +34,7 @@ import {
   type SummaryInspectionResult,
 } from './editDsl'
 import { createLiveEditorApi } from './liveEditorApi'
+import { resolveMaterialInspector } from '../ui/materialInspectorModel'
 
 const ORIG: Rgba = [10, 20, 30, 255]
 const MAT_A: Rgba = [200, 30, 90, 255]
@@ -300,6 +301,41 @@ describe('named material DSL validation', () => {
       code: 'unknown-field',
       path: 'commands[0].extra',
     })
+  })
+})
+
+// --- Paint allocation keeps bindings -------------------------------------------
+
+describe('make-face-paintable preserves named-material bindings', () => {
+  it('assign-material before make-face-paintable keeps the binding and inspector resolution', () => {
+    const { session, api } = setup(bandDocument())
+    const faceId = 'part-a-face-front'
+    const result = api.execute(
+      batch(0, [
+        createMat(),
+        assign({ faceIds: [faceId] }),
+        { type: 'make-face-paintable', faceId },
+      ]),
+    )
+    expect(result.ok).toBe(true)
+    const face = faceOf(session.document, faceId)
+    expect(face.textureId).not.toBeNull()
+    expect(face.slot).not.toBeNull()
+    expect(materialIdOf(session.document, faceId)).toBe('mat-red')
+    expect(resolved(session.document, faceId)).toEqual(ORIG)
+
+    const inspector = resolveMaterialInspector(
+      session.document,
+      [faceId],
+      createPartViewState(),
+    )
+    expect(inspector.kind).toBe('bound')
+    if (inspector.kind === 'bound') {
+      expect(inspector.materialId).toBe('mat-red')
+      expect(inspector.record.name).toBe('Red')
+      expect(inspector.record.color).toEqual(MAT_A)
+      expect(inspector.hasTexturedUsers).toBe(true)
+    }
   })
 })
 
