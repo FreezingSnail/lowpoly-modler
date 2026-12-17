@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "revision": 11,
+  "width": 256,
+  "height": 256,
+  "clipId": "clip-indicator",
+  "frame": 12,
+  "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIUlEQVR4XmP438DwnxLMQIlmkN5RA0bDYDQdQDLhwOcFAIAAfh8jLniJAAAAAElFTkSuQmCC",
+  "visiblePixels": {
+    "sampleWidth": 256,
+    "sampleHeight": 256,
+    "counts": {
+      "part-window": 118,
+      "part-indicator": 96
+    },
+    "silhouettes": {
+      "part-window": 430,
+      "part-indicator": 96
+    },
+    "visibility": {
+      "part-window": {
+        "visiblePixels": 118,
+        "silhouettePixels": 430,
+        "visibilityRatio": 0.2744186046511628,
+        "approximate": false
+      },
+      "part-indicator": {
+        "visiblePixels": 96,
+        "silhouettePixels": 96,
+        "visibilityRatio": 1,
+        "approximate": false
+      }
+    },
+    "caveats": []
+  }
+}

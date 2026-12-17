@@ -1,0 +1,47 @@
+{
+  "inspect": "specialist-kiosk-surface-summary.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "part-indicator",
+        "clipId": "clip-indicator",
+        "frame": 0
+      },
+      "result": "specialist-kiosk-animation-pose-start.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "part-indicator",
+        "clipId": "clip-indicator",
+        "frame": 12
+      },
+      "result": "specialist-kiosk-animation-pose-mid.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "part-indicator",
+        "clipId": "clip-indicator",
+        "frame": 24
+      },
+      "result": "specialist-kiosk-animation-pose-end.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-animation-summary.json"
+    }
+  ],
+  "apply": "specialist-kiosk-animation-apply-result.json",
+  "render": "specialist-kiosk-animation-preview.json",
+  "renderScript": [
+    "specialist-kiosk-surface-preview.json",
+    "specialist-kiosk-animation-preview.json",
+    "specialist-kiosk-animation-obstructed-frame.json"
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "dslVersion": 1,
+  "baseRevision": 10,
+  "label": "Kiosk looping indicator clip",
+  "commands": [
+    {
+      "type": "set-pivot",
+      "partId": "part-indicator",
+      "pivot": { "x": 0, "y": 0.75, "z": 0 }
+    },
+    {
+      "type": "create-clip",
+      "clipId": "clip-indicator",
+      "name": "Indicator sweep",
+      "endFrame": 24,
+      "loop": true
+    },
+    {
+      "type": "set-key",
+      "clipId": "clip-indicator",
+      "nodeId": "part-indicator",
+      "frame": 0,
+      "position": { "x": 0, "y": 2.05, "z": 0.55 },
+      "rotation": { "x": 0, "y": 0, "z": 1, "w": 0 }
+    },
+    {
+      "type": "set-key",
+      "clipId": "clip-indicator",
+      "nodeId": "part-indicator",
+      "frame": 12,
+      "position": { "x": 0, "y": 2.05, "z": 0.55 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+    },
+    {
+      "type": "close-loop",
+      "clipId": "clip-indicator"
+    }
+  ]
+}

@@ -4,12 +4,12 @@ The helper supports an opt-in, host-owned specialist workflow contract in
 `lowpoly-modler-ej2.1`, role-specific compact catalogs in
 `lowpoly-modler-ej2.2`, dispatch-time role enforcement in
 `lowpoly-modler-ej2.3`, director/blockout prompts in `lowpoly-modler-ej2.5`,
-surface prompt guidance in `lowpoly-modler-ej2.8` and guided single-context
-staged modeling (benchmark arm B) in `lowpoly-modler-ej2.10`. Unconfigured
-helpers keep the exact full (13-tool) and compact (21-tool) catalogs, their
-`tools/list` wire bytes, their catalog fingerprints and their server
-instructions. Nothing in this contract is part of the default full or compact
-catalog.
+surface prompt guidance in `lowpoly-modler-ej2.8`, animation prompt guidance
+in `lowpoly-modler-ej2.9` and guided single-context staged modeling (benchmark
+arm B) in `lowpoly-modler-ej2.10`. Unconfigured helpers keep the exact full
+(13-tool) and compact (21-tool) catalogs, their `tools/list` wire bytes, their
+catalog fingerprints and their server instructions. Nothing in this contract is
+part of the default full or compact catalog.
 
 ## Choose the level of guidance
 
@@ -292,19 +292,23 @@ context:
   tool access stay from the ordinary profile and scene grants...)` and labels
   the capability matrix entries as stage-recommended guidance, not a
   permission filter. The prompt still uses the same 4,096-byte cap and
-  explicit truncation flag.
+  explicit truncation flag. A brief that requests motion (explicit `animation`
+  stage or motion wording in the host intent/objective) adds an `animation`
+  stage before `reviewer`, for example
+  `blockout -> geometry -> surface -> animation -> reviewer`; a static brief
+  keeps the existing sequence and receives no animation stage or guidance.
 - **Shared brief and handoff.** `specialist_handoff` validates the fresh
   summary and advances only the active guidance stage. In guided mode its
   result adds `workflow`, `guidanceOnly`, `permissionsRestricted: false`,
   `toolAccessUnchanged: true`, `stageSequence`, `stageIndex`, `nextStage`,
   `stagePromptTool` and `stageGuidance`. The next `specialist_brief` call
   returns the new stage prompt (for example geometry form guidance, surface
-  palette/bake guidance, reviewer read-only guidance) in the same context with
-  identical tool access. Reviewer or surface work can hand back to `geometry`
-  (or `surface`) for a corrective pass and return to review; the stage prompt
-  follows the active stage and approvals never change. Stale revisions,
-  replaced projects, invalid fields and oversized inputs fail closed exactly as
-  before.
+  palette/bake guidance, animation clip/loop/sampled-pose guidance, reviewer
+  read-only guidance) in the same context with identical tool access.
+  Reviewer or surface work can hand back to `geometry` (or `surface`) for a
+  corrective pass and return to review; the stage prompt follows the active
+  stage and approvals never change. Stale revisions, replaced projects,
+  invalid fields and oversized inputs fail closed exactly as before.
 - **Prompt text cannot grant permissions or approvals.** Stage, handoff,
   brief and finding text is data only. `permissionsRestricted` remains false
   and `approvalChanged` remains false; `approvedCheckpointIds` comes only from
@@ -436,9 +440,11 @@ handoff text:
   `negative-space`), `revisionRouting`, `approvalRules`, `constraints` and
   `briefData`. The `geometry` role additionally receives bounded
   `formDevelopment`, `silhouettePreservation`, `topologyImpact` and
-  `surfaceHandoff` sections. All entries are bounded by the existing strict
-  brief config limits; short brief text is echoed only inside the clearly
-  delimited data-only portion of the prompt.
+  `surfaceHandoff` sections; the `animation` role additionally receives
+  `pivotInspection`, `animationRecipes`, `loopClosure`, `sampledPoseReview`
+  and `geometryHandoff` sections. All entries are bounded by the existing
+  strict brief config limits; short brief text is echoed only inside the
+  clearly delimited data-only portion of the prompt.
 
 Role behavior:
 
@@ -512,6 +518,34 @@ Role behavior:
   handoff text cannot change its configured role, permissions or approvals, and
   a handoff can only advance the active stage (for example back to `geometry`
   for delegated detail work) while the surface role and sections stay fixed.
+- **`animation`** receives clip/key/motion/rig and sampled-pose review
+  guidance with bounded sections (never geometry or surface sections):
+  `pivotInspection` requires inspecting a fresh summary and scoped spatial
+  reads for the target node, parent, local pivot, rest pose and existing tracks
+  before keying, using `set-pivot` before `set-key` or motion bakes (a keyed
+  target rejects pivot changes) and keying absolute parent-space poses at
+  distinct in-range frames; `animationRecipes` orders `pivot-inspection ->
+  clip-setup -> keying -> motion-bake -> shared-rigs` with role-allowed
+  commands and executable recipes (`set-pivot-before-set-key`,
+  `animation-command-shapes`, `keyed-scale-with-rest-fallback`,
+  `animate-rotation-counter-rotating-arcs`,
+  `animate-motion-staggered-orbit-oscillate-pulse`) to fetch through
+  `get_modeling_reference` `topic=examples` or `topic=intent`;
+  `loopClosure` states the clip loop flag, compares start/end poses (integer
+  turns/cycles close as rotations while fractional motion opens a jump), uses
+  `close-loop` only when frame-zero is the intended endpoint, requires an
+  intermediate sample and preserves unrelated clips/tracks; `sampledPoseReview`
+  lists the approved views and requires start/intermediate/end sampling with
+  `clipId`+`frame`, spatial inspection and fixed-view rendering with
+  `visiblePixelTargets`, flagging obstructions or visibility drops with
+  affected ids and frame evidence while verifying geometry, paint and unrelated
+  clips stay intact; `geometryHandoff` names `geometry` as owner for
+  structural edits (new indicator/mount geometry, dimensions, clearance,
+  reshaping or deletion) with `pivot-inspection`, `clip-keying`,
+  `loop-closure`, `sampled-pose` and `geometry-handoff` finding codes.
+  Animation has no geometry add/delete/reshape, paint/material/UV/relief, save
+  or export commands; prompt, brief, handoff and finding text cannot change
+  its configured role, permissions or approvals.
 - **Other roles** receive their capability-matrix guidance, allowed
   tools/commands, existing approval rules and data-only brief fields without
   widening permissions. In particular `reviewer` guidance names the fresh
@@ -650,6 +684,58 @@ strict bake with the typed `keyed` conflict, then commits an eligible
 explicit opt-in `posePolicy: "rigid-rest"` maps-only bake while keeping
 clips/tracks/keys byte-identical and rejecting `removePartIds` removals and
 undoing cleanly.
+
+### Deterministic kiosk animation loop and sampled-frame demonstration
+
+The animation clip/keying, loop-closure and sampled-pose review contract
+(`ej2.9`) is demonstrated by checked-in native fixtures, not a live model run:
+
+- `fixtures/specialist-config-role-animation-motion.json` — trusted configured
+  `animation` role brief requesting a small looping indicator, with approved
+  `front`/`three-quarter` views and host approvals at revision 10.
+- `fixtures/specialist-config-guided-motion.json` — guided single-context brief
+  requesting motion without an explicit role; its stage sequence adds
+  `animation` before `reviewer`, while static guided briefs keep no animation
+  stage or guidance.
+- `fixtures/specialist-kiosk-animation-batch.json` — animation-allowed batch at
+  revision 10 that sets the indicator top-hinge pivot, creates looping
+  `clip-indicator` (`endFrame: 24`, `loop: true`), keys frames 0/12 with
+  absolute parent-space poses and closes the loop with `close-loop`; no
+  geometry add/delete/reshape or paint/material commands.
+- `fixtures/specialist-kiosk-animation-handoff.json` — strict handoff from
+  `animation` to `geometry` at revision 11 preserving `part-window` and
+  `clip-kiosk-idle` and recording `pivot-inspection`, `clip-keying`,
+  `loop-closure`, `sampled-pose` (frame-12 window obstruction) and
+  `geometry-handoff` findings.
+- `fixtures/specialist-kiosk-animation-pose-{start,mid,end}.json`,
+  `fixtures/specialist-kiosk-animation-{apply-result,preview,summary,obstructed-frame}.json`
+  and `fixtures/transport-specialist-kiosk-animation.json` — deterministic
+  sampled poses at frames 0/12/24, apply at revision 11, fixed-view preview and
+  the sampled frame-12 visibility-drop response.
+
+`tests/stdio.rs::specialist_animation_kiosk_loops_indicator_samples_poses_and_requests_geometry_over_stdio`
+replays this contract over packaged compact stdio with
+`specialist-config-role-animation-motion.json`: it reads the bounded animation
+prompt and sections, verifies configured animation tools/commands, inspects
+frames 0/12/24 (matching endpoints, intermediate sweep pose), applies the
+animation batch, renders before/after previews plus the sampled frame-12 front
+visibility drop, denies geometry/paint/save/export calls with
+`role-not-allowed`, hands structural clearance work to geometry with all five
+findings, and confirms the host brief, approvals and animation permissions
+stay fixed. `tests/stdio.rs::guided_motion_brief_adds_animation_stage_while_static_brief_stays_unchanged_over_stdio`
+verifies the motion guided stage sequence includes `animation` and the static
+guided brief keeps its existing sequence and 2,630-byte prompt.
+
+`src/scripting/specialistAnimationKiosk.test.ts` executes the same fixtures on
+a disposable native editor session through `EditorSession` and the live editor
+API (fixture evidence, not a live model run): it prepares the kiosk blockout,
+geometry, painted surface and an unrelated pre-existing clip, adds the
+indicator geometry, applies the animation batch as one undo step, verifies
+clip keys/loop/pivot, sampled endpoint equality and frame-12 sweep bounds over
+the protected window, measures the fixed-view visibility-ratio drop at frame
+12 with frame 24 matching frame 0, confirms the handoff flags the obstruction
+and requests geometry work, and verifies unrelated clip, geometry and paint
+remain byte-identical.
 
 ## Handoff/result contract
 
@@ -878,7 +964,7 @@ UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 | `blockout` | 43,153 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
 | `geometry` | 53,860 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
 | `surface` | 36,607 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 28,508 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
+| `animation` | 28,635 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
 | `reviewer` | 24,915 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
@@ -889,21 +975,27 @@ Configured surface prompt byte snapshots (compact stdio, fixture
 `specialist-config-role-surface.json` with the kiosk brief, UTF-8 JSON-RPC
 response line without trailing newline): `specialist_brief` line 33,812 bytes,
 prompt `textBytes` 3,525 (`truncated: false`, ceiling 4,096), prompt JSON
-15,364 bytes and prompt `sections` JSON 10,376 bytes. Guided single-context
-compact measurements are recorded in
+15,364 bytes and prompt `sections` JSON 10,376 bytes. Configured animation
+prompt byte snapshots (compact stdio, motion fixture
+`specialist-config-role-animation-motion.json`): `specialist_brief` line
+29,457 bytes, prompt `textBytes` 3,026, prompt JSON 13,172 bytes and prompt
+`sections` JSON 9,102 bytes; the guided motion brief prompt text is 2,694 bytes
+(`stageSequence` adds `animation`). Guided single-context compact measurements
+are recorded in
 [Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
 `tools/list` 66,747 bytes, initial `specialist_brief` line 24,004 bytes and
 guided prompt text bytes 2,630/3,970/4,019/2,068 for
 blockout/geometry/surface/reviewer. Unconfigured full (365,479) and compact
 (57,435) tool-list wire bytes, role tool-list bytes and role reference bytes
-above are unchanged.
+above are the measured configured snapshots; only the animation role guidance
+changed for `ej2.9`.
 
 ## Verification
 
 ```sh
 cargo test --manifest-path src-tauri/crates/modler-mcp/Cargo.toml
 npm run mcp:schema:check
-npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts src/scripting/specialistSurfaceKiosk.test.ts
+npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts src/scripting/specialistSurfaceKiosk.test.ts src/scripting/specialistAnimationKiosk.test.ts
 ```
 
 Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
@@ -914,15 +1006,18 @@ Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src-tauri/crates/modler-mcp/tests/diagnose.rs`,
 `src-tauri/src/scene/{mod.rs,server.rs,tests.rs}`,
 `src/scripting/desktopSceneClient.test.ts`,
-`src/scripting/specialistGeometryKiosk.test.ts` and
-`src/scripting/specialistSurfaceKiosk.test.ts`, with disposable fixture
+`src/scripting/specialistGeometryKiosk.test.ts`,
+`src/scripting/specialistSurfaceKiosk.test.ts` and
+`src/scripting/specialistAnimationKiosk.test.ts`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
 `specialist-config-role-*.json`, `specialist-config-kiosk-reviewer.json`,
 `specialist-config-guided-single-context.json`,
+`specialist-config-guided-motion.json`,
 `specialist-config-invalid-role.json`,
 `specialist-config-malformed-role.json`,
 `specialist-config-prompt-escalation.json`,
-`specialist-kiosk-blockout-*.json`, `specialist-kiosk-guided-*.json`,
+`specialist-kiosk-blockout-*.json`, `specialist-kiosk-animation-*.json`,
+`specialist-kiosk-guided-*.json`,
 `specialist-review-evidence-*.json`, `specialist-review-verdict-*.json` and
 `transport-specialist-*`. Ordinary unconfigured, guided single-context and
 explicit role-filtered stdio tests cover direct work without handoffs, guided

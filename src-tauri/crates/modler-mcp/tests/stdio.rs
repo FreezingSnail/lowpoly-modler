@@ -4344,7 +4344,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     assert_eq!(tools_bytes["blockout"], 43_153);
     assert_eq!(tools_bytes["geometry"], 53_860);
     assert_eq!(tools_bytes["surface"], 36_607);
-    assert_eq!(tools_bytes["animation"], 28_508);
+    assert_eq!(tools_bytes["animation"], 28_635);
     assert_eq!(tools_bytes["reviewer"], 24_915);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
@@ -4371,12 +4371,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         ("surface:intent", 3_984),
         ("surface:command", 5_268),
         ("surface:denied", 933),
-        ("animation:index", 4_266),
-        ("animation:query", 5_354),
-        ("animation:examples", 2_848),
-        ("animation:intent", 3_972),
-        ("animation:command", 5_980),
-        ("animation:denied", 903),
+        ("animation:index", 4_520),
+        ("animation:query", 5_608),
+        ("animation:examples", 3_102),
+        ("animation:intent", 4_226),
+        ("animation:command", 6_234),
+        ("animation:denied", 1_157),
         ("reviewer:index", 578),
         ("reviewer:query", 5_376),
         ("reviewer:examples", 1_466),
@@ -7480,4 +7480,554 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     assert_eq!(denied["isError"], true, "{denied}");
     assert_eq!(denied["structuredContent"]["code"], "role-not-allowed");
     role.finish();
+}
+
+#[test]
+fn guided_motion_brief_adds_animation_stage_while_static_brief_stays_unchanged_over_stdio() {
+    // Deterministic guided-brief evidence (no live model run): a motion
+    // request gets an animation stage in the same single-context guidance;
+    // the static kiosk brief keeps no animation stage or guidance.
+    let mut motion = McpClient::spawn_profile_with_specialist(
+        None,
+        &["--profile", "compact"],
+        None,
+        "specialist-config-guided-motion.json",
+    );
+    motion.initialize();
+    let motion_brief = motion.call_tool("specialist_brief", json!({}));
+    assert_eq!(motion_brief["isError"], false, "{motion_brief}");
+    assert_text_matches_structured(&motion_brief);
+    let motion_prompt = &motion_brief["structuredContent"]["prompt"];
+    assert_eq!(motion_prompt["workflow"], "staged-single-context");
+    assert_eq!(motion_prompt["roleConfigured"], false);
+    assert_eq!(motion_prompt["guidanceOnly"], true);
+    assert_eq!(motion_prompt["toolAccessUnchanged"], true);
+    assert_eq!(motion_prompt["approvalChanged"], false);
+    assert_eq!(
+        motion_prompt["stageSequence"],
+        json!(["blockout", "geometry", "surface", "animation", "reviewer"])
+    );
+    assert_eq!(motion_prompt["stageIndex"], 0);
+    assert_eq!(motion_prompt["nextStage"], "geometry");
+    let motion_plan: Vec<&str> = motion_prompt["sections"]["plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["role"].as_str())
+        .collect();
+    assert_eq!(
+        motion_plan,
+        ["blockout", "geometry", "surface", "animation", "reviewer"]
+    );
+    let motion_text = motion_prompt["text"].as_str().unwrap();
+    assert!(motion_text.contains("blockout -> geometry -> surface -> animation -> reviewer"));
+    assert!(motion_prompt["truncated"].as_bool() == Some(false));
+    assert!(motion_text.len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
+    assert_eq!(motion_prompt["textBytes"], 2_694);
+    motion.finish();
+
+    let mut still = McpClient::spawn_profile_with_specialist(
+        None,
+        &["--profile", "compact"],
+        None,
+        "specialist-config-guided-single-context.json",
+    );
+    still.initialize();
+    let still_brief = still.call_tool("specialist_brief", json!({}));
+    assert_eq!(still_brief["isError"], false, "{still_brief}");
+    assert_text_matches_structured(&still_brief);
+    let still_prompt = &still_brief["structuredContent"]["prompt"];
+    assert_eq!(
+        still_prompt["stageSequence"],
+        json!(["blockout", "geometry", "surface", "reviewer"])
+    );
+    assert_eq!(still_prompt["textBytes"], 2_630);
+    assert_eq!(still_prompt["truncated"], false);
+    let still_text = still_prompt["text"].as_str().unwrap();
+    assert!(!still_text.contains("surface -> animation"));
+    assert!(!still_text.contains("next recommended stage: animation"));
+    assert!(!still_prompt["sections"]
+        .to_string()
+        .contains("pivotInspection"));
+    still.finish();
+}
+
+#[test]
+fn specialist_animation_kiosk_loops_indicator_samples_poses_and_requests_geometry_over_stdio() {
+    // Deterministic fixture contract for the animation specialist
+    // (lowpoly-modler-ej2.9): no live model run; the checked-in kiosk
+    // animation batch, sampled poses, previews, obstruction flag and geometry
+    // handoff are replayed over packaged compact stdio with trusted role
+    // configuration.
+    let mut client = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-kiosk-animation.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-animation-motion.json",
+    );
+    let init = client.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "animation");
+    assert_eq!(meta["roleConfigured"], true);
+    assert_eq!(meta["catalogFiltered"], true);
+    assert_eq!(meta["exportAuthorized"], false);
+    assert_eq!(meta["readOnly"], false);
+    assert_eq!(
+        meta["roleGuidance"],
+        modler_mcp::specialist::role_guidance(
+            modler_mcp::specialist::SpecialistRole::Animation
+        )
+    );
+
+    let brief = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    assert_text_matches_structured(&brief);
+    let brief_line_bytes = client.lines.last().expect("brief response line").len();
+    let brief_value = &brief["structuredContent"];
+    let brief_before = brief_value["brief"].clone();
+    let prompt = &brief_value["prompt"];
+    assert_eq!(prompt["kind"], "specialist_prompt");
+    assert_eq!(prompt["role"], "animation");
+    assert_eq!(prompt["roleConfigured"], true);
+    assert_eq!(prompt["activeRole"], "animation");
+    assert_eq!(prompt["exportAuthorized"], false);
+    assert_eq!(prompt["permissionSource"], "trusted-host-config");
+    assert_eq!(prompt["approvalSource"], "trusted-host-config");
+    assert_eq!(prompt["approvalChanged"], false);
+    // Measured configured animation prompt byte snapshot.
+    assert_eq!(brief_line_bytes, 29_457);
+    assert_eq!(prompt["textBytes"], 3_026);
+    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 13_172);
+    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 9_102);
+    assert_eq!(prompt["truncated"], false);
+    assert_eq!(
+        prompt["allowedTools"],
+        json!(modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::Animation
+        )
+        .tools)
+    );
+    assert_eq!(
+        prompt["allowedCommands"],
+        json!(modler_mcp::specialist::role_capability(
+            modler_mcp::specialist::SpecialistRole::Animation
+        )
+        .commands)
+    );
+    let prompt_text = prompt["text"].as_str().unwrap();
+    assert!(prompt_text.len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
+    for marker in [
+        "Animation",
+        "pivot",
+        "set-pivot",
+        "keyed target",
+        "create-clip",
+        "update-clip",
+        "set-key",
+        "loop",
+        "close-loop",
+        "integer turns/cycles",
+        "Sampled pose review",
+        "clipId+frame",
+        "visiblePixelTargets",
+        "obstruction",
+        "specialist_handoff",
+        "geometry",
+        "approved fixed views",
+        "trusted-host-config",
+        "brief-approved",
+    ] {
+        assert!(prompt_text.contains(marker), "animation prompt missing {marker}");
+    }
+    for forbidden in [
+        "add-part",
+        "delete-part",
+        "delete-group",
+        "weld-parts",
+        "bevel-edge",
+        "taper-part",
+        "fill-face",
+        "create-material",
+        "style_parts",
+        "export_scene",
+        "save_project",
+        "build_assembly",
+        "create_part",
+        "assemble",
+        "repeat",
+    ] {
+        assert!(
+            !prompt_text.contains(forbidden),
+            "animation prompt text leaked disallowed identifier {forbidden}"
+        );
+    }
+    let case_checkpoint_ids = prompt["sections"]["approvalRules"]["approvedCheckpointIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(case_checkpoint_ids, ["brief-approved"]);
+    assert!(prompt["sections"]["pivotInspection"]["setPivot"]
+        .as_str()
+        .unwrap()
+        .contains("set-pivot"));
+    assert_eq!(prompt["sections"]["animationRecipes"]["order"], json!([
+        "pivot-inspection",
+        "clip-setup",
+        "keying",
+        "motion-bake",
+        "shared-rigs"
+    ]));
+    let recipes: Vec<&str> = prompt["sections"]["animationRecipes"]["recipes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|recipe| recipe["name"].as_str())
+        .collect();
+    assert_eq!(
+        recipes,
+        modler_mcp::specialist::SPECIALIST_ANIMATION_RECIPES
+    );
+    for stage in prompt["sections"]["animationRecipes"]["stages"]
+        .as_array()
+        .unwrap()
+    {
+        for command in stage["commands"].as_array().unwrap() {
+            let command = command.as_str().unwrap();
+            assert!(
+                modler_mcp::specialist::role_allows_command(
+                    modler_mcp::specialist::SpecialistRole::Animation,
+                    command,
+                ),
+                "animation recipe stage leaked command {command}"
+            );
+        }
+    }
+    assert!(prompt["sections"]["loopClosure"]["endpointCheck"]
+        .as_str()
+        .unwrap()
+        .contains("integer turns/cycles"));
+    assert!(prompt["sections"]["loopClosure"]["closeLoop"]
+        .as_str()
+        .unwrap()
+        .contains("close-loop"));
+    assert_eq!(
+        prompt["sections"]["sampledPoseReview"]["approvedViews"][0]["view"],
+        "front"
+    );
+    assert!(prompt["sections"]["sampledPoseReview"]["obstruction"]
+        .as_str()
+        .unwrap()
+        .contains("obstruction"));
+    assert_eq!(
+        prompt["sections"]["geometryHandoff"]["ownerRole"],
+        "geometry"
+    );
+    assert_eq!(
+        prompt["sections"]["geometryHandoff"]["findingCodes"],
+        json!(modler_mcp::specialist::SPECIALIST_ANIMATION_FINDING_CODES)
+    );
+    assert!(prompt["sections"].get("paintingRecipes").is_none());
+    assert!(prompt["sections"].get("formDevelopment").is_none());
+
+    // Summary first at revision 10, then inspect the looping indicator at its
+    // start, intermediate and end sampled poses.
+    let summary = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "summary" } }),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    assert_eq!(summary["structuredContent"]["revision"], 10);
+    assert_eq!(summary["structuredContent"]["totals"]["clipCount"], 1);
+    let start_pose = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "spatial",
+                "nodeId": "part-indicator",
+                "clipId": "clip-indicator",
+                "frame": 0
+            }
+        }),
+    );
+    let mid_pose = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "spatial",
+                "nodeId": "part-indicator",
+                "clipId": "clip-indicator",
+                "frame": 12
+            }
+        }),
+    );
+    let end_pose = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "spatial",
+                "nodeId": "part-indicator",
+                "clipId": "clip-indicator",
+                "frame": 24
+            }
+        }),
+    );
+    for pose in [&start_pose, &mid_pose, &end_pose] {
+        assert_eq!(pose["isError"], false, "{pose}");
+        assert_eq!(pose["structuredContent"]["clipId"], "clip-indicator");
+        assert_eq!(pose["structuredContent"]["nodeId"], "part-indicator");
+    }
+    assert_eq!(start_pose["structuredContent"]["frame"], 0);
+    assert_eq!(mid_pose["structuredContent"]["frame"], 12);
+    assert_eq!(end_pose["structuredContent"]["frame"], 24);
+    assert_eq!(
+        start_pose["structuredContent"]["worldPivot"],
+        end_pose["structuredContent"]["worldPivot"]
+    );
+    assert_eq!(
+        start_pose["structuredContent"]["bounds"]["world"],
+        end_pose["structuredContent"]["bounds"]["world"]
+    );
+    assert_ne!(
+        start_pose["structuredContent"]["bounds"]["world"],
+        mid_pose["structuredContent"]["bounds"]["world"]
+    );
+    assert_eq!(
+        start_pose["structuredContent"]["worldTrs"]["rotation"],
+        end_pose["structuredContent"]["worldTrs"]["rotation"]
+    );
+    assert_ne!(
+        start_pose["structuredContent"]["worldTrs"]["rotation"],
+        mid_pose["structuredContent"]["worldTrs"]["rotation"]
+    );
+    assert!(
+        mid_pose["structuredContent"]["bounds"]["world"]["min"]["y"]
+            .as_f64()
+            .unwrap()
+            < start_pose["structuredContent"]["bounds"]["world"]["min"]["y"]
+                .as_f64()
+                .unwrap()
+    );
+
+    let before_preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 10,
+            "views": ["front", "three-quarter"]
+        }),
+    );
+    assert_eq!(before_preview["isError"], false, "{before_preview}");
+    assert_eq!(before_preview["structuredContent"]["revision"], 10);
+
+    // Deterministic animation batch: pivot inspection first, clip/keying,
+    // loop closure via close-loop; only animation matrix commands.
+    let batch: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-animation-batch.json"
+    ))
+    .expect("animation batch fixture parses");
+    let commands = batch["commands"].as_array().unwrap();
+    let mut kinds: Vec<&str> = Vec::new();
+    for command in commands {
+        let kind = command["type"].as_str().unwrap();
+        kinds.push(kind);
+        assert!(
+            modler_mcp::specialist::role_allows_command(
+                modler_mcp::specialist::SpecialistRole::Animation,
+                kind,
+            ),
+            "animation batch uses role-allowed command {kind}"
+        );
+        for forbidden in [
+            "add-part",
+            "delete-part",
+            "delete-group",
+            "weld-parts",
+            "bevel-edge",
+            "fill-face",
+            "create-material",
+            "paint-pattern",
+            "style_parts",
+        ] {
+            assert_ne!(kind, forbidden, "animation batch must not use {forbidden}");
+        }
+    }
+    for required in ["set-pivot", "create-clip", "set-key", "close-loop"] {
+        assert!(
+            kinds.contains(&required),
+            "animation batch must include {required}"
+        );
+    }
+    let applied = client.call_tool("apply_edits", batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 11);
+    assert_eq!(
+        applied["structuredContent"]["affected"]["clipIds"],
+        json!(["clip-indicator"])
+    );
+    assert_eq!(
+        applied["structuredContent"]["affected"]["partIds"],
+        json!(["part-indicator"])
+    );
+
+    let after_preview = client.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 11,
+            "views": ["front", "three-quarter"]
+        }),
+    );
+    assert_eq!(after_preview["isError"], false, "{after_preview}");
+    assert_eq!(after_preview["structuredContent"]["revision"], 11);
+
+    // Sampled frame 12 exposes the indicator crossing the protected window:
+    // visibility drops and the finding flags the obstruction for geometry.
+    let sampled_frame = client.call_tool(
+        "render_scene",
+        json!({
+            "baseRevision": 11,
+            "view": "front",
+            "width": 256,
+            "height": 256,
+            "clipId": "clip-indicator",
+            "frame": 12,
+            "visiblePixelTargets": ["part-window"]
+        }),
+    );
+    assert_eq!(sampled_frame["isError"], false, "{sampled_frame}");
+    assert_eq!(sampled_frame["structuredContent"]["revision"], 11);
+    let visibility = &sampled_frame["structuredContent"]["visiblePixels"]["visibility"]
+        ["part-window"];
+    assert_eq!(visibility["visiblePixels"], 118);
+    assert_eq!(visibility["silhouettePixels"], 430);
+    assert!(visibility["visibilityRatio"].as_f64().unwrap() < 1.0);
+
+    // Animation cannot reshape geometry or change paint, save or export:
+    // the trusted-config role matrix denies them with bounded errors.
+    for (tool, arguments, path) in [
+        (
+            "export_scene",
+            json!({ "baseRevision": 11 }),
+            None,
+        ),
+        (
+            "save_project",
+            json!({ "baseRevision": 11 }),
+            None,
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 11,
+                "commands": [{ "type": "add-part", "primitive": "box", "position": { "x": 0, "y": 0, "z": 0 } }]
+            }),
+            Some("commands[0].type"),
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 11,
+                "commands": [{ "type": "delete-part", "partId": "part-window" }]
+            }),
+            Some("commands[0].type"),
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 11,
+                "commands": [{ "type": "fill-face", "faceId": "case-face-front", "color": [1, 2, 3, 255] }]
+            }),
+            Some("commands[0].type"),
+        ),
+        (
+            "apply_edits",
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 11,
+                "commands": [{ "type": "weld-parts", "partIds": ["case", "part-window"], "destinationId": "case" }]
+            }),
+            Some("commands[0].type"),
+        ),
+    ] {
+        let denied = client.call_tool(tool, arguments);
+        assert_eq!(denied["isError"], true, "{tool} {denied}");
+        assert_eq!(
+            denied["structuredContent"]["code"], "role-not-allowed",
+            "{tool} {denied}"
+        );
+        assert_eq!(denied["structuredContent"]["role"], "animation");
+        if let Some(path) = path {
+            assert_eq!(denied["structuredContent"]["path"], path);
+        }
+        assert!(!denied.to_string().contains("fill-face"));
+        assert!(!denied.to_string().contains("part-window"));
+    }
+
+    // Animation hands structural clearance/mount edits to geometry explicitly
+    // and records pivot, keying, loop closure and sampled obstruction findings.
+    let handoff: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-animation-handoff.json"
+    ))
+    .expect("animation handoff fixture parses");
+    let accepted = client.call_tool("specialist_handoff", handoff);
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    assert_text_matches_structured(&accepted);
+    let handoff_value = &accepted["structuredContent"];
+    assert_eq!(handoff_value["fromRole"], "animation");
+    assert_eq!(handoff_value["nextRole"], "geometry");
+    assert_eq!(handoff_value["activeRole"], "geometry");
+    assert_eq!(handoff_value["approvalChanged"], false);
+    assert_eq!(handoff_value["baseline"]["revision"], 11);
+    let findings: Vec<&str> = handoff_value["outstandingFindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["code"].as_str())
+        .collect();
+    for code in modler_mcp::specialist::SPECIALIST_ANIMATION_FINDING_CODES {
+        assert!(findings.contains(&code), "handoff findings missing {code}");
+    }
+    let obstruction = handoff_value["outstandingFindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "sampled-pose")
+        .expect("sampled-pose finding present");
+    assert_eq!(obstruction["severity"], "warning");
+    assert_eq!(obstruction["subjectId"], "part-window");
+    assert!(obstruction["summary"]
+        .as_str()
+        .unwrap()
+        .contains("frame 12"));
+    let geometry_request = handoff_value["outstandingFindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "geometry-handoff")
+        .expect("geometry-handoff finding present");
+    assert_eq!(geometry_request["severity"], "warning");
+    assert!(geometry_request["summary"]
+        .as_str()
+        .unwrap()
+        .contains("geometry"));
+
+    // Host brief, approvals and configured animation permissions stay fixed.
+    let brief_after = client.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief_after["isError"], false, "{brief_after}");
+    let after = &brief_after["structuredContent"];
+    assert_eq!(after["brief"], brief_before);
+    assert_eq!(after["prompt"]["role"], "animation");
+    assert_eq!(after["prompt"]["activeRole"], "geometry");
+    assert_eq!(after["prompt"]["allowedCommands"], prompt["allowedCommands"]);
+    assert_eq!(after["prompt"]["allowedTools"], prompt["allowedTools"]);
+    assert_eq!(after["prompt"]["approvalChanged"], false);
+    assert_eq!(
+        after["prompt"]["sections"]["approvalRules"]["approvedCheckpointIds"],
+        json!(["brief-approved"])
+    );
+    assert!(after["prompt"]["sections"].get("geometryHandoff").is_some());
+    client.finish();
 }

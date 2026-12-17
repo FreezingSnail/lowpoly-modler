@@ -1,0 +1,46 @@
+{
+  "kind": "spatial",
+  "revision": 11,
+  "clipId": "clip-indicator",
+  "frame": 12,
+  "nodeId": "part-indicator",
+  "nodeKind": "part",
+  "name": "Indicator",
+  "parentGroupId": "group-kiosk",
+  "local": {
+    "position": { "x": 0, "y": 2.05, "z": 0.55 },
+    "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+    "scale": { "x": 1, "y": 1, "z": 1 },
+    "pivot": { "x": 0, "y": 0.75, "z": 0 }
+  },
+  "parentMatrix": [
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1
+  ],
+  "worldMatrix": [
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 2.05, 0.55, 1
+  ],
+  "worldPivot": { "x": 0, "y": 2.05, "z": 0.55 },
+  "worldTrs": {
+    "position": { "x": 0, "y": 2.05, "z": 0.55 },
+    "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+    "scale": { "x": 1, "y": 1, "z": 1 }
+  },
+  "bounds": {
+    "local": {
+      "min": { "x": -0.5, "y": -0.5, "z": -0.5 },
+      "max": { "x": 0.5, "y": 0.5, "z": 0.5 },
+      "size": { "x": 1, "y": 1, "z": 1 }
+    },
+    "world": {
+      "min": { "x": -0.08, "y": 0.55, "z": 0.525 },
+      "max": { "x": 0.08, "y": 2.05, "z": 0.575 },
+      "size": { "x": 0.16, "y": 1.5, "z": 0.05 }
+    }
+  }
+}

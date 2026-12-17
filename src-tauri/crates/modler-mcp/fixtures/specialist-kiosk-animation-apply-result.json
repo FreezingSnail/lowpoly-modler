@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "revision": 11,
+  "affected": {
+    "partIds": ["part-indicator"],
+    "clipIds": ["clip-indicator"]
+  },
+  "label": "Kiosk looping indicator clip"
+}

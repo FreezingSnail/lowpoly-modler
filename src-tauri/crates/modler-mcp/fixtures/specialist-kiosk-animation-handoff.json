@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "fromRole": "animation",
+  "nextRole": "geometry",
+  "baseline": {
+    "projectName": "Kiosk",
+    "generation": "project#1.1.session.0",
+    "revision": 11
+  },
+  "changes": [
+    {
+      "targetId": "part-indicator",
+      "kind": "updated",
+      "summary": "Moved the local pivot to the top hinge and keyed the indicator sweep; geometry, dimensions and paint were not changed."
+    },
+    {
+      "targetId": "clip-indicator",
+      "kind": "created",
+      "summary": "Created looping 24-frame clip-indicator with keys at frames 0, 12 and 24; close-loop copied the frame-zero pose to the end frame."
+    },
+    {
+      "targetId": "part-window",
+      "kind": "preserved",
+      "summary": "Protected window geometry and paint are unchanged; sampled frame 12 exposes an obstruction from the indicator sweep."
+    },
+    {
+      "targetId": "clip-kiosk-idle",
+      "kind": "preserved",
+      "summary": "Unrelated clip and its tracks remain byte-identical."
+    }
+  ],
+  "outstandingFindings": [
+    {
+      "code": "pivot-inspection",
+      "severity": "info",
+      "subjectId": "part-indicator",
+      "summary": "Inspected the part parent, local pivot and rest pose before keying; set-pivot ran before set-key and preserved the resting world pose."
+    },
+    {
+      "code": "clip-keying",
+      "severity": "info",
+      "subjectId": "clip-indicator",
+      "summary": "Clip has explicit endFrame 24, loop true and absolute parent-space keys at frames 0, 12 and 24."
+    },
+    {
+      "code": "loop-closure",
+      "severity": "info",
+      "subjectId": "clip-indicator",
+      "summary": "Sampled endpoints frame 0 and frame 24 match; frame 12 is the intended intermediate sweep pose, and unrelated clips stay intact."
+    },
+    {
+      "code": "sampled-pose",
+      "severity": "warning",
+      "subjectId": "part-window",
+      "summary": "At sampled frame 12 the fixed front view shows the indicator crossing the protected window and reducing its visibility ratio; obstruction is flagged for correction."
+    },
+    {
+      "code": "geometry-handoff",
+      "severity": "warning",
+      "subjectId": "part-indicator",
+      "summary": "Request geometry to adjust the indicator mount or sweep clearance away from the protected window; animation must not reshape or delete geometry or change paint."
+    }
+  ]
+}

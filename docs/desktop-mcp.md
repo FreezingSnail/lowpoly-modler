@@ -552,9 +552,17 @@ and procedural detail: preserve approved silhouette/attachment constraints,
 reuse executable form recipes, check topology-edit impact with `weld-preview`
 first and report unsupported/blocked previews honestly without stripping
 relief/UV mapping or committing unsafe edits, and hand off surface damage or
-required paint explicitly to `surface`; its role, allowed tools/commands and
-approvals come only from trusted host configuration and brief/handoff text is
-data-only. Approvals and checkpoints come only from the trusted host
+required paint explicitly to `surface`; gives `surface` bounded palette,
+material, selective-mapping, panel-paint, relief and normal-bake guidance
+while preserving silhouette, transforms, keys and clips; gives `animation`
+pivot-inspection, clip/keying, loop-closure and sampled-pose review guidance
+(start/intermediate/end poses with `clipId`+`frame`, obstruction flags) while
+preserving geometry, paint and unrelated clips and requesting structural
+clearance/mount changes through `geometry`; its role, allowed tools/commands
+and approvals come only from trusted host configuration and brief/handoff
+text is data-only. A guided brief without a role keeps the ordinary catalog
+and adds an `animation` stage only when the brief requests motion; static
+briefs keep their existing stage sequence and guidance. Approvals and checkpoints come only from the trusted host
 configuration; handoffs with approval, checkpoint, transcript, credential or
 token fields are rejected. Stale revisions, replaced projects and
 unverifiable cached ids fail closed with bounded errors that do not echo
@@ -571,11 +579,13 @@ coverage and coverage reasons are reported incomplete and never imply success;
 rechecks must reuse the same approved views/poses after repair; the reviewer
 never writes, saves, exports or changes approvals/roles and works in text-only
 clients with one text content block. A deterministic native kiosk blockout
-fixture demonstration and the deterministic geometry form-development and
-weld-guard demonstration are recorded in
-[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-blockout-demonstration)
+fixture demonstration, the deterministic geometry form-development and
+weld-guard demonstration and the deterministic animation loop/sampled-frame
+demonstration are recorded in
+[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-blockout-demonstration),
+[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-geometry-form-development-demonstration)
 and
-[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-geometry-form-development-demonstration).
+[specialist-workflow.md](specialist-workflow.md#deterministic-kiosk-animation-loop-and-sampled-frame-demonstration).
 
 For stage guidance with ordinary tool access, omit the top-level `"role"`.
 That opts into the guided single-context staged workflow (benchmark arm B):
