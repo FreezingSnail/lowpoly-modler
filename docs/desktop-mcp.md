@@ -2,7 +2,7 @@
 
 This is the user-facing workflow for the packaged Modler app and its bundled
 stdio MCP helper. The default full profile exposes thirteen scene tools; the
-opt-in compact profile adds seven modeling workflow wrappers (20 total, see
+opt-in compact profile adds eight modeling workflow wrappers (21 total, see
 [Catalog profiles](#catalog-profiles-full-and-compact)):
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
@@ -39,9 +39,10 @@ opt-in compact profile adds seven modeling workflow wrappers (20 total, see
   revision/generation pinning, exact page-dimension and 8-bit
   RGB/RGBA validation, and one undo step; optional companion to
   geometry baking (never a caller-supplied path or image bytes).
-- Compact profile additions (20 tools total): `create_part`, `repeat`,
-  `assemble`, `style_parts`, `render_preview`, `inspect_object` and
-  `review_model`; see [Catalog profiles](#catalog-profiles-full-and-compact)
+- Compact profile additions (21 tools total): `create_part`, `repeat`,
+  `assemble`, `style_parts`, `build_assembly`, `render_preview`,
+  `inspect_object` and `review_model`; see
+  [Catalog profiles](#catalog-profiles-full-and-compact)
   and [Compact modeling workflow](#compact-modeling-workflow).
 - `get_modeling_reference` — offline reference served from the embedded
   schema without opening the editor: `topic=index` (paged command
@@ -84,8 +85,8 @@ revision before editing. On `stale-revision` or an uncertain write,
 reinspect and recompute rather than automatically replaying. Never replay an
 interrupted write or reuse prior ids. The compact profile serves a compact
 variant of this guide that names the advertised wrappers (`create_part`,
-`assemble`, `repeat`, `style_parts`, `render_preview`, `inspect_object`,
-`review_model`), the text-only review default (`includePreview:true` adds an
+`assemble`, `repeat`, `style_parts`, `build_assembly`, `render_preview`,
+`inspect_object`, `review_model`), the text-only review default (`includePreview:true` adds an
 optional same-revision sheet), and `apply_edits` as the advanced fallback.
 The in-app ACP scene prompt carries the same compact workflow guidance.
 
@@ -200,9 +201,9 @@ array, for example in `opencode.json`:
 ```
 
 The compact catalog advertises the same thirteen full-profile tool names and
-annotations plus explicit compact-only adapters (20 tools total: `create_part`,
-`repeat`, `assemble`, `style_parts`, `render_preview`, `inspect_object` and
-`review_model`)
+annotations plus explicit compact-only adapters (21 tools total: `create_part`,
+`repeat`, `assemble`, `style_parts`, `build_assembly`, `render_preview`,
+`inspect_object` and `review_model`)
 with concise inline `inputSchema` objects and one minimal request in each
 tool's `inputSchema.examples` array. It uses no nested `$ref`, `oneOf`, `anyOf` or
 `$defs`: a host that drops nested schema combinators can still see the required
@@ -259,7 +260,21 @@ tool wraps one native `linear-array`, `radial-array`, `radial-group-array`,
 `mirror-group` or mirrored `duplicate-part` command (linear row, radial ring or
 axis-plane mirror with explicit source inclusion, count, spacing, axis, pivot,
 degrees, rotation alignment and stable generated ids; seam-free ±360° sweeps)
-and returns bounded compact counts and ids from one atomic Undo step.
+and returns bounded compact counts and ids from one atomic Undo step. The
+compact-only `build_assembly` tool compiles one inspected `baseRevision`, an
+optional shared `palette` of named colours and 1–64 ordered explicit `steps`
+into one canonical batch of at most 64 native commands: `group` (`create-group`),
+`create_part`, `assemble` (placement/attach/fit/connect/mirror), `repeat`
+(row/ring/mirror) and `style` (color/material/mapped paint/detail). Steps may
+use `colorRef` palette aliases (never together with literal `color`), existing
+material ids or earlier material-create steps, and explicit ids defined by
+earlier steps. Duplicate ids, forward references, nested batches, malformed or
+unknown ops and expansions past 64 commands reject with step-indexed fixed
+guidance before forwarding; `preflight:true` plans the expanded batch through
+the real read-only `edit-batch-preflight` query without applying, and apply
+commits once with native revision/lock/atomicity/Undo authority, mapping native
+`commands[i]...` issue paths back to `steps[j]...` and returning
+revision/affected ids/counts with a bounded assembly summary.
 `render_preview` composes front, side and three-quarter preset views (or
 selected presets/columns) into one labeled PNG contact sheet through the native
 render path with compact cell/framing metadata; optional targets, padding, zoom
@@ -297,9 +312,9 @@ line without the trailing newline, measured over stdio):
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
 | full | 359,054 | baseline |
-| compact | 42,804 | −316,250 bytes (−88.08%) |
+| compact | 52,775 | −306,279 bytes (−85.30%) |
 
-The compact catalog artifact itself is 74,710 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 98,063 bytes vs 537,554 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -323,8 +338,12 @@ recompute instead of replaying.
 2. `create_part({baseRevision, partId, primitive, dimensions, position,
    parentGroupId?, color?, name?, placement?})` — one sized primitive; pass
    `placement:{relativeTo, face|side, align?, gap?}` to place it on a named
-   face or anchor in the same atomic batch. Groups and commands without a
-   wrapper use the advanced `apply_edits` fallback (`create-group`, etc.).
+   face or anchor in the same atomic batch. For a named grouped multi-part
+   assembly, use `build_assembly` to compile ordered `group`, `create_part`,
+   `assemble`, `repeat` and `style` steps (with optional shared `palette`
+   `colorRef` aliases, material creation/reuse and read-only `preflight:true`)
+   into one atomic batch; groups inside an assembly use the `group` step, and
+   other commands without a wrapper use the advanced `apply_edits` fallback.
 3. `assemble` — `placement` (face/side/align/gap), `attach` (`nodeId` under
    `parentGroupId`, placement-preserving by default or explicit parent-local
    `offset`), `fit` (`partId` between world `from`/`to` on a canonical
@@ -339,19 +358,24 @@ recompute instead of replaying.
    `gradient`/`stripes`/`pattern`/`panels` (one atomic `make-face-paintable`
    plus paint plan) or seeded `detail` presets, targeting `partIds`, a
    `groupId` or `faceIds`/`faceRefs` with a reusable palette.
-6. `render_preview({baseRevision, views?, targets?, padding?, zoom?,
+6. `build_assembly({baseRevision, preflight?, palette?, steps})` — one
+   revision-pinned ordered step list compiled into one native batch (at most
+   64 expanded commands) for grouped assemblies, relative placement, shared
+   styling/materials and mirrored detail; `preflight:true` stays read-only and
+   all steps commit as one Undo. Native issue paths map back to `steps[j]...`.
+7. `render_preview({baseRevision, views?, targets?, padding?, zoom?,
    isolateNodeIds?})` — one labeled front/side/three-quarter contact sheet
    with compact cells/framing metadata, read-only.
-7. `inspect_object({nodeId|selection:true, baseRevision?})` — targeted
+8. `inspect_object({nodeId|selection:true, baseRevision?})` — targeted
    spatial plus contact-graph bounds, +Y top/bottom, touching ids and gap/
    isolation evidence without mesh rows.
-8. `review_model({baseRevision, target?, gapTolerance?, nearGap?})` —
+9. `review_model({baseRevision, target?, gapTolerance?, nearGap?})` —
    revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, omitted counts and concrete next calls; no image block). Full measured facts, pass/partial/fail target comparisons, heuristic flags, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
-9. Correct findings with `assemble` (for example re-`placement` with the right
-   `gap`/face) or `apply_edits` for any command outside the wrappers, then
-   verify with the targeted `inspect_object`/`review_model` checks and a fresh
-   render.
-10. Deliver with `snapshot_project`, `save_project` or `export_scene`, all
+10. Correct findings with `assemble` (for example re-`placement` with the right
+    `gap`/face) or `apply_edits` for any command outside the wrappers, then
+    verify with the targeted `inspect_object`/`review_model` checks and a fresh
+    render.
+11. Deliver with `snapshot_project`, `save_project` or `export_scene`, all
     pinned to the verified revision and path-free.
 
 `get_modeling_reference` still serves the offline command catalog during the
@@ -418,8 +442,8 @@ npm run mcp:verify -- --config opencode.json
 npm run mcp:verify -- --helper "/path/to/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
 npm run mcp:verify -- --config opencode.json \
   --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,get_modeling_reference
-# Compact configs additionally report the seven compact-only tools:
-# create_part,repeat,assemble,style_parts,render_preview,inspect_object,review_model
+# Compact configs additionally report the eight compact-only tools:
+# create_part,repeat,assemble,style_parts,build_assembly,render_preview,inspect_object,review_model
 ```
 
 The script reads `mcp.servers.lowpoly_modler.command[0]` and runs
@@ -658,12 +682,12 @@ context. The helper itself does not read the current directory.
 The **Agent session** panel can host a local ACP harness (OpenCode) inside the
 app. It passes the same bundled `modler-mcp` executable to the harness through
 the standard ACP `session/new` `mcpServers` field with `--profile compact`, so
-the embedded session exposes the compact 20-tool catalog (`inspect_scene`,
+the embedded session exposes the compact 21-tool catalog (`inspect_scene`,
 `apply_edits`, `render_scene`, `export_scene`, `save_project`,
 `snapshot_project`, `new_project`, `open_project`, `import_model`,
 `insert_component`, `bake_surface_normals`, `assign_normal_map`,
 `get_modeling_reference`, `create_part`, `repeat`, `assemble`, `style_parts`,
-`render_preview`, `inspect_object` and `review_model`) with the compact scene
+`build_assembly`, `render_preview`, `inspect_object` and `review_model`) with the compact scene
 prompt and the same canonical editor validation. The standalone full-profile
 setup above retains the thirteen released tools.
 
@@ -3292,7 +3316,7 @@ hashes at 512px and is `partial`/`unavailable` when any view is missing.
   configured. Helper identity probes are recorded separately: full and compact
   are served by the same release binary SHA-256, and both full and compact
   initialize identities match this checkout (compact catalog fingerprint
-  `f2dec2ae048bd4ab`, 20 tools / 42,804 wire bytes; full `e338b0fa76de800e`,
+  `cf436fefd6bc4f50`, 21 tools / 52,775 wire bytes; full `e338b0fa76de800e`,
   13 tools / 359,054 wire bytes). No real model runs were available, so no
   profile effect is claimed.
 - Reproducible paired commands:
@@ -3307,7 +3331,7 @@ node scripts/benchmark/five-prompt-paired.mjs \
 node scripts/benchmark/five-prompt-paired.mjs --probe <helper> \
   --label release-bundle-compact --catalog-profile compact \
   --helper-arg --profile --helper-arg compact \
-  --expected-catalog-fingerprint f2dec2ae048bd4ab
+  --expected-catalog-fingerprint cf436fefd6bc4f50
 npx vitest run scripts/benchmark/event-recorder.test.mjs \
   scripts/benchmark/five-prompt-benchmark.test.mjs \
   scripts/benchmark/five-prompt-paired.test.mjs

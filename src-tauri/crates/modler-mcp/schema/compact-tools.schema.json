@@ -2056,6 +2056,692 @@
       }
     },
     {
+      "name": "build_assembly",
+      "title": "Build a multi-part assembly in one atomic batch",
+      "description": "Compile ordered explicit steps (group, create_part, assemble, repeat, style) with optional shared palette/material resolution into one revision-pinned native batch of at most 64 commands. Preflight is read-only through the native planner; apply commits once with native locks/Undo. Rejects duplicate ids, forward references, ambiguous color overrides and nested batches with step-indexed guidance.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "baseRevision",
+          "steps"
+        ],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision from inspect_scene; stale pins reject unchanged."
+          },
+          "preflight": {
+            "type": "boolean",
+            "description": "true plans the expanded batch through the read-only native edit-batch-preflight query and never applies; false/omitted applies once."
+          },
+          "palette": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 32,
+            "additionalProperties": {
+              "type": [
+                "string",
+                "array"
+              ],
+              "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "description": "Named shared colour: hex string or [r,g,b,a] integers 0-255."
+            },
+            "description": "Optional stable-id aliases for shared colours referenced by step colorRef."
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "description": "Ordered explicit steps (1-64), expanded into one native batch of at most 64 commands. Rejects nested batches, duplicate ids, forward references and ambiguous color overrides before forwarding.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "op"
+              ],
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "group",
+                    "create_part",
+                    "assemble",
+                    "repeat",
+                    "style"
+                  ],
+                  "description": "group (create-group), create_part, assemble (placement/attach/fit/connect/mirror), repeat (row/ring/mirror), or style (style_parts)."
+                },
+                "groupId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "group: new stable group id."
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "description": "group: nonblank display name; assemble/repeat mirror optional name."
+                },
+                "parentGroupId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "group/create_part/assemble/connect parent group id (existing or earlier step)."
+                },
+                "partId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "Stable new id (create_part/connect) or existing part id (assemble/fit/mirror, repeat)."
+                },
+                "primitive": {
+                  "type": "string",
+                  "enum": [
+                    "box",
+                    "chamfered-box",
+                    "plane",
+                    "cylinder",
+                    "tube",
+                    "sphere",
+                    "wedge",
+                    "pyramid",
+                    "car-body"
+                  ],
+                  "description": "create_part: native primitive kind; assemble connect: box or cylinder only."
+                },
+                "dimensions": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "minProperties": 1,
+                  "properties": {
+                    "x": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "y": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "z": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    }
+                  }
+                },
+                "position": {
+                  "type": "object",
+                  "description": "create_part: parent-local pivot position in meters.",
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "rotationDegrees": {
+                  "type": "object",
+                  "description": "create_part: Euler angles in degrees; requires rotationOrder.",
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "rotationOrder": {
+                  "type": "string",
+                  "enum": [
+                    "XYZ",
+                    "XZY",
+                    "YXZ",
+                    "YZX",
+                    "ZXY",
+                    "ZYX"
+                  ]
+                },
+                "color": {
+                  "type": [
+                    "string",
+                    "array"
+                  ],
+                  "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                  "minItems": 4,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255
+                  },
+                  "description": "Solid colour as hex or [r,g,b,a]; cannot be combined with colorRef."
+                },
+                "colorRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "placement": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "relativeTo"
+                  ],
+                  "description": "Place relative to a named face or anchor. relativeTo names an existing part id (or one created earlier in the same batch). Use face with an exact generated suffix such as top, bottom, front, back, left, right or side-0, or side with on-top, on-bottom, on-front, on-back, on-left or on-right. gap is clearance in meters >= 0; align lists world axes to center on the target and defaults to the lateral axes of a named face; axis optionally sets the node-local contact axis. Do not mix face and side, align on the face normal, or combine with an explicit position.",
+                  "properties": {
+                    "relativeTo": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "Target part id from inspect_scene or a stable id created earlier in the same batch."
+                    },
+                    "face": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "Exact generated face suffix on the target part, for example top, bottom, front, back, left, right or side-0."
+                    },
+                    "side": {
+                      "type": "string",
+                      "enum": [
+                        "on-top",
+                        "on-bottom",
+                        "on-front",
+                        "on-back",
+                        "on-left",
+                        "on-right"
+                      ],
+                      "description": "Named side alias for a face suffix."
+                    },
+                    "align": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "z"
+                        ]
+                      },
+                      "description": "World axes whose bounds centres match the target. Defaults to lateral axes for a named face; [] skips centering."
+                    },
+                    "gap": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Clearance in meters >= 0 along the face normal; default 0 is flush."
+                    },
+                    "axis": {
+                      "type": "object",
+                      "description": "Optional node-local signed contact axis pointing into the target face.",
+                      "required": [
+                        "x",
+                        "y",
+                        "z"
+                      ],
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "z": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "placement",
+                    "attach",
+                    "fit",
+                    "connect",
+                    "mirror"
+                  ]
+                },
+                "nodeId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "assemble attach: existing part or group id."
+                },
+                "offset": {
+                  "type": "object",
+                  "description": "assemble attach: optional parent-local pivot offset.",
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "preserveWorld": {
+                  "type": "boolean"
+                },
+                "from": {
+                  "type": "object",
+                  "description": "assemble fit/connect: world start endpoint.",
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "to": {
+                  "type": "object",
+                  "description": "assemble fit/connect: world end endpoint.",
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "axis": {
+                  "type": "string",
+                  "enum": [
+                    "x",
+                    "y",
+                    "z",
+                    "-x",
+                    "-y",
+                    "-z",
+                    "horizontal",
+                    "vertical"
+                  ]
+                },
+                "size": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "segments": {
+                  "type": "integer",
+                  "enum": [
+                    8,
+                    16,
+                    32
+                  ]
+                },
+                "idPrefix": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "linear",
+                    "radial",
+                    "mirror"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 256
+                },
+                "includeSource": {
+                  "type": "boolean"
+                },
+                "pivot": {
+                  "type": "object",
+                  "description": "repeat radial: parent-local rotation centre.",
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "sweepDegrees": {
+                  "type": "number",
+                  "minimum": -360,
+                  "maximum": 360
+                },
+                "phaseDegrees": {
+                  "type": "number"
+                },
+                "alignRotation": {
+                  "type": "boolean"
+                },
+                "style": {
+                  "type": "string",
+                  "enum": [
+                    "color",
+                    "material",
+                    "gradient",
+                    "stripes",
+                    "pattern",
+                    "panels",
+                    "detail"
+                  ]
+                },
+                "partIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 32
+                },
+                "includeDescendants": {
+                  "type": "boolean"
+                },
+                "faceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 32
+                },
+                "faceRefs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "partId",
+                      "name"
+                    ],
+                    "properties": {
+                      "partId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      }
+                    }
+                  }
+                },
+                "palette": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 32,
+                  "items": {
+                    "type": [
+                      "string",
+                      "array"
+                    ],
+                    "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    "description": "Style paint palette entry."
+                  }
+                },
+                "direction": {
+                  "type": "object",
+                  "description": "style gradient/stripes: paint axis.",
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "period": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "phase": {
+                  "type": "number",
+                  "minimum": 0,
+                  "exclusiveMaximum": 1
+                },
+                "pattern": {
+                  "type": "string",
+                  "enum": [
+                    "window-grid",
+                    "vent",
+                    "grille",
+                    "hazard-bands",
+                    "dotted-lights"
+                  ]
+                },
+                "columns": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 64
+                },
+                "rows": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 64
+                },
+                "pitch": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                },
+                "width": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                },
+                "border": {
+                  "type": "boolean"
+                },
+                "cross": {
+                  "type": "boolean"
+                },
+                "materialId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "style material: stable id for create or stored id for reuse/update."
+                },
+                "materialName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "materialAction": {
+                  "type": "string",
+                  "enum": [
+                    "reuse",
+                    "create",
+                    "update"
+                  ]
+                },
+                "preset": {
+                  "type": "string",
+                  "enum": [
+                    "vent",
+                    "access-cover",
+                    "machinery",
+                    "conduit"
+                  ]
+                },
+                "outputGroupId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "seed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "density": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 4096
+                },
+                "maxCount": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 256
+                },
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1000
+                },
+                "clearance": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        },
+        "examples": [
+          {
+            "baseRevision": 0,
+            "preflight": true,
+            "palette": {
+              "case": "#556070"
+            },
+            "steps": [
+              {
+                "op": "group",
+                "groupId": "kiosk",
+                "name": "Kiosk"
+              },
+              {
+                "op": "create_part",
+                "partId": "base",
+                "parentGroupId": "kiosk",
+                "primitive": "box",
+                "dimensions": {
+                  "x": 2,
+                  "y": 0.2,
+                  "z": 1
+                },
+                "position": {
+                  "x": 0,
+                  "y": 0.1,
+                  "z": 0
+                },
+                "colorRef": "case"
+              },
+              {
+                "op": "create_part",
+                "partId": "case",
+                "parentGroupId": "kiosk",
+                "primitive": "box",
+                "dimensions": {
+                  "x": 1.8,
+                  "y": 1,
+                  "z": 0.8
+                },
+                "placement": {
+                  "relativeTo": "base",
+                  "face": "top"
+                },
+                "colorRef": "case"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "render_preview",
       "title": "Render a multi-angle preview sheet",
       "description": "Read-only multi-angle preview at a pinned baseRevision: front, side and three-quarter views in one labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom and isolation. Returns image/png content plus bounded metadata; errors pass through unchanged.",

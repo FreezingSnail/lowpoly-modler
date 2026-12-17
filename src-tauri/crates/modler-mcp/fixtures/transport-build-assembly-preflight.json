@@ -1,0 +1,88 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 7,
+        "commands": [
+          {
+            "type": "create-group",
+            "groupId": "kiosk",
+            "name": "Kiosk"
+          },
+          {
+            "type": "add-part",
+            "primitive": "box",
+            "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+            "partId": "base",
+            "parentGroupId": "kiosk"
+          },
+          {
+            "type": "set-dimensions",
+            "partId": "base",
+            "dimensions": { "x": 2.0, "y": 0.2, "z": 1.0 }
+          }
+        ]
+      },
+      "result": {
+        "data": {
+          "kind": "edit-batch-preflight",
+          "ok": true,
+          "complete": true,
+          "revision": 7,
+          "commandCount": 3,
+          "limits": {
+            "maxCommands": 64,
+            "maxChunks": 4,
+            "maxExpansionFacesPerCommand": 4096,
+            "maxGeneratedParts": 4096,
+            "maxGeneratedFaces": 16384,
+            "maxExpansionWork": 200000,
+            "maxSmoothWork": 100000,
+            "maxConformWork": 100000
+          },
+          "before": {
+            "partCount": 0,
+            "groupCount": 0,
+            "faceCount": 0,
+            "vertexCount": 0,
+            "clipCount": 0,
+            "textureCount": 0,
+            "materialCount": 0,
+            "textureBytes": 0
+          },
+          "planned": {
+            "partCount": 1,
+            "groupCount": 1,
+            "faceCount": 6,
+            "vertexCount": 8,
+            "clipCount": 0,
+            "textureCount": 0,
+            "materialCount": 0,
+            "textureBytes": 0
+          },
+          "expansion": {
+            "generatedParts": 0,
+            "generatedFaces": 0,
+            "generatedVertices": 0,
+            "work": 0
+          },
+          "modifierWork": 0,
+          "affected": {
+            "partCount": 1,
+            "faceCount": 6,
+            "groupCount": 1,
+            "clipCount": 0,
+            "textureCount": 0,
+            "materialCount": 0,
+            "cameraCount": 0,
+            "vertexCount": 0,
+            "sharedRigChanged": false
+          }
+        }
+      }
+    }
+  ],
+  "apply": "apply-success-result.json"
+}

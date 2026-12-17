@@ -607,10 +607,10 @@ describe('unavailable paired workflow and published report', () => {
       helperBuildIdentity: {
         profile: 'release',
         catalogProfile: 'compact',
-        catalogFingerprint: 'f2dec2ae048bd4ab',
+        catalogFingerprint: 'cf436fefd6bc4f50',
       },
-      expectedCatalogFingerprint: 'f2dec2ae048bd4ab',
-      toolsListWireBytes: 42804,
+      expectedCatalogFingerprint: 'cf436fefd6bc4f50',
+      toolsListWireBytes: 52775,
       diagnostic: 'helper initialize identity matches target catalog profile',
     })
     expect(

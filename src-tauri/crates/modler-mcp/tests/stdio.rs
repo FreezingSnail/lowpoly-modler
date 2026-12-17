@@ -1315,6 +1315,34 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     );
     assert!(assemble_schema["properties"]["placement"]["properties"]["face"].is_object());
     assert!(assemble_schema["examples"][0]["placement"].is_object());
+    let build_assembly = tools
+        .iter()
+        .find(|tool| tool["name"] == "build_assembly")
+        .expect("compact catalog advertises build_assembly");
+    let assembly_schema = &build_assembly["inputSchema"];
+    assert_eq!(build_assembly["annotations"]["readOnlyHint"], false);
+    assert!(assembly_schema.get("$ref").is_none());
+    assert!(assembly_schema.get("oneOf").is_none());
+    assert!(assembly_schema.get("anyOf").is_none());
+    assert!(assembly_schema.get("$defs").is_none());
+    assert_eq!(
+        assembly_schema["required"],
+        json!(["baseRevision", "steps"])
+    );
+    for field in ["baseRevision", "preflight", "palette", "steps"] {
+        assert!(assembly_schema["properties"][field].is_object(), "{field}");
+    }
+    let step_schema = &assembly_schema["properties"]["steps"]["items"];
+    assert_eq!(
+        step_schema["properties"]["op"]["enum"],
+        json!(["group", "create_part", "assemble", "repeat", "style"])
+    );
+    assert_eq!(assembly_schema["properties"]["steps"]["maxItems"], json!(64));
+    assert_eq!(build_assembly["inputSchema"]["examples"][0]["preflight"], true);
+    assert_eq!(
+        build_assembly["inputSchema"]["examples"][0]["steps"][0]["op"],
+        "group"
+    );
     let style_parts = tools
         .iter()
         .find(|tool| tool["name"] == "style_parts")
@@ -1414,6 +1442,15 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
             }),
         ),
         (
+            "build_assembly",
+            json!({
+                "baseRevision": 7,
+                "steps": [
+                    { "op": "group", "groupId": "kiosk", "name": "Kiosk" }
+                ]
+            }),
+        ),
+        (
             "assemble",
             json!({
                 "baseRevision": 7,
@@ -1506,6 +1543,22 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
     assert_eq!(
         bad_targets["structuredContent"]["details"]["path"],
         "target"
+    );
+    let bad_assembly = client.call_tool(
+        "build_assembly",
+        json!({
+            "baseRevision": 7,
+            "steps": [{ "op": "unknown-op" }]
+        }),
+    );
+    assert_eq!(bad_assembly["isError"], true);
+    assert_eq!(
+        bad_assembly["structuredContent"]["code"],
+        "invalid-arguments"
+    );
+    assert_eq!(
+        bad_assembly["structuredContent"]["details"]["path"],
+        "steps[0].op"
     );
     client.finish();
 }
@@ -1733,6 +1786,174 @@ fn compact_style_parts_preserves_native_stale_locked_and_invalid_errors() {
     assert_eq!(invalid_result["structuredContent"], expected);
     assert_text_matches_structured(&invalid_result);
     invalid.finish();
+}
+
+#[test]
+fn compact_build_assembly_serves_grouped_assembly_and_preserves_native_errors() {
+    let mut success = McpClient::spawn_profile(
+        Some("transport-success.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    success.initialize();
+    let result = success.call_tool(
+        "build_assembly",
+        json!({
+            "baseRevision": 7,
+            "palette": { "case": "#556070" },
+            "steps": [
+                { "op": "group", "groupId": "kiosk", "name": "Kiosk" },
+                {
+                    "op": "create_part",
+                    "partId": "base",
+                    "primitive": "box",
+                    "dimensions": { "x": 2, "y": 0.2, "z": 1 },
+                    "position": { "x": 0, "y": 0.1, "z": 0 },
+                    "colorRef": "case"
+                }
+            ]
+        }),
+    );
+    assert_eq!(result["isError"], false);
+    assert_text_matches_structured(&result);
+    let success_fixture = fixture("apply-success-result.json");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["ok"], success_fixture["ok"]);
+    assert_eq!(structured["revision"], success_fixture["revision"]);
+    assert_eq!(structured["affected"], success_fixture["affected"]);
+    assert_eq!(structured["assembly"]["steps"], 2);
+    assert_eq!(structured["assembly"]["commands"], 3);
+    assert_eq!(
+        structured["assembly"]["declared"],
+        json!({ "partIds": ["base"], "groupIds": ["kiosk"] })
+    );
+    assert_eq!(
+        structured["assembly"]["counts"],
+        json!({ "parts": 3, "faces": 1 })
+    );
+
+    let invalid = success.call_tool(
+        "build_assembly",
+        json!({
+            "baseRevision": 7,
+            "steps": [{
+                "op": "create_part",
+                "partId": "base",
+                "primitive": "box",
+                "dimensions": { "x": 1, "y": 1, "z": 1 },
+                "placement": { "relativeTo": "later", "face": "top" }
+            }, {
+                "op": "create_part",
+                "partId": "later",
+                "primitive": "box",
+                "dimensions": { "x": 1, "y": 1, "z": 1 }
+            }]
+        }),
+    );
+    assert_eq!(invalid["isError"], true);
+    assert_eq!(invalid["structuredContent"]["code"], "invalid-arguments");
+    assert_eq!(
+        invalid["structuredContent"]["details"]["path"],
+        "steps[0].placement.relativeTo"
+    );
+    assert_eq!(
+        invalid["structuredContent"]["details"]["reason"],
+        "invalid-field"
+    );
+    assert_text_matches_structured(&invalid);
+    success.finish();
+
+    let mut locked = McpClient::spawn_profile(
+        Some("transport-style-locked.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    locked.initialize();
+    let locked_result = locked.call_tool(
+        "build_assembly",
+        json!({
+            "baseRevision": 7,
+            "steps": [{
+                "op": "create_part",
+                "partId": "base",
+                "primitive": "box",
+                "dimensions": { "x": 1, "y": 1, "z": 1 }
+            }]
+        }),
+    );
+    assert_eq!(locked_result["isError"], true);
+    assert_eq!(locked_result["structuredContent"]["code"], "invalid-batch");
+    assert_eq!(
+        locked_result["structuredContent"]["issues"][0]["code"],
+        "part-locked"
+    );
+    assert_eq!(
+        locked_result["structuredContent"]["issues"][0]["path"],
+        "steps[0].partId"
+    );
+    assert_text_matches_structured(&locked_result);
+    locked.finish();
+
+    let mut stale = McpClient::spawn_profile(
+        Some("transport-stale.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    stale.initialize();
+    let stale_result = stale.call_tool(
+        "build_assembly",
+        json!({
+            "baseRevision": 7,
+            "steps": [{ "op": "group", "groupId": "kiosk", "name": "Kiosk" }]
+        }),
+    );
+    assert_eq!(stale_result["isError"], true);
+    assert_eq!(stale_result["structuredContent"]["code"], "stale-revision");
+    assert_eq!(stale_result["structuredContent"]["path"], "baseRevision");
+    assert_text_matches_structured(&stale_result);
+    stale.finish();
+}
+
+#[test]
+fn compact_build_assembly_preflight_is_read_only_over_fixture_transport() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-build-assembly-preflight.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let request = json!({
+        "baseRevision": 7,
+        "steps": [
+            { "op": "group", "groupId": "kiosk", "name": "Kiosk" },
+            {
+                "op": "create_part",
+                "partId": "base",
+                "parentGroupId": "kiosk",
+                "primitive": "box",
+                "dimensions": { "x": 2, "y": 0.2, "z": 1 }
+            }
+        ]
+    });
+    let mut preview_request = request.clone();
+    preview_request["preflight"] = json!(true);
+    let preview = client.call_tool("build_assembly", preview_request);
+    assert_eq!(preview["isError"], false);
+    let preview_value = &preview["structuredContent"];
+    assert_eq!(preview_value["kind"], "edit-batch-preflight");
+    assert_eq!(preview_value["ok"], true);
+    assert_eq!(preview_value["planned"]["partCount"], 1);
+    assert_eq!(preview_value["planned"]["groupCount"], 1);
+    assert_eq!(preview_value["assembly"]["steps"], 2);
+    assert_eq!(preview_value["assembly"]["commands"], 3);
+    assert_text_matches_structured(&preview);
+
+    let applied = client.call_tool("build_assembly", request);
+    assert_eq!(applied["isError"], false);
+    assert_eq!(applied["structuredContent"]["revision"], 8);
+    assert_eq!(applied["structuredContent"]["assembly"]["commands"], 3);
+    assert_text_matches_structured(&applied);
+    client.finish();
 }
 
 #[test]
@@ -2395,6 +2616,7 @@ fn compact_named_workflow_runs_end_to_end_over_stdio() {
         "assemble",
         "repeat",
         "style_parts",
+        "build_assembly",
         "render_preview",
         "inspect_object",
         "review_model",
@@ -2696,6 +2918,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     assert_eq!(full_names, modler_mcp::EXPECTED_TOOL_NAMES);
     assert!(!full_names.contains(&"create_part"));
     assert!(!full_names.contains(&"repeat"));
+    assert!(!full_names.contains(&"build_assembly"));
     let full_bytes = full.lines.last().expect("full tools/list line").len();
     full.finish();
 
@@ -2706,7 +2929,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
         compact_listed["result"]["tools"].as_array().unwrap().len(),
         modler_mcp::COMPACT_TOOL_NAMES.len()
     );
-    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 20);
+    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 21);
     let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
     compact.finish();
 

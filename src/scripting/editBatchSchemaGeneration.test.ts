@@ -281,6 +281,7 @@ describe('generated MCP apply_edits schema', () => {
       'repeat',
       'assemble',
       'style_parts',
+      'build_assembly',
       'render_preview',
       'inspect_object',
       'review_model',
@@ -486,6 +487,70 @@ describe('generated MCP apply_edits schema', () => {
       partId: 'cap-1',
       placement: { relativeTo: 'building-1', face: 'top', gap: 0.25 },
     })
+
+    const buildAssembly = compact.tools.find(
+      (tool) => tool.name === 'build_assembly',
+    )!
+    expect(buildAssembly.title).toBe(
+      'Build a multi-part assembly in one atomic batch',
+    )
+    expect(buildAssembly.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    })
+    expect(buildAssembly.description.length).toBeLessThanOrEqual(420)
+    assertNoCombinators(buildAssembly.inputSchema, 'build_assembly')
+    expect(buildAssembly.inputSchema.type).toBe('object')
+    expect(buildAssembly.inputSchema.additionalProperties).toBe(false)
+    expect(buildAssembly.inputSchema.required).toEqual([
+      'baseRevision',
+      'steps',
+    ])
+    const assemblyProps = buildAssembly.inputSchema.properties as Record<
+      string,
+      any
+    >
+    for (const field of ['baseRevision', 'preflight', 'palette', 'steps']) {
+      expect(assemblyProps[field], `build_assembly missing ${field}`).toBeDefined()
+    }
+    expect(assemblyProps.palette.additionalProperties.pattern).toContain('#')
+    expect(assemblyProps.steps.minItems).toBe(1)
+    expect(assemblyProps.steps.maxItems).toBe(64)
+    expect(assemblyProps.steps.items.required).toEqual(['op'])
+    expect(assemblyProps.steps.items.properties.op.enum).toEqual([
+      'group',
+      'create_part',
+      'assemble',
+      'repeat',
+      'style',
+    ])
+    for (const field of [
+      'groupId',
+      'partId',
+      'primitive',
+      'dimensions',
+      'placement',
+      'mode',
+      'colorRef',
+      'style',
+      'materialId',
+    ]) {
+      expect(
+        assemblyProps.steps.items.properties[field],
+        `build_assembly step missing ${field}`,
+      ).toBeDefined()
+    }
+    expect(buildAssembly.inputSchema.examples).toEqual([
+      expect.objectContaining({
+        baseRevision: 0,
+        preflight: true,
+        steps: expect.arrayContaining([
+          expect.objectContaining({ op: 'group', groupId: 'kiosk' }),
+        ]),
+      }),
+    ])
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>

@@ -32,6 +32,7 @@ pub mod diagnose;
 
 mod compact_adapter;
 mod compact_assemble;
+mod compact_build_assembly;
 mod compact_create_part;
 mod compact_inspect_object;
 mod compact_repeat;
@@ -90,6 +91,8 @@ pub const INSPECT_OBJECT: &str = "inspect_object";
 pub const ASSEMBLE: &str = "assemble";
 /// Compact-profile-only styling adapter: not part of the released full catalog.
 pub const STYLE_PARTS: &str = "style_parts";
+/// Compact-profile-only multi-step assembly compiler; not part of the released full catalog.
+pub const BUILD_ASSEMBLY: &str = "build_assembly";
 /// Compact-only revision-pinned model review tool; absent from the full catalog.
 pub const REVIEW_MODEL: &str = "review_model";
 
@@ -113,7 +116,7 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
 
 /// Explicit compact catalog tool registry. Full-catalog tools keep their
 /// released order; compact-only tools are listed explicitly after them.
-pub const COMPACT_TOOL_NAMES: [&str; 20] = [
+pub const COMPACT_TOOL_NAMES: [&str; 21] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -131,6 +134,7 @@ pub const COMPACT_TOOL_NAMES: [&str; 20] = [
     REPEAT,
     ASSEMBLE,
     STYLE_PARTS,
+    BUILD_ASSEMBLY,
     RENDER_PREVIEW,
     INSPECT_OBJECT,
     REVIEW_MODEL,
@@ -187,7 +191,7 @@ pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 42_804;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 52_775;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -3488,7 +3492,7 @@ fn modeling_reference_primitives(arguments: &Map<String, Value>) -> Result<Value
             "frameRateFps": 24,
             "uv": { "origin": "upper-left", "u": "right", "v": "down" },
             "winding": "counter-clockwise as seen from outside the solid",
-            "compactTools": ["create_part", "assemble", "repeat", "style_parts", "render_preview", "inspect_object", "review_model"],
+            "compactTools": ["create_part", "assemble", "repeat", "style_parts", "build_assembly", "render_preview", "inspect_object", "review_model"],
             "advancedFallback": "apply_edits",
         },
         "primitives": primitives,
@@ -4725,6 +4729,9 @@ impl SceneServer {
             STYLE_PARTS if self.catalog_profile == CatalogProfile::Compact => {
                 Ok(self.style_parts_value(arguments).await.into())
             }
+            BUILD_ASSEMBLY if self.catalog_profile == CatalogProfile::Compact => {
+                Ok(self.build_assembly_value(arguments).await.into())
+            }
             REPEAT if self.catalog_profile == CatalogProfile::Compact => {
                 Ok(self.repeat_value(arguments).await.into())
             }
@@ -4885,6 +4892,41 @@ impl SceneServer {
                 apply_result(reported)
             }
             Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn build_assembly_value(&self, arguments: JsonObject) -> CallToolResult {
+        let plan = match compact_build_assembly::compile_build_assembly(&arguments) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return tool_argument_error_dynamic(&error.message, &error.path, &error.guidance);
+            }
+        };
+        if plan.preflight {
+            let query = plan.preflight_query();
+            let Some(query_object) = query.as_object().cloned() else {
+                unreachable!("preflight query is an object");
+            };
+            return match self.transport.inspect(Some(query_object)).await {
+                Ok(value) => {
+                    let mapped = compact_build_assembly::map_native_result(value, &plan);
+                    let reported = compact_build_assembly::with_assembly_report(mapped, &plan);
+                    compact_build_assembly::preflight_result(reported)
+                }
+                Err(error) => transport_error_result(
+                    compact_build_assembly::map_transport_error(error, &plan),
+                ),
+            };
+        }
+        match self.transport.apply(plan.batch.clone()).await {
+            Ok(value) => {
+                let mapped = compact_build_assembly::map_native_result(value, &plan);
+                let reported = compact_build_assembly::with_assembly_report(mapped, &plan);
+                apply_result(reported)
+            }
+            Err(error) => transport_error_result(
+                compact_build_assembly::map_transport_error(error, &plan),
+            ),
         }
     }
 
@@ -5362,6 +5404,14 @@ pub(crate) fn tool_error(code: &str, message: &str) -> CallToolResult {
 pub(crate) fn tool_argument_error(
     message: &str,
     path: &'static str,
+    guidance: &str,
+) -> CallToolResult {
+    tool_argument_error_dynamic(message, path, guidance)
+}
+
+pub(crate) fn tool_argument_error_dynamic(
+    message: &str,
+    path: &str,
     guidance: &str,
 ) -> CallToolResult {
     let mut value = json!({ "code": "invalid-arguments", "message": message });
@@ -6170,9 +6220,9 @@ const COMPACT_SERVER_INSTRUCTIONS: &str = "Lowpoly Modler compact. summary first
 parts/faces reads, never blanket full inspect_scene({}). summary selection has counts only; \
 resolve selected ids with full inspect_scene({}). Workflow: blockout -> silhouette -> paint \
 -> detail -> delivery. Prefer compact wrappers: create_part -> assemble \
-(placement/attach/fit/connect/mirror), repeat, style_parts, render_preview, inspect_object, \
-review_model (text-only default; includePreview:true adds same-revision preview); apply_edits \
-is advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
+(placement/attach/fit/connect/mirror), repeat, style_parts, build_assembly, render_preview, \
+inspect_object, review_model (text-only; includePreview:true adds same-revision preview); \
+apply_edits is advanced fallback. Pin edits/renders/exports to inspected revision; apply_edits never infers \
 revision, never coerces input, never retries. On stale-revision/uncertain writes reinspect and \
 recompute; never replay or reuse prior ids. Conventions: +Y up, +Z front, parent-local, XYZW \
 quaternions; scale/palette from request. Reference: get_modeling_reference topic=primitives, \
@@ -6280,6 +6330,7 @@ mod tests {
         assign_normal_map: Mutex<Option<Value>>,
         bake: Mutex<Option<Value>>,
         reply: Mutex<Option<Value>>,
+        inspect_reply: Mutex<Option<Value>>,
         render_reply: Mutex<Option<Value>>,
         render_error: Mutex<Option<SceneTransportError>>,
     }
@@ -6291,7 +6342,12 @@ mod tests {
         ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async move {
                 *self.query.lock().unwrap() = Some(query.map(Value::Object));
-                Ok(json_of(SCENE))
+                Ok(self
+                    .inspect_reply
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| json_of(SCENE)))
             })
         }
 
@@ -11153,6 +11209,7 @@ mod tests {
                 "assemble",
                 "repeat",
                 "style_parts",
+                "build_assembly",
                 "render_preview",
                 "inspect_object",
                 "review_model"
@@ -12916,6 +12973,7 @@ mod tests {
             "assemble",
             "repeat",
             "style_parts",
+            "build_assembly",
             "render_preview",
             "inspect_object",
             "review_model",
@@ -12962,6 +13020,7 @@ mod tests {
             "assemble",
             "repeat",
             "style_parts",
+            "build_assembly",
             "render_preview",
             "inspect_object",
             "review_model",
@@ -13086,18 +13145,28 @@ mod tests {
         assert_eq!(compact_tools.len(), COMPACT_TOOL_NAMES.len());
         assert_eq!(
             compact_tools.len(),
-            full_tools.len() + 7,
+            full_tools.len() + 8,
             "compact catalog keeps every full tool plus explicit compact-only additions"
         );
         assert_eq!(&names[..full_tools.len()], full_names.as_slice());
         assert_eq!(
             &names[full_tools.len()..],
-            [CREATE_PART, REPEAT, ASSEMBLE, STYLE_PARTS, RENDER_PREVIEW, INSPECT_OBJECT, REVIEW_MODEL]
+            [
+                CREATE_PART,
+                REPEAT,
+                ASSEMBLE,
+                STYLE_PARTS,
+                BUILD_ASSEMBLY,
+                RENDER_PREVIEW,
+                INSPECT_OBJECT,
+                REVIEW_MODEL
+            ]
         );
         assert_eq!(names[full_tools.len()], CREATE_PART);
         assert_eq!(names[full_tools.len() + 1], REPEAT);
         assert_eq!(names[full_tools.len() + 2], ASSEMBLE);
         assert_eq!(names[full_tools.len() + 3], STYLE_PARTS);
+        assert_eq!(names[full_tools.len() + 4], BUILD_ASSEMBLY);
         assert!(
             COMPACT_TOOLS_SCHEMA.len() < SCENE_TOOLS_SCHEMA.len() / 4,
             "compact catalog artifact must be much smaller (compact {} vs full {})",
@@ -16085,6 +16154,584 @@ mod tests {
         assert!(transport.batch.lock().unwrap().is_none());
     }
 
+    async fn dispatch_build_assembly(
+        server: &SceneServer,
+        arguments: Value,
+    ) -> CallToolResult {
+        let response = server
+            .dispatch(
+                BUILD_ASSEMBLY,
+                arguments.as_object().expect("arguments object").clone(),
+            )
+            .await
+            .unwrap();
+        complete_result(response)
+    }
+
+    fn build_assembly_grouped_request() -> Value {
+        json!({
+            "baseRevision": 7,
+            "palette": { "case": "#556070", "trim": "#2d3138" },
+            "steps": [
+                { "op": "group", "groupId": "kiosk", "name": "Kiosk" },
+                {
+                    "op": "create_part",
+                    "partId": "base",
+                    "parentGroupId": "kiosk",
+                    "primitive": "box",
+                    "dimensions": { "x": 2, "y": 0.2, "z": 1 },
+                    "position": { "x": 0, "y": 0.1, "z": 0 },
+                    "colorRef": "case"
+                },
+                {
+                    "op": "create_part",
+                    "partId": "case",
+                    "parentGroupId": "kiosk",
+                    "primitive": "box",
+                    "dimensions": { "x": 1.8, "y": 1, "z": 0.8 },
+                    "placement": { "relativeTo": "base", "face": "top" },
+                    "colorRef": "case"
+                },
+                {
+                    "op": "style",
+                    "style": "color",
+                    "partIds": ["base", "case"],
+                    "colorRef": "case"
+                },
+                {
+                    "op": "style",
+                    "style": "material",
+                    "materialAction": "create",
+                    "materialId": "mat-trim",
+                    "materialName": "Trim",
+                    "color": "#2d3138",
+                    "partIds": ["case"]
+                },
+                {
+                    "op": "style",
+                    "style": "material",
+                    "materialAction": "reuse",
+                    "materialId": "mat-trim",
+                    "partIds": ["base"]
+                },
+                {
+                    "op": "create_part",
+                    "partId": "detail",
+                    "parentGroupId": "kiosk",
+                    "primitive": "box",
+                    "dimensions": { "x": 0.2, "y": 0.2, "z": 0.2 },
+                    "position": { "x": 0.6, "y": 0.6, "z": 0 },
+                    "colorRef": "trim"
+                },
+                {
+                    "op": "repeat",
+                    "kind": "mirror",
+                    "partId": "detail",
+                    "axis": "x",
+                    "idPrefix": "mir"
+                }
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn compact_build_assembly_compiles_grouped_assembly_to_exact_native_batch() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = dispatch_build_assembly(&server, build_assembly_grouped_request()).await;
+        assert_eq!(result.is_error, Some(false));
+        let expected = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "includeCompactResult": true,
+            "commands": [
+                { "type": "create-group", "groupId": "kiosk", "name": "Kiosk" },
+                {
+                    "type": "add-part",
+                    "primitive": "box",
+                    "position": { "x": 0.0, "y": 0.1, "z": 0.0 },
+                    "partId": "base",
+                    "baseColor": [85, 96, 112, 255],
+                    "parentGroupId": "kiosk"
+                },
+                {
+                    "type": "set-dimensions",
+                    "partId": "base",
+                    "dimensions": { "x": 2.0, "y": 0.2, "z": 1.0 }
+                },
+                {
+                    "type": "add-part",
+                    "primitive": "box",
+                    "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "partId": "case",
+                    "baseColor": [85, 96, 112, 255],
+                    "parentGroupId": "kiosk"
+                },
+                {
+                    "type": "set-dimensions",
+                    "partId": "case",
+                    "dimensions": { "x": 1.8, "y": 1.0, "z": 0.8 }
+                },
+                {
+                    "type": "place-on-face",
+                    "nodeId": "case",
+                    "faceRef": { "partId": "base", "name": "top" }
+                },
+                {
+                    "type": "align-parts",
+                    "partIds": ["case", "base"],
+                    "anchorId": "base",
+                    "axis": "x"
+                },
+                {
+                    "type": "align-parts",
+                    "partIds": ["case", "base"],
+                    "anchorId": "base",
+                    "axis": "z"
+                },
+                { "type": "set-part", "partId": "base", "baseColor": [85, 96, 112, 255] },
+                { "type": "set-part", "partId": "case", "baseColor": [85, 96, 112, 255] },
+                {
+                    "type": "create-material",
+                    "materialId": "mat-trim",
+                    "name": "Trim",
+                    "color": [45, 49, 56, 255]
+                },
+                {
+                    "type": "assign-material",
+                    "selector": { "partId": "case" },
+                    "materialId": "mat-trim"
+                },
+                {
+                    "type": "assign-material",
+                    "selector": { "partId": "base" },
+                    "materialId": "mat-trim"
+                },
+                {
+                    "type": "add-part",
+                    "primitive": "box",
+                    "position": { "x": 0.6, "y": 0.6, "z": 0.0 },
+                    "partId": "detail",
+                    "baseColor": [45, 49, 56, 255],
+                    "parentGroupId": "kiosk"
+                },
+                {
+                    "type": "set-dimensions",
+                    "partId": "detail",
+                    "dimensions": { "x": 0.2, "y": 0.2, "z": 0.2 }
+                },
+                {
+                    "type": "duplicate-part",
+                    "partId": "detail",
+                    "newPartId": "mir-detail",
+                    "mirrorAxis": "x"
+                }
+            ]
+        });
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&expected),
+            "ordered steps expand to the exact equivalent DSL batch"
+        );
+        let structured_value = structured(&result);
+        assert_eq!(structured_value["assembly"]["steps"], 8);
+        assert_eq!(structured_value["assembly"]["commands"], 16);
+        assert_eq!(
+            structured_value["assembly"]["declared"],
+            json!({
+                "partIds": ["base", "case", "detail"],
+                "groupIds": ["kiosk"],
+                "materialIds": ["mat-trim"]
+            })
+        );
+        assert_eq!(
+            structured_value["assembly"]["counts"],
+            json!({ "parts": 3, "faces": 1 })
+        );
+
+        // The pure compiler emits the same batch as the transport received.
+        let direct = compact_build_assembly::compile_build_assembly(
+            build_assembly_grouped_request().as_object().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(direct.batch, expected);
+        assert_eq!(direct.command_count(), 16);
+        assert_eq!(direct.step_count(), 8);
+    }
+
+    #[tokio::test]
+    async fn compact_build_assembly_preflight_is_read_only_and_maps_paths() {
+        let transport = Arc::new(RecordingTransport::default());
+        let preflight = json!({
+            "kind": "edit-batch-preflight",
+            "ok": true,
+            "complete": true,
+            "revision": 7,
+            "commandCount": 3,
+            "limits": { "maxCommands": 64 },
+            "before": { "partCount": 0, "groupCount": 0 },
+            "planned": { "partCount": 1, "groupCount": 1 },
+            "expansion": { "generatedParts": 0, "generatedFaces": 0, "generatedVertices": 0, "work": 0 },
+            "modifierWork": 0,
+            "affected": { "partCount": 1, "faceCount": 6, "groupCount": 1 }
+        });
+        *transport.inspect_reply.lock().unwrap() = Some(preflight.clone());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let request = json!({
+            "baseRevision": 7,
+            "preflight": true,
+            "steps": [
+                { "op": "group", "groupId": "kiosk", "name": "Kiosk" },
+                {
+                    "op": "create_part",
+                    "partId": "base",
+                    "parentGroupId": "kiosk",
+                    "primitive": "box",
+                    "dimensions": { "x": 2, "y": 0.2, "z": 1 }
+                }
+            ]
+        });
+        let result = dispatch_build_assembly(&server, request.clone()).await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(transport.batch.lock().unwrap().is_none(), "preflight never applies");
+        let query = transport.query.lock().unwrap().clone().flatten().unwrap();
+        assert_eq!(query["kind"], "edit-batch-preflight");
+        assert_eq!(query["baseRevision"], 7);
+        assert!(query.get("dslVersion").is_none());
+        assert_eq!(query["commands"].as_array().unwrap().len(), 3);
+        assert_eq!(query["commands"][0]["type"], "create-group");
+        let structured_value = structured(&result);
+        assert_eq!(structured_value["ok"], true);
+        assert_eq!(structured_value["planned"]["partCount"], 1);
+        assert_eq!(structured_value["assembly"]["steps"], 2);
+        assert_eq!(structured_value["assembly"]["commands"], 3);
+        assert_eq!(
+            structured_value["assembly"]["declared"],
+            json!({ "partIds": ["base"], "groupIds": ["kiosk"] })
+        );
+
+        // A failing native preflight maps its command issue path back to the step.
+        let rejected = json!({
+            "kind": "edit-batch-preflight",
+            "ok": false,
+            "complete": false,
+            "code": "invalid-batch",
+            "revision": 7,
+            "commandCount": 3,
+            "issues": [{
+                "code": "part-locked",
+                "path": "commands[2].partId",
+                "commandIndex": 2,
+                "field": "partId",
+                "message": "part \"base\" is locked"
+            }]
+        });
+        *transport.inspect_reply.lock().unwrap() = Some(rejected);
+        *transport.query.lock().unwrap() = None;
+        let result = dispatch_build_assembly(&server, request.clone()).await;
+        assert_eq!(result.is_error, Some(true));
+        assert!(transport.batch.lock().unwrap().is_none(), "failed preflight never applies");
+        let structured_value = structured(&result);
+        assert_eq!(structured_value["code"], "invalid-batch");
+        assert_eq!(structured_value["issues"][0]["path"], "steps[1].partId");
+        assert_eq!(structured_value["issues"][0]["commandIndex"], 2);
+    }
+
+    #[tokio::test]
+    async fn compact_build_assembly_maps_native_lock_and_stale_results_to_steps() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let request = json!({
+            "baseRevision": 7,
+            "steps": [
+                {
+                    "op": "create_part",
+                    "partId": "base",
+                    "primitive": "box",
+                    "dimensions": { "x": 2, "y": 0.2, "z": 1 }
+                }
+            ]
+        });
+        *transport.reply.lock().unwrap() = Some(json!({
+            "ok": false,
+            "code": "invalid-batch",
+            "revision": 7,
+            "issues": [{
+                "code": "part-locked",
+                "path": "commands[1].partId",
+                "commandIndex": 1,
+                "field": "partId",
+                "message": "part \"base\" is locked"
+            }]
+        }));
+        let locked = dispatch_build_assembly(&server, request.clone()).await;
+        assert_eq!(locked.is_error, Some(true));
+        let locked_value = structured(&locked);
+        assert_eq!(locked_value["code"], "invalid-batch");
+        assert_eq!(locked_value["issues"][0]["code"], "part-locked");
+        assert_eq!(locked_value["issues"][0]["path"], "steps[0].partId");
+        assert!(locked_value.get("assembly").is_none());
+
+        *transport.reply.lock().unwrap() = Some(json_of(STALE));
+        let stale = dispatch_build_assembly(&server, request).await;
+        assert_eq!(stale.is_error, Some(true));
+        let stale_value = structured(&stale);
+        assert_eq!(stale_value["code"], "stale-revision");
+        assert_eq!(stale_value["revision"], 9);
+        assert_eq!(stale_value["path"], "baseRevision");
+        assert!(stale_value["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("inspect_scene"));
+    }
+
+    #[tokio::test]
+    async fn compact_build_assembly_rejects_invalid_steps_with_step_indexed_guidance() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let mut many_commands = Vec::new();
+        for index in 0..33 {
+            many_commands.push(json!({
+                "op": "create_part",
+                "partId": format!("p{index}"),
+                "primitive": "box",
+                "dimensions": { "x": 1, "y": 1, "z": 1 }
+            }));
+        }
+        let mut many_steps = Vec::new();
+        for index in 0..65 {
+            many_steps.push(json!({
+                "op": "group",
+                "groupId": format!("g{index}"),
+                "name": format!("G {index}")
+            }));
+        }
+        let cases = [
+            (
+                json!({ "baseRevision": 7, "commands": [] }),
+                "commands",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{ "op": "apply_edits" }]
+                }),
+                "steps[0].op",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{ "op": "group", "groupId": "g", "name": "G", "commands": [] }]
+                }),
+                "steps[0].commands",
+            ),
+            (
+                json!({ "baseRevision": 7, "steps": [{ "op": "weld" }] }),
+                "steps[0].op",
+            ),
+            (
+                json!({ "baseRevision": 7, "steps": [42] }),
+                "steps[0]",
+            ),
+            (
+                json!({ "baseRevision": 7, "steps": [{}] }),
+                "steps[0].op",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{
+                        "op": "create_part",
+                        "partId": "base",
+                        "primitive": "box",
+                        "dimensions": { "x": 1, "y": 1, "z": 1 },
+                        "placement": { "relativeTo": "case", "face": "top" }
+                    }, {
+                        "op": "create_part",
+                        "partId": "case",
+                        "primitive": "box",
+                        "dimensions": { "x": 1, "y": 1, "z": 1 }
+                    }]
+                }),
+                "steps[0].placement.relativeTo",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [
+                        {
+                            "op": "style",
+                            "style": "material",
+                            "materialId": "mat-trim",
+                            "partIds": ["base"]
+                        },
+                        {
+                            "op": "style",
+                            "style": "material",
+                            "materialAction": "create",
+                            "materialId": "mat-trim",
+                            "materialName": "Trim",
+                            "color": "#2d3138",
+                            "partIds": ["base"]
+                        }
+                    ]
+                }),
+                "steps[0].materialId",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [
+                        {
+                            "op": "create_part",
+                            "partId": "dup",
+                            "primitive": "box",
+                            "dimensions": { "x": 1, "y": 1, "z": 1 }
+                        },
+                        {
+                            "op": "create_part",
+                            "partId": "dup",
+                            "primitive": "box",
+                            "dimensions": { "x": 1, "y": 1, "z": 1 }
+                        }
+                    ]
+                }),
+                "steps[1].partId",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "palette": { "case": "#556070" },
+                    "steps": [{
+                        "op": "create_part",
+                        "partId": "base",
+                        "primitive": "box",
+                        "dimensions": { "x": 1, "y": 1, "z": 1 },
+                        "color": "#ffffff",
+                        "colorRef": "case"
+                    }]
+                }),
+                "steps[0].colorRef",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "palette": { "case": "#556070" },
+                    "steps": [{
+                        "op": "create_part",
+                        "partId": "base",
+                        "primitive": "box",
+                        "dimensions": { "x": 1, "y": 1, "z": 1 },
+                        "colorRef": "missing"
+                    }]
+                }),
+                "steps[0].colorRef",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{
+                        "op": "create_part",
+                        "partId": "base",
+                        "primitive": "box",
+                        "dimensions": { "x": 1, "y": 1, "z": 1 },
+                        "placement": { "relativeTo": "base", "face": "top" }
+                    }]
+                }),
+                "steps[0].placement.relativeTo",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{
+                        "op": "create_part",
+                        "partId": "base",
+                        "primitive": "not-a-shape",
+                        "dimensions": { "x": 1, "y": 1, "z": 1 }
+                    }]
+                }),
+                "steps[0].primitive",
+            ),
+            (
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{
+                        "op": "group",
+                        "baseRevision": 7,
+                        "groupId": "g",
+                        "name": "G"
+                    }]
+                }),
+                "steps[0].baseRevision",
+            ),
+            (
+                json!({ "baseRevision": 7, "steps": many_commands }),
+                "steps[32]",
+            ),
+            (
+                json!({ "baseRevision": 7, "steps": many_steps }),
+                "steps",
+            ),
+        ];
+        for (arguments, expected_path) in cases {
+            let result = dispatch_build_assembly(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            let value = structured(&result);
+            assert_eq!(value["code"], "invalid-arguments", "{arguments}");
+            assert_eq!(
+                value["details"]["path"], expected_path,
+                "{arguments}: {value}"
+            );
+            let guidance = value["details"]["guidance"]
+                .as_str()
+                .expect("invalid argument carries fixed guidance");
+            assert!(!guidance.is_empty(), "{arguments}");
+        }
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "pre-apply validation rejections never forward a batch"
+        );
+
+        // Exactly 64 expanded commands still compile (inclusive ceiling).
+        let mut boundary = Vec::new();
+        for index in 0..32 {
+            boundary.push(json!({
+                "op": "create_part",
+                "partId": format!("p{index}"),
+                "primitive": "box",
+                "dimensions": { "x": 1, "y": 1, "z": 1 }
+            }));
+        }
+        let plan = compact_build_assembly::compile_build_assembly(
+            json!({ "baseRevision": 7, "steps": boundary })
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plan.command_count(), 64);
+    }
+
+    #[tokio::test]
+    async fn compact_build_assembly_is_hidden_from_full_profile() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Full);
+        let error = server
+            .dispatch(
+                BUILD_ASSEMBLY,
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{ "op": "group", "groupId": "g", "name": "G" }]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("unknown tool"));
+        assert!(transport.batch.lock().unwrap().is_none());
+    }
+
     fn workflow_fixture(name: &str) -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures")
@@ -16385,20 +17032,22 @@ mod tests {
         assert_eq!(structured(&summary)["revision"], 7);
         let mut revision = structured(&summary)["revision"].as_u64().unwrap();
 
-        // Advanced fallback: compact tools have no group creator.
+        // build_assembly: named group plus ordered atomic steps.
         transport.push_apply(apply_success(revision + 1, json!({"groupIds": ["group-root"]})));
         let group = workflow_call(
             &server,
-            APPLY_EDITS,
+            BUILD_ASSEMBLY,
             json!({
-                "dslVersion": 1,
                 "baseRevision": revision,
-                "label": "Create root group",
-                "commands": [{ "type": "create-group", "groupId": "group-root", "name": "Root" }],
+                "steps": [
+                    { "op": "group", "groupId": "group-root", "name": "Root" }
+                ],
             }),
         )
         .await;
         assert_eq!(group.is_error, Some(false));
+        assert_eq!(structured(&group)["assembly"]["steps"], 1);
+        assert_eq!(structured(&group)["assembly"]["commands"], 1);
         revision = structured(&group)["revision"].as_u64().unwrap();
         assert_eq!(revision, 8);
 
@@ -16906,7 +17555,16 @@ mod tests {
         // Legacy full catalog does not advertise or dispatch compact-only adapters.
         let listed = server.get_info();
         assert!(listed.capabilities.tools.is_some());
-        for name in [CREATE_PART, ASSEMBLE, REPEAT, STYLE_PARTS, RENDER_PREVIEW, INSPECT_OBJECT, REVIEW_MODEL] {
+        for name in [
+            CREATE_PART,
+            ASSEMBLE,
+            REPEAT,
+            STYLE_PARTS,
+            BUILD_ASSEMBLY,
+            RENDER_PREVIEW,
+            INSPECT_OBJECT,
+            REVIEW_MODEL,
+        ] {
             let error = server
                 .dispatch(
                     name,

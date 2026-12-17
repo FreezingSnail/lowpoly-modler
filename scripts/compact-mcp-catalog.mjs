@@ -502,6 +502,219 @@ function stylePartsSchema() {
   }
 }
 
+function buildAssemblySchema(primitiveKinds) {
+  const stableId = string({
+    maxLength: 128,
+    pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+  })
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['baseRevision', 'steps'],
+    properties: {
+      baseRevision: int({
+        description: 'Revision from inspect_scene; stale pins reject unchanged.',
+      }),
+      preflight: {
+        type: 'boolean',
+        description:
+          'true plans the expanded batch through the read-only native edit-batch-preflight query and never applies; false/omitted applies once.',
+      },
+      palette: {
+        type: 'object',
+        minProperties: 1,
+        maxProperties: 32,
+        additionalProperties: colorValue(
+          'Named shared colour: hex string or [r,g,b,a] integers 0-255.',
+        ),
+        description:
+          'Optional stable-id aliases for shared colours referenced by step colorRef.',
+      },
+      steps: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 64,
+        description:
+          'Ordered explicit steps (1-64), expanded into one native batch of at most 64 commands. Rejects nested batches, duplicate ids, forward references and ambiguous color overrides before forwarding.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['op'],
+          properties: {
+            op: {
+              type: 'string',
+              enum: ['group', 'create_part', 'assemble', 'repeat', 'style'],
+              description:
+                'group (create-group), create_part, assemble (placement/attach/fit/connect/mirror), repeat (row/ring/mirror), or style (style_parts).',
+            },
+            groupId: string({
+              maxLength: 512,
+              description: 'group: new stable group id.',
+            }),
+            name: string({
+              maxLength: 120,
+              description: 'group: nonblank display name; assemble/repeat mirror optional name.',
+            }),
+            parentGroupId: string({
+              maxLength: 512,
+              description: 'group/create_part/assemble/connect parent group id (existing or earlier step).',
+            }),
+            partId: string({
+              maxLength: 512,
+              description: 'Stable new id (create_part/connect) or existing part id (assemble/fit/mirror, repeat).',
+            }),
+            primitive: {
+              type: 'string',
+              enum: primitiveKinds,
+              description:
+                'create_part: native primitive kind; assemble connect: box or cylinder only.',
+            },
+            dimensions: {
+              type: 'object',
+              additionalProperties: false,
+              minProperties: 1,
+              properties: {
+                x: { type: 'number', exclusiveMinimum: 0 },
+                y: { type: 'number', exclusiveMinimum: 0 },
+                z: { type: 'number', exclusiveMinimum: 0 },
+              },
+            },
+            position: vec3('create_part: parent-local pivot position in meters.'),
+            rotationDegrees: vec3('create_part: Euler angles in degrees; requires rotationOrder.'),
+            rotationOrder: {
+              type: 'string',
+              enum: ['XYZ', 'XZY', 'YXZ', 'YZX', 'ZXY', 'ZYX'],
+            },
+            color: colorValue(
+              'Solid colour as hex or [r,g,b,a]; cannot be combined with colorRef.',
+            ),
+            colorRef: stableId,
+            placement: placementSchema(),
+            mode: {
+              type: 'string',
+              enum: ['placement', 'attach', 'fit', 'connect', 'mirror'],
+            },
+            nodeId: string({
+              maxLength: 512,
+              description: 'assemble attach: existing part or group id.',
+            }),
+            offset: vec3('assemble attach: optional parent-local pivot offset.'),
+            preserveWorld: { type: 'boolean' },
+            from: vec3('assemble fit/connect: world start endpoint.'),
+            to: vec3('assemble fit/connect: world end endpoint.'),
+            axis: {
+              type: 'string',
+              enum: ['x', 'y', 'z', '-x', '-y', '-z', 'horizontal', 'vertical'],
+            },
+            size: number({ exclusiveMinimum: 0 }),
+            segments: { type: 'integer', enum: [8, 16, 32] },
+            idPrefix: stableId,
+            kind: { type: 'string', enum: ['linear', 'radial', 'mirror'] },
+            count: int({ minimum: 1, maximum: 256 }),
+            includeSource: { type: 'boolean' },
+            pivot: vec3('repeat radial: parent-local rotation centre.'),
+            sweepDegrees: number({ minimum: -360, maximum: 360 }),
+            phaseDegrees: number(),
+            alignRotation: { type: 'boolean' },
+            style: {
+              type: 'string',
+              enum: [
+                'color',
+                'material',
+                'gradient',
+                'stripes',
+                'pattern',
+                'panels',
+                'detail',
+              ],
+            },
+            partIds: stringList({ minItems: 1, maxItems: 32 }),
+            includeDescendants: { type: 'boolean' },
+            faceIds: stringList({ minItems: 1, maxItems: 32 }),
+            faceRefs: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 32,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['partId', 'name'],
+                properties: {
+                  partId: string(),
+                  name: string({ maxLength: 128 }),
+                },
+              },
+            },
+            palette: {
+              type: 'array',
+              minItems: 2,
+              maxItems: 32,
+              items: colorValue('Style paint palette entry.'),
+            },
+            direction: vec3('style gradient/stripes: paint axis.'),
+            period: number({ exclusiveMinimum: 0, maximum: 1 }),
+            phase: number({ minimum: 0, exclusiveMaximum: 1 }),
+            pattern: {
+              type: 'string',
+              enum: ['window-grid', 'vent', 'grille', 'hazard-bands', 'dotted-lights'],
+            },
+            columns: int({ minimum: 1, maximum: 64 }),
+            rows: int({ minimum: 1, maximum: 64 }),
+            pitch: int({ minimum: 1, maximum: 1024 }),
+            width: int({ minimum: 1, maximum: 1024 }),
+            border: { type: 'boolean' },
+            cross: { type: 'boolean' },
+            materialId: string({
+              maxLength: 512,
+              description: 'style material: stable id for create or stored id for reuse/update.',
+            }),
+            materialName: string({ maxLength: 120 }),
+            materialAction: { type: 'string', enum: ['reuse', 'create', 'update'] },
+            preset: {
+              type: 'string',
+              enum: ['vent', 'access-cover', 'machinery', 'conduit'],
+            },
+            outputGroupId: stableId,
+            seed: int({ maximum: 4294967295 }),
+            density: number({ minimum: 0, maximum: 4096 }),
+            maxCount: int({ minimum: 1, maximum: 256 }),
+            scale: number({ exclusiveMinimum: 0, maximum: 1000 }),
+            clearance: number({ minimum: 0 }),
+          },
+        },
+      },
+    },
+    examples: [
+      {
+        baseRevision: 0,
+        preflight: true,
+        palette: { case: '#556070' },
+        steps: [
+          { op: 'group', groupId: 'kiosk', name: 'Kiosk' },
+          {
+            op: 'create_part',
+            partId: 'base',
+            parentGroupId: 'kiosk',
+            primitive: 'box',
+            dimensions: { x: 2, y: 0.2, z: 1 },
+            position: { x: 0, y: 0.1, z: 0 },
+            colorRef: 'case',
+          },
+          {
+            op: 'create_part',
+            partId: 'case',
+            parentGroupId: 'kiosk',
+            primitive: 'box',
+            dimensions: { x: 1.8, y: 1, z: 0.8 },
+            placement: { relativeTo: 'base', face: 'top' },
+            colorRef: 'case',
+          },
+        ],
+      },
+    ],
+  }
+}
+
 function compactOnlyToolSchemas(primitiveKinds) {
   return {
     create_part: {
@@ -644,6 +857,18 @@ function compactOnlyToolSchemas(primitiveKinds) {
         openWorldHint: false,
       },
       inputSchema: stylePartsSchema(),
+    },
+    build_assembly: {
+      title: 'Build a multi-part assembly in one atomic batch',
+      description:
+        'Compile ordered explicit steps (group, create_part, assemble, repeat, style) with optional shared palette/material resolution into one revision-pinned native batch of at most 64 commands. Preflight is read-only through the native planner; apply commits once with native locks/Undo. Rejects duplicate ids, forward references, ambiguous color overrides and nested batches with step-indexed guidance.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: buildAssemblySchema(primitiveKinds),
     },
   }
 }
