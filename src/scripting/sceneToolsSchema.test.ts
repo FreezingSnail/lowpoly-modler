@@ -718,6 +718,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/lightingQuery',
       '#/$defs/bulkEditPreviewQuery',
       '#/$defs/editBatchPreflightQuery',
+      '#/$defs/weldPreviewQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -1280,6 +1281,30 @@ describe('MCP scene tool schema', () => {
     expect(inspect.inputSchema.description).toContain(
       'primitive-segments-preview',
     )
+    const weldPreviewQuery = object(definitions.weldPreviewQuery)
+    expect(weldPreviewQuery.required).toEqual([
+      'kind',
+      'baseRevision',
+      'command',
+    ])
+    expect(weldPreviewQuery.additionalProperties).toBe(false)
+    expect(object(object(weldPreviewQuery.properties).kind).const).toBe(
+      'weld-preview',
+    )
+    expect(object(object(weldPreviewQuery.properties).command)).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'partIds', 'destinationId'],
+    })
+    expect(
+      object(
+        object(object(weldPreviewQuery.properties).command).properties,
+      ).type,
+    ).toMatchObject({ const: 'weld-parts' })
+    expect(weldPreviewQuery.description).toContain('blockers')
+    expect(weldPreviewQuery.description).toContain('worker-unavailable')
+    expect(inspect.description).toContain('weld-preview')
+    expect(inspect.inputSchema.description).toContain('weld-preview')
     expect(MAX_GEOMETRY_CANDIDATES).toBe(64)
     expect(MAX_GEOMETRY_PAGE_BYTES).toBe(4000)
     expect(MAX_GEOMETRY_PAIR_CHECKS).toBe(100_000)

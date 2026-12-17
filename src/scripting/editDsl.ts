@@ -6175,6 +6175,152 @@ export type EditBatchPreflightResult =
   | EditBatchPreflightFailure
 
 /**
+ * Maximum ids echoed per id list in one weld-preview impact. Counts remain
+ * exact when a list is capped and `idListsTruncated` flags the cap.
+ */
+export const MAX_WELD_PREVIEW_IDS = 64
+
+/**
+ * Read-only weld consequence preview for one `weld-parts` command pinned to
+ * the inspected revision. Runs the same asynchronous desktop worker candidate
+ * path as `apply_edits` (including the same selection, lock, visibility,
+ * keyed, solid, exterior and paint-bake checks), then discards the candidate
+ * after measuring removed/retained part and texture ids, geometry counts,
+ * paint mapping counts, face material assignment changes, relief conflicts and
+ * affected animation. A blocked preview returns the exact native planner
+ * issue codes and omits the impact predictions; it never clears relief, keys or
+ * any other authored data. Applying still requires a separate explicit
+ * `apply_edits` request with full validation; the preview never mutates the
+ * document, revision, selection, history, caches or dirty state.
+ */
+export interface WeldPreviewQuery {
+  kind: 'weld-preview'
+  /** Revision the command intends to apply to. Must equal the current revision. */
+  baseRevision: ProjectRevision
+  /** One canonical weld-parts command, validated and planned exactly as apply. */
+  command: WeldPartsCommand
+}
+
+/** Geometry counts before (all selected inputs) and after (destination). */
+export interface WeldPreviewGeometryCounts {
+  partCount: number
+  faceCount: number
+  /** Fan-equivalent count: sum of max(0, face vertexCount - 2). */
+  triangleCount: number
+  vertexCount: number
+}
+
+/** Measured geometry impact of one successful weld candidate. */
+export interface WeldPreviewGeometryImpact {
+  before: WeldPreviewGeometryCounts
+  after: WeldPreviewGeometryCounts
+  /** after minus before for each count. */
+  faceDelta: number
+  triangleDelta: number
+  vertexDelta: number
+}
+
+/** Paint mapping counts on the candidate destination mesh. */
+export interface WeldPreviewPaintImpact {
+  /** Destination faces left as solid base-colour faces. */
+  solidFaceCount: number
+  /** Destination faces mapped directly to an existing source texture. */
+  textureFaceCount: number
+  /** Destination faces baked onto a new generated sheet. */
+  bakedFaceCount: number
+}
+
+/** Face material assignment changes across the affected source faces. */
+export interface WeldPreviewMaterialImpact {
+  beforeAssignedFaceCount: number
+  afterAssignedFaceCount: number
+  /** Unique sorted material ids assigned on selected source faces. */
+  beforeMaterialIds: string[]
+  /** Unique sorted material ids assigned on candidate destination faces. */
+  afterMaterialIds: string[]
+  /** Sorted ids removed from affected faces (before not after). */
+  removedMaterialIds: string[]
+  /** Sorted ids added to affected faces (after not before). */
+  addedMaterialIds: string[]
+  /** Project material record counts; weld never creates or deletes records. */
+  materialRecordCountBefore: number
+  materialRecordCountAfter: number
+}
+
+/** Relief conflict and preservation facts for the candidate. */
+export interface WeldPreviewReliefImpact {
+  /** Source textures with relief that would block a bake (empty when ready). */
+  conflictingTextureIds: string[]
+  /** Normal-mapped textures retained by the candidate without reprojection. */
+  retainedNormalMapTextureIds: string[]
+}
+
+/** Animation inventory: affected tracks/keys stay zero on a ready preview. */
+export interface WeldPreviewAnimationImpact {
+  affectedClipIds: string[]
+  affectedClipCount: number
+  affectedTrackCount: number
+  affectedKeyCount: number
+  /** Clip, track and key counts preserved byte-for-byte by the candidate. */
+  preservedClipCount: number
+  preservedTrackCount: number
+  preservedKeyCount: number
+}
+
+/** Bounded measured consequences of a ready weld candidate. */
+export interface WeldPreviewImpact {
+  destinationId: string
+  /** Selected inputs kept (the destination). */
+  retainedPartIds: string[]
+  /** Selected inputs consumed into the destination. */
+  removedPartIds: string[]
+  retainedPartCount: number
+  removedPartCount: number
+  /** New candidate texture ids (for example a baked sheet). */
+  addedTextureIds: string[]
+  /** Source texture ids pruned because no surviving face references them. */
+  removedTextureIds: string[]
+  /** Source texture ids still present in the candidate. */
+  retainedTextureIds: string[]
+  /** True when any bounded id list was capped at MAX_WELD_PREVIEW_IDS. */
+  idListsTruncated: boolean
+  geometry: WeldPreviewGeometryImpact
+  paint: WeldPreviewPaintImpact
+  materials: WeldPreviewMaterialImpact
+  relief: WeldPreviewReliefImpact
+  animation: WeldPreviewAnimationImpact
+}
+
+/** Ready weld preview with measured, discardable candidate impact. */
+export interface WeldPreviewSuccess {
+  kind: 'weld-preview'
+  ok: true
+  status: 'ready'
+  /** Current committed revision the query was pinned to. */
+  revision: ProjectRevision
+  baseRevision: ProjectRevision
+  command: WeldPartsCommand
+  impact: WeldPreviewImpact
+}
+
+/**
+ * Blocked weld preview. `blockers` reuse native planner/worker issue codes
+ * and paths; impact predictions are intentionally absent.
+ */
+export interface WeldPreviewFailure {
+  kind: 'weld-preview'
+  ok: false
+  status: 'blocked'
+  code: EditBatchFailureCode
+  revision: ProjectRevision
+  baseRevision: ProjectRevision
+  blockers: EditDslIssue[]
+}
+
+/** Result of a weld-preview query. */
+export type WeldPreviewResult = WeldPreviewSuccess | WeldPreviewFailure
+
+/**
  * Read-only primitive-segments preview for one scope. Scope, paging and
  * batched traversal mirror `simplify-preview`: by default at most
  * {@link MAX_PRIMITIVE_SEGMENTS_PREVIEW_PARTS} scoped parts, else
@@ -6629,6 +6775,7 @@ export type SceneInspectionQuery =
   | SocketFitQuery
   | BulkEditPreviewQuery
   | EditBatchPreflightQuery
+  | WeldPreviewQuery
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
@@ -7319,6 +7466,7 @@ export type SceneInspectionQueryResult =
   | SocketFitPreviewResult
   | BulkEditPreviewResult
   | EditBatchPreflightResult
+  | WeldPreviewResult
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
   | ClipsInspectionResult
@@ -7350,6 +7498,7 @@ export type InspectionErrorCode =
   | 'primitive-segments-scope-too-large'
   | 'part-scope-too-large'
   | 'pack-scope-too-large'
+  | 'worker-unavailable'
 
 /** Machine-readable inspection failure payload. */
 export interface InspectionFailure {
@@ -23785,6 +23934,52 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'weld-preview': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'baseRevision', 'command'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('baseRevision' in value)) {
+        issues.push(
+          inspectionQueryIssue(
+            'baseRevision',
+            'baseRevision',
+            'missing baseRevision',
+          ),
+        )
+      } else if (!isRevision(value.baseRevision)) {
+        issues.push(
+          inspectionQueryIssue(
+            'baseRevision',
+            'baseRevision',
+            'expected a non-negative safe integer revision',
+          ),
+        )
+      }
+      if (!('command' in value)) {
+        issues.push(
+          inspectionQueryIssue('command', 'command', 'missing command'),
+        )
+      } else if (!isRecord(value.command)) {
+        issues.push(
+          inspectionQueryIssue(
+            'command',
+            'command',
+            'expected a weld-parts command object',
+          ),
+        )
+      }
+      // Command shape stays deferred to the native preview/planner so a
+      // rejected command reports the same issue codes and paths as apply.
+      return issues
+    }
     case 'edit-batch-preflight': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'baseRevision', 'commands', 'chunks'].includes(field)) {
@@ -24763,6 +24958,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'offset',
   ],
   'edit-batch-preflight': ['kind', 'baseRevision', 'commands'],
+  'weld-preview': ['kind', 'baseRevision', 'command'],
   'bulk-edit-preview': ['kind', 'scope'],
   'primitive-segments-preview': [
     'kind',
@@ -24795,6 +24991,8 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   'maxSurfaces',
   'limit',
   'partIds',
+  'destinationId',
+  'command',
   'scope',
   'nameFilter',
   'value',

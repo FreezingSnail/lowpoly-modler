@@ -29,6 +29,10 @@ import type {
   EditBatchEnvelope,
   EditBatchPreflightQuery,
   EditBatchPreflightResult,
+  WeldPartsCommand,
+  WeldPreviewImpact,
+  WeldPreviewQuery,
+  WeldPreviewResult,
   EditBatchRequest,
   EditBatchResult,
   EditBatchTransactionRequest,
@@ -114,6 +118,7 @@ import {
   MAX_COMPACT_RESULT_IDS_PER_LIST,
   MAX_DELETE_GROUP_PREVIEW_LOCKS,
   MAX_BULK_EDIT_PREVIEW_IDS,
+  MAX_WELD_PREVIEW_IDS,
   MAX_ANIMATE_KEYS_PER_COMMAND,
   MAX_ANIMATE_MOTION_KEYS,
   MAX_ANIMATE_ROTATION_KEYS,
@@ -1188,9 +1193,27 @@ export interface LiveEditorApi {
    * edit-batch-preflight, socket-fit, changes-since-revision, clip, key,
    * lighting, face-paint, intersections, shared-rig or part-topology page at
    * the committed revision. Invalid arguments and stale cursors throw a typed
-   * `InspectionError`.
+   * `InspectionError`. The `weld-preview` query needs the asynchronous desktop
+   * worker path (`inspectDetailsAsync`); this synchronous method rejects it
+   * with `worker-unavailable`.
    */
   inspectDetails(value: unknown): SceneInspectionQueryResult
+  /**
+   * Asynchronous inspection form: identical to `inspectDetails` for every
+   * synchronous query kind, and runs `weld-preview` through the shared
+   * cancellable desktop Weld candidate path with the same execution binding
+   * (signal, deadline and `isCurrent` guard) as `executeAsync`. The candidate
+   * is discarded after measuring removed/retained ids, geometry, paint
+   * mapping, material assignments, relief and animation; cancellation,
+   * project replacement and stale guards publish no predictions, and the
+   * document, revision, selection, history and dirty state never move.
+   * Hosts without the worker path omit this method; callers report
+   * `worker-unavailable` honestly.
+   */
+  inspectDetailsAsync?(
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): Promise<SceneInspectionQueryResult>
   /**
    * Render one PNG pinned to `baseRevision`; omitting `clipId` and `frame`
    * renders the committed rest pose, while supplying both samples that clip
@@ -4778,6 +4801,231 @@ function inspectEditBatchPreflight(
       planned.modifierWork,
     ),
   }
+}
+
+/** Bound one id list and report whether it was capped. */
+function weldPreviewBoundedIds(ids: readonly string[]): {
+  ids: string[]
+  truncated: boolean
+} {
+  if (ids.length <= MAX_WELD_PREVIEW_IDS) {
+    return { ids: [...ids], truncated: false }
+  }
+  return { ids: ids.slice(0, MAX_WELD_PREVIEW_IDS), truncated: true }
+}
+
+/**
+ * Measure the discarded weld candidate against its immutable input and echo
+ * bounded consequences for a ready preview. The candidate document is never
+ * published; every count is measured from the real planner output.
+ */
+function buildWeldPreviewImpact(
+  document: ProjectDocument,
+  candidate: ProjectDocument,
+  command: WeldPartsCommand,
+): WeldPreviewImpact {
+  const selectedIds = new Set(command.partIds)
+  const beforeParts = command.partIds
+    .map((partId) => document.parts.find((part) => part.id === partId))
+    .filter((part): part is PartRecord => part !== undefined)
+  const destination = candidate.parts.find(
+    (part) => part.id === command.destinationId,
+  )
+  const afterParts = destination === undefined ? [] : [destination]
+
+  const countGeometry = (parts: readonly PartRecord[]) => ({
+    partCount: parts.length,
+    faceCount: parts.reduce((total, part) => total + part.mesh.faces.length, 0),
+    triangleCount: parts.reduce(
+      (total, part) =>
+        total +
+        part.mesh.faces.reduce(
+          (sum, face) => sum + Math.max(0, face.vertexIds.length - 2),
+          0,
+        ),
+      0,
+    ),
+    vertexCount: parts.reduce(
+      (total, part) => total + part.mesh.vertices.length,
+      0,
+    ),
+  })
+  const beforeGeometry = countGeometry(beforeParts)
+  const afterGeometry = countGeometry(afterParts)
+
+  const beforeTextureIds = new Set(document.textures.map((texture) => texture.id))
+  const referencedBySelected = new Set<string>()
+  for (const part of beforeParts) {
+    for (const face of part.mesh.faces) {
+      if (face.textureId !== null) referencedBySelected.add(face.textureId)
+    }
+  }
+  const sourceTextureIds = document.textures
+    .filter(
+      (texture) =>
+        selectedIds.has(texture.ownerPartId) ||
+        referencedBySelected.has(texture.id),
+    )
+    .map((texture) => texture.id)
+  const candidateTextureIds = new Set(
+    candidate.textures.map((texture) => texture.id),
+  )
+  const addedTextureIds = candidate.textures
+    .map((texture) => texture.id)
+    .filter((textureId) => !beforeTextureIds.has(textureId))
+  const retainedSourceTextureIds = sourceTextureIds.filter((textureId) =>
+    candidateTextureIds.has(textureId),
+  )
+  const removedSourceTextureIds = sourceTextureIds.filter(
+    (textureId) => !candidateTextureIds.has(textureId),
+  )
+  const addedTextureSet = new Set(addedTextureIds)
+  let solidFaceCount = 0
+  let textureFaceCount = 0
+  let bakedFaceCount = 0
+  for (const face of destination?.mesh.faces ?? []) {
+    if (face.textureId === null) {
+      solidFaceCount += 1
+    } else if (addedTextureSet.has(face.textureId)) {
+      bakedFaceCount += 1
+    } else {
+      textureFaceCount += 1
+    }
+  }
+
+  const materialIdsOf = (parts: readonly PartRecord[]) => {
+    const ids = new Set<string>()
+    let assigned = 0
+    for (const part of parts) {
+      for (const face of part.mesh.faces) {
+        if (face.materialId !== undefined && face.materialId !== null) {
+          assigned += 1
+          ids.add(face.materialId)
+        }
+      }
+    }
+    return { assigned, ids: [...ids].sort() }
+  }
+  const beforeMaterials = materialIdsOf(beforeParts)
+  const afterMaterials = materialIdsOf(afterParts)
+  const beforeMaterialSet = new Set(beforeMaterials.ids)
+  const afterMaterialSet = new Set(afterMaterials.ids)
+
+  const normalMapTextureIds = new Set<string>()
+  const candidateNormalMaps = new Map<string, boolean>()
+  for (const texture of candidate.textures) {
+    candidateNormalMaps.set(texture.id, texture.normalMap !== undefined)
+  }
+  const beforeNormalMaps = new Map<string, boolean>()
+  for (const texture of document.textures) {
+    beforeNormalMaps.set(texture.id, texture.normalMap !== undefined)
+  }
+  for (const textureId of sourceTextureIds) {
+    if (
+      beforeNormalMaps.get(textureId) === true &&
+      candidateNormalMaps.get(textureId) === true
+    ) {
+      normalMapTextureIds.add(textureId)
+    }
+  }
+
+  const affectedClipIds: string[] = []
+  let affectedTrackCount = 0
+  let affectedKeyCount = 0
+  let preservedTrackCount = 0
+  let preservedKeyCount = 0
+  for (const clip of document.clips) {
+    let clipAffected = false
+    for (const track of clip.tracks) {
+      preservedTrackCount += 1
+      preservedKeyCount += track.keys.length
+      if (selectedIds.has(track.nodeId)) {
+        clipAffected = true
+        affectedTrackCount += 1
+        affectedKeyCount += track.keys.length
+      }
+    }
+    if (clipAffected) affectedClipIds.push(clip.id)
+  }
+
+  const retainedPartIds = destination === undefined ? [] : [destination.id]
+  const removedPartIds = command.partIds.filter(
+    (partId) => partId !== command.destinationId,
+  )
+  const bounded = {
+    retainedParts: weldPreviewBoundedIds(retainedPartIds),
+    removedParts: weldPreviewBoundedIds(removedPartIds),
+    addedTextures: weldPreviewBoundedIds(addedTextureIds),
+    removedTextures: weldPreviewBoundedIds(removedSourceTextureIds),
+    retainedTextures: weldPreviewBoundedIds(retainedSourceTextureIds),
+    beforeMaterials: weldPreviewBoundedIds(beforeMaterials.ids),
+    afterMaterials: weldPreviewBoundedIds(afterMaterials.ids),
+    removedMaterials: weldPreviewBoundedIds(
+      beforeMaterials.ids.filter((id) => !afterMaterialSet.has(id)),
+    ),
+    addedMaterials: weldPreviewBoundedIds(
+      afterMaterials.ids.filter((id) => !beforeMaterialSet.has(id)),
+    ),
+    affectedClips: weldPreviewBoundedIds(affectedClipIds),
+  }
+  const idListsTruncated = Object.values(bounded).some(
+    (entry) => entry.truncated,
+  )
+
+  return {
+    destinationId: command.destinationId,
+    retainedPartIds: bounded.retainedParts.ids,
+    removedPartIds: bounded.removedParts.ids,
+    retainedPartCount: retainedPartIds.length,
+    removedPartCount: removedPartIds.length,
+    addedTextureIds: bounded.addedTextures.ids,
+    removedTextureIds: bounded.removedTextures.ids,
+    retainedTextureIds: bounded.retainedTextures.ids,
+    idListsTruncated,
+    geometry: {
+      before: beforeGeometry,
+      after: afterGeometry,
+      faceDelta: afterGeometry.faceCount - beforeGeometry.faceCount,
+      triangleDelta:
+        afterGeometry.triangleCount - beforeGeometry.triangleCount,
+      vertexDelta: afterGeometry.vertexCount - beforeGeometry.vertexCount,
+    },
+    paint: { solidFaceCount, textureFaceCount, bakedFaceCount },
+    materials: {
+      beforeAssignedFaceCount: beforeMaterials.assigned,
+      afterAssignedFaceCount: afterMaterials.assigned,
+      beforeMaterialIds: bounded.beforeMaterials.ids,
+      afterMaterialIds: bounded.afterMaterials.ids,
+      removedMaterialIds: bounded.removedMaterials.ids,
+      addedMaterialIds: bounded.addedMaterials.ids,
+      materialRecordCountBefore: document.materials?.length ?? 0,
+      materialRecordCountAfter: candidate.materials?.length ?? 0,
+    },
+    relief: {
+      conflictingTextureIds: [],
+      retainedNormalMapTextureIds: [...normalMapTextureIds].sort(),
+    },
+    animation: {
+      affectedClipIds: bounded.affectedClips.ids,
+      affectedClipCount: affectedClipIds.length,
+      affectedTrackCount,
+      affectedKeyCount,
+      preservedClipCount: document.clips.length,
+      preservedTrackCount,
+      preservedKeyCount,
+    },
+  }
+}
+
+/** Remap one native command issue path onto the weld-preview `command` field. */
+function weldPreviewIssue(issueValue: EditDslIssue): EditDslIssue {
+  const path =
+    issueValue.path === 'commands[0]'
+      ? 'command'
+      : issueValue.path.startsWith('commands[0].')
+        ? `command${issueValue.path.slice('commands[0]'.length)}`
+        : issueValue.path
+  return { ...issueValue, path }
 }
 
 /**
@@ -27546,7 +27794,7 @@ export function createLiveEditorApi(
     return success
   }
 
-  return {
+  const api: LiveEditorApi = {
     inspect(): SceneInspection {
       // Capture the committed pair before the live selection callback: that
       // callback may itself commit an edit.
@@ -27650,6 +27898,13 @@ export function createLiveEditorApi(
             getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
             session.isEditing,
           )
+        case 'weld-preview':
+          // The cancellable Weld worker only runs through the asynchronous
+          // desktop inspection path (inspectDetailsAsync).
+          failInspection(
+            'worker-unavailable',
+            'weld-preview requires the asynchronous desktop worker path; this synchronous inspection transport cannot run the cancellable Weld worker',
+          )
         case 'delete-group-preview':
           // Inventory and lock state are read-only; nothing is applied.
           return inspectDeleteGroupPreview(
@@ -27732,6 +27987,194 @@ export function createLiveEditorApi(
           return inspectSharedRig(document, revision, query)
         case 'part-topology':
           return inspectPartTopology(document, revision, query)
+      }
+    },
+
+    async inspectDetailsAsync(
+      value: unknown,
+      execution: LiveEditorExecutionContext = {},
+    ): Promise<SceneInspectionQueryResult> {
+      if (
+        typeof value !== 'object'
+        || value === null
+        || Array.isArray(value)
+        || (value as { kind?: unknown }).kind !== 'weld-preview'
+      ) {
+        return api.inspectDetails(value)
+      }
+      if (validateInspectionQuery(value).length > 0) {
+        failInspection('invalid-arguments', 'invalid inspection query')
+      }
+      const query = value as WeldPreviewQuery
+      const revision = session.revision
+      const capturedGeneration = options.getProjectGeneration?.()
+      const partViewState = getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
+      const now = options.now ?? Date.now
+      const blocked = (
+        code: 'stale-revision' | 'invalid-batch',
+        blockers: EditDslIssue[],
+      ): Extract<WeldPreviewResult, { ok: false }> => ({
+        kind: 'weld-preview',
+        ok: false,
+        status: 'blocked',
+        code,
+        revision: session.revision,
+        baseRevision: query.baseRevision,
+        blockers: blockers.map(weldPreviewIssue),
+      })
+      const stale = (): Extract<WeldPreviewResult, { ok: false }> =>
+        blocked('stale-revision', [])
+
+      const commandIssues = validateEditBatch({
+        dslVersion: 1,
+        baseRevision: query.baseRevision,
+        commands: [query.command],
+      })
+      if (commandIssues.length > 0) {
+        return blocked('invalid-batch', commandIssues)
+      }
+      if (query.baseRevision !== revision) {
+        return stale()
+      }
+      if (query.command.type !== 'weld-parts') {
+        return blocked('invalid-batch', [
+          issue(
+            'invalid-command',
+            'command.type',
+            0,
+            'type',
+            'weld-preview requires a weld-parts command',
+          ),
+        ])
+      }
+      if (session.isEditing) {
+        return blocked('invalid-batch', [
+          issue(
+            'editor-busy',
+            '$',
+            null,
+            '$',
+            'the editor is busy with an active transaction',
+          ),
+        ])
+      }
+
+      const capturedRevision = session.revision
+      const capturedDocument = session.document
+      const command: WeldPartsCommand = {
+        type: 'weld-parts',
+        partIds: [...query.command.partIds],
+        destinationId: query.command.destinationId,
+      }
+      const gateRecords: WeldGateRecord[] = []
+      let planned: PlannedBatch
+      try {
+        planned = await planBatchAsync(
+          capturedDocument,
+          [command],
+          query.baseRevision,
+          partViewState,
+          {
+            signal: execution.signal,
+            deadlineAt: execution.deadlineAt,
+            now,
+            timeoutMs: options.weld?.timeoutMs,
+          },
+          options.weld,
+          gateRecords,
+        )
+      } catch (error) {
+        if (error instanceof EditPlanError) {
+          return blocked('invalid-batch', [error.issue])
+        }
+        return blocked('invalid-batch', [
+          issue(
+            'edit-failed',
+            'command',
+            0,
+            'type',
+            error instanceof Error
+              ? error.message
+              : 'weld preview failed to plan',
+          ),
+        ])
+      }
+
+      // Post-await guards: no prediction is published if the binding,
+      // deadline, cancellation, revision/document or lock/visibility changed.
+      if (execution.isCurrent !== undefined && !execution.isCurrent()) {
+        return stale()
+      }
+      if (
+        capturedGeneration !== undefined
+        && options.getProjectGeneration?.() !== capturedGeneration
+      ) {
+        return stale()
+      }
+      if (
+        execution.deadlineAt !== undefined
+        && now() > execution.deadlineAt
+      ) {
+        return blocked('invalid-batch', [
+          issue(
+            'weld-timeout',
+            'command',
+            0,
+            'type',
+            'Weld exceeded the request deadline; nothing was applied',
+          ),
+        ])
+      }
+      if (execution.signal?.aborted) {
+        return blocked('invalid-batch', [
+          issue(
+            'weld-cancelled',
+            'command',
+            0,
+            'type',
+            'Weld was cancelled before it committed; nothing was applied',
+          ),
+        ])
+      }
+      if (session.isEditing) {
+        return blocked('invalid-batch', [
+          issue(
+            'editor-busy',
+            '$',
+            null,
+            '$',
+            'the editor is busy with an active transaction',
+          ),
+        ])
+      }
+      if (
+        session.revision !== capturedRevision
+        || session.document !== capturedDocument
+      ) {
+        return stale()
+      }
+      if (gateRecords.length > 0) {
+        const freshViewState = getPartViewState?.() ?? partViewState
+        for (const record of gateRecords) {
+          const gateIssueValue = weldGateIssue(record, freshViewState)
+          if (gateIssueValue !== null) {
+            return blocked('invalid-batch', [gateIssueValue])
+          }
+        }
+      }
+
+      return {
+        kind: 'weld-preview',
+        ok: true,
+        status: 'ready',
+        revision: capturedRevision,
+        baseRevision: query.baseRevision,
+        command,
+        impact: buildWeldPreviewImpact(
+          capturedDocument,
+          planned.document,
+          command,
+        ),
       }
     },
 
@@ -30169,6 +30612,7 @@ export function createLiveEditorApi(
       return success
     },
   }
+  return api
 }
 
 /**

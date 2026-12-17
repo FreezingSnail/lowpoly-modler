@@ -238,16 +238,16 @@ the existing 13/21 base expectations and `extraTools` behavior.
 
 UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 (debug helper, detached transport; unconfigured compact `tools/list` stays
-54,692 bytes and full stays 361,195 bytes):
+54,770 bytes and full stays 363,448 bytes):
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `director` | 17,954 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
-| `blockout` | 34,445 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 45,096 | 10,074 | 5,434 | 20,180 | 7,596 | 7,838 | 983 |
-| `surface` | 27,899 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 19,800 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
-| `reviewer` | 16,207 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
+| `director` | 18,032 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
+| `blockout` | 34,523 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
+| `geometry` | 45,174 | 10,074 | 5,434 | 20,180 | 7,596 | 7,838 | 983 |
+| `surface` | 27,977 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
+| `animation` | 19,878 | 4,266 | 5,354 | 2,848 | 3,972 | 5,980 | 903 |
+| `reviewer` | 16,285 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio

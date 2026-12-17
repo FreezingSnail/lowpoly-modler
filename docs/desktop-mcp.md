@@ -343,10 +343,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 361,195 | baseline |
-| compact | 54,692 | −306,503 bytes (−84.86%) |
+| full | 363,448 | baseline |
+| compact | 54,770 | −308,678 bytes (−84.93%) |
 
-The compact catalog artifact itself is 101,050 bytes vs 539,775 bytes for the
+The compact catalog artifact itself is 101,128 bytes vs 542,592 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -1092,6 +1092,48 @@ and issue codes.
   "destinationId": "part-seat-base"
 }
 ```
+
+Before applying a Weld, preview its consequences with the read-only
+`weld-preview` inspection query pinned to the inspected revision:
+
+```json
+{
+  "query": {
+    "kind": "weld-preview",
+    "baseRevision": 7,
+    "command": {
+      "type": "weld-parts",
+      "partIds": ["part-seat-base", "part-seat-back"],
+      "destinationId": "part-seat-base"
+    }
+  }
+}
+```
+
+The preview runs the same asynchronous desktop worker candidate path as apply,
+including the same selection, lock, visibility, sibling, directly-keyed,
+closed-solid, exterior and paint-bake checks, then discards the candidate.
+It never mutates the document, revision, selection, caches, undo history or
+dirty state, and it never clears relief or keys. A ready result (`status:
+"ready"`) reports bounded `impact`: removed and retained part ids, added,
+retained and removed source texture ids, before/after geometry counts
+(parts, faces, triangles, vertices), paint mapping counts (`solidFaceCount`,
+`textureFaceCount`, `bakedFaceCount`), face material assignment changes and
+material record counts, relief conflicts/preserved normal-map textures, and
+affected animation/keys plus preserved clip/track/key totals. A blocked result
+(`status: "blocked"`, `code: "stale-revision"` or `"invalid-batch"`) carries
+`blockers` with the exact native planner or worker issues (for example
+`keyed-target`, `part-locked`, `ineligible-weld`, `paint-allocation-failed`
+for unsupported normal-mapped bake surfaces, `weld-cancelled` or
+`weld-timeout`) and omits unavailable `impact` predictions. A stale
+`baseRevision` rejects before any worker work; cancellation, request
+revocation, expiry, project replacement and stale document/generation/lock
+changes during the worker await discard the candidate and publish no
+predictions. The preview works only on the asynchronous desktop worker path:
+the synchronous browser bridge rejects it with `worker-unavailable`, and a
+transport without the async inspection path reports the same code honestly.
+Applying still requires a separate explicit `apply_edits` request with full
+validation — a preview grants no authority.
 
 ### Linear arrays
 

@@ -36,7 +36,9 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function setup(options: { generation?: () => number } = {}) {
+function setup(
+  options: { generation?: () => number; withoutInspectDetailsAsync?: boolean } = {},
+) {
   let channel: SceneChannel<SceneEvent> | null = null
   const calls: Array<{ command: string; args: Record<string, unknown> }> = []
   const snapshots = [snapshot()]
@@ -62,6 +64,12 @@ function setup(options: { generation?: () => number } = {}) {
     items: [],
     nextCursor: null,
   }))
+  const inspectDetailsAsync = vi.fn(
+    async (
+      query: unknown,
+      _execution?: LiveEditorExecutionContext,
+    ): Promise<unknown> => inspectDetails(query),
+  )
   const execute = vi.fn((_batch?: unknown): unknown => ({
     ok: true,
     revision: 8,
@@ -160,6 +168,7 @@ function setup(options: { generation?: () => number } = {}) {
   const api = {
     inspect,
     inspectDetails,
+    ...(options.withoutInspectDetailsAsync ? {} : { inspectDetailsAsync }),
     execute,
     executeAsync,
     renderScene,
@@ -186,7 +195,7 @@ function setup(options: { generation?: () => number } = {}) {
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, emit, calls }
+  return { client, invoke, inspect, inspectDetails, inspectDetailsAsync, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, emit, calls }
 }
 
 function requestEvent(
@@ -570,6 +579,240 @@ describe('desktop scene client', () => {
         nextCursor: null,
       },
     })
+  })
+
+  it('routes a weld-preview query through the async worker path bound to the deadline and grant', async () => {
+    const { client, inspectDetails, inspectDetailsAsync, emit, calls } = setup()
+    const capturedRef: { value: LiveEditorExecutionContext | null } = {
+      value: null,
+    }
+    inspectDetailsAsync.mockImplementationOnce(
+      async (
+        query: unknown,
+        execution: LiveEditorExecutionContext | undefined,
+      ) => {
+        capturedRef.value = execution ?? null
+        return {
+          kind: 'weld-preview',
+          ok: true,
+          status: 'ready',
+          revision: 7,
+          baseRevision: 7,
+          query,
+          impact: { removedPartIds: ['part-b'] },
+        }
+      },
+    )
+    await client.subscribeScene('Project')
+    const query = {
+      kind: 'weld-preview',
+      baseRevision: 7,
+      command: {
+        type: 'weld-parts',
+        partIds: ['part-a', 'part-b'],
+        destinationId: 'part-a',
+      },
+    }
+    emit(requestEvent({ action: 'inspect', query }))
+    await flush()
+
+    expect(inspectDetails).not.toHaveBeenCalled()
+    expect(inspectDetailsAsync).toHaveBeenCalledTimes(1)
+    expect(capturedRef.value?.signal).toBeInstanceOf(AbortSignal)
+    expect(capturedRef.value?.signal?.aborted).toBe(false)
+    expect(capturedRef.value?.deadlineAt).toBe(5_000)
+    expect(capturedRef.value?.isCurrent?.()).toBe(true)
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toMatchObject({
+      kind: 'result',
+      data: {
+        kind: 'weld-preview',
+        ok: true,
+        status: 'ready',
+        revision: 7,
+      },
+    })
+  })
+
+  it('reports worker-unavailable when the editor transport lacks the async preview worker path', async () => {
+    const { client, inspectDetails, emit, calls } = setup({
+      withoutInspectDetailsAsync: true,
+    })
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'inspect',
+        query: {
+          kind: 'weld-preview',
+          baseRevision: 7,
+          command: {
+            type: 'weld-parts',
+            partIds: ['part-a', 'part-b'],
+            destinationId: 'part-a',
+          },
+        },
+      }),
+    )
+    await flush()
+
+    expect(inspectDetails).not.toHaveBeenCalled()
+    const reply = calls.find((call) => call.command === 'scene_reply')
+    expect(reply?.args.result).toMatchObject({
+      kind: 'error',
+      code: 'worker-unavailable',
+    })
+  })
+
+  it('aborts a pending weld preview on revoke and discards its late result', async () => {
+    const { client, inspectDetailsAsync, invoke, emit } = setup()
+    const pending = deferred<unknown>()
+    let capturedSignal: AbortSignal | undefined
+    inspectDetailsAsync.mockImplementationOnce(
+      async (
+        _query: unknown,
+        execution: LiveEditorExecutionContext | undefined,
+      ) => {
+        capturedSignal = execution?.signal
+        return pending.promise
+      },
+    )
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'inspect',
+        query: {
+          kind: 'weld-preview',
+          baseRevision: 7,
+          command: {
+            type: 'weld-parts',
+            partIds: ['part-a', 'part-b'],
+            destinationId: 'part-a',
+          },
+        },
+        expiresAt: 60_000,
+      }),
+    )
+    await flush()
+    expect(capturedSignal).toBeInstanceOf(AbortSignal)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    await client.revoke('grant-1')
+    expect(capturedSignal?.aborted).toBe(true)
+
+    pending.resolve({
+      kind: 'weld-preview',
+      ok: true,
+      status: 'ready',
+      revision: 7,
+      baseRevision: 7,
+      impact: { removedPartIds: ['part-b'] },
+    })
+    await flush()
+    expect(
+      invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
+    ).toHaveLength(0)
+  })
+
+  it('aborts a pending weld preview on project replacement and discards its late result', async () => {
+    let generation = 1
+    const { client, inspectDetailsAsync, invoke, emit } = setup({
+      generation: () => generation,
+    })
+    const pending = deferred<unknown>()
+    let capturedSignal: AbortSignal | undefined
+    inspectDetailsAsync.mockImplementationOnce(
+      async (
+        _query: unknown,
+        execution: LiveEditorExecutionContext | undefined,
+      ) => {
+        capturedSignal = execution?.signal
+        return pending.promise
+      },
+    )
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'inspect',
+        query: {
+          kind: 'weld-preview',
+          baseRevision: 7,
+          command: {
+            type: 'weld-parts',
+            partIds: ['part-a', 'part-b'],
+            destinationId: 'part-a',
+          },
+        },
+        expiresAt: 60_000,
+      }),
+    )
+    await flush()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    generation = 2
+    await client.projectChanged(2, 'Next')
+    expect(capturedSignal?.aborted).toBe(true)
+
+    pending.resolve({
+      kind: 'weld-preview',
+      ok: true,
+      status: 'ready',
+      revision: 7,
+      baseRevision: 7,
+      impact: { removedPartIds: ['part-b'] },
+    })
+    await flush()
+    expect(
+      invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
+    ).toHaveLength(0)
+  })
+
+  it('discards a stale weld-preview result when authorization ends during the await', async () => {
+    const { client, inspectDetailsAsync, invoke, emit } = setup()
+    let release!: (value: unknown) => void
+    const pending = new Promise<unknown>((resolve) => {
+      release = resolve
+    })
+    inspectDetailsAsync.mockImplementationOnce(() => pending)
+    await client.subscribeScene('Project')
+    emit(
+      requestEvent({
+        action: 'inspect',
+        query: {
+          kind: 'weld-preview',
+          baseRevision: 7,
+          command: {
+            type: 'weld-parts',
+            partIds: ['part-a', 'part-b'],
+            destinationId: 'part-a',
+          },
+        },
+        expiresAt: 60_000,
+      }),
+    )
+    await flush()
+    emit({
+      type: 'state',
+      state: snapshot({
+        activeGrant: {
+          grantId: 'grant-2',
+          attachmentId: 'attachment-1',
+          clientName: 'modler-mcp',
+          projectGeneration: 1,
+        },
+      }),
+    })
+    release({
+      kind: 'weld-preview',
+      ok: true,
+      status: 'ready',
+      revision: 7,
+      baseRevision: 7,
+      impact: { removedPartIds: ['part-b'] },
+    })
+    await flush()
+    expect(
+      invoke.mock.calls.filter((call) => call[0] === 'scene_reply'),
+    ).toHaveLength(0)
   })
 
   it('routes a pinned render request and returns its structured result', async () => {

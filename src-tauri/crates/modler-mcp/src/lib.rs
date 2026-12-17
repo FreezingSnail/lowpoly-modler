@@ -188,11 +188,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 361_195;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 363_448;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 54_692;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 54_770;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -3240,6 +3240,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         phrases: &["validate an edit batch", "dry run edit batch", "edit batch preflight", "preflight a batch"],
         keywords: &["validate", "preflight", "dry", "run", "batch", "edit", "plan"],
     },
+    ReferenceQueryIntent {
+        kind: "weld-preview",
+        phrases: &["weld preview", "preview weld", "weld consequences", "check weld parts"],
+        keywords: &["weld", "preview", "union", "parts", "blockers", "relief", "keys"],
+    },
 ];
 
 fn reference_tool_intent(name: &str) -> Option<&'static ReferenceToolIntent> {
@@ -5099,6 +5104,17 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "issues",
             "unsupported",
         ],
+        "weld-preview" => vec![
+            "kind",
+            "ok",
+            "status",
+            "code",
+            "revision",
+            "baseRevision",
+            "command",
+            "impact",
+            "blockers",
+        ],
         _ => Vec::new(),
     }
 }
@@ -5472,6 +5488,18 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             notes: &[
                 "This is an inspect_scene read-only query, not a write envelope: the query has kind:\"edit-batch-preflight\", baseRevision and commands/chunks, with no dslVersion or label. To apply after complete:true, send the unchanged commands or chunks in an apply_edits envelope {dslVersion:1, baseRevision, commands|chunks} pinned to the same unchanged revision. Do not pass the preflight query object to apply_edits and do not add dslVersion/label to the query.",
                 "If the revision changed after preflight, reinspect and re-preflight instead of replaying. On success complete:true reports limits, before/planned counts, expansion, modifierWork and affected totals; on failure complete:false returns the exact apply issues and code.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "weld-preview" => ReferenceQueryMeta {
+            title: "Preview weld consequences through the desktop worker",
+            units: "Geometry counts are integer parts/faces/triangles (fan-equivalent max(0, vertexCount-2) per face)/vertices; id lists are capped at 64 with exact part counts and idListsTruncated; material record counts are integers; animation counts are integers.",
+            scope: "One pinned weld-parts command in `command` {type:\"weld-parts\", partIds, destinationId} against baseRevision (must equal the current revision; otherwise status blocked code stale-revision). Runs the same asynchronous desktop worker candidate path as apply_edits with selection, lock, visibility, sibling, keyed, solid, exterior and paint-bake checks, then discards the candidate. Ready previews report impact: removed/retained part and source texture ids, added texture ids, before/after geometry, paint mapping counts (solidFaceCount, textureFaceCount, bakedFaceCount), face material assignment changes and material record counts, relief conflicts/preserved normal-map texture ids, and affected animation/keys. Blocked previews omit impact and return blockers with native planner/worker issue codes and paths (including keyed-target, part-locked, ineligible-weld, paint-allocation-failed for unsupported relief, weld-cancelled, weld-timeout).",
+            continuation: "Not paginated; no cursor. One-shot read-only preview; apply requires a separate explicit apply_edits request with full validation.",
+            notes: &[
+                "Read-only: never mutates the document, revision, selection, caches, undo history or dirty state and never clears relief or keys. Synchronous transports reject with worker-unavailable; cancellation, project replacement and stale guards publish no predictions.",
+                "Blocked previews intentionally omit unavailable impact predictions; fix the native blocker and re-preview rather than expecting partial estimates.",
             ],
             paginated: false,
             projection: None,
@@ -8543,9 +8571,30 @@ mod tests {
                 "#/$defs/lightingQuery",
                 "#/$defs/bulkEditPreviewQuery",
                 "#/$defs/editBatchPreflightQuery",
+                "#/$defs/weldPreviewQuery",
             ]
         );
         let defs = &schema["$defs"];
+        let weld_preview = &defs["weldPreviewQuery"];
+        assert_eq!(weld_preview["additionalProperties"], false);
+        assert_eq!(
+            weld_preview["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("baseRevision"), json!("command")]
+        );
+        assert_eq!(
+            weld_preview["properties"]["kind"]["const"],
+            "weld-preview"
+        );
+        assert_eq!(
+            weld_preview["properties"]["command"]["required"]
+                .as_array()
+                .unwrap(),
+            &vec![json!("type"), json!("partIds"), json!("destinationId")]
+        );
+        assert_eq!(
+            weld_preview["properties"]["command"]["properties"]["type"]["const"],
+            "weld-parts"
+        );
         let summary = &defs["summaryQuery"];
         assert_eq!(summary["properties"]["kind"]["const"], "summary");
         assert_eq!(summary["additionalProperties"], false);
@@ -12059,6 +12108,15 @@ mod tests {
                 "fields": ["baseColor"],
                 "cursor": { "revision": 7, "offset": 64 }
             }),
+            json!({
+                "kind": "weld-preview",
+                "baseRevision": 7,
+                "command": {
+                    "type": "weld-parts",
+                    "partIds": ["part-a", "part-b"],
+                    "destinationId": "part-a"
+                }
+            }),
         ] {
             let arguments = Map::from_iter([("query".to_owned(), query.clone())]);
             let result = server.inspect_value(arguments).await;
@@ -12847,7 +12905,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 31, "every advertised query kind is covered");
+        assert_eq!(available.len(), 32, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -14571,7 +14629,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 31);
+        assert_eq!(query_rows.len(), 32);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

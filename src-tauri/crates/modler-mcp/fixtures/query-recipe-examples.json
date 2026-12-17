@@ -902,6 +902,85 @@
           "sharedRigChanged": false
         }
       }
+    },
+    "weld-preview": {
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 3,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["part-wall", "part-sign"],
+          "destinationId": "part-wall"
+        }
+      },
+      "result": {
+        "kind": "weld-preview",
+        "ok": true,
+        "status": "ready",
+        "revision": 3,
+        "baseRevision": 3,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["part-wall", "part-sign"],
+          "destinationId": "part-wall"
+        },
+        "impact": {
+          "destinationId": "part-wall",
+          "retainedPartIds": ["part-wall"],
+          "removedPartIds": ["part-sign"],
+          "retainedPartCount": 1,
+          "removedPartCount": 1,
+          "addedTextureIds": [],
+          "removedTextureIds": [],
+          "retainedTextureIds": [],
+          "idListsTruncated": false,
+          "geometry": {
+            "before": {
+              "partCount": 2,
+              "faceCount": 24,
+              "triangleCount": 48,
+              "vertexCount": 16
+            },
+            "after": {
+              "partCount": 1,
+              "faceCount": 10,
+              "triangleCount": 20,
+              "vertexCount": 8
+            },
+            "faceDelta": -14,
+            "triangleDelta": -28,
+            "vertexDelta": -8
+          },
+          "paint": {
+            "solidFaceCount": 10,
+            "textureFaceCount": 0,
+            "bakedFaceCount": 0
+          },
+          "materials": {
+            "beforeAssignedFaceCount": 0,
+            "afterAssignedFaceCount": 0,
+            "beforeMaterialIds": [],
+            "afterMaterialIds": [],
+            "removedMaterialIds": [],
+            "addedMaterialIds": [],
+            "materialRecordCountBefore": 0,
+            "materialRecordCountAfter": 0
+          },
+          "relief": {
+            "conflictingTextureIds": [],
+            "retainedNormalMapTextureIds": []
+          },
+          "animation": {
+            "affectedClipIds": [],
+            "affectedClipCount": 0,
+            "affectedTrackCount": 0,
+            "affectedKeyCount": 0,
+            "preservedClipCount": 0,
+            "preservedTrackCount": 0,
+            "preservedKeyCount": 0
+          }
+        }
+      }
     }
   }
 }

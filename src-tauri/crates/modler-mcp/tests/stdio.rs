@@ -4023,12 +4023,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 17_954);
-    assert_eq!(tools_bytes["blockout"], 34_445);
-    assert_eq!(tools_bytes["geometry"], 45_096);
-    assert_eq!(tools_bytes["surface"], 27_899);
-    assert_eq!(tools_bytes["animation"], 19_800);
-    assert_eq!(tools_bytes["reviewer"], 16_207);
+    assert_eq!(tools_bytes["director"], 18_032);
+    assert_eq!(tools_bytes["blockout"], 34_523);
+    assert_eq!(tools_bytes["geometry"], 45_174);
+    assert_eq!(tools_bytes["surface"], 27_977);
+    assert_eq!(tools_bytes["animation"], 19_878);
+    assert_eq!(tools_bytes["reviewer"], 16_285);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),

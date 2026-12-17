@@ -970,7 +970,7 @@ function inspectSceneSchema() {
         type: 'object',
         additionalProperties: true,
         description:
-          'Inspection query object. Start with {kind:"summary"}; use scoped parts/faces, edit-batch-preflight, geometry or other query kinds. Fetch get_modeling_reference topic=query for every kind\'s fields and recipes.',
+          'Inspection query object. Start with {kind:"summary"}; use scoped parts/faces, edit-batch-preflight, geometry or other query kinds. weld-preview previews one weld-parts command\'s blockers/impact. Fetch get_modeling_reference topic=query for every kind\'s fields and recipes.',
         properties: {
           kind: {
             type: 'string',
@@ -1430,7 +1430,7 @@ function compactToolSchemas(commandTypes) {
   return {
     inspect_scene: {
       description:
-        'Read-only scene inspection. Prefer {query:{kind:"summary"}} for revision, identity and counts; use scoped parts/faces and query kinds from get_modeling_reference topic=query. inspect_object covers one object; review_model covers multi-check reviews. No arguments returns the full inspection. Works disconnected only for summary discovery via initialize/tools/list; scene calls need the app.',
+        'Read-only scene inspection. Prefer {query:{kind:"summary"}} for revision, identity and counts; use scoped parts/faces, weld-preview and query kinds from get_modeling_reference topic=query. inspect_object covers one object; review_model covers multi-check reviews. No arguments returns the full inspection. Works disconnected only for summary discovery via initialize/tools/list; scene calls need the app.',
       inputSchema: inspectSceneSchema(),
     },
     apply_edits: {

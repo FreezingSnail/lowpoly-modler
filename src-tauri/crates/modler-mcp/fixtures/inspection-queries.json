@@ -942,6 +942,30 @@
           }
         ]
       }
+    },
+    {
+      "name": "recipe-weld-preview-example",
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 3,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["part-wall", "part-sign"],
+          "destinationId": "part-wall"
+        }
+      }
+    },
+    {
+      "name": "weld-preview-blocked-keyed",
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 7,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["part-a", "part-b"],
+          "destinationId": "part-a"
+        }
+      }
     }
   ],
   "invalid": [
@@ -1519,6 +1543,43 @@
       "query": {
         "kind": "bulk-edit-preview",
         "scope": { "groupId": "group-district" },
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "weld-preview-missing-command",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "weld-preview", "baseRevision": 7 }
+    },
+    {
+      "name": "weld-preview-nonobject-command",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "weld-preview", "baseRevision": 7, "command": [] }
+    },
+    {
+      "name": "weld-preview-bad-revision",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": -1,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["part-a", "part-b"],
+          "destinationId": "part-a"
+        }
+      }
+    },
+    {
+      "name": "weld-preview-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "weld-preview",
+        "baseRevision": 7,
+        "command": {
+          "type": "weld-parts",
+          "partIds": ["part-a", "part-b"],
+          "destinationId": "part-a"
+        },
         "cursor": { "revision": 7, "offset": 64 }
       }
     }

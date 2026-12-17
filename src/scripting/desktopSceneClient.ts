@@ -181,10 +181,11 @@ export function createDesktopSceneClient(
 
   const listeners = new Set<(state: DesktopSceneClientState) => void>()
   const handledRequests = new Set<string>()
-  // In-flight asynchronous applies (Weld batches), keyed like handled
-  // requests, so a revocation or project replacement can cancel the worker
-  // instead of merely discarding its late result.
+  // In-flight asynchronous applies (Weld batches) and weld previews, keyed
+  // like handled requests, so a revocation or project replacement can cancel
+  // the worker instead of merely discarding its late result.
   const activeApplies = new Map<string, AbortController>()
+  const activePreviews = new Map<string, AbortController>()
   let disposed = false
   let stateEvents = 0
   // The newest identity the app has asked Rust to present. Unlike `state`, this
@@ -214,6 +215,10 @@ export function createDesktopSceneClient(
       controller.abort()
     }
     activeApplies.clear()
+    for (const controller of activePreviews.values()) {
+      controller.abort()
+    }
+    activePreviews.clear()
   }
 
   function acceptSnapshot(snapshot: SceneStateSnapshot): void {
@@ -345,6 +350,49 @@ export function createDesktopSceneClient(
     }
   }
 
+  /**
+   * Dispatch one weld-preview inspection through the asynchronous live API
+   * when available so its cancellable Weld worker is bound to the request
+   * deadline and grant. A revocation, project replacement or deadline aborts
+   * the worker and discards the late result instead of publishing it.
+   */
+  async function dispatchWeldPreview(
+    request: SceneRequestEvent,
+  ): Promise<SceneInspectionQueryResult | null> {
+    const inspectAsync = api.inspectDetailsAsync
+    if (typeof inspectAsync !== 'function') {
+      return null
+    }
+    const controller = new AbortController()
+    const key = requestKey(request)
+    activePreviews.set(key, controller)
+    const remaining = request.expiresAt - now()
+    let timer: ReturnType<typeof setTimeout> | null = null
+    if (remaining <= 0) {
+      controller.abort()
+    } else {
+      timer = setTimeout(() => controller.abort(), remaining)
+    }
+    try {
+      const preview = await inspectAsync.call(api, request.query, {
+        signal: controller.signal,
+        deadlineAt: request.expiresAt,
+        isCurrent: () => !disposed && isAuthorized(request),
+      })
+      if (controller.signal.aborted) {
+        return null
+      }
+      return preview
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+      if (activePreviews.get(key) === controller) {
+        activePreviews.delete(key)
+      }
+    }
+  }
+
   async function handleRequest(request: SceneRequestEvent): Promise<void> {
     if (disposed) {
       return
@@ -372,13 +420,43 @@ export function createDesktopSceneClient(
     let result: SceneReplyPayload
     try {
       if (request.action === 'inspect') {
-        const inspection: SceneInspection | SceneInspectionQueryResult =
-          request.query === undefined
-            ? api.inspect()
-            : api.inspectDetails(request.query)
-        result = {
-          kind: 'result',
-          data: asRecord(inspection),
+        if (request.query === undefined) {
+          const inspection: SceneInspection = api.inspect()
+          result = {
+            kind: 'result',
+            data: asRecord(inspection),
+          }
+        } else {
+          const kind =
+            typeof request.query === 'object' && request.query !== null
+              ? (request.query as { kind?: unknown }).kind
+              : undefined
+          if (kind === 'weld-preview') {
+            if (typeof api.inspectDetailsAsync !== 'function') {
+              result = {
+                kind: 'error',
+                code: 'worker-unavailable',
+                message:
+                  'This editor transport cannot run the cancellable Weld preview worker.',
+              }
+            } else {
+              const inspection = await dispatchWeldPreview(request)
+              if (disposed || !isAuthorized(request) || inspection === null) {
+                return
+              }
+              result = {
+                kind: 'result',
+                data: asRecord(inspection),
+              }
+            }
+          } else {
+            const inspection: SceneInspectionQueryResult =
+              api.inspectDetails(request.query)
+            result = {
+              kind: 'result',
+              data: asRecord(inspection),
+            }
+          }
         }
       } else if (request.action === 'render') {
         if (request.render === undefined) {
