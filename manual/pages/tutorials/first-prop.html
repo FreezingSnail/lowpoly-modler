@@ -1,0 +1,252 @@
+<!--
+title: Tutorial 1: First prop from blank
+description: Build Harbor Beacon from a blank scene with primitives, Shape mode editing, transforms, grouping, pixel paint, a saved .lowpoly project and an exported .glb.
+section: tutorials
+order: 10
+navTitle: 1. First prop
+-->
+<h1>Tutorial 1: Build your first prop from blank</h1>
+<p class="lede">
+  Model, reshape, paint, group and export <strong>Harbor Beacon</strong>, a small low-poly
+  signal lantern. Start from a blank project and finish with a saved <code>.lowpoly</code>
+  project and a validated <code>.glb</code>.
+</p>
+<ul class="manual-page-meta">
+  <li>Time: about 30–40 minutes</li>
+  <li>Level: beginner</li>
+  <li>Starts from: blank scene</li>
+  <li>Modes: Object, Shape, Paint</li>
+</ul>
+
+<h2 id="goal">Goal</h2>
+<p>
+  Build five editable primitives into a lantern silhouette, inset a face in Shape mode,
+  paint the parts with flat pixel colours, group the result, save the native project and
+  export a static GLB. You will use the Object transform tools, Shape mode, Paint mode
+  and the GLB export dialog.
+</p>
+
+<figure class="compare-card">
+  <img src="assets/tutorials/first-prop/bvq5-beacon-final.png" alt="Rendered Harbor Beacon: a stepped plinth, pale tower, glowing amber lantern with inset panel, red pyramidal cap and thin antenna" width="640" height="480" loading="lazy" decoding="async">
+  <figcaption>The finished Harbor Beacon: five painted parts grouped as one prop.</figcaption>
+</figure>
+
+<h2 id="before-you-start">Before you start</h2>
+<p>
+  Open the <a href="app/">web app</a> (or the desktop app) and make sure you are on a blank
+  project. If the title bar shows another project, click <strong>New Session</strong> in the
+  toolbar; if the current project has unsaved changes, choose <strong>Discard</strong> in
+  the confirmation dialog. Read <a href="getting-started/">Getting started</a> if you want
+  a tour of the toolbar, viewport and Parts sidebar first.
+</p>
+<p>
+  The interface reference for the controls used here lives in
+  <a href="modeling/">Modeling reference and task examples</a> and
+  <a href="paint-textures/">Paint and textures</a>. No files are required to start.
+</p>
+<p>
+  <strong>Downloads for this tutorial:</strong>
+  <a href="assets/tutorials/first-prop/beacon-01-blockout.lowpoly">blockout checkpoint (.lowpoly)</a>,
+  <a href="assets/tutorials/first-prop/beacon-02-painted.lowpoly">painted checkpoint (.lowpoly)</a>,
+  <a href="assets/tutorials/first-prop/beacon-final.lowpoly">final project (.lowpoly)</a>,
+  <a href="assets/tutorials/first-prop/beacon-final.glb">final export (.glb)</a>.
+</p>
+
+<h2 id="stage-1-blockout">Stage 1: Block out and shape the beacon</h2>
+<ol>
+  <li>
+    In the <strong>Parts</strong> sidebar, click <strong>Add</strong> and choose
+    <strong>Box</strong>. The new <em>Box</em> is selected and the status line says
+    <code>Added Box · paint-ready texture</code>: the Add menu already allocates a shared
+    atlas slot for every face. Keep the default round-segment setting <code>8</code> for
+    the cylinders later.
+  </li>
+  <li>
+    In the <strong>Tools</strong> section of the Parts sidebar, click <strong>Rename</strong>,
+    type <code>Plinth</code>, and press <code>Enter</code>. With <strong>Resize</strong>
+    (<code>3</code>) active, drag the handles to make the plinth roughly
+    <code>1.7 × 0.35 × 1.7</code> m. <strong>Snap</strong> is on by default and rounds drags
+    to the displayed snapping steps. Then open the <strong>Transform</strong> disclosure in
+    the Parts sidebar and set <strong>Pos m</strong> (X, Y, Z, in that order) to
+    <code>0</code>, <code>0.175</code>, <code>0</code>, pressing <code>Enter</code> after
+    each field. If you resize after positioning, re-check the <strong>Pos m</strong> values.
+  </li>
+  <li>
+    Add the remaining parts using the same <strong>Add</strong> → item, <strong>Rename</strong>,
+    <strong>Resize</strong> and <strong>Transform</strong> workflow (resize first, then enter
+    the final position). Use <strong>Move</strong> (<code>1</code>) or the <strong>Pos m</strong>
+    fields for exact placement; rotation stays at <code>0</code> for all five parts.
+    <table>
+      <thead>
+        <tr><th>Part name</th><th>Add menu item</th><th>Pos m (X, Y, Z)</th><th>Approx. size X × Y × Z</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>Plinth</code></td><td>Box</td><td>0, 0.175, 0</td><td>1.7 × 0.35 × 1.7</td></tr>
+        <tr><td><code>Tower</code></td><td>Cylinder (round segments 8)</td><td>0, 0.9, 0</td><td>0.52 × 1.1 × 0.52</td></tr>
+        <tr><td><code>Lantern</code></td><td>Box</td><td>0, 1.7, 0</td><td>0.72 × 0.5 × 0.72</td></tr>
+        <tr><td><code>Cap</code></td><td>Pyramid</td><td>0, 2.1, 0</td><td>0.86 × 0.3 × 0.86</td></tr>
+        <tr><td><code>Antenna</code></td><td>Cylinder (round segments 8)</td><td>0, 2.5, 0</td><td>0.12 × 0.5 × 0.12</td></tr>
+      </tbody>
+    </table>
+    The plinth sits on the ground at Y = 0, the tower rises from it, the lantern sits on the
+    tower, and the pyramid cap and thin antenna finish the top. Exact dimensions do not have
+    to match the checkpoint to the millimetre; use the render above as the silhouette test.
+  </li>
+  <li>
+    With <code>Lantern</code> selected, press <code>4</code> (or click <strong>Shape</strong>)
+    to enter Shape mode. In the viewport, click the lantern's front (+Z) face. The face
+    highlights and the Shape tools dock appears in the sidebar; its status reads
+    <code>Face selected · Shift-click another face to join, or drag the Pull arrow</code>.
+  </li>
+  <li>
+    In <strong>Shape tools</strong>, click <strong>Inset Face</strong>. The front face gets a
+    25% border and its smaller centre stays selected, ready for a later Pull Face drag.
+    The status says <code>Inset face · center selected for Pull Face · Cmd/Ctrl+Z to undo</code>.
+    You can drag the amber arrow to pull the panel slightly outward, or leave it flush as in
+    the reference. Press <code>Esc</code> to cancel an in-progress drag, or
+    <code>Cmd/Ctrl+Z</code> to undo the inset.
+  </li>
+</ol>
+<p class="callout">
+  <strong>Expected state after Stage 1:</strong> five parts named Plinth, Tower, Lantern,
+  Cap and Antenna; the Lantern front face is inset. Compare with the
+  <a href="assets/tutorials/first-prop/beacon-01-blockout.lowpoly">blockout checkpoint (.lowpoly)</a>.
+</p>
+
+<h2 id="stage-2-paint">Stage 2: Paint the parts</h2>
+<ol>
+  <li>
+    Press <code>5</code> (or click <strong>Paint</strong>) to enter Paint mode. The Paint
+    toolbar appears across the top with <strong>Color</strong>, <strong>Height</strong>, a
+    colour swatch (<strong>Paint color</strong>), <strong>Pencil</strong>,
+    <strong>Eraser</strong>, <strong>Make paintable</strong>, <strong>Fill Face</strong>,
+    <strong>Line</strong>, <strong>Rectangle</strong>, <strong>Eyedropper</strong>,
+    <strong>Brush</strong> and <strong>Texture size</strong>. Parts added from <strong>Add</strong>
+    are already mapped into the shared project atlas; <strong>Make paintable</strong> is for
+    solid faces that have no paint page yet.
+  </li>
+  <li>
+    Select a part row in Parts, click the <strong>Paint color</strong> swatch and enter the
+    hex colour below, choose <strong>Fill Face</strong>, then click each face of that part
+    in the 3D viewport. Drag on empty viewport space to orbit so you can reach the back and
+    underside faces. Repeat for every part:
+    <table>
+      <thead><tr><th>Part</th><th>Paint color</th><th>Faces to fill</th></tr></thead>
+      <tbody>
+        <tr><td>Plinth</td><td><code>#2f3e4e</code></td><td>All six faces</td></tr>
+        <tr><td>Tower</td><td><code>#8fa3ad</code></td><td>All sides and both caps</td></tr>
+        <tr><td>Lantern</td><td><code>#d99036</code></td><td>Every face of the lantern</td></tr>
+        <tr><td>Lantern inset centre</td><td><code>#ffe6a3</code></td><td>The smaller selected centre face on the front</td></tr>
+        <tr><td>Cap</td><td><code>#b84a3a</code></td><td>All pyramid faces</td></tr>
+        <tr><td>Antenna</td><td><code>#d8e0e6</code></td><td>All sides and both caps</td></tr>
+      </tbody>
+    </table>
+    Fill the <code>#d99036</code> lantern first and the <code>#ffe6a3</code> centre second so
+    the inset window stands out. <strong>Fill Face</strong> fills a single face per click;
+    use <strong>Pencil</strong> or <strong>Rectangle</strong> in the 2D Texture panel for
+    hand-drawn accents.
+  </li>
+</ol>
+<figure class="compare-card">
+  <img src="assets/tutorials/first-prop/bvq5-beacon-paint-ui.jpg" alt="Lowpoly Modler in Paint mode with the Lantern selected, showing the 2D texture canvas, paint toolbar and painted beacon in the viewport" width="1200" height="714" loading="lazy" decoding="async">
+  <figcaption>Paint mode with the Lantern selected. The 2D panel and the Paint toolbar edit the same atlas pixels as the 3D viewport.</figcaption>
+</figure>
+<p class="callout">
+  <strong>Expected state after Stage 2:</strong> all five parts are painted in the reference
+  palette with a bright inset lantern window. Compare with the
+  <a href="assets/tutorials/first-prop/beacon-02-painted.lowpoly">painted checkpoint (.lowpoly)</a>.
+</p>
+
+<h2 id="stage-3-group-save-export">Stage 3: Group, save and export</h2>
+<ol>
+  <li>
+    Click <strong>Object</strong> (or press <code>1</code>) to leave Paint mode, then click
+    the <code>Plinth</code> row in Parts. Hold <code>Cmd</code> on macOS (or <code>Ctrl</code>
+    on Windows/Linux) and click the other four part rows so all five are selected. The
+    selection line reads <code>5 selected</code> and the selection actions row offers
+    <strong>Hide</strong> and <strong>Group</strong>.
+  </li>
+  <li>
+    Click <strong>Group</strong>. The status says
+    <code>Grouped parts as Group · group selected</code>; Parts shows a <strong>Group</strong>
+    row with a count of 5 and the five children nested beneath it. The group preserves every
+    child's position and paint and makes the whole beacon selectable/movable as one unit.
+  </li>
+  <li>
+    Click <strong>Save</strong> in the toolbar. In the web app the project downloads as
+    <code>Untitled project.lowpoly</code> (the status reads
+    <code>Saved Untitled project.lowpoly · download started</code>); rename the download to
+    <code>harbor-beacon.lowpoly</code> if you want a descriptive filename. On desktop the
+    native save dialog writes the chosen path instead.
+  </li>
+  <li>
+    Open the <strong>Export</strong> disclosure next to Save and click <strong>Export GLB</strong>.
+    In the <strong>Export GLB</strong> dialog choose <strong>Model Only</strong> under
+    <strong>Contents</strong> (static prop, no clips), then click the dialog's confirm button
+    <strong>Export GLB</strong>. The web app downloads
+    <code>Untitled project-model.glb</code>; rename it to <code>harbor-beacon-model.glb</code>.
+    Click <strong>Close</strong> (or <kbd>Esc</kbd>) to return to the editor.
+  </li>
+</ol>
+<p class="callout">
+  <strong>Expected final state:</strong> one group named Group with five painted children,
+  saved as a native <code>.lowpoly</code> archive and exported as a static GLB. The reference
+  files are <a href="assets/tutorials/first-prop/beacon-final.lowpoly">beacon-final.lowpoly</a>
+  and <a href="assets/tutorials/first-prop/beacon-final.glb">beacon-final.glb</a>.
+</p>
+
+<h2 id="if-it-goes-wrong">If it goes wrong</h2>
+<ul>
+  <li>
+    <strong>A part is in the wrong place:</strong> select it in Parts, open
+    <strong>Transform</strong> and retype the <strong>Pos m</strong> values. Fields commit on
+    <code>Enter</code> or blur; <code>Esc</code> restores the last committed value.
+  </li>
+  <li>
+    <strong>The colour did not change:</strong> confirm you clicked a part row first and
+    used <strong>Fill Face</strong>; if the face is solid, click <strong>Make paintable</strong>
+    in the Paint toolbar (or the prompt in the 2D panel). If the colour picker did not accept
+    the hex value, click the swatch again and type the six digits without the <code>#</code>
+    if your browser requires it.
+  </li>
+  <li>
+    <strong>Inset Face is disabled:</strong> Shape mode needs exactly one selected face on an
+    editable part outside Edit Points. Press <code>Esc</code> to leave a drag, click the part
+    row, then click one face again.
+  </li>
+  <li>
+    <strong>Export is disabled or fails:</strong> finish any active drag or paint stroke
+    first; the toolbar status reports <code>Finish the current edit before exporting</code>
+    until the gesture ends. If the exporter reports an error, the dialog stays open and the
+    project is unchanged; close and retry.
+  </li>
+  <li>
+    <strong>Group is disabled:</strong> groups need at least two selected sibling parts under
+    the same parent. Select the rows again with <code>Cmd/Ctrl-click</code>; do not include a
+    group row itself.
+  </li>
+  <li>
+    <strong>Accidentally replaced the project:</strong> the confirmation dialog offers
+    <strong>Save</strong>, <strong>Discard</strong> and <strong>Cancel</strong>. Cancel keeps
+    the current work; unsaved recovery can also restore a recent browser session automatically.
+  </li>
+</ul>
+
+<h2 id="extra-challenge">Extra challenge</h2>
+<p>
+  Add a third light detail: select the <code>Cap</code> or <code>Antenna</code>, open
+  <strong>Shape</strong> (<code>4</code>), select a face and try <strong>Cut Face</strong>,
+  <strong>Bevel Edge</strong> (after selecting two corners with <strong>Edit Points</strong>)
+  or <strong>Shrink Face</strong> / <strong>Grow Face</strong>. Then duplicate a part with
+  <strong>Duplicate</strong> in the Tools section and use the <strong>Mirror</strong> X button
+  to build a matching pair of side lamps.
+</p>
+
+<h2 id="next">Next</h2>
+<p>
+  Continue to <a href="tutorials/procedural-module/">Tutorial 2: Procedural scene module</a>
+  to repeat geometry around a station using radial arrays, shared materials, lighting and a
+  named camera. For the underlying controls see
+  <a href="modeling/">Modeling reference</a>, <a href="paint-textures/">Paint and textures</a>
+  and <a href="import-export/">Import, export and formats</a>.
+</p>

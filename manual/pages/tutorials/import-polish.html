@@ -1,0 +1,228 @@
+<!--
+title: Tutorial 4: Import, polish and recover
+description: Import a GLB with Simplify on Import, fix and paint a misaligned crate lid, recover from a missing-companion import failure without losing work, save .lowpoly and re-export a GLB.
+section: tutorials
+order: 40
+navTitle: 4. Import and polish
+-->
+<h1>Tutorial 4: Import, polish and recover a problem</h1>
+<p class="lede">
+  Bring a supplied dock-crate GLB into Modler with <strong>Simplify on Import</strong>,
+  correct a lid that was exported out of place, paint it to match the latches, deliberately
+  trigger and recover from a missing-companion import error, then save the native project
+  and re-export a clean GLB.
+</p>
+<ul class="manual-page-meta">
+  <li>Time: about 20–25 minutes</li>
+  <li>Level: beginner to intermediate</li>
+  <li>Starts from: supplied <code>crate-import.glb</code></li>
+  <li>Modes: Object, Paint</li>
+</ul>
+
+<h2 id="goal">Goal</h2>
+<p>
+  Learn the import safety boundary: accepted files append to the current project as one
+  undo step, rejected or incomplete files leave the project and its history untouched.
+  You will use the importer's triangulated-face merge and sheet pack, correct an imported
+  part through the numeric Transform fields, paint it with Fill Face, and exercise a
+  recoverable failure with the missing-companion glTF fixture.
+</p>
+
+<figure class="compare-card">
+  <img src="assets/tutorials/import-polish/bvq5-crate-final.png" alt="Rendered dock crate after import-polish: dark slate body with brass latches and a centred, seated gold lid" width="640" height="480" loading="lazy" decoding="async">
+  <figcaption>The finished crate: lid moved back onto the body and painted to match the latches.</figcaption>
+</figure>
+
+<h2 id="before-you-start">Before you start</h2>
+<p>
+  Download the import starter and failure fixture:
+  <a href="assets/tutorials/import-polish/crate-import.glb">crate-import.glb</a>,
+  <a href="assets/tutorials/import-polish/bvq5-missing-companion.gltf">bvq5-missing-companion.gltf</a>
+  and <a href="assets/tutorials/import-polish/bvq5-missing-companion.bin">bvq5-missing-companion.bin</a>.
+  Keep the <code>.gltf</code> and <code>.bin</code> in the same folder; you will
+  intentionally select only the <code>.gltf</code> once.
+</p>
+<p>
+  Open the <a href="app/">web app</a> or desktop app on a blank session (click
+  <strong>New Session</strong> if needed). Import Model appends to the open project, so a
+  blank session makes the crate the whole scene. Read
+  <a href="import-export/">Import, export and formats</a> for the complete import/export
+  reference and <a href="reference/">Reference</a> for web-versus-desktop download
+  differences.
+</p>
+<p>
+  <strong>Downloads for this tutorial:</strong>
+  <a href="assets/tutorials/import-polish/crate-01-imported.lowpoly">imported checkpoint (.lowpoly)</a>,
+  <a href="assets/tutorials/import-polish/crate-02-fixed.lowpoly">fixed checkpoint (.lowpoly)</a>,
+  <a href="assets/tutorials/import-polish/crate-final.lowpoly">final project (.lowpoly)</a>,
+  <a href="assets/tutorials/import-polish/crate-final.glb">final export (.glb)</a>.
+</p>
+
+<h2 id="stage-1-import">Stage 1: Import with Simplify on Import</h2>
+<ol>
+  <li>
+    In the toolbar's project-files group, tick the <strong>Simplify on Import</strong>
+    checkbox next to <strong>Import Model</strong>. This session-only toggle merges
+    coplanar seams and packs only the newly imported parts into one editable texture sheet
+    as part of the same import.
+  </li>
+  <li>
+    Click <strong>Import Model</strong> and choose <code>crate-import.glb</code> in the file
+    picker (desktop uses the native file dialog; the web app uses the browser picker). The
+    import runs through <code>Importing…</code> phases and reports:
+    <code>Imported Untitled_project · 4 parts · 24 faces · simplified to 256x256 sheet ·
+    removed 24 faces · Cmd/Ctrl+Z to undo</code>.
+  </li>
+  <li>
+    Inspect the Parts sidebar. The importer created one root group named
+    <code>Untitled_project</code> with four child parts: <code>Crate_Body</code>,
+    <code>Crate_Lid</code>, <code>Latch_Left</code> and <code>Latch_Right</code>. glTF node
+    names use underscores in the parts list because spaces in exported names are converted
+    during import. The lid visibly floats and sits too far back, overhanging the body.
+  </li>
+</ol>
+<p class="callout">
+  <strong>Expected state after Stage 1:</strong> four imported, editable parts with 24
+  merged faces and a packed 256 × 256 sheet. Compare with the
+  <a href="assets/tutorials/import-polish/crate-01-imported.lowpoly">imported checkpoint (.lowpoly)</a>.
+</p>
+
+<h2 id="stage-2-fix-paint">Stage 2: Fix the lid and paint it</h2>
+<ol>
+  <li>
+    Click the <code>Crate_Lid</code> row in Parts. In the Tools section below, open the
+    <strong>Transform</strong> disclosure if it is collapsed. The lid currently reads
+    <strong>Pos m</strong> X <code>0</code>, Y <code>0.98</code>, Z <code>0.24</code> under
+    its parent root. Set <strong>Pos m</strong> Y to <code>0.88</code> and press
+    <code>Enter</code>, then set <strong>Pos m</strong> Z to <code>0</code> and press
+    <code>Enter</code>. The lid drops flush onto the body (Y 0.8 is the body top and the lid
+    half-height is 0.08) and centres between the latches.
+  </li>
+  <li>
+    Click <strong>Save</strong> if you want your own snapshot at this point; the browser
+    downloads <code>Untitled project.lowpoly</code>. Compare with the
+    <a href="assets/tutorials/import-polish/crate-02-fixed.lowpoly">fixed checkpoint (.lowpoly)</a>.
+  </li>
+  <li>
+    Press <code>5</code> (<strong>Paint</strong>). Click the <strong>Paint color</strong>
+    swatch, set it to <code>#d6a448</code>, choose <strong>Fill Face</strong>, then click
+    the lid's visible top and front faces in the viewport. Drag empty space to orbit and
+    fill the side faces too so the lid reads as one brass piece with the latches. The
+    imported faces are already mapped to the packed sheet, so Fill Face writes straight into
+    their slots; if a face is ever solid, the toolbar's <strong>Make paintable</strong>
+    button allocates a slot first.
+  </li>
+  <li>
+    Click <strong>Save</strong> for the final native project. In the web app the download is
+    <code>Untitled project.lowpoly</code>; rename it to <code>crate-final.lowpoly</code>.
+    Then open <strong>Export</strong> → <strong>Export GLB</strong>, select
+    <strong>Model Only</strong> under <strong>Contents</strong> and click the dialog's
+    <strong>Export GLB</strong> button. The web app downloads
+    <code>Untitled project-model.glb</code>; rename it to <code>crate-final-model.glb</code>.
+    On desktop both saves use native dialogs instead of browser downloads.
+  </li>
+</ol>
+<p class="callout">
+  <strong>Expected state after Stage 2:</strong> four parts in the root group, a seated and
+  centred lid painted gold (<code>#d6a448</code>), saved native project and exported GLB.
+  Compare with <a href="assets/tutorials/import-polish/crate-final.lowpoly">crate-final.lowpoly</a>
+  and <a href="assets/tutorials/import-polish/crate-final.glb">crate-final.glb</a>.
+</p>
+
+<h2 id="stage-3-recover">Stage 3: Trigger and recover from a missing companion</h2>
+<ol>
+  <li>
+    Keep your finished crate open. Click <strong>Import Model</strong> and choose only
+    <code>bvq5-missing-companion.gltf</code> — leave
+    <code>bvq5-missing-companion.bin</code> out of the selection. The glTF file declares an
+    external buffer, so the importer pauses before changing the document. An inline error
+    appears beside Import Model and in the sidebar:
+    <code>Missing companion file: bvq5-missing-companion.bin. Choose Import Model again and
+    add the named files.</code> The status reads
+    <code>Import paused · add the named companion files</code>.
+  </li>
+  <li>
+    Verify that your work survived: Parts still shows the same four crate parts, the
+    title-bar save state and your painted lid are unchanged, and the revision/history has no
+    import step to undo. The failure is atomic — no partial project, texture or selection
+    change was applied.
+  </li>
+  <li>
+    Recover by clicking <strong>Import Model</strong> again and selecting
+    <code>bvq5-missing-companion.gltf</code> together with its
+    <code>bvq5-missing-companion.bin</code> companion (or choose any complete model file).
+    Selecting a complete set finishes the import; selecting a new main model replaces the
+    retained failed selection. If you simply want to continue with the crate, open
+    <strong>Save</strong> or <strong>Export GLB</strong> — the existing project is already
+    safe and usable.
+  </li>
+</ol>
+<figure class="compare-card">
+  <img src="assets/tutorials/import-polish/bvq5-crate-missing-companion.jpg" alt="Lowpoly Modler showing the finished dock crate still open while an inline red error beside Import Model reports the missing companion file bvq5-missing-companion.bin" width="1200" height="714" loading="lazy" decoding="async">
+  <figcaption>A failed import keeps the current project intact: the inline error names the missing companion and the finished crate remains open.</figcaption>
+</figure>
+<p class="callout">
+  <strong>Expected state after Stage 3:</strong> the missing-companion error is visible and
+  the polished crate is unchanged; adding the named companion or picking another complete
+  model resumes normal import work.
+</p>
+
+<h2 id="if-it-goes-wrong">If it goes wrong</h2>
+<ul>
+  <li>
+    <strong>Simplify on Import reports an overflow or pack failure:</strong> the project and
+    history stay untouched and the toolbar offers <strong>Import without Simplify</strong>,
+    <strong>Retry import 16 px</strong> and <strong>Retry import 8 px</strong>. Retry with the
+    smaller solid islands or import unsimplified; the decoded model is retained for those
+    choices.
+  </li>
+  <li>
+    <strong>The importer reports an invalid file:</strong> choose a complete single
+    <code>.glb</code> or a <code>.gltf</code> with all named companions (<code>.bin</code>,
+    <code>.png</code>, <code>.jpg</code>, <code>.jpeg</code>). The error lists the problem;
+    the current project and undo history are preserved.
+  </li>
+  <li>
+    <strong>Simplify on Import is off by accident:</strong> the import still works, but
+    triangles stay separate and faces are not packed; check the checkbox before choosing the
+    file. Undo with <code>Cmd/Ctrl+Z</code> removes a committed import as one step.
+  </li>
+  <li>
+    <strong>The lid is still offset:</strong> confirm the selected row is
+    <code>Crate_Lid</code>, not the root group; Transform shows the parent frame
+    (<code>Parent: Untitled_project</code>) and edits are parent-local. Re-enter Y
+    <code>0.88</code> and Z <code>0</code>.
+  </li>
+  <li>
+    <strong>Fill Face does not paint:</strong> select the part row in Paint mode and click a
+    face on that part. If the face is solid, click <strong>Make paintable</strong>. Painted
+    faces are stored in the packed sheet, so the colour follows the lid through save and
+    export.
+  </li>
+</ul>
+
+<h2 id="extra-challenge">Extra challenge</h2>
+<ul>
+  <li>
+    Start another blank session, leave <strong>Simplify on Import</strong> off and import
+    <code>crate-import.glb</code> again. Compare the import status face count (48 separate
+    triangles) with the 24 merged faces of the simplified import, then try
+    <strong>Simplify Model</strong> in the toolbar on the unsimplified import and inspect its
+    preview before applying.
+  </li>
+  <li>
+    Add a real missing detail with the primitive tools: click <strong>Add</strong> →
+    <strong>Box</strong>, rename it <code>Handle</code>, set its Transform Position above
+    the lid and paint it with <code>#d6a448</code>. Export a new GLB and compare its node
+    names with the imported hierarchy.
+  </li>
+</ul>
+
+<h2 id="next">Next</h2>
+<p>
+  Browse the <a href="tutorials/examples/">Example gallery</a> for finished projects and
+  renders, including Meridian, The Last Pulse, Resolute-808 and Heliograph. For deeper
+  reference read <a href="import-export/">Import, export and formats</a>,
+  <a href="modeling/">Modeling reference and task examples</a> and
+  <a href="reference/">Reference</a>.
+</p>

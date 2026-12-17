@@ -1,0 +1,127 @@
+<!--
+title: Example gallery
+description: Renders, descriptions and repository links for Meridian, The Last Pulse, Resolute-808 and Heliograph, showing finished Lowpoly Modler projects across modeling, normal-mapped relief, large assemblies and procedural scenes.
+section: tutorials
+order: 50
+navTitle: Example gallery
+-->
+<h1>Example gallery</h1>
+<p class="lede">
+  Four finished examples show what Lowpoly Modler can build and export. Each entry has a
+  current-build render, an accurate description and links to the source project and
+  artifacts in the repository.
+</p>
+<div class="callout">
+  <p>
+    The repository holds the full native projects, GLBs and bundled viewers; this manual
+    page keeps only optimized renders so the manual stays small. Use the repository links
+    on each card to browse or download the originals.
+  </p>
+</div>
+
+<h2 id="featured-examples">Featured examples</h2>
+<div class="gallery-grid">
+  <article class="gallery-card" id="meridian">
+    <img src="assets/examples/bvq5-meridian.png" alt="Meridian habitat-ring station render with concentric rings, spokes and warm window lights against a dark background" width="1024" height="704" loading="lazy" decoding="async">
+    <div class="gallery-card__body">
+      <p class="gallery-card__title">Meridian</p>
+      <p>
+        A habitat-ring station: editable <code>Meridian.lowpoly</code> project, exported
+        <code>Meridian.glb</code>, preview <code>Meridian.png</code> and a self-contained
+        <code>Meridian.html</code> viewer. Good reference for rings, spokes, repeated
+        districts and painted station surfaces.
+      </p>
+      <p>
+        <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/meridian">Browse Meridian files →</a><br>
+        <a class="gallery-card__link" href="modeling/">Modeling reference →</a>
+      </p>
+    </div>
+  </article>
+
+  <article class="gallery-card" id="the-last-pulse">
+    <img src="assets/examples/bvq5-the-last-pulse.png" alt="The Last Pulse derelict relic hero render with a pale hull form and surface detail against a dark backdrop" width="1024" height="690" loading="lazy" decoding="async">
+    <div class="gallery-card__body">
+      <p class="gallery-card__title">The Last Pulse</p>
+      <p>
+        A derelict relic shown across three saved stages:
+        <code>The Last Pulse.lowpoly</code> (blockout),
+        <code>The Last Pulse - Hull Refinement.lowpoly</code> and
+        <code>The Last Pulse - Surface Detail.lowpoly</code>, with matching renders.
+        The surface-detail save is the showcase for painted height and normal-map relief.
+      </p>
+      <p>
+        <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/the-last-pulse">Browse The Last Pulse files →</a><br>
+        <a class="gallery-card__link" href="tutorials/relief-prop/">Relief tutorial →</a>
+      </p>
+    </div>
+  </article>
+
+  <article class="gallery-card" id="resolute-808">
+    <img src="assets/examples/bvq5-resolute-808.png" alt="Resolute-808 destroyer render: a long grey-blue capital ship with hull plating, turrets, a bridge superstructure and small Kestrel escort craft beside it" width="880" height="605" loading="lazy" decoding="async">
+    <div class="gallery-card__body">
+      <p class="gallery-card__title">Resolute-808</p>
+      <p>
+        The DSS Resolute • 808 destroyer with Kestrel escorts: a large scene with 836 parts,
+        12 groups and 13,178 faces. The repository ships
+        <code>Resolute-808.lowpoly</code> plus a recovery snapshot,
+        <code>Resolute-808-recovery.lowpoly</code>, showing how a big project survives
+        recovery and reopening.
+      </p>
+      <p>
+        <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/resolute-808">Browse Resolute-808 files →</a><br>
+        <a class="gallery-card__link" href="tutorials/first-prop/">First prop tutorial →</a>
+      </p>
+    </div>
+  </article>
+
+  <article class="gallery-card" id="heliograph">
+    <img src="assets/examples/bvq5-heliograph.jpg" alt="Heliograph orbital mass-driver viewer render: a segmented cylindrical accelerator with cyan glowing rings and copper panels orbiting near a ringed purple planet" width="1024" height="704" loading="lazy" decoding="async">
+    <div class="gallery-card__body">
+      <p class="gallery-card__title">Heliograph</p>
+      <p>
+        A procedural orbital mass-driver viewer written with Three.js sources
+        (<code>index.html</code>, <code>model.js</code>, <code>space.js</code>,
+        <code>viewer.js</code>) and a build script. It is a standalone animated demo rather
+        than a <code>.lowpoly</code> project; <code>heliograph.html</code> is the bundled
+        viewer and <code>node example/heliograph/build.mjs [out]</code> rebuilds the bundle
+        and a GLB.
+      </p>
+      <p>
+        <a class="gallery-card__link" href="https://github.com/FreezingSnail/lowpoly-modler/tree/main/example/heliograph">Browse Heliograph files →</a><br>
+        <a class="gallery-card__link" href="lighting-cameras/">Lighting and cameras →</a>
+      </p>
+    </div>
+  </article>
+</div>
+
+<h2 id="using-the-examples">Using the examples</h2>
+<ul>
+  <li>
+    <strong>Open native projects:</strong> click <strong>Open</strong> in the web or
+    desktop editor and choose a <code>.lowpoly</code> file such as
+    <code>Meridian.lowpoly</code> or one of The Last Pulse stages. The archive contains
+    editable parts, groups, paint pages and any saved cameras or presentation settings.
+  </li>
+  <li>
+    <strong>Inspect exported models:</strong> use <strong>Import Model</strong> with
+    <code>Meridian.glb</code> or a GLB built from the Heliograph viewer to bring the geometry
+    into a new project. Remember that Import Model appends to the open project and creates a
+    fresh import root group; see <a href="tutorials/import-polish/">Tutorial 4</a>.
+  </li>
+  <li>
+    <strong>Heliograph viewer:</strong> open
+    <code>example/heliograph/heliograph.html</code> in a browser to see the animated orbital
+    viewer; it needs no server. The repository's <code>build.mjs</code> regenerates it and
+    emits a GLB when you need a portable mesh.
+  </li>
+  <li>
+    <strong>Learn the workflows:</strong> the four guided tutorials build comparable
+    projects from scratch: <a href="tutorials/first-prop/">first prop</a>,
+    <a href="tutorials/procedural-module/">procedural module</a>,
+    <a href="tutorials/relief-prop/">relief prop</a> and
+    <a href="tutorials/import-polish/">import and polish</a>. Reference chapters cover
+    <a href="paint-textures/">paint and textures</a>,
+    <a href="normal-relief/">normal maps and relief</a> and
+    <a href="import-export/">import and export</a>.
+  </li>
+</ul>

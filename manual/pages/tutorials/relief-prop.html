@@ -1,0 +1,254 @@
+<!--
+title: Tutorial 3: Relief and normal-mapped prop
+description: Paint a Hatch Panel, seed a height field from colour, draw extra height, tune relief strength, preview the lit result and export a normal-mapped GLB.
+section: tutorials
+order: 30
+navTitle: 3. Relief prop
+-->
+<h1>Tutorial 3: Add relief and normal-mapped detail</h1>
+<p class="lede">
+  Start from a prepared Hatch prop and add surface detail without adding geometry: paint
+  an industrial pattern, seed an editable height field from that colour, draw a raised
+  rectangle, tune relief strength, inspect it under the movable lit preview and export a
+  normal-mapped <code>.glb</code>.
+</p>
+<ul class="manual-page-meta">
+  <li>Time: about 20–25 minutes</li>
+  <li>Level: intermediate</li>
+  <li>Starts from: supplied <code>hatch-starter.lowpoly</code></li>
+  <li>Modes: Shape, Paint</li>
+</ul>
+
+<h2 id="goal">Goal</h2>
+<p>
+  Produce a painted hatch panel whose ridges and recessed seams come from a page-owned
+  grayscale height layer. Compare the painted result with the lit relief result, then save
+  the native project and export a GLB that carries the normal texture and tangents. The
+  tutorial uses the editable height-field path; the last section also points to the
+  geometry-to-normal bake alternative.
+</p>
+
+<h2 id="before-you-start">Before you start</h2>
+<p>
+  Download the starter project:
+  <a href="assets/tutorials/relief-prop/hatch-starter.lowpoly">hatch-starter.lowpoly</a>.
+  Open the <a href="app/">web app</a> (or desktop app), click <strong>Open</strong> and choose
+  the file. The status reads <code>Opened hatch-starter.lowpoly · fresh edit history</code>.
+  The project contains seven editable parts: <code>Hatch Frame</code>, <code>Hatch Panel</code>,
+  four bolts (<code>Bolt NW</code>, <code>Bolt NE</code>, <code>Bolt SW</code>,
+  <code>Bolt SE</code>) and <code>Service Handle</code>. The large front face of
+  <code>Hatch Panel</code> is already mapped to the shared project atlas, ready for paint
+  and relief.
+</p>
+<p>
+  Read <a href="normal-relief/">Normal maps and relief</a> and
+  <a href="paint-textures/">Paint and textures</a> for the complete controls. The
+  <a href="tutorials/examples/#the-last-pulse">The Last Pulse example</a> shows the same
+  surface-detail workflow on a larger hull.
+</p>
+<p>
+  <strong>Downloads for this tutorial:</strong>
+  <a href="assets/tutorials/relief-prop/hatch-starter.lowpoly">starter (.lowpoly)</a>,
+  <a href="assets/tutorials/relief-prop/hatch-01-painted.lowpoly">painted checkpoint (.lowpoly)</a>,
+  <a href="assets/tutorials/relief-prop/hatch-02-relief.lowpoly">relief checkpoint (.lowpoly)</a>,
+  <a href="assets/tutorials/relief-prop/hatch-final.lowpoly">final project (.lowpoly)</a>,
+  <a href="assets/tutorials/relief-prop/hatch-final.glb">final export (.glb)</a>.
+</p>
+
+<h2 id="stage-1-paint">Stage 1: Paint the hatch pattern</h2>
+<ol>
+  <li>
+    Press <code>4</code> (<strong>Shape</strong>), click the <strong>Hatch Panel</strong> row
+    in Parts, then click the large front face of the panel in the viewport. Press
+    <code>5</code> (<strong>Paint</strong>) so the selected face stays active.
+  </li>
+  <li>
+    Scroll the Paint panel to <strong>Pattern preset</strong>. Set <strong>Preset</strong> to
+    <code>Industrial panels</code>, <strong>Seed</strong> to <code>8</code>,
+    <strong>Color A</strong> to <code>#d6a448</code> and <strong>Color B</strong> to
+    <code>#2b4b55</code>. Click <strong>Preview preset</strong>; the panel shows
+    <code>Preview — not applied</code>. Click <strong>Apply preset</strong> to commit the
+    seeded gold/dark-teal mosaic to the panel face. If <strong>Preview preset</strong> is
+    disabled, make sure exactly one mapped face is selected (Shape mode, one click on the
+    panel front).
+  </li>
+  <li>
+    Click <strong>Save</strong> if you want your own snapshot at this point; the browser
+    download is named <code>Untitled project.lowpoly</code>. Compare with the
+    <a href="assets/tutorials/relief-prop/hatch-01-painted.lowpoly">painted checkpoint (.lowpoly)</a>.
+  </li>
+</ol>
+<p class="callout">
+  <strong>Expected state after Stage 1:</strong> the Hatch Panel front has a two-colour
+  industrial panel pattern; the frame, bolts and handle keep their solid starter colours;
+  there is no relief yet. This is the “paint only” reference.
+</p>
+
+<h2 id="stage-2-relief">Stage 2: Seed height, draw relief and tune strength</h2>
+<ol>
+  <li>
+    With the Hatch Panel front face still selected in Paint mode, scroll the Paint panel to
+    the <strong>Relief · Color</strong> section. In the <strong>Scope</strong> dropdown under
+    <strong>Seed height from colour</strong>, choose <code>Selected region (face)</code>.
+    Leave <strong>Invert seed</strong> unchecked.
+  </li>
+  <li>
+    Click <strong>Seed height from colour</strong>. The 2D panel stages a grayscale preview
+    and the hint reads <code>SEED PREVIEW — seeded height shown as grayscale · Apply to keep
+    (one undo) or Cancel to discard · painting disabled</code>. Click <strong>Apply seed</strong>;
+    the height layer is created from the pattern's luminance and the paint channel switches
+    to Height. The relief state line now reads something like
+    <code>Height on · strength 1 · page 256×265 = map 256×265</code>.
+  </li>
+  <li>
+    In the Relief controls, set the <strong>Normal map strength value</strong> number field
+    (beside the strength slider) to <code>2</code> and press <code>Enter</code> (or click
+    away to blur). Strength scales relief at draw time; it does not repaint the height field
+    or change the colour page.
+  </li>
+  <li>
+    With the <strong>Height</strong> channel active, set the height value to <code>220</code>
+    (in the toolbar's <strong>Paint height value number</strong> box or the panel's
+    <strong>Height value number</strong> field). Choose the <strong>Rectangle</strong> tool
+    in the Paint toolbar, click <strong>Zoom in texture</strong> (<code>+</code>) if you want
+    a larger 2D view, then click a start point and the opposite corner inside the Hatch
+    Panel's face slot on the <strong>Texture pixels</strong> canvas. The height shape writes
+    elevation only: the colour pattern is untouched. Press <code>Esc</code> to cancel a
+    pending rectangle before its second click.
+  </li>
+  <li>
+    Click <strong>Lit view</strong> in the Relief section. The button changes to
+    <strong>Flat view</strong>, the comparison sliders <strong>Light azimuth</strong> and
+    <strong>Light elevation</strong> appear, and the viewport shows the
+    <code>LIGHTING PREVIEW</code> banner with <code>Temporary comparison — not saved</code>
+    and an <strong>Exit lighting preview</strong> button. Set azimuth near <code>-55°</code>
+    and elevation near <code>30°</code> to rake the light across the raised rectangle and
+    seeded panels.
+  </li>
+  <li>
+    Click <strong>Exit lighting preview</strong> in the viewport banner (or press
+    <kbd>Esc</kbd>, or click <strong>Flat view</strong>). The saved project lighting is
+    restored; the preview was never stored in the document. Leave Paint mode with
+    <code>1</code>/<strong>Object</strong> when you are done comparing.
+  </li>
+</ol>
+<div class="compare-grid">
+  <figure class="compare-card">
+    <img src="assets/tutorials/relief-prop/bvq5-hatch-painted.png" alt="Hatch Panel with only the industrial gold and dark teal paint pattern applied, before any height or normal relief" width="640" height="480" loading="lazy" decoding="async">
+    <figcaption>Paint only: the flat colour pattern on the panel front.</figcaption>
+  </figure>
+  <figure class="compare-card">
+    <img src="assets/tutorials/relief-prop/bvq5-hatch-relief.png" alt="The same Hatch Panel with a seeded height field and a raised rectangular relief ridge under lighting, casting visible highlights and shadows on the painted surface" width="640" height="480" loading="lazy" decoding="async">
+    <figcaption>Relief on: the same paint with seeded panel height, a drawn rectangle and strength 2 under lighting.</figcaption>
+  </figure>
+</div>
+<figure class="compare-card">
+  <img src="assets/tutorials/relief-prop/bvq5-hatch-lit-ui.jpg" alt="Lowpoly Modler Paint mode showing the Hatch Panel selected, the Relief controls with height on, strength 2, seed scope and Lit view, the 2D height preview, and the viewport Lighting preview banner above the relief-lit panel" width="1200" height="714" loading="lazy" decoding="async">
+  <figcaption>The temporary Lighting preview in Paint mode: compare flat and lit, adjust azimuth/elevation, then exit with the banner button or Esc.</figcaption>
+</figure>
+<p class="callout">
+  <strong>Expected state after Stage 2:</strong> the height layer is enabled at strength 2,
+  the seeded panel pattern and drawn rectangle catch the light, and the colour pattern is
+  unchanged. Compare with the
+  <a href="assets/tutorials/relief-prop/hatch-02-relief.lowpoly">relief checkpoint (.lowpoly)</a>.
+</p>
+
+<h2 id="stage-3-save-export">Stage 3: Save the project and export the relief GLB</h2>
+<ol>
+  <li>
+    Click <strong>Save</strong> in the toolbar if you want your own native snapshot. A web
+    download is named <code>Untitled project.lowpoly</code>; rename it if desired.
+  </li>
+  <li>
+    Open <strong>Export</strong> → <strong>Export GLB</strong>, choose
+    <strong>Model Only</strong> under <strong>Contents</strong>, and click the dialog's
+    <strong>Export GLB</strong> button. The web app downloads
+    <code>Untitled project-model.glb</code>. Close the dialog.
+  </li>
+</ol>
+<p class="callout">
+  <strong>Expected final state:</strong> one painted and relief-mapped prop with the height
+  layer enabled and strength 2. The reference files are
+  <a href="assets/tutorials/relief-prop/hatch-final.lowpoly">hatch-final.lowpoly</a> and
+  <a href="assets/tutorials/relief-prop/hatch-final.glb">hatch-final.glb</a>. The GLB carries
+  a linear <code>normalTexture</code> with generated tangents; unlit materials ignore it.
+</p>
+
+<h2 id="if-it-goes-wrong">If it goes wrong</h2>
+<ul>
+  <li>
+    <strong>Pattern preset or Seed height is disabled:</strong> relief and presets are
+    page-level operations. Select one mapped face on an unlocked, visible part in Shape mode
+    and press <code>5</code>. If the face is solid, click <strong>Make paintable</strong>.
+    If another part shares the page and is hidden or locked, the controls disable with an
+    explanation.
+  </li>
+  <li>
+    <strong>Seed preview seems stuck:</strong> painting is disabled while a seed is staged.
+    Choose <strong>Apply seed</strong> to commit it as one undo step, or
+    <strong>Cancel seed</strong> to discard it.
+  </li>
+  <li>
+    <strong>Height painting does nothing:</strong> pick the <strong>Height</strong> channel
+    and a height layer must exist. Click <strong>Seed height from colour</strong> or
+    <strong>Create height layer</strong> first; <code>128</code> is flat, values above raise
+    and below recess. Height strokes do not change colour pixels.
+  </li>
+  <li>
+    <strong>Relief looks flat in the viewport:</strong> check the relief state line shows
+    <code>Height on</code> and strength above <code>0</code>. Use
+    <strong>Disable normal</strong> / <strong>Enable normal</strong> to test the layer, and
+    turn <strong>Lit view</strong> on to rake the comparison light across the surface.
+  </li>
+  <li>
+    <strong>A preview stays active:</strong> press <kbd>Esc</kbd> or click
+    <strong>Exit lighting preview</strong>. Leaving Paint mode also restores the saved
+    lighting. The temporary preview is never saved; the height layer and strength are.
+  </li>
+  <li>
+    <strong>Relief disappears in another engine on an unshaded material:</strong> normal
+    maps need a lit material with UVs and tangents. Check the material's Unlit setting and
+    keep tangent generation enabled in the receiving engine.
+  </li>
+</ul>
+
+<h2 id="extra-challenge">Extra challenge</h2>
+<ul>
+  <li>
+    Toggle <strong>Disable normal</strong> while <strong>Lit view</strong> is on, then
+    <strong>Enable normal</strong>. Try strength <code>3</code> and a different drawn
+    height shape (for example a filled rectangle or ellipse in height channel) to make a
+    raised inspection plate. Tune Light azimuth/elevation to see how height direction
+    changes the highlight.
+  </li>
+  <li>
+    <strong>Native normal bake alternative:</strong> for models with real raised geometry,
+    open the <strong>Bake detail into normals</strong> panel in Parts. Select the source and
+    receiver parts, click <strong>Sources = selection</strong> and
+    <strong>Receivers = selection</strong>, set <strong>Projection distance</strong> and
+    <strong>Normal strength</strong>, then click <strong>Preview bake</strong>. Use
+    <strong>Light left</strong> / <strong>Light right</strong> and
+    <strong>Render before/after</strong> to compare a candidate, then commit with
+    <strong>Commit maps</strong> (or <strong>Commit maps + removals</strong> when eligible
+    detail parts are listed). The candidate never changes the project until commit.
+  </li>
+</ul>
+
+<h2 id="showcase">Showcase: The Last Pulse</h2>
+<p>
+  See how the same surface-detail approach scales to a full derelict hull in
+  <a href="tutorials/examples/#the-last-pulse">The Last Pulse example</a>: the repository
+  ships blockout, hull-refinement and surface-detail <code>.lowpoly</code> saves plus
+  matching renders. The surface-detail stage is the showcase for painted height/normal
+  relief under lighting.
+</p>
+
+<h2 id="next">Next</h2>
+<p>
+  Continue to <a href="tutorials/import-polish/">Tutorial 4: Import, polish and recover</a>
+  to bring in a GLB with Simplify on Import, fix a misplaced lid, paint it and handle a
+  missing-companion failure without losing work. Reference chapters:
+  <a href="normal-relief/">Normal maps and relief</a>,
+  <a href="paint-textures/">Paint and textures</a> and
+  <a href="import-export/">Import, export and formats</a>.
+</p>
