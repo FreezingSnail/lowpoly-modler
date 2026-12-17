@@ -57,8 +57,21 @@ opt-in compact profile adds eight modeling workflow wrappers (21 total, see
   `apply_edits` write envelope),
   `topic=examples` (validated example batches, fetched by name), and
   `topic=intent` (bounded plain-language/modeling-intent search returning
-  ranked canonical commands, when-to-use guidance, a minimal valid input
-  and direct example lookups, with bounded static fallbacks).
+  typed, deterministic profile-aware matches across advertised tools,
+  canonical commands, inspection query kinds and validated recipes:
+  `kind`/`type` is `tool`, `command`, `query` or `recipe`, each with
+  when-to-use guidance and an actionable `nextCall`; exact tool names,
+  curated tool/command aliases and query/recipe names rank above fuzzy
+  keyword matches, command matches keep their curated fields and exact
+  aliases, compact-only wrappers never appear in the full profile, and
+  profile filtering stays exact; unknown and ambiguous input
+  returns bounded static fallbacks without echoing request text). Wrong-topic
+  lookups (`topic=command` with `bake_surface_normals`, a query kind or a
+  recipe name, and likewise `topic=query` or `topic=examples`) keep the
+  legacy nearest-name `suggestion` and add `kindSuggestion`,
+  `suggestedKind`, `suggestedTopic`, `suggestedTool` and `nextCall` pointing
+  at the correct kind/topic or direct tool call; the recorded phrase
+  “normal map bake surface normals” ranks `bake_surface_normals` first.
 
 The server instructions are a short creation guide rather than a
 repetition of every tool description: workflow stages are blockout →
@@ -311,10 +324,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 359,054 | baseline |
-| compact | 52,775 | −306,279 bytes (−85.30%) |
+| full | 359,503 | baseline |
+| compact | 52,825 | −306,678 bytes (−85.31%) |
 
-The compact catalog artifact itself is 98,063 bytes vs 537,554 bytes for the
+The compact catalog artifact itself is 98,113 bytes vs 538,003 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -383,7 +396,11 @@ compact workflow: `topic=primitives` lists axes, dimensions, face names and the
 available `compactTools` with `apply_edits` as `advancedFallback`;
 `topic=examples` returns validated batches with the same compact-wrapper
 guidance; `topic=query`, `topic=command` and `topic=intent` back the scoped
-reads, advanced fallback fields and plain-language lookup. The compact
+reads, advanced fallback fields and typed profile-aware lookup (compact
+matches include `create_part`, `repeat`, `assemble`, `style_parts`,
+`build_assembly`, `render_preview`, `inspect_object` and `review_model`
+routes and next calls; full-profile lookup never advertises those wrappers).
+The compact
 `tools/list` responses in `inputSchema.examples` provide one minimal request
 per tool for discovery.
 
@@ -3316,8 +3333,8 @@ hashes at 512px and is `partial`/`unavailable` when any view is missing.
   configured. Helper identity probes are recorded separately: full and compact
   are served by the same release binary SHA-256, and both full and compact
   initialize identities match this checkout (compact catalog fingerprint
-  `cf436fefd6bc4f50`, 21 tools / 52,775 wire bytes; full `e338b0fa76de800e`,
-  13 tools / 359,054 wire bytes). No real model runs were available, so no
+  `c0f61ff4b261ab03`, 21 tools / 52,825 wire bytes; full `c310e25cc11baef0`,
+  13 tools / 359,503 wire bytes). No real model runs were available, so no
   profile effect is claimed.
 - Reproducible paired commands:
 
@@ -3331,7 +3348,7 @@ node scripts/benchmark/five-prompt-paired.mjs \
 node scripts/benchmark/five-prompt-paired.mjs --probe <helper> \
   --label release-bundle-compact --catalog-profile compact \
   --helper-arg --profile --helper-arg compact \
-  --expected-catalog-fingerprint cf436fefd6bc4f50
+  --expected-catalog-fingerprint c0f61ff4b261ab03
 npx vitest run scripts/benchmark/event-recorder.test.mjs \
   scripts/benchmark/five-prompt-benchmark.test.mjs \
   scripts/benchmark/five-prompt-paired.test.mjs

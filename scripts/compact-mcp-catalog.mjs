@@ -1461,7 +1461,7 @@ function compactToolSchemas(commandTypes) {
     },
     get_modeling_reference: {
       description:
-        'Offline modeling reference (works closed): topic=index pages commands, topic=command returns one schema/defaults, topic=primitives returns axes, topic=query inspection recipes, topic=examples validated batches, topic=intent plain-language search with minimal examples. Compact tools compile to these commands; apply_edits stays the advanced fallback.',
+        'Offline modeling reference (works closed): topic=index pages commands, topic=command returns one schema/defaults, topic=primitives returns axes, topic=query inspection recipes, topic=examples validated batches, topic=intent typed profile-aware tool/command/query/recipe search with nextCall and cross-kind suggestions. Compact tools compile to these commands; apply_edits stays the advanced fallback.',
       inputSchema: referenceSchema(),
     },
   }

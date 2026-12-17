@@ -187,11 +187,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_054;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_503;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 52_775;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 52_825;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -2680,6 +2680,613 @@ const REFERENCE_INTENTS: &[ReferenceIntent] = &[
     },
 ];
 
+/// Curated discovery metadata for one advertised MCP tool. Tool rows come
+/// from the active profile's embedded catalog, so compact-only wrappers are
+/// never advertised to the full profile and vice versa. Aliases and phrases
+/// are checked in strings; request text is never echoed back.
+struct ReferenceToolIntent {
+    name: &'static str,
+    aliases: &'static [&'static str],
+    phrases: &'static [&'static str],
+    keywords: &'static [&'static str],
+    when: &'static str,
+    arguments: &'static str,
+}
+
+const REFERENCE_TOOL_INTENTS: &[ReferenceToolIntent] = &[
+    ReferenceToolIntent {
+        name: INSPECT_SCENE,
+        aliases: &["inspect", "scene inspect", "read scene", "get scene", "scene summary"],
+        phrases: &[
+            "inspect the scene",
+            "read the scene",
+            "scene summary",
+            "get the scene summary",
+            "what is in the scene",
+            "inspect scene",
+        ],
+        keywords: &[
+            "inspect", "scene", "summary", "read", "state", "project", "parts", "faces",
+            "revision",
+        ],
+        when: "Read-only scene inspection. Start with {query:{kind:\"summary\"}} for revision, identity and counts, then scoped parts/faces or another topic=query kind; inspect_object reviews one object and review_model bundles checks.",
+        arguments: r#"{"query":{"kind":"summary"}}"#,
+    },
+    ReferenceToolIntent {
+        name: APPLY_EDITS,
+        aliases: &["edit", "edit batch", "apply batch", "batch edit", "run commands"],
+        phrases: &[
+            "apply an edit batch",
+            "edit the scene",
+            "modify the scene",
+            "apply commands",
+            "run an edit batch",
+        ],
+        keywords: &["apply", "edit", "batch", "commands", "modify", "change", "update"],
+        when: "Revision-pinned canonical edit batch forwarded unchanged to the editor validator. Fetch get_modeling_reference topic=index/topic=command/topic=intent for command fields and minimal examples.",
+        arguments: r#"{"dslVersion":1,"baseRevision":7,"commands":[{"type":"add-part","primitive":"box","position":{"x":0,"y":0,"z":0}}]}"#,
+    },
+    ReferenceToolIntent {
+        name: RENDER_SCENE,
+        aliases: &["render", "render image", "take a render", "render picture"],
+        phrases: &[
+            "render the scene",
+            "render an image",
+            "take a picture",
+            "render a png",
+            "capture a render",
+            "render a preview view",
+        ],
+        keywords: &["render", "image", "png", "picture", "camera", "view", "screenshot"],
+        when: "Read-only revision-pinned PNG render, optionally with previewBatch, clip sampling, saved cameras, targets, isolation or a multi-view contact sheet.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: EXPORT_SCENE,
+        aliases: &["export", "export glb", "gltf export", "export model"],
+        phrases: &["export a glb", "export the model", "export gltf", "export model file"],
+        keywords: &["export", "glb", "gltf", "model", "file", "animation"],
+        when: "Read-only revision-pinned GLB export (bundled, model-only or animation-library) delivered as a bounded blob resource with no caller path.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: SAVE_PROJECT,
+        aliases: &["save", "save project", "save file"],
+        phrases: &["save the project", "save my work", "write the project"],
+        keywords: &["save", "project", "disk", "write", "destination"],
+        when: "Save the committed project to its active authorized destination with no dialog and no path.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: SNAPSHOT_PROJECT,
+        aliases: &["snapshot", "archive project", "save archive"],
+        phrases: &["snapshot the project", "save a native archive", "native archive copy"],
+        keywords: &["snapshot", "archive", "lowpoly", "copy", "backup", "blob"],
+        when: "Read-only standalone .lowpoly archive as an embedded blob; never writes a file or changes history.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: NEW_PROJECT,
+        aliases: &["new project", "create project", "new scene", "reset project"],
+        phrases: &[
+            "start a new project",
+            "create a new project",
+            "new blank project",
+            "reset the scene",
+        ],
+        keywords: &["new", "project", "blank", "template", "reset", "replace"],
+        when: "Guarded replacement of the open project with the blank or prop-starter template at a pinned revision.",
+        arguments: r#"{"baseRevision":7,"template":"blank"}"#,
+    },
+    ReferenceToolIntent {
+        name: OPEN_PROJECT,
+        aliases: &["open project", "open file", "load project"],
+        phrases: &["open a project file", "load a saved project", "open existing project"],
+        keywords: &["open", "project", "load", "file", "pick", "dialog"],
+        when: "Open a user-picked native project through the shared picker slot as a pending/poll request; never accepts a path.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: IMPORT_MODEL,
+        aliases: &["import", "import gltf", "import glb", "append model"],
+        phrases: &[
+            "import a gltf model",
+            "import a glb",
+            "append a model",
+            "import model file",
+        ],
+        keywords: &["import", "model", "gltf", "glb", "append", "mesh"],
+        when: "Append a user-picked glTF/GLB model as one undoable edit through the shared picker slot; never accepts a path or bytes.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: INSERT_COMPONENT,
+        aliases: &["insert", "insert component", "place component"],
+        phrases: &[
+            "insert a saved component",
+            "insert component archive",
+            "place saved component",
+        ],
+        keywords: &["insert", "component", "archive", "assembly", "saved", "fragment"],
+        when: "Insert a user-picked saved static native component archive with remapped ids through the shared picker slot.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: BAKE_SURFACE_NORMALS,
+        aliases: &[
+            "bake surface normals",
+            "bake normals",
+            "normal bake",
+            "normal map bake",
+            "surface normal bake",
+            "bake normal map",
+            "normal map",
+        ],
+        phrases: &[
+            "normal map bake surface normals",
+            "bake surface normals",
+            "bake normals",
+            "bake a normal map",
+            "bake normal maps",
+            "bake geometry to normal map",
+            "normal map from geometry",
+            "project geometry to normal map",
+            "project surface normals",
+            "bake mesh detail into normal maps",
+        ],
+        keywords: &[
+            "bake", "normal", "map", "surface", "normals", "detail", "geometry",
+            "projection", "texture",
+        ],
+        when: "Project source-part geometry into tangent-space normal maps on receiver faces or parts through one cancellable job/candidate/commit path; start with action=start, poll action=status, compare candidates with render_scene bakeCandidateId, then action=commit.",
+        arguments: r#"{"action":"start","baseRevision":7,"sourcePartIds":["source-part"],"receiverPartIds":["receiver-part"],"projectionDistance":0.1}"#,
+    },
+    ReferenceToolIntent {
+        name: ASSIGN_NORMAL_MAP,
+        aliases: &["assign normal map", "attach normal map", "apply normal map", "normal png"],
+        phrases: &[
+            "assign a normal map",
+            "assign a normal png",
+            "apply a normal texture",
+            "set normal map on a page",
+        ],
+        keywords: &["assign", "normal", "map", "png", "texture", "page", "bake"],
+        when: "Assign a user-picked tangent-space normal PNG to one explicitly named paint page textureId at a pinned revision through the shared picker slot.",
+        arguments: r#"{"baseRevision":7,"textureId":"texture-1"}"#,
+    },
+    ReferenceToolIntent {
+        name: GET_MODELING_REFERENCE,
+        aliases: &["reference", "modeling reference", "help", "docs", "documentation", "command list"],
+        phrases: &[
+            "look up a command",
+            "get modeling reference",
+            "list commands",
+            "how do i model",
+            "command documentation",
+            "find a modeling command",
+        ],
+        keywords: &["reference", "docs", "command", "help", "catalog", "lookup", "index"],
+        when: "Offline bounded reference for command schemas, primitive axes, inspection query recipes, validated examples and typed intent search.",
+        arguments: r#"{"topic":"index"}"#,
+    },
+    ReferenceToolIntent {
+        name: CREATE_PART,
+        aliases: &["create part", "add part", "new part", "primitive part"],
+        phrases: &[
+            "create a part",
+            "create a primitive part",
+            "add a box with dimensions",
+            "make a part with dimensions",
+            "size a primitive part",
+        ],
+        keywords: &["create", "part", "primitive", "dimensions", "size", "box"],
+        when: "Compact wrapper compiling one actually sized primitive add-part (plus set-dimensions and optional placement) into one atomic batch.",
+        arguments: r#"{"baseRevision":7,"partId":"part-1","primitive":"box","dimensions":{"x":1,"y":1,"z":1}}"#,
+    },
+    ReferenceToolIntent {
+        name: REPEAT,
+        aliases: &["repeat parts", "array parts", "mirror copy", "duplicate row"],
+        phrases: &[
+            "repeat a part",
+            "make a row of parts",
+            "make a ring of parts",
+            "mirror a part",
+            "repeat in a row",
+            "array around a circle",
+        ],
+        keywords: &["repeat", "array", "row", "ring", "mirror", "linear", "radial", "copies"],
+        when: "Compact wrapper for linear row, radial ring or axis-plane mirror repetition with one atomic Undo step.",
+        arguments: r#"{"baseRevision":7,"kind":"linear","partId":"post-1","count":4,"offset":{"x":2,"y":0,"z":0},"idPrefix":"posts"}"#,
+    },
+    ReferenceToolIntent {
+        name: ASSEMBLE,
+        aliases: &["assemble", "assemble parts", "place part", "attach part", "connect parts"],
+        phrases: &[
+            "assemble parts",
+            "place a part on a face",
+            "attach a part to a group",
+            "connect two parts",
+            "fit a brace between points",
+            "mirror a group",
+            "build an assembly",
+        ],
+        keywords: &[
+            "assemble", "placement", "attach", "fit", "connect", "mirror", "strut", "socket",
+            "face", "parent",
+        ],
+        when: "Compact wrapper for placement, attach, fit, connect strut or mirror modes; compiles to native batches with planner-owned locks and single-step Undo.",
+        arguments: r#"{"baseRevision":7,"partId":"cap-1","placement":{"relativeTo":"building-1","face":"top","gap":0.25}}"#,
+    },
+    ReferenceToolIntent {
+        name: STYLE_PARTS,
+        aliases: &["style parts", "paint parts", "color parts", "apply material", "style"],
+        phrases: &[
+            "paint a part",
+            "color a part",
+            "apply a material",
+            "paint stripes on a part",
+            "style the parts",
+            "add detail to a part",
+        ],
+        keywords: &[
+            "style", "color", "paint", "material", "stripes", "gradient", "panel", "detail",
+            "texture",
+        ],
+        when: "Compact wrapper for solid colour, named material reuse/create/update, mapped gradient/stripes/pattern/panels or seeded detail presets.",
+        arguments: r##"{"baseRevision":7,"style":"stripes","faceIds":["crate-1-face-front"],"palette":["#c8963c","#2d3138"],"direction":{"x":0,"y":1,"z":0},"period":0.5}"##,
+    },
+    ReferenceToolIntent {
+        name: BUILD_ASSEMBLY,
+        aliases: &["build assembly", "multi-part assembly", "assembly builder", "kiosk assembly"],
+        phrases: &[
+            "build a multi-part assembly",
+            "create a grouped assembly",
+            "build an assembly in one step",
+            "compile an assembly",
+            "build a kiosk",
+        ],
+        keywords: &[
+            "build", "assembly", "multi-part", "steps", "grouped", "group", "batch", "palette",
+            "kiosk",
+        ],
+        when: "Compact wrapper compiling ordered group/create_part/assemble/repeat/style steps (at most 64 expanded commands) into one revision-pinned atomic batch; preflight:true stays read-only.",
+        arguments: r#"{"baseRevision":7,"steps":[{"op":"group","groupId":"assembly","name":"Assembly"},{"op":"create_part","partId":"base","parentGroupId":"assembly","primitive":"box","dimensions":{"x":1,"y":1,"z":1}}]}"#,
+    },
+    ReferenceToolIntent {
+        name: RENDER_PREVIEW,
+        aliases: &["preview", "render preview", "multi-angle preview", "contact sheet"],
+        phrases: &[
+            "render a preview",
+            "preview from multiple angles",
+            "render a contact sheet",
+            "show front and side views",
+            "preview the model",
+        ],
+        keywords: &["preview", "multi-angle", "contact", "sheet", "views", "render"],
+        when: "Read-only multi-angle front/side/three-quarter contact sheet at a pinned revision with compact cells metadata.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+    ReferenceToolIntent {
+        name: INSPECT_OBJECT,
+        aliases: &["inspect object", "object inspector", "check bounds", "check contacts"],
+        phrases: &[
+            "inspect a part",
+            "inspect one object",
+            "check part bounds",
+            "check what touches",
+            "inspect object bounds and contacts",
+        ],
+        keywords: &["inspect", "object", "bounds", "contact", "spatial", "node", "touching"],
+        when: "Compact read-only spatial and contact-graph read for one stored part/group or selected ids without mesh rows.",
+        arguments: r#"{"nodeId":"part-1"}"#,
+    },
+    ReferenceToolIntent {
+        name: REVIEW_MODEL,
+        aliases: &["review model", "model review", "check model", "model quality"],
+        phrases: &[
+            "review the model",
+            "check the model",
+            "find model problems",
+            "review measurements",
+            "validate the model",
+        ],
+        keywords: &[
+            "review", "model", "check", "measurements", "findings", "intersections", "contact",
+            "geometry",
+        ],
+        when: "Compact revision-pinned review combining spatial, contact, intersection, geometry, material and part checks; text-only by default with includePreview:true adding a same-revision sheet.",
+        arguments: r#"{"baseRevision":7}"#,
+    },
+];
+
+struct ReferenceQueryIntent {
+    kind: &'static str,
+    phrases: &'static [&'static str],
+    keywords: &'static [&'static str],
+}
+
+const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
+    ReferenceQueryIntent {
+        kind: "summary",
+        phrases: &["scene summary", "inspect the scene", "project summary", "what is in the scene", "scene overview"],
+        keywords: &["summary", "scene", "inspect", "overview", "revision", "totals"],
+    },
+    ReferenceQueryIntent {
+        kind: "clips",
+        phrases: &["list clips", "animation clips", "clip list"],
+        keywords: &["clip", "clips", "animation", "list", "library"],
+    },
+    ReferenceQueryIntent {
+        kind: "keys",
+        phrases: &["animation keys", "list keyframes", "keyframe list"],
+        keywords: &["keys", "keyframes", "animation", "key", "clip"],
+    },
+    ReferenceQueryIntent {
+        kind: "face-paint",
+        phrases: &["face paint mapping", "texture mapping of a face", "paint bounds", "face texture"],
+        keywords: &["face", "paint", "texture", "mapping", "bounds", "texel"],
+    },
+    ReferenceQueryIntent {
+        kind: "sheet-layout",
+        phrases: &["texture sheet layout", "named sheet layout", "paint sheet layout"],
+        keywords: &["sheet", "layout", "texture", "regions", "digest"],
+    },
+    ReferenceQueryIntent {
+        kind: "uv-layout",
+        phrases: &["uv layout", "texture uv analysis", "uv overlaps"],
+        keywords: &["uv", "layout", "texture", "overlaps", "faces"],
+    },
+    ReferenceQueryIntent {
+        kind: "intersections",
+        phrases: &["find intersections", "overlapping parts", "part collisions", "overlaps"],
+        keywords: &["intersections", "overlap", "collision", "parts", "intersect"],
+    },
+    ReferenceQueryIntent {
+        kind: "contact-graph",
+        phrases: &["contact graph", "what touches what", "part contacts", "contact and gaps"],
+        keywords: &["contact", "graph", "touching", "gaps", "isolation", "assembly"],
+    },
+    ReferenceQueryIntent {
+        kind: "shared-rig",
+        phrases: &["shared rig", "rig declaration", "rig controls"],
+        keywords: &["rig", "shared", "controls", "namespace", "animation"],
+    },
+    ReferenceQueryIntent {
+        kind: "part-topology",
+        phrases: &["part topology", "mesh topology", "vertices edges faces", "face loops"],
+        keywords: &["topology", "vertices", "edges", "faces", "mesh", "part"],
+    },
+    ReferenceQueryIntent {
+        kind: "parts",
+        phrases: &["list parts", "part list", "scoped parts", "part records"],
+        keywords: &["parts", "list", "records", "fields", "scope"],
+    },
+    ReferenceQueryIntent {
+        kind: "faces",
+        phrases: &["list faces", "face list", "scoped faces", "face records"],
+        keywords: &["faces", "list", "records", "fields", "paintable"],
+    },
+    ReferenceQueryIntent {
+        kind: "changes",
+        phrases: &["what changed", "scene changes", "changes since revision", "journal delta"],
+        keywords: &["changes", "delta", "revision", "journal", "resync"],
+    },
+    ReferenceQueryIntent {
+        kind: "geometry",
+        phrases: &["geometry budget", "polygon count", "triangle count", "mesh budget", "mesh statistics"],
+        keywords: &["geometry", "polygons", "triangles", "vertices", "budget", "redundant"],
+    },
+    ReferenceQueryIntent {
+        kind: "simplify-preview",
+        phrases: &["simplify preview", "preview simplify savings", "coplanar simplify"],
+        keywords: &["simplify", "preview", "coplanar", "savings", "budget"],
+    },
+    ReferenceQueryIntent {
+        kind: "pack-preview",
+        phrases: &["pack preview", "paint sheet packing", "pack parts preview"],
+        keywords: &["pack", "preview", "paint", "sheet", "packing"],
+    },
+    ReferenceQueryIntent {
+        kind: "delete-group-preview",
+        phrases: &["delete group preview", "preview group delete", "group subtree delete"],
+        keywords: &["delete", "group", "preview", "subtree", "blockers"],
+    },
+    ReferenceQueryIntent {
+        kind: "socket-fit",
+        phrases: &["socket fit", "preview socket mating", "dock sockets"],
+        keywords: &["socket", "fit", "mate", "mating", "preview", "docking"],
+    },
+    ReferenceQueryIntent {
+        kind: "primitive-segments-preview",
+        phrases: &["primitive segments preview", "round primitive segments", "segment change preview"],
+        keywords: &["primitive", "segments", "preview", "round", "radial"],
+    },
+    ReferenceQueryIntent {
+        kind: "export-budget",
+        phrases: &["export budget", "export byte count", "model-only export budget"],
+        keywords: &["export", "budget", "glb", "bytes", "model"],
+    },
+    ReferenceQueryIntent {
+        kind: "node-metadata",
+        phrases: &["node metadata", "node extras", "cloned extras"],
+        keywords: &["node", "metadata", "extras", "cloned"],
+    },
+    ReferenceQueryIntent {
+        kind: "asset-check",
+        phrases: &["asset check", "asset root validation", "export fit check"],
+        keywords: &["asset", "check", "placement", "export", "root"],
+    },
+    ReferenceQueryIntent {
+        kind: "materials",
+        phrases: &["list materials", "named materials", "material list"],
+        keywords: &["materials", "named", "list", "appearance", "flags"],
+    },
+    ReferenceQueryIntent {
+        kind: "relief-pages",
+        phrases: &["relief pages", "paint page relief", "height relief summaries"],
+        keywords: &["relief", "pages", "paint", "height", "summaries"],
+    },
+    ReferenceQueryIntent {
+        kind: "spatial",
+        phrases: &["spatial query", "world bounds", "bounding box", "world transforms"],
+        keywords: &["spatial", "bounds", "world", "transforms", "position"],
+    },
+    ReferenceQueryIntent {
+        kind: "cameras",
+        phrases: &["named cameras", "saved cameras", "camera list"],
+        keywords: &["cameras", "saved", "named", "list", "view"],
+    },
+    ReferenceQueryIntent {
+        kind: "screen-layout",
+        phrases: &["screen layout", "screen rectangles", "projected screen bounds"],
+        keywords: &["screen", "layout", "rectangles", "screen-space", "nodes"],
+    },
+    ReferenceQueryIntent {
+        kind: "instances",
+        phrases: &["linked instances", "instance list", "linked copies"],
+        keywords: &["instances", "linked", "copies", "status", "stale"],
+    },
+    ReferenceQueryIntent {
+        kind: "lighting",
+        phrases: &["scene lighting", "lighting query", "lights"],
+        keywords: &["lighting", "light", "lights", "directional", "ambient", "effective"],
+    },
+    ReferenceQueryIntent {
+        kind: "bulk-edit-preview",
+        phrases: &["bulk edit preview", "preview bulk edit", "filtered part scope preview"],
+        keywords: &["bulk", "edit", "preview", "filtered", "scope", "parts"],
+    },
+    ReferenceQueryIntent {
+        kind: "edit-batch-preflight",
+        phrases: &["validate an edit batch", "dry run edit batch", "edit batch preflight", "preflight a batch"],
+        keywords: &["validate", "preflight", "dry", "run", "batch", "edit", "plan"],
+    },
+];
+
+fn reference_tool_intent(name: &str) -> Option<&'static ReferenceToolIntent> {
+    REFERENCE_TOOL_INTENTS.iter().find(|entry| entry.name == name)
+}
+
+fn reference_query_intent(kind: &str) -> Option<&'static ReferenceQueryIntent> {
+    REFERENCE_QUERY_INTENTS.iter().find(|entry| entry.kind == kind)
+}
+
+struct ReferenceToolRow {
+    name: String,
+    title: String,
+    purpose: String,
+    arguments: Value,
+}
+
+struct ReferenceQueryRow {
+    kind: String,
+    title: String,
+    summary: String,
+    example: Value,
+}
+
+struct ReferenceRecipeRow {
+    name: String,
+    title: String,
+    purpose: String,
+}
+
+fn reference_profile_tool_rows(profile: CatalogProfile) -> Vec<ReferenceToolRow> {
+    let catalog: Value = serde_json::from_str(profile.catalog_schema())
+        .expect("checked-in tool catalog must parse");
+    let empty = Vec::new();
+    let tools = catalog["tools"].as_array().unwrap_or(&empty);
+    tools
+        .iter()
+        .filter_map(|tool| {
+            let name = tool["name"].as_str()?;
+            let intent = reference_tool_intent(name)?;
+            let description = tool["description"].as_str().unwrap_or("");
+            Some(ReferenceToolRow {
+                name: name.to_owned(),
+                title: tool["title"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| name.to_owned()),
+                purpose: reference_purpose(description),
+                arguments: reference_curated_json(intent.arguments),
+            })
+        })
+        .collect()
+}
+
+fn reference_query_rows() -> Vec<ReferenceQueryRow> {
+    let catalog: Value =
+        serde_json::from_str(SCENE_TOOLS_SCHEMA).expect("checked-in scene tool catalog must parse");
+    let empty: Map<String, Value> = Map::new();
+    let inspect = catalog["tools"]
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool["name"] == INSPECT_SCENE))
+        .expect("catalog must carry inspect_scene");
+    let defs = inspect["inputSchema"]["$defs"]
+        .as_object()
+        .unwrap_or(&empty);
+    let examples_registry: Value =
+        serde_json::from_str(QUERY_RECIPE_EXAMPLES).expect("query recipe examples must parse");
+    let examples = examples_registry["examples"].as_object();
+    let kinds: Vec<String> = inspect["inputSchema"]["properties"]["query"]["oneOf"]
+        .as_array()
+        .map(|refs| {
+            refs.iter()
+                .filter_map(|reference| {
+                    reference["$ref"]
+                        .as_str()
+                        .and_then(|text| text.strip_prefix("#/$defs/"))
+                })
+                .filter_map(|name| defs.get(name))
+                .filter_map(|definition| definition["properties"]["kind"]["const"].as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    kinds
+        .into_iter()
+        .filter_map(|kind| {
+            let meta = reference_query_meta(&kind)?;
+            let variant = defs
+                .values()
+                .find(|definition| definition["properties"]["kind"]["const"] == kind)?;
+            let summary = variant["description"]
+                .as_str()
+                .map(reference_purpose)
+                .unwrap_or_else(|| meta.title.to_owned());
+            let example = examples
+                .and_then(|map| map.get(&kind))
+                .and_then(|entry| entry.get("query"))
+                .cloned()
+                .unwrap_or_else(|| json!({ "kind": kind }));
+            Some(ReferenceQueryRow {
+                kind,
+                title: meta.title.to_owned(),
+                summary,
+                example,
+            })
+        })
+        .collect()
+}
+
+fn reference_recipe_rows() -> Vec<ReferenceRecipeRow> {
+    reference_examples_entries()
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry["name"].as_str()?.to_owned();
+            let title = entry["title"].as_str().unwrap_or(&name).to_owned();
+            let description = entry["description"].as_str().unwrap_or(&name);
+            let purpose = reference_purpose(description);
+            Some(ReferenceRecipeRow {
+                name,
+                title,
+                purpose,
+            })
+        })
+        .collect()
+}
+
 fn reference_curated_json(text: &str) -> Value {
     serde_json::from_str(text).expect("curated modeling-reference JSON must parse")
 }
@@ -2779,6 +3386,400 @@ fn reference_intent_contains_phrase(haystack: &str, needle: &str) -> bool {
     padded_haystack.contains(&padded_needle)
 }
 
+struct ReferenceIntentScore {
+    score: i64,
+    strong: bool,
+    matched: Option<String>,
+}
+
+/// Deterministic intent ranking shared by tools, commands, query kinds and
+/// recipes. Exact names and curated phrases score above partial keyword
+/// matches; request text is only compared, never returned.
+fn reference_score_intent_entry(
+    query_norm: &str,
+    query_set: &std::collections::BTreeSet<String>,
+    name: &str,
+    aliases: &[&str],
+    phrases: &[&str],
+    keywords: &[&str],
+) -> ReferenceIntentScore {
+    let mut score: i64 = 0;
+    let mut strong = false;
+    let mut matched: Option<String> = None;
+    let name_norm = reference_intent_normalize(name);
+    if query_norm == name_norm {
+        score += 1000;
+        strong = true;
+        matched = Some(name.to_owned());
+    } else if reference_intent_contains_phrase(query_norm, &name_norm) {
+        score += 150;
+        strong = true;
+        matched = Some(name.to_owned());
+    } else {
+        let name_tokens = reference_intent_content_tokens(name);
+        let matched_tokens = name_tokens
+            .iter()
+            .filter(|token| query_set.contains(*token))
+            .count();
+        if matched_tokens > 0 {
+            score += matched_tokens as i64 * 8;
+            if name_tokens.len() >= 2 && matched_tokens == name_tokens.len() {
+                score += 20;
+                strong = true;
+                matched = Some(name.to_owned());
+            }
+        }
+    }
+
+    let mut alias_score: i64 = 0;
+    let mut alias_label: Option<String> = None;
+    for alias in aliases {
+        let alias_norm = reference_intent_normalize(alias);
+        if alias_norm.is_empty() {
+            continue;
+        }
+        if query_norm == alias_norm {
+            if 1000 > alias_score {
+                alias_score = 1000;
+                alias_label = Some((*alias).to_owned());
+            }
+        } else if reference_intent_contains_phrase(query_norm, &alias_norm) {
+            let candidate_score = 160 + alias_norm.split_whitespace().count() as i64 * 5;
+            if candidate_score > alias_score {
+                alias_score = candidate_score;
+                alias_label = Some((*alias).to_owned());
+            }
+        }
+    }
+    if alias_score > 0 {
+        score += alias_score;
+        strong = true;
+        if matched.is_none() {
+            matched = alias_label;
+        }
+    }
+
+    let mut phrase_score: i64 = 0;
+    let mut phrase_label: Option<String> = None;
+    for phrase in phrases {
+        let phrase_norm = reference_intent_normalize(phrase);
+        if phrase_norm.is_empty() {
+            continue;
+        }
+        let content = reference_intent_content_tokens(&phrase_norm);
+        let content_len = content.len() as i64;
+        let candidate_score = if query_norm == phrase_norm {
+            Some(220 + content_len * 5)
+        } else if reference_intent_contains_phrase(query_norm, &phrase_norm) {
+            Some(150 + content_len * 5)
+        } else if content.len() >= 2 && content.iter().all(|token| query_set.contains(token)) {
+            Some(40 + content_len * 5)
+        } else {
+            None
+        };
+        if let Some(candidate_score) = candidate_score {
+            if candidate_score > phrase_score {
+                phrase_score = candidate_score;
+                phrase_label = Some((*phrase).to_owned());
+            }
+        }
+    }
+    if phrase_score > 0 {
+        score += phrase_score;
+        strong = true;
+        if matched.is_none() {
+            matched = phrase_label;
+        }
+    }
+
+    let mut keyword_tokens: std::collections::BTreeSet<String> = Default::default();
+    for keyword in keywords {
+        for token in reference_intent_content_tokens(keyword) {
+            keyword_tokens.insert(token);
+        }
+    }
+    let matched_keywords = keyword_tokens
+        .iter()
+        .filter(|token| query_set.contains(*token))
+        .count();
+    score += matched_keywords as i64 * 4;
+
+    ReferenceIntentScore {
+        score,
+        strong,
+        matched,
+    }
+}
+
+fn reference_tool_match_value(
+    tool: &ReferenceToolRow,
+    intent: &ReferenceToolIntent,
+    matched: Option<String>,
+) -> Value {
+    let arguments = tool.arguments.clone();
+    json!({
+        "kind": "tool",
+        "type": "tool",
+        "tool": tool.name,
+        "name": tool.name,
+        "title": tool.title,
+        "purpose": tool.purpose,
+        "when": intent.when,
+        "matched": matched,
+        "arguments": arguments,
+        "minimal": arguments,
+        "nextCall": { "tool": tool.name, "arguments": arguments },
+    })
+}
+
+fn reference_query_match_value(
+    row: &ReferenceQueryRow,
+    matched: Option<String>,
+) -> Value {
+    let detail_lookup = json!({ "topic": REFERENCE_TOPIC_QUERY, "kind": row.kind });
+    json!({
+        "kind": "query",
+        "type": "query",
+        "topic": REFERENCE_TOPIC_QUERY,
+        "query": row.kind,
+        "name": row.kind,
+        "title": row.title,
+        "purpose": row.summary,
+        "when": row.summary,
+        "matched": matched,
+        "minimal": { "query": row.example },
+        "example": row.example,
+        "detailLookup": detail_lookup,
+        "nextCall": { "tool": INSPECT_SCENE, "arguments": { "query": row.example } },
+    })
+}
+
+fn reference_recipe_match_value(
+    row: &ReferenceRecipeRow,
+    matched: Option<String>,
+) -> Value {
+    let detail_lookup = json!({ "topic": REFERENCE_TOPIC_EXAMPLES, "name": row.name });
+    json!({
+        "kind": "recipe",
+        "type": "recipe",
+        "topic": REFERENCE_TOPIC_EXAMPLES,
+        "recipe": row.name,
+        "name": row.name,
+        "title": row.title,
+        "purpose": row.purpose,
+        "when": row.purpose,
+        "matched": matched,
+        "detailLookup": detail_lookup,
+        "exampleLookup": detail_lookup,
+        "nextCall": {
+            "tool": GET_MODELING_REFERENCE,
+            "arguments": { "topic": REFERENCE_TOPIC_EXAMPLES, "name": row.name },
+        },
+    })
+}
+
+fn reference_tool_exact_lookup(
+    name: &str,
+    profile: CatalogProfile,
+) -> Option<(ReferenceToolRow, &'static ReferenceToolIntent, String)> {
+    let normalized = reference_intent_normalize(name);
+    if normalized.is_empty() {
+        return None;
+    }
+    for tool in reference_profile_tool_rows(profile) {
+        let Some(intent) = reference_tool_intent(&tool.name) else {
+            continue;
+        };
+        if reference_intent_normalize(&tool.name) == normalized {
+            let matched = tool.name.clone();
+            return Some((tool, intent, matched));
+        }
+        for alias in intent.aliases {
+            if reference_intent_normalize(alias) == normalized {
+                let matched = (*alias).to_owned();
+                return Some((tool, intent, matched));
+            }
+        }
+        for phrase in intent.phrases {
+            if reference_intent_normalize(phrase) == normalized {
+                let matched = (*phrase).to_owned();
+                return Some((tool, intent, matched));
+            }
+        }
+    }
+    None
+}
+
+fn reference_query_exact_lookup(name: &str) -> Option<(ReferenceQueryRow, String)> {
+    let normalized = reference_intent_normalize(name);
+    if normalized.is_empty() {
+        return None;
+    }
+    for row in reference_query_rows() {
+        if reference_intent_normalize(&row.kind) == normalized {
+            let matched = row.kind.clone();
+            return Some((row, matched));
+        }
+        if reference_intent_normalize(&row.title) == normalized {
+            let matched = row.title.clone();
+            return Some((row, matched));
+        }
+        if let Some(intent) = reference_query_intent(&row.kind) {
+            for phrase in intent.phrases {
+                if reference_intent_normalize(phrase) == normalized {
+                    let matched = (*phrase).to_owned();
+                    return Some((row, matched));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn reference_recipe_exact_lookup(name: &str) -> Option<(ReferenceRecipeRow, String)> {
+    let normalized = reference_intent_normalize(name);
+    if normalized.is_empty() {
+        return None;
+    }
+    for row in reference_recipe_rows() {
+        if reference_intent_normalize(&row.name) == normalized {
+            let matched = row.name.clone();
+            return Some((row, matched));
+        }
+        if reference_intent_normalize(&row.title) == normalized {
+            let matched = row.title.clone();
+            return Some((row, matched));
+        }
+    }
+    None
+}
+
+fn reference_command_exact_lookup(name: &str) -> Option<(String, String)> {
+    let normalized = reference_intent_normalize(name);
+    if normalized.is_empty() {
+        return None;
+    }
+    let rows = reference_index_rows();
+    if let Some(row) = rows
+        .iter()
+        .find(|row| reference_intent_normalize(&row.name) == normalized)
+    {
+        return Some((row.name.clone(), row.name.clone()));
+    }
+    let alias = reference_command_alias(name)?;
+    rows.iter()
+        .find(|row| row.name == alias.canonical)
+        .map(|row| (row.name.clone(), alias.alias.to_owned()))
+}
+
+fn reference_command_suggestion_value(canonical: &str, matched: &str) -> Value {
+    let rows = reference_index_rows();
+    let row = rows.iter().find(|row| row.name == canonical);
+    let detail_lookup = json!({ "topic": REFERENCE_TOPIC_COMMAND, "name": canonical });
+    json!({
+        "kind": "command",
+        "type": "command",
+        "topic": REFERENCE_TOPIC_COMMAND,
+        "command": canonical,
+        "name": canonical,
+        "category": row.map(|row| row.category).unwrap_or("edit"),
+        "purpose": row.map(|row| row.purpose.clone()).unwrap_or_default(),
+        "matched": matched,
+        "detailLookup": detail_lookup,
+        "nextCall": {
+            "tool": GET_MODELING_REFERENCE,
+            "arguments": { "topic": REFERENCE_TOPIC_COMMAND, "name": canonical },
+        },
+    })
+}
+
+/// Resolve a guess made under the wrong reference topic to the canonical
+/// kind/topic and an actionable next call. Uses only checked-in names.
+fn reference_wrong_kind_suggestion(
+    name: &str,
+    profile: CatalogProfile,
+    source: &str,
+) -> Option<(&'static str, Value)> {
+    let allow_tool = source != "tool";
+    let allow_command = source != "command";
+    let allow_query = source != "query";
+    let allow_recipe = source != "examples";
+    if allow_tool {
+        if let Some((tool, intent, matched)) = reference_tool_exact_lookup(name, profile) {
+            return Some((
+                "tool",
+                reference_tool_match_value(&tool, intent, Some(matched)),
+            ));
+        }
+    }
+    if allow_command {
+        if let Some((canonical, matched)) = reference_command_exact_lookup(name) {
+            return Some((
+                "command",
+                reference_command_suggestion_value(&canonical, &matched),
+            ));
+        }
+    }
+    if allow_query {
+        if let Some((row, matched)) = reference_query_exact_lookup(name) {
+            return Some((
+                "query",
+                reference_query_match_value(&row, Some(matched)),
+            ));
+        }
+    }
+    if allow_recipe {
+        if let Some((row, matched)) = reference_recipe_exact_lookup(name) {
+            return Some((
+                "recipe",
+                reference_recipe_match_value(&row, Some(matched)),
+            ));
+        }
+    }
+    None
+}
+
+fn reference_attach_wrong_kind_fields(
+    mut response: Value,
+    name: &str,
+    profile: CatalogProfile,
+    source: &str,
+) -> Value {
+    let mut suggested_kind = Value::Null;
+    let mut suggested_topic = Value::Null;
+    let mut suggested_tool = Value::Null;
+    let mut kind_suggestion = Value::Null;
+    let mut next_call = Value::Null;
+    if let Some((kind, suggestion)) = reference_wrong_kind_suggestion(name, profile, source) {
+        suggested_kind = json!(kind);
+        if let Some(topic) = suggestion.get("topic").and_then(Value::as_str) {
+            suggested_topic = json!(topic);
+        }
+        if kind == "tool" {
+            if let Some(tool) = suggestion.get("tool").cloned() {
+                suggested_tool = tool;
+            }
+            if let Some(call) = suggestion.get("nextCall").cloned() {
+                next_call = call;
+            }
+        } else if let Some(detail) = suggestion.get("detailLookup").cloned() {
+            next_call = json!({
+                "tool": GET_MODELING_REFERENCE,
+                "arguments": detail,
+            });
+        } else if let Some(call) = suggestion.get("nextCall").cloned() {
+            next_call = call;
+        }
+        kind_suggestion = suggestion;
+    }
+    response["kindSuggestion"] = kind_suggestion;
+    response["suggestedKind"] = suggested_kind;
+    response["suggestedTopic"] = suggested_topic;
+    response["suggestedTool"] = suggested_tool;
+    response["nextCall"] = next_call;
+    response
+}
+
 fn reference_command_alias(name: &str) -> Option<&'static ReferenceCommandAlias> {
     let normalized = reference_intent_normalize(name);
     if normalized.is_empty() {
@@ -2814,12 +3815,16 @@ fn reference_command_prerequisites(command: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Curated intent search over checked-in language, canonical command
-/// purposes and validated example lookups. Offline and bounded: matches
-/// are ranked, capped to [`REFERENCE_INTENT_MAX_MATCHES`] and held under
-/// the 16 KiB reference bound. Unknown or ambiguous input returns static
-/// fallbacks and never echoes request text.
-fn modeling_reference_intent(arguments: &Map<String, Value>) -> Result<Value, Value> {
+/// Typed, profile-aware intent search over checked-in tool metadata,
+/// curated command language, advertised inspection query kinds and validated
+/// recipe examples. Offline and bounded: matches are ranked deterministically,
+/// capped to [`REFERENCE_INTENT_MAX_MATCHES`] and held under the 16 KiB
+/// reference bound. Unknown or ambiguous input returns static fallbacks and
+/// never echoes request text.
+fn modeling_reference_intent(
+    arguments: &Map<String, Value>,
+    profile: CatalogProfile,
+) -> Result<Value, Value> {
     let invalid = || {
         json!({
             "code": "invalid-arguments",
@@ -2852,17 +3857,18 @@ fn modeling_reference_intent(arguments: &Map<String, Value>) -> Result<Value, Va
     let query_set: std::collections::BTreeSet<String> = query_content.iter().cloned().collect();
 
     struct Candidate {
+        order: usize,
         index: usize,
         score: i64,
         strong: bool,
-        matched: Option<String>,
+        row: Value,
     }
 
     let fallback = |status: &str| {
         let message = match status {
-            "unknown" => "No curated intent matched; browse topic \"index\" for canonical command names and purposes, or topic \"examples\" for validated batches, then fetch topic \"command\" or topic \"examples\" by name.",
-            "ambiguous" => "Multiple commands may fit; compare the ranked choices and fetch topic \"command\" for full constraints and defaults or topic \"examples\" for a named validated batch.",
-            _ => "Fetch topic \"command\" for full constraints and defaults, or topic \"examples\" for the named validated batch.",
+            "unknown" => "No curated intent matched; search tool names, commands, query kinds or recipe names, or browse topic \"index\" for canonical command names and purposes and topic \"examples\" for validated batches.",
+            "ambiguous" => "Multiple matches may fit; compare the ranked kinds and follow each nextCall (tool call, topic/command, topic/query kind or topic/examples name) for full constraints, defaults and validated examples.",
+            _ => "Follow the matched nextCall or fetch topic \"command\" for full constraints and defaults, topic \"query\" for inspection recipes, or topic \"examples\" for the named validated batch.",
         };
         json!({
             "message": message,
@@ -2890,114 +3896,201 @@ fn modeling_reference_intent(arguments: &Map<String, Value>) -> Result<Value, Va
     }
 
     let mut candidates: Vec<Candidate> = Vec::new();
-    for (index, entry) in REFERENCE_INTENTS.iter().enumerate() {
-        let mut score: i64 = 0;
-        let mut strong = false;
-        let mut matched: Option<String> = None;
-        let command_norm = reference_intent_normalize(entry.command);
-        if query_norm == command_norm {
-            score += 1000;
-            strong = true;
-            matched = Some(entry.command.to_owned());
-        } else if reference_intent_contains_phrase(&query_norm, &command_norm) {
-            score += 150;
-            strong = true;
-            matched = Some(entry.command.to_owned());
-        } else {
-            let command_tokens = reference_intent_content_tokens(entry.command);
-            let matched_tokens = command_tokens
-                .iter()
-                .filter(|token| query_set.contains(*token))
-                .count();
-            if matched_tokens > 0 {
-                score += matched_tokens as i64 * 8;
-                if command_tokens.len() >= 2 && matched_tokens == command_tokens.len() {
-                    score += 20;
-                    strong = true;
-                    matched = Some(entry.command.to_owned());
-                }
-            }
-        }
 
-        let mut alias_score: i64 = 0;
-        let mut alias_label: Option<String> = None;
-        for alias in REFERENCE_COMMAND_ALIASES
+    // Tools from the active profile's embedded catalog (profile-filtered).
+    for (index, tool) in reference_profile_tool_rows(profile).iter().enumerate() {
+        let Some(intent) = reference_tool_intent(&tool.name) else {
+            continue;
+        };
+        let score = reference_score_intent_entry(
+            &query_norm,
+            &query_set,
+            &tool.name,
+            intent.aliases,
+            intent.phrases,
+            intent.keywords,
+        );
+        if score.score >= 8 {
+            let row = reference_tool_match_value(tool, intent, score.matched);
+            candidates.push(Candidate {
+                order: 0,
+                index,
+                score: score.score,
+                strong: score.strong,
+                row,
+            });
+        }
+    }
+
+    // Curated command intents preserve their existing ranking and fields.
+    let command_rows = reference_index_rows();
+    for (index, entry) in REFERENCE_INTENTS.iter().enumerate() {
+        let aliases: Vec<&str> = REFERENCE_COMMAND_ALIASES
             .iter()
             .filter(|alias| alias.canonical == entry.command)
-        {
-            let alias_norm = reference_intent_normalize(alias.alias);
-            if query_norm == alias_norm {
-                if 1000 > alias_score {
-                    alias_score = 1000;
-                    alias_label = Some(alias.alias.to_owned());
-                }
-            } else if reference_intent_contains_phrase(&query_norm, &alias_norm) {
-                let candidate_score = 160 + alias_norm.split_whitespace().count() as i64 * 5;
-                if candidate_score > alias_score {
-                    alias_score = candidate_score;
-                    alias_label = Some(alias.alias.to_owned());
-                }
-            }
-        }
-        if alias_score > 0 {
-            score += alias_score;
-            strong = true;
-            if matched.is_none() {
-                matched = alias_label;
-            }
-        }
-
-        let mut phrase_score: i64 = 0;
-        let mut phrase_label: Option<&'static str> = None;
-        for phrase in entry.phrases {
-            let phrase_norm = reference_intent_normalize(phrase);
-            if phrase_norm.is_empty() {
+            .map(|alias| alias.alias)
+            .collect();
+        let score = reference_score_intent_entry(
+            &query_norm,
+            &query_set,
+            entry.command,
+            &aliases,
+            entry.phrases,
+            entry.keywords,
+        );
+        if score.score > 0 {
+            let Some(row) = command_rows.iter().find(|row| row.name == entry.command) else {
                 continue;
-            }
-            let content = reference_intent_content_tokens(&phrase_norm);
-            let content_len = content.len() as i64;
-            let candidate_score = if query_norm == phrase_norm {
-                Some(220 + content_len * 5)
-            } else if reference_intent_contains_phrase(&query_norm, &phrase_norm) {
-                Some(150 + content_len * 5)
-            } else if content.len() >= 2 && content.iter().all(|token| query_set.contains(token)) {
-                Some(40 + content_len * 5)
-            } else {
-                None
             };
-            if let Some(candidate_score) = candidate_score {
-                if candidate_score > phrase_score {
-                    phrase_score = candidate_score;
-                    phrase_label = Some(phrase);
-                }
-            }
-        }
-        if phrase_score > 0 {
-            score += phrase_score;
-            strong = true;
-            if matched.is_none() {
-                matched = phrase_label.map(str::to_owned);
-            }
-        }
-
-        let mut keyword_tokens: std::collections::BTreeSet<String> = Default::default();
-        for keyword in entry.keywords {
-            for token in reference_intent_content_tokens(keyword) {
-                keyword_tokens.insert(token);
-            }
-        }
-        let matched_keywords = keyword_tokens
-            .iter()
-            .filter(|token| query_set.contains(*token))
-            .count();
-        score += matched_keywords as i64 * 4;
-
-        if score > 0 {
+            let example = match entry.example {
+                Some(name) => json!(name),
+                None => Value::Null,
+            };
+            let example_lookup = match entry.example {
+                Some(name) => json!({ "topic": REFERENCE_TOPIC_EXAMPLES, "name": name }),
+                None => Value::Null,
+            };
+            let minimal = reference_curated_json(entry.minimal);
+            let row_value = json!({
+                "kind": "command",
+                "type": "command",
+                "topic": REFERENCE_TOPIC_COMMAND,
+                "name": entry.command,
+                "command": entry.command,
+                "category": row.category,
+                "purpose": row.purpose,
+                "when": entry.when,
+                "matched": score.matched,
+                "minimal": minimal,
+                "detailLookup": { "topic": REFERENCE_TOPIC_COMMAND, "name": entry.command },
+                "nextCall": {
+                    "tool": APPLY_EDITS,
+                    "arguments": {
+                        "dslVersion": 1,
+                        "baseRevision": 0,
+                        "commands": [minimal],
+                    },
+                },
+                "example": example,
+                "exampleLookup": example_lookup,
+                "prerequisites": reference_prerequisite_values(entry.prerequisites),
+            });
             candidates.push(Candidate {
+                order: 1,
                 index,
-                score,
-                strong,
-                matched,
+                score: score.score,
+                strong: score.strong,
+                row: row_value,
+            });
+        }
+    }
+
+    // Exact canonical command names without a curated intent still resolve.
+    for (index, row) in command_rows.iter().enumerate() {
+        if REFERENCE_INTENTS
+            .iter()
+            .any(|entry| entry.command == row.name)
+        {
+            continue;
+        }
+        if query_norm != reference_intent_normalize(&row.name) {
+            continue;
+        }
+        let detail_lookup = json!({ "topic": REFERENCE_TOPIC_COMMAND, "name": row.name });
+        let row_value = json!({
+            "kind": "command",
+            "type": "command",
+            "topic": REFERENCE_TOPIC_COMMAND,
+            "name": row.name,
+            "command": row.name,
+            "category": row.category,
+            "purpose": row.purpose,
+            "when": Value::Null,
+            "matched": row.name,
+            "minimal": Value::Null,
+            "detailLookup": detail_lookup,
+            "nextCall": {
+                "tool": GET_MODELING_REFERENCE,
+                "arguments": { "topic": REFERENCE_TOPIC_COMMAND, "name": row.name },
+            },
+            "example": Value::Null,
+            "exampleLookup": Value::Null,
+            "prerequisites": [],
+        });
+        candidates.push(Candidate {
+            order: 1,
+            index: REFERENCE_INTENTS.len() + index,
+            score: 1000,
+            strong: true,
+            row: row_value,
+        });
+    }
+
+    // Advertised inspection query kinds and their curated language.
+    for (index, row) in reference_query_rows().iter().enumerate() {
+        let Some(intent) = reference_query_intent(&row.kind) else {
+            continue;
+        };
+        let mut phrase_strings: Vec<String> = intent
+            .phrases
+            .iter()
+            .map(|phrase| (*phrase).to_owned())
+            .collect();
+        if !row.title.trim().is_empty() {
+            phrase_strings.push(row.title.clone());
+        }
+        let phrase_refs: Vec<&str> = phrase_strings.iter().map(String::as_str).collect();
+        let mut keyword_strings: Vec<String> = intent
+            .keywords
+            .iter()
+            .map(|keyword| (*keyword).to_owned())
+            .collect();
+        keyword_strings.extend(reference_intent_content_tokens(&row.kind));
+        keyword_strings.extend(reference_intent_content_tokens(&row.title));
+        let keyword_refs: Vec<&str> = keyword_strings.iter().map(String::as_str).collect();
+        let score = reference_score_intent_entry(
+            &query_norm,
+            &query_set,
+            &row.kind,
+            &[],
+            &phrase_refs,
+            &keyword_refs,
+        );
+        if score.score >= 8 {
+            let row_value = reference_query_match_value(row, score.matched);
+            candidates.push(Candidate {
+                order: 2,
+                index,
+                score: score.score,
+                strong: score.strong,
+                row: row_value,
+            });
+        }
+    }
+
+    // Validated modeling-example recipes.
+    for (index, row) in reference_recipe_rows().iter().enumerate() {
+        let title = row.title.clone();
+        let phrase_refs = [title.as_str()];
+        let mut keyword_strings = reference_intent_content_tokens(&row.name);
+        keyword_strings.extend(reference_intent_content_tokens(&row.title));
+        let keyword_refs: Vec<&str> = keyword_strings.iter().map(String::as_str).collect();
+        let score = reference_score_intent_entry(
+            &query_norm,
+            &query_set,
+            &row.name,
+            &[],
+            &phrase_refs,
+            &keyword_refs,
+        );
+        if score.score >= 8 {
+            let row_value = reference_recipe_match_value(row, score.matched);
+            candidates.push(Candidate {
+                order: 3,
+                index,
+                score: score.score,
+                strong: score.strong,
+                row: row_value,
             });
         }
     }
@@ -3009,6 +4102,7 @@ fn modeling_reference_intent(arguments: &Map<String, Value>) -> Result<Value, Va
         right
             .score
             .cmp(&left.score)
+            .then(left.order.cmp(&right.order))
             .then(left.index.cmp(&right.index))
     });
     let top_score = candidates[0].score;
@@ -3026,34 +4120,7 @@ fn modeling_reference_intent(arguments: &Map<String, Value>) -> Result<Value, Va
         "ambiguous"
     };
 
-    let rows = reference_index_rows();
-    let mut matches: Vec<Value> = Vec::new();
-    for candidate in &selected {
-        let entry = &REFERENCE_INTENTS[candidate.index];
-        let Some(row) = rows.iter().find(|row| row.name == entry.command) else {
-            continue;
-        };
-        let example = match entry.example {
-            Some(name) => json!(name),
-            None => Value::Null,
-        };
-        let example_lookup = match entry.example {
-            Some(name) => json!({ "topic": REFERENCE_TOPIC_EXAMPLES, "name": name }),
-            None => Value::Null,
-        };
-        matches.push(json!({
-            "command": entry.command,
-            "category": row.category,
-            "purpose": row.purpose,
-            "when": entry.when,
-            "matched": candidate.matched,
-            "minimal": reference_curated_json(entry.minimal),
-            "detailLookup": { "topic": REFERENCE_TOPIC_COMMAND, "name": entry.command },
-            "example": example,
-            "exampleLookup": example_lookup,
-            "prerequisites": reference_prerequisite_values(entry.prerequisites),
-        }));
-    }
+    let mut matches: Vec<Value> = selected.into_iter().map(|candidate| candidate.row).collect();
     let status = if matches.is_empty() {
         "unknown"
     } else {
@@ -3072,7 +4139,10 @@ fn modeling_reference_intent(arguments: &Map<String, Value>) -> Result<Value, Va
 /// variants resolved from the embedded generated schema, with only the
 /// `$defs` those variants transitively reference. Unknown names return
 /// a nearest canonical suggestion (or none) and never echo the request.
-fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, Value> {
+fn modeling_reference_command(
+    arguments: &Map<String, Value>,
+    profile: CatalogProfile,
+) -> Result<Value, Value> {
     let invalid = || {
         json!({
             "code": "invalid-arguments",
@@ -3117,14 +4187,20 @@ fn modeling_reference_command(arguments: &Map<String, Value>) -> Result<Value, V
         let suggestion = reference_nearest_command(&name, &canonical)
             .map(Value::String)
             .unwrap_or(Value::Null);
-        return Err(json!({
+        let response = json!({
             "ok": false,
             "code": "unknown-command",
             "topic": REFERENCE_TOPIC_COMMAND,
             "catalogVersion": REFERENCE_CATALOG_VERSION,
             "suggestion": suggestion,
             "message": REFERENCE_UNKNOWN_COMMAND,
-        }));
+        });
+        return Err(reference_attach_wrong_kind_fields(
+            response,
+            &name,
+            profile,
+            "command",
+        ));
     }
     let row = rows
         .iter()
@@ -4267,7 +5343,10 @@ fn reference_query_conventions() -> Value {
 /// optional fields, schema field summaries, resolved definitions, projection
 /// allowlist, result fields, units/scope/continuation rules and a validated
 /// example). Offline and bounded; unknown shapes never echo request text.
-fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Value> {
+fn modeling_reference_query(
+    arguments: &Map<String, Value>,
+    profile: CatalogProfile,
+) -> Result<Value, Value> {
     let invalid = || {
         json!({
             "code": "invalid-arguments",
@@ -4369,24 +5448,36 @@ fn modeling_reference_query(arguments: &Map<String, Value>) -> Result<Value, Val
             let suggestion = reference_nearest_command(&kind, &available_kinds)
                 .map(Value::String)
                 .unwrap_or(Value::Null);
-            return Err(json!({
+            let response = json!({
                 "ok": false,
                 "code": "unknown-kind",
                 "topic": REFERENCE_TOPIC_QUERY,
                 "catalogVersion": REFERENCE_CATALOG_VERSION,
                 "suggestion": suggestion,
                 "message": REFERENCE_UNKNOWN_QUERY_KIND,
-            }));
+            });
+            return Err(reference_attach_wrong_kind_fields(
+                response,
+                &kind,
+                profile,
+                "query",
+            ));
         };
         let Some(meta) = reference_query_meta(&kind) else {
-            return Err(json!({
+            let response = json!({
                 "ok": false,
                 "code": "unknown-kind",
                 "topic": REFERENCE_TOPIC_QUERY,
                 "catalogVersion": REFERENCE_CATALOG_VERSION,
                 "suggestion": Value::Null,
                 "message": REFERENCE_UNKNOWN_QUERY_KIND,
-            }));
+            });
+            return Err(reference_attach_wrong_kind_fields(
+                response,
+                &kind,
+                profile,
+                "query",
+            ));
         };
         let Some(properties) = variant["properties"].as_object() else {
             return Err(invalid());
@@ -4575,7 +5666,10 @@ fn reference_examples_usage() -> Value {
 /// or fetch one example batch by name. Offline and bounded; unknown
 /// names return a nearest canonical suggestion (or none) and never
 /// echo request text.
-fn modeling_reference_examples(arguments: &Map<String, Value>) -> Result<Value, Value> {
+fn modeling_reference_examples(
+    arguments: &Map<String, Value>,
+    profile: CatalogProfile,
+) -> Result<Value, Value> {
     let invalid = || {
         json!({
             "code": "invalid-arguments",
@@ -4641,14 +5735,20 @@ fn modeling_reference_examples(arguments: &Map<String, Value>) -> Result<Value, 
         let suggestion = reference_nearest_command(&name, &names)
             .map(Value::String)
             .unwrap_or(Value::Null);
-        return Err(json!({
+        let response = json!({
             "ok": false,
             "code": "unknown-example",
             "topic": REFERENCE_TOPIC_EXAMPLES,
             "catalogVersion": REFERENCE_CATALOG_VERSION,
             "suggestion": suggestion,
             "message": REFERENCE_UNKNOWN_EXAMPLE,
-        }));
+        });
+        return Err(reference_attach_wrong_kind_fields(
+            response,
+            &name,
+            profile,
+            "examples",
+        ));
     };
 
     Ok(json!({
@@ -4761,7 +5861,7 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_COMMAND
         );
         if is_command {
-            return match modeling_reference_command(&arguments) {
+            return match modeling_reference_command(&arguments, self.catalog_profile) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -4781,7 +5881,7 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_QUERY
         );
         if is_query {
-            return match modeling_reference_query(&arguments) {
+            return match modeling_reference_query(&arguments, self.catalog_profile) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -4791,7 +5891,7 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_EXAMPLES
         );
         if is_examples {
-            return match modeling_reference_examples(&arguments) {
+            return match modeling_reference_examples(&arguments, self.catalog_profile) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -4801,7 +5901,7 @@ impl SceneServer {
             Some(Value::String(topic)) if topic == REFERENCE_TOPIC_INTENT
         );
         if is_intent {
-            return match modeling_reference_intent(&arguments) {
+            return match modeling_reference_intent(&arguments, self.catalog_profile) {
                 Ok(value) => tool_result(value, false),
                 Err(error) => tool_result(error, true),
             };
@@ -12730,6 +13830,20 @@ mod tests {
             assert!(!text_of(&result).contains("secret-token-xyz"));
             assert!(!text_of(&result).contains("example-user"));
         }
+        let boundary = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "x".repeat(128) }),
+        )
+        .await;
+        assert_eq!(boundary.is_error, Some(false));
+        assert!(compact_json(structured(&boundary)).len() <= 16 * 1024);
+        let over = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "x".repeat(129) }),
+        )
+        .await;
+        assert_eq!(over.is_error, Some(true));
+        assert_eq!(structured(&over)["code"], "invalid-arguments");
     }
 
     #[tokio::test]
@@ -12761,14 +13875,476 @@ mod tests {
                 value["status"] == "matched" || value["status"] == "ambiguous",
                 "curated query {query} should find a route: {value}"
             );
+            assert!(
+                matches.iter().any(|entry| entry["kind"] == "command"),
+                "curated query {query} keeps a command route: {value}"
+            );
             for entry in matches {
-                assert_eq!(entry["minimal"]["type"], entry["command"], "query {query}");
-                assert_eq!(
-                    entry["detailLookup"],
-                    json!({ "topic": "command", "name": entry["command"] }),
-                    "query {query}"
-                );
+                match entry["kind"].as_str().unwrap_or("command") {
+                    "command" => {
+                        assert_eq!(
+                            entry["minimal"]["type"], entry["command"],
+                            "query {query}"
+                        );
+                        assert_eq!(
+                            entry["detailLookup"],
+                            json!({ "topic": "command", "name": entry["command"] }),
+                            "query {query}"
+                        );
+                    }
+                    "tool" => {
+                        assert_eq!(entry["type"], "tool", "query {query}");
+                        assert_eq!(entry["nextCall"]["tool"], entry["tool"]);
+                        assert!(entry["arguments"].is_object(), "query {query}");
+                    }
+                    "query" => {
+                        assert_eq!(entry["type"], "query", "query {query}");
+                        assert_eq!(
+                            entry["detailLookup"],
+                            json!({ "topic": "query", "kind": entry["query"] }),
+                            "query {query}"
+                        );
+                    }
+                    "recipe" => {
+                        assert_eq!(entry["type"], "recipe", "query {query}");
+                        assert_eq!(
+                            entry["detailLookup"],
+                            json!({ "topic": "examples", "name": entry["recipe"] }),
+                            "query {query}"
+                        );
+                    }
+                    other => panic!("unknown typed match kind {other} for query {query}"),
+                }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_intent_routes_typed_tools_queries_and_recipes_offline() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+
+        let recorded = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "normal map bake surface normals" }),
+        )
+        .await;
+        assert_eq!(recorded.is_error, Some(false));
+        let value = structured(&recorded).clone();
+        assert_eq!(value["status"], "matched");
+        assert!(compact_json(&value).len() <= 16 * 1024);
+        let first = &value["matches"][0];
+        assert_eq!(first["kind"], "tool");
+        assert_eq!(first["type"], "tool");
+        assert_eq!(first["tool"], BAKE_SURFACE_NORMALS);
+        assert_eq!(first["name"], BAKE_SURFACE_NORMALS);
+        assert_eq!(first["nextCall"]["tool"], BAKE_SURFACE_NORMALS);
+        assert_eq!(first["nextCall"]["arguments"]["action"], "start");
+        assert!(first["minimal"].is_object());
+        assert!(first["matched"].as_str().is_some());
+        let repeated = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "normal map bake surface normals" }),
+        )
+        .await;
+        assert_eq!(structured(&repeated), &value, "ranking is deterministic");
+
+        for name in EXPECTED_TOOL_NAMES {
+            let result =
+                reference_command(&server, json!({ "topic": "intent", "intent": name })).await;
+            assert_eq!(result.is_error, Some(false), "tool {name}");
+            let value = structured(&result).clone();
+            assert!(compact_json(&value).len() <= 16 * 1024, "tool {name} bound");
+            let matches = value["matches"].as_array().unwrap();
+            assert!(!matches.is_empty(), "tool {name}");
+            assert_eq!(matches[0]["kind"], "tool", "tool {name} must rank first");
+            assert_eq!(matches[0]["tool"], json!(name));
+            assert_eq!(matches[0]["nextCall"]["tool"], json!(name));
+            assert!(matches[0]["nextCall"]["arguments"].is_object());
+        }
+
+        for (alias, canonical) in [
+            ("bake normals", BAKE_SURFACE_NORMALS),
+            ("normal map bake", BAKE_SURFACE_NORMALS),
+            ("export glb", EXPORT_SCENE),
+            ("take a picture", RENDER_SCENE),
+            ("modeling reference", GET_MODELING_REFERENCE),
+        ] {
+            let result =
+                reference_command(&server, json!({ "topic": "intent", "intent": alias })).await;
+            assert_eq!(result.is_error, Some(false), "alias {alias}");
+            let value = structured(&result).clone();
+            assert_eq!(value["matches"][0]["kind"], "tool", "alias {alias}");
+            assert_eq!(value["matches"][0]["tool"], canonical, "alias {alias}");
+        }
+
+        for (query, kind) in [
+            ("contact graph", "contact-graph"),
+            ("find intersections", "intersections"),
+            ("mesh topology", "part-topology"),
+            ("what changed", "changes"),
+        ] {
+            let result =
+                reference_command(&server, json!({ "topic": "intent", "intent": query })).await;
+            assert_eq!(result.is_error, Some(false), "query {query}");
+            let value = structured(&result).clone();
+            assert_eq!(value["matches"][0]["kind"], "query", "query {query}");
+            assert_eq!(value["matches"][0]["query"], kind, "query {query}");
+            assert_eq!(
+                value["matches"][0]["detailLookup"],
+                json!({ "topic": "query", "kind": kind }),
+                "query {query}"
+            );
+            assert_eq!(value["matches"][0]["nextCall"]["tool"], INSPECT_SCENE);
+            assert!(compact_json(&value).len() <= 16 * 1024);
+        }
+
+        for (query, recipe) in [
+            ("loft-rail", "loft-rail"),
+            ("sweep-beam", "sweep-beam"),
+            ("mirror-wing-detail", "mirror-wing-detail"),
+            ("loft a rail through three stations", "loft-rail"),
+        ] {
+            let result =
+                reference_command(&server, json!({ "topic": "intent", "intent": query })).await;
+            assert_eq!(result.is_error, Some(false), "recipe {query}");
+            let value = structured(&result).clone();
+            assert_eq!(value["matches"][0]["kind"], "recipe", "recipe {query}");
+            assert_eq!(value["matches"][0]["recipe"], recipe, "recipe {query}");
+            assert_eq!(
+                value["matches"][0]["detailLookup"],
+                json!({ "topic": "examples", "name": recipe }),
+                "recipe {query}"
+            );
+            assert_eq!(
+                value["matches"][0]["nextCall"]["arguments"],
+                json!({ "topic": "examples", "name": recipe })
+            );
+            assert!(compact_json(&value).len() <= 16 * 1024);
+        }
+
+        let command_alias = reference_command(
+            &server,
+            json!({ "topic": "intent", "intent": "add-box" }),
+        )
+        .await;
+        let command_value = structured(&command_alias).clone();
+        assert_eq!(command_value["matches"][0]["kind"], "command");
+        assert_eq!(command_value["matches"][0]["command"], "add-part");
+        assert_eq!(command_value["matches"][0]["minimal"]["type"], "add-part");
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_intent_respects_profile_tool_catalog() {
+        let full = SceneServer::new(Arc::new(DetachedTransport));
+        let compact =
+            SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Compact);
+
+        let compact_only = [
+            CREATE_PART,
+            REPEAT,
+            ASSEMBLE,
+            STYLE_PARTS,
+            BUILD_ASSEMBLY,
+            RENDER_PREVIEW,
+            INSPECT_OBJECT,
+            REVIEW_MODEL,
+        ];
+        for name in compact_only {
+            let result =
+                reference_command(&full, json!({ "topic": "intent", "intent": name })).await;
+            assert_eq!(result.is_error, Some(false), "full intent {name}");
+            let value = structured(&result).clone();
+            assert!(
+                compact_json(&value).len() <= 16 * 1024,
+                "full compact-only query {name} bound"
+            );
+            if let Some(matches) = value["matches"].as_array() {
+                for entry in matches {
+                    assert!(
+                        !(entry["kind"] == "tool"
+                            && compact_only.contains(&entry["tool"].as_str().unwrap())),
+                        "full profile leaked compact tool {name}: {value}"
+                    );
+                }
+            }
+
+            let compact_result =
+                reference_command(&compact, json!({ "topic": "intent", "intent": name })).await;
+            assert_eq!(compact_result.is_error, Some(false), "compact intent {name}");
+            let compact_value = structured(&compact_result).clone();
+            assert!(
+                compact_json(&compact_value).len() <= 16 * 1024,
+                "compact query {name} bound"
+            );
+            assert_eq!(
+                compact_value["matches"][0]["kind"], "tool",
+                "compact tool {name} must rank first"
+            );
+            assert_eq!(compact_value["matches"][0]["tool"], json!(name));
+            assert!(compact_value["matches"][0]["nextCall"]["arguments"].is_object());
+        }
+
+        for name in EXPECTED_TOOL_NAMES {
+            let result =
+                reference_command(&compact, json!({ "topic": "intent", "intent": name })).await;
+            let value = structured(&result).clone();
+            assert_eq!(value["matches"][0]["kind"], "tool", "compact tool {name}");
+            assert_eq!(value["matches"][0]["tool"], json!(name));
+        }
+
+        let compact_phrase = reference_command(
+            &compact,
+            json!({ "topic": "intent", "intent": "normal map bake surface normals" }),
+        )
+        .await;
+        let compact_phrase_value = structured(&compact_phrase).clone();
+        assert_eq!(compact_phrase_value["status"], "matched");
+        assert_eq!(compact_phrase_value["matches"][0]["kind"], "tool");
+        assert_eq!(
+            compact_phrase_value["matches"][0]["tool"],
+            BAKE_SURFACE_NORMALS
+        );
+        assert!(
+            compact_json(&compact_phrase_value).len() <= 16 * 1024,
+            "compact recorded intent must stay bounded"
+        );
+
+        for name in compact_only {
+            let command_arguments = json!({ "topic": "command", "name": name });
+            if name == CREATE_PART {
+                // The existing curated command alias `create-part` normalizes
+                // to the same text and keeps resolving to add-part.
+                let full_alias = reference_command(&full, command_arguments.clone()).await;
+                assert_eq!(full_alias.is_error, Some(false));
+                assert_eq!(structured(&full_alias)["name"], "add-part");
+                let compact_alias = reference_command(&compact, command_arguments.clone()).await;
+                assert_eq!(compact_alias.is_error, Some(false));
+                assert_eq!(structured(&compact_alias)["name"], "add-part");
+            }
+            for arguments in [
+                json!({ "topic": "query", "kind": name }),
+                json!({ "topic": "examples", "name": name }),
+            ] {
+                let full_result = reference_command(&full, arguments.clone()).await;
+                let full_value = structured(&full_result).clone();
+                assert!(
+                    !(full_value["kindSuggestion"]["kind"] == "tool"),
+                    "full profile must not suggest compact tool {name}: {full_value}"
+                );
+                if let Some(tool) = full_value["kindSuggestion"]["tool"].as_str() {
+                    assert!(
+                        !compact_only.contains(&tool),
+                        "full profile leaked compact tool {tool}: {full_value}"
+                    );
+                }
+                let compact_result = reference_command(&compact, arguments.clone()).await;
+                let compact_value = structured(&compact_result).clone();
+                assert_eq!(
+                    compact_value["kindSuggestion"]["kind"], "tool",
+                    "compact profile suggests {name}: {compact_value}"
+                );
+                assert_eq!(compact_value["kindSuggestion"]["tool"], json!(name));
+                assert_eq!(compact_value["suggestedKind"], "tool");
+                assert_eq!(compact_value["suggestedTool"], json!(name));
+                assert_eq!(
+                    compact_value["nextCall"]["tool"], json!(name),
+                    "next call executes {name}"
+                );
+                assert!(compact_value["nextCall"]["arguments"].is_object());
+            }
+        }
+    }
+
+    #[test]
+    fn modeling_reference_intent_metadata_covers_tools_queries_and_recipes() {
+        let mut tool_names: Vec<&str> = REFERENCE_TOOL_INTENTS
+            .iter()
+            .map(|intent| intent.name)
+            .collect();
+        let raw_count = tool_names.len();
+        tool_names.sort_unstable();
+        tool_names.dedup();
+        assert_eq!(raw_count, tool_names.len(), "tool intents are unique");
+        for intent in REFERENCE_TOOL_INTENTS {
+            assert!(!intent.aliases.is_empty(), "{} aliases", intent.name);
+            assert!(!intent.phrases.is_empty(), "{} phrases", intent.name);
+            assert!(!intent.keywords.is_empty(), "{} keywords", intent.name);
+            assert!(!intent.when.trim().is_empty(), "{} when", intent.name);
+            assert!(
+                reference_curated_json(intent.arguments).is_object(),
+                "{} minimal arguments must be an object",
+                intent.name
+            );
+            assert!(
+                EXPECTED_TOOL_NAMES.contains(&intent.name)
+                    || COMPACT_TOOL_NAMES.contains(&intent.name),
+                "{} must be advertised by a profile",
+                intent.name
+            );
+        }
+        for name in COMPACT_TOOL_NAMES {
+            assert!(
+                reference_tool_intent(name).is_some(),
+                "compact tool {name} needs curated intent metadata"
+            );
+        }
+        for name in EXPECTED_TOOL_NAMES {
+            assert!(
+                reference_tool_intent(name).is_some(),
+                "full tool {name} needs curated intent metadata"
+            );
+        }
+        for row in reference_profile_tool_rows(CatalogProfile::Full) {
+            assert!(EXPECTED_TOOL_NAMES.contains(&row.name.as_str()));
+        }
+        for row in reference_profile_tool_rows(CatalogProfile::Compact) {
+            assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
+        }
+        let query_rows = reference_query_rows();
+        assert_eq!(query_rows.len(), 31);
+        for row in &query_rows {
+            assert!(
+                reference_query_intent(&row.kind).is_some(),
+                "query kind {} needs curated intent metadata",
+                row.kind
+            );
+            assert!(!row.title.trim().is_empty());
+            assert!(!row.summary.trim().is_empty());
+            assert!(row.example.is_object(), "{} needs a query example", row.kind);
+        }
+        let recipes = reference_recipe_rows();
+        assert!(!recipes.is_empty());
+        for row in recipes {
+            assert!(!row.title.trim().is_empty());
+            assert!(!row.purpose.trim().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn modeling_reference_wrong_topic_points_to_correct_kind_without_echo() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        for (arguments, canonical, topic) in [
+            (
+                json!({ "topic": "command", "name": BAKE_SURFACE_NORMALS }),
+                BAKE_SURFACE_NORMALS,
+                Value::Null,
+            ),
+            (
+                json!({ "topic": "query", "kind": BAKE_SURFACE_NORMALS }),
+                BAKE_SURFACE_NORMALS,
+                Value::Null,
+            ),
+            (
+                json!({ "topic": "examples", "name": BAKE_SURFACE_NORMALS }),
+                BAKE_SURFACE_NORMALS,
+                Value::Null,
+            ),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "arguments {arguments}");
+            let value = structured(&result).clone();
+            assert_eq!(value["kindSuggestion"]["kind"], "tool", "{arguments}");
+            assert_eq!(value["kindSuggestion"]["tool"], canonical, "{arguments}");
+            assert_eq!(value["suggestedKind"], "tool", "{arguments}");
+            assert_eq!(value["suggestedTopic"], topic, "{arguments}");
+            assert_eq!(value["suggestedTool"], canonical, "{arguments}");
+            assert_eq!(value["nextCall"]["tool"], canonical, "{arguments}");
+            assert!(value["nextCall"]["arguments"].is_object(), "{arguments}");
+            assert!(compact_json(&value).len() <= 16 * 1024, "{arguments}");
+        }
+
+        let query_guess = reference_command(
+            &server,
+            json!({ "topic": "command", "name": "summary" }),
+        )
+        .await;
+        assert_eq!(query_guess.is_error, Some(true));
+        let query_value = structured(&query_guess).clone();
+        assert_eq!(query_value["code"], "unknown-command");
+        assert_eq!(query_value["kindSuggestion"]["kind"], "query");
+        assert_eq!(query_value["kindSuggestion"]["query"], "summary");
+        assert_eq!(query_value["suggestedKind"], "query");
+        assert_eq!(query_value["suggestedTopic"], "query");
+        assert_eq!(
+            query_value["nextCall"]["arguments"],
+            json!({ "topic": "query", "kind": "summary" })
+        );
+
+        let recipe_guess = reference_command(
+            &server,
+            json!({ "topic": "command", "name": "loft-rail" }),
+        )
+        .await;
+        let recipe_value = structured(&recipe_guess).clone();
+        assert_eq!(recipe_value["kindSuggestion"]["kind"], "recipe");
+        assert_eq!(recipe_value["kindSuggestion"]["recipe"], "loft-rail");
+        assert_eq!(recipe_value["suggestedTopic"], "examples");
+        assert_eq!(
+            recipe_value["nextCall"]["arguments"],
+            json!({ "topic": "examples", "name": "loft-rail" })
+        );
+
+        let command_guess = reference_command(
+            &server,
+            json!({ "topic": "query", "kind": "add-part" }),
+        )
+        .await;
+        let command_value = structured(&command_guess).clone();
+        assert_eq!(command_value["code"], "unknown-kind");
+        assert_eq!(command_value["kindSuggestion"]["kind"], "command");
+        assert_eq!(command_value["kindSuggestion"]["command"], "add-part");
+        assert_eq!(command_value["suggestedTopic"], "command");
+        assert_eq!(
+            command_value["nextCall"]["arguments"],
+            json!({ "topic": "command", "name": "add-part" })
+        );
+
+        for (arguments, kind) in [
+            (json!({ "topic": "examples", "name": "summary" }), "query"),
+            (json!({ "topic": "examples", "name": "add-part" }), "command"),
+            (json!({ "topic": "query", "kind": "loft-rail" }), "recipe"),
+            (json!({ "topic": "command", "name": "bake-surface-normals" }), "tool"),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            let value = structured(&result).clone();
+            assert_eq!(
+                value["kindSuggestion"]["kind"], kind,
+                "{arguments}: {value}"
+            );
+            assert_eq!(value["suggestedKind"], kind, "{arguments}");
+            assert!(value["nextCall"].is_object(), "{arguments}");
+            assert!(compact_json(&value).len() <= 16 * 1024, "{arguments}");
+        }
+
+        // Existing exact command aliases keep resolving as commands.
+        for (alias, canonical) in [
+            ("add-box", "add-part"),
+            ("move-part", "transform-part"),
+            ("paint-face", "fill-face"),
+        ] {
+            let result =
+                reference_command(&server, json!({ "topic": "command", "name": alias })).await;
+            assert_eq!(result.is_error, Some(false), "alias {alias}");
+            let value = structured(&result).clone();
+            assert_eq!(value["name"], canonical);
+        }
+
+        let sentinel = "/Users/example-user/secret-token-xyz";
+        for arguments in [
+            json!({ "topic": "command", "name": sentinel }),
+            json!({ "topic": "query", "kind": sentinel }),
+            json!({ "topic": "examples", "name": sentinel }),
+        ] {
+            let result = reference_command(&server, arguments.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{arguments}");
+            let value = structured(&result).clone();
+            assert!(value["kindSuggestion"].is_null(), "{arguments}");
+            assert!(value["suggestedKind"].is_null(), "{arguments}");
+            assert!(value["nextCall"].is_null(), "{arguments}");
+            let text = text_of(&result);
+            assert!(!text.contains("secret-token-xyz"), "{arguments}");
+            assert!(!text.contains("example-user"), "{arguments}");
         }
     }
 

@@ -59,7 +59,7 @@
     "issues": [],
     "probes": {
       "capturedAt": "2026-12-16",
-      "note": "Direct stdio probes of the packaged release helper (sha256 47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c) serving both full and compact catalogs. One binary serves both profiles; both full and compact initialize identities match this checkout (compact expected catalog fingerprint cf436fefd6bc4f50). These are helper probes, not Terra or stronger-model runs.",
+      "note": "Direct stdio probes of the packaged release helper (sha256 47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c) serving both full and compact catalogs. One binary serves both profiles; both full and compact initialize identities match this checkout (compact expected catalog fingerprint c0f61ff4b261ab03). These are helper probes, not Terra or stronger-model runs.",
       "probes": [
         {
           "label": "release-bundle-full",
@@ -70,14 +70,14 @@
           "serverVersion": "0.1.0",
           "protocolVersion": "2025-11-25",
           "helperBuildIdentity": {
-            "buildId": "2e45a077de2d0d02",
+            "buildId": "59fa300ba9552b00",
             "profile": "release",
             "catalogProfile": "full",
-            "catalogFingerprint": "e338b0fa76de800e"
+            "catalogFingerprint": "c310e25cc11baef0"
           },
-          "expectedCatalogFingerprint": "e338b0fa76de800e",
+          "expectedCatalogFingerprint": "c310e25cc11baef0",
           "toolCount": 13,
-          "toolsListWireBytes": 359054,
+          "toolsListWireBytes": 359503,
           "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
           "diagnostic": "helper initialize identity matches target catalog profile"
         },
@@ -90,14 +90,14 @@
           "serverVersion": "0.1.0",
           "protocolVersion": "2025-11-25",
           "helperBuildIdentity": {
-            "buildId": "33e2698fbccf9dca",
+            "buildId": "4b5036d4d93b70e6",
             "profile": "release",
             "catalogProfile": "compact",
-            "catalogFingerprint": "cf436fefd6bc4f50"
+            "catalogFingerprint": "c0f61ff4b261ab03"
           },
-          "expectedCatalogFingerprint": "cf436fefd6bc4f50",
+          "expectedCatalogFingerprint": "c0f61ff4b261ab03",
           "toolCount": 21,
-          "toolsListWireBytes": 52775,
+          "toolsListWireBytes": 52825,
           "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
           "diagnostic": "helper initialize identity matches target catalog profile"
         }

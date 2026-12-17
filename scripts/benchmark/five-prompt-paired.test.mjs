@@ -596,9 +596,9 @@ describe('unavailable paired workflow and published report', () => {
       helperBuildIdentity: {
         profile: 'release',
         catalogProfile: 'full',
-        catalogFingerprint: 'e338b0fa76de800e',
+        catalogFingerprint: 'c310e25cc11baef0',
       },
-      toolsListWireBytes: 359054,
+      toolsListWireBytes: 359503,
     })
     expect(PUBLISHED_REPORT.helperIdentity.probes.probes[1]).toMatchObject({
       label: 'release-bundle-compact',
@@ -607,10 +607,10 @@ describe('unavailable paired workflow and published report', () => {
       helperBuildIdentity: {
         profile: 'release',
         catalogProfile: 'compact',
-        catalogFingerprint: 'cf436fefd6bc4f50',
+        catalogFingerprint: 'c0f61ff4b261ab03',
       },
-      expectedCatalogFingerprint: 'cf436fefd6bc4f50',
-      toolsListWireBytes: 52775,
+      expectedCatalogFingerprint: 'c0f61ff4b261ab03',
+      toolsListWireBytes: 52825,
       diagnostic: 'helper initialize identity matches target catalog profile',
     })
     expect(
