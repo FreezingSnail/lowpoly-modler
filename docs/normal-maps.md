@@ -133,6 +133,38 @@ stale drift and invalid picks preserve the previous layer:
 { "baseRevision": 42, "requestId": "normal-map-1" }
 ```
 
+### Rest-pose bakes under rigid animation
+
+`bake_surface_normals` keeps the strict default: any keyed source or
+receiver lineage rejects typed `keyed`. When a rigidly animated assembly
+shares one common animated ancestor, opt in explicitly with
+`posePolicy: "rigid-rest"` on `start`:
+
+```json
+{
+  "action": "start",
+  "baseRevision": 42,
+  "sourcePartIds": ["detail"],
+  "receiverPartIds": ["hull"],
+  "projectionDistance": 0.6,
+  "posePolicy": "rigid-rest"
+}
+```
+
+The bake still projects the committed rest pose, but validation now proves
+that every keyed node on the selected ancestry lies on the single common
+ancestor chain and animates only translation/rotation, so source-to-receiver
+relative transforms are invariant. Independent keys below that chain
+(`relative-motion`), animated scale (`scale-animation`), ambiguous ancestry
+(`ambiguous-ancestry`), uncertain clip dependencies (`rig-dependency`), links
+and locks reject typed with bounded `blockers` naming the blocking nodes and
+a suggestion to bake before keying in a new workflow. Keyed sources remain
+protected from removal and all removals are disabled in this mode
+(`removalSupported: false`); hierarchy, clips, tracks and keys are compared
+and preserved byte-for-byte through start, status, preview, commit, Undo and
+Redo. Never delete or rebuild a clip as recovery; on unsupported motion bake
+the static parts before keying instead.
+
 ## Godot
 
 Exported GLBs carry `normalTexture` (linear), tangents and the

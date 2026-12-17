@@ -1205,6 +1205,7 @@ function bakeSchema() {
       replaceExistingNormalLayer: { type: 'boolean' },
       supersample: { type: 'integer', minimum: 1, maximum: 4 },
       gutter: { type: 'integer', minimum: 0, maximum: 16 },
+      posePolicy: { type: 'string', enum: ['strict', 'rigid-rest'] },
       jobId: string({ maxLength: 128 }),
       candidateId: string({ maxLength: 128 }),
       removePartIds: stringList(),
@@ -1451,7 +1452,7 @@ function compactToolSchemas(commandTypes) {
     },
     bake_surface_normals: {
       description:
-        'Project source geometry to tangent-space normal maps through the shared cancellable job path (start/status/cancel/commit); commit is one undoable edit. Compare ready candidates with render_scene bakeCandidateId.',
+        'Project source geometry to tangent-space normal maps through the shared cancellable job path (start/status/cancel/commit); commit is one undoable edit. Default posePolicy strict rejects keyed lineage; explicit posePolicy "rigid-rest" allows one shared rigid animated ancestor chain, disables all removals and preserves clips/keys byte-for-byte. Compare ready candidates with render_scene bakeCandidateId.',
       inputSchema: bakeSchema(),
     },
     assign_normal_map: {

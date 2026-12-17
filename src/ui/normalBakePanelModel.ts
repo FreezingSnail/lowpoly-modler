@@ -20,6 +20,8 @@ export interface NormalBakeStartArgs {
   projectionDistance: number
   normalStrength?: number
   replaceExistingNormalLayer?: boolean
+  /** Explicit opt-in to shared rigid ancestor rest-pose baking. */
+  posePolicy?: 'strict' | 'rigid-rest'
 }
 
 export function buildNormalBakeStart(args: NormalBakeStartArgs): Record<string, unknown> {
@@ -33,6 +35,7 @@ export function buildNormalBakeStart(args: NormalBakeStartArgs): Record<string, 
     ...(args.replaceExistingNormalLayer === undefined
       ? {}
       : { replaceExistingNormalLayer: args.replaceExistingNormalLayer }),
+    ...(args.posePolicy === undefined ? {} : { posePolicy: args.posePolicy }),
   }
 }
 
@@ -44,6 +47,7 @@ export interface BakeStatusLike {
   summary?: {
     totals?: Record<string, number | boolean>
     pages?: Array<Record<string, unknown>>
+    posePolicy?: unknown
     eligibility?: {
       eligibleRemovalPartIds?: string[]
       retainedPartIds?: string[]
@@ -66,7 +70,8 @@ export function describeBakeStatus(status: BakeStatusLike): string {
     const bytes = Number(totals.textureBytes ?? 0)
     const eligible = status.summary?.eligibility?.eligibleRemovalPartIds ?? []
     const retained = status.summary?.eligibility?.retainedPartIds ?? []
-    return `Bake ready · ${hits} hit texels · ${misses} missed · ${conflicts} conflicts · ${bytes} texture bytes · ${eligible.length} removable · ${retained.length} retained`
+    const rigidRest = status.summary?.posePolicy === 'rigid-rest' ? ' · rigid rest' : ''
+    return `Bake ready · ${hits} hit texels · ${misses} missed · ${conflicts} conflicts · ${bytes} texture bytes · ${eligible.length} removable · ${retained.length} retained${rigidRest}`
   }
   if (status.error && typeof status.error.message === 'string') {
     return `Normal bake ${state} · ${status.error.message}`

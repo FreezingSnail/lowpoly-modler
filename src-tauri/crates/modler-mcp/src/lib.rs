@@ -188,11 +188,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 359_503;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 361_195;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 52_825;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 53_082;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -6472,7 +6472,7 @@ fn bake_request(arguments: &Map<String, Value>) -> Result<(), String> {
     }
     let action = arguments.get("action").and_then(Value::as_str);
     let invalid = || {
-        "bake_surface_normals accepts {action:\"start\", baseRevision, sourcePartIds, receiverPartIds and/or receiverFaceIds, projectionDistance, optional normalStrength/replaceExistingNormalLayer/supersample/gutter}, {action:\"status\"|\"cancel\", jobId and/or candidateId}, or {action:\"commit\", candidateId, baseRevision, optional removePartIds}".to_string()
+        "bake_surface_normals accepts {action:\"start\", baseRevision, sourcePartIds, receiverPartIds and/or receiverFaceIds, projectionDistance, optional normalStrength/replaceExistingNormalLayer/supersample/gutter/posePolicy}, {action:\"status\"|\"cancel\", jobId and/or candidateId}, or {action:\"commit\", candidateId, baseRevision, optional removePartIds}".to_string()
     };
     match action {
         Some("start") => {
@@ -6485,6 +6485,9 @@ fn bake_request(arguments: &Map<String, Value>) -> Result<(), String> {
                     .as_f64()
                     .is_some_and(|strength| strength.is_finite() && (0.0..=4.0).contains(&strength))
             });
+            let pose_policy_ok = arguments.get("posePolicy").is_none_or(|value| {
+                matches!(value.as_str(), Some("strict" | "rigid-rest"))
+            });
             let receivers_ok = nonempty_id_list(arguments.get("receiverPartIds"))
                 || nonempty_id_list(arguments.get("receiverFaceIds"));
             if safe_revision(arguments.get("baseRevision"))
@@ -6494,6 +6497,7 @@ fn bake_request(arguments: &Map<String, Value>) -> Result<(), String> {
                 && receivers_ok
                 && distance_ok
                 && strength_ok
+                && pose_policy_ok
             {
                 Ok(())
             } else {
@@ -8049,16 +8053,25 @@ mod tests {
             "receiverFaceIds",
             "projectionDistance",
             "normalStrength",
+            "posePolicy",
             "jobId",
             "candidateId",
             "removePartIds",
         ] {
             assert!(schema["properties"][field].is_object(), "missing {field}");
         }
+        assert_eq!(
+            schema["properties"]["posePolicy"]["enum"],
+            json!(["strict", "rigid-rest"])
+        );
         assert!(bake["description"]
             .as_str()
             .unwrap()
             .contains("without re-applying"));
+        assert!(bake["description"]
+            .as_str()
+            .unwrap()
+            .contains("rigid-rest"));
         let render = value["tools"]
             .as_array()
             .unwrap()
@@ -8104,6 +8117,28 @@ mod tests {
         let forwarded = transport.bake.lock().unwrap().clone().unwrap();
         assert_eq!(forwarded["action"], json!("start"));
         assert_eq!(forwarded["sourcePartIds"], json!(["source"]));
+
+        let rigid = server
+            .dispatch(
+                BAKE_SURFACE_NORMALS,
+                serde_json::json!({
+                    "action": "start",
+                    "baseRevision": 7,
+                    "sourcePartIds": ["source"],
+                    "receiverPartIds": ["receiver"],
+                    "projectionDistance": 0.6,
+                    "posePolicy": "rigid-rest"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap();
+        let rigid_call = complete_result(rigid);
+        assert_eq!(rigid_call.is_error, Some(false));
+        let rigid_forwarded = transport.bake.lock().unwrap().clone().unwrap();
+        assert_eq!(rigid_forwarded["posePolicy"], json!("rigid-rest"));
     }
 
     #[tokio::test]
@@ -8113,6 +8148,14 @@ mod tests {
         for arguments in [
             serde_json::json!({ "action": "bogus" }),
             serde_json::json!({ "action": "start", "baseRevision": 7 }),
+            serde_json::json!({
+                "action": "start",
+                "baseRevision": 7,
+                "sourcePartIds": ["source"],
+                "receiverPartIds": ["receiver"],
+                "projectionDistance": 0.6,
+                "posePolicy": "loose"
+            }),
             serde_json::json!({ "action": "commit", "baseRevision": 7 }),
             serde_json::json!({ "action": "status" }),
         ] {

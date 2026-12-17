@@ -25,6 +25,24 @@ describe('normal bake panel model (8ya.2)', () => {
     })
   })
 
+  it('forwards an explicit rigid-rest pose policy and labels ready summaries', () => {
+    expect(buildNormalBakeStart({
+      baseRevision: 7,
+      sourcePartIds: ['source'],
+      receiverPartIds: ['receiver'],
+      projectionDistance: 0.6,
+      posePolicy: 'rigid-rest',
+    })).toMatchObject({ posePolicy: 'rigid-rest' })
+    expect(describeBakeStatus({
+      status: 'ready',
+      summary: {
+        posePolicy: 'rigid-rest',
+        totals: { hitTexels: 1, missTexels: 0, conflictTexels: 0, textureBytes: 10 },
+        eligibility: { eligibleRemovalPartIds: [], retainedPartIds: ['source'] },
+      },
+    })).toContain('rigid rest')
+  })
+
   it('describes running, ready, and failed statuses', () => {
     expect(describeBakeStatus({ status: 'running', stage: 'baking' })).toContain('baking')
     const ready = describeBakeStatus({

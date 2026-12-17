@@ -41,6 +41,7 @@ export default function NormalBakePanel({
   const [distance, setDistance] = useState('0.6')
   const [strength, setStrength] = useState('1')
   const [replaceLayer, setReplaceLayer] = useState(false)
+  const [rigidRest, setRigidRest] = useState(false)
   const [jobId, setJobId] = useState<string | null>(null)
   const [candidateId, setCandidateId] = useState<string | null>(null)
   const [jobStatus, setJobStatus] = useState<string>('idle')
@@ -87,6 +88,7 @@ export default function NormalBakePanel({
       projectionDistance: parsedDistance,
       normalStrength: Number.isFinite(parsedStrength) ? parsedStrength : undefined,
       replaceExistingNormalLayer: replaceLayer,
+      posePolicy: rigidRest ? 'rigid-rest' : undefined,
     }))
     if (result.ok !== true || typeof result.jobId !== 'string') {
       const message = typeof result.message === 'string'
@@ -255,6 +257,15 @@ export default function NormalBakePanel({
         />{' '}
         Replace existing normal layer
       </label>
+      <label>
+        <input
+          type="checkbox"
+          data-bake-rigid-rest=""
+          checked={rigidRest}
+          onChange={(event) => setRigidRest(event.target.checked)}
+        />{' '}
+        Allow shared rigid ancestor rest-pose bake (removals disabled)
+      </label>
       <div role="group" aria-label="Bake actions">
         <button
           type="button"
@@ -309,7 +320,7 @@ export default function NormalBakePanel({
             <button
               type="button"
               data-bake-commit-removals=""
-              disabled={removeIds.length === 0}
+              disabled={removeIds.length === 0 || rigidRest}
               onClick={() => handleCommit(true)}
             >
               Commit maps + removals

@@ -36,10 +36,13 @@ import {
   cloneTextureNormalMap,
   resolveUnlit,
   type Face,
+  type GroupRecord,
+  type NodeRecord,
   type PartRecord,
   type ProjectDocument,
   type TextureRecord,
 } from './document'
+import type { AnimationClip, AnimationTrack } from './animationTypes'
 import { deleteNode } from './partEdits'
 import { planShelfPackLayout } from '../paint/packTextureSheet'
 import { editableBlockReason, type PartViewState } from './editability'
@@ -66,6 +69,10 @@ export type { NormalBakeErrorCode, NormalBakeLimits }
 export const NORMAL_BAKE_MAX_SOURCE_PARTS = 1024
 export const NORMAL_BAKE_MAX_RECEIVER_PARTS = 1024
 export const NORMAL_BAKE_MAX_RECEIVER_FACES = 16_384
+/** Bounded list length for typed pose-policy blockers. */
+export const NORMAL_BAKE_POSE_BLOCKER_LIMIT = 8
+
+export type NormalBakePosePolicy = 'strict' | 'rigid-rest'
 
 export type NormalBakeRejectCode =
   | NormalBakeErrorCode
@@ -78,6 +85,10 @@ export type NormalBakeRejectCode =
   | 'unlit'
   | 'unsupported'
   | 'existing-normal-layer'
+  | 'relative-motion'
+  | 'scale-animation'
+  | 'ambiguous-ancestry'
+  | 'rig-dependency'
 
 export type NormalBakePageStrategy = 'reuse' | 'copy-page' | 'isolated-islands'
 
@@ -120,6 +131,7 @@ export type NormalBakeRemovalReason =
   | 'out-of-range'
   | 'silhouette-forming'
   | 'substantial-height'
+  | 'pose-policy'
 
 export interface NormalBakeComponentEligibility {
   componentIndex: number
@@ -183,8 +195,18 @@ export interface NormalBakeEligibilityReport {
   retainedPartIds: string[]
 }
 
+export interface NormalBakeRigidRestSummary {
+  /** Common rigid animated ancestor chain, lowest common ancestor first. */
+  commonAncestorIds: string[]
+  /** Nodes directly keyed inside the selected ancestry (all on that chain). */
+  animatedNodeIds: string[]
+}
+
 export interface NormalBakeSummary {
   pages: NormalBakePageSummary[]
+  posePolicy: NormalBakePosePolicy
+  /** Present for rigid-rest: structural proof of shared rigid motion. */
+  rigidRest?: NormalBakeRigidRestSummary
   sourcePartIds: string[]
   receiverFaceIds: string[]
   sourceTriangles: number
@@ -240,6 +262,15 @@ export interface NormalBakeCandidateInput {
   /** Explicitly replace an existing normal layer on affected pages. */
   replaceExistingNormalLayer?: boolean
   /**
+   * Pose validation policy for animation. Omitted or `strict` keeps the
+   * original behavior (any keyed source/receiver lineage rejects).
+   * `rigid-rest` explicitly opts into baking the committed rest pose when
+   * sources and receivers share one rigid animated ancestor chain whose
+   * relative transforms are static; all removals are disabled and clips are
+   * preserved byte-for-byte.
+   */
+  posePolicy?: NormalBakePosePolicy
+  /**
    * Explicit source parts to remove in the commit of this candidate
    * (8ya.3; prepare itself never removes). Validated against the
    * eligibility report at commit: any ineligible id rejects the whole
@@ -270,6 +301,8 @@ export type NormalBakeCandidateResult =
       ok: false
       code: NormalBakeRejectCode
       message: string
+      /** First bounded blocking nodes/reasons for unsupported pose motion. */
+      blockers?: string[]
     }
 
 /** Opaque preview candidate: raster stays in the editor, never serialized. */
@@ -282,6 +315,9 @@ export interface NormalBakeCandidate {
   generation: number | null
   /** Candidate document: snapshot + baked normal layers only. */
   document: ProjectDocument
+  posePolicy: NormalBakePosePolicy
+  /** Rigid-rest proof + hierarchy/clip byte snapshot rechecked at commit. */
+  rigidRest?: NormalBakeRigidRestSummary & { hierarchyAndClips: string }
   summary: NormalBakeSummary
 }
 
@@ -295,6 +331,8 @@ interface PreparedSelection {
   keyed: Set<string>
   /** Non-receiver part ids sharing each affected page (8ya.3 copy-page). */
   sharersByPage: Map<string, string[]>
+  posePolicy: NormalBakePosePolicy
+  rigidRest?: NormalBakeRigidRestSummary
 }
 
 interface SourceTriangleMeta {
@@ -313,8 +351,352 @@ interface ReceiverSurfaceStats {
   worldArea: number
 }
 
-function reject(code: NormalBakeRejectCode, message: string): NormalBakeCandidateResult {
-  return { ok: false, code, message }
+function reject(
+  code: NormalBakeRejectCode,
+  message: string,
+  blockers?: string[],
+): NormalBakeCandidateResult {
+  return {
+    ok: false,
+    code,
+    message,
+    ...(blockers !== undefined && blockers.length > 0 ? { blockers } : {}),
+  }
+}
+
+function boundedList(values: readonly string[], limit = NORMAL_BAKE_POSE_BLOCKER_LIMIT): string[] {
+  if (values.length <= limit) return [...values]
+  return [...values.slice(0, limit), `+${values.length - limit} more`]
+}
+
+/** Exact hierarchy + clip data serialization for rigid-rest proof/commit checks. */
+function hierarchyAndClipsSnapshot(document: ProjectDocument): string {
+  return JSON.stringify({
+    groups: document.groups.map((group) => ({
+      id: group.id,
+      parentGroupId: group.parentGroupId,
+      position: group.position,
+      rotation: group.rotation,
+      scale: group.scale,
+      pivot: group.pivot,
+    })),
+    parts: document.parts.map((part) => ({
+      id: part.id,
+      parentGroupId: part.parentGroupId,
+      position: part.position,
+      rotation: part.rotation,
+      scale: part.scale,
+      pivot: part.pivot,
+    })),
+    sharedRig: document.sharedRig ?? null,
+    clips: document.clips,
+  })
+}
+
+interface RigidRestValidationOk {
+  ok: true
+  summary: NormalBakeRigidRestSummary
+}
+
+interface RigidRestValidationFail {
+  ok: false
+  code: NormalBakeRejectCode
+  message: string
+  blockers: string[]
+}
+
+const RIGID_REST_KEYED_HINT =
+  'Bake before keying in a new workflow, or move all keys onto one shared rigid ancestor chain.'
+
+function isFiniteVec3(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.x === 'number' && Number.isFinite(record.x) &&
+    typeof record.y === 'number' && Number.isFinite(record.y) &&
+    typeof record.z === 'number' && Number.isFinite(record.z)
+  )
+}
+
+function isFiniteQuaternion(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (
+    typeof record.x !== 'number' || !Number.isFinite(record.x) ||
+    typeof record.y !== 'number' || !Number.isFinite(record.y) ||
+    typeof record.z !== 'number' || !Number.isFinite(record.z) ||
+    typeof record.w !== 'number' || !Number.isFinite(record.w)
+  ) {
+    return false
+  }
+  return Math.hypot(record.x, record.y, record.z, record.w) > 1e-12
+}
+
+/** Malformed/unknown clip targets make the motion proof uncertain. */
+function rigidRestClipDependencyIssues(
+  document: ProjectDocument,
+  nodeIds: ReadonlySet<string>,
+): string[] {
+  const issues: string[] = []
+  const clips: readonly AnimationClip[] = Array.isArray(document.clips) ? document.clips : []
+  const clipIds = new Set<string>()
+  clips.forEach((clip, clipIndex) => {
+    const raw = clip as unknown as Record<string, unknown> | null
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      issues.push(`clips[${clipIndex}] is malformed`)
+      return
+    }
+    const clipId = raw.id
+    const label = typeof clipId === 'string' && clipId.trim().length > 0
+      ? `clip "${clipId}"`
+      : `clips[${clipIndex}]`
+    if (typeof clipId !== 'string' || clipId.trim().length === 0) {
+      issues.push(`${label} has no id`)
+    } else if (clipIds.has(clipId)) {
+      issues.push(`duplicate clip id "${clipId}"`)
+    } else {
+      clipIds.add(clipId)
+    }
+    if (!Number.isSafeInteger(raw.endFrame) || (raw.endFrame as number) < 1) {
+      issues.push(`${label} has an invalid endFrame`)
+    }
+    if (!Array.isArray(raw.tracks)) {
+      issues.push(`${label} has malformed tracks`)
+      return
+    }
+    const trackNodes = new Set<string>()
+    ;(raw.tracks as unknown[]).forEach((trackValue, trackIndex) => {
+      if (typeof trackValue !== 'object' || trackValue === null || Array.isArray(trackValue)) {
+        issues.push(`${label} track[${trackIndex}] is malformed`)
+        return
+      }
+      const track = trackValue as Record<string, unknown>
+      const nodeId = track.nodeId
+      const trackLabel = typeof nodeId === 'string' && nodeId.trim().length > 0
+        ? `${label} track "${nodeId}"`
+        : `${label} track[${trackIndex}]`
+      if (typeof nodeId !== 'string' || nodeId.trim().length === 0) {
+        issues.push(`${trackLabel} has no nodeId`)
+      } else {
+        if (!nodeIds.has(nodeId)) {
+          issues.push(`${label} targets unknown node "${nodeId}"`)
+        }
+        if (trackNodes.has(nodeId)) {
+          issues.push(`${label} repeats a track for node "${nodeId}"`)
+        }
+        trackNodes.add(nodeId)
+      }
+      if (!Array.isArray(track.keys) || track.keys.length === 0) {
+        issues.push(`${trackLabel} has no keys`)
+        return
+      }
+      let previousFrame: number | null = null
+      ;(track.keys as unknown[]).forEach((keyValue, keyIndex) => {
+        if (typeof keyValue !== 'object' || keyValue === null || Array.isArray(keyValue)) {
+          issues.push(`${trackLabel} key[${keyIndex}] is malformed`)
+          return
+        }
+        const key = keyValue as Record<string, unknown>
+        const frame = key.frame
+        if (!Number.isSafeInteger(frame) || (frame as number) < 0) {
+          issues.push(`${trackLabel} key[${keyIndex}] has an invalid frame`)
+        } else if (previousFrame !== null && (frame as number) <= previousFrame) {
+          issues.push(`${trackLabel} keys are not ordered distinct frames`)
+        }
+        if (typeof frame === 'number' && Number.isSafeInteger(frame)) previousFrame = frame
+        if (!isFiniteVec3(key.position)) {
+          issues.push(`${trackLabel} key[${keyIndex}] has an invalid position`)
+        }
+        if (!isFiniteQuaternion(key.rotation)) {
+          issues.push(`${trackLabel} key[${keyIndex}] has an invalid rotation`)
+        }
+        if (key.scale !== undefined && !isFiniteVec3(key.scale)) {
+          issues.push(`${trackLabel} key[${keyIndex}] has an invalid scale`)
+        }
+      })
+    })
+  })
+  return issues
+}
+
+function scaleKeysAnimate(node: NodeRecord, track: AnimationTrack): boolean {
+  const rest = { x: node.scale.x, y: node.scale.y, z: node.scale.z }
+  for (const key of track.keys) {
+    const effective = key.scale ?? rest
+    if (
+      Math.abs(effective.x - rest.x) > 1e-9 ||
+      Math.abs(effective.y - rest.y) > 1e-9 ||
+      Math.abs(effective.z - rest.z) > 1e-9
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Prove the rigid-rest pose policy for one selection:
+ * - hierarchy resolves unambiguously (no duplicate ids, missing parents, cycles);
+ * - clips target existing nodes with well-formed keys (no uncertain dependencies);
+ * - no animated scale exists on the selected ancestry;
+ * - every keyed node in the selected ancestry lies on the single common
+ *   ancestor chain shared by all sources and receivers, so relative
+ *   source-to-receiver transforms are invariant by construction.
+ */
+function validateRigidRestPose(
+  document: ProjectDocument,
+  sourceParts: readonly PartRecord[],
+  receiverParts: readonly PartRecord[],
+): RigidRestValidationOk | RigidRestValidationFail {
+  const nodeIdCounts = new Map<string, number>()
+  const countNode = (id: string): void => {
+    nodeIdCounts.set(id, (nodeIdCounts.get(id) ?? 0) + 1)
+  }
+  const groupsById = new Map<string, GroupRecord>()
+  const nodesById = new Map<string, NodeRecord>()
+  for (const group of document.groups) {
+    countNode(group.id)
+    groupsById.set(group.id, group)
+    nodesById.set(group.id, group)
+  }
+  for (const part of document.parts) {
+    countNode(part.id)
+    nodesById.set(part.id, part)
+  }
+  const duplicateIds = boundedList(
+    [...nodeIdCounts.entries()].filter(([, count]) => count > 1).map(([id]) => `duplicate node id "${id}"`),
+  )
+  if (duplicateIds.length > 0) {
+    return {
+      ok: false,
+      code: 'ambiguous-ancestry',
+      blockers: duplicateIds,
+      message: `Normal bake rejected (ambiguous-ancestry): duplicate node ids make ancestry unclear (${duplicateIds.join('; ')}). Resolve duplicate ids before baking.`,
+    }
+  }
+
+  const ancestryChains = new Map<string, string[]>()
+  const resolveChain = (part: PartRecord): string[] | string => {
+    const cached = ancestryChains.get(part.id)
+    if (cached !== undefined) return cached
+    const chain: string[] = [part.id]
+    const seen = new Set<string>([part.id])
+    let parentId: string | null = part.parentGroupId
+    while (parentId !== null) {
+      if (seen.has(parentId)) {
+        return `part "${part.id}" has a cyclic ancestry through group "${parentId}"`
+      }
+      const group = groupsById.get(parentId)
+      if (group === undefined) {
+        return `part "${part.id}" has missing parent group "${String(parentId)}"`
+      }
+      seen.add(parentId)
+      chain.push(group.id)
+      if (group.parentGroupId === null) break
+      if (seen.has(group.parentGroupId)) {
+        return `group "${group.id}" has a cyclic ancestry through group "${group.parentGroupId}"`
+      }
+      parentId = group.parentGroupId
+    }
+    ancestryChains.set(part.id, chain)
+    return chain
+  }
+
+  const participantParts = new Map<string, PartRecord>()
+  for (const part of [...sourceParts, ...receiverParts]) participantParts.set(part.id, part)
+  const chainsByPart = new Map<string, string[]>()
+  const ancestryIssues: string[] = []
+  for (const part of participantParts.values()) {
+    const resolved = resolveChain(part)
+    if (typeof resolved === 'string') {
+      ancestryIssues.push(resolved)
+    } else {
+      chainsByPart.set(part.id, resolved)
+    }
+  }
+  if (ancestryIssues.length > 0) {
+    const blockers = boundedList(ancestryIssues)
+    return {
+      ok: false,
+      code: 'ambiguous-ancestry',
+      blockers,
+      message: `Normal bake rejected (ambiguous-ancestry): ${blockers.join('; ')}. Repair the hierarchy before baking.`,
+    }
+  }
+
+  const dependencyIssues = rigidRestClipDependencyIssues(document, new Set(nodesById.keys()))
+  if (dependencyIssues.length > 0) {
+    const blockers = boundedList(dependencyIssues)
+    return {
+      ok: false,
+      code: 'rig-dependency',
+      blockers,
+      message: `Normal bake rejected (rig-dependency): animation dependencies could not be verified (${blockers.join('; ')}). ${RIGID_REST_KEYED_HINT}`,
+    }
+  }
+
+  const participantAncestry = new Set<string>()
+  for (const chain of chainsByPart.values()) {
+    for (const id of chain) participantAncestry.add(id)
+  }
+  const clips: readonly AnimationClip[] = Array.isArray(document.clips) ? document.clips : []
+  const animatedNodeIds = new Set<string>()
+  const scaleAnimatedNodeIds = new Set<string>()
+  for (const clip of clips) {
+    for (const track of clip.tracks) {
+      if (!participantAncestry.has(track.nodeId)) continue
+      if (track.keys.length === 0) continue
+      animatedNodeIds.add(track.nodeId)
+      const node = nodesById.get(track.nodeId)
+      if (node !== undefined && scaleKeysAnimate(node, track)) {
+        scaleAnimatedNodeIds.add(track.nodeId)
+      }
+    }
+  }
+
+  if (scaleAnimatedNodeIds.size > 0) {
+    const blockers = boundedList([...scaleAnimatedNodeIds].map((id) => {
+      const node = nodesById.get(id)
+      return `${node?.name ?? id} (${id})`
+    }))
+    return {
+      ok: false,
+      code: 'scale-animation',
+      blockers,
+      message: `Normal bake rejected (scale-animation): animated scale is not rigid rest-pose motion on ${blockers.join(', ')}. Remove animated scale or bake before keying in a new workflow.`,
+    }
+  }
+
+  const chains = [...chainsByPart.values()]
+  let commonIds = new Set(chains[0] ?? [])
+  for (const chain of chains.slice(1)) {
+    const set = new Set(chain)
+    commonIds = new Set([...commonIds].filter((id) => set.has(id)))
+  }
+  const orderedCommon = (chains[0] ?? []).filter((id) => commonIds.has(id))
+  const commonSet = new Set(orderedCommon)
+
+  const independent = [...animatedNodeIds].filter((id) => !commonSet.has(id))
+  if (independent.length > 0) {
+    const blockers = boundedList(independent.map((id) => {
+      const node = nodesById.get(id)
+      return `${node?.name ?? id} (${id})`
+    }))
+    return {
+      ok: false,
+      code: 'relative-motion',
+      blockers,
+      message: `Normal bake rejected (relative-motion): keyed nodes move independently of the shared rigid ancestor chain: ${blockers.join(', ')}. ${RIGID_REST_KEYED_HINT}`,
+    }
+  }
+
+  return {
+    ok: true,
+    summary: {
+      commonAncestorIds: orderedCommon,
+      animatedNodeIds: [...animatedNodeIds],
+    },
+  }
 }
 
 function ancestorGroupIds(document: ProjectDocument, part: PartRecord): string[] {
@@ -403,6 +785,18 @@ function resolveSelection(
     )
   }
 
+  if (
+    input.posePolicy !== undefined &&
+    input.posePolicy !== 'strict' &&
+    input.posePolicy !== 'rigid-rest'
+  ) {
+    return reject(
+      'invalid-input',
+      `Normal bake posePolicy must be "strict" (default) or "rigid-rest", received ${String(input.posePolicy)}`,
+    )
+  }
+  const posePolicy: NormalBakePosePolicy = input.posePolicy ?? 'strict'
+
   const sourceParts: PartRecord[] = []
   for (const partId of input.sourcePartIds) {
     const part = partsById.get(partId)
@@ -467,29 +861,45 @@ function resolveSelection(
   const keyed = directlyKeyedPartIds(document)
   const isKeyedLineage = (part: PartRecord): boolean =>
     keyed.has(part.id) || ancestorGroupIds(document, part).some((id) => keyed.has(id))
-  for (const part of sourceParts) {
-    if (isKeyedLineage(part)) {
-      return reject('keyed', `Normal bake source part "${part.name}" is animated (keyed); bake from the committed rest pose with the animation removed first`)
-    }
-  }
-  for (const { part } of receiverFaces) {
-    if (isKeyedLineage(part)) {
-      return reject('keyed', `Normal bake receiver part "${part.name}" is animated (keyed); bake onto a static receiver first`)
-    }
-  }
 
   const linked = linkedNodeIds(document)
   const isLinkedLineage = (part: PartRecord): boolean =>
     linked.has(part.id) || ancestorGroupIds(document, part).some((id) => linked.has(id))
-  for (const part of sourceParts) {
-    if (isLinkedLineage(part)) {
-      return reject('linked', `Normal bake source part "${part.name}" is a linked instance; bake from materialized geometry instead`)
+  const rejectLinkedSelection = (): NormalBakeCandidateResult | null => {
+    for (const part of sourceParts) {
+      if (isLinkedLineage(part)) {
+        return reject('linked', `Normal bake source part "${part.name}" is a linked instance; bake from materialized geometry instead`)
+      }
     }
+    for (const { part } of receiverFaces) {
+      if (isLinkedLineage(part)) {
+        return reject('linked', `Normal bake receiver part "${part.name}" is a linked instance; bake onto a materialized receiver instead`)
+      }
+    }
+    return null
   }
-  for (const { part } of receiverFaces) {
-    if (isLinkedLineage(part)) {
-      return reject('linked', `Normal bake receiver part "${part.name}" is a linked instance; bake onto a materialized receiver instead`)
+
+  let rigidRest: NormalBakeRigidRestSummary | undefined
+  if (posePolicy === 'rigid-rest') {
+    const linkedRejection = rejectLinkedSelection()
+    if (linkedRejection !== null) return linkedRejection
+    const receiverParts = [...new Map(receiverFaces.map((r) => [r.part.id, r.part])).values()]
+    const proof = validateRigidRestPose(document, sourceParts, receiverParts)
+    if (!proof.ok) return reject(proof.code, proof.message, proof.blockers)
+    rigidRest = proof.summary
+  } else {
+    for (const part of sourceParts) {
+      if (isKeyedLineage(part)) {
+        return reject('keyed', `Normal bake source part "${part.name}" is animated (keyed); bake from the committed rest pose with the animation removed first`)
+      }
     }
+    for (const { part } of receiverFaces) {
+      if (isKeyedLineage(part)) {
+        return reject('keyed', `Normal bake receiver part "${part.name}" is animated (keyed); bake onto a static receiver first`)
+      }
+    }
+    const linkedRejection = rejectLinkedSelection()
+    if (linkedRejection !== null) return linkedRejection
   }
 
   const pages = new Map<string, TextureRecord>()
@@ -551,7 +961,7 @@ function resolveSelection(
     }
   }
 
-  return { sourceParts, receiverFaces, pages, keyed, sharersByPage }
+  return { sourceParts, receiverFaces, pages, keyed, sharersByPage, posePolicy, ...(rigidRest === undefined ? {} : { rigidRest }) }
 }
 
 /** Deterministic fresh texture id (`base`, then `base-2`, …) unused in doc. */
@@ -972,6 +1382,8 @@ function evaluateEligibility(args: {
   mappedTexels: number
   projectionDistance: number
   viewState?: PartViewState
+  /** Rigid-rest forbids every source removal regardless of coverage. */
+  removalsDisabled?: boolean
 }): NormalBakeEligibilityReport {
   const { receiver } = args
   const avgTexelArea = args.mappedTexels > 0 && receiver.worldArea > 0
@@ -1244,6 +1656,7 @@ function evaluateEligibility(args: {
     }
     if (isBlockedLineage(partId, args.keyed)) partReasons.push('keyed')
     if (isBlockedLineage(partId, linked)) partReasons.push('linked')
+    if (args.removalsDisabled === true) partReasons.push('pose-policy')
 
     const byComponent = new Map<number, Array<{ index: number; meta: SourceTriangleMeta }>>()
     args.sourceMeta.forEach((meta, index) => {
@@ -2060,7 +2473,22 @@ export async function prepareNormalBakeCandidate(
     mappedTexels: mappedTexelsTotal,
     projectionDistance: input.projectionDistance,
     viewState: input.viewState,
+    removalsDisabled: selection.posePolicy === 'rigid-rest',
   })
+
+  let rigidRestSnapshot: string | undefined
+  if (selection.posePolicy === 'rigid-rest') {
+    const before = hierarchyAndClipsSnapshot(document)
+    const after = hierarchyAndClipsSnapshot(candidateDocument)
+    if (after !== before) {
+      return reject(
+        'rig-dependency',
+        'Normal bake rejected (rig-dependency): the candidate changed hierarchy or animation data. Nothing was applied.',
+        ['hierarchy or clip data changed during preparation'],
+      )
+    }
+    rigidRestSnapshot = before
+  }
 
   const candidate: NormalBakeCandidate = {
     id: nextCandidateId++,
@@ -2068,8 +2496,14 @@ export async function prepareNormalBakeCandidate(
     revision: input.revision ?? null,
     generation: input.generation ?? null,
     document: candidateDocument,
+    posePolicy: selection.posePolicy,
+    ...(selection.rigidRest === undefined || rigidRestSnapshot === undefined
+      ? {}
+      : { rigidRest: { ...selection.rigidRest, hierarchyAndClips: rigidRestSnapshot } }),
     summary: {
       pages: pageSummaries,
+      posePolicy: selection.posePolicy,
+      ...(selection.rigidRest === undefined ? {} : { rigidRest: selection.rigidRest }),
       sourcePartIds: [...input.sourcePartIds],
       receiverFaceIds: selection.receiverFaces.map((entry) => entry.face.id),
       sourceTriangles: result.sourceTriangles,
@@ -2161,6 +2595,28 @@ export function commitNormalBakeCandidate(
   const removePartIds = options?.removePartIds ?? []
   if (new Set(removePartIds).size !== removePartIds.length) {
     return { applied: false, kind: 'blocked', message: 'Normal bake removal list contains duplicate parts · nothing applied' }
+  }
+  if (candidate.posePolicy === 'rigid-rest' && removePartIds.length > 0) {
+    return {
+      applied: false,
+      kind: 'blocked',
+      message: 'Normal bake cannot remove any parts under posePolicy "rigid-rest": all removals are disabled · nothing applied',
+    }
+  }
+  if (candidate.posePolicy === 'rigid-rest') {
+    const pinnedSnapshot = candidate.rigidRest?.hierarchyAndClips
+    if (
+      pinnedSnapshot === undefined ||
+      hierarchyAndClipsSnapshot(candidate.baseDocument) !== pinnedSnapshot ||
+      hierarchyAndClipsSnapshot(candidate.document) !== pinnedSnapshot ||
+      hierarchyAndClipsSnapshot(session.document) !== pinnedSnapshot
+    ) {
+      return {
+        applied: false,
+        kind: 'blocked',
+        message: 'Normal bake blocked · hierarchy or animation data changed before commit · nothing applied',
+      }
+    }
   }
   const sourceIds = new Set(candidate.summary.sourcePartIds)
   const eligibilityByPart = new Map(
@@ -2299,6 +2755,7 @@ export function startNormalBakeAction(input: NormalBakeActionInput): NormalBakeA
         supersample: input.supersample,
         gutter: input.gutter,
         replaceExistingNormalLayer: input.replaceExistingNormalLayer,
+        posePolicy: input.posePolicy,
         viewState: input.getViewState?.() ?? input.viewState,
         limits: input.limits,
         signal: controller.signal,

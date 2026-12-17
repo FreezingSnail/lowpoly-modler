@@ -32,6 +32,7 @@ import {
   NORMAL_BAKE_MAX_SOURCE_PARTS,
   type NormalBakeCandidate,
   type NormalBakeCandidateInput,
+  type NormalBakePosePolicy,
   type NormalBakeSummary,
 } from './normalBakeAction'
 import {
@@ -127,6 +128,8 @@ export interface NormalBakeEligibilitySummary {
 
 export interface NormalBakeReadySummary {
   pages: NormalBakeSummary['pages']
+  posePolicy: NormalBakePosePolicy
+  rigidRest?: NormalBakeSummary['rigidRest']
   totals: NormalBakeJobSummaryTotals
   eligibility: NormalBakeEligibilitySummary
   receiverCoverage: NormalBakeSummary['receiverCoverage']
@@ -158,7 +161,8 @@ interface BakeJob {
   generation: number
   hostGeneration: number | undefined
   expiresAt: number
-  error: { code: string; message: string } | null
+  posePolicy: NormalBakePosePolicy
+  error: { code: string; message: string; blockers?: string[] } | null
   summary: NormalBakeReadySummary | null
   /** Recorded commit outcome for lost-response replay (no buffers). */
   committedOutcome: Record<string, unknown> | null
@@ -187,6 +191,7 @@ export interface NormalBakeStartInput {
   replaceExistingNormalLayer?: boolean
   supersample?: number
   gutter?: number
+  posePolicy?: NormalBakePosePolicy
 }
 
 function summarize(candidate: NormalBakeCandidate): NormalBakeReadySummary {
@@ -195,6 +200,15 @@ function summarize(candidate: NormalBakeCandidate): NormalBakeReadySummary {
     summary.pages.reduce((total, page) => total + pick(page), 0)
   return {
     pages: summary.pages,
+    posePolicy: summary.posePolicy,
+    ...(summary.rigidRest === undefined
+      ? {}
+      : {
+          rigidRest: {
+            commonAncestorIds: [...summary.rigidRest.commonAncestorIds],
+            animatedNodeIds: [...summary.rigidRest.animatedNodeIds],
+          },
+        }),
     totals: {
       sourceTriangles: summary.sourceTriangles,
       sourceTrianglesUsed: summary.sourceTrianglesUsed,
@@ -214,7 +228,7 @@ function summarize(candidate: NormalBakeCandidate): NormalBakeReadySummary {
     eligibility: {
       eligibleRemovalPartIds: [...summary.eligibility.eligibleRemovalPartIds],
       retainedPartIds: [...summary.eligibility.retainedPartIds],
-      removalSupported: true,
+      removalSupported: summary.posePolicy !== 'rigid-rest',
       parts: summary.eligibility.parts.map((row) => ({
         partId: row.partId,
         eligible: row.eligible,
@@ -309,6 +323,13 @@ export function parseNormalBakeStart(value: Record<string, unknown>): NormalBake
     }
     normalStrength = value.normalStrength
   }
+  let posePolicy: NormalBakePosePolicy | undefined
+  if (value.posePolicy !== undefined) {
+    if (value.posePolicy !== 'strict' && value.posePolicy !== 'rigid-rest') {
+      return 'bake_surface_normals posePolicy must be "strict" (default) or "rigid-rest"'
+    }
+    posePolicy = value.posePolicy
+  }
   return {
     baseRevision: value.baseRevision as number,
     sourcePartIds,
@@ -319,6 +340,7 @@ export function parseNormalBakeStart(value: Record<string, unknown>): NormalBake
     replaceExistingNormalLayer: value.replaceExistingNormalLayer === true,
     supersample: typeof value.supersample === 'number' ? value.supersample : undefined,
     gutter: typeof value.gutter === 'number' ? value.gutter : undefined,
+    ...(posePolicy === undefined ? {} : { posePolicy }),
   }
 }
 
@@ -519,6 +541,7 @@ export class NormalBakeJobRegistry {
       generation,
       hostGeneration,
       expiresAt: this.#now() + (this.#deps.jobTtlMs ?? NORMAL_BAKE_JOB_TTL_MS),
+      posePolicy: parsed.posePolicy ?? 'strict',
       error: null,
       summary: null,
       committedOutcome: null,
@@ -542,6 +565,7 @@ export class NormalBakeJobRegistry {
       supersample: parsed.supersample,
       gutter: parsed.gutter,
       replaceExistingNormalLayer: parsed.replaceExistingNormalLayer,
+      posePolicy: parsed.posePolicy,
       viewState: this.#deps.getViewState?.(),
       limits: this.#deps.limits,
       signal: controller.signal,
@@ -563,7 +587,11 @@ export class NormalBakeJobRegistry {
         if (!prepared.ok) {
           job.status = prepared.code === 'cancelled' ? 'cancelled' : 'failed'
           job.stage = 'settled'
-          job.error = { code: prepared.code, message: prepared.message }
+          job.error = {
+            code: prepared.code,
+            message: prepared.message,
+            ...(prepared.blockers === undefined ? {} : { blockers: [...prepared.blockers] }),
+          }
           this.#trimTombstones()
           return
         }
@@ -593,6 +621,7 @@ export class NormalBakeJobRegistry {
       stage: 'validating' as const,
       revision,
       generation,
+      posePolicy: job.posePolicy,
     }
   }
 
@@ -610,6 +639,7 @@ export class NormalBakeJobRegistry {
       candidateId: job.candidateId,
       revision: job.revision,
       generation: job.generation,
+      posePolicy: job.posePolicy,
       ...(job.summary === null ? {} : { summary: job.summary }),
       ...(job.error === null ? {} : { error: job.error }),
       ...(job.committedOutcome === null ? {} : { commit: job.committedOutcome }),
@@ -669,6 +699,16 @@ export class NormalBakeJobRegistry {
     }
     if (new Set(removePartIds).size !== removePartIds.length) {
       return failure('invalid-arguments', 'bake_surface_normals commit removePartIds contains duplicates.')
+    }
+    if (job.posePolicy === 'rigid-rest' && removePartIds.length > 0) {
+      return {
+        ...failure(
+          'ineligible-removal',
+          'bake_surface_normals commit cannot remove any parts under posePolicy "rigid-rest": all removals are disabled; the parts are retained and nothing was applied.',
+        ),
+        candidateId,
+        jobId: job.jobId,
+      }
     }
     const sourceIds = new Set(job.summary?.sourcePartIds ?? [])
     for (const partId of removePartIds) {
@@ -764,6 +804,7 @@ export class NormalBakeJobRegistry {
       jobId: job.jobId,
       revision: session.revision,
       generation: session.generation,
+      posePolicy: job.posePolicy,
       removedPartIds: [...removePartIds],
       summary: job.summary,
     }

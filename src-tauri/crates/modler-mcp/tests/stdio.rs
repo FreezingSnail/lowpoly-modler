@@ -3934,7 +3934,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     assert_eq!(tools_bytes["director"], 16_344);
     assert_eq!(tools_bytes["blockout"], 32_835);
     assert_eq!(tools_bytes["geometry"], 43_486);
-    assert_eq!(tools_bytes["surface"], 26_032);
+    assert_eq!(tools_bytes["surface"], 26_289);
     assert_eq!(tools_bytes["animation"], 18_190);
     assert_eq!(tools_bytes["reviewer"], 14_597);
     // Snapshot the measured role reference JSON-RPC response wire bytes.

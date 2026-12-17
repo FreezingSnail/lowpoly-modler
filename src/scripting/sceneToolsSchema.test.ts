@@ -225,6 +225,7 @@ describe('MCP scene tool schema', () => {
       'replaceExistingNormalLayer',
       'supersample',
       'gutter',
+      'posePolicy',
       'jobId',
       'candidateId',
       'removePartIds',
@@ -248,7 +249,13 @@ describe('MCP scene tool schema', () => {
       minimum: 0,
       maximum: 4,
     })
+    expect(object(properties.posePolicy)).toMatchObject({
+      type: 'string',
+      enum: ['strict', 'rigid-rest'],
+      default: 'strict',
+    })
     expect(bake.description).toContain('without re-applying')
+    expect(bake.description).toContain('rigid-rest')
     expect(bake.description).toContain('ineligible-removal')
     expect(bake.description).not.toContain('removal-unsupported')
     expect(bake.description).not.toContain('not supported yet')

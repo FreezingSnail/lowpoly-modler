@@ -27795,8 +27795,16 @@ export function createLiveEditorApi(
         // parts the candidate reports eligible for removal; `hidePartIds`
         // remains the generic hide set. Both union for the after view.
         if (request.removePartIds !== undefined && request.removePartIds.length > 0) {
+          const candidateSummary = getBakeRegistry().getCandidateSummary(candidateId)
+          if (candidateSummary?.posePolicy === 'rigid-rest') {
+            return {
+              ok: false,
+              code: 'invalid-arguments',
+              message: 'render_scene.removePartIds is unavailable under posePolicy "rigid-rest": all removals are disabled.',
+            }
+          }
           const eligible = new Set(
-            getBakeRegistry().getCandidateSummary(candidateId)?.eligibility.eligibleRemovalPartIds ?? [],
+            candidateSummary?.eligibility.eligibleRemovalPartIds ?? [],
           )
           const ineligible = request.removePartIds.filter((partId) => !eligible.has(partId))
           if (ineligible.length > 0) {

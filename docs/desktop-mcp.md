@@ -325,10 +325,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 359,503 | baseline |
-| compact | 52,825 | −306,678 bytes (−85.31%) |
+| full | 361,195 | baseline |
+| compact | 53,082 | −308,113 bytes (−85.30%) |
 
-The compact catalog artifact itself is 98,113 bytes vs 538,003 bytes for the
+The compact catalog artifact itself is 98,464 bytes vs 539,775 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2665,37 +2665,61 @@ selection commit identical normal pages.
 - `start` accepts `baseRevision`, bounded `sourcePartIds`, bounded
   `receiverPartIds` and/or `receiverFaceIds`, a finite positive
   `projectionDistance`, and optional `normalStrength` (0–4, default 1),
-  `replaceExistingNormalLayer`, `supersample` and `gutter`. It pins the
-  committed document and generation and returns an opaque `jobId`.
-  Receivers must be lit and UV-mapped. A page shared with other faces is
-  copied with only the selected bindings remapped, so sharer paint,
-  material, roughness and relief are preserved byte-exactly; equivalent
-  UV overlap (agreeing surface samples and resulting normals) is
-  allowed, and incompatible overlap is isolated onto padded UV islands
-  with 1:1 colour reprojection and texel-density checks. Keyed, linked,
-  hidden and locked selections and over-budget geometry reject typed
-  before allocation.
+  `replaceExistingNormalLayer`, `supersample`, `gutter` and `posePolicy`
+  (`strict` default, or explicit `rigid-rest`). It pins the committed
+  document and generation and returns an opaque `jobId`. Receivers must
+  be lit and UV-mapped. A page shared with other faces is copied with
+  only the selected bindings remapped, so sharer paint, material,
+  roughness and relief are preserved byte-exactly; equivalent UV overlap
+  (agreeing surface samples and resulting normals) is allowed, and
+  incompatible overlap is isolated onto padded UV islands with 1:1
+  colour reprojection and texel-density checks. Keyed, linked, hidden and
+  locked selections and over-budget geometry reject typed before
+  allocation. Default `strict` keeps rejecting any keyed source or
+  receiver lineage. Explicit `posePolicy: "rigid-rest"` instead permits
+  baking the committed rest pose only when every source and receiver
+  shares one common rigid animated ancestor chain and their relative
+  transforms stay static: all keyed nodes on the selected ancestry must
+  lie on that single chain and carry translation/rotation animation only
+  (no animated scale), with unambiguous ancestry and well-formed clip
+  dependencies. Independent keys below the chain, scale animation,
+  ambiguous ancestry, uncertain rig dependencies, links and locks reject
+  typed (`relative-motion`, `scale-animation`, `ambiguous-ancestry`,
+  `rig-dependency`, `linked`, `locked`) with bounded `blockers` naming
+  the blocking nodes and a suggestion to bake before keying in a new
+  workflow. Keyed sources remain protected from removal, every removal
+  is disabled in this mode (the ready summary reports
+  `removalSupported: false` and names `pose-policy` on every part), and
+  hierarchy, clips, tracks and keys are compared and preserved
+  byte-for-byte through start, status, preview, commit, Undo and Redo.
+  Never delete, reconstruct or edit an existing clip as recovery.
 - `status` (by `jobId` and/or `candidateId`) reports `running` with its
   stage, a typed `error`, or `ready` with a bounded summary: per-page
   hit/miss/conflict/gutter texels, projected source/receiver triangle
-  counts, texture and GPU bytes, any replacement notice, and the
-  removal-eligibility summary, plus the `candidateId`.
+  counts, texture and GPU bytes, any replacement notice, `posePolicy`
+  (with the common-ancestor/animated-node proof when `rigid-rest`), and
+  the removal-eligibility summary, plus the `candidateId`.
 - `cancel` aborts the worker and releases the job/candidate; the
   project, revision and undo history are untouched.
 - `commit` accepts the ready `candidateId`, `baseRevision`, and
   optional explicit `removePartIds`. It rechecks generation, revision,
   candidate and write guards and publishes one undoable normal edit
   (verify with a `relief-pages` inspection; one Undo restores the
-  pre-bake maps, textures and removed parts together). The ready
-  summary reports per-part removal eligibility measured per connected
-  source component (coverage, missing/ambiguous/sub-texel projection,
-  out-of-range, silhouette-forming, substantial height, and
+  pre-bake maps, textures and removed parts together). Under
+  `rigid-rest` it also compares hierarchy and clip data against the
+  prepared snapshot before applying; a changed snapshot or stale pin
+  applies nothing. The ready summary reports per-part removal
+  eligibility measured per connected source component (coverage,
+  missing/ambiguous/sub-texel projection, out-of-range,
+  silhouette-forming, substantial height, and
   locked/hidden/keyed/linked protection). Naming an eligible part
   removes it in the same commit; naming an ineligible part fails typed
   `ineligible-removal`, applies nothing, and retains the candidate —
-  commit maps alone, or an eligible subset, instead. Repeating a
-  completed commit — for example after a lost response — returns the
-  recorded outcome without re-applying it.
+  commit maps alone, or an eligible subset, instead. Under
+  `rigid-rest` every non-empty `removePartIds` fails typed
+  `ineligible-removal` with the candidate retained for a maps-only
+  commit. Repeating a completed commit — for example after a lost
+  response — returns the recorded outcome without re-applying it.
 
 Compare before committing with `render_scene`: pass the ready
 `bakeCandidateId` (same camera/light configuration as the before
@@ -2705,7 +2729,10 @@ generic `hidePartIds`, and a world-space `lightDirection` override to
 swap the light between captures. The candidate render never mutates
 the committed document.
 Any scene edit or project replacement invalidates running and ready
-candidates; every failure leaves the project untouched.
+candidates; every failure leaves the project untouched. Under
+`rigid-rest` the preview render echoes the unchanged hierarchy and
+clips too, and `removePartIds` is rejected because all removals are
+disabled.
 
 ### Assign a normal PNG
 
@@ -3398,8 +3425,8 @@ hashes at 512px and is `partial`/`unavailable` when any view is missing.
   configured. Helper identity probes are recorded separately: full and compact
   are served by the same release binary SHA-256, and both full and compact
   initialize identities match this checkout (compact catalog fingerprint
-  `c0f61ff4b261ab03`, 21 tools / 52,825 wire bytes; full `c310e25cc11baef0`,
-  13 tools / 359,503 wire bytes). No real model runs were available, so no
+  `2e3817c2ee4a09de`, 21 tools / 53,082 wire bytes; full `66893884372bd2af`,
+  13 tools / 361,195 wire bytes). No real model runs were available, so no
   profile effect is claimed.
 - Reproducible paired commands:
 
@@ -3413,7 +3440,7 @@ node scripts/benchmark/five-prompt-paired.mjs \
 node scripts/benchmark/five-prompt-paired.mjs --probe <helper> \
   --label release-bundle-compact --catalog-profile compact \
   --helper-arg --profile --helper-arg compact \
-  --expected-catalog-fingerprint c0f61ff4b261ab03
+  --expected-catalog-fingerprint 2e3817c2ee4a09de
 npx vitest run scripts/benchmark/event-recorder.test.mjs \
   scripts/benchmark/five-prompt-benchmark.test.mjs \
   scripts/benchmark/five-prompt-paired.test.mjs
