@@ -1,0 +1,307 @@
+{
+  "version": 1,
+  "kind": "mode-c-orchestration-fixture",
+  "config": {
+    "version": 1,
+    "workflow": "isolated-specialists",
+    "models": {
+      "default": {
+        "provider": "simulated-fixture-provider",
+        "model": "simulated-deepseek-v4.1-flash"
+      },
+      "byRole": {
+        "reviewer": {
+          "provider": "simulated-fixture-provider",
+          "model": "simulated-deepseek-v4.1-flash"
+        }
+      }
+    },
+    "budget": {
+      "maxCalls": 48,
+      "maxTokens": 16000,
+      "maxCostUsd": 1.5,
+      "maxWallMs": 60000
+    },
+    "stages": ["blockout", "geometry", "surface"],
+    "reviewAfter": ["blockout", "surface"],
+    "maxReviewRounds": 3,
+    "maxRetriesPerFinding": 2,
+    "contextTimeoutMs": 30000,
+    "delegation": {
+      "supported": true,
+      "fallback": "staged-single-context"
+    }
+  },
+  "brief": {
+    "version": 1,
+    "userIntent": "Build a small kiosk with a readable front window and side vents.",
+    "units": {
+      "length": "meters",
+      "up": "+Y",
+      "forward": "+Z"
+    },
+    "palette": [
+      { "id": "case", "color": "#556070" },
+      { "id": "trim", "color": "#c8963c" }
+    ],
+    "stage": "blockout",
+    "objective": "Produce a neutral grouped blockout with a readable window, then develop geometry and paint without losing protected features.",
+    "protectedLandmarks": [
+      { "id": "part-window", "description": "Front window opening" }
+    ],
+    "stableIds": ["part-window", "group-kiosk"],
+    "approvedCheckpoints": [
+      { "id": "brief-approved", "label": "User brief approved" }
+    ],
+    "viewReferences": [
+      { "id": "front", "view": "front" },
+      { "id": "three-quarter", "view": "three-quarter" }
+    ],
+    "baseline": {
+      "projectName": "Kiosk",
+      "generation": "project#1.1.session.0",
+      "revision": 7
+    }
+  },
+  "script": [
+    {
+      "role": "director",
+      "status": "completed",
+      "revision": 7,
+      "usage": {
+        "calls": 4,
+        "tokens": 900,
+        "costUsd": 0.01,
+        "durationMs": 500
+      },
+      "handoff": {
+        "version": 1,
+        "fromRole": "director",
+        "nextRole": "blockout",
+        "baseline": {
+          "projectName": "Kiosk",
+          "generation": "project#1.1.session.0",
+          "revision": 7
+        },
+        "changes": [
+          {
+            "targetId": "group-kiosk",
+            "kind": "preserved",
+            "summary": "Planned neutral blockout, review after blockout, sequential geometry and surface work, and a fresh final review."
+          }
+        ],
+        "outstandingFindings": [
+          {
+            "code": "silhouette",
+            "severity": "info",
+            "subjectId": "group-kiosk",
+            "summary": "Verify approved front and three-quarter silhouettes at each review checkpoint."
+          }
+        ]
+      }
+    },
+    {
+      "role": "blockout",
+      "status": "completed",
+      "revision": 8,
+      "usage": {
+        "calls": 3,
+        "tokens": 1200,
+        "costUsd": 0.03,
+        "durationMs": 1200
+      },
+      "handoff": {
+        "version": 1,
+        "fromRole": "blockout",
+        "nextRole": "geometry",
+        "baseline": {
+          "projectName": "Kiosk",
+          "generation": "project#1.1.session.0",
+          "revision": 8
+        },
+        "changes": [
+          {
+            "targetId": "group-kiosk",
+            "kind": "created",
+            "summary": "Created neutral kiosk group with base, case, window and vent repeat."
+          },
+          {
+            "targetId": "part-window",
+            "kind": "created",
+            "summary": "Placed readable front window at 0.60 x 0.45 m on the case front."
+          },
+          {
+            "targetId": "vent-slat",
+            "kind": "created",
+            "summary": "Repeated neutral side vent slats with stable prefix vents."
+          }
+        ],
+        "outstandingFindings": [
+          {
+            "code": "scale",
+            "severity": "info",
+            "subjectId": "group-kiosk",
+            "summary": "Kiosk footprint is 2.0 x 1.2 x 1.0 m; window is about 33% of case width."
+          },
+          {
+            "code": "silhouette",
+            "severity": "info",
+            "subjectId": "part-window",
+            "summary": "Front and three-quarter silhouettes keep the window readable before form development."
+          },
+          {
+            "code": "negative-space",
+            "severity": "warning",
+            "subjectId": "part-window",
+            "summary": "Keep clear space around the front window and side vents for geometry and surface stages."
+          }
+        ]
+      }
+    },
+    {
+      "role": "reviewer",
+      "status": "completed",
+      "revision": 8,
+      "usage": {
+        "calls": 3,
+        "tokens": 600,
+        "costUsd": 0.02,
+        "durationMs": 800
+      },
+      "review": {
+        "revision": 8,
+        "evidenceComplete": true,
+        "evidenceReasons": [],
+        "outcome": "revision-required",
+        "views": [
+          { "id": "front", "camera": { "view": "front" } },
+          { "id": "three-quarter", "camera": { "view": "three-quarter" } }
+        ],
+        "findings": [
+          {
+            "code": "silhouette",
+            "severity": "warning",
+            "basis": "measured",
+            "affectedIds": ["group-kiosk"],
+            "camera": { "view": "front" },
+            "summary": "Front silhouette lacks the shaped crown transition above the case.",
+            "suggestedOwnerRole": "geometry",
+            "verificationCriterion": "Develop the crown silhouette above the case and recheck the same front and three-quarter views at the repaired revision."
+          }
+        ],
+        "reasons": []
+      }
+    },
+    {
+      "role": "geometry",
+      "status": "completed",
+      "revision": 9,
+      "usage": {
+        "calls": 3,
+        "tokens": 1400,
+        "costUsd": 0.04,
+        "durationMs": 1500
+      },
+      "handoff": {
+        "version": 1,
+        "fromRole": "geometry",
+        "nextRole": "surface",
+        "baseline": {
+          "projectName": "Kiosk",
+          "generation": "project#1.1.session.0",
+          "revision": 9
+        },
+        "changes": [
+          {
+            "targetId": "group-crown",
+            "kind": "created",
+            "summary": "Grouped a tapered crown shoulder, beveled cap and swept canopy trim as the shaped transition above the case."
+          },
+          {
+            "targetId": "part-window",
+            "kind": "preserved",
+            "summary": "Protected window footprint and placement are unchanged; front and three-quarter visibility were checked."
+          }
+        ],
+        "outstandingFindings": [
+          {
+            "code": "silhouette",
+            "severity": "info",
+            "subjectId": "part-window",
+            "summary": "Approved front and three-quarter silhouettes preserve the protected window."
+          },
+          {
+            "code": "surface-handoff",
+            "severity": "warning",
+            "subjectId": "group-crown",
+            "summary": "Geometry remains neutral; surface must assign palette materials and paint markings."
+          }
+        ]
+      }
+    },
+    {
+      "role": "surface",
+      "status": "completed",
+      "revision": 10,
+      "usage": {
+        "calls": 3,
+        "tokens": 1000,
+        "costUsd": 0.03,
+        "durationMs": 900
+      },
+      "handoff": {
+        "version": 1,
+        "fromRole": "surface",
+        "nextRole": "reviewer",
+        "baseline": {
+          "projectName": "Kiosk",
+          "generation": "project#1.1.session.0",
+          "revision": 10
+        },
+        "changes": [
+          {
+            "targetId": "case",
+            "kind": "updated",
+            "summary": "Assigned the host palette named materials to the case and window without reshaping geometry."
+          },
+          {
+            "targetId": "part-window-face-front",
+            "kind": "updated",
+            "summary": "Mapped the previously unmapped front window face and painted a trim window-grid marking."
+          }
+        ],
+        "outstandingFindings": [
+          {
+            "code": "palette-markings",
+            "severity": "info",
+            "subjectId": "part-window",
+            "summary": "Approved front and three-quarter views show the host case/trim palette and matching markings."
+          }
+        ]
+      }
+    },
+    {
+      "role": "reviewer",
+      "status": "completed",
+      "revision": 10,
+      "usage": {
+        "calls": 2,
+        "tokens": 700,
+        "costUsd": 0.02,
+        "durationMs": 700
+      },
+      "review": {
+        "revision": 10,
+        "evidenceComplete": true,
+        "evidenceReasons": [],
+        "outcome": "pass",
+        "views": [
+          { "id": "front", "camera": { "view": "front" } },
+          { "id": "three-quarter", "camera": { "view": "three-quarter" } }
+        ],
+        "findings": [],
+        "reasons": []
+      }
+    }
+  ]
+}

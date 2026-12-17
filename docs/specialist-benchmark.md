@@ -76,6 +76,53 @@ the computed descendant sum and are **never added again** to totals, so parent
 and child costs cannot be double counted. Role-level allocations
 (`roleUsage` in a shared single context) must sum to the session's own fields.
 
+## Mode C isolated specialist report
+
+`specialist-benchmark-mode-c-fixture.json` and
+`specialist-benchmark-mode-c-sample-report.json` extend the recorder for the
+deterministic mode C orchestration contract in
+[specialist-workflow.md](specialist-workflow.md#isolated-specialist-orchestration-and-bounded-review-loops-mode-c)
+(`lowpoly-modler-ej2.11`). The report is a deterministic fixture
+(`kind: "specialist-benchmark-mode-c-report"`, `reportKind:
+"deterministic-fixture"`, `synthetic: true`, `simulated: true`,
+`evidenceStatus: "synthetic-fixture"`, `evidence.provenance:
+"simulated-fixture"`, `realModelCalls.attemptedRealCalls: 0`) and never claims
+a live model run or a workflow winner (`summary.claimedWin: null`).
+
+The fixture records:
+
+- the matched brief identity and strict version 1 mode C configuration:
+  `models.default` plus per-role `byRole` overrides (same model is supported),
+  aggregate call/token/cost/wall budget, ordered authoring `stages`,
+  `reviewAfter` checkpoints, `maxReviewRounds`, `maxRetriesPerFinding`,
+  `contextTimeoutMs` and explicit delegation support/fallback;
+- six fresh contexts (`director`, `blockout`, `reviewer`, `geometry`,
+  `surface`, fresh `reviewer`) with per-role tool/command filters, included and
+  excluded context sections (author self-assessment, handoff transcripts,
+  transcripts, credentials, tokens, approvals, author changes and unrestricted
+  host tools are excluded), routed finding codes and verification criteria, and
+  simulated per-context usage aggregated once;
+- a two-round review loop: round 1 measured `revision-required` finding routed
+  to `geometry`, round 2 fresh reviewer context pass on the same approved
+  views (`front`, `three-quarter`, `side`) with no findings;
+- sequential `writeLeases` transitions: blockout acquire/release, geometry
+  acquire/release, surface acquire/release (no overlapping writers, no lease
+  for reviewer/readers);
+- stop-scenario summaries for cancellation (write access released, unresolved
+  finding preserved), stalled improvement, loop bound, exhausted token budget
+  and unsupported delegation with explicit `staged-single-context` fallback and
+  zero executed contexts; every scenario has `approvalChanged: false` and
+  `userApprovalClaimed: false`.
+
+Validation rejects synthetic/model evidence confusion, attempted real calls,
+isolation leaks (author self-assessment, handoff transcripts, unrestricted host
+tools), reviewer write tools/commands, write-lease overlap/reuse, changed or
+missing recheck views, missing owner routing, silent unsupported-delegation
+fallback, missing unresolved findings on stopped runs, approval claims and
+claimed winners. The published sample report is 21,126 bytes (6 contexts, 2
+review rounds, 6 lease transitions, simulated 6,500 tokens, USD 0.15, 5,600 ms;
+one missing telemetry entry `real-model-runs:not-captured`).
+
 ## Simulated versus live evidence
 
 Every report includes:
@@ -106,6 +153,13 @@ node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
 node scripts/benchmark/specialist-benchmark.mjs --example \
   --out scripts/benchmark/specialist-benchmark-sample-report.json
 
+# Build and print the deterministic simulated mode C fixture report
+node scripts/benchmark/specialist-benchmark.mjs --example-mode-c \
+  --out scripts/benchmark/specialist-benchmark-mode-c-sample-report.json
+
+# Validate any mode C fixture offline and build its report
+node scripts/benchmark/specialist-benchmark.mjs --mode-c <input.json> [--out report.json]
+
 # Validate any input offline without writing a report
 node scripts/benchmark/specialist-benchmark.mjs --dry-run <input.json>
 
@@ -128,3 +182,6 @@ npx vitest run scripts/benchmark/specialist-benchmark.test.mjs \
   follow-up `lowpoly-modler-ej2.14` once matched live A/B/C sessions exist.
 - Live runs still require configured host/model access and external
   verification of helper/editor build identities.
+- The mode C fixture/report validates orchestration contract invariants and
+  simulated stop scenarios only; it does not measure model ability and does not
+  replace the matched live A/B/C evaluation in `lowpoly-modler-ej2.14`.

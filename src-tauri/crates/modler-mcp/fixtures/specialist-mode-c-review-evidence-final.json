@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "revision": 10,
+  "textOnly": true,
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "images": {
+    "required": [],
+    "present": []
+  },
+  "views": [
+    {
+      "id": "front",
+      "camera": { "view": "front" },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    },
+    {
+      "id": "three-quarter",
+      "camera": { "view": "three-quarter" },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    }
+  ],
+  "observations": [
+    {
+      "code": "silhouette-developed",
+      "evidence": "measured",
+      "status": "ok",
+      "affectedIds": ["group-kiosk"],
+      "camera": { "view": "front" },
+      "summary": "Front silhouette now includes the tapered crown shoulder, beveled cap and swept canopy trim above the case."
+    },
+    {
+      "code": "target-visible",
+      "evidence": "measured",
+      "status": "visible",
+      "affectedIds": ["part-window"],
+      "camera": { "view": "three-quarter" },
+      "summary": "Protected front window remains visible in the three-quarter view after geometry and surface work."
+    },
+    {
+      "code": "palette-markings",
+      "evidence": "measured",
+      "status": "unchanged",
+      "affectedIds": ["case", "part-window"],
+      "camera": { "view": "front" },
+      "summary": "Front panel and window markings match the host palette in both approved views; silhouette and hierarchy are preserved."
+    }
+  ]
+}

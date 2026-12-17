@@ -329,7 +329,7 @@ fn error_result(error: SpecialistError) -> crate::CallToolResult {
 /// Known specialist roles/stages. This enum keeps contract role names stable
 /// and closed; [`SpecialistHostConfig::role`] opts a compact catalog into one
 /// role's capability-filtered view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SpecialistRole {
     Director,

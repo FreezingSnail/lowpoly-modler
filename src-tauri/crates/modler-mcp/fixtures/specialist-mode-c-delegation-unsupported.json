@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "kind": "mode-c-orchestration-fixture",
+  "config": {
+    "version": 1,
+    "workflow": "isolated-specialists",
+    "models": {
+      "default": {
+        "provider": "simulated-fixture-provider",
+        "model": "simulated-deepseek-v4.1-flash"
+      }
+    },
+    "budget": {
+      "maxCalls": 48,
+      "maxTokens": 16000,
+      "maxCostUsd": 1.5,
+      "maxWallMs": 60000
+    },
+    "stages": ["blockout", "geometry", "surface"],
+    "reviewAfter": ["blockout", "surface"],
+    "maxReviewRounds": 3,
+    "maxRetriesPerFinding": 2,
+    "contextTimeoutMs": 30000,
+    "delegation": {
+      "supported": false,
+      "fallback": "staged-single-context"
+    }
+  },
+  "brief": {
+    "version": 1,
+    "userIntent": "Build a small kiosk with a readable front window and side vents.",
+    "units": {
+      "length": "meters",
+      "up": "+Y",
+      "forward": "+Z"
+    },
+    "palette": [
+      { "id": "case", "color": "#556070" },
+      { "id": "trim", "color": "#c8963c" }
+    ],
+    "stage": "blockout",
+    "objective": "Produce a neutral grouped blockout with a readable window.",
+    "protectedLandmarks": [
+      { "id": "part-window", "description": "Front window opening" }
+    ],
+    "stableIds": ["part-window", "group-kiosk"],
+    "approvedCheckpoints": [
+      { "id": "brief-approved", "label": "User brief approved" }
+    ],
+    "viewReferences": [
+      { "id": "front", "view": "front" },
+      { "id": "three-quarter", "view": "three-quarter" }
+    ],
+    "baseline": {
+      "projectName": "Kiosk",
+      "generation": "project#1.1.session.0",
+      "revision": 7
+    }
+  },
+  "script": [
+    {
+      "role": "director",
+      "status": "completed",
+      "revision": 7,
+      "usage": {
+        "calls": 1,
+        "tokens": 100,
+        "costUsd": 0.001,
+        "durationMs": 10
+      },
+      "handoff": {
+        "version": 1,
+        "fromRole": "director",
+        "nextRole": "blockout",
+        "baseline": {
+          "projectName": "Kiosk",
+          "generation": "project#1.1.session.0",
+          "revision": 7
+        },
+        "changes": [],
+        "outstandingFindings": []
+      }
+    },
+    {
+      "role": "blockout",
+      "status": "completed",
+      "revision": 8,
+      "usage": {
+        "calls": 1,
+        "tokens": 100,
+        "costUsd": 0.001,
+        "durationMs": 10
+      },
+      "handoff": {
+        "version": 1,
+        "fromRole": "blockout",
+        "nextRole": "geometry",
+        "baseline": {
+          "projectName": "Kiosk",
+          "generation": "project#1.1.session.0",
+          "revision": 8
+        },
+        "changes": [
+          {
+            "targetId": "group-kiosk",
+            "kind": "created",
+            "summary": "Would not run when delegation is unsupported."
+          }
+        ],
+        "outstandingFindings": []
+      }
+    }
+  ]
+}

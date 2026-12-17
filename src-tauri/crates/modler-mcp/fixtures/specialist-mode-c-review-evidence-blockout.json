@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "revision": 8,
+  "textOnly": true,
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "images": {
+    "required": [],
+    "present": []
+  },
+  "views": [
+    {
+      "id": "front",
+      "camera": { "view": "front" },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    },
+    {
+      "id": "three-quarter",
+      "camera": { "view": "three-quarter" },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    }
+  ],
+  "observations": [
+    {
+      "code": "silhouette-incomplete",
+      "evidence": "measured",
+      "status": "partial",
+      "affectedIds": ["group-kiosk"],
+      "camera": { "view": "front" },
+      "summary": "Front silhouette shows only the neutral blockout; the shaped crown transition above the case is not yet present."
+    },
+    {
+      "code": "target-visible",
+      "evidence": "measured",
+      "status": "visible",
+      "affectedIds": ["part-window"],
+      "camera": { "view": "three-quarter" },
+      "summary": "Protected front window remains visible in the three-quarter view of the neutral blockout."
+    }
+  ]
+}

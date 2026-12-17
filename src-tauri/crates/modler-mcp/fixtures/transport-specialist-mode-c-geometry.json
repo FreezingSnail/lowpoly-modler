@@ -1,0 +1,18 @@
+{
+  "inspect": "specialist-summary-fresh.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-summary-fresh.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-geometry-summary.json"
+    }
+  ],
+  "apply": "specialist-kiosk-geometry-apply-result.json",
+  "render": "specialist-kiosk-geometry-preview.json",
+  "renderScript": [
+    "specialist-kiosk-geometry-preview.json"
+  ]
+}

@@ -6,17 +6,23 @@ import { describe, expect, it } from 'vitest'
 
 import { KNOWN_TOOLS } from './event-recorder.mjs'
 import {
+  DEFAULT_MODE_C_FIXTURE_PATH,
+  DEFAULT_MODE_C_SAMPLE_REPORT_PATH,
   DEFAULT_SAMPLE_REPORT_PATH,
   DEFAULT_UNAVAILABLE_REPORT_PATH,
   ROLE_IDS,
   SPECIALIST_ARMS,
   SPECIALIST_BENCHMARK_KINDS,
+  SPECIALIST_MODE_C_KINDS,
+  buildModeCReport,
   buildSpecialistReport,
+  formatModeCReport,
   formatSpecialistReport,
   loadSpecialistBrief,
   parseArgs,
   runMain,
   sha256Hex,
+  validateModeCReport,
   validateSpecialistBrief,
   validateSpecialistReport,
 } from './specialist-benchmark.mjs'
@@ -30,6 +36,8 @@ const FIXTURE = readJson('./specialist-benchmark-fixture.json')
 const SAMPLE_REPORT = readJson('./specialist-benchmark-sample-report.json')
 const UNAVAILABLE_INPUT = readJson('./specialist-benchmark-unavailable.json')
 const UNAVAILABLE_REPORT = readJson('./specialist-benchmark-unavailable-report.json')
+const MODE_C_FIXTURE = readJson('./specialist-benchmark-mode-c-fixture.json')
+const MODE_C_SAMPLE_REPORT = readJson('./specialist-benchmark-mode-c-sample-report.json')
 
 function freshFixture(overrides = {}) {
   return { ...structuredClone(FIXTURE), ...overrides }
@@ -567,6 +575,230 @@ describe('specialist fixture sample report', () => {
   })
 })
 
+describe('mode C isolated specialist orchestration fixture and report', () => {
+  function freshModeC(overrides = {}) {
+    return { ...structuredClone(MODE_C_FIXTURE), ...overrides }
+  }
+
+  function buildModeC(input = freshModeC()) {
+    return buildModeCReport(input, { briefDoc: BRIEF })
+  }
+
+  it('matches the deterministic sample report and clearly labels simulated evidence with no winner claim', () => {
+    const built = buildModeC()
+    expect(MODE_C_SAMPLE_REPORT).toEqual(built)
+    expect(formatModeCReport(MODE_C_SAMPLE_REPORT)).toBe(formatModeCReport(built))
+    expect(validateModeCReport(MODE_C_SAMPLE_REPORT, BRIEF)).toEqual(MODE_C_SAMPLE_REPORT)
+    expect(built.kind).toBe(SPECIALIST_MODE_C_KINDS.report)
+    expect(built.reportKind).toBe('deterministic-fixture')
+    expect(built.synthetic).toBe(true)
+    expect(built.simulated).toBe(true)
+    expect(built.evidenceStatus).toBe('synthetic-fixture')
+    expect(built.evidence.provenance).toBe('simulated-fixture')
+    expect(built.realModelCalls).toMatchObject({
+      status: 'synthetic-fixture',
+      attemptedRealCalls: 0,
+      synthetic: true,
+    })
+    expect(built.summary.claimedWin).toBeNull()
+    expect(built.summary.simulated).toBe(true)
+    expect(built.orchestration).toMatchObject({
+      status: 'completed',
+      passed: true,
+      complete: true,
+      reviewRounds: 2,
+      resolvedFindingCount: 1,
+      approvalChanged: false,
+      userApprovalClaimed: false,
+      singleWriterEnforced: true,
+      parallelReadersAllowed: true,
+    })
+    expect(built.arm).toMatchObject({
+      armId: 'C',
+      label: 'staged-isolated-specialists',
+      contextMode: 'fresh-contexts',
+      independentReview: true,
+    })
+    expect(formatModeCReport(built)).toContain('mode: C isolated-specialists')
+    expect(formatModeCReport(built)).toContain('claimed-win: none')
+    expect(JSON.stringify(built)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+  })
+
+  it('records fresh isolated contexts, role-filtered tools, same-view review rechecks and one sequential writer', () => {
+    const built = buildModeC()
+    expect(built.contexts.map((context) => context.role)).toEqual([
+      'director',
+      'blockout',
+      'reviewer',
+      'geometry',
+      'surface',
+      'reviewer',
+    ])
+    expect(new Set(built.contexts.map((context) => context.contextId)).size).toBe(6)
+    expect(
+      built.contexts.every(
+        (context) =>
+          context.freshContext === true &&
+          context.contextKind === 'fresh' &&
+          context.authorSelfAssessmentIncluded === false &&
+          context.handoffTranscriptIncluded === false &&
+          context.excludedSections.includes('unrestrictedHostTools') &&
+          !context.includedSections.includes('unrestrictedHostTools'),
+      ),
+    ).toBe(true)
+    const reviewers = built.contexts.filter((context) => context.role === 'reviewer')
+    expect(reviewers).toHaveLength(2)
+    expect(
+      reviewers.every(
+        (context) =>
+          context.independent === true &&
+          context.readOnly === true &&
+          context.allowedCommands.length === 0 &&
+          !context.allowedTools.includes('apply_edits'),
+      ),
+    ).toBe(true)
+    expect(
+      built.contexts.every(
+        (context) => context.model.model === 'simulated-deepseek-v4.1-flash',
+      ),
+    ).toBe(true)
+    expect(built.reviewLoop).toHaveLength(2)
+    expect(built.reviewLoop[0].outcome).toBe('revision-required')
+    expect(built.reviewLoop[0].findings[0].ownerRole).toBe('geometry')
+    expect(built.reviewLoop[1].outcome).toBe('pass')
+    expect(built.reviewLoop[1].views).toEqual(built.reviewLoop[0].views)
+    expect(built.reviewLoop[1].reviewerContextId).not.toBe(
+      built.reviewLoop[0].reviewerContextId,
+    )
+    const geometry = built.contexts.find((context) => context.contextId === 'ctx-04-geometry')
+    expect(geometry.routedFindingCodes).toEqual(['silhouette'])
+    expect(geometry.verificationCriteria[0]).toContain('same front and three-quarter')
+    // One active writer at a time; readers never hold leases.
+    let active = null
+    for (const transition of built.writeLeases) {
+      if (transition.action === 'acquired') {
+        expect(active).toBeNull()
+        active = transition
+      } else {
+        expect(active?.contextId).toBe(transition.contextId)
+        active = null
+      }
+    }
+    expect(active).toBeNull()
+    expect(built.orchestration.stopScenarios).toMatchObject({
+      cancellation: {
+        status: 'cancelled',
+        passed: false,
+        writeAccessReleased: true,
+        userApprovalClaimed: false,
+      },
+      stalledImprovement: { status: 'stalled-improvement', passed: false },
+      loopBound: { status: 'review-loop-bound', passed: false, reviewRounds: 2 },
+      exhaustedBudget: {
+        status: 'budget-exhausted',
+        passed: false,
+        budgetExceeded: ['tokens'],
+      },
+      unsupportedDelegation: {
+        status: 'fallback',
+        passed: false,
+        explicit: true,
+        fallback: 'staged-single-context',
+        contextsExecuted: 0,
+      },
+    })
+    expect(built.usageAggregation).toMatchObject({
+      contextsCounted: 6,
+      subtreeRollupsExcludedFromTotals: true,
+      duplicateContextsRejected: true,
+    })
+    expect(built.tokens).toMatchObject({
+      status: 'measured',
+      totalTokens: 6500,
+    })
+    expect(built.cost).toMatchObject({ status: 'measured', costUsd: 0.15 })
+  })
+
+  it('rejects isolation leaks, reviewer writes, lease overlap, changed views and approval claims', () => {
+    const unsynthetic = freshModeC({ synthetic: false })
+    expect(() => buildModeC(unsynthetic)).toThrowError(
+      'mode C fixture must be marked synthetic',
+    )
+    const fakeCalls = freshModeC({ attemptedRealCalls: 1 })
+    expect(() => buildModeC(fakeCalls)).toThrowError(
+      'mode C fixture cannot claim real calls',
+    )
+
+    const leakSelfAssessment = freshModeC()
+    leakSelfAssessment.contexts[2].authorSelfAssessmentIncluded = true
+    expect(() => buildModeC(leakSelfAssessment)).toThrowError(
+      'mode C context cannot include author self-assessment',
+    )
+    const leakTranscript = freshModeC()
+    leakTranscript.contexts[2].handoffTranscriptIncluded = true
+    expect(() => buildModeC(leakTranscript)).toThrowError(
+      'mode C context cannot include handoff transcript',
+    )
+    const unrestricted = freshModeC()
+    unrestricted.contexts[0].includedSections.push('unrestrictedHostTools')
+    expect(() => buildModeC(unrestricted)).toThrowError(
+      'mode C context cannot include unrestricted host tools',
+    )
+    const reviewerWrite = freshModeC()
+    reviewerWrite.contexts[2].allowedTools.push('apply_edits')
+    expect(() => buildModeC(reviewerWrite)).toThrowError(
+      'reviewer context has write tool',
+    )
+    const leaseOverlap = freshModeC()
+    leaseOverlap.writeLeases[1].action = 'acquired'
+    expect(() => buildModeC(leaseOverlap)).toThrowError('mode C write lease overlap')
+    const changedViews = freshModeC()
+    changedViews.reviewLoop[1].views = ['three-quarter', 'front', 'side']
+    expect(() => buildModeC(changedViews)).toThrowError(
+      'mode C review must recheck the same views',
+    )
+    const reusedReviewer = freshModeC()
+    reusedReviewer.reviewLoop[1].reviewerContextId = 'ctx-03-reviewer'
+    expect(() => buildModeC(reusedReviewer)).toThrowError(
+      'mode C review requires fresh reviewer context per round',
+    )
+    const missingRouting = freshModeC()
+    missingRouting.contexts[3].routedFindingCodes = []
+    missingRouting.contexts[3].verificationCriteria = []
+    expect(() => buildModeC(missingRouting)).toThrowError(
+      'mode C finding was not routed to owner context',
+    )
+    const silentFallback = freshModeC()
+    silentFallback.config.delegation = { supported: false, fallback: null }
+    silentFallback.orchestration.status = 'fallback'
+    silentFallback.orchestration.passed = false
+    silentFallback.orchestration.fallback = { used: true }
+    expect(() => buildModeC(silentFallback)).toThrowError(
+      'unsupported delegation requires explicit fallback',
+    )
+    const approvalClaim = freshModeC()
+    approvalClaim.orchestration.approvalChanged = true
+    expect(() => buildModeC(approvalClaim)).toThrowError(
+      'mode C cannot claim approval change',
+    )
+    const userApproval = freshModeC()
+    userApproval.orchestration.userApprovalClaimed = true
+    expect(() => buildModeC(userApproval)).toThrowError(
+      'mode C cannot claim user approval',
+    )
+    const fakeWin = structuredClone(MODE_C_SAMPLE_REPORT)
+    fakeWin.summary.claimedWin = 'C'
+    expect(() => validateModeCReport(fakeWin, BRIEF)).toThrowError(
+      'mode C report cannot claim a winner',
+    )
+    const fakeReal = structuredClone(MODE_C_SAMPLE_REPORT)
+    fakeReal.realModelCalls.attemptedRealCalls = 1
+    expect(() => validateModeCReport(fakeReal, BRIEF)).toThrowError(
+      'mode C fixture cannot claim real calls',
+    )
+  })
+})
+
 describe('specialist benchmark CLI and offline validation', () => {
   it('checks deterministic fixtures and reports schema invariants offline', () => {
     const result = spawnSync(process.execPath, [SCRIPT, '--check-fixtures'], {
@@ -580,6 +812,30 @@ describe('specialist benchmark CLI and offline validation', () => {
     expect(result.stdout).toContain('unavailable-report: match')
     expect(result.stdout).toContain('unavailable-evidence-status: unavailable')
     expect(result.stdout).toContain('unavailable-attempted-real-calls: 0')
+    expect(result.stdout).toContain('mode-c-fixture-sample: match')
+    expect(result.stdout).toContain('mode-c-evidence-status: synthetic-fixture')
+    expect(result.stdout).toContain('mode-c-simulated: true')
+    expect(result.stdout).toContain('mode-c-claimed-win: none')
+  })
+
+  it('prints the deterministic mode C report and exposes mode C paths', () => {
+    const result = spawnSync(process.execPath, [SCRIPT, '--example-mode-c'], {
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(result.stdout).toContain('mode: C isolated-specialists')
+    expect(result.stdout).toContain('evidence-status: synthetic-fixture')
+    expect(result.stdout).toContain('status: completed')
+    expect(result.stdout).toContain('claimed-win: none')
+    expect(
+      DEFAULT_MODE_C_FIXTURE_PATH.endsWith('specialist-benchmark-mode-c-fixture.json'),
+    ).toBe(true)
+    expect(
+      DEFAULT_MODE_C_SAMPLE_REPORT_PATH.endsWith(
+        'specialist-benchmark-mode-c-sample-report.json',
+      ),
+    ).toBe(true)
   })
 
   it('dry-runs a fixture without writing and rejects missing files without echoing paths', () => {
@@ -616,6 +872,8 @@ describe('specialist benchmark CLI and offline validation', () => {
 
   it('parses modes and exposes helper paths and known compact tools', () => {
     expect(parseArgs(['--example'])).toMatchObject({ example: true })
+    expect(parseArgs(['--example-mode-c'])).toMatchObject({ exampleModeC: true })
+    expect(parseArgs(['--mode-c', 'input.json'])).toMatchObject({ modeC: 'input.json' })
     expect(parseArgs(['--check-fixtures'])).toMatchObject({ checkFixtures: true })
     expect(parseArgs(['--dry-run', 'input.json'])).toMatchObject({
       dryRun: 'input.json',

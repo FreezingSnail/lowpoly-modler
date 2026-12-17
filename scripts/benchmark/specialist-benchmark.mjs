@@ -41,12 +41,49 @@ export const DEFAULT_UNAVAILABLE_INPUT_PATH = fileURLToPath(
 export const DEFAULT_UNAVAILABLE_REPORT_PATH = fileURLToPath(
   new URL('./specialist-benchmark-unavailable-report.json', HERE),
 )
+export const DEFAULT_MODE_C_FIXTURE_PATH = fileURLToPath(
+  new URL('./specialist-benchmark-mode-c-fixture.json', HERE),
+)
+export const DEFAULT_MODE_C_SAMPLE_REPORT_PATH = fileURLToPath(
+  new URL('./specialist-benchmark-mode-c-sample-report.json', HERE),
+)
 
 export const SPECIALIST_BENCHMARK_KINDS = {
   fixture: 'specialist-benchmark-fixture',
   modelRun: 'specialist-benchmark-model-run',
   report: 'specialist-benchmark-report',
 }
+
+export const SPECIALIST_MODE_C_KINDS = {
+  fixture: 'specialist-benchmark-mode-c-fixture',
+  report: 'specialist-benchmark-mode-c-report',
+}
+
+export const MODE_C_FALLBACK_WORKFLOW = 'staged-single-context'
+export const MODE_C_EXCLUDED_SECTIONS = [
+  'authorSelfAssessment',
+  'handoffTranscript',
+  'transcript',
+  'credentials',
+  'tokens',
+  'approvals',
+  'authorChanges',
+  'unrestrictedHostTools',
+]
+const MODE_C_AUTHORING_ROLES = new Set(['blockout', 'geometry', 'surface', 'animation'])
+const MODE_C_REVIEW_STATUSES = new Set([
+  'completed',
+  'fallback',
+  'blocked',
+  'cancelled',
+  'timed-out',
+  'failed',
+  'budget-exhausted',
+  'stalled-improvement',
+  'review-loop-bound',
+  'retry-bound-exhausted',
+  'review-incomplete',
+])
 
 export const SPECIALIST_ARMS = [
   {
@@ -1813,6 +1850,1059 @@ export function buildSpecialistReport(input, { briefDoc } = {}) {
   return validateSpecialistReport(report, brief)
 }
 
+function normalizeModeCModel(input, label) {
+  const model = assertObject(input, label)
+  const provider = safeText(model.provider, `${label} provider`, { max: 120 })
+  const id = safeText(model.model, `${label} model`, { max: 120 })
+  return { provider, model: id }
+}
+
+function validateModeCModels(input) {
+  const models = assertObject(input, 'mode C models')
+  for (const key of Object.keys(models)) {
+    if (key !== 'default' && key !== 'byRole') fail('invalid mode C models field')
+  }
+  const defaultChoice = normalizeModeCModel(models.default, 'mode C default model')
+  let byRole = null
+  if (models.byRole !== undefined && models.byRole !== null) {
+    const rawByRole = assertObject(models.byRole, 'mode C role models')
+    byRole = {}
+    for (const [role, choice] of Object.entries(rawByRole)) {
+      roleField(role, 'mode C role model role', { allowCompact: false })
+      byRole[role] = normalizeModeCModel(choice, `mode C role model ${role}`)
+    }
+  }
+  return {
+    default: defaultChoice,
+    byRole,
+    resolve(role) {
+      return (byRole && byRole[role]) || defaultChoice
+    },
+  }
+}
+
+function validateModeCConfig(input) {
+  const config = assertObject(input, 'mode C config')
+  if (config.version !== 1) fail('invalid mode C config version')
+  if (config.workflow !== 'isolated-specialists') fail('invalid mode C workflow')
+  const models = validateModeCModels(config.models)
+  const budget = assertObject(config.budget, 'mode C budget')
+  for (const key of Object.keys(budget)) {
+    if (!['maxCalls', 'maxTokens', 'maxCostUsd', 'maxWallMs'].includes(key)) {
+      fail('invalid mode C budget field')
+    }
+  }
+  const maxCalls = requiredCount(budget.maxCalls, 'mode C max calls', { min: 1 })
+  const maxTokens = requiredCount(budget.maxTokens, 'mode C max tokens', { min: 1 })
+  const maxCostUsd = requiredNumber(budget.maxCostUsd, 'mode C max cost')
+  if (maxCostUsd <= 0 || maxCostUsd > 1_000_000) fail('invalid mode C max cost')
+  const maxWallMs = requiredCount(budget.maxWallMs, 'mode C max wall ms', { min: 1 })
+  if (maxWallMs > 86_400_000) fail('invalid mode C max wall ms')
+
+  if (!Array.isArray(config.stages) || config.stages.length === 0 || config.stages.length > 4) {
+    fail('invalid mode C stages')
+  }
+  const stages = []
+  for (const role of config.stages) {
+    roleField(role, 'mode C stage role', { allowCompact: false })
+    if (!MODE_C_AUTHORING_ROLES.has(role)) fail('invalid mode C stage role')
+    if (stages.includes(role)) fail('duplicate mode C stage')
+    stages.push(role)
+  }
+  if (!Array.isArray(config.reviewAfter) || config.reviewAfter.length === 0) {
+    fail('invalid mode C review checkpoints')
+  }
+  const reviewAfter = []
+  for (const role of config.reviewAfter) {
+    roleField(role, 'mode C review checkpoint role', { allowCompact: false })
+    if (!stages.includes(role) || reviewAfter.includes(role)) {
+      fail('invalid mode C review checkpoint role')
+    }
+    reviewAfter.push(role)
+  }
+  if (!reviewAfter.includes(stages[stages.length - 1])) {
+    fail('mode C final stage requires a review checkpoint')
+  }
+  const maxReviewRounds = requiredCount(config.maxReviewRounds, 'mode C max review rounds', {
+    min: 1,
+  })
+  if (maxReviewRounds < reviewAfter.length || maxReviewRounds > 8) {
+    fail('invalid mode C max review rounds')
+  }
+  const maxRetriesPerFinding = requiredCount(
+    config.maxRetriesPerFinding,
+    'mode C max retries per finding',
+  )
+  if (maxRetriesPerFinding > 4) fail('invalid mode C max retries per finding')
+  const contextTimeoutMs = requiredCount(config.contextTimeoutMs, 'mode C context timeout', {
+    min: 1,
+  })
+  if (contextTimeoutMs > 3_600_000) fail('invalid mode C context timeout')
+
+  const delegation = assertObject(config.delegation, 'mode C delegation')
+  for (const key of Object.keys(delegation)) {
+    if (!['supported', 'fallback'].includes(key)) fail('invalid mode C delegation field')
+  }
+  const supported = booleanField(delegation.supported, 'mode C delegation supported')
+  let fallback = null
+  if (delegation.fallback !== undefined && delegation.fallback !== null) {
+    fallback = safeText(delegation.fallback, 'mode C delegation fallback', { max: 80 })
+    if (fallback !== MODE_C_FALLBACK_WORKFLOW) fail('invalid mode C delegation fallback')
+  }
+  return {
+    version: 1,
+    workflow: 'isolated-specialists',
+    models,
+    budget: { maxCalls, maxTokens, maxCostUsd, maxWallMs },
+    stages,
+    reviewAfter,
+    maxReviewRounds,
+    maxRetriesPerFinding,
+    contextTimeoutMs,
+    delegation: { supported, fallback },
+  }
+}
+
+function normalizeModeCContext(rawContext, { index, brief, config, contextIds }) {
+  const context = assertObject(rawContext, `mode C context ${index}`)
+  const contextId = stableId(context.contextId, 'mode C context id')
+  if (contextIds.has(contextId)) fail('duplicate mode C context id')
+  contextIds.add(contextId)
+  const role = roleField(context.role, 'mode C context role', { allowCompact: false })
+  if (!['director', 'stage', 'review', 'correction'].includes(context.purpose)) {
+    fail('invalid mode C context purpose')
+  }
+  if (context.contextKind !== 'fresh') fail('mode C context must be fresh')
+  if (context.freshContext !== true) fail('mode C context must be fresh')
+  const independent = booleanField(context.independent, 'mode C context independent')
+  if (independent !== (role === 'reviewer')) {
+    fail('mode C context independent flag mismatch')
+  }
+  const readOnly = booleanField(context.readOnly, 'mode C context read only')
+  if ((role === 'reviewer') !== readOnly) fail('mode C context read only mismatch')
+  const authoring = booleanField(context.authoring, 'mode C context authoring')
+  if (authoring !== MODE_C_AUTHORING_ROLES.has(role)) {
+    fail('mode C context authoring mismatch')
+  }
+  if (context.status !== 'completed') fail('mode C context status must be completed')
+  const revision = optionalCount(context.revision, 'mode C context revision')
+  if (revision === null) fail('invalid mode C context revision')
+
+  if (!Array.isArray(context.allowedTools)) fail('invalid mode C context tools')
+  const allowedTools = context.allowedTools.map((tool) =>
+    safeText(tool, 'mode C context tool', { max: 80 }),
+  )
+  if (new Set(allowedTools).size !== allowedTools.length) fail('duplicate mode C context tool')
+  if (!Array.isArray(context.allowedCommands)) fail('invalid mode C context commands')
+  const allowedCommands = context.allowedCommands.map((command) =>
+    safeText(command, 'mode C context command', { max: 80 }),
+  )
+  if (role === 'reviewer') {
+    if (allowedCommands.length !== 0) fail('reviewer context cannot allow commands')
+    for (const forbidden of [
+      'apply_edits',
+      'create_part',
+      'style_parts',
+      'save_project',
+      'export_scene',
+      'bake_surface_normals',
+      'assign_normal_map',
+    ]) {
+      if (allowedTools.includes(forbidden)) fail('reviewer context has write tool')
+    }
+  }
+  if (MODE_C_AUTHORING_ROLES.has(role) && !allowedTools.includes('apply_edits')) {
+    fail('authoring context missing apply_edits')
+  }
+  if (role === 'director' && allowedTools.includes('apply_edits')) {
+    fail('director context cannot author')
+  }
+  if (role !== 'director' && allowedTools.includes('export_scene')) {
+    fail('only director context can export')
+  }
+
+  if (!Array.isArray(context.includedSections)) fail('invalid mode C included sections')
+  const includedSections = context.includedSections.map((section) =>
+    safeText(section, 'mode C included section', { max: 80 }),
+  )
+  for (const required of ['boundedBrief', 'approvedViews', 'roleGuidance']) {
+    if (!includedSections.includes(required)) {
+      fail('mode C context missing bounded section')
+    }
+  }
+  if (includedSections.includes('unrestrictedHostTools')) {
+    fail('mode C context cannot include unrestricted host tools')
+  }
+  if (!Array.isArray(context.excludedSections)) fail('invalid mode C excluded sections')
+  const excludedSections = context.excludedSections.map((section) =>
+    safeText(section, 'mode C excluded section', { max: 80 }),
+  )
+  for (const required of MODE_C_EXCLUDED_SECTIONS) {
+    if (!excludedSections.includes(required)) fail('mode C context missing exclusion')
+  }
+  if (context.authorSelfAssessmentIncluded !== false) {
+    fail('mode C context cannot include author self-assessment')
+  }
+  if (context.handoffTranscriptIncluded !== false) {
+    fail('mode C context cannot include handoff transcript')
+  }
+
+  const approvedViewIds = Array.isArray(context.approvedViewIds)
+    ? context.approvedViewIds.map((id) => safeText(id, 'mode C approved view', { max: 128 }))
+    : fail('invalid mode C approved views')
+  const recheckViewIds = Array.isArray(context.recheckViewIds)
+    ? context.recheckViewIds.map((id) => safeText(id, 'mode C recheck view', { max: 128 }))
+    : fail('invalid mode C recheck views')
+  const routedFindingCodes = Array.isArray(context.routedFindingCodes)
+    ? context.routedFindingCodes.map((code) => {
+        if (typeof code !== 'string' || !CODE_SLUG.test(code)) {
+          fail('invalid mode C routed finding code')
+        }
+        return code
+      })
+    : fail('invalid mode C routed findings')
+  const verificationCriteria = Array.isArray(context.verificationCriteria)
+    ? context.verificationCriteria.map((text) =>
+        safeText(text, 'mode C verification criterion', { max: 512 }),
+      )
+    : fail('invalid mode C verification criteria')
+  if (routedFindingCodes.length !== verificationCriteria.length) {
+    fail('mode C routed finding criteria mismatch')
+  }
+  if (context.purpose === 'correction' && routedFindingCodes.length === 0) {
+    fail('mode C correction context requires routed findings')
+  }
+  if (context.purpose === 'review' && recheckViewIds.length === 0) {
+    fail('mode C reviewer context requires recheck views')
+  }
+  const writeLeaseId =
+    context.writeLeaseId === undefined || context.writeLeaseId === null
+      ? null
+      : stableId(context.writeLeaseId, 'mode C write lease id')
+  if (authoring && writeLeaseId === null) fail('mode C author context missing lease')
+  if (!authoring && writeLeaseId !== null) fail('mode C reader context has write lease')
+
+  const usage = normalizeSessionUsage(context.usage, `mode C context ${contextId} usage`)
+  const model = config.models.resolve(role)
+  return {
+    contextId,
+    role,
+    purpose: context.purpose,
+    contextKind: 'fresh',
+    freshContext: true,
+    independent,
+    readOnly,
+    authoring,
+    model: { ...model },
+    allowedTools,
+    allowedCommands,
+    includedSections,
+    excludedSections,
+    approvedViewIds,
+    recheckViewIds,
+    routedFindingCodes,
+    verificationCriteria,
+    authorSelfAssessmentIncluded: false,
+    handoffTranscriptIncluded: false,
+    status: 'completed',
+    revision,
+    writeLeaseId,
+    usage,
+    briefViewIds: brief.viewTargets.map((target) => target.id),
+  }
+}
+
+function normalizeModeCReviewLoop(rawLoop, { contextsById, config, brief }) {
+  if (!Array.isArray(rawLoop) || rawLoop.length === 0) {
+    fail('invalid mode C review loop')
+  }
+  const briefViewIds = brief.viewTargets.map((target) => target.id)
+  let sharedViews = null
+  const reviewerContextIds = new Set()
+  let lastRevision = 0
+  const rounds = rawLoop.map((rawRound, index) => {
+    const round = assertObject(rawRound, `mode C review round ${index}`)
+    const roundNumber = requiredCount(round.round, 'mode C review round number', { min: 1 })
+    if (roundNumber !== index + 1) fail('mode C review round order mismatch')
+    const reviewerContextId = stableId(
+      round.reviewerContextId,
+      'mode C review reviewer context',
+    )
+    if (reviewerContextIds.has(reviewerContextId)) {
+      fail('mode C review requires fresh reviewer context per round')
+    }
+    reviewerContextIds.add(reviewerContextId)
+    const reviewerContext = contextsById.get(reviewerContextId)
+    if (!reviewerContext || reviewerContext.role !== 'reviewer') {
+      fail('mode C review reviewer context mismatch')
+    }
+    const revision = requiredCount(round.revision, 'mode C review revision')
+    if (revision < lastRevision) fail('mode C review revision moved backwards')
+    lastRevision = revision
+    if (!['pass', 'revision-required', 'incomplete'].includes(round.outcome)) {
+      fail('invalid mode C review outcome')
+    }
+    const evidenceComplete = booleanField(
+      round.evidenceComplete,
+      'mode C review evidence complete',
+    )
+    if (!Array.isArray(round.views) || round.views.length === 0) {
+      fail('invalid mode C review views')
+    }
+    const views = round.views.map((view) => safeText(view, 'mode C review view', { max: 80 }))
+    if (!briefViewIds.every((viewId) => views.includes(viewId))) {
+      fail('mode C review missing approved view')
+    }
+    if (sharedViews === null) sharedViews = views
+    else if (views.join(',') !== sharedViews.join(',')) {
+      fail('mode C review must recheck the same views')
+    }
+    if (!Array.isArray(round.findings)) fail('invalid mode C review findings')
+    const findings = round.findings.map((rawFinding) => {
+      const finding = assertObject(rawFinding, 'mode C review finding')
+      if (typeof finding.code !== 'string' || !CODE_SLUG.test(finding.code)) {
+        fail('invalid mode C review finding code')
+      }
+      if (!['info', 'warning', 'blocking'].includes(finding.severity)) {
+        fail('invalid mode C review finding severity')
+      }
+      const ownerRole = roleField(finding.ownerRole, 'mode C review owner role', {
+        allowCompact: false,
+      })
+      if (!MODE_C_AUTHORING_ROLES.has(ownerRole)) {
+        fail('invalid mode C review owner role')
+      }
+      if (!['measured', 'subjective'].includes(finding.basis)) {
+        fail('invalid mode C review finding basis')
+      }
+      if (!Array.isArray(finding.affectedIds) || finding.affectedIds.length === 0) {
+        fail('invalid mode C review affected ids')
+      }
+      const affectedIds = finding.affectedIds.map((id) =>
+        stableId(id, 'mode C review affected id'),
+      )
+      const camera = assertObject(finding.camera, 'mode C review camera')
+      const cameraKeys = Object.keys(camera).filter((key) => key !== 'pose')
+      if (cameraKeys.length !== 1 || !['view', 'cameraId'].includes(cameraKeys[0])) {
+        fail('invalid mode C review camera')
+      }
+      safeText(finding.verificationCriterion, 'mode C review criterion', { max: 512 })
+      return {
+        code: finding.code,
+        severity: finding.severity,
+        ownerRole,
+        basis: finding.basis,
+        affectedIds,
+        camera: structuredClone(camera),
+        verificationCriterion: finding.verificationCriterion,
+      }
+    })
+    if (round.outcome === 'pass') {
+      if (!evidenceComplete || findings.length !== 0) fail('invalid mode C pass verdict')
+    }
+    if (round.outcome === 'revision-required' && findings.length === 0) {
+      fail('invalid mode C revision required verdict')
+    }
+    const routedOwnerRoles = []
+    for (const finding of findings) {
+      if (!routedOwnerRoles.includes(finding.ownerRole)) {
+        routedOwnerRoles.push(finding.ownerRole)
+      }
+    }
+    if (!Array.isArray(round.routedOwnerRoles)) fail('invalid mode C routed owner roles')
+    const declaredOwners = round.routedOwnerRoles.map((role) =>
+      roleField(role, 'mode C routed owner role', { allowCompact: false }),
+    )
+    if (declaredOwners.join(',') !== routedOwnerRoles.join(',')) {
+      fail('mode C routed owner roles mismatch')
+    }
+    if (round.resolved !== true && round.resolved !== false) {
+      fail('invalid mode C review resolved flag')
+    }
+    return {
+      round: roundNumber,
+      reviewerContextId,
+      revision,
+      outcome: round.outcome,
+      evidenceComplete,
+      views,
+      findings,
+      routedOwnerRoles,
+      resolved: round.resolved,
+    }
+  })
+  return rounds
+}
+
+function validateModeCWriteLeases(rawLeases, { contextsById }) {
+  if (!Array.isArray(rawLeases)) fail('invalid mode C write leases')
+  const activeByContext = new Set()
+  const acquired = new Set()
+  const released = new Set()
+  let active = null
+  for (const rawLease of rawLeases) {
+    const transition = assertObject(rawLease, 'mode C write lease transition')
+    if (!['acquired', 'released'].includes(transition.action)) {
+      fail('invalid mode C write lease action')
+    }
+    const role = roleField(transition.role, 'mode C write lease role', {
+      allowCompact: false,
+    })
+    if (!MODE_C_AUTHORING_ROLES.has(role)) fail('mode C write lease role not authoring')
+    const contextId = stableId(transition.contextId, 'mode C write lease context')
+    const context = contextsById.get(contextId)
+    if (!context || context.role !== role) fail('mode C write lease context mismatch')
+    if (transition.action === 'acquired') {
+      if (active !== null) fail('mode C write lease overlap')
+      if (activeByContext.has(contextId)) fail('mode C write lease reacquired')
+      activeByContext.add(contextId)
+      acquired.add(contextId)
+      active = { contextId, role }
+    } else {
+      if (!active || active.contextId !== contextId || active.role !== role) {
+        fail('mode C write lease release mismatch')
+      }
+      active = null
+      released.add(contextId)
+    }
+  }
+  if (active !== null) fail('mode C write lease left active')
+  let authoringContexts = 0
+  for (const context of contextsById.values()) {
+    if (context.authoring) {
+      authoringContexts += 1
+      if (!acquired.has(context.contextId) || !released.has(context.contextId)) {
+        fail('mode C authoring context missing lease')
+      }
+    } else if (acquired.has(context.contextId)) {
+      fail('mode C reader context acquired write lease')
+    }
+  }
+  if (authoringContexts === 0) fail('mode C run has no authoring context')
+  return rawLeases.map((transition) => ({
+    action: transition.action,
+    role: transition.role,
+    contextId: transition.contextId,
+  }))
+}
+
+function normalizeModeCOrchestration(raw, { config, reviewLoop, contexts, writeLeases }) {
+  const orchestration = assertObject(raw, 'mode C orchestration')
+  if (!MODE_C_REVIEW_STATUSES.has(orchestration.status)) {
+    fail('invalid mode C orchestration status')
+  }
+  const passed = booleanField(orchestration.passed, 'mode C passed')
+  const complete = booleanField(orchestration.complete, 'mode C complete')
+  if (passed && orchestration.status !== 'completed') {
+    fail('mode C passed must be completed')
+  }
+  if (passed && !complete) fail('mode C passed must be complete')
+  if (passed) {
+    const lastRound = reviewLoop[reviewLoop.length - 1]
+    if (lastRound.outcome !== 'pass' || !lastRound.evidenceComplete) {
+      fail('mode C passed requires fresh review pass')
+    }
+  }
+  const reviewRounds = requiredCount(orchestration.reviewRounds, 'mode C review rounds')
+  if (reviewRounds < 1 || reviewRounds > config.maxReviewRounds) {
+    fail('mode C review rounds out of bounds')
+  }
+  if (reviewRounds !== reviewLoop.length && orchestration.status === 'completed') {
+    fail('mode C review round count mismatch')
+  }
+  const resolvedFindingCount = requiredCount(
+    orchestration.resolvedFindingCount,
+    'mode C resolved findings',
+  )
+  if (!Array.isArray(orchestration.unresolvedFindings)) {
+    fail('invalid mode C unresolved findings')
+  }
+  const unresolvedFindings = orchestration.unresolvedFindings.map((finding) => {
+    const entry = assertObject(finding, 'mode C unresolved finding')
+    if (typeof entry.code !== 'string' || !CODE_SLUG.test(entry.code)) {
+      fail('invalid mode C unresolved finding code')
+    }
+    const ownerRole = roleField(entry.ownerRole, 'mode C unresolved owner', {
+      allowCompact: false,
+    })
+    if (!MODE_C_AUTHORING_ROLES.has(ownerRole)) {
+      fail('invalid mode C unresolved owner role')
+    }
+    safeText(entry.verificationCriterion, 'mode C unresolved criterion', { max: 512 })
+    return {
+      code: entry.code,
+      ownerRole,
+      verificationCriterion: entry.verificationCriterion,
+    }
+  })
+  if (passed && unresolvedFindings.length !== 0) {
+    fail('passed mode C run cannot have unresolved findings')
+  }
+  if (orchestration.status === 'completed' && !passed) {
+    fail('completed mode C run must pass')
+  }
+  if (
+    ['stalled-improvement', 'review-loop-bound', 'budget-exhausted', 'cancelled', 'timed-out', 'failed', 'retry-bound-exhausted', 'review-incomplete'].includes(
+      orchestration.status,
+    ) &&
+    unresolvedFindings.length === 0
+  ) {
+    fail('stopped mode C run must report unresolved findings honestly')
+  }
+  if (!Array.isArray(orchestration.budgetExceeded)) {
+    fail('invalid mode C budget exceeded list')
+  }
+  const budgetExceeded = orchestration.budgetExceeded.map((entry) =>
+    safeText(entry, 'mode C budget exceeded', { max: 80 }),
+  )
+  if (orchestration.status === 'budget-exhausted' && budgetExceeded.length === 0) {
+    fail('budget-exhausted run must identify the exceeded budget')
+  }
+  if (orchestration.status !== 'budget-exhausted' && budgetExceeded.length !== 0) {
+    fail('non-budget stop cannot claim exhausted budget')
+  }
+  const fallback =
+    orchestration.fallback === undefined || orchestration.fallback === null
+      ? null
+      : assertObject(orchestration.fallback, 'mode C orchestration fallback')
+  if (!config.delegation.supported) {
+    if (!['fallback', 'blocked'].includes(orchestration.status)) {
+      fail('unsupported delegation must stop or use explicit fallback')
+    }
+    if (!fallback || fallback.explicit !== true) {
+      fail('unsupported delegation requires explicit fallback')
+    }
+  } else if (fallback !== null) {
+    fail('supported delegation cannot report fallback')
+  }
+  if (fallback !== null) {
+    if (fallback.explicit !== true) fail('fallback must be explicit')
+    if (typeof fallback.workflow !== 'string') fail('invalid fallback workflow')
+    if (fallback.workflow !== MODE_C_FALLBACK_WORKFLOW) {
+      fail('invalid fallback workflow')
+    }
+    if (fallback.reason !== 'delegation-unsupported') fail('invalid fallback reason')
+  }
+  const singleWriterEnforced = booleanField(
+    orchestration.singleWriterEnforced,
+    'mode C single writer enforced',
+  )
+  const parallelReadersAllowed = booleanField(
+    orchestration.parallelReadersAllowed,
+    'mode C parallel readers allowed',
+  )
+  if (!singleWriterEnforced || !parallelReadersAllowed) {
+    fail('mode C single writer and parallel readers must be enforced')
+  }
+  if (orchestration.approvalChanged !== false) {
+    fail('mode C cannot claim approval change')
+  }
+  if (orchestration.userApprovalClaimed !== false) {
+    fail('mode C cannot claim user approval')
+  }
+
+  const scenarios = assertObject(orchestration.stopScenarios, 'mode C stop scenarios')
+  const expectedScenarios = [
+    'cancellation',
+    'stalledImprovement',
+    'loopBound',
+    'exhaustedBudget',
+    'unsupportedDelegation',
+  ]
+  for (const key of expectedScenarios) {
+    if (!(key in scenarios)) fail('mode C stop scenario missing')
+  }
+  const cancellation = assertObject(scenarios.cancellation, 'mode C cancellation scenario')
+  if (cancellation.status !== 'cancelled' || cancellation.passed !== false) {
+    fail('mode C cancellation scenario mismatch')
+  }
+  if (!(cancellation.unresolvedFindings >= 1)) {
+    fail('mode C cancellation must keep unresolved findings')
+  }
+  if (cancellation.writeAccessReleased !== true) {
+    fail('mode C cancellation must release write access')
+  }
+  const stalled = assertObject(scenarios.stalledImprovement, 'mode C stalled scenario')
+  if (stalled.status !== 'stalled-improvement' || stalled.passed !== false) {
+    fail('mode C stalled scenario mismatch')
+  }
+  if (!(stalled.unresolvedFindings >= 1)) {
+    fail('mode C stalled scenario must keep unresolved findings')
+  }
+  const loopBound = assertObject(scenarios.loopBound, 'mode C loop bound scenario')
+  if (loopBound.status !== 'review-loop-bound' || loopBound.passed !== false) {
+    fail('mode C loop bound scenario mismatch')
+  }
+  if (!(loopBound.reviewRounds <= config.maxReviewRounds)) {
+    fail('mode C loop bound scenario exceeds max rounds')
+  }
+  const exhausted = assertObject(scenarios.exhaustedBudget, 'mode C exhausted budget scenario')
+  if (exhausted.status !== 'budget-exhausted' || exhausted.passed !== false) {
+    fail('mode C exhausted budget scenario mismatch')
+  }
+  if (!Array.isArray(exhausted.budgetExceeded) || exhausted.budgetExceeded.length === 0) {
+    fail('mode C exhausted budget scenario missing exceeded budget')
+  }
+  if (!(exhausted.unresolvedFindings >= 1)) {
+    fail('mode C exhausted budget must keep unresolved findings')
+  }
+  const unsupported = assertObject(
+    scenarios.unsupportedDelegation,
+    'mode C unsupported delegation scenario',
+  )
+  if (unsupported.status !== 'fallback' || unsupported.passed !== false) {
+    fail('mode C unsupported delegation scenario mismatch')
+  }
+  if (unsupported.explicit !== true) fail('mode C unsupported delegation must be explicit')
+  if (unsupported.fallback !== MODE_C_FALLBACK_WORKFLOW) {
+    fail('mode C unsupported delegation fallback mismatch')
+  }
+  if (unsupported.contextsExecuted !== 0) {
+    fail('mode C unsupported delegation cannot execute contexts')
+  }
+  for (const scenario of [cancellation, stalled, loopBound, exhausted, unsupported]) {
+    if (scenario.approvalChanged !== false || scenario.userApprovalClaimed !== false) {
+      fail('mode C stop scenario cannot claim approval')
+    }
+  }
+  // Routed owner roles must have fresh authoring contexts carrying the
+  // finding codes; every review round uses a distinct reviewer context.
+  for (const round of reviewLoop) {
+    for (const ownerRole of round.routedOwnerRoles) {
+      const codes = round.findings
+        .filter((finding) => finding.ownerRole === ownerRole)
+        .map((finding) => finding.code)
+      const routedContext = contexts.find(
+        (context) =>
+          context.role === ownerRole &&
+          codes.every((code) => context.routedFindingCodes.includes(code)),
+      )
+      if (!routedContext) fail('mode C finding was not routed to owner context')
+    }
+  }
+  if (orchestration.status === 'completed') {
+    const lastRound = reviewLoop[reviewLoop.length - 1]
+    if (lastRound.outcome !== 'pass' || !lastRound.resolved) {
+      fail('mode C completed run requires resolved fresh review pass')
+    }
+  }
+
+  return {
+    status: orchestration.status,
+    passed,
+    complete,
+    reviewRounds,
+    resolvedFindingCount,
+    unresolvedFindings,
+    budgetExceeded,
+    fallback: fallback === null ? null : structuredClone(fallback),
+    singleWriterEnforced,
+    parallelReadersAllowed,
+    approvalChanged: false,
+    userApprovalClaimed: false,
+    stopScenarios: {
+      cancellation: {
+        status: 'cancelled',
+        passed: false,
+        unresolvedFindings: cancellation.unresolvedFindings,
+        writeAccessReleased: true,
+        approvalChanged: false,
+        userApprovalClaimed: false,
+      },
+      stalledImprovement: {
+        status: 'stalled-improvement',
+        passed: false,
+        unresolvedFindings: stalled.unresolvedFindings,
+        reviewRounds: stalled.reviewRounds ?? null,
+        approvalChanged: false,
+        userApprovalClaimed: false,
+      },
+      loopBound: {
+        status: 'review-loop-bound',
+        passed: false,
+        unresolvedFindings: loopBound.unresolvedFindings,
+        reviewRounds: loopBound.reviewRounds ?? null,
+        maxReviewRounds: config.maxReviewRounds,
+        approvalChanged: false,
+        userApprovalClaimed: false,
+      },
+      exhaustedBudget: {
+        status: 'budget-exhausted',
+        passed: false,
+        unresolvedFindings: exhausted.unresolvedFindings,
+        budgetExceeded: exhausted.budgetExceeded.map((entry) =>
+          safeText(entry, 'mode C exhausted budget entry', { max: 80 }),
+        ),
+        approvalChanged: false,
+        userApprovalClaimed: false,
+      },
+      unsupportedDelegation: {
+        status: 'fallback',
+        passed: false,
+        explicit: true,
+        fallback: MODE_C_FALLBACK_WORKFLOW,
+        contextsExecuted: 0,
+        approvalChanged: false,
+        userApprovalClaimed: false,
+      },
+    },
+  }
+}
+
+export function buildModeCReport(input, { briefDoc } = {}) {
+  const brief = briefDoc ?? loadSpecialistBrief()
+  validateSpecialistBrief(brief)
+  assertObject(input, 'mode C input')
+  if (input.schemaVersion !== 1) fail('unsupported mode C input schema')
+  if (input.kind !== SPECIALIST_MODE_C_KINDS.fixture) fail('unsupported mode C kind')
+  if (input.synthetic !== true) fail('mode C fixture must be marked synthetic')
+  const attempted = optionalCount(input.attemptedRealCalls, 'mode C attempted real calls')
+  if (attempted !== null && attempted !== 0) fail('mode C fixture cannot claim real calls')
+  const fixtureId = safeText(input.fixtureId, 'mode C fixture id', { max: 120 })
+  const note = optionalSafeText(input.note, 'mode C note', { max: 800 })
+  const briefRef = input.brief
+  if (briefRef === undefined || briefRef === null) fail('mode C fixture missing brief')
+  assertObject(briefRef, 'mode C input brief')
+  if (briefRef.id !== brief.id) fail('brief id mismatch')
+  if (briefRef.promptSha256 !== sha256Hex(brief.prompt)) fail('prompt hash mismatch')
+
+  const config = validateModeCConfig(input.config)
+  const model = normalizeModel(input.model, 'mode C model')
+  const host = normalizeHost(input.host)
+  const helper = normalizeHelper(input.helper, 'mode C helper')
+  if (!Array.isArray(input.contexts) || input.contexts.length === 0) {
+    fail('mode C requires contexts')
+  }
+  if (input.contexts.length > 32) fail('invalid mode C context count')
+  const contextIds = new Set()
+  const contexts = input.contexts.map((rawContext, index) =>
+    normalizeModeCContext(rawContext, { index, brief, config, contextIds }),
+  )
+  const contextsById = new Map(contexts.map((context) => [context.contextId, context]))
+  const reviewLoop = normalizeModeCReviewLoop(input.reviewLoop, {
+    contextsById,
+    config,
+    brief,
+  })
+  const writeLeases = validateModeCWriteLeases(input.writeLeases, { contextsById })
+  const orchestration = normalizeModeCOrchestration(input.orchestration, {
+    config,
+    reviewLoop,
+    contexts,
+    writeLeases,
+  })
+
+  const ownFields = contexts.map((context) => context.usage.own)
+  const aggregated = aggregateUsageFields(ownFields)
+  const missingTelemetry = ['real-model-runs:not-captured']
+  if (aggregated.tokens.status !== 'measured') missingTelemetry.push('mode-c:tokens:unavailable')
+  if (aggregated.cost.status !== 'measured') missingTelemetry.push('mode-c:cost:unavailable')
+  if (aggregated.time.status !== 'measured') missingTelemetry.push('mode-c:time:unavailable')
+
+  const reportContexts = contexts.map((context) => ({
+    contextId: context.contextId,
+    role: context.role,
+    purpose: context.purpose,
+    contextKind: context.contextKind,
+    freshContext: context.freshContext,
+    independent: context.independent,
+    readOnly: context.readOnly,
+    authoring: context.authoring,
+    model: context.model,
+    allowedTools: context.allowedTools,
+    allowedCommands: context.allowedCommands,
+    includedSections: context.includedSections,
+    excludedSections: context.excludedSections,
+    approvedViewIds: context.approvedViewIds,
+    recheckViewIds: context.recheckViewIds,
+    routedFindingCodes: context.routedFindingCodes,
+    verificationCriteria: context.verificationCriteria,
+    authorSelfAssessmentIncluded: false,
+    handoffTranscriptIncluded: false,
+    status: context.status,
+    revision: context.revision,
+    writeLeaseId: context.writeLeaseId,
+    usage: {
+      own: context.usage.own,
+      subtree: null,
+      tokensStatus: context.usage.ownStatus.tokensStatus,
+      costStatus: context.usage.ownStatus.costStatus,
+      timeStatus: context.usage.ownStatus.timeStatus,
+    },
+  }))
+
+  const armC = SPECIALIST_ARMS.find((arm) => arm.armId === 'C')
+  const report = {
+    schemaVersion: 1,
+    kind: SPECIALIST_MODE_C_KINDS.report,
+    reportKind: 'deterministic-fixture',
+    synthetic: true,
+    simulated: true,
+    fixtureId,
+    source: fixtureId,
+    note,
+    evidenceStatus: 'synthetic-fixture',
+    evidence: {
+      status: 'synthetic-fixture',
+      simulated: true,
+      provenance: 'simulated-fixture',
+      source: fixtureId,
+      note: 'All mode C contexts, review findings, write leases, budgets and stop scenarios are simulated fixture data; no live model run is claimed.',
+    },
+    realModelCalls: {
+      status: 'synthetic-fixture',
+      attemptedRealCalls: attempted ?? 0,
+      synthetic: true,
+      note: 'Deterministic simulated mode C fixture; never counted as a live model run.',
+    },
+    brief: {
+      id: brief.id,
+      title: brief.title,
+      source: 'specialist-benchmark-brief.json',
+      promptSha256: sha256Hex(brief.prompt),
+      requestedFinishRevision: brief.requestedFinishRevision,
+      viewTargets: structuredClone(brief.viewTargets),
+      stages: brief.stages.map((stage) => ({ ...stage })),
+    },
+    arm: { ...armC },
+    model,
+    host,
+    helper,
+    config: {
+      version: config.version,
+      workflow: config.workflow,
+      models: {
+        default: { ...config.models.default },
+        byRole: config.models.byRole ? structuredClone(config.models.byRole) : null,
+      },
+      budget: { ...config.budget },
+      stages: [...config.stages],
+      reviewAfter: [...config.reviewAfter],
+      maxReviewRounds: config.maxReviewRounds,
+      maxRetriesPerFinding: config.maxRetriesPerFinding,
+      contextTimeoutMs: config.contextTimeoutMs,
+      delegation: { ...config.delegation },
+    },
+    contexts: reportContexts,
+    reviewLoop,
+    writeLeases,
+    orchestration,
+    usageAggregation: {
+      contextsCounted: contexts.length,
+      subtreeRollupsExcludedFromTotals: true,
+      duplicateContextsRejected: true,
+      contextIds: contexts.map((context) => context.contextId),
+    },
+    tokens: aggregated.tokens,
+    cost: aggregated.cost,
+    time: aggregated.time,
+    summary: {
+      contextsTotal: contexts.length,
+      reviewRounds: orchestration.reviewRounds,
+      reviewLoopRounds: reviewLoop.length,
+      writeLeases: writeLeases.length,
+      unresolvedFindings: orchestration.unresolvedFindings.length,
+      passed: orchestration.passed,
+      status: orchestration.status,
+      simulated: true,
+      claimedWin: null,
+      claimPolicy:
+        'Simulated fixture evidence is labelled and never presented as a live model result; no workflow winner is claimed by mode C recording alone.',
+    },
+    missingTelemetry: [...new Set(missingTelemetry)].sort((a, b) => a.localeCompare(b)),
+  }
+  return validateModeCReport(report, brief)
+}
+
+export function validateModeCReport(report, briefDoc) {
+  const brief = briefDoc ?? loadSpecialistBrief()
+  assertObject(report, 'mode C report')
+  if (report.schemaVersion !== 1) fail('unsupported mode C report schema')
+  if (report.kind !== SPECIALIST_MODE_C_KINDS.report) fail('invalid mode C report kind')
+  if (report.reportKind !== 'deterministic-fixture') fail('invalid mode C report kind')
+  if (report.synthetic !== true || report.simulated !== true) {
+    fail('mode C fixture report must be labelled simulated')
+  }
+  if (report.evidenceStatus !== 'synthetic-fixture') fail('invalid mode C evidence status')
+  if (report.evidence.provenance !== 'simulated-fixture') {
+    fail('invalid mode C evidence provenance')
+  }
+  if (report.realModelCalls.synthetic !== true) fail('invalid mode C real model calls')
+  if (report.realModelCalls.attemptedRealCalls !== 0) {
+    fail('mode C fixture cannot claim real calls')
+  }
+  if (report.brief.id !== brief.id) fail('mode C report brief mismatch')
+  if (report.brief.promptSha256 !== sha256Hex(brief.prompt)) {
+    fail('mode C report prompt hash mismatch')
+  }
+  if (!Array.isArray(report.contexts) || report.contexts.length === 0) {
+    fail('mode C report missing contexts')
+  }
+  if (report.summary?.claimedWin !== null) fail('mode C report cannot claim a winner')
+  if (report.summary?.simulated !== true) fail('mode C summary must be labelled simulated')
+  if (report.orchestration?.approvalChanged !== false) {
+    fail('mode C report cannot claim approval change')
+  }
+  if (report.orchestration?.userApprovalClaimed !== false) {
+    fail('mode C report cannot claim user approval')
+  }
+  const contextIds = new Set()
+  for (const context of report.contexts) {
+    if (contextIds.has(context.contextId)) fail('duplicate mode C report context')
+    contextIds.add(context.contextId)
+    if (context.freshContext !== true || context.contextKind !== 'fresh') {
+      fail('mode C report context not fresh')
+    }
+    if (context.authorSelfAssessmentIncluded !== false) {
+      fail('mode C report leaked author self-assessment')
+    }
+    if (context.handoffTranscriptIncluded !== false) {
+      fail('mode C report leaked handoff transcript')
+    }
+    for (const section of [
+      'authorSelfAssessment',
+      'handoffTranscript',
+      'transcript',
+      'credentials',
+      'tokens',
+      'approvals',
+      'authorChanges',
+      'unrestrictedHostTools',
+    ]) {
+      if (!context.excludedSections.includes(section)) {
+        fail('mode C report context missing exclusion')
+      }
+    }
+    if (context.role === 'reviewer') {
+      if (!context.independent || !context.readOnly) fail('mode C reviewer must be independent')
+      if (context.allowedCommands.length !== 0) fail('mode C reviewer cannot write')
+    }
+    if (context.usage.own === undefined) fail('mode C context missing own usage')
+  }
+  if (report.usageAggregation?.contextsCounted !== report.contexts.length) {
+    fail('mode C context aggregation mismatch')
+  }
+  if (!report.usageAggregation?.subtreeRollupsExcludedFromTotals) {
+    fail('invalid mode C usage aggregation')
+  }
+  const expected = aggregateUsageFields(report.contexts.map((context) => context.usage.own))
+  if (report.tokens.totalTokens !== expected.tokens.totalTokens) {
+    fail('mode C token aggregation mismatch')
+  }
+  if (report.cost.costUsd !== expected.cost.costUsd) fail('mode C cost aggregation mismatch')
+  if (report.time.durationMs !== expected.time.durationMs) {
+    fail('mode C time aggregation mismatch')
+  }
+  if (!Array.isArray(report.reviewLoop) || report.reviewLoop.length === 0) {
+    fail('mode C report missing review loop')
+  }
+  const reviewerIds = report.reviewLoop.map((round) => round.reviewerContextId)
+  if (new Set(reviewerIds).size !== reviewerIds.length) {
+    fail('mode C review loop reused a reviewer context')
+  }
+  const firstViews = report.reviewLoop[0].views.join(',')
+  for (const round of report.reviewLoop) {
+    if (round.views.join(',') !== firstViews) {
+      fail('mode C review loop changed views')
+    }
+    for (const finding of round.findings) {
+      const ownerContext = report.contexts.find(
+        (context) =>
+          context.role === finding.ownerRole &&
+          context.routedFindingCodes.includes(finding.code),
+      )
+      if (!ownerContext) fail('mode C finding was not routed to owner')
+    }
+  }
+  if (!Array.isArray(report.writeLeases) || report.writeLeases.length === 0) {
+    fail('mode C report missing write leases')
+  }
+  let active = null
+  for (const transition of report.writeLeases) {
+    if (transition.action === 'acquired') {
+      if (active !== null) fail('mode C report write lease overlap')
+      active = transition
+    } else if (transition.action === 'released') {
+      if (!active || active.contextId !== transition.contextId) {
+        fail('mode C report write lease mismatch')
+      }
+      active = null
+    } else {
+      fail('invalid mode C report write lease action')
+    }
+  }
+  if (active !== null) fail('mode C report left a write lease active')
+  if (report.orchestration?.status === 'completed') {
+    const lastRound = report.reviewLoop[report.reviewLoop.length - 1]
+    if (lastRound.outcome !== 'pass' || !lastRound.evidenceComplete) {
+      fail('mode C completed report requires fresh review pass')
+    }
+    if (report.orchestration.passed !== true) fail('mode C completed report must pass')
+    if (report.orchestration.unresolvedFindings.length !== 0) {
+      fail('mode C passed report has unresolved findings')
+    }
+  }
+  const scenarios = report.orchestration?.stopScenarios
+  if (!scenarios) fail('mode C report missing stop scenarios')
+  for (const key of [
+    'cancellation',
+    'stalledImprovement',
+    'loopBound',
+    'exhaustedBudget',
+    'unsupportedDelegation',
+  ]) {
+    if (!(key in scenarios)) fail('mode C report missing stop scenario')
+  }
+  if (scenarios.unsupportedDelegation.explicit !== true) {
+    fail('mode C unsupported delegation fallback not explicit')
+  }
+  if (report.orchestration.fallback !== null) fail('mode C supported fixture has fallback')
+  return report
+}
+
+export function formatModeCReport(report) {
+  const lines = [
+    `report-kind: ${report.reportKind}`,
+    `mode: C isolated-specialists`,
+    `synthetic: ${report.synthetic}`,
+    `simulated: ${report.simulated}`,
+    `evidence-status: ${report.evidenceStatus}`,
+    `provenance: ${report.evidence.provenance}`,
+    `attempted-real-calls: ${report.realModelCalls.attemptedRealCalls}`,
+    `brief: ${report.brief.id}`,
+    `status: ${report.orchestration.status}`,
+    `passed: ${report.orchestration.passed}`,
+    `contexts: ${report.contexts.length}`,
+    `review-rounds: ${report.orchestration.reviewRounds}`,
+    `write-leases: ${report.writeLeases.length}`,
+    `unresolved-findings: ${report.orchestration.unresolvedFindings.length}`,
+    `claimed-win: none`,
+    `tokens: ${formatTokens(report.tokens)}`,
+    `cost: ${formatCost(report.cost)}`,
+    `missing-telemetry: ${report.missingTelemetry.length}`,
+  ]
+  for (const context of report.contexts) {
+    lines.push(
+      `context ${context.contextId} role=${context.role} purpose=${context.purpose} fresh=${context.freshContext} read-only=${context.readOnly} tokens=${context.usage.own.totalTokens} routed=${context.routedFindingCodes.join('|') || 'none'}`,
+    )
+  }
+  for (const round of report.reviewLoop) {
+    lines.push(
+      `review-round ${round.round} reviewer=${round.reviewerContextId} revision=${round.revision} outcome=${round.outcome} views=${round.views.join('|')} findings=${round.findings.length}`,
+    )
+  }
+  for (const scenario of [
+    ['cancellation', report.orchestration.stopScenarios.cancellation],
+    ['stalled-improvement', report.orchestration.stopScenarios.stalledImprovement],
+    ['loop-bound', report.orchestration.stopScenarios.loopBound],
+    ['exhausted-budget', report.orchestration.stopScenarios.exhaustedBudget],
+    ['unsupported-delegation', report.orchestration.stopScenarios.unsupportedDelegation],
+  ]) {
+    lines.push(`scenario ${scenario[0]}: status=${scenario[1].status} passed=${scenario[1].passed}`)
+  }
+  return lines.join('\n')
+}
+
 function formatMaybe(value) {
   return value === null || value === undefined ? 'unavailable' : String(value)
 }
@@ -1881,6 +2971,8 @@ export function formatSpecialistReport(report) {
 export function parseArgs(argv) {
   const options = {
     example: false,
+    exampleModeC: false,
+    modeC: null,
     run: null,
     dryRun: null,
     checkFixtures: false,
@@ -1897,11 +2989,15 @@ export function parseArgs(argv) {
       options.example = true
       continue
     }
+    if (arg === '--example-mode-c') {
+      options.exampleModeC = true
+      continue
+    }
     if (arg === '--check-fixtures') {
       options.checkFixtures = true
       continue
     }
-    if (arg === '--run' || arg === '--dry-run' || arg === '--out') {
+    if (arg === '--run' || arg === '--dry-run' || arg === '--out' || arg === '--mode-c') {
       const value = argv[index + 1]
       index += 1
       if (typeof value !== 'string' || value.length === 0) {
@@ -1910,6 +3006,7 @@ export function parseArgs(argv) {
       if (arg === '--run') options.run = value
       if (arg === '--dry-run') options.dryRun = value
       if (arg === '--out') options.out = value
+      if (arg === '--mode-c') options.modeC = value
       continue
     }
     throw new Error('unknown argument')
@@ -1919,8 +3016,8 @@ export function parseArgs(argv) {
 
 const USAGE =
   'Usage: node scripts/benchmark/specialist-benchmark.mjs ' +
-  '(--example | --run <input.json> | --dry-run <input.json> | --check-fixtures) ' +
-  '[--out <report.json>]'
+  '(--example | --example-mode-c | --run <input.json> | --mode-c <input.json> | ' +
+  '--dry-run <input.json> | --check-fixtures) [--out <report.json>]'
 
 async function readJsonFile(path, failureMessage) {
   let text
@@ -1948,13 +3045,15 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
   }
   const modes = [
     options.example,
+    options.exampleModeC,
     options.run !== null,
+    options.modeC !== null,
     options.dryRun !== null,
     options.checkFixtures,
   ].filter(Boolean)
   if (modes.length !== 1) {
     throw new Error(
-      'choose exactly one of --example, --run, --dry-run or --check-fixtures',
+      'choose exactly one of --example, --example-mode-c, --run, --mode-c, --dry-run or --check-fixtures',
     )
   }
   const brief = loadSpecialistBrief()
@@ -1981,6 +3080,16 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
       'could not read specialist unavailable report',
     )
     const unavailableMatches = reportsEqual(unavailableReport, publishedUnavailable)
+    const modeCFixtureInput = await readJsonFile(
+      DEFAULT_MODE_C_FIXTURE_PATH,
+      'could not read specialist mode C fixture file',
+    )
+    const modeCReport = buildModeCReport(modeCFixtureInput, { briefDoc: brief })
+    const modeCSampleReport = await readJsonFile(
+      DEFAULT_MODE_C_SAMPLE_REPORT_PATH,
+      'could not read specialist mode C sample report',
+    )
+    const modeCMatches = reportsEqual(modeCReport, modeCSampleReport)
     io.stdout.write(
       [
         `fixture-sample: ${fixtureMatches ? 'match' : 'drift'}`,
@@ -1991,9 +3100,31 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
         `unavailable-report: ${unavailableMatches ? 'match' : 'drift'}`,
         `unavailable-evidence-status: ${unavailableReport.evidenceStatus}`,
         `unavailable-attempted-real-calls: ${unavailableReport.realModelCalls.attemptedRealCalls}`,
+        `mode-c-fixture-sample: ${modeCMatches ? 'match' : 'drift'}`,
+        `mode-c-evidence-status: ${modeCReport.evidenceStatus}`,
+        `mode-c-simulated: ${modeCReport.simulated}`,
+        `mode-c-claimed-win: ${modeCReport.summary.claimedWin === null ? 'none' : 'claimed'}`,
       ].join('\n') + '\n',
     )
-    if (!fixtureMatches || !unavailableMatches) return 1
+    if (!fixtureMatches || !unavailableMatches || !modeCMatches) return 1
+    return 0
+  }
+  if (options.exampleModeC || options.modeC !== null) {
+    const inputPath =
+      options.modeC !== null ? options.modeC : DEFAULT_MODE_C_FIXTURE_PATH
+    const input = await readJsonFile(
+      inputPath,
+      'could not read specialist mode C input file',
+    )
+    const report = buildModeCReport(input, { briefDoc: brief })
+    io.stdout.write(`${formatModeCReport(report)}\n`)
+    if (options.out !== null) {
+      try {
+        await writeFile(options.out, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+      } catch {
+        throw new Error('could not write specialist mode C report file')
+      }
+    }
     return 0
   }
   let inputPath

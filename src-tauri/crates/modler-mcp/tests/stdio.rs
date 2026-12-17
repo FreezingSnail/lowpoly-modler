@@ -8031,3 +8031,322 @@ fn specialist_animation_kiosk_loops_indicator_samples_poses_and_requests_geometr
     assert!(after["prompt"]["sections"].get("geometryHandoff").is_some());
     client.finish();
 }
+
+#[test]
+fn specialist_mode_c_sequence_uses_fresh_role_contexts_and_bounded_review_over_stdio() {
+    // Deterministic fixture contract for mode C isolated specialists
+    // (lowpoly-modler-ej2.11): no live model run. Each role runs in a fresh
+    // helper process with its own explicit top-level role configuration; the
+    // reviewer is read-only and independent in fresh processes; reviewer
+    // findings are routed to the geometry owner and rechecked with the same
+    // approved views after sequential geometry and surface work.
+    let evidence_blockout = fixture("specialist-mode-c-review-evidence-blockout.json");
+    let verdict_revise = fixture("specialist-mode-c-review-verdict-revise.json");
+    let evidence_final = fixture("specialist-mode-c-review-evidence-final.json");
+    let verdict_pass = fixture("specialist-mode-c-review-verdict-pass.json");
+    let expected_recheck_views = json!([
+        { "id": "front", "camera": { "view": "front", "pose": "rest" } },
+        { "id": "three-quarter", "camera": { "view": "three-quarter", "pose": "rest" } }
+    ]);
+
+    // 1. Director reads the host brief plan and hands off to blockout.
+    let mut director = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-mode-c-director.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-director.json",
+    );
+    let init = director.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "director");
+    assert_eq!(meta["roleConfigured"], true);
+    let brief = director.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    let prompt = &brief["structuredContent"]["prompt"];
+    assert_eq!(prompt["role"], "director");
+    let plan_roles: Vec<&str> = prompt["sections"]["plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["role"].as_str())
+        .collect();
+    assert_eq!(
+        plan_roles,
+        ["director", "blockout", "geometry", "surface", "reviewer"]
+    );
+    assert_eq!(prompt["approvalChanged"], false);
+    let director_handoff = director.call_tool(
+        "specialist_handoff",
+        json!({
+            "version": 1,
+            "fromRole": "director",
+            "nextRole": "blockout",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 7
+            },
+            "changes": [],
+            "outstandingFindings": []
+        }),
+    );
+    assert_eq!(director_handoff["isError"], false, "{director_handoff}");
+    assert_eq!(
+        director_handoff["structuredContent"]["activeRole"],
+        "blockout"
+    );
+    director.finish();
+
+    // 2. Fresh blockout writer context: inspect, neutral batch, approved
+    // views, handoff to geometry.
+    let mut blockout = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-kiosk-blockout.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-blockout.json",
+    );
+    let init = blockout.initialize();
+    assert_eq!(
+        init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY]["role"],
+        "blockout"
+    );
+    let brief = blockout.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    let summary = blockout.call_tool("inspect_scene", json!({ "query": { "kind": "summary" } }));
+    assert_eq!(summary["structuredContent"]["revision"], 7);
+    let blockout_batch: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-blockout-batch.json"
+    ))
+    .unwrap();
+    let applied = blockout.call_tool("apply_edits", blockout_batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 8);
+    let preview = blockout.call_tool(
+        "render_preview",
+        json!({ "baseRevision": 8, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    assert_eq!(preview["structuredContent"]["revision"], 8);
+    let blockout_handoff: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-blockout-handoff.json"
+    ))
+    .unwrap();
+    let accepted = blockout.call_tool("specialist_handoff", blockout_handoff);
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    assert_eq!(accepted["structuredContent"]["activeRole"], "geometry");
+    blockout.finish();
+
+    // 3. Fresh independent read-only reviewer context at revision 8. It sees
+    // only the host brief, approved views and bounded evidence; it detects
+    // the measured silhouette defect and routes it to geometry.
+    let mut reviewer_first = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-mode-c-reviewer-first.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-reviewer.json",
+    );
+    let init = reviewer_first.initialize();
+    let review_meta =
+        &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(review_meta["role"], "reviewer");
+    assert_eq!(review_meta["readOnly"], true);
+    assert_eq!(review_meta["allowedCommands"], json!([]));
+    let review_brief = reviewer_first.call_tool("specialist_brief", json!({}));
+    assert_eq!(review_brief["isError"], false, "{review_brief}");
+    let start = reviewer_first.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "start",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 8
+            },
+            "evidence": evidence_blockout
+        }),
+    );
+    assert_eq!(start["isError"], false, "{start}");
+    assert_text_only_result(&start);
+    let context = &start["structuredContent"];
+    assert_eq!(context["freshContext"], true);
+    assert_eq!(context["role"], "reviewer");
+    assert_eq!(context["readOnly"], true);
+    assert_eq!(context["authorSelfAssessmentIncluded"], false);
+    assert_eq!(context["handoffTranscriptIncluded"], false);
+    assert_eq!(context["evidenceStatus"]["status"], "complete");
+    assert_eq!(context["recheckViews"], expected_recheck_views);
+    let context_first_id = context["contextId"].as_str().unwrap().to_owned();
+    let first_verdict = reviewer_first.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "verdict",
+            "contextId": context_first_id,
+            "verdict": verdict_revise
+        }),
+    );
+    assert_eq!(first_verdict["isError"], false, "{first_verdict}");
+    assert_text_only_result(&first_verdict);
+    let verdict = &first_verdict["structuredContent"];
+    assert_eq!(verdict["outcome"], "revision-required");
+    assert_eq!(verdict["passed"], false);
+    assert_eq!(verdict["findings"][0]["suggestedOwnerRole"], "geometry");
+    assert_eq!(verdict["routing"][0]["action"], "revise");
+    assert_eq!(verdict["routing"][0]["ownerRole"], "geometry");
+    assert_eq!(verdict["routing"][0]["recheckViews"], expected_recheck_views);
+    assert_eq!(verdict["approvalChanged"], false);
+    // Reviewer still cannot write even through unadvertised paths.
+    let denied = reviewer_first.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 8,
+            "commands": [{ "type": "delete-part", "partId": "part-window" }]
+        }),
+    );
+    assert_eq!(denied["isError"], true);
+    assert_eq!(denied["structuredContent"]["code"], "role-not-allowed");
+    reviewer_first.finish();
+
+    // 4. Sequential geometry writer context repairs the routed finding at
+    // revision 8 -> 9 and hands off to surface.
+    let mut geometry = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-mode-c-geometry.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-geometry.json",
+    );
+    let init = geometry.initialize();
+    assert_eq!(
+        init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY]["role"],
+        "geometry"
+    );
+    let brief = geometry.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    let summary = geometry.call_tool("inspect_scene", json!({ "query": { "kind": "summary" } }));
+    assert_eq!(summary["structuredContent"]["revision"], 8);
+    let geometry_batch: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-geometry-batch.json"
+    ))
+    .unwrap();
+    let applied = geometry.call_tool("apply_edits", geometry_batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 9);
+    let preview = geometry.call_tool(
+        "render_preview",
+        json!({ "baseRevision": 9, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    assert_eq!(preview["structuredContent"]["revision"], 9);
+    let geometry_handoff: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-geometry-handoff.json"
+    ))
+    .unwrap();
+    let accepted = geometry.call_tool("specialist_handoff", geometry_handoff);
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    assert_eq!(accepted["structuredContent"]["activeRole"], "surface");
+    geometry.finish();
+
+    // 5. Sequential surface writer context paints and maps at revision
+    // 9 -> 10; it receives no geometry write lease and cannot delete parts.
+    let mut surface = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-mode-c-surface.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-surface.json",
+    );
+    let init = surface.initialize();
+    assert_eq!(
+        init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY]["role"],
+        "surface"
+    );
+    let brief = surface.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    let summary = surface.call_tool("inspect_scene", json!({ "query": { "kind": "summary" } }));
+    assert_eq!(summary["structuredContent"]["revision"], 9);
+    let surface_batch: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-surface-batch.json"
+    ))
+    .unwrap();
+    let applied = surface.call_tool("apply_edits", surface_batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 10);
+    let preview = surface.call_tool(
+        "render_preview",
+        json!({ "baseRevision": 10, "views": ["front", "three-quarter"] }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    assert_eq!(preview["structuredContent"]["revision"], 10);
+    let surface_handoff: Value = serde_json::from_str(include_str!(
+        "../fixtures/specialist-kiosk-surface-handoff.json"
+    ))
+    .unwrap();
+    let accepted = surface.call_tool("specialist_handoff", surface_handoff);
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    surface.finish();
+
+    // 6. Fresh reviewer process at revision 10: same approved views and
+    // recheck contract, complete evidence, pass with no user approval claim.
+    let mut reviewer_final = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-mode-c-reviewer-final.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-reviewer.json",
+    );
+    let init = reviewer_final.initialize();
+    assert_eq!(
+        init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY]["readOnly"],
+        true
+    );
+    let review_brief = reviewer_final.call_tool("specialist_brief", json!({}));
+    assert_eq!(review_brief["isError"], false, "{review_brief}");
+    let start = reviewer_final.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "start",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 10
+            },
+            "evidence": evidence_final
+        }),
+    );
+    assert_eq!(start["isError"], false, "{start}");
+    assert_text_only_result(&start);
+    let context_final = &start["structuredContent"];
+    assert_eq!(context_final["freshContext"], true);
+    assert_eq!(context_final["revision"], 10);
+    assert_eq!(context_final["recheckViews"], expected_recheck_views);
+    assert_ne!(
+        context_final["contextId"].as_str().unwrap(),
+        context_first_id
+    );
+    let passed = reviewer_final.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "verdict",
+            "contextId": context_final["contextId"].as_str().unwrap(),
+            "verdict": verdict_pass
+        }),
+    );
+    assert_eq!(passed["isError"], false, "{passed}");
+    assert_text_only_result(&passed);
+    let passed_value = &passed["structuredContent"];
+    assert_eq!(passed_value["outcome"], "pass");
+    assert_eq!(passed_value["passed"], true);
+    assert_eq!(passed_value["complete"], true);
+    assert_eq!(passed_value["routing"][0]["action"], "complete");
+    assert_eq!(passed_value["routing"][0]["approvalChanged"], false);
+    assert_eq!(passed_value["recheck"]["sameViews"], true);
+    assert_eq!(passed_value["recheck"]["views"], expected_recheck_views);
+    assert_eq!(
+        passed_value["approvedCheckpointIds"],
+        json!(["brief-approved"])
+    );
+    assert_eq!(passed_value["approvalChanged"], false);
+    reviewer_final.finish();
+}

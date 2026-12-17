@@ -676,6 +676,24 @@ A healthy entry looks like:
   filtering and dispatch enforcement (`director`, `blockout`, `geometry`,
   `surface`, `animation` or `reviewer`). Only this explicit role changes
   permissions.
+- **Isolated specialists (mode C):** a host can coordinate explicit
+  role-configured helpers with fresh contexts, a fresh independent read-only
+  reviewer, finding routing to the owner role, same-view rechecks, bounded
+  review/retry rounds and aggregate budgets through the host-side deterministic
+  orchestration contract in `modler_mcp::orchestrator`
+  (`lowpoly-modler-ej2.11`). Mode C is opt-in host orchestration over the same
+  helper tools and role configurations; it adds no default catalog tool, keeps
+  ordinary full/compact and guided single-context behavior unchanged, and only
+  explicit role helpers delegate at the scene boundary. Unsupported delegation
+  reports an explicit `staged-single-context` fallback (or blocks when none is
+  configured), never silently degrades. The deterministic fixture/report
+  demonstration and measured evidence are in
+  [specialist-workflow.md](./specialist-workflow.md#isolated-specialist-orchestration-and-bounded-review-loops-mode-c)
+  and
+  [specialist-benchmark.md](./specialist-benchmark.md#mode-c-isolated-specialist-report);
+  run `node scripts/benchmark/specialist-benchmark.mjs --example-mode-c` or
+  `--check-fixtures` to inspect the simulated mode C report (no live model run
+  or winner is claimed).
 
 ### Environment-specific configuration
 

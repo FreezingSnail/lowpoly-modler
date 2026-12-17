@@ -1,0 +1,531 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-mode-c-fixture",
+  "synthetic": true,
+  "fixtureId": "specialist-mode-c-simulated-v1",
+  "attemptedRealCalls": 0,
+  "note": "Deterministic simulated mode C isolated-specialist fixture for the specialist benchmark recorder. All contexts, review findings, write leases, budgets and stop scenarios are simulated evidence, never live model results and never a user approval.",
+  "brief": {
+    "id": "specialist-window-occlusion-v1",
+    "promptSha256": "60641fb8d7b4eed321e001b08a83811d0c321f4ed0cefeac848a399236b30678"
+  },
+  "model": {
+    "id": "simulated-deepseek-v4.1-flash",
+    "version": "fixture-v1",
+    "provider": "simulated-fixture-provider"
+  },
+  "host": {
+    "name": "opencode",
+    "version": "2.3.2",
+    "runtime": "node",
+    "runtimeVersion": "26.0.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "osVersion": "27.2.1 (26B131)"
+  },
+  "helper": {
+    "serverName": "lowpoly-modler",
+    "serverVersion": "0.1.0",
+    "protocolVersion": "2025-11-25",
+    "profile": "debug",
+    "catalogProfile": "compact",
+    "buildId": "4b5036d4d93b70e6",
+    "catalogFingerprint": "c0f61ff4b261ab03",
+    "schemaFingerprint": null,
+    "binarySha256": null,
+    "identityStatus": "match",
+    "verified": true,
+    "verifiedWith": "synthetic-specialist-fixture",
+    "role": "compact",
+    "toolsListWireBytes": 54692,
+    "toolCount": 24
+  },
+  "config": {
+    "version": 1,
+    "workflow": "isolated-specialists",
+    "models": {
+      "default": {
+        "provider": "simulated-fixture-provider",
+        "model": "simulated-deepseek-v4.1-flash"
+      },
+      "byRole": {
+        "reviewer": {
+          "provider": "simulated-fixture-provider",
+          "model": "simulated-deepseek-v4.1-flash"
+        }
+      }
+    },
+    "budget": {
+      "maxCalls": 48,
+      "maxTokens": 16000,
+      "maxCostUsd": 1.5,
+      "maxWallMs": 60000
+    },
+    "stages": ["blockout", "geometry", "surface"],
+    "reviewAfter": ["blockout", "surface"],
+    "maxReviewRounds": 3,
+    "maxRetriesPerFinding": 2,
+    "contextTimeoutMs": 30000,
+    "delegation": {
+      "supported": true,
+      "fallback": "staged-single-context"
+    }
+  },
+  "contexts": [
+    {
+      "contextId": "ctx-01-director",
+      "role": "director",
+      "purpose": "director",
+      "contextKind": "fresh",
+      "freshContext": true,
+      "independent": false,
+      "readOnly": false,
+      "authoring": false,
+      "status": "completed",
+      "revision": 7,
+      "allowedTools": [
+        "inspect_scene",
+        "render_scene",
+        "export_scene",
+        "save_project",
+        "snapshot_project",
+        "get_modeling_reference",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ],
+      "allowedCommands": [],
+      "includedSections": ["boundedBrief", "approvedViews", "roleGuidance"],
+      "excludedSections": [
+        "authorSelfAssessment",
+        "handoffTranscript",
+        "transcript",
+        "credentials",
+        "tokens",
+        "approvals",
+        "authorChanges",
+        "unrestrictedHostTools"
+      ],
+      "approvedViewIds": ["front", "three-quarter", "side"],
+      "recheckViewIds": [],
+      "routedFindingCodes": [],
+      "verificationCriteria": [],
+      "authorSelfAssessmentIncluded": false,
+      "handoffTranscriptIncluded": false,
+      "writeLeaseId": null,
+      "usage": {
+        "own": {
+          "inputTokens": 400,
+          "outputTokens": 120,
+          "reasoningTokens": 30,
+          "totalTokens": 550,
+          "costUsd": 0.01,
+          "durationMs": 500
+        }
+      }
+    },
+    {
+      "contextId": "ctx-02-blockout",
+      "role": "blockout",
+      "purpose": "stage",
+      "contextKind": "fresh",
+      "freshContext": true,
+      "independent": false,
+      "readOnly": false,
+      "authoring": true,
+      "status": "completed",
+      "revision": 8,
+      "allowedTools": [
+        "inspect_scene",
+        "apply_edits",
+        "render_scene",
+        "snapshot_project",
+        "get_modeling_reference",
+        "create_part",
+        "repeat",
+        "assemble",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ],
+      "allowedCommands": [
+        "add-part",
+        "align-axis",
+        "create-group",
+        "linear-array",
+        "set-dimensions"
+      ],
+      "includedSections": ["boundedBrief", "approvedViews", "roleGuidance"],
+      "excludedSections": [
+        "authorSelfAssessment",
+        "handoffTranscript",
+        "transcript",
+        "credentials",
+        "tokens",
+        "approvals",
+        "authorChanges",
+        "unrestrictedHostTools"
+      ],
+      "approvedViewIds": ["front", "three-quarter", "side"],
+      "recheckViewIds": [],
+      "routedFindingCodes": [],
+      "verificationCriteria": [],
+      "authorSelfAssessmentIncluded": false,
+      "handoffTranscriptIncluded": false,
+      "writeLeaseId": "lease-0001",
+      "usage": {
+        "own": {
+          "inputTokens": 900,
+          "outputTokens": 250,
+          "reasoningTokens": 80,
+          "totalTokens": 1230,
+          "costUsd": 0.03,
+          "durationMs": 1200
+        }
+      }
+    },
+    {
+      "contextId": "ctx-03-reviewer",
+      "role": "reviewer",
+      "purpose": "review",
+      "contextKind": "fresh",
+      "freshContext": true,
+      "independent": true,
+      "readOnly": true,
+      "authoring": false,
+      "status": "completed",
+      "revision": 8,
+      "allowedTools": [
+        "inspect_scene",
+        "render_scene",
+        "snapshot_project",
+        "get_modeling_reference",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ],
+      "allowedCommands": [],
+      "includedSections": [
+        "boundedBrief",
+        "approvedViews",
+        "roleGuidance",
+        "recheckViews",
+        "currentApprovedEvidence"
+      ],
+      "excludedSections": [
+        "authorSelfAssessment",
+        "handoffTranscript",
+        "transcript",
+        "credentials",
+        "tokens",
+        "approvals",
+        "authorChanges",
+        "unrestrictedHostTools"
+      ],
+      "approvedViewIds": ["front", "three-quarter", "side"],
+      "recheckViewIds": ["front", "three-quarter", "side"],
+      "routedFindingCodes": [],
+      "verificationCriteria": [],
+      "authorSelfAssessmentIncluded": false,
+      "handoffTranscriptIncluded": false,
+      "writeLeaseId": null,
+      "usage": {
+        "own": {
+          "inputTokens": 600,
+          "outputTokens": 150,
+          "reasoningTokens": 50,
+          "totalTokens": 800,
+          "costUsd": 0.02,
+          "durationMs": 800
+        }
+      }
+    },
+    {
+      "contextId": "ctx-04-geometry",
+      "role": "geometry",
+      "purpose": "stage",
+      "contextKind": "fresh",
+      "freshContext": true,
+      "independent": false,
+      "readOnly": false,
+      "authoring": true,
+      "status": "completed",
+      "revision": 9,
+      "allowedTools": [
+        "inspect_scene",
+        "apply_edits",
+        "render_scene",
+        "snapshot_project",
+        "get_modeling_reference",
+        "create_part",
+        "repeat",
+        "assemble",
+        "build_assembly",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ],
+      "allowedCommands": [
+        "add-part",
+        "bevel-edge",
+        "detail-preset",
+        "group-parts",
+        "smooth-part",
+        "sweep-profile",
+        "taper-part"
+      ],
+      "includedSections": [
+        "boundedBrief",
+        "approvedViews",
+        "roleGuidance",
+        "routedFindings",
+        "verificationCriteria"
+      ],
+      "excludedSections": [
+        "authorSelfAssessment",
+        "handoffTranscript",
+        "transcript",
+        "credentials",
+        "tokens",
+        "approvals",
+        "authorChanges",
+        "unrestrictedHostTools"
+      ],
+      "approvedViewIds": ["front", "three-quarter", "side"],
+      "recheckViewIds": [],
+      "routedFindingCodes": ["silhouette"],
+      "verificationCriteria": [
+        "Develop the crown silhouette above the case and recheck the same front and three-quarter views at the repaired revision."
+      ],
+      "authorSelfAssessmentIncluded": false,
+      "handoffTranscriptIncluded": false,
+      "writeLeaseId": "lease-0002",
+      "usage": {
+        "own": {
+          "inputTokens": 1400,
+          "outputTokens": 420,
+          "reasoningTokens": 200,
+          "totalTokens": 2020,
+          "costUsd": 0.04,
+          "durationMs": 1500
+        }
+      }
+    },
+    {
+      "contextId": "ctx-05-surface",
+      "role": "surface",
+      "purpose": "stage",
+      "contextKind": "fresh",
+      "freshContext": true,
+      "independent": false,
+      "readOnly": false,
+      "authoring": true,
+      "status": "completed",
+      "revision": 10,
+      "allowedTools": [
+        "inspect_scene",
+        "apply_edits",
+        "render_scene",
+        "snapshot_project",
+        "bake_surface_normals",
+        "assign_normal_map",
+        "get_modeling_reference",
+        "style_parts",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ],
+      "allowedCommands": [
+        "assign-material",
+        "create-material",
+        "make-face-paintable",
+        "paint-pattern",
+        "paint-stripes"
+      ],
+      "includedSections": ["boundedBrief", "approvedViews", "roleGuidance"],
+      "excludedSections": [
+        "authorSelfAssessment",
+        "handoffTranscript",
+        "transcript",
+        "credentials",
+        "tokens",
+        "approvals",
+        "authorChanges",
+        "unrestrictedHostTools"
+      ],
+      "approvedViewIds": ["front", "three-quarter", "side"],
+      "recheckViewIds": [],
+      "routedFindingCodes": [],
+      "verificationCriteria": [],
+      "authorSelfAssessmentIncluded": false,
+      "handoffTranscriptIncluded": false,
+      "writeLeaseId": "lease-0003",
+      "usage": {
+        "own": {
+          "inputTokens": 800,
+          "outputTokens": 240,
+          "reasoningTokens": 60,
+          "totalTokens": 1100,
+          "costUsd": 0.03,
+          "durationMs": 900
+        }
+      }
+    },
+    {
+      "contextId": "ctx-06-reviewer",
+      "role": "reviewer",
+      "purpose": "review",
+      "contextKind": "fresh",
+      "freshContext": true,
+      "independent": true,
+      "readOnly": true,
+      "authoring": false,
+      "status": "completed",
+      "revision": 10,
+      "allowedTools": [
+        "inspect_scene",
+        "render_scene",
+        "snapshot_project",
+        "get_modeling_reference",
+        "render_preview",
+        "inspect_object",
+        "review_model"
+      ],
+      "allowedCommands": [],
+      "includedSections": [
+        "boundedBrief",
+        "approvedViews",
+        "roleGuidance",
+        "recheckViews",
+        "currentApprovedEvidence"
+      ],
+      "excludedSections": [
+        "authorSelfAssessment",
+        "handoffTranscript",
+        "transcript",
+        "credentials",
+        "tokens",
+        "approvals",
+        "authorChanges",
+        "unrestrictedHostTools"
+      ],
+      "approvedViewIds": ["front", "three-quarter", "side"],
+      "recheckViewIds": ["front", "three-quarter", "side"],
+      "routedFindingCodes": [],
+      "verificationCriteria": [],
+      "authorSelfAssessmentIncluded": false,
+      "handoffTranscriptIncluded": false,
+      "writeLeaseId": null,
+      "usage": {
+        "own": {
+          "inputTokens": 600,
+          "outputTokens": 150,
+          "reasoningTokens": 50,
+          "totalTokens": 800,
+          "costUsd": 0.02,
+          "durationMs": 700
+        }
+      }
+    }
+  ],
+  "reviewLoop": [
+    {
+      "round": 1,
+      "reviewerContextId": "ctx-03-reviewer",
+      "revision": 8,
+      "outcome": "revision-required",
+      "evidenceComplete": true,
+      "views": ["front", "three-quarter", "side"],
+      "findings": [
+        {
+          "code": "silhouette",
+          "severity": "warning",
+          "ownerRole": "geometry",
+          "basis": "measured",
+          "affectedIds": ["group-kiosk"],
+          "camera": { "view": "front", "pose": "rest" },
+          "verificationCriterion": "Develop the crown silhouette above the case and recheck the same front and three-quarter views at the repaired revision."
+        }
+      ],
+      "routedOwnerRoles": ["geometry"],
+      "resolved": false
+    },
+    {
+      "round": 2,
+      "reviewerContextId": "ctx-06-reviewer",
+      "revision": 10,
+      "outcome": "pass",
+      "evidenceComplete": true,
+      "views": ["front", "three-quarter", "side"],
+      "findings": [],
+      "routedOwnerRoles": [],
+      "resolved": true
+    }
+  ],
+  "writeLeases": [
+    { "action": "acquired", "role": "blockout", "contextId": "ctx-02-blockout" },
+    { "action": "released", "role": "blockout", "contextId": "ctx-02-blockout" },
+    { "action": "acquired", "role": "geometry", "contextId": "ctx-04-geometry" },
+    { "action": "released", "role": "geometry", "contextId": "ctx-04-geometry" },
+    { "action": "acquired", "role": "surface", "contextId": "ctx-05-surface" },
+    { "action": "released", "role": "surface", "contextId": "ctx-05-surface" }
+  ],
+  "orchestration": {
+    "status": "completed",
+    "passed": true,
+    "complete": true,
+    "reviewRounds": 2,
+    "resolvedFindingCount": 1,
+    "unresolvedFindings": [],
+    "budgetExceeded": [],
+    "fallback": null,
+    "singleWriterEnforced": true,
+    "parallelReadersAllowed": true,
+    "approvalChanged": false,
+    "userApprovalClaimed": false,
+    "stopScenarios": {
+      "cancellation": {
+        "status": "cancelled",
+        "passed": false,
+        "unresolvedFindings": 1,
+        "writeAccessReleased": true,
+        "approvalChanged": false,
+        "userApprovalClaimed": false
+      },
+      "stalledImprovement": {
+        "status": "stalled-improvement",
+        "passed": false,
+        "unresolvedFindings": 1,
+        "reviewRounds": 2,
+        "approvalChanged": false,
+        "userApprovalClaimed": false
+      },
+      "loopBound": {
+        "status": "review-loop-bound",
+        "passed": false,
+        "unresolvedFindings": 1,
+        "reviewRounds": 2,
+        "maxReviewRounds": 2,
+        "approvalChanged": false,
+        "userApprovalClaimed": false
+      },
+      "exhaustedBudget": {
+        "status": "budget-exhausted",
+        "passed": false,
+        "unresolvedFindings": 1,
+        "budgetExceeded": ["tokens"],
+        "approvalChanged": false,
+        "userApprovalClaimed": false
+      },
+      "unsupportedDelegation": {
+        "status": "fallback",
+        "passed": false,
+        "explicit": true,
+        "fallback": "staged-single-context",
+        "contextsExecuted": 0,
+        "approvalChanged": false,
+        "userApprovalClaimed": false
+      }
+    }
+  }
+}

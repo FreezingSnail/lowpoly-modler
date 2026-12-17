@@ -5,11 +5,13 @@ The helper supports an opt-in, host-owned specialist workflow contract in
 `lowpoly-modler-ej2.2`, dispatch-time role enforcement in
 `lowpoly-modler-ej2.3`, director/blockout prompts in `lowpoly-modler-ej2.5`,
 surface prompt guidance in `lowpoly-modler-ej2.8`, animation prompt guidance
-in `lowpoly-modler-ej2.9` and guided single-context staged modeling (benchmark
-arm B) in `lowpoly-modler-ej2.10`. Unconfigured helpers keep the exact full
-(13-tool) and compact (21-tool) catalogs, their `tools/list` wire bytes, their
-catalog fingerprints and their server instructions. Nothing in this contract is
-part of the default full or compact catalog.
+in `lowpoly-modler-ej2.9`, guided single-context staged modeling (benchmark
+arm B) in `lowpoly-modler-ej2.10` and isolated specialist orchestration with
+bounded review loops (mode C) in `lowpoly-modler-ej2.11`. Unconfigured helpers
+keep the exact full (13-tool) and compact (21-tool) catalogs, their
+`tools/list` wire bytes, their catalog fingerprints and their server
+instructions. Nothing in this contract is part of the default full or compact
+catalog.
 
 ## Choose the level of guidance
 
@@ -18,6 +20,7 @@ part of the default full or compact catalog.
 | Standard (default) | Run the usual full or compact helper without specialist configuration | One agent can work across the whole model. No specialist tools, stage guidance or handoffs are advertised; one brief completes directly. |
 | Guided single-context (mode B) | Supply a brief and omit the top-level `role` | Opt-in staged prompts and shared brief/handoff guide one context through the stages while keeping the ordinary full or compact catalog and tool access unchanged. No permission transitions. |
 | Restricted specialist | Supply a brief and an explicit top-level `role` | The helper enforces only the trusted-configuration role's permissions on both profiles. Compact also narrows discovery. |
+| Isolated specialists (mode C) | Host orchestration configuration over explicit role-configured contexts | Fresh specialist contexts with role-filtered tools, a fresh independent read-only reviewer, finding routing back to owner roles, same-view rechecks, bounded review loops/budgets and one delegated writer at the project boundary. Only explicitly role-configured contexts delegate. |
 
 Use guided single-context sessions when a smaller model benefits from extra
 structure without separate contexts or role restrictions. Explicit
@@ -361,6 +364,215 @@ and full stays 365,479 bytes): guided compact `tools/list` 66,747 bytes
 bytes stay complete under the 4,096-byte cap: geometry 3,970, surface 4,019,
 reviewer 2,068. Configured surface prompt measurements (33,812-byte line,
 3,525-byte text, 15,364-byte prompt JSON, 10,376-byte sections) are unchanged.
+
+## Isolated specialist orchestration and bounded review loops (mode C)
+
+`lowpoly-modler-ej2.11` adds an opt-in, host-side deterministic orchestration
+contract in `modler_mcp::orchestrator` (version 1). It coordinates isolated
+specialist contexts and bounded review loops without changing the helper
+catalogs, the guided single-context workflow (mode B), role-filtered
+single-context helper behavior or the default full/compact profiles. Only an
+explicit top-level `"role"` helper configuration delegates to the native scene
+boundary (the ej2.4 delegation identity); unconfigured and guided helpers keep
+no delegation identity. The contract replays deterministic scripted context
+results and never claims a live model run, user approval or approval change.
+
+### Configuration and role models
+
+The trusted host supplies one strict version 1 JSON configuration (64 KiB
+limit; unknown fields, unsupported workflows/roles/fallbacks and out-of-range
+bounds fail closed with static `invalid-orchestration-config` without echoing
+contents):
+
+```json
+{
+  "version": 1,
+  "workflow": "isolated-specialists",
+  "models": {
+    "default": { "provider": "simulated-fixture-provider", "model": "simulated-deepseek-v4.1-flash" },
+    "byRole": {
+      "reviewer": { "provider": "simulated-fixture-provider", "model": "simulated-deepseek-v4.1-flash" }
+    }
+  },
+  "budget": { "maxCalls": 48, "maxTokens": 16000, "maxCostUsd": 1.5, "maxWallMs": 60000 },
+  "stages": ["blockout", "geometry", "surface"],
+  "reviewAfter": ["blockout", "surface"],
+  "maxReviewRounds": 3,
+  "maxRetriesPerFinding": 2,
+  "contextTimeoutMs": 30000,
+  "delegation": { "supported": true, "fallback": "staged-single-context" }
+}
+```
+
+- **Model choice per role:** `models.default` applies to every role and
+  `models.byRole` overrides individual roles (`director`, `blockout`,
+  `geometry`, `surface`, `animation`, `reviewer`). Same-model operation is
+  supported by omitting overrides or repeating the same provider/model as an
+  override; every context report records its resolved model. Provider/model are
+  bounded identifiers only; credentials are never part of the contract.
+- **OpenCode/delegation setup:** the host launches each stage and each reviewer
+  as a fresh context/agent process using the same compact or full helper
+  profile and a trusted role configuration with an explicit top-level
+  `"role"`. Each role config may pin its delegation identity, for example
+  `"delegation": { "runId": "run-kiosk", "specialistId": "specialist-blockout" }`
+  (same `runId`, distinct `specialistId` per role); if omitted, the helper
+  derives bounded per-role tokens from the immutable brief baseline and role.
+  The host passes the bounded brief/approved views and role guidance only and
+  never adds shell, filesystem, network or other unrestricted host tools to a
+  role context; guided configs without `"role"` and ordinary helpers keep no
+  delegation identity and are never used for mode C writes.
+- **Bounded plan:** `stages` are ordered authoring roles (`blockout`,
+  `geometry`, `surface`, `animation`; no duplicates, at most four). `director`
+  always runs first as the coordinator context. `reviewAfter` lists the author
+  stages that open a fresh reviewer checkpoint and must include the final stage.
+  `maxReviewRounds` is bounded 1–8 and must be at least the number of review
+  checkpoints; `maxRetriesPerFinding` is bounded 0–4; `contextTimeoutMs` is
+  bounded to one hour.
+- **Aggregate budget:** `maxCalls`, `maxTokens`, `maxCostUsd` and `maxWallMs`
+  are required positive limits. Usage from every context is summed once; a
+  completed result that pushes any aggregate total over budget stops the run
+  with `status: "budget-exhausted"`, the exceeded dimensions and the current
+  unresolved findings.
+- **Explicit fallback:** when `delegation.supported` is false, mode C does not
+  run contexts. With `"fallback": "staged-single-context"` it returns
+  `status: "fallback"` and an explicit `fallback` record (`used: true`,
+  `workflow: "staged-single-context"`, `reason: "delegation-unsupported"`,
+  `explicit: true`, `guidanceOnly: true`, `permissionsRestricted: false`,
+  `toolAccessUnchanged: true`), documenting the mode B fallback instead of
+  silently degrading. With no configured fallback it returns `status:
+  "blocked"` with `fallback.used: false`; an unknown fallback string is invalid
+  configuration.
+
+### Fresh isolated contexts and bounded context data
+
+Every dispatched context is fresh with a unique `contextId` (`ctx-01-...`) and a
+deterministic delegated specialist identity. A context receives only:
+
+- the immutable bounded host brief and approved view references,
+- role guidance and the capability matrix's role-filtered `allowedTools` and
+  `allowedCommands` (reviewer is read-only with empty commands; only director
+  advertises export; authoring artists get `apply_edits`),
+- for a reviewer checkpoint: the recheck views/poses and current bounded
+  approved evidence, and
+- for a corrective owner context (or an upcoming owner stage): the routed
+  reviewer finding(s) with affected ids, camera/pose, verification criteria and
+  the same recheck views.
+
+Each context report lists `includedSections` and `excludedSections`. Author
+self-assessment, handoff transcripts, generic transcripts, credentials, tokens,
+approvals, prior author changes and unrestricted host tools are never included
+(`authorSelfAssessmentIncluded: false`, `handoffTranscriptIncluded: false`).
+Script/fixture inputs are strict (`deny_unknown_fields`); unknown/bent fields
+and oversized inputs fail closed with static bounded errors that never echo
+caller text. Reviewer contexts are independent, read-only and created fresh for
+every loop round (the same reviewer context is never reused).
+
+### Review routing, same-view rechecks and bounded stops
+
+The plan runs `director -> stage -> (review checkpoint) -> next stage -> ...`
+with a final fresh review. A reviewer result is strict versioned data
+(`outcome: pass | revision-required | incomplete`, complete/incomplete
+evidence, views and structured findings with severity, measured/subjective
+basis, affected ids, camera/pose, summary, `suggestedOwnerRole` (an authoring
+role) and a concrete verification criterion).
+
+- **Routing to owner:** each revision-required finding is grouped by its
+  `suggestedOwnerRole` in first-appearance order and routed to that owner's
+  fresh context. If the next planned stage has that owner role, it consumes the
+  routed findings; otherwise a fresh corrective owner context runs before the
+  plan continues. Routed findings are recorded with round, owner, code,
+  severity, basis, affected ids, camera, verification criterion and recheck
+  views.
+- **Same views/criteria:** reviewer evidence must cover every approved brief
+  view reference, and each later fresh reviewer round must recheck exactly the
+  same normalized view/pose specs as the first round; changed or missing views
+  fail with `review-view-mismatch`. Reviewer evidence pinned to a stale
+  revision fails with `stale-revision`.
+- **Honest pass:** only a fresh reviewer `pass` on complete evidence with no
+  findings completes the run (`passed: true`, `complete: true`, no unresolved
+  findings). A pass note explicitly says it is not a user approval and grants no
+  write or export authority. `approvalChanged` and `userApprovalClaimed` are
+  always false; incomplete evidence/verdict stops `review-incomplete` and never
+  succeeds.
+- **Stalled improvement:** if a later revision-required round still contains
+  every previous finding fingerprint (same code, owner, affected ids, camera
+  and verification criterion), the run stops immediately with
+  `status: "stalled-improvement"` instead of looping.
+- **Loop and retry bounds:** requiring another review after `maxReviewRounds`
+  have run stops `status: "review-loop-bound"`; routing the same finding key
+  more than `maxRetriesPerFinding` times stops `status:
+  "retry-bound-exhausted"`. In both cases the scripted results not reached stay
+  counted in `unexecutedScriptEntries` and the latest findings are reported in
+  `unresolvedFindings`.
+- **Cancellation, timeout and failure:** a scripted context status
+  `cancelled`, `timed-out` or `failed`, a completed context whose `durationMs`
+  exceeds `contextTimeoutMs`, or a failed context stops with the matching
+  status, static bounded reason/error code, unresolved findings, released write
+  lease and no success/approval claim.
+
+### Single-writer coordination and old-role write loss
+
+`WriteLeaseCoordinator` reuses the ej2.4 delegated-write ownership rules
+in-process with the same bounded error codes and project-boundary concepts:
+
+- authoring roles (`blockout`, `geometry`, `surface`, `animation`) must acquire
+  the one lease tied to the deterministic run id, specialist id, role, context
+  id and project generation; only one writer can be active at a time;
+- read-only/reviewer/director contexts run in parallel and acquire no lease;
+- a second concurrent writer fails atomically with `write-ownership-conflict`
+  and no mutation;
+- finishing a context releases its lease; the old context has no write access
+  afterwards (`check_write` returns `write-ownership-lost`), and a later
+  sequential writer acquires a distinct lease;
+- the report records every acquired/released transition with context/role and
+  `singleWriterEnforced: true`, `parallelReadersAllowed: true`. Durable unit
+  tests race two writers, allow a parallel reader, release, reacquire and prove
+  the old owner stays lost.
+
+### Deterministic mode C demonstration
+
+No live model run is claimed. The contract is demonstrated by deterministic
+native fixtures and tests:
+
+- `src-tauri/crates/modler-mcp/fixtures/specialist-mode-c-orchestration.json`
+  — trusted config, immutable kiosk brief and six scripted fresh contexts:
+  `director -> blockout -> reviewer (revision-required finding routed geometry)
+  -> geometry -> surface -> fresh reviewer (same views, complete pass)`.
+  Measured fixture facts: 6 contexts, 2 review rounds, 1 routed/resolved
+  finding, 6 lease transitions (3 acquired + 3 released), aggregate usage 18
+  calls, 5,800 tokens, USD 0.15, 5,600 ms; 9,018 fixture bytes.
+- `src-tauri/crates/modler-mcp/fixtures/specialist-mode-c-delegation-unsupported.json`
+  — unsupported delegation with the explicit documented fallback; 2 unexecuted
+  script entries, no contexts, `fallback.used: true`.
+- `specialist-mode-c-review-evidence-blockout.json`,
+  `specialist-mode-c-review-verdict-revise.json`,
+  `specialist-mode-c-review-evidence-final.json`,
+  `specialist-mode-c-review-verdict-pass.json` and the
+  `transport-specialist-mode-c-*.json` fixtures — measured evidence and
+  same-view rechecks for the native kiosk revisions 8 and 10.
+- `src/scripting/specialistModeC.test.ts` executes the kiosk blockout →
+  geometry → surface fixtures on a disposable native editor session (fixture
+  evidence, not a live model run), verifies the protected window keeps the same
+  bounds/visibility ratios in the approved front and three-quarter views, paint
+  and materials survive, and both stages remain undoable.
+- `tests/stdio.rs::specialist_mode_c_sequence_uses_fresh_role_contexts_and_bounded_review_over_stdio`
+  spawns a separate compact helper process per role/round with its own explicit
+  role config: director handoff → blockout batch/preview/handoff → fresh
+  read-only reviewer finding routed geometry with same front/three-quarter
+  recheck views → geometry repair/handoff → surface paint/handoff → fresh
+  reviewer process pass on the same views, with reviewer write denial and no
+  approval change.
+- Rust unit tests in `modler_mcp::orchestrator` cover strict config bounds,
+  full sequence/revision depth, context isolation/no transcript/self-assessment
+  leakage, owner routing (geometry and surface), per-role model overrides and
+  same-model operation, same-view recheck enforcement, stalled improvement,
+  loop bound, retry bound, exhausted budget, cancellation/timeout/failure,
+  incomplete review, explicit unsupported-delegation fallback/blocked and the
+  single-writer/parallel-reader/old-owner-lost coordinator.
+
+The deterministic simulated mode C benchmark fixture/report and recorder
+commands are documented in
+[specialist-benchmark.md](specialist-benchmark.md#mode-c-isolated-specialist-report).
 
 ## Host configuration and modeling brief
 
@@ -995,10 +1207,12 @@ changed for `ej2.9`.
 ```sh
 cargo test --manifest-path src-tauri/crates/modler-mcp/Cargo.toml
 npm run mcp:schema:check
-npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts src/scripting/specialistSurfaceKiosk.test.ts src/scripting/specialistAnimationKiosk.test.ts
+npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts src/scripting/specialistSurfaceKiosk.test.ts src/scripting/specialistAnimationKiosk.test.ts src/scripting/specialistModeC.test.ts
+node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
 ```
 
 Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
+`src-tauri/crates/modler-mcp/src/orchestrator.rs`,
 `src-tauri/crates/modler-mcp/src/lib.rs`,
 `src-tauri/crates/modler-mcp/src/socket.rs`,
 `src-tauri/crates/modler-mcp/src/diagnose.rs`,
@@ -1007,9 +1221,14 @@ Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src-tauri/src/scene/{mod.rs,server.rs,tests.rs}`,
 `src/scripting/desktopSceneClient.test.ts`,
 `src/scripting/specialistGeometryKiosk.test.ts`,
-`src/scripting/specialistSurfaceKiosk.test.ts` and
-`src/scripting/specialistAnimationKiosk.test.ts`, with disposable fixture
+`src/scripting/specialistSurfaceKiosk.test.ts`,
+`src/scripting/specialistAnimationKiosk.test.ts` and
+`src/scripting/specialistModeC.test.ts`, with disposable fixture
 scenes/configs under `src-tauri/crates/modler-mcp/fixtures/specialist-*`,
+`specialist-mode-c-orchestration.json`,
+`specialist-mode-c-delegation-unsupported.json`,
+`specialist-mode-c-review-evidence-*.json`,
+`specialist-mode-c-review-verdict-*.json`,
 `specialist-config-role-*.json`, `specialist-config-kiosk-reviewer.json`,
 `specialist-config-guided-single-context.json`,
 `specialist-config-guided-motion.json`,
@@ -1042,4 +1261,9 @@ replacement, reject late worker completions, discard stale review results
 (including stdio), require recovery inspection after `edit-outcome-unknown`,
 and recheck ownership at asynchronous commit in the renderer client. The
 delegation hello/code paths are also exercised directly in `socket.rs` and
-over the real native socket in `scene/server.rs`.
+over the real native socket in `scene/server.rs`. Mode C tests cover the
+director → blockout → review → sequential geometry/paint → fresh review
+sequence, context isolation/no transcript leakage, explicit finding routing and
+same-view rechecks, single writer/parallel readers/old-owner write loss,
+cancellation/timeout/failure, stalled improvement and loop/retry bounds,
+exhausted aggregate budget and unsupported-delegation explicit fallback.

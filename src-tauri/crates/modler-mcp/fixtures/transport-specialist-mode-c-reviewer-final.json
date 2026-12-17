@@ -1,0 +1,14 @@
+{
+  "inspect": "specialist-kiosk-surface-summary.json",
+  "apply": "apply-success-result.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    }
+  ]
+}

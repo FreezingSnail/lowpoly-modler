@@ -1,0 +1,15 @@
+{
+  "outcome": "revision-required",
+  "findings": [
+    {
+      "code": "silhouette",
+      "severity": "warning",
+      "basis": "measured",
+      "affectedIds": ["group-kiosk"],
+      "camera": { "view": "front" },
+      "summary": "Front silhouette lacks the shaped crown transition above the case.",
+      "suggestedOwnerRole": "geometry",
+      "verificationCriterion": "Develop the crown silhouette above the case, keep the protected window unchanged, and recheck the same front and three-quarter views after the surface pass."
+    }
+  ]
+}

@@ -29,6 +29,7 @@ use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYT
 
 pub mod compact_render_preview;
 pub mod diagnose;
+pub mod orchestrator;
 pub mod specialist;
 
 mod compact_adapter;
