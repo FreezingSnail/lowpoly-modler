@@ -34,7 +34,7 @@
   "helper": {
     "relativePath": "src-tauri/target/debug/modler-mcp",
     "bytes": 22302248,
-    "sha256": "08d6dcd7bac4adb81c5a2eed19910acd277d6617a11e0becb1f831868b9a1bce",
+    "sha256": "192c073516d2e7bf8e35e9ffe2435570e6fb07e4b3c49ee82fd3eba8a0ad8023",
     "identity": {
       "buildId": "a64b13163f3d4116",
       "catalogFingerprint": "01c49a8bbb3301d2",
@@ -87,6 +87,10 @@
     {
       "id": "lowpoly-modler-xzvi.1",
       "description": "4m0.12 added viewport-stats query metadata and rebuilt the debug helper. The debug binary changed bytes/sha256 (22317096/e2a5613621ae82fd41396a83fa87ae5554866588217832266e38f77218da2f79 -> 22302248/08d6dcd7bac4adb81c5a2eed19910acd277d6617a11e0becb1f831868b9a1bce) while buildId a64b13163f3d4116, catalogFingerprint 01c49a8bbb3301d2 and the 21-tool list stayed identical."
+    },
+    {
+      "id": "lowpoly-modler-xzvi.5",
+      "description": "Phase 2 ACP/setup verification rebuilt the debug helper. The debug binary sha256 changed (08d6dcd7bac4adb81c5a2eed19910acd277d6617a11e0becb1f831868b9a1bce -> 192c073516d2e7bf8e35e9ffe2435570e6fb07e4b3c49ee82fd3eba8a0ad8023) while bytes (22302248), buildId a64b13163f3d4116, catalogFingerprint 01c49a8bbb3301d2 and the 21-tool list stayed identical."
     }
   ],
   "replayLimits": {
