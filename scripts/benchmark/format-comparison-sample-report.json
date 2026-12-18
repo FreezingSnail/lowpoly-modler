@@ -1,0 +1,2954 @@
+{
+  "schemaVersion": 1,
+  "kind": "format-comparison-benchmark-report",
+  "reportKind": "simulated-fixture",
+  "synthetic": true,
+  "simulated": true,
+  "fixtureId": "format-comparison-simulated-v1",
+  "source": "format-comparison-simulated-v1",
+  "note": "Deterministic simulated JSON/TOON format comparison fixture. It validates matching, exposure, telemetry, fidelity rejection and unknown display plumbing only. It is not a real model run and claims no winner.",
+  "evidenceStatus": "simulated-fixture",
+  "fixedProfile": "compact",
+  "comparisonScope": {
+    "dimension": "result-view",
+    "arms": [
+      "json",
+      "toon"
+    ],
+    "fixed": [
+      "profile=compact",
+      "guidance",
+      "scenario/brief",
+      "model",
+      "host",
+      "helper",
+      "scene",
+      "budget"
+    ],
+    "note": "Only the model-facing result view and its observed exposure may differ within a pair."
+  },
+  "realModelCalls": {
+    "status": "synthetic-fixture",
+    "attemptedRealCalls": 0,
+    "synthetic": true,
+    "note": "Deterministic simulated fixture; no provider calls occur and no winner is claimed."
+  },
+  "claimedWinner": null,
+  "winnerClaim": {
+    "winner": null,
+    "status": "none-simulated-fixture",
+    "policy": "Simulated fixture reports never claim a winner. Invalid, mismatched, budget-violating or fidelity-failing pairs cannot produce a winner."
+  },
+  "pairs": [
+    {
+      "pairId": "terra-chair-r1",
+      "modelId": "Terra",
+      "briefId": "chair",
+      "scenarioId": "terra-chair-r1-scenario",
+      "status": "comparable",
+      "comparable": true,
+      "missingData": [],
+      "mismatches": [],
+      "budgetViolations": {
+        "json": [],
+        "toon": []
+      },
+      "json": {
+        "armId": "terra-chair-r1-json",
+        "format": "json",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-chair-r1-scenario",
+            "briefId": "chair",
+            "promptSha256": "649604fc0516ec996206e20ac2bf47b2e0675495e64f2e7bde32dfacd4739c89"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "73580f72a90f2652b146470bc99ab30b1c09ba2cb930c96777ba949dc65be807",
+            "startRevision": 0,
+            "cameraSha256": "55650f51e5689032f21e039d3159269391dc9e64af374b2c16158cd1230f7159"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "json",
+            "observedFormat": "json",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "provider-step-finish",
+            "status": "observed",
+            "tokens": {
+              "inputTokens": 5000,
+              "outputTokens": 400,
+              "cacheReadTokens": 150,
+              "cacheWriteTokens": 30,
+              "reasoningTokens": 70,
+              "totalTokens": 5650,
+              "status": "observed",
+              "basis": "sum-of-complete-step-finish"
+            },
+            "cost": {
+              "status": "observed",
+              "usd": 0.018000000000000002,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "duration": {
+              "status": "observed",
+              "ms": 4100,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "steps": {
+              "total": 2,
+              "complete": 2,
+              "incomplete": 0,
+              "observedTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens",
+                "totalTokens"
+              ],
+              "missingTokenFields": []
+            },
+            "counterOverlap": {
+              "detected": true,
+              "fields": [
+                "total",
+                "input",
+                "output",
+                "cacheRead",
+                "cacheWrite",
+                "reasoning"
+              ],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [],
+            "protectedState": {
+              "status": "preserved",
+              "violations": []
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "59d8d67f28d1c25aaf5114659663d237c7108099475dec643a47fd5877604663"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "05c14b4de69b6de56e1a11222e7fa89358f5ff1d1d709c6770a7d92a52686915"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "f0bd4805240410f613801b2434700cc7cc23616967fdad4ee9ac935b75b06543"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.82,
+            "identityLeak": false
+          }
+        }
+      },
+      "toon": {
+        "armId": "terra-chair-r1-toon",
+        "format": "toon",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-chair-r1-scenario",
+            "briefId": "chair",
+            "promptSha256": "649604fc0516ec996206e20ac2bf47b2e0675495e64f2e7bde32dfacd4739c89"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "73580f72a90f2652b146470bc99ab30b1c09ba2cb930c96777ba949dc65be807",
+            "startRevision": 0,
+            "cameraSha256": "55650f51e5689032f21e039d3159269391dc9e64af374b2c16158cd1230f7159"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "toon",
+            "observedFormat": "toon",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "provider-step-finish",
+            "status": "observed",
+            "tokens": {
+              "inputTokens": 3200,
+              "outputTokens": 380,
+              "cacheReadTokens": 150,
+              "cacheWriteTokens": 30,
+              "reasoningTokens": 60,
+              "totalTokens": 3820,
+              "status": "observed",
+              "basis": "sum-of-complete-step-finish"
+            },
+            "cost": {
+              "status": "observed",
+              "usd": 0.011,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "duration": {
+              "status": "observed",
+              "ms": 4100,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "steps": {
+              "total": 2,
+              "complete": 2,
+              "incomplete": 0,
+              "observedTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens",
+                "totalTokens"
+              ],
+              "missingTokenFields": []
+            },
+            "counterOverlap": {
+              "detected": true,
+              "fields": [
+                "total",
+                "input",
+                "output",
+                "cacheRead",
+                "cacheWrite",
+                "reasoning"
+              ],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [],
+            "protectedState": {
+              "status": "preserved",
+              "violations": []
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "84353b8831c4dcb81a0cb8ee2a57e0add994e8b8490eac68087d7fb8046d3f50"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "6c737c94cbe0a4115f7d0e853a3b2de2dfc6fb1ba532482688cbddbebf1de837"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "a693b649fa190e12d52c0ade3c22895186f2fc1f9594e45c6b238fa94d851733"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.82,
+            "identityLeak": false
+          }
+        }
+      },
+      "deltas": {
+        "success": {
+          "status": "observed",
+          "json": 1,
+          "toon": 1,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "wrongIds": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "protectedViolations": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "matchedViews": {
+          "status": "observed",
+          "json": 3,
+          "toon": 3,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "taskFailures": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "retries": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "elapsedMs": {
+          "status": "observed",
+          "json": 4200,
+          "toon": 4200,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "inputTokens": {
+          "status": "observed",
+          "json": 5000,
+          "toon": 3200,
+          "delta": -1800,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "outputTokens": {
+          "status": "observed",
+          "json": 400,
+          "toon": 380,
+          "delta": -20,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "cacheReadTokens": {
+          "status": "observed",
+          "json": 150,
+          "toon": 150,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "cacheWriteTokens": {
+          "status": "observed",
+          "json": 30,
+          "toon": 30,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "reasoningTokens": {
+          "status": "observed",
+          "json": 70,
+          "toon": 60,
+          "delta": -10,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "totalTokens": {
+          "status": "observed",
+          "json": 5650,
+          "toon": 3820,
+          "delta": -1830,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "blindedScore": {
+          "status": "observed",
+          "json": 0.82,
+          "toon": 0.82,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "costPerSuccess": {
+          "status": "observed",
+          "json": 0.018000000000000002,
+          "toon": 0.011,
+          "delta": -0.007000000000000003,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        }
+      },
+      "matchedViews": {
+        "status": "complete",
+        "matched": 3,
+        "required": 3,
+        "views": {
+          "front": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "59d8d67f28d1c25aaf5114659663d237c7108099475dec643a47fd5877604663"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "84353b8831c4dcb81a0cb8ee2a57e0add994e8b8490eac68087d7fb8046d3f50"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "side": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "05c14b4de69b6de56e1a11222e7fa89358f5ff1d1d709c6770a7d92a52686915"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "6c737c94cbe0a4115f7d0e853a3b2de2dfc6fb1ba532482688cbddbebf1de837"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "three-quarter": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "f0bd4805240410f613801b2434700cc7cc23616967fdad4ee9ac935b75b06543"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "a693b649fa190e12d52c0ade3c22895186f2fc1f9594e45c6b238fa94d851733"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          }
+        },
+        "note": "Matched standardized review views; dimensions must match and hashes identify render artifacts without implying identical edits."
+      },
+      "evaluation": {
+        "eligibility": {
+          "status": "eligible",
+          "reasons": []
+        },
+        "directionalPreference": "toon",
+        "winner": null,
+        "claimStatus": "simulated-no-claim"
+      }
+    },
+    {
+      "pairId": "terra-mechanical-assembly-r1",
+      "modelId": "Terra",
+      "briefId": "mechanical-assembly",
+      "scenarioId": "terra-mechanical-assembly-r1-scenario",
+      "status": "comparable",
+      "comparable": true,
+      "missingData": [],
+      "mismatches": [],
+      "budgetViolations": {
+        "json": [],
+        "toon": []
+      },
+      "json": {
+        "armId": "terra-mechanical-assembly-r1-json",
+        "format": "json",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-mechanical-assembly-r1-scenario",
+            "briefId": "mechanical-assembly",
+            "promptSha256": "19c04cf14baa0355d6f7bcce9784cd08b26adf771c949254e5a1f380d052ecce"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "6b0bf51ed48a6be144b52544e31cb23adbf858844516d62229b9faf77c5a9ede",
+            "startRevision": 0,
+            "cameraSha256": "c03417aff77be887552b8249df5354045e7ccd87eae4243cbb4d04386f117970"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "json",
+            "observedFormat": "json",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "provider-step-finish",
+            "status": "observed",
+            "tokens": {
+              "inputTokens": 5000,
+              "outputTokens": 400,
+              "cacheReadTokens": 150,
+              "cacheWriteTokens": 30,
+              "reasoningTokens": 70,
+              "totalTokens": 5650,
+              "status": "observed",
+              "basis": "sum-of-complete-step-finish"
+            },
+            "cost": {
+              "status": "observed",
+              "usd": 0.018000000000000002,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "duration": {
+              "status": "observed",
+              "ms": 4100,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "steps": {
+              "total": 2,
+              "complete": 2,
+              "incomplete": 0,
+              "observedTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens",
+                "totalTokens"
+              ],
+              "missingTokenFields": []
+            },
+            "counterOverlap": {
+              "detected": true,
+              "fields": [
+                "total",
+                "input",
+                "output",
+                "cacheRead",
+                "cacheWrite",
+                "reasoning"
+              ],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [],
+            "protectedState": {
+              "status": "preserved",
+              "violations": []
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "a4629abd74abf005407035162ed420c8a28156ccea7cee8020271d0ed685169c"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "6155e963bce01f512f1e320f77d57970ca65a782bc34c25fe1f2a59fad4d8c1d"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "d9a82aab29af14537bb19ef7e62fe03b9087bf01fa39b24548cd94820dbf16d6"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.82,
+            "identityLeak": false
+          }
+        }
+      },
+      "toon": {
+        "armId": "terra-mechanical-assembly-r1-toon",
+        "format": "toon",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-mechanical-assembly-r1-scenario",
+            "briefId": "mechanical-assembly",
+            "promptSha256": "19c04cf14baa0355d6f7bcce9784cd08b26adf771c949254e5a1f380d052ecce"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "6b0bf51ed48a6be144b52544e31cb23adbf858844516d62229b9faf77c5a9ede",
+            "startRevision": 0,
+            "cameraSha256": "c03417aff77be887552b8249df5354045e7ccd87eae4243cbb4d04386f117970"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "toon",
+            "observedFormat": "toon",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "provider-step-finish",
+            "status": "observed",
+            "tokens": {
+              "inputTokens": 2800,
+              "outputTokens": 350,
+              "cacheReadTokens": 135,
+              "cacheWriteTokens": 30,
+              "reasoningTokens": 50,
+              "totalTokens": 3365,
+              "status": "observed",
+              "basis": "sum-of-complete-step-finish"
+            },
+            "cost": {
+              "status": "observed",
+              "usd": 0.009000000000000001,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "duration": {
+              "status": "observed",
+              "ms": 4100,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "steps": {
+              "total": 2,
+              "complete": 2,
+              "incomplete": 0,
+              "observedTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens",
+                "totalTokens"
+              ],
+              "missingTokenFields": []
+            },
+            "counterOverlap": {
+              "detected": true,
+              "fields": [
+                "total",
+                "input",
+                "output",
+                "cacheRead",
+                "cacheWrite",
+                "reasoning"
+              ],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [
+              "part-rivet-17"
+            ],
+            "protectedState": {
+              "status": "violated",
+              "violations": [
+                "normal-map-07"
+              ]
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "41f97e5205f2f59fafea3cbe9197d73f2b1c6bcb277f51cb5a5c99cc0b3c4b06"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "38e228ca9cf7b148b09943c8b44892fd9d01ce93564844f5faf74de038f94000"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "526d0e74b9a3670e07d5be0768282dae63e11649699861338ad719e01cbec332"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.7,
+            "identityLeak": false
+          }
+        }
+      },
+      "deltas": {
+        "success": {
+          "status": "observed",
+          "json": 1,
+          "toon": 1,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "wrongIds": {
+          "status": "observed",
+          "json": 0,
+          "toon": 1,
+          "delta": 1,
+          "outcome": "regression",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "protectedViolations": {
+          "status": "observed",
+          "json": 0,
+          "toon": 1,
+          "delta": 1,
+          "outcome": "regression",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "matchedViews": {
+          "status": "observed",
+          "json": 3,
+          "toon": 3,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "taskFailures": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "retries": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "elapsedMs": {
+          "status": "observed",
+          "json": 4200,
+          "toon": 4200,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "inputTokens": {
+          "status": "observed",
+          "json": 5000,
+          "toon": 2800,
+          "delta": -2200,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "outputTokens": {
+          "status": "observed",
+          "json": 400,
+          "toon": 350,
+          "delta": -50,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "cacheReadTokens": {
+          "status": "observed",
+          "json": 150,
+          "toon": 135,
+          "delta": -15,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "cacheWriteTokens": {
+          "status": "observed",
+          "json": 30,
+          "toon": 30,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "reasoningTokens": {
+          "status": "observed",
+          "json": 70,
+          "toon": 50,
+          "delta": -20,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "totalTokens": {
+          "status": "observed",
+          "json": 5650,
+          "toon": 3365,
+          "delta": -2285,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "blindedScore": {
+          "status": "observed",
+          "json": 0.82,
+          "toon": 0.7,
+          "delta": -0.12,
+          "outcome": "regression",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "costPerSuccess": {
+          "status": "observed",
+          "json": 0.018000000000000002,
+          "toon": 0.009000000000000001,
+          "delta": -0.009000000000000001,
+          "outcome": "improvement",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        }
+      },
+      "matchedViews": {
+        "status": "complete",
+        "matched": 3,
+        "required": 3,
+        "views": {
+          "front": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "a4629abd74abf005407035162ed420c8a28156ccea7cee8020271d0ed685169c"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "41f97e5205f2f59fafea3cbe9197d73f2b1c6bcb277f51cb5a5c99cc0b3c4b06"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "side": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "6155e963bce01f512f1e320f77d57970ca65a782bc34c25fe1f2a59fad4d8c1d"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "38e228ca9cf7b148b09943c8b44892fd9d01ce93564844f5faf74de038f94000"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "three-quarter": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "d9a82aab29af14537bb19ef7e62fe03b9087bf01fa39b24548cd94820dbf16d6"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "526d0e74b9a3670e07d5be0768282dae63e11649699861338ad719e01cbec332"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          }
+        },
+        "note": "Matched standardized review views; dimensions must match and hashes identify render artifacts without implying identical edits."
+      },
+      "evaluation": {
+        "eligibility": {
+          "status": "rejected",
+          "reasons": [
+            "wrong-ids",
+            "incorrect-edit",
+            "fidelity-failure",
+            "protected-state-violation",
+            "blinded-score-regression"
+          ]
+        },
+        "directionalPreference": null,
+        "winner": null,
+        "claimStatus": "invalid-pair-no-winner"
+      }
+    },
+    {
+      "pairId": "terra-lighthouse-r1",
+      "modelId": "Terra",
+      "briefId": "lighthouse",
+      "scenarioId": "terra-lighthouse-r1-scenario",
+      "status": "comparable",
+      "comparable": true,
+      "missingData": [
+        "toon:tokens:unavailable"
+      ],
+      "mismatches": [],
+      "budgetViolations": {
+        "json": [],
+        "toon": []
+      },
+      "json": {
+        "armId": "terra-lighthouse-r1-json",
+        "format": "json",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-lighthouse-r1-scenario",
+            "briefId": "lighthouse",
+            "promptSha256": "a83c06120e11a86640bdc90660b1bf903ebf3fe772a55f02a1243fc8ad77037c"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "e18311c7a593d1b6b2f22ee02707c33ab959f6fc829ae757b93793e081673167",
+            "startRevision": 0,
+            "cameraSha256": "0ccaa264f751ae19c24cd3752ab7242ae14b66d3219765baa2a1e6ae217a0450"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "json",
+            "observedFormat": "json",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "provider-step-finish",
+            "status": "observed",
+            "tokens": {
+              "inputTokens": 5000,
+              "outputTokens": 400,
+              "cacheReadTokens": 150,
+              "cacheWriteTokens": 30,
+              "reasoningTokens": 70,
+              "totalTokens": 5650,
+              "status": "observed",
+              "basis": "sum-of-complete-step-finish"
+            },
+            "cost": {
+              "status": "observed",
+              "usd": 0.018000000000000002,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "duration": {
+              "status": "observed",
+              "ms": 4100,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "steps": {
+              "total": 2,
+              "complete": 2,
+              "incomplete": 0,
+              "observedTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens",
+                "totalTokens"
+              ],
+              "missingTokenFields": []
+            },
+            "counterOverlap": {
+              "detected": true,
+              "fields": [
+                "total",
+                "input",
+                "output",
+                "cacheRead",
+                "cacheWrite",
+                "reasoning"
+              ],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [],
+            "protectedState": {
+              "status": "preserved",
+              "violations": []
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "d8a1044b84e355b4fe68cd2d4704331cb16615053ea696fa36ece85b588f996f"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "1073b79e4474b01a83e36145ba115db7a4641fa0cb2838df067bddfd3d52d78d"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "e29cc8a427c1685680f67d963c1a0334bc16e8a67f9e8ae1b876b75071ddffc6"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.82,
+            "identityLeak": false
+          }
+        }
+      },
+      "toon": {
+        "armId": "terra-lighthouse-r1-toon",
+        "format": "toon",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-lighthouse-r1-scenario",
+            "briefId": "lighthouse",
+            "promptSha256": "a83c06120e11a86640bdc90660b1bf903ebf3fe772a55f02a1243fc8ad77037c"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "e18311c7a593d1b6b2f22ee02707c33ab959f6fc829ae757b93793e081673167",
+            "startRevision": 0,
+            "cameraSha256": "0ccaa264f751ae19c24cd3752ab7242ae14b66d3219765baa2a1e6ae217a0450"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "toon",
+            "observedFormat": "toon",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "unavailable",
+            "status": "unavailable",
+            "tokens": {
+              "inputTokens": null,
+              "outputTokens": null,
+              "cacheReadTokens": null,
+              "cacheWriteTokens": null,
+              "reasoningTokens": null,
+              "totalTokens": null,
+              "status": "unavailable",
+              "basis": null
+            },
+            "cost": {
+              "status": "unavailable",
+              "usd": null,
+              "basis": null
+            },
+            "duration": {
+              "status": "unavailable",
+              "ms": null,
+              "basis": null
+            },
+            "steps": {
+              "total": 0,
+              "complete": 0,
+              "incomplete": 0,
+              "observedTokenFields": [],
+              "missingTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens"
+              ]
+            },
+            "counterOverlap": {
+              "detected": false,
+              "fields": [],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [],
+            "protectedState": {
+              "status": "preserved",
+              "violations": []
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "2a132745f2826eedb741a21b6cc9c6e6011cb7213f8671ace063afb7e53edd02"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "02c031d29cd7ffa1c67d6e7625de10566a5bedcd3752a9c7fe5f9ae021b891cc"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "1be47050fcbb7d0145f71c5790e58bffaa2c4c346db8e5a85fe15fb3aab43c4e"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.82,
+            "identityLeak": false
+          }
+        }
+      },
+      "deltas": {
+        "success": {
+          "status": "observed",
+          "json": 1,
+          "toon": 1,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "wrongIds": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "protectedViolations": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "matchedViews": {
+          "status": "observed",
+          "json": 3,
+          "toon": 3,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "taskFailures": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "retries": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "elapsedMs": {
+          "status": "observed",
+          "json": 4200,
+          "toon": 4200,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "inputTokens": {
+          "status": "unavailable",
+          "json": 5000,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "unavailable"
+        },
+        "outputTokens": {
+          "status": "unavailable",
+          "json": 400,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "unavailable"
+        },
+        "cacheReadTokens": {
+          "status": "unavailable",
+          "json": 150,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "unavailable"
+        },
+        "cacheWriteTokens": {
+          "status": "unavailable",
+          "json": 30,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "unavailable"
+        },
+        "reasoningTokens": {
+          "status": "unavailable",
+          "json": 70,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "unavailable"
+        },
+        "totalTokens": {
+          "status": "unavailable",
+          "json": 5650,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "unavailable"
+        },
+        "blindedScore": {
+          "status": "observed",
+          "json": 0.82,
+          "toon": 0.82,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "costPerSuccess": {
+          "status": "unavailable",
+          "json": 0.018000000000000002,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "unavailable"
+        }
+      },
+      "matchedViews": {
+        "status": "complete",
+        "matched": 3,
+        "required": 3,
+        "views": {
+          "front": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "d8a1044b84e355b4fe68cd2d4704331cb16615053ea696fa36ece85b588f996f"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "2a132745f2826eedb741a21b6cc9c6e6011cb7213f8671ace063afb7e53edd02"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "side": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "1073b79e4474b01a83e36145ba115db7a4641fa0cb2838df067bddfd3d52d78d"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "02c031d29cd7ffa1c67d6e7625de10566a5bedcd3752a9c7fe5f9ae021b891cc"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "three-quarter": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "e29cc8a427c1685680f67d963c1a0334bc16e8a67f9e8ae1b876b75071ddffc6"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "1be47050fcbb7d0145f71c5790e58bffaa2c4c346db8e5a85fe15fb3aab43c4e"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          }
+        },
+        "note": "Matched standardized review views; dimensions must match and hashes identify render artifacts without implying identical edits."
+      },
+      "evaluation": {
+        "eligibility": {
+          "status": "rejected",
+          "reasons": [
+            "input-tokens-unavailable",
+            "toon-usage-unavailable"
+          ]
+        },
+        "directionalPreference": null,
+        "winner": null,
+        "claimStatus": "invalid-pair-no-winner"
+      }
+    },
+    {
+      "pairId": "terra-vehicle-r1",
+      "modelId": "Terra",
+      "briefId": "vehicle",
+      "scenarioId": "terra-vehicle-r1-scenario",
+      "status": "comparable",
+      "comparable": true,
+      "missingData": [
+        "json:tokens:estimated",
+        "toon:tokens:partial"
+      ],
+      "mismatches": [],
+      "budgetViolations": {
+        "json": [],
+        "toon": []
+      },
+      "json": {
+        "armId": "terra-vehicle-r1-json",
+        "format": "json",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-vehicle-r1-scenario",
+            "briefId": "vehicle",
+            "promptSha256": "de934109d44b8c34f852c8bb27f4041af86664d460b2499ff2a74cc5714b4ca8"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "1cf3d67e0019ae13c51f0263bdae4823fb402b71d2125d12db464cc9fe53b69b",
+            "startRevision": 0,
+            "cameraSha256": "45042be12d5c2f3a6c05e6b25e03719b427a32e1503281a5181e26dcc136a7ea"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "json",
+            "observedFormat": "json",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "local-replay-estimate",
+            "status": "estimated",
+            "tokens": {
+              "inputTokens": 4800,
+              "outputTokens": 380,
+              "cacheReadTokens": 150,
+              "cacheWriteTokens": 30,
+              "reasoningTokens": 65,
+              "totalTokens": 5425,
+              "status": "estimated",
+              "basis": "replay-estimate"
+            },
+            "cost": {
+              "status": "estimated",
+              "usd": 0.016,
+              "basis": "replay-estimate"
+            },
+            "duration": {
+              "status": "estimated",
+              "ms": 9000,
+              "basis": "replay-estimate"
+            },
+            "steps": {
+              "total": 0,
+              "complete": 0,
+              "incomplete": 0,
+              "observedTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens",
+                "totalTokens"
+              ],
+              "missingTokenFields": []
+            },
+            "counterOverlap": {
+              "detected": false,
+              "fields": [],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [],
+            "protectedState": {
+              "status": "preserved",
+              "violations": []
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "03e3f7045e3530a75c405fd5e84cc1646f7c88f3fab3270f5bfc9168594cf588"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "c7ed179f3ec4dc8c8a20092e6aedabfdc64bc9d3f272bbdff8b21cb87b73e933"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "00b36ca8f1c5c6eaa4cec85f4862ee348e7613a37750b5d75ae8f9c5d78e3243"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.82,
+            "identityLeak": false
+          }
+        }
+      },
+      "toon": {
+        "armId": "terra-vehicle-r1-toon",
+        "format": "toon",
+        "status": "available",
+        "requestedModel": null,
+        "unavailable": null,
+        "run": {
+          "schemaVersion": 1,
+          "kind": "format-comparison-run",
+          "synthetic": true,
+          "profile": "compact",
+          "scenario": {
+            "id": "terra-vehicle-r1-scenario",
+            "briefId": "vehicle",
+            "promptSha256": "de934109d44b8c34f852c8bb27f4041af86664d460b2499ff2a74cc5714b4ca8"
+          },
+          "guidance": {
+            "id": "compact-core-guidance-v1",
+            "sha256": "20da78a7015fd9843a06b6f68660265598a24e4aa045829f0f8fdc4cde69ad88"
+          },
+          "model": {
+            "id": "Terra",
+            "version": "2026-12",
+            "provider": "opencode-go"
+          },
+          "host": {
+            "name": "opencode",
+            "version": "2.5.1",
+            "runtime": "node",
+            "runtimeVersion": "26.0.0",
+            "platform": "darwin",
+            "architecture": "arm64",
+            "osVersion": "27.2.1-simulated"
+          },
+          "helper": {
+            "serverName": "lowpoly-modler",
+            "serverVersion": "0.1.0",
+            "protocolVersion": "2025-11-25",
+            "profile": "debug",
+            "catalogProfile": "compact",
+            "buildId": "2222222222222222",
+            "catalogFingerprint": "4444444444444444",
+            "schemaFingerprint": "66b4e03533a5c658",
+            "binarySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "toolsListWireBytes": 42650,
+            "verified": true
+          },
+          "scene": {
+            "projectSha256": "1cf3d67e0019ae13c51f0263bdae4823fb402b71d2125d12db464cc9fe53b69b",
+            "startRevision": 0,
+            "cameraSha256": "45042be12d5c2f3a6c05e6b25e03719b427a32e1503281a5181e26dcc136a7ea"
+          },
+          "budget": {
+            "maxCalls": 8,
+            "maxWallMs": 60000,
+            "maxTokens": 20000,
+            "maxRequestBytes": 16000
+          },
+          "exposure": {
+            "requestedFormat": "toon",
+            "observedFormat": "toon",
+            "status": "observed",
+            "provenance": "local-model-sink",
+            "historyCopies": {
+              "status": "observed",
+              "firstContinuation": 1,
+              "subsequentTurn": 2,
+              "compaction": 0,
+              "total": 3
+            }
+          },
+          "usage": {
+            "provenance": "provider-step-finish",
+            "status": "partial",
+            "tokens": {
+              "inputTokens": null,
+              "outputTokens": null,
+              "cacheReadTokens": null,
+              "cacheWriteTokens": null,
+              "reasoningTokens": null,
+              "totalTokens": null,
+              "status": "partial",
+              "basis": "sum-of-complete-step-finish"
+            },
+            "cost": {
+              "status": "partial",
+              "usd": null,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "duration": {
+              "status": "partial",
+              "ms": null,
+              "basis": "sum-of-complete-step-finish"
+            },
+            "steps": {
+              "total": 2,
+              "complete": 1,
+              "incomplete": 1,
+              "observedTokenFields": [],
+              "missingTokenFields": [
+                "inputTokens",
+                "outputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "reasoningTokens"
+              ]
+            },
+            "counterOverlap": {
+              "detected": true,
+              "fields": [
+                "total",
+                "input",
+                "output",
+                "cacheRead",
+                "cacheWrite",
+                "reasoning"
+              ],
+              "policy": "explicit-total-kept-separate-never-summed-with-components"
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 120,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 20,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "baseRevision": 0,
+              "revision": 1,
+              "requestBytes": 200,
+              "responseBytes": 150,
+              "elapsedMs": 35,
+              "offsetMs": 80,
+              "errorCode": null,
+              "phase": "agent"
+            },
+            {
+              "seq": 2,
+              "tool": "render_scene",
+              "baseRevision": 1,
+              "revision": 1,
+              "requestBytes": 80,
+              "responseBytes": 320,
+              "elapsedMs": 60,
+              "offsetMs": 180,
+              "errorCode": null,
+              "phase": "agent"
+            }
+          ],
+          "eventSummary": {
+            "calls": 3,
+            "failures": 0,
+            "invalidCalls": 0,
+            "successes": 3,
+            "retries": 0,
+            "successfulRetries": 0,
+            "retryFailures": 0,
+            "completed": false,
+            "callsByTool": {
+              "apply_edits": 1,
+              "inspect_scene": 1,
+              "render_scene": 1
+            },
+            "failuresByErrorCode": {},
+            "requestBytes": 400,
+            "responseBytes": 1370,
+            "firstRenderMs": 180,
+            "deliveryMs": null,
+            "durationMs": 180,
+            "phases": {
+              "harness-setup": 0,
+              "agent": 3,
+              "evaluator": 0,
+              "manual": 0,
+              "unrecorded": 0
+            }
+          },
+          "task": {
+            "success": true,
+            "errorCode": null,
+            "elapsedMs": 4200,
+            "wrongIds": [],
+            "protectedState": {
+              "status": "preserved",
+              "violations": []
+            },
+            "views": {
+              "status": "complete",
+              "required": 3,
+              "matched": 3,
+              "items": {
+                "front": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "4e596f52737606cdb8522b266233b95b151e533e5e0211da4af2bb1700dee634"
+                },
+                "side": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "f6348b18446019501c6403d4667fc0816b364afd6e185d9e5fbbeef6ba49fe14"
+                },
+                "three-quarter": {
+                  "width": 512,
+                  "height": 512,
+                  "sha256": "6b708646f6f2a4af87fcca849e57bd5e495ce720ebf997a3961007a8618a1952"
+                }
+              }
+            }
+          },
+          "quality": {
+            "blinded": true,
+            "status": "observed",
+            "score": 0.82,
+            "identityLeak": false
+          }
+        }
+      },
+      "deltas": {
+        "success": {
+          "status": "observed",
+          "json": 1,
+          "toon": 1,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "wrongIds": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "protectedViolations": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "matchedViews": {
+          "status": "observed",
+          "json": 3,
+          "toon": 3,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "taskFailures": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "retries": {
+          "status": "observed",
+          "json": 0,
+          "toon": 0,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "elapsedMs": {
+          "status": "observed",
+          "json": 4200,
+          "toon": 4200,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "lower",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "inputTokens": {
+          "status": "partial",
+          "json": 4800,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "estimated",
+          "toonStatus": "partial"
+        },
+        "outputTokens": {
+          "status": "partial",
+          "json": 380,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "estimated",
+          "toonStatus": "partial"
+        },
+        "cacheReadTokens": {
+          "status": "partial",
+          "json": 150,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "estimated",
+          "toonStatus": "partial"
+        },
+        "cacheWriteTokens": {
+          "status": "partial",
+          "json": 30,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "estimated",
+          "toonStatus": "partial"
+        },
+        "reasoningTokens": {
+          "status": "partial",
+          "json": 65,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "estimated",
+          "toonStatus": "partial"
+        },
+        "totalTokens": {
+          "status": "partial",
+          "json": 5425,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "estimated",
+          "toonStatus": "partial"
+        },
+        "blindedScore": {
+          "status": "observed",
+          "json": 0.82,
+          "toon": 0.82,
+          "delta": 0,
+          "outcome": "unchanged",
+          "betterWhen": "higher",
+          "jsonStatus": "observed",
+          "toonStatus": "observed"
+        },
+        "costPerSuccess": {
+          "status": "partial",
+          "json": 0.016,
+          "toon": null,
+          "delta": null,
+          "outcome": null,
+          "betterWhen": "lower",
+          "jsonStatus": "estimated",
+          "toonStatus": "partial"
+        }
+      },
+      "matchedViews": {
+        "status": "complete",
+        "matched": 3,
+        "required": 3,
+        "views": {
+          "front": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "03e3f7045e3530a75c405fd5e84cc1646f7c88f3fab3270f5bfc9168594cf588"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "4e596f52737606cdb8522b266233b95b151e533e5e0211da4af2bb1700dee634"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "side": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "c7ed179f3ec4dc8c8a20092e6aedabfdc64bc9d3f272bbdff8b21cb87b73e933"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "f6348b18446019501c6403d4667fc0816b364afd6e185d9e5fbbeef6ba49fe14"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          },
+          "three-quarter": {
+            "json": {
+              "width": 512,
+              "height": 512,
+              "sha256": "00b36ca8f1c5c6eaa4cec85f4862ee348e7613a37750b5d75ae8f9c5d78e3243"
+            },
+            "toon": {
+              "width": 512,
+              "height": 512,
+              "sha256": "6b708646f6f2a4af87fcca849e57bd5e495ce720ebf997a3961007a8618a1952"
+            },
+            "status": "matched",
+            "dimensionsMatch": true,
+            "hashesMatch": false
+          }
+        },
+        "note": "Matched standardized review views; dimensions must match and hashes identify render artifacts without implying identical edits."
+      },
+      "evaluation": {
+        "eligibility": {
+          "status": "rejected",
+          "reasons": [
+            "input-tokens-estimated",
+            "input-tokens-partial",
+            "json-usage-estimated",
+            "toon-usage-partial"
+          ]
+        },
+        "directionalPreference": null,
+        "winner": null,
+        "claimStatus": "invalid-pair-no-winner"
+      }
+    }
+  ],
+  "missingData": [
+    "pair:terra-lighthouse-r1:toon:tokens:unavailable",
+    "pair:terra-vehicle-r1:json:tokens:estimated",
+    "pair:terra-vehicle-r1:toon:tokens:partial",
+    "real-model-runs:not-captured"
+  ],
+  "summary": {
+    "pairsTotal": 4,
+    "pairsComparable": 4,
+    "pairsRejected": 3,
+    "pairsNotComparable": 0,
+    "invalidPairs": 0,
+    "fidelityFailurePairs": 1,
+    "directionalPreferences": {
+      "json": 0,
+      "toon": 1,
+      "none": 3
+    },
+    "improvements": [
+      {
+        "pairId": "terra-chair-r1",
+        "modelId": "Terra",
+        "briefId": "chair",
+        "metric": "costPerSuccess",
+        "json": 0.018000000000000002,
+        "toon": 0.011,
+        "delta": -0.007000000000000003,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-chair-r1",
+        "modelId": "Terra",
+        "briefId": "chair",
+        "metric": "inputTokens",
+        "json": 5000,
+        "toon": 3200,
+        "delta": -1800,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-chair-r1",
+        "modelId": "Terra",
+        "briefId": "chair",
+        "metric": "outputTokens",
+        "json": 400,
+        "toon": 380,
+        "delta": -20,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-chair-r1",
+        "modelId": "Terra",
+        "briefId": "chair",
+        "metric": "reasoningTokens",
+        "json": 70,
+        "toon": 60,
+        "delta": -10,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-chair-r1",
+        "modelId": "Terra",
+        "briefId": "chair",
+        "metric": "totalTokens",
+        "json": 5650,
+        "toon": 3820,
+        "delta": -1830,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "cacheReadTokens",
+        "json": 150,
+        "toon": 135,
+        "delta": -15,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "costPerSuccess",
+        "json": 0.018000000000000002,
+        "toon": 0.009000000000000001,
+        "delta": -0.009000000000000001,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "inputTokens",
+        "json": 5000,
+        "toon": 2800,
+        "delta": -2200,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "outputTokens",
+        "json": 400,
+        "toon": 350,
+        "delta": -50,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "reasoningTokens",
+        "json": 70,
+        "toon": 50,
+        "delta": -20,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "totalTokens",
+        "json": 5650,
+        "toon": 3365,
+        "delta": -2285,
+        "betterWhen": "lower"
+      }
+    ],
+    "regressions": [
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "blindedScore",
+        "json": 0.82,
+        "toon": 0.7,
+        "delta": -0.12,
+        "betterWhen": "higher"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "protectedViolations",
+        "json": 0,
+        "toon": 1,
+        "delta": 1,
+        "betterWhen": "lower"
+      },
+      {
+        "pairId": "terra-mechanical-assembly-r1",
+        "modelId": "Terra",
+        "briefId": "mechanical-assembly",
+        "metric": "wrongIds",
+        "json": 0,
+        "toon": 1,
+        "delta": 1,
+        "betterWhen": "lower"
+      }
+    ],
+    "improvementCount": 11,
+    "regressionCount": 3,
+    "claimedWinner": null,
+    "claimPolicy": "Deltas list measured improvements and regressions only; simulated fixture runs and invalid or fidelity-failing pairs never produce a winner."
+  },
+  "sampleSize": {
+    "pairCount": 4,
+    "availableRuns": 8,
+    "unavailableArms": 0,
+    "comparablePairs": 4,
+    "repeatedSamplesPerCell": 1,
+    "note": "One paired JSON/TOON run per pair and scenario; repeated real trials are required before promotion."
+  }
+}

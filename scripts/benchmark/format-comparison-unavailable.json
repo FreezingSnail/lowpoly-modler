@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "kind": "format-comparison-paired-model-run",
+  "synthetic": false,
+  "attemptedRealCalls": 0,
+  "note": "Published unavailable format-comparison state. No real Terra model session was configured, so both arms are explicitly unavailable with attemptedRealCalls: 0 and no winner is claimed.",
+  "pairs": [
+    {
+      "pairId": "terra-chair-real-r1",
+      "arms": [
+        {
+          "armId": "terra-chair-real-r1-json",
+          "format": "json",
+          "status": "unavailable",
+          "requestedModel": "Terra",
+          "unavailable": {
+            "code": "model-access-unavailable",
+            "reason": "No verified real paired model session was available; no JSON arm result is claimed.",
+            "attemptedRealCalls": 0,
+            "claimedResult": null
+          }
+        },
+        {
+          "armId": "terra-chair-real-r1-toon",
+          "format": "toon",
+          "status": "unavailable",
+          "requestedModel": "Terra",
+          "unavailable": {
+            "code": "model-access-unavailable",
+            "reason": "No verified real paired model session was available; no TOON arm result is claimed.",
+            "attemptedRealCalls": 0,
+            "claimedResult": null
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "kind": "format-comparison-benchmark-report",
+  "reportKind": "paired-model-run",
+  "synthetic": false,
+  "simulated": false,
+  "fixtureId": null,
+  "source": null,
+  "note": "Published unavailable format-comparison state. No real Terra model session was configured, so both arms are explicitly unavailable with attemptedRealCalls: 0 and no winner is claimed.",
+  "evidenceStatus": "unavailable",
+  "fixedProfile": "compact",
+  "comparisonScope": {
+    "dimension": "result-view",
+    "arms": [
+      "json",
+      "toon"
+    ],
+    "fixed": [
+      "profile=compact",
+      "guidance",
+      "scenario/brief",
+      "model",
+      "host",
+      "helper",
+      "scene",
+      "budget"
+    ],
+    "note": "Only the model-facing result view and its observed exposure may differ within a pair."
+  },
+  "realModelCalls": {
+    "status": "unavailable",
+    "attemptedRealCalls": 0,
+    "synthetic": false,
+    "note": "No real model calls were captured; unavailable arms claim no result."
+  },
+  "claimedWinner": null,
+  "winnerClaim": {
+    "winner": null,
+    "status": "none-insufficient-or-invalid-evidence",
+    "policy": "Simulated fixture reports never claim a winner. Invalid, mismatched, budget-violating or fidelity-failing pairs cannot produce a winner."
+  },
+  "pairs": [
+    {
+      "pairId": "terra-chair-real-r1",
+      "modelId": null,
+      "briefId": null,
+      "scenarioId": null,
+      "status": "unavailable",
+      "comparable": false,
+      "missingData": [
+        "json-arm-unavailable:model-access-unavailable",
+        "toon-arm-unavailable:model-access-unavailable",
+        "not-comparable:unavailable"
+      ],
+      "mismatches": [],
+      "budgetViolations": {
+        "json": [],
+        "toon": []
+      },
+      "json": {
+        "armId": "terra-chair-real-r1-json",
+        "format": "json",
+        "status": "unavailable",
+        "requestedModel": "Terra",
+        "unavailable": {
+          "code": "model-access-unavailable",
+          "reason": "No verified real paired model session was available; no JSON arm result is claimed.",
+          "attemptedRealCalls": 0,
+          "claimedResult": null
+        },
+        "run": null
+      },
+      "toon": {
+        "armId": "terra-chair-real-r1-toon",
+        "format": "toon",
+        "status": "unavailable",
+        "requestedModel": "Terra",
+        "unavailable": {
+          "code": "model-access-unavailable",
+          "reason": "No verified real paired model session was available; no TOON arm result is claimed.",
+          "attemptedRealCalls": 0,
+          "claimedResult": null
+        },
+        "run": null
+      },
+      "deltas": null,
+      "matchedViews": null,
+      "evaluation": {
+        "eligibility": {
+          "status": "not-comparable",
+          "reasons": [
+            "unavailable"
+          ]
+        },
+        "directionalPreference": null,
+        "winner": null,
+        "claimStatus": "invalid-pair-no-winner"
+      }
+    }
+  ],
+  "missingData": [
+    "pair:terra-chair-real-r1:json-arm-unavailable:model-access-unavailable",
+    "pair:terra-chair-real-r1:toon-arm-unavailable:model-access-unavailable",
+    "pair:terra-chair-real-r1:not-comparable:unavailable"
+  ],
+  "summary": {
+    "pairsTotal": 1,
+    "pairsComparable": 0,
+    "pairsRejected": 0,
+    "pairsNotComparable": 1,
+    "invalidPairs": 1,
+    "fidelityFailurePairs": 0,
+    "directionalPreferences": {
+      "json": 0,
+      "toon": 0,
+      "none": 1
+    },
+    "improvements": [],
+    "regressions": [],
+    "improvementCount": 0,
+    "regressionCount": 0,
+    "claimedWinner": null,
+    "claimPolicy": "Deltas list measured improvements and regressions only; simulated fixture runs and invalid or fidelity-failing pairs never produce a winner."
+  },
+  "sampleSize": {
+    "pairCount": 1,
+    "availableRuns": 0,
+    "unavailableArms": 2,
+    "comparablePairs": 0,
+    "repeatedSamplesPerCell": 1,
+    "note": "One paired JSON/TOON run per pair and scenario; repeated real trials are required before promotion."
+  }
+}
