@@ -315,6 +315,175 @@ export function bevelEdgeControlState(options: {
   return { visible, disabled, hint }
 }
 
+/**
+ * Coalesced viewport frame invalidations. A frame runs only when a flag was
+ * invalidated; flags raised while a frame is executing are requeued for the
+ * following frame rather than dropped.
+ */
+export type ViewportOverlayFlag =
+  | 'render'
+  | 'pivot'
+  | 'shapeScene'
+  | 'overlay'
+  | 'hover'
+
+export interface FrameClock {
+  request(callback: () => void): number
+  cancel(handle: number): void
+}
+
+/**
+ * Own the one scheduled viewport frame. Invalidations accumulate until the
+ * clock fires; the flush receives the snapshot that was pending. Any
+ * invalidation emitted during the flush is scheduled on a new frame. Once
+ * disposed no callback runs, including a late clock callback.
+ */
+export class CoalescedFrameScheduler<Flag extends string> {
+  private readonly pending = new Set<Flag>()
+  private handle: number | null = null
+  private disposed = false
+  private readonly clock: FrameClock
+  private readonly flush: (flags: ReadonlySet<Flag>) => void
+
+  constructor(
+    clock: FrameClock,
+    flush: (flags: ReadonlySet<Flag>) => void,
+  ) {
+    this.clock = clock
+    this.flush = flush
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed
+  }
+
+  get hasScheduledFrame(): boolean {
+    return this.handle !== null
+  }
+
+  get pendingFlags(): ReadonlySet<Flag> {
+    return new Set(this.pending)
+  }
+
+  invalidate(...flags: readonly Flag[]): boolean {
+    if (this.disposed || flags.length === 0) {
+      return false
+    }
+    for (const flag of flags) {
+      this.pending.add(flag)
+    }
+    this.schedule()
+    return true
+  }
+
+  private schedule(): void {
+    if (this.disposed || this.handle !== null || this.pending.size === 0) {
+      return
+    }
+    this.handle = this.clock.request(() => {
+      this.run()
+    })
+  }
+
+  private run(): void {
+    this.handle = null
+    if (this.disposed || this.pending.size === 0) {
+      return
+    }
+    const flags = new Set(this.pending)
+    this.pending.clear()
+    this.flush(flags)
+    if (!this.disposed) {
+      this.schedule()
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return
+    }
+    this.disposed = true
+    if (this.handle !== null) {
+      this.clock.cancel(this.handle)
+      this.handle = null
+    }
+    this.pending.clear()
+  }
+}
+
+/** Pointer coordinates queued between frames for hover picking. */
+export interface HoverPointer {
+  clientX: number
+  clientY: number
+}
+
+/**
+ * Latest-only hover pointer queue. A newer pointer overwrites an unprocessed
+ * one so stale hover work is dropped; leave/drag/mode changes clear it.
+ */
+export class HoverPointerQueue<
+  T extends HoverPointer = HoverPointer,
+> {
+  private pending: T | null = null
+  private generation = 0
+
+  get hasPending(): boolean {
+    return this.pending !== null
+  }
+
+  get currentGeneration(): number {
+    return this.generation
+  }
+
+  /** Returns true when an earlier unprocessed payload was replaced. */
+  queue(payload: T): boolean {
+    const replaced = this.pending !== null
+    this.pending = payload
+    return replaced
+  }
+
+  take(): T | null {
+    const next = this.pending
+    this.pending = null
+    return next
+  }
+
+  clear(): void {
+    this.pending = null
+    this.generation += 1
+  }
+
+  isCurrent(generation: number): boolean {
+    return generation === this.generation
+  }
+}
+
+export interface PivotDisplayKeyInputs {
+  nodeId: string
+  viewportWidth: number
+  viewportHeight: number
+  proxyWorldPosition: { x: number; y: number; z: number }
+  cameraViewMatrix: readonly number[]
+  cameraProjectionMatrix: readonly number[]
+}
+
+/**
+ * Inputs that determine the `data-transform-pivot` screen position. Repeated
+ * frames with unchanged camera, viewport, proxy position and attachment reuse
+ * the computed value and skip the DOM write.
+ */
+export function pivotDisplayCacheKey(
+  inputs: PivotDisplayKeyInputs,
+): string {
+  return [
+    inputs.nodeId,
+    `${inputs.viewportWidth}x${inputs.viewportHeight}`,
+    `${inputs.proxyWorldPosition.x},${inputs.proxyWorldPosition.y},${inputs.proxyWorldPosition.z}`,
+    inputs.cameraViewMatrix.join(','),
+    inputs.cameraProjectionMatrix.join(','),
+  ].join('|')
+}
+
 export interface ShapeHoverConditions {
   shapeMode: boolean
   pointEditing: boolean

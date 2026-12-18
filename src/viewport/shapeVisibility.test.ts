@@ -11,11 +11,15 @@ import type { PoseOverrideMap } from '../scene/sceneMath'
 import { derivePartGeometry } from './meshGeometry'
 import { DocumentScene } from './sceneObjects'
 import {
+  CornerOcclusionCache,
   cornerDepthTolerance,
+  cornerVisibilityCacheKey,
   isDepthOccluded,
   isPointOccluded,
   OCCLUSION_ABSOLUTE_TOLERANCE,
   OCCLUSION_RELATIVE_TOLERANCE,
+  queryCornerOcclusion,
+  type PointOcclusionCounters,
 } from './shapeVisibility'
 
 const VIEWPORT = { viewportWidth: 800, viewportHeight: 800 }
@@ -101,6 +105,189 @@ describe('depth tolerance', () => {
     expect(isDepthOccluded(corner, Number.POSITIVE_INFINITY)).toBe(false)
     expect(isDepthOccluded(0, 1)).toBe(true)
     expect(isDepthOccluded(Number.NaN, 1)).toBe(true)
+  })
+})
+
+function cacheKey(
+  partId: string,
+  camera: THREE.Camera,
+  options: {
+    occluderVersion?: number
+    pointEditing?: boolean
+    viewportWidth?: number
+    viewportHeight?: number
+    pixelRatio?: number
+  } = {},
+): string {
+  return cornerVisibilityCacheKey({
+    partId,
+    occluderVersion: options.occluderVersion ?? 1,
+    pointEditing: options.pointEditing ?? true,
+    viewportWidth: options.viewportWidth ?? VIEWPORT.viewportWidth,
+    viewportHeight: options.viewportHeight ?? VIEWPORT.viewportHeight,
+    pixelRatio: options.pixelRatio ?? 1,
+    cameraViewMatrix: camera.matrixWorldInverse.elements,
+    cameraProjectionMatrix: camera.projectionMatrix.elements,
+  })
+}
+
+describe('corner visibility cache', () => {
+  it('counts rays, mixes visible and hidden corners, and reuses cached occlusion', () => {
+    const part = partWithMesh('cyl', createCylinderMesh({ idPrefix: 'cyl' }))
+    const object = meshObject(part)
+    const camera = cameraAt(
+      new THREE.Vector3(0, 5, 0),
+      new THREE.Vector3(0, 0, -1),
+    )
+    const cache = new CornerOcclusionCache()
+    const counters: PointOcclusionCounters = { samples: 0, intersections: 0 }
+    const raycaster = new THREE.Raycaster()
+    const evaluate = (key: string) => {
+      const cached = cache.get(key)
+      if (cached !== null) return { results: cached, reused: true }
+      const results = queryCornerOcclusion({
+        vertexIds: part.mesh.vertices.map((vertex) => vertex.id),
+        worldOf: (vertexId) => worldOf(part, vertexId),
+        camera,
+        raycaster,
+        objects: [object],
+        viewportWidth: VIEWPORT.viewportWidth,
+        viewportHeight: VIEWPORT.viewportHeight,
+        counters,
+      })
+      cache.set(key, results)
+      return { results, reused: false }
+    }
+
+    const key = cacheKey('cyl', camera)
+    const first = evaluate(key)
+    expect(first.reused).toBe(false)
+    expect(counters.samples).toBe(part.mesh.vertices.length * 5)
+    expect(counters.intersections).toBeGreaterThan(0)
+    const visibleTop = [...Array(8).keys()].filter(
+      (index) => first.results.get(`cyl-vertex-top-${index}`) === false,
+    )
+    const hiddenBottom = [...Array(8).keys()].filter(
+      (index) => first.results.get(`cyl-vertex-bottom-${index}`) === true,
+    )
+    expect(visibleTop).toHaveLength(8)
+    expect(hiddenBottom).toHaveLength(8)
+
+    const samplesAfterFirst = counters.samples
+    const second = evaluate(key)
+    expect(second.reused).toBe(true)
+    expect(second.results).toEqual(first.results)
+    expect(counters.samples).toBe(samplesAfterFirst)
+  })
+
+  it('keeps hidden screen corners out of ray work and counts only visible corners', () => {
+    const part = partWithMesh('box', createBoxMesh({ idPrefix: 'box' }))
+    const object = meshObject(part)
+    const camera = cameraAt(
+      new THREE.Vector3(0, 0, 5),
+      new THREE.Vector3(0, 1, 0),
+    )
+    const counters: PointOcclusionCounters = { samples: 0, intersections: 0 }
+    const results = queryCornerOcclusion({
+      vertexIds: part.mesh.vertices.map((vertex) => vertex.id),
+      worldOf: (vertexId) => worldOf(part, vertexId),
+      isVisible: (vertexId) => 'box-vertex-6' === vertexId,
+      camera,
+      raycaster: new THREE.Raycaster(),
+      objects: [object],
+      viewportWidth: VIEWPORT.viewportWidth,
+      viewportHeight: VIEWPORT.viewportHeight,
+      counters,
+    })
+    expect(counters.samples).toBe(5)
+    expect(results.get('box-vertex-6')).toBe(false)
+    expect(results.get('box-vertex-5')).toBe(false)
+  })
+
+  it('invalidates when an occluder moves, and on projection, resize and DPR changes', () => {
+    const part = partWithMesh('box', createBoxMesh({ idPrefix: 'box' }))
+    const object = meshObject(part)
+    const occluder = meshObject(
+      partWithMesh('occ', createBoxMesh({ idPrefix: 'occ' })),
+    )
+    const camera = cameraAt(
+      new THREE.Vector3(0, 0, 5),
+      new THREE.Vector3(0, 1, 0),
+    )
+    const cache = new CornerOcclusionCache()
+    const raycaster = new THREE.Raycaster()
+    const frontId = 'box-vertex-6'
+    const world = worldOf(part, frontId)
+    const evaluate = (key: string) => {
+      const cached = cache.get(key)
+      if (cached !== null) {
+        return {
+          results: cached,
+          reused: true,
+          counters: null as PointOcclusionCounters | null,
+        }
+      }
+      const counters: PointOcclusionCounters = {
+        samples: 0,
+        intersections: 0,
+      }
+      const results = queryCornerOcclusion({
+        vertexIds: [frontId],
+        worldOf: () => world.clone(),
+        camera,
+        raycaster,
+        objects: [object, occluder],
+        viewportWidth: VIEWPORT.viewportWidth,
+        viewportHeight: VIEWPORT.viewportHeight,
+        counters,
+      })
+      cache.set(key, results)
+      return { results, reused: false, counters }
+    }
+
+    const baseKey = cacheKey('box', camera, { occluderVersion: 1 })
+    const first = evaluate(baseKey)
+    expect(first.results.get(frontId)).toBe(false)
+
+    occluder.position.set(0.5, 0.5, 1.25)
+    occluder.updateMatrixWorld(true)
+    const movedKey = cacheKey('box', camera, { occluderVersion: 2 })
+    expect(movedKey).not.toBe(baseKey)
+    const moved = evaluate(movedKey)
+    expect(moved.reused).toBe(false)
+    expect(moved.results.get(frontId)).toBe(true)
+
+    // Projection changes alter the key and force a fresh evaluation.
+    const projectionKey = cacheKey('box', camera, {
+      occluderVersion: 2,
+    })
+    const originalProjection = camera.projectionMatrix.clone()
+    camera.zoom = 0.75
+    camera.updateProjectionMatrix()
+    expect(cacheKey('box', camera, { occluderVersion: 2 })).not.toBe(
+      projectionKey,
+    )
+    camera.projectionMatrix.copy(originalProjection)
+
+    // Resize and DPR are cache inputs too.
+    expect(
+      cacheKey('box', camera, { occluderVersion: 2, viewportWidth: 640 }),
+    ).not.toBe(cacheKey('box', camera, { occluderVersion: 2 }))
+    expect(
+      cacheKey('box', camera, { occluderVersion: 2, viewportHeight: 600 }),
+    ).not.toBe(cacheKey('box', camera, { occluderVersion: 2 }))
+    expect(
+      cacheKey('box', camera, { occluderVersion: 2, pixelRatio: 2 }),
+    ).not.toBe(cacheKey('box', camera, { occluderVersion: 2 }))
+
+    // Re-evaluating after a projection change casts fresh rays.
+    camera.zoom = 1.25
+    camera.updateProjectionMatrix()
+    const changed = evaluate(
+      cacheKey('box', camera, { occluderVersion: 2 }),
+    )
+    expect(changed.reused).toBe(false)
+    expect(changed.counters?.samples).toBe(5)
   })
 })
 

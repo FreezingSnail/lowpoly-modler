@@ -21,6 +21,14 @@ export const OCCLUSION_ABSOLUTE_TOLERANCE = 1e-4
 /** Radius in CSS pixels of the screen-space sample disc around a corner. */
 export const OCCLUSION_SAMPLE_RADIUS_PX = 2
 
+/** Optional deterministic work counters for tests and viewport diagnostics. */
+export interface PointOcclusionCounters {
+  /** One increment per sample ray cast around a corner (five by default). */
+  samples: number
+  /** Total raw intersections returned by the raycaster across samples. */
+  intersections: number
+}
+
 export interface PointOcclusionOptions {
   /** Viewport width in CSS pixels, used to convert the sample disc to NDC. */
   viewportWidth: number
@@ -28,6 +36,118 @@ export interface PointOcclusionOptions {
   viewportHeight: number
   /** Override the sample disc radius in CSS pixels. */
   sampleRadiusPx?: number
+  /** Optional work counters incremented as samples are cast. */
+  counters?: PointOcclusionCounters
+}
+
+/** Pure inputs that determine cached corner occlusion for one selected part. */
+export interface CornerVisibilityKeyInputs {
+  partId: string
+  /** Incremented whenever documents, poses, visibility or renderers change. */
+  occluderVersion: number
+  pointEditing: boolean
+  viewportWidth: number
+  viewportHeight: number
+  pixelRatio: number
+  cameraViewMatrix: readonly number[]
+  cameraProjectionMatrix: readonly number[]
+  sampleRadiusPx?: number
+}
+
+/**
+ * Stable cache key covering every input that can change corner visibility:
+ * selected part and occluder world/visibility generation, point mode, viewport
+ * CSS size and DPR, camera view/projection matrices and the sample radius.
+ * Selection styling (selected corner ids, hover face) is deliberately absent,
+ * so changing only styling reuses cached occlusion.
+ */
+export function cornerVisibilityCacheKey(
+  inputs: CornerVisibilityKeyInputs,
+): string {
+  const radius = inputs.sampleRadiusPx ?? OCCLUSION_SAMPLE_RADIUS_PX
+  return [
+    inputs.partId,
+    `v${inputs.occluderVersion}`,
+    inputs.pointEditing ? 'points' : 'faces',
+    `${inputs.viewportWidth}x${inputs.viewportHeight}@${inputs.pixelRatio}`,
+    `r${radius}`,
+    inputs.cameraViewMatrix.join(','),
+    inputs.cameraProjectionMatrix.join(','),
+  ].join('|')
+}
+
+/** Last-value cache for one selected part's corner occlusion map. */
+export class CornerOcclusionCache {
+  private key: string | null = null
+  private values: ReadonlyMap<string, boolean> = new Map()
+
+  get cachedKey(): string | null {
+    return this.key
+  }
+
+  get(key: string): ReadonlyMap<string, boolean> | null {
+    return this.key === key ? this.values : null
+  }
+
+  set(key: string, values: ReadonlyMap<string, boolean>): void {
+    this.key = key
+    this.values = new Map(values)
+  }
+
+  clear(): void {
+    this.key = null
+    this.values = new Map()
+  }
+}
+
+/** Inputs for evaluating each corner of a selected part against the scene. */
+export interface CornerOcclusionQuery {
+  vertexIds: readonly string[]
+  worldOf: (vertexId: string) => THREE.Vector3
+  /** Screen/projection visibility gate; hidden corners are never raycast. */
+  isVisible?: (vertexId: string, world: THREE.Vector3) => boolean
+  camera: THREE.Camera
+  raycaster: THREE.Raycaster
+  objects: readonly THREE.Object3D[]
+  viewportWidth: number
+  viewportHeight: number
+  sampleRadiusPx?: number
+  counters?: PointOcclusionCounters
+}
+
+/**
+ * Evaluate occlusion for each requested corner. Corners rejected by the
+ * visibility gate are recorded as not occluded (they are hidden separately)
+ * and cast no rays.
+ */
+export function queryCornerOcclusion(
+  query: CornerOcclusionQuery,
+): Map<string, boolean> {
+  const options: PointOcclusionOptions = {
+    viewportWidth: query.viewportWidth,
+    viewportHeight: query.viewportHeight,
+    ...(query.sampleRadiusPx === undefined
+      ? {}
+      : { sampleRadiusPx: query.sampleRadiusPx }),
+    ...(query.counters === undefined ? {} : { counters: query.counters }),
+  }
+  const results = new Map<string, boolean>()
+  for (const vertexId of query.vertexIds) {
+    const world = query.worldOf(vertexId)
+    const visible =
+      query.isVisible === undefined ? true : query.isVisible(vertexId, world)
+    const occluded =
+      visible &&
+      isPointOccluded(
+        world,
+        query.camera,
+        query.raycaster,
+        query.objects,
+        options,
+      )
+    results.set(vertexId, occluded)
+  }
+  return results
 }
 
 /** Depth tolerance for an occluder at the given absolute view depth. */
@@ -122,6 +242,8 @@ export function isPointOccluded(
 
   let nearestAny = Number.POSITIVE_INFINITY
   let sawHit = false
+  const targets = [...objects]
+  const counters = options.counters
 
   try {
     for (const [dx, dy] of offsets) {
@@ -130,9 +252,17 @@ export function isPointOccluded(
         projected.y - (dy * 2) / viewportHeight,
       )
       raycaster.setFromCamera(ndc, camera)
+      if (counters !== undefined) {
+        counters.samples += 1
+      }
+
+      const hits = raycaster.intersectObjects(targets, false)
+      if (counters !== undefined) {
+        counters.intersections += hits.length
+      }
 
       let nearest = Number.POSITIVE_INFINITY
-      for (const hit of raycaster.intersectObjects([...objects], false)) {
+      for (const hit of hits) {
         if (hit.point === undefined) {
           continue
         }

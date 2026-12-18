@@ -27,17 +27,23 @@ import { createServer } from 'vite'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-5sr.5')
+const A2_OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.2')
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PORT = Number(process.env.LOWPOLY_VIEWPORT_SYNC_PORT ?? 4205)
 const DEBUG_PORT = Number(process.env.LOWPOLY_VIEWPORT_SYNC_DEBUG_PORT ?? 9365)
-const PROFILE = path.join(OUT, 'chrome-profile')
+const PROFILE = path.join(
+  OUT,
+  process.env.LOWPOLY_VIEWPORT_SYNC_PROFILE ?? `chrome-profile-${process.pid}`,
+)
 const PART_COUNT = 60
 const SELECTION_CHANGES = 100
 const ALLOW_SYNC = process.env.VIEWPORT_SYNC_ALLOW_SYNC === '1'
 
 mkdirSync(OUT, { recursive: true })
+mkdirSync(A2_OUT, { recursive: true })
+mkdirSync(PROFILE, { recursive: true })
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const percentile = (sorted, p) =>
@@ -167,6 +173,126 @@ const clickText = (text) =>
     return true
   })()`)
 
+async function waitFrames(count = 3) {
+  return evaluate(`new Promise((resolve) => {
+    let remaining = ${count}
+    const step = () => {
+      remaining -= 1
+      if (remaining <= 0) resolve(true)
+      else requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
+  })`)
+}
+
+const overlayStats = () =>
+  evaluate(`window.__lowpolyL5j1ViewportDebug?.overlayStats?.() ?? null`)
+const resetOverlayStats = () =>
+  evaluate(`window.__lowpolyL5j1ViewportDebug?.resetOverlayStats?.() ?? false`)
+const resetPaintTrace = () =>
+  evaluate(`window.__lowpolyL5j1ViewportDebug?.resetPaintTrace?.() ?? false`)
+const paintTrace = () =>
+  evaluate(`window.__lowpolyL5j1ViewportDebug?.paintTrace?.() ?? []`)
+const cameraState = () =>
+  evaluate(`window.__lowpolyViewportCamera8kv?.getCameraState?.() ?? null`)
+
+const cornerSnapshot = () =>
+  evaluate(`(() => {
+    const overlay = document.querySelector('.shape-overlay')
+    const corners = [...document.querySelectorAll('.shape-overlay .shape-corner')].map((element) => ({
+      vertexId: element.dataset.vertexId ?? '',
+      display: element.style.display ?? '',
+      occluded: element.dataset.occluded === 'true',
+      left: element.style.left ?? '',
+      top: element.style.top ?? '',
+      position: element.dataset.position ?? '',
+      selected: element.dataset.selected === 'true',
+      tabIndex: element.tabIndex,
+    }))
+    const visible = corners.filter((corner) => corner.display === 'block')
+    const hidden = corners.filter((corner) => corner.display === 'none')
+    return {
+      display: overlay?.style.display ?? null,
+      cornerCount: corners.length,
+      visibleCount: visible.length,
+      hiddenCount: hidden.length,
+      occludedCount: corners.filter((corner) => corner.occluded).length,
+      occludedIds: corners.filter((corner) => corner.occluded).map((corner) => corner.vertexId),
+      visibleTargets: visible.map((corner) => ({
+        vertexId: corner.vertexId,
+        left: corner.left,
+        top: corner.top,
+      })),
+      corners,
+    }
+  })()`)
+
+const canvasRect = () =>
+  evaluate(`(() => {
+    const rect = document.querySelector('.viewport-host canvas')?.getBoundingClientRect()
+    return rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null
+  })()`)
+
+async function mouseDrag(start, end, button = 'middle', buttons = 4) {
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: start.x,
+    y: start.y,
+    button,
+    buttons,
+    clickCount: 1,
+  })
+  const steps = 6
+  for (let step = 1; step <= steps; step += 1) {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: start.x + ((end.x - start.x) * step) / steps,
+      y: start.y + ((end.y - start.y) * step) / steps,
+      button,
+      buttons,
+    })
+    await sleep(12)
+  }
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: end.x,
+    y: end.y,
+    button,
+    buttons: 0,
+    clickCount: 1,
+  })
+}
+
+async function observeIdle(ms) {
+  await evaluate(`(() => {
+    const host = document.querySelector('.viewport-host')
+    const overlay = document.querySelector('.shape-overlay')
+    window.__a2Idle = { transformPivotWrites: 0, overlayMutations: 0 }
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'attributes' && record.attributeName === 'data-transform-pivot') {
+          window.__a2Idle.transformPivotWrites += 1
+        } else {
+          window.__a2Idle.overlayMutations += 1
+        }
+      }
+    })
+    if (host) observer.observe(host, { attributes: true, attributeFilter: ['data-transform-pivot'] })
+    if (overlay) observer.observe(overlay, { attributes: true, childList: true, subtree: true })
+    window.__a2IdleObserver = observer
+    return true
+  })()`)
+  await resetOverlayStats()
+  await sleep(ms)
+  const stats = await overlayStats()
+  const mutations = await evaluate(`(() => {
+    window.__a2IdleObserver?.disconnect()
+    window.__a2IdleObserver = null
+    return window.__a2Idle ?? null
+  })()`)
+  return { stats, mutations }
+}
+
 async function addBoxes(count) {
   const added = await evaluate(`(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -274,6 +400,10 @@ async function main() {
   })
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${PORT}/` })
   await waitFor(`document.querySelector('.app') !== null`, 'app load')
+  await waitFor(
+    `typeof window.lowpolyEditorApi?.execute === 'function'`,
+    'live editor API',
+  )
   await sleep(500)
 
   await addBoxes(PART_COUNT)
@@ -378,6 +508,702 @@ async function main() {
   evidence.checks.noDocumentSyncForHover =
     evidence.totalDelta.documentSync === evidence.selectionDelta.documentSync
 
+  // ------------------------------------------------------------------
+  // A2: coalesced overlay/pivot invalidation, idle work and hover/paint order.
+  // ------------------------------------------------------------------
+  const movePart = async (partId, position) => {
+    const result = await evaluate(`window.lowpolyEditorApi.execute({
+      dslVersion: 1,
+      baseRevision: window.lowpolyEditorApi.inspect().revision,
+      commands: [{
+        type: 'transform-part',
+        partId: ${JSON.stringify(partId)},
+        position: ${JSON.stringify(position)},
+      }],
+    })`)
+    if (result?.ok !== true) {
+      throw new Error(`transform-part failed (${partId}): ${JSON.stringify(result)}`)
+    }
+    return result
+  }
+  const check = (name, condition, detail) => {
+    evidence.checks[name] = Boolean(condition)
+    evidence.details[name] = { pass: Boolean(condition), detail }
+    if (!condition) console.error(`CHECK FAILED ${name}`, JSON.stringify(detail))
+  }
+  evidence.details = {}
+  evidence.phases = {}
+
+  await waitFor(
+    `typeof window.__lowpolyL5j1ViewportDebug?.overlayStats === 'function'`,
+    'overlay diagnostics hook',
+  )
+
+  const targetId = ids[0]
+  const occluderId = ids[1]
+  // Park a neighbour far from the target so the first occlusion baseline is
+  // the target box alone (front corners visible, back corners hidden).
+  await movePart(occluderId, { x: 80, y: 0, z: 80 })
+
+  if (!(await click('[data-tool="shape"]'))) throw new Error('Shape tool missing')
+  await waitFor(
+    `document.querySelector('.app')?.dataset.editorMode === 'shape'`,
+    'shape mode for edit points',
+  )
+  if (!(await click(`[data-part-id="${targetId}"]`))) {
+    throw new Error(`target part row missing: ${targetId}`)
+  }
+  await waitForOutline(targetId, 'target selection')
+  if (!(await clickText('Frame Selection'))) {
+    throw new Error('Frame Selection button missing')
+  }
+  await waitFrames(4)
+  await sleep(140)
+  if (!(await click('[data-edit-points]'))) {
+    throw new Error('Edit Points button missing')
+  }
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.shapePointEditing === 'true'`,
+    'edit points active',
+  )
+  await waitFrames(4)
+  await sleep(140)
+
+  const editBaseline = await cornerSnapshot()
+  check(
+    'editPointsMixedVisibleAndHiddenCorners',
+    editBaseline.display === 'block' &&
+      editBaseline.visibleCount > 0 &&
+      editBaseline.hiddenCount > 0 &&
+      editBaseline.occludedCount > 0 &&
+      editBaseline.cornerCount > 0,
+    editBaseline,
+  )
+  check(
+    'editPointsTargetsMatchVertices',
+    editBaseline.corners.every(
+      (corner) =>
+        corner.vertexId !== '' &&
+        corner.position !== '' &&
+        borderTargetsFinite(corner),
+    ),
+    editBaseline.visibleTargets,
+  )
+  function borderTargetsFinite(corner) {
+    return (
+      Number.isFinite(Number.parseFloat(corner.left)) &&
+      Number.isFinite(Number.parseFloat(corner.top)) &&
+      (corner.display === 'block' ? corner.tabIndex === 0 : corner.tabIndex === -1)
+    )
+  }
+
+  const editIdle = await observeIdle(2000)
+  const editIdleStats = editIdle.stats ?? {}
+  evidence.phases.editPointsIdle = {
+    baseline: editBaseline,
+    stats: editIdleStats,
+    mutations: editIdle.mutations,
+  }
+  check(
+    'idleEditPointsZeroRaysAndWrites',
+    editIdleStats.scheduledFrames === 0 &&
+      editIdleStats.frameCount === 0 &&
+      editIdleStats.cornerVisibilityEvaluations === 0 &&
+      editIdleStats.cornerVisibilityRays === 0 &&
+      editIdleStats.cornerVisibilityIntersections === 0 &&
+      editIdleStats.pivotComputations === 0 &&
+      editIdleStats.pivotWrites === 0 &&
+      editIdleStats.shapeSceneRebuilds === 0 &&
+      editIdleStats.overlayLayouts === 0 &&
+      editIdleStats.hoverPointersProcessed === 0 &&
+      editIdle.mutations?.transformPivotWrites === 0 &&
+      editIdle.mutations?.overlayMutations === 0,
+    { stats: editIdleStats, mutations: editIdle.mutations },
+  )
+
+  // Resize: CSS viewport change must refresh corner targets on the next frame.
+  await resetOverlayStats()
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 820,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await waitFrames(4)
+  await sleep(160)
+  const resizedSnapshot = await cornerSnapshot()
+  const resizeStats = await overlayStats()
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await waitFrames(4)
+  await sleep(160)
+  const restoredResizeSnapshot = await cornerSnapshot()
+  evidence.phases.resize = {
+    before: editBaseline,
+    resized: resizedSnapshot,
+    restored: restoredResizeSnapshot,
+    stats: resizeStats,
+  }
+  check(
+    'resizeRefreshesCornerTargets',
+    JSON.stringify(resizedSnapshot.visibleTargets) !==
+      JSON.stringify(editBaseline.visibleTargets) &&
+      resizeStats.cornerVisibilityEvaluations > 0 &&
+      resizeStats.cornerVisibilityRays > 0 &&
+      restoredResizeSnapshot.occludedIds.join(',') ===
+        editBaseline.occludedIds.join(',') &&
+      restoredResizeSnapshot.visibleCount === editBaseline.visibleCount,
+    { stats: resizeStats, resized: resizedSnapshot.visibleTargets },
+  )
+
+  // Projection switch (orthographic Top -> restored 3D) must recompute occlusion.
+  const preProjectionCamera = await cameraState()
+  const preProjectionSnapshot = await cornerSnapshot()
+  await resetOverlayStats()
+  if (!(await click('[data-camera-view="top"]'))) {
+    throw new Error('Top camera view button missing')
+  }
+  await waitFrames(4)
+  await sleep(140)
+  const topSnapshot = await cornerSnapshot()
+  const projectionStats = await overlayStats()
+  if (!(await click('[data-camera-view="3d"]'))) {
+    throw new Error('3D camera view button missing')
+  }
+  await waitFrames(4)
+  await sleep(140)
+  const restoredProjectionCamera = await cameraState()
+  const restoredProjectionSnapshot = await cornerSnapshot()
+  evidence.phases.projection = {
+    before: preProjectionSnapshot,
+    top: topSnapshot,
+    restored: restoredProjectionSnapshot,
+    stats: projectionStats,
+  }
+  check(
+    'projectionChangeRefreshesCorners',
+    JSON.stringify(topSnapshot.visibleTargets) !==
+      JSON.stringify(preProjectionSnapshot.visibleTargets) &&
+      projectionStats.cornerVisibilityEvaluations > 0 &&
+      projectionStats.cornerVisibilityRays > 0 &&
+      restoredProjectionSnapshot.occludedIds.join(',') ===
+        preProjectionSnapshot.occludedIds.join(',') &&
+      JSON.stringify(restoredProjectionCamera) ===
+        JSON.stringify(preProjectionCamera),
+    { stats: projectionStats, top: topSnapshot.visibleTargets },
+  )
+
+  // Orbit: camera change refreshes visible corner targets, then settles idle.
+  const preOrbitCamera = await cameraState()
+  const preOrbitSnapshot = await cornerSnapshot()
+  await resetOverlayStats()
+  const viewportRect = await canvasRect()
+  if (viewportRect === null) throw new Error('viewport canvas missing for orbit')
+  await mouseDrag(
+    {
+      x: viewportRect.left + viewportRect.width * 0.5,
+      y: viewportRect.top + viewportRect.height * 0.5,
+    },
+    {
+      x: viewportRect.left + viewportRect.width * 0.5 + 64,
+      y: viewportRect.top + viewportRect.height * 0.5 + 22,
+    },
+    'middle',
+    4,
+  )
+  await waitFrames(4)
+  await sleep(140)
+  const orbitStats = await overlayStats()
+  const postOrbitCamera = await cameraState()
+  const postOrbitSnapshot = await cornerSnapshot()
+  const orbitIdle = await observeIdle(2000)
+  evidence.phases.orbit = {
+    before: preOrbitSnapshot,
+    after: postOrbitSnapshot,
+    cameraBefore: preOrbitCamera,
+    cameraAfter: postOrbitCamera,
+    stats: orbitStats,
+    idle: orbitIdle,
+  }
+  check(
+    'orbitRefreshesCornerOcclusion',
+    JSON.stringify(postOrbitCamera) !== JSON.stringify(preOrbitCamera) &&
+      JSON.stringify(postOrbitSnapshot.visibleTargets) !==
+        JSON.stringify(preOrbitSnapshot.visibleTargets) &&
+      orbitStats.cornerVisibilityEvaluations > 0 &&
+      orbitStats.cornerVisibilityRays > 0,
+    { stats: orbitStats, cameraBefore: preOrbitCamera, cameraAfter: postOrbitCamera },
+  )
+  check(
+    'idleAfterOrbitZeroWork',
+    orbitIdle.stats?.scheduledFrames === 0 &&
+      orbitIdle.stats?.frameCount === 0 &&
+      orbitIdle.stats?.cornerVisibilityRays === 0 &&
+      orbitIdle.stats?.pivotWrites === 0 &&
+      orbitIdle.mutations?.transformPivotWrites === 0 &&
+      orbitIdle.mutations?.overlayMutations === 0,
+    orbitIdle,
+  )
+
+  // Moving occluder: move a neighbour in front of the selected part, then
+  // hide it through the normal row toggle and verify the baseline returns.
+  const occluderBaseline = await cornerSnapshot()
+  const targetPosition = await evaluate(`(() => {
+    const part = window.lowpolyEditorApi.inspect().parts.find(
+      (candidate) => candidate.id === ${JSON.stringify(targetId)},
+    )
+    return part?.position ?? null
+  })()`)
+  if (targetPosition === null) throw new Error('target position unavailable')
+  const occlusionCamera = await cameraState()
+  const dx = occlusionCamera.position.x - targetPosition.x
+  const dy = occlusionCamera.position.y - targetPosition.y
+  const dz = occlusionCamera.position.z - targetPosition.z
+  const distance = Math.hypot(dx, dy, dz) || 1
+  const occluderPosition = {
+    x: targetPosition.x + (dx / distance) * 0.75,
+    y: targetPosition.y + (dy / distance) * 0.75,
+    z: targetPosition.z + (dz / distance) * 0.75,
+  }
+  await resetOverlayStats()
+  await movePart(occluderId, occluderPosition)
+  await waitFrames(4)
+  await sleep(160)
+  const movedOccluderSnapshot = await cornerSnapshot()
+  const movedOccluderStats = await overlayStats()
+  if (
+    !(await click(`[data-part-toggle-hidden="${occluderId}"]`))
+  ) {
+    throw new Error(`occluder hide toggle missing: ${occluderId}`)
+  }
+  await waitFrames(4)
+  await sleep(160)
+  const hiddenOccluderSnapshot = await cornerSnapshot()
+  evidence.phases.occluder = {
+    baseline: occluderBaseline,
+    moved: movedOccluderSnapshot,
+    hidden: hiddenOccluderSnapshot,
+    stats: movedOccluderStats,
+    occluderPosition,
+  }
+  check(
+    'movingOccluderRefreshesCorners',
+    movedOccluderStats.cornerVisibilityEvaluations > 0 &&
+      movedOccluderStats.cornerVisibilityRays > 0 &&
+      (movedOccluderSnapshot.occludedIds.join(',') !==
+        occluderBaseline.occludedIds.join(',') ||
+        movedOccluderSnapshot.visibleCount !== occluderBaseline.visibleCount),
+    {
+      before: occluderBaseline.occludedIds,
+      after: movedOccluderSnapshot.occludedIds,
+      stats: movedOccluderStats,
+    },
+  )
+  check(
+    'hidingOccluderRestoresVisibility',
+    hiddenOccluderSnapshot.occludedIds.join(',') ===
+      occluderBaseline.occludedIds.join(',') &&
+      hiddenOccluderSnapshot.visibleCount === occluderBaseline.visibleCount &&
+      JSON.stringify(hiddenOccluderSnapshot.visibleTargets) ===
+        JSON.stringify(occluderBaseline.visibleTargets),
+    {
+      baseline: occluderBaseline.occludedIds,
+      hidden: hiddenOccluderSnapshot.occludedIds,
+    },
+  )
+
+  // Mode switch: overlay DOM must disappear by the scheduled frame and paint
+  // input stays synchronous/lossless in order; cancel abandons the gesture.
+  await resetOverlayStats()
+  if (!(await click('[data-tool="paint"]'))) throw new Error('Paint tool missing')
+  await waitFor(
+    `document.querySelector('.app')?.dataset.editorMode === 'paint'`,
+    'paint mode',
+  )
+  await waitFrames(3)
+  await sleep(100)
+  const paintEntrySnapshot = await cornerSnapshot()
+  const paintEntryStats = await overlayStats()
+  await waitFor(
+    `window.lowpolyEditorApi.inspect().selection.partIds.includes(${JSON.stringify(targetId)})`,
+    'paint target selection',
+  )
+  if (!(await clickText('Frame Selection'))) {
+    throw new Error('Frame Selection button missing in paint mode')
+  }
+  await waitFrames(3)
+  await sleep(120)
+  if (!(await click('[data-paint-tool="pencil"]'))) {
+    throw new Error('Pencil paint tool missing')
+  }
+  const paintRect = await canvasRect()
+  if (paintRect === null) throw new Error('viewport canvas missing for paint')
+  const paintStart = {
+    x: paintRect.left + paintRect.width * 0.5,
+    y: paintRect.top + paintRect.height * 0.5,
+  }
+  const paintMoves = [0, 1, 2, 3, 4, 5].map((step) => ({
+    x: paintStart.x + step * 2,
+    y: paintStart.y + (step % 2),
+  }))
+  await resetPaintTrace()
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: paintStart.x,
+    y: paintStart.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  })
+  await sleep(30)
+  for (const move of paintMoves) {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: move.x,
+      y: move.y,
+      button: 'left',
+      buttons: 1,
+    })
+    await sleep(15)
+  }
+  await sleep(50)
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: paintMoves.at(-1).x,
+    y: paintMoves.at(-1).y,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  })
+  await waitFrames(2)
+  await sleep(80)
+  const strokeTrace = await paintTrace()
+  const traceSamples = strokeTrace.filter((entry) => entry.kind === 'sample')
+  const strokeOrderOk =
+    strokeTrace[0]?.kind === 'start' &&
+    strokeTrace[0]?.faceId !== undefined &&
+    strokeTrace.at(-1)?.kind === 'end' &&
+    traceSamples.length === paintMoves.length &&
+    traceSamples.every(
+      (entry, index) =>
+        entry.sampled === true &&
+        entry.clientX === paintMoves[index].x &&
+        entry.clientY === paintMoves[index].y &&
+        entry.pointerId === strokeTrace[0].pointerId,
+    ) &&
+    strokeTrace.every(
+      (entry, index) =>
+        index === 0 || entry.sequence > strokeTrace[index - 1].sequence,
+    )
+  const committedRevision = await evaluate(
+    `window.lowpolyEditorApi.inspect().revision`,
+  )
+
+  // Pointer cancel on an active stroke: previewed samples are abandoned and a
+  // trailing release cannot commit or append samples.
+  await resetPaintTrace()
+  const cancelBeforeRevision = await evaluate(
+    `window.lowpolyEditorApi.inspect().revision`,
+  )
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: paintStart.x,
+    y: paintStart.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  })
+  await sleep(30)
+  for (const move of paintMoves.slice(0, 3)) {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: move.x,
+      y: move.y,
+      button: 'left',
+      buttons: 1,
+    })
+    await sleep(15)
+  }
+  await sleep(60)
+  const midCancelTrace = await paintTrace()
+  const cancelPointerId =
+    midCancelTrace.find((entry) => entry.kind === 'start')?.pointerId ?? 1
+  await evaluate(
+    `window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: ${cancelPointerId}, bubbles: true }))`,
+  )
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: paintMoves[2].x,
+    y: paintMoves[2].y,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  })
+  await waitFrames(2)
+  await sleep(80)
+  const cancelTrace = await paintTrace()
+  const cancelBeforeRevisionAfter = await evaluate(
+    `window.lowpolyEditorApi.inspect().revision`,
+  )
+  evidence.phases.paint = {
+    entry: { stats: paintEntryStats, snapshot: paintEntrySnapshot },
+    stroke: { trace: strokeTrace, committedRevision },
+    cancel: {
+      trace: cancelTrace,
+      cancelBeforeRevision,
+      cancelBeforeRevisionAfter,
+      committedRevision,
+    },
+  }
+  check(
+    'modeSwitchHidesOverlayByFrame',
+    paintEntrySnapshot.display === 'none' &&
+      paintEntrySnapshot.cornerCount === 0 &&
+      paintEntryStats.overlayLayouts > 0,
+    { snapshot: paintEntrySnapshot, stats: paintEntryStats },
+  )
+  check('paintSamplesSynchronousInOrder', strokeOrderOk, {
+    trace: strokeTrace,
+    dispatched: paintMoves,
+  })
+  check(
+    'paintCancelAbandonsWithoutTrailingSample',
+    cancelTrace[0]?.kind === 'start' &&
+      cancelTrace.at(-1)?.kind === 'cancel' &&
+      cancelTrace.filter((entry) => entry.kind === 'end').length === 0 &&
+      cancelBeforeRevisionAfter === cancelBeforeRevision,
+    {
+      trace: cancelTrace,
+      cancelBeforeRevision,
+      cancelBeforeRevisionAfter,
+      committedRevision,
+    },
+  )
+
+  // Leave: a pending hover pointer queued then left before the frame must be
+  // dropped without invoking hover picking.
+  if (!(await click('[data-tool="shape"]'))) throw new Error('Shape tool missing')
+  await waitFor(
+    `document.querySelector('.app')?.dataset.editorMode === 'shape'`,
+    'shape mode for hover leave',
+  )
+  const shapePointEditing = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.shapePointEditing ?? ''`,
+  )
+  if (shapePointEditing === 'true') {
+    if (!(await click('[data-edit-points]'))) {
+      throw new Error('Edit Points button missing to leave points')
+    }
+    await waitFor(
+      `document.querySelector('.viewport-host')?.dataset.shapePointEditing === 'false'`,
+      'shape faces mode',
+    )
+  }
+  await waitFrames(3)
+  await sleep(100)
+  const hoverRect = await canvasRect()
+  if (hoverRect === null) throw new Error('viewport canvas missing for hover')
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: hoverRect.left + hoverRect.width * 0.5,
+    y: hoverRect.top + hoverRect.height * 0.5,
+    button: 'none',
+    buttons: 0,
+  })
+  await waitFrames(2)
+  await sleep(60)
+  const hoverAfterMoveStats = await overlayStats()
+  await resetOverlayStats()
+  await evaluate(`(() => {
+    const canvas = document.querySelector('.viewport-host canvas')
+    if (!canvas) return false
+    const rect = canvas.getBoundingClientRect()
+    const clientX = rect.left + rect.width * 0.5 + 12
+    const clientY = rect.top + rect.height * 0.5 + 6
+    canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX, clientY, pointerId: 7 }))
+    canvas.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false, pointerId: 7 }))
+    return true
+  })()`)
+  await waitFrames(2)
+  await sleep(80)
+  const hoverLeaveStats = await overlayStats()
+  const hoveredAfterLeave = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.hoveredPartId ?? ''`,
+  )
+  evidence.phases.leave = {
+    afterMove: hoverAfterMoveStats,
+    afterLeave: hoverLeaveStats,
+    hoveredAfterLeave,
+  }
+  check(
+    'hoverPointerCoalescedAndLeaveDropsPending',
+    hoverAfterMoveStats.hoverPointersProcessed >= 1 &&
+      hoverLeaveStats.hoverPointersProcessed === 0 &&
+      hoverLeaveStats.hoverPointersDropped >= 1 &&
+      hoveredAfterLeave === '',
+    {
+      afterMove: hoverAfterMoveStats,
+      afterLeave: hoverLeaveStats,
+      hoveredAfterLeave,
+    },
+  )
+
+  // Object Move pivot: attached gizmo pivot must settle to zero pivot DOM
+  // writes, then refresh exactly on camera orbit.
+  if (!(await click('[data-tool="object"]'))) {
+    throw new Error('Object tool missing')
+  }
+  await waitFor(
+    `document.querySelector('.app')?.dataset.editorMode === 'object'`,
+    'object mode',
+  )
+  if (!(await click(`[data-part-id="${targetId}"]`))) {
+    throw new Error('target part row missing in object mode')
+  }
+  await waitForOutline(targetId, 'object target selection')
+  if (!(await clickText('Move'))) throw new Error('Move tool missing')
+  await waitFrames(4)
+  await waitFor(
+    `(document.querySelector('.viewport-host')?.dataset.transformPivot ?? '') !== ''`,
+    'transform pivot attached',
+  )
+  await sleep(120)
+  const pivotBeforeIdle = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.transformPivot ?? ''`,
+  )
+  const objectIdle = await observeIdle(2000)
+  const objectIdleStats = objectIdle.stats ?? {}
+  await resetOverlayStats()
+  const objectOrbitRect = await canvasRect()
+  if (objectOrbitRect === null) throw new Error('viewport canvas missing for pivot orbit')
+  // Right-drag pans, which moves the attached pivot in screen space (an orbit
+  // around the framed target keeps a centred pivot fixed at the same pixel).
+  await mouseDrag(
+    {
+      x: objectOrbitRect.left + objectOrbitRect.width * 0.5,
+      y: objectOrbitRect.top + objectOrbitRect.height * 0.5,
+    },
+    {
+      x: objectOrbitRect.left + objectOrbitRect.width * 0.5 + 56,
+      y: objectOrbitRect.top + objectOrbitRect.height * 0.5 + 18,
+    },
+    'right',
+    2,
+  )
+  await waitFrames(3)
+  await sleep(120)
+  const objectOrbitStats = await overlayStats()
+  const pivotAfterOrbit = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.transformPivot ?? ''`,
+  )
+  evidence.phases.objectPivot = {
+    beforeIdle: pivotBeforeIdle,
+    idle: { stats: objectIdleStats, mutations: objectIdle.mutations },
+    afterOrbit: pivotAfterOrbit,
+    orbitStats: objectOrbitStats,
+  }
+  check(
+    'idleObjectPivotZeroWrites',
+    pivotBeforeIdle !== '' &&
+      objectIdleStats.scheduledFrames === 0 &&
+      objectIdleStats.frameCount === 0 &&
+      objectIdleStats.pivotComputations === 0 &&
+      objectIdleStats.pivotWrites === 0 &&
+      objectIdleStats.cornerVisibilityRays === 0 &&
+      objectIdleStats.overlayLayouts === 0 &&
+      objectIdle.mutations?.transformPivotWrites === 0 &&
+      objectIdle.mutations?.overlayMutations === 0,
+    { pivotBeforeIdle, idle: objectIdle },
+  )
+  check(
+    'pivotRefreshesOnCameraChange',
+    pivotAfterOrbit !== pivotBeforeIdle &&
+      objectOrbitStats.pivotComputations > 0 &&
+      objectOrbitStats.pivotWrites > 0,
+    {
+      before: pivotBeforeIdle,
+      after: pivotAfterOrbit,
+      stats: objectOrbitStats,
+    },
+  )
+
+  // Renderer recreation (antialias toggle) rebuilds overlay state and casts
+  // fresh corner rays, then stays quiet.
+  if (!(await click('[data-tool="shape"]'))) throw new Error('Shape tool missing')
+  await waitFor(
+    `document.querySelector('.app')?.dataset.editorMode === 'shape'`,
+    'shape mode before antialias',
+  )
+  if (!(await click(`[data-part-id="${targetId}"]`))) {
+    throw new Error('target part row missing before antialias')
+  }
+  await waitForOutline(targetId, 'antialias target selection')
+  if (!(await clickText('Frame Selection'))) {
+    throw new Error('Frame Selection button missing before antialias')
+  }
+  await waitFrames(3)
+  await sleep(100)
+  const antialiasPointEditing = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.shapePointEditing ?? ''`,
+  )
+  if (antialiasPointEditing !== 'true') {
+    if (!(await click('[data-edit-points]'))) {
+      throw new Error('Edit Points button missing before antialias')
+    }
+    await waitFor(
+      `document.querySelector('.viewport-host')?.dataset.shapePointEditing === 'true'`,
+      'edit points before antialias',
+    )
+  }
+  await waitFrames(3)
+  await sleep(120)
+  const beforeAntialias = await cornerSnapshot()
+  await evaluate(`(() => {
+    window.__a2OldCanvas = document.querySelector('.viewport-host canvas')
+    window.__lowpolyL5j1ViewportDebug?.resetOverlayStats?.()
+    return window.__a2OldCanvas !== null
+  })()`)
+  if (!(await click('[data-antialias-toggle]'))) {
+    throw new Error('Antialias toggle missing')
+  }
+  await waitFor(
+    `document.querySelector('.viewport-host canvas') !== window.__a2OldCanvas`,
+    'renderer recreated after antialias toggle',
+  )
+  await waitFor(
+    `typeof window.__lowpolyL5j1ViewportDebug?.overlayStats === 'function'`,
+    'overlay diagnostics after renderer recreation',
+  )
+  await waitFrames(4)
+  await sleep(160)
+  const afterAntialias = await cornerSnapshot()
+  const antialiasStats = await overlayStats()
+  evidence.phases.antialias = {
+    before: beforeAntialias,
+    after: afterAntialias,
+    stats: antialiasStats,
+  }
+  check(
+    'rendererRecreationRefreshesCorners',
+    antialiasStats.cornerVisibilityEvaluations > 0 &&
+      antialiasStats.cornerVisibilityRays > 0 &&
+      afterAntialias.display === 'block' &&
+      afterAntialias.visibleCount === beforeAntialias.visibleCount &&
+      afterAntialias.occludedIds.join(',') ===
+        beforeAntialias.occludedIds.join(',') &&
+      JSON.stringify(afterAntialias.visibleTargets) ===
+        JSON.stringify(beforeAntialias.visibleTargets),
+    {
+      stats: antialiasStats,
+      before: beforeAntialias.visibleTargets,
+      after: afterAntialias.visibleTargets,
+    },
+  )
+
   evidence.finishedAt = new Date().toISOString()
   evidence.ok =
     Object.values(evidence.checks).every(Boolean) ||
@@ -389,6 +1215,10 @@ async function main() {
     path.join(OUT, 'viewport-sync-flow.json'),
     JSON.stringify(evidence, null, 2),
   )
+  writeFileSync(
+    path.join(A2_OUT, 'viewport-sync-flow.json'),
+    JSON.stringify(evidence, null, 2),
+  )
   console.log(JSON.stringify({
     checks: evidence.checks,
     before: evidence.before,
@@ -396,6 +1226,14 @@ async function main() {
     totalDelta: evidence.totalDelta,
     interactionMs: evidence.interactionMs,
     hoverHits: evidence.hoverHits,
+    a2: {
+      editPointsIdle: evidence.phases?.editPointsIdle,
+      orbit: evidence.phases?.orbit?.stats,
+      occluder: evidence.phases?.occluder?.stats,
+      paint: evidence.phases?.paint?.stroke?.trace?.length ?? null,
+      objectPivotIdle: evidence.phases?.objectPivot?.idle,
+      antialias: evidence.phases?.antialias?.stats,
+    },
     ok: evidence.ok,
   }, null, 2))
   if (!evidence.ok) {
@@ -412,6 +1250,10 @@ try {
   try {
     writeFileSync(
       path.join(OUT, 'viewport-sync-flow.json'),
+      JSON.stringify(evidence, null, 2),
+    )
+    writeFileSync(
+      path.join(A2_OUT, 'viewport-sync-flow.json'),
       JSON.stringify(evidence, null, 2),
     )
   } catch {}
