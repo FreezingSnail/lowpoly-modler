@@ -913,6 +913,20 @@ Narrow-phase comparisons use an absolute epsilon. Very large or very small
 scenes may need a scale-relative tolerance in a later revision. The query is
 read-only and never changes revision, selection, viewport or Undo history.
 
+For dense returned pair rows, the narrow phase lazily builds conservative
+per-triangle bounds for the two parts and rejects triangle pairs whose
+bounds cannot overlap before running the exact test. Bounds are expanded for
+the same tolerances used by the exact predicate (including unnormalized
+plane-distance tolerance and large-coordinate rounding), and exact tests
+still run in stable triangle source order. Results — row order, `status`,
+`triangleIntersections`, first `point` witness and `penetration` — are
+identical to exhaustive triangle pair enumeration, and the bounds live only
+for the current query (never cached across queries or project generations).
+Small or unpruned pairs still take the direct exhaustive path. Diagnostic
+narrow-phase test and bounds counters are available to internal TypeScript
+callers via `IntersectionInspectionStats` and are not part of the MCP
+response.
+
 ### shared-rig
 
 ```json

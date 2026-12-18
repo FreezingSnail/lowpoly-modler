@@ -17,6 +17,15 @@
  * case is a dense later page: reaching it still counts every qualifying
  * pair before it, which is O(total qualifying pairs) for last pages.
  *
+ * Narrow phase (A15): returned rows still evaluate exact triangle pairs in
+ * stable source order. Dense pairs lazily build conservative per-triangle
+ * bounds on the per-query WorldPart and skip exact tests whose expanded
+ * bounds cannot overlap. The expansion covers the exact predicate's
+ * tolerances (including the unnormalized plane test and large-coordinate
+ * rounding), so status, triangle count, first witness point and penetration
+ * stay identical to exhaustive enumeration. Bounds are never cached across
+ * queries or project generations.
+ *
  * Numerical note: the narrow phase uses an absolute epsilon (`TRIANGLE_EPS`)
  * for plane, barycentric and edge parameters. Scene-scale geometry far outside
  * unit dimensions may need a caller-visible tolerance in a later revision.
@@ -46,6 +55,16 @@ import { buildGroupLookup } from '../scene/sceneMath'
 /** Absolute narrow-phase tolerance in world units. */
 const TRIANGLE_EPS = 1e-7
 
+/**
+ * Triangle pairs at or below this product run the direct nested exact loop.
+ * Above it, lazy conservative per-triangle bounds prune exact tests while
+ * preserving source order, hit counts and the first witness point.
+ */
+const TRIANGLE_PAIR_PRUNE_THRESHOLD = 32
+
+/** Float64 stride for one conservative triangle bounds record. */
+const TRIANGLE_BOUNDS_STRIDE = 7
+
 interface Aabb {
   min: Vec3
   max: Vec3
@@ -62,6 +81,7 @@ interface WorldPart {
   matrix: THREE.Matrix4
   bounds: Aabb
   triangles: WorldTriangle[] | null
+  triangleBounds: Float64Array | null
 }
 
 interface PairRow {
@@ -103,7 +123,7 @@ function worldPart(
     expandBounds(bounds, { x: point.x, y: point.y, z: point.z })
   }
 
-  return { part, matrix, bounds, triangles: null }
+  return { part, matrix, bounds, triangles: null, triangleBounds: null }
 }
 
 function trianglesFor(node: WorldPart): WorldTriangle[] {
@@ -153,6 +173,103 @@ function trianglesFor(node: WorldPart): WorldTriangle[] {
 
   node.triangles = triangles
   return triangles
+}
+
+/**
+ * Lazy conservative bounds for every triangle of one part. The margin covers
+ * the absolute narrow-phase tolerances, including the fact that the plane
+ * distance test compares against an unnormalized triangle normal (so small
+ * triangles have a larger world-space plane tolerance), parametric
+ * barycentric/edge tolerance scaled by triangle edge length, and floating
+ * point rounding at large world coordinates. It is built per query on the
+ * ephemeral WorldPart and never retained across queries or generations.
+ */
+function triangleBoundsFor(
+  node: WorldPart,
+  stats?: IntersectionInspectionStats,
+): Float64Array {
+  if (node.triangleBounds !== null) {
+    return node.triangleBounds
+  }
+  const triangles = trianglesFor(node)
+  const bounds = new Float64Array(triangles.length * TRIANGLE_BOUNDS_STRIDE)
+  for (let index = 0; index < triangles.length; index += 1) {
+    const triangle = triangles[index]
+    const { a, b, c } = triangle
+    const offset = index * TRIANGLE_BOUNDS_STRIDE
+    bounds[offset] = Math.min(a.x, b.x, c.x)
+    bounds[offset + 1] = Math.min(a.y, b.y, c.y)
+    bounds[offset + 2] = Math.min(a.z, b.z, c.z)
+    bounds[offset + 3] = Math.max(a.x, b.x, c.x)
+    bounds[offset + 4] = Math.max(a.y, b.y, c.y)
+    bounds[offset + 5] = Math.max(a.z, b.z, c.z)
+
+    const edgeAB = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z)
+    const edgeBC = Math.hypot(c.x - b.x, c.y - b.y, c.z - b.z)
+    const edgeCA = Math.hypot(a.x - c.x, a.y - c.y, a.z - c.z)
+    const maxEdge = Math.max(edgeAB, edgeBC, edgeCA)
+    const maxCoordinate = Math.max(
+      Math.abs(a.x),
+      Math.abs(a.y),
+      Math.abs(a.z),
+      Math.abs(b.x),
+      Math.abs(b.y),
+      Math.abs(b.z),
+      Math.abs(c.x),
+      Math.abs(c.y),
+      Math.abs(c.z),
+    )
+
+    const e1x = b.x - a.x
+    const e1y = b.y - a.y
+    const e1z = b.z - a.z
+    const e2x = c.x - a.x
+    const e2y = c.y - a.y
+    const e2z = c.z - a.z
+    const nx = e1y * e2z - e1z * e2y
+    const ny = e1z * e2x - e1x * e2z
+    const nz = e1x * e2y - e1y * e2x
+    const normalLength = Math.hypot(nx, ny, nz)
+    const planeTolerance =
+      normalLength > 0
+        ? (8 * TRIANGLE_EPS) / normalLength
+        : Number.POSITIVE_INFINITY
+    // The coplanar fallback can accept triangles whose unnormalized plane
+    // distance is within TRIANGLE_EPS, which is planeTolerance in world
+    // units; the factor covers dominant-axis projection and roundoff.
+    const parameterTolerance = TRIANGLE_EPS * 8 * (maxEdge + 1)
+    const roundingTolerance = 64 * Number.EPSILON * maxCoordinate
+    bounds[offset + 6] =
+      planeTolerance + parameterTolerance + roundingTolerance
+  }
+  node.triangleBounds = bounds
+  if (stats !== undefined) {
+    stats.triangleBoundsBuilds = (stats.triangleBoundsBuilds ?? 0) + 1
+    stats.triangleBoundsEntries =
+      (stats.triangleBoundsEntries ?? 0) + triangles.length
+  }
+  return bounds
+}
+
+function triangleBoundsOverlap(
+  first: Float64Array,
+  firstOffset: number,
+  second: Float64Array,
+  secondOffset: number,
+): boolean {
+  const tolerance = first[firstOffset + 6] + second[secondOffset + 6]
+  if (!(tolerance >= 0)) {
+    // Infinity or an unexpected NaN margin stays conservative (never prune).
+    return true
+  }
+  return (
+    first[firstOffset] <= second[secondOffset + 3] + tolerance &&
+    second[secondOffset] <= first[firstOffset + 3] + tolerance &&
+    first[firstOffset + 1] <= second[secondOffset + 4] + tolerance &&
+    second[secondOffset + 1] <= first[firstOffset + 4] + tolerance &&
+    first[firstOffset + 2] <= second[secondOffset + 5] + tolerance &&
+    second[secondOffset + 2] <= first[firstOffset + 5] + tolerance
+  )
 }
 
 function boundsOverlap(a: Aabb, b: Aabb): boolean {
@@ -472,21 +589,77 @@ function intersectPair(
   first: WorldPart,
   second: WorldPart,
   penetrationCandidate: SceneInspectionPenetration,
+  stats?: IntersectionInspectionStats,
 ): SceneInspectionIntersection {
+  const firstTriangles = trianglesFor(first)
+  const secondTriangles = trianglesFor(second)
   let count = 0
   let point: Vec3 | null = null
+  let triangleTests = 0
+  let boundsChecks = 0
+  let boundsRejections = 0
 
-  for (const firstTriangle of trianglesFor(first)) {
-    for (const secondTriangle of trianglesFor(second)) {
-      const hit = triangleIntersectionPoint(firstTriangle, secondTriangle)
-      if (hit === null) {
-        continue
-      }
-      count += 1
-      if (point === null) {
-        point = { x: hit.x, y: hit.y, z: hit.z }
+  if (
+    firstTriangles.length * secondTriangles.length <=
+    TRIANGLE_PAIR_PRUNE_THRESHOLD
+  ) {
+    for (const firstTriangle of firstTriangles) {
+      for (const secondTriangle of secondTriangles) {
+        triangleTests += 1
+        const hit = triangleIntersectionPoint(firstTriangle, secondTriangle)
+        if (hit === null) {
+          continue
+        }
+        count += 1
+        if (point === null) {
+          point = { x: hit.x, y: hit.y, z: hit.z }
+        }
       }
     }
+  } else {
+    const firstBounds = triangleBoundsFor(first, stats)
+    const secondBounds = triangleBoundsFor(second, stats)
+    for (let firstIndex = 0; firstIndex < firstTriangles.length; firstIndex += 1) {
+      const firstOffset = firstIndex * TRIANGLE_BOUNDS_STRIDE
+      for (
+        let secondIndex = 0;
+        secondIndex < secondTriangles.length;
+        secondIndex += 1
+      ) {
+        boundsChecks += 1
+        if (
+          !triangleBoundsOverlap(
+            firstBounds,
+            firstOffset,
+            secondBounds,
+            secondIndex * TRIANGLE_BOUNDS_STRIDE,
+          )
+        ) {
+          boundsRejections += 1
+          continue
+        }
+        triangleTests += 1
+        const hit = triangleIntersectionPoint(
+          firstTriangles[firstIndex],
+          secondTriangles[secondIndex],
+        )
+        if (hit === null) {
+          continue
+        }
+        count += 1
+        if (point === null) {
+          point = { x: hit.x, y: hit.y, z: hit.z }
+        }
+      }
+    }
+  }
+
+  if (stats !== undefined) {
+    stats.triangleTests = (stats.triangleTests ?? 0) + triangleTests
+    stats.triangleBoundsChecks =
+      (stats.triangleBoundsChecks ?? 0) + boundsChecks
+    stats.triangleBoundsRejections =
+      (stats.triangleBoundsRejections ?? 0) + boundsRejections
   }
 
   return {
@@ -519,7 +692,14 @@ function requireCursorRevision(
  * bounds-tested after scope pruning, `skippedPairs` counts qualifying
  * pairs before the requested page that were counted without retaining
  * them or computing penetration, and `peakRetainedRows` is the largest
- * number of page rows held at once (at most one page).
+ * number of page rows held at once (at most one page). Narrow-phase
+ * counters only cover returned page rows: `triangleTests` counts exact
+ * triangle/triangle tests, `triangleBoundsChecks` counts conservative
+ * triangle-pair bounds checks, `triangleBoundsRejections` counts exact
+ * tests pruned by those bounds, and `triangleBoundsBuilds` /
+ * `triangleBoundsEntries` count lazy per-part bounds arrays and their
+ * total triangles built during this query. Bounds are never retained
+ * across queries or project generations.
  */
 export interface IntersectionInspectionStats {
   pairTests: number
@@ -527,6 +707,11 @@ export interface IntersectionInspectionStats {
   skippedPairs: number
   penetrationComputations: number
   peakRetainedRows: number
+  triangleTests: number
+  triangleBoundsChecks: number
+  triangleBoundsRejections: number
+  triangleBoundsBuilds: number
+  triangleBoundsEntries: number
 }
 
 /**
@@ -654,7 +839,12 @@ export function inspectIntersections(
   }
 
   const items = rows.map((row) =>
-    intersectPair(worlds[row.first], worlds[row.second], row.penetration),
+    intersectPair(
+      worlds[row.first],
+      worlds[row.second],
+      row.penetration,
+      stats,
+    ),
   )
   const nextOffset = offset + items.length
 

@@ -2379,6 +2379,8 @@ page returns the face's owning part and either `texture: null` or
 page returns unique `partIds` pairs in document order with `status`
 (`intersecting` or `aabb-only`), `triangleIntersections`, a representative
 world `point` or `null`, and a least-penetration `{ axis, depth }` candidate.
+Narrow-phase triangle bounds pruning is internal and per query; paged rows,
+counts, witness points, penetration and cursors match exhaustive enumeration.
 A part-topology page returns `{ kind, revision, partId, element, items,
 nextCursor }` for one exact stored part: `vertices` rows carry
 `{ vertexId, position }` in mesh order (part-local positions), `edges` rows

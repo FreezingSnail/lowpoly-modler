@@ -171,4 +171,98 @@ describeOrSkip('on-demand intersection feedback', () => {
     expect((await feedbackState()).pairCount).toBe(1)
     expect((await inspect()).revision).toBe(before.revision)
   })
+
+  it('pages a dense selected scope without mutating the scene', async () => {
+    const start = await inspect()
+    const boxCount = 22
+    const batch = await browser.execute(
+      ({ baseRevision, count }) => {
+        return window.lowpolyEditorApi.execute({
+          dslVersion: 1,
+          baseRevision,
+          label: 'dense selected intersection scope',
+          commands: Array.from({ length: count }, (_, index) => ({
+            type: 'add-part',
+            primitive: 'box',
+            name: `Overlap Box ${index}`,
+            position: { x: 0, y: 0, z: 0 },
+          })),
+        })
+      },
+      { baseRevision: start.revision, count: boxCount },
+    )
+    expect(batch.ok).toBe(true)
+    await waitFor(
+      async () => (await inspect()).parts.length >= boxCount + 2,
+      { label: 'dense overlap boxes' },
+    )
+    const before = await inspect()
+    const ids = before.parts
+      .filter((part) => part.name.startsWith('Overlap Box '))
+      .map((part) => part.id)
+    expect(ids).toHaveLength(boxCount)
+
+    const paged = await browser.execute(
+      ({ selectedIds, selectedFirst }) => {
+        const walk = (nodeIds) => {
+          const query = { kind: 'intersections', nodeIds }
+          const pages = []
+          let cursor
+          for (let guard = 0; guard < 10; guard += 1) {
+            const page = window.lowpolyEditorApi.inspectDetails({
+              ...query,
+              ...(cursor === undefined ? {} : { cursor }),
+            })
+            pages.push({
+              count: page.items.length,
+              nextCursor: page.nextCursor,
+              pairIds: page.items.map((item) => item.pairId),
+              statuses: page.items.map((item) => item.status),
+              triangleCounts: page.items.map(
+                (item) => item.triangleIntersections,
+              ),
+            })
+            if (page.nextCursor === null) break
+            cursor = page.nextCursor
+          }
+          return pages
+        }
+        return {
+          dense: walk(selectedIds),
+          single: walk([selectedFirst]),
+          revision: window.lowpolyEditorApi.inspect().revision,
+        }
+      },
+      { selectedIds: ids, selectedFirst: ids[0] },
+    )
+
+    // 22 overlapping boxes -> 231 unique selected pairs, four pages.
+    const dense = paged.dense
+    expect(dense.map((page) => page.count)).toEqual([64, 64, 64, 39])
+    expect(dense.map((page) => page.nextCursor)).toEqual([
+      { revision: before.revision, offset: 64 },
+      { revision: before.revision, offset: 128 },
+      { revision: before.revision, offset: 192 },
+      null,
+    ])
+    const densePairs = dense.flatMap((page) => page.pairIds)
+    expect(new Set(densePairs).size).toBe(231)
+    expect(dense.flatMap((page) => page.statuses)).toEqual(
+      Array.from({ length: 231 }, () => 'intersecting'),
+    )
+    for (const count of dense.flatMap((page) => page.triangleCounts)) {
+      expect(count).toBeGreaterThan(0)
+    }
+
+    // A single selected box is tested against the whole scene and never
+    // exceeds the selected-scope n-1 bound.
+    const singlePairs = paged.single.flatMap((page) => page.pairIds)
+    expect(singlePairs.length).toBeGreaterThanOrEqual(boxCount - 1)
+    expect(singlePairs.length).toBeLessThanOrEqual(before.parts.length - 1)
+    for (const pairId of singlePairs) {
+      expect(pairId.split('::')).toContain(ids[0])
+    }
+    expect(paged.revision).toBe(before.revision)
+    expect((await inspect()).revision).toBe(before.revision)
+  })
 })

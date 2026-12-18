@@ -4651,7 +4651,10 @@ part is `unknown-part`.
 mesh-vertex AABBs overlap. The narrow phase distinguishes confirmed triangle
 contacts (`intersecting`) from bounding-box-only overlap (`aabb-only`) and
 reports a representative world point plus the least-penetration AABB axis and
-depth candidate. The query is read-only and revision-pinned.
+depth candidate. Returned rows page in document pair order; dense pairs use
+lazy tolerance-expanded per-triangle bounds inside the narrow phase but keep
+identical row results, counts, first witness point, penetration and cursors
+to exhaustive enumeration. The query is read-only and revision-pinned.
 
 A full zero-argument inspection remains the recovery path after an ambiguous
 apply result.
