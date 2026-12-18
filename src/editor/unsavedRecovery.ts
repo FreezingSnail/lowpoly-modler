@@ -30,6 +30,10 @@ import {
   decodeProjectArchive,
   encodeProjectArchive,
 } from '../storage/projectArchive'
+import {
+  runEncodeProjectArchiveBase64,
+  type ProjectArchiveEncodeMetrics,
+} from '../storage/projectArchiveWorker'
 
 export const UNSAVED_RECOVERY_STORAGE_KEY =
   'lowpoly-modler:unsaved-recovery:v1'
@@ -176,7 +180,7 @@ export function base64ToBytes(text: string): Uint8Array | null {
   return bytes
 }
 
-interface RecoveryArchiveRequest {
+export interface RecoveryArchiveRequest {
   document: ProjectDocument
   generation: number
   lifecycleGeneration: number
@@ -226,6 +230,53 @@ export class UnsavedRecoveryArchiveCache {
   /** Drop retained encodings while keeping cumulative diagnostics. */
   invalidate(): void {
     this.entries = []
+  }
+
+  /**
+   * Resolve one retained archive without encoding. Counts a reuse only on a
+   * hit; the caller uses this for worker-backed recovery so an uncached slot
+   * never falls back to the synchronous codec on the normal debounced path.
+   */
+  peekArchive(request: RecoveryArchiveRequest): string | null {
+    const hit = this.entries.find((entry) =>
+      matchesArchiveRequest(entry, request),
+    )
+    if (hit === undefined) return null
+    this.reuseCountValue += 1
+    return hit.base64
+  }
+
+  /**
+   * Retain one encoded result, replacing any matching identity and keeping
+   * the bounded two-slot LRU (most recently remembered first).
+   */
+  rememberArchive(request: RecoveryArchiveRequest, base64: string): void {
+    const existing = this.entries.findIndex((entry) =>
+      matchesArchiveRequest(entry, request),
+    )
+    if (existing >= 0) this.entries.splice(existing, 1)
+    this.entries.unshift({ ...request, base64 })
+    if (this.entries.length > 2) this.entries.length = 2
+  }
+
+  /** Replace the retained set with exactly the distinct supplied slots. */
+  retainArchives(
+    entries: ReadonlyArray<{
+      request: RecoveryArchiveRequest
+      base64: string
+    }>,
+  ): void {
+    const next: CachedRecoveryArchive[] = []
+    for (const { request, base64 } of entries) {
+      if (
+        next.some((entry) => matchesArchiveRequest(entry, request))
+      ) {
+        continue
+      }
+      next.push({ ...request, base64 })
+      if (next.length === 2) break
+    }
+    this.entries = next
   }
 
   /**
@@ -299,8 +350,11 @@ export function captureUnsavedRecoveryState(
   session: UnsavedRecoverySessionView,
   lifecycle: UnsavedRecoveryLifecycleView,
   selection: UnsavedRecoverySelection,
+  options: { committedWhileEditing?: boolean } = {},
 ): UnsavedRecoveryCapture {
-  if (session.isEditing) return { status: 'editing' }
+  if (session.isEditing && options.committedWhileEditing !== true) {
+    return { status: 'editing' }
+  }
   if (!lifecycle.isDirty) return { status: 'clean' }
   return {
     status: 'dirty',
@@ -326,6 +380,51 @@ export function captureUnsavedRecoveryState(
  * the current document), so a recovered project keeps its exact dirty
  * identity: undoing back to the recovered baseline is clean again.
  */
+export interface ResolvedRecoveryArchives {
+  currentBase64: string
+  savedBase64: string
+}
+
+/**
+ * Serialize a dirty state from already-resolved archive base64 strings,
+ * rebuilding checksum, bounded size check and metadata every time. Used by
+ * the worker-backed coordinator so metadata/selection refreshes never touch
+ * the canonical encoder on the UI thread.
+ */
+export function serializeUnsavedRecoverySnapshot(
+  input: UnsavedRecoveryInput,
+  archives: ResolvedRecoveryArchives,
+  options: {
+    savedAt?: number
+    maxPayloadChars?: number
+  } = {},
+): string | null {
+  const maxPayloadChars =
+    options.maxPayloadChars ?? MAX_UNsavedRecoveryPayloadChars
+  const draft = {
+    version: RECOVERY_SNAPSHOT_VERSION,
+    savedAt: options.savedAt ?? Date.now(),
+    projectName: input.document.name,
+    revision: input.revision,
+    generation: input.generation,
+    lifecycleGeneration: input.lifecycleGeneration,
+    savedRevision: input.savedRevision,
+    selection: {
+      partIds: [...input.selection.partIds],
+      groupIds: [...input.selection.groupIds],
+      faceIds: [...input.selection.faceIds],
+    },
+    documentB64: archives.currentBase64,
+    savedDocumentB64: archives.savedBase64,
+  }
+  const payload: RecoveryPayload = {
+    ...draft,
+    checksum: checksumOf(checksumParts(draft)),
+  }
+  const serialized = JSON.stringify(payload)
+  return serialized.length <= maxPayloadChars ? serialized : null
+}
+
 export function createUnsavedRecoverySnapshot(
   input: UnsavedRecoveryInput,
   options: {
@@ -334,8 +433,6 @@ export function createUnsavedRecoverySnapshot(
     cache?: UnsavedRecoveryArchiveCache
   } = {},
 ): string | null {
-  const maxPayloadChars =
-    options.maxPayloadChars ?? MAX_UNsavedRecoveryPayloadChars
   const archives = (
     options.cache ?? new UnsavedRecoveryArchiveCache()
   ).archivesFor(
@@ -350,30 +447,7 @@ export function createUnsavedRecoverySnapshot(
       lifecycleGeneration: input.lifecycleGeneration,
     },
   )
-  const documentB64 = archives.currentBase64
-  const savedDocumentB64 = archives.savedBase64
-  const draft = {
-    version: RECOVERY_SNAPSHOT_VERSION,
-    savedAt: options.savedAt ?? Date.now(),
-    projectName: input.document.name,
-    revision: input.revision,
-    generation: input.generation,
-    lifecycleGeneration: input.lifecycleGeneration,
-    savedRevision: input.savedRevision,
-    selection: {
-      partIds: [...input.selection.partIds],
-      groupIds: [...input.selection.groupIds],
-      faceIds: [...input.selection.faceIds],
-    },
-    documentB64,
-    savedDocumentB64,
-  }
-  const payload: RecoveryPayload = {
-    ...draft,
-    checksum: checksumOf(checksumParts(draft)),
-  }
-  const serialized = JSON.stringify(payload)
-  return serialized.length <= maxPayloadChars ? serialized : null
+  return serializeUnsavedRecoverySnapshot(input, archives, options)
 }
 
 function checksumParts(payload: Omit<RecoveryPayload, 'checksum'>): string[] {
@@ -429,6 +503,821 @@ export function clearUnsavedRecovery(
     storage.removeItem(UNSAVED_RECOVERY_STORAGE_KEY)
   } catch {
     // A refusing store must never break save/open flows.
+  }
+}
+
+export type UnsavedRecoveryPersistStatus =
+  | 'persisted'
+  | 'failed'
+  | 'stale'
+
+export type UnsavedRecoveryFailureReason =
+  | 'storage-unavailable'
+  | 'storage-refused'
+  | 'oversized'
+  | 'encode-failed'
+  | 'write-failed'
+  | 'superseded'
+
+export interface UnsavedRecoveryWriteTiming {
+  dispatchMs: number
+  encodeMs: number
+  returnMs: number
+  serializeMs: number
+  storageMs: number
+  totalMs: number
+  encodes: number
+}
+
+export interface UnsavedRecoveryPersistResult {
+  status: UnsavedRecoveryPersistStatus
+  persisted: boolean
+  reason?: UnsavedRecoveryFailureReason
+  encodes: number
+  timing?: UnsavedRecoveryWriteTiming
+}
+
+export interface UnsavedRecoveryEncodeHandle {
+  /** Worker path returns base64 text; injected/test encoders may return bytes. */
+  promise: Promise<Uint8Array | string>
+  cancel: () => void
+}
+
+export interface UnsavedRecoveryEncodeContext {
+  onMetrics?: (metrics: ProjectArchiveEncodeMetrics) => void
+}
+
+export type UnsavedRecoveryAsyncEncoder = (
+  document: ProjectDocument,
+  context: UnsavedRecoveryEncodeContext,
+) => UnsavedRecoveryEncodeHandle
+
+export interface UnsavedRecoveryScheduleOptions {
+  /** Overrides the coordinator's default storage for this request. */
+  storage?: UnsavedRecoveryStorage | null
+  savedAt?: number
+  maxPayloadChars?: number
+}
+
+export interface UnsavedRecoveryCoordinatorOptions {
+  cache?: UnsavedRecoveryArchiveCache
+  encode?: UnsavedRecoveryAsyncEncoder
+  /**
+   * Whether worker-backed async encoding is available. Defaults to true
+   * when an encoder is injected and to `typeof Worker === 'function'`
+   * otherwise; false uses the synchronous canonical fallback.
+   */
+  supportsWorker?: boolean
+  storage?: UnsavedRecoveryStorage | null
+  now?: () => number
+  timestamp?: () => number
+  onTiming?: (timing: UnsavedRecoveryWriteTiming) => void
+  onWrite?: (result: UnsavedRecoveryPersistResult) => void
+}
+
+interface PersistedRecoveryState {
+  document: ProjectDocument
+  savedDocument: ProjectDocument
+  revision: number
+  generation: number
+  lifecycleGeneration: number
+  savedRevision: number
+  partIds: string[]
+  groupIds: string[]
+  faceIds: string[]
+}
+
+interface RecoveryWaiter {
+  input: UnsavedRecoveryInput
+  resolve: (result: UnsavedRecoveryPersistResult) => void
+}
+
+interface ActiveRecoveryRun {
+  epoch: number
+  input: UnsavedRecoveryInput
+  latestInput: UnsavedRecoveryInput
+  latestOptions: UnsavedRecoveryScheduleOptions
+  storage: UnsavedRecoveryStorage | null
+  waiters: RecoveryWaiter[]
+}
+
+interface PendingRecoveryRun {
+  input: UnsavedRecoveryInput
+  options: UnsavedRecoveryScheduleOptions
+  storage: UnsavedRecoveryStorage
+  waiters: RecoveryWaiter[]
+}
+
+const defaultRecoveryEncoder: UnsavedRecoveryAsyncEncoder = (
+  document,
+  context,
+) =>
+  runEncodeProjectArchiveBase64(document, {
+    onMetrics: context.onMetrics,
+  })
+
+function defaultNowMs(): number {
+  if (
+    typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+  ) {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+function sameArchiveDocuments(
+  left: UnsavedRecoveryInput,
+  right: UnsavedRecoveryInput,
+): boolean {
+  return (
+    left.document === right.document &&
+    left.savedDocument === right.savedDocument &&
+    left.generation === right.generation &&
+    left.lifecycleGeneration === right.lifecycleGeneration
+  )
+}
+
+function sameStringArray(left: readonly string[], right: readonly string[]) {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
+function sameSelection(
+  state: PersistedRecoveryState,
+  input: UnsavedRecoveryInput,
+): boolean {
+  return (
+    sameStringArray(state.partIds, input.selection.partIds) &&
+    sameStringArray(state.groupIds, input.selection.groupIds) &&
+    sameStringArray(state.faceIds, input.selection.faceIds)
+  )
+}
+
+function stampOf(input: UnsavedRecoveryInput): PersistedRecoveryState {
+  return {
+    document: input.document,
+    savedDocument: input.savedDocument,
+    revision: input.revision,
+    generation: input.generation,
+    lifecycleGeneration: input.lifecycleGeneration,
+    savedRevision: input.savedRevision,
+    partIds: [...input.selection.partIds],
+    groupIds: [...input.selection.groupIds],
+    faceIds: [...input.selection.faceIds],
+  }
+}
+
+function staleRecoveryResult(): UnsavedRecoveryPersistResult {
+  return {
+    status: 'stale',
+    persisted: false,
+    reason: 'superseded',
+    encodes: 0,
+  }
+}
+
+/**
+ * Recovery write coordinator built on the bounded A1 archive slots and the
+ * A5 worker encoder.
+ *
+ * At most one worker encode is in flight; while it runs, newer states
+ * collapse into one latest pending request (selection-only updates merge
+ * into the active request and refresh metadata without re-encoding). Clear,
+ * discard, baseline changes, replacement and teardown advance the write epoch
+ * and cancel/ignore late completions, so an old encode can never resurrect a
+ * cleared snapshot or overwrite a newer dirty revision. The synchronous
+ * canonical path is retained for lifecycle boundaries and hosts without
+ * workers.
+ */
+export class UnsavedRecoveryCoordinator {
+  readonly cache: UnsavedRecoveryArchiveCache
+  private readonly encode: UnsavedRecoveryAsyncEncoder
+  private readonly supportsWorker: boolean
+  private readonly defaultStorage: UnsavedRecoveryStorage | null
+  private readonly nowMs: () => number
+  private readonly timestamp: () => number
+  private epochValue = 0
+  private active: ActiveRecoveryRun | null = null
+  private activeHandle: UnsavedRecoveryEncodeHandle | null = null
+  private pending: PendingRecoveryRun | null = null
+  private persistedStateValue: PersistedRecoveryState | null = null
+  private asyncEncodeCountValue = 0
+  private storageWriteCountValue = 0
+  private storageFailureCountValue = 0
+  private lastTimingValue: UnsavedRecoveryWriteTiming | null = null
+  private onTimingValue: ((timing: UnsavedRecoveryWriteTiming) => void) | null
+  private onWriteValue:
+    | ((result: UnsavedRecoveryPersistResult) => void)
+    | null
+
+  constructor(options: UnsavedRecoveryCoordinatorOptions = {}) {
+    this.cache = options.cache ?? new UnsavedRecoveryArchiveCache()
+    this.encode = options.encode ?? defaultRecoveryEncoder
+    this.supportsWorker =
+      options.supportsWorker ??
+      (options.encode !== undefined || typeof Worker === 'function')
+    this.defaultStorage = options.storage ?? null
+    this.nowMs = options.now ?? defaultNowMs
+    this.timestamp = options.timestamp ?? (() => Date.now())
+    this.onTimingValue = options.onTiming ?? null
+    this.onWriteValue = options.onWrite ?? null
+  }
+
+  /** Monotonic write epoch; references from older epochs are stale. */
+  get epoch(): number {
+    return this.epochValue
+  }
+
+  get asyncEncodeCount(): number {
+    return this.asyncEncodeCountValue
+  }
+
+  get storageWriteCount(): number {
+    return this.storageWriteCountValue
+  }
+
+  get storageFailureCount(): number {
+    return this.storageFailureCountValue
+  }
+
+  get pendingCount(): number {
+    return this.pending === null ? 0 : 1
+  }
+
+  get inFlight(): boolean {
+    return this.active !== null || this.activeHandle !== null
+  }
+
+  get lastTiming(): UnsavedRecoveryWriteTiming | null {
+    return this.lastTimingValue
+  }
+
+  get hasPersistedState(): boolean {
+    return this.persistedStateValue !== null
+  }
+
+  setListeners(listeners: {
+    onTiming?: (timing: UnsavedRecoveryWriteTiming) => void
+    onWrite?: (result: UnsavedRecoveryPersistResult) => void
+  }): void {
+    this.onTimingValue = listeners.onTiming ?? null
+    this.onWriteValue = listeners.onWrite ?? null
+  }
+
+  /**
+   * Mark a state as already durable (used right after loading a recovered
+   * snapshot).
+   */
+  markPersisted(input: UnsavedRecoveryInput): void {
+    this.persistedStateValue = stampOf(input)
+  }
+
+  /** Whether the exact supplied state is the last durably persisted one. */
+  isPersistedFor(input: UnsavedRecoveryInput): boolean {
+    const persisted = this.persistedStateValue
+    if (persisted === null) return false
+    return (
+      persisted.document === input.document &&
+      persisted.savedDocument === input.savedDocument &&
+      persisted.revision === input.revision &&
+      persisted.generation === input.generation &&
+      persisted.lifecycleGeneration === input.lifecycleGeneration &&
+      persisted.savedRevision === input.savedRevision &&
+      sameSelection(persisted, input)
+    )
+  }
+
+  /**
+   * Advance the epoch, cancel an in-flight encode and drop pending work.
+   * Cache retention and persisted stamp are opt-out because an explicit save
+   * must yield the worker without discarding reusable archive slots or the
+   * still-valid stored snapshot.
+   */
+  invalidate(
+    options: { clearCache?: boolean; clearPersisted?: boolean } = {},
+  ): void {
+    this.epochValue += 1
+    const active = this.active
+    this.active = null
+    const handle = this.activeHandle
+    this.activeHandle = null
+    if (handle !== null) {
+      try {
+        handle.cancel()
+      } catch {
+        // Cancellation is best-effort; the epoch check still rejects replies.
+      }
+    }
+    if (active !== null) {
+      const stale = staleRecoveryResult()
+      for (const waiter of active.waiters) waiter.resolve(stale)
+    }
+    if (this.pending !== null) {
+      const stale = staleRecoveryResult()
+      const pending = this.pending
+      this.pending = null
+      for (const waiter of pending.waiters) waiter.resolve(stale)
+    }
+    if (options.clearCache === true) this.cache.invalidate()
+    if (options.clearPersisted === true) this.persistedStateValue = null
+  }
+
+  /** Yield the async slot to an explicit save without clearing recovery. */
+  yieldToExplicitSave(): void {
+    this.invalidate({ clearCache: false, clearPersisted: false })
+  }
+
+  /**
+   * Clear stored recovery, retained archives and outstanding work. Used on
+   * clean transitions, discard, undo-to-baseline and project replacement.
+   */
+  clear(
+    storage: UnsavedRecoveryStorage | null | undefined = undefined,
+  ): void {
+    const target =
+      storage !== undefined ? storage : this.defaultStorage
+    this.invalidate({ clearCache: true, clearPersisted: true })
+    clearUnsavedRecovery(target, this.cache)
+  }
+
+  /** Invalidate all work and retained archives on component teardown. */
+  dispose(): void {
+    this.invalidate({ clearCache: true, clearPersisted: true })
+  }
+
+  /**
+   * Persist one dirty state through the bounded slots: worker-backed when
+   * supported, otherwise the synchronous canonical fallback. The returned
+   * promise resolves with the outcome for this request (or `stale` if a
+   * newer pending state replaced it).
+   */
+  schedule(
+    input: UnsavedRecoveryInput,
+    options: UnsavedRecoveryScheduleOptions = {},
+  ): Promise<UnsavedRecoveryPersistResult> {
+    const storage =
+      options.storage !== undefined ? options.storage : this.defaultStorage
+    if (!this.supportsWorker) {
+      const before = this.cache.encodeCount
+      const persisted = this.flushSync(input, options)
+      const encodes = this.cache.encodeCount - before
+      const result: UnsavedRecoveryPersistResult = {
+        status: persisted ? 'persisted' : 'failed',
+        persisted,
+        ...(persisted ? {} : { reason: 'write-failed' as const }),
+        encodes,
+      }
+      this.notifyWrite(result)
+      return Promise.resolve(result)
+    }
+    if (storage === null) {
+      const result: UnsavedRecoveryPersistResult = {
+        status: 'failed',
+        persisted: false,
+        reason: 'storage-unavailable',
+        encodes: 0,
+      }
+      this.notifyWrite(result)
+      return Promise.resolve(result)
+    }
+
+    if (this.active !== null && sameArchiveDocuments(this.active.input, input)) {
+      this.active.latestInput = input
+      this.active.latestOptions = options
+      this.active.storage = storage
+      return new Promise((resolve) => {
+        this.active!.waiters.push({ input, resolve })
+      })
+    }
+    if (this.active !== null) {
+      const waiter = this.waitForPending(input, options, storage)
+      return waiter
+    }
+    if (this.pending !== null) {
+      // Defensive: an active run normally owns pending draining.
+      return this.waitForPending(input, options, storage)
+    }
+    const promise = new Promise<UnsavedRecoveryPersistResult>((resolve) => {
+      const waiter: RecoveryWaiter = { input, resolve }
+      this.startRun(input, options, storage, [waiter], this.epochValue)
+    })
+    return promise
+  }
+
+  private waitForPending(
+    input: UnsavedRecoveryInput,
+    options: UnsavedRecoveryScheduleOptions,
+    storage: UnsavedRecoveryStorage,
+  ): Promise<UnsavedRecoveryPersistResult> {
+    if (this.pending !== null) {
+      const stale = staleRecoveryResult()
+      for (const waiter of this.pending.waiters) waiter.resolve(stale)
+    }
+    return new Promise<UnsavedRecoveryPersistResult>((resolve) => {
+      this.pending = {
+        input,
+        options,
+        storage,
+        waiters: [{ input, resolve }],
+      }
+    })
+  }
+
+  /**
+   * Synchronous lifecycle-boundary flush (hidden/pagehide/beforeunload or
+   * hosts without worker support). Invalidates any outstanding async work so
+   * a late completion cannot overwrite this synchronous write; cache hits
+   * still avoid a redundant canonical encode.
+   */
+  flushSync(
+    input: UnsavedRecoveryInput,
+    options: UnsavedRecoveryScheduleOptions = {},
+  ): boolean {
+    const storage =
+      options.storage !== undefined ? options.storage : this.defaultStorage
+    this.invalidate({ clearCache: false, clearPersisted: false })
+    if (storage === null) return false
+    const startedAt = this.nowMs()
+    const currentRequest: RecoveryArchiveRequest = {
+      document: input.document,
+      generation: input.generation,
+      lifecycleGeneration: input.lifecycleGeneration,
+    }
+    const savedRequest: RecoveryArchiveRequest = {
+      document: input.savedDocument,
+      generation: input.generation,
+      lifecycleGeneration: input.lifecycleGeneration,
+    }
+    const encodesBefore = this.cache.encodeCount
+    const archiveStartedAt = this.nowMs()
+    let archives: ResolvedRecoveryArchives
+    try {
+      archives = this.cache.archivesFor(currentRequest, savedRequest)
+    } catch {
+      return false
+    }
+    const archiveMs = this.nowMs() - archiveStartedAt
+    const encodes = this.cache.encodeCount - encodesBefore
+    const attempt = this.attemptWrite(storage, input, archives, {
+      savedAt: options.savedAt ?? this.timestamp(),
+      maxPayloadChars: options.maxPayloadChars,
+    })
+    const timing: UnsavedRecoveryWriteTiming = {
+      dispatchMs: 0,
+      encodeMs: archiveMs,
+      returnMs: 0,
+      serializeMs: attempt.serializeMs,
+      storageMs: attempt.storageMs,
+      totalMs: this.nowMs() - startedAt,
+      encodes,
+    }
+    this.lastTimingValue = timing
+    this.notifyTiming(timing)
+    if (attempt.persisted) {
+      this.persistedStateValue = stampOf(input)
+    }
+    const result: UnsavedRecoveryPersistResult = {
+      status: attempt.persisted ? 'persisted' : 'failed',
+      persisted: attempt.persisted,
+      ...(attempt.reason !== undefined ? { reason: attempt.reason } : {}),
+      encodes,
+      timing,
+    }
+    this.notifyWrite(result)
+    return attempt.persisted
+  }
+
+  private startRun(
+    input: UnsavedRecoveryInput,
+    options: UnsavedRecoveryScheduleOptions,
+    storage: UnsavedRecoveryStorage,
+    waiters: RecoveryWaiter[],
+    epoch: number,
+  ): void {
+    const run: ActiveRecoveryRun = {
+      epoch,
+      input,
+      latestInput: input,
+      latestOptions: options,
+      storage,
+      waiters,
+    }
+    this.active = run
+    void this.processRun(run)
+  }
+
+  private async processRun(run: ActiveRecoveryRun): Promise<void> {
+    const startedAt = this.nowMs()
+    const timing: UnsavedRecoveryWriteTiming = {
+      dispatchMs: 0,
+      encodeMs: 0,
+      returnMs: 0,
+      serializeMs: 0,
+      storageMs: 0,
+      totalMs: 0,
+      encodes: 0,
+    }
+    try {
+      const storage = run.storage
+      if (storage === null) {
+        this.finishRun(run, {
+          status: 'failed',
+          persisted: false,
+          reason: 'storage-unavailable',
+          encodes: 0,
+        })
+        return
+      }
+      const currentRequest: RecoveryArchiveRequest = {
+        document: run.input.document,
+        generation: run.input.generation,
+        lifecycleGeneration: run.input.lifecycleGeneration,
+      }
+      const savedRequest: RecoveryArchiveRequest = {
+        document: run.input.savedDocument,
+        generation: run.input.generation,
+        lifecycleGeneration: run.input.lifecycleGeneration,
+      }
+      const resolved: Array<{
+        request: RecoveryArchiveRequest
+        base64: string
+      }> = []
+      const findResolved = (
+        request: RecoveryArchiveRequest,
+      ): string | null =>
+        resolved.find((entry) =>
+          matchesArchiveRequest(entry.request, request),
+        )?.base64 ?? null
+
+      let currentBase64 = this.cache.peekArchive(currentRequest)
+      if (currentBase64 !== null) {
+        resolved.push({ request: currentRequest, base64: currentBase64 })
+      }
+      let savedBase64: string | null
+      if (matchesArchiveRequest(savedRequest, currentRequest)) {
+        savedBase64 = currentBase64
+      } else {
+        savedBase64 = this.cache.peekArchive(savedRequest)
+        if (savedBase64 !== null) {
+          resolved.push({ request: savedRequest, base64: savedBase64 })
+        }
+      }
+      const missing: RecoveryArchiveRequest[] = []
+      if (currentBase64 === null) missing.push(currentRequest)
+      if (
+        savedBase64 === null &&
+        !matchesArchiveRequest(savedRequest, currentRequest)
+      ) {
+        missing.push(savedRequest)
+      }
+
+      for (const request of missing) {
+        if (this.active !== run || run.epoch !== this.epochValue) return
+        const dispatchStartedAt = this.nowMs()
+        let metrics: ProjectArchiveEncodeMetrics | null = null
+        let handle: UnsavedRecoveryEncodeHandle
+        try {
+          handle = this.encode(request.document, {
+            onMetrics: (measured) => {
+              metrics = measured
+            },
+          })
+        } catch {
+          const dispatchMs = this.nowMs() - dispatchStartedAt
+          timing.dispatchMs += dispatchMs
+          timing.totalMs = this.nowMs() - startedAt
+          this.emitTiming(timing)
+          this.finishRun(run, {
+            status: 'failed',
+            persisted: false,
+            reason: 'encode-failed',
+            encodes: timing.encodes,
+            timing,
+          })
+          return
+        }
+        const fallbackDispatchMs = this.nowMs() - dispatchStartedAt
+        this.activeHandle = handle
+        const waitStartedAt = this.nowMs()
+        let encoded: Uint8Array | string
+        try {
+          encoded = await handle.promise
+        } catch {
+          if (this.active !== run || run.epoch !== this.epochValue) return
+          if (this.activeHandle === handle) this.activeHandle = null
+          const failedMetrics = metrics as ProjectArchiveEncodeMetrics | null
+          timing.dispatchMs +=
+            failedMetrics !== null
+              ? failedMetrics.dispatchCloneMs + failedMetrics.dispatchPostMs
+              : fallbackDispatchMs
+          timing.totalMs = this.nowMs() - startedAt
+          this.emitTiming(timing)
+          this.finishRun(run, {
+            status: 'failed',
+            persisted: false,
+            reason: 'encode-failed',
+            encodes: timing.encodes,
+            timing,
+          })
+          return
+        }
+        if (this.activeHandle === handle) this.activeHandle = null
+        if (this.active !== run || run.epoch !== this.epochValue) return
+        const waitMs = this.nowMs() - waitStartedAt
+        const measured = metrics as ProjectArchiveEncodeMetrics | null
+        if (measured !== null) {
+          timing.dispatchMs +=
+            measured.dispatchCloneMs + measured.dispatchPostMs
+          timing.encodeMs += measured.encodeMs
+          timing.returnMs += measured.returnMs
+        } else {
+          timing.dispatchMs += fallbackDispatchMs
+          timing.encodeMs += Math.max(0, waitMs)
+        }
+        timing.encodes += 1
+        this.asyncEncodeCountValue += 1
+        const base64 =
+          typeof encoded === 'string' ? encoded : bytesToBase64(encoded)
+        resolved.push({ request, base64 })
+        this.cache.rememberArchive(request, base64)
+      }
+
+      if (this.active !== run || run.epoch !== this.epochValue) return
+      if (currentBase64 === null) currentBase64 = findResolved(currentRequest)
+      if (savedBase64 === null) {
+        savedBase64 = matchesArchiveRequest(savedRequest, currentRequest)
+          ? currentBase64
+          : findResolved(savedRequest)
+      }
+      if (currentBase64 === null || savedBase64 === null) {
+        timing.totalMs = this.nowMs() - startedAt
+        this.emitTiming(timing)
+        this.finishRun(run, {
+          status: 'failed',
+          persisted: false,
+          reason: 'encode-failed',
+          encodes: timing.encodes,
+          timing,
+        })
+        return
+      }
+      this.cache.retainArchives([
+        { request: currentRequest, base64: currentBase64 },
+        { request: savedRequest, base64: savedBase64 },
+      ])
+      // Selection/revision-only changes merge into latestInput while the
+      // archives stay pinned to the same document identities.
+      const writeInput = run.latestInput
+      const attempt = this.attemptWrite(
+        storage,
+        writeInput,
+        { currentBase64, savedBase64 },
+        {
+          savedAt:
+            run.latestOptions.savedAt ?? this.timestamp(),
+          maxPayloadChars: run.latestOptions.maxPayloadChars,
+        },
+      )
+      timing.serializeMs += attempt.serializeMs
+      timing.storageMs += attempt.storageMs
+      timing.totalMs = this.nowMs() - startedAt
+      this.lastTimingValue = timing
+      this.emitTiming(timing)
+      if (attempt.persisted) {
+        this.persistedStateValue = stampOf(writeInput)
+      }
+      const result: UnsavedRecoveryPersistResult = {
+        status: attempt.persisted ? 'persisted' : 'failed',
+        persisted: attempt.persisted,
+        ...(attempt.reason !== undefined ? { reason: attempt.reason } : {}),
+        encodes: timing.encodes,
+        timing,
+      }
+      this.finishRun(run, result)
+    } catch {
+      if (this.active !== run || run.epoch !== this.epochValue) return
+      timing.totalMs = this.nowMs() - startedAt
+      this.emitTiming(timing)
+      this.finishRun(run, {
+        status: 'failed',
+        persisted: false,
+        reason: 'encode-failed',
+        encodes: timing.encodes,
+        timing,
+      })
+    }
+  }
+
+  private finishRun(
+    run: ActiveRecoveryRun,
+    result: UnsavedRecoveryPersistResult,
+  ): void {
+    if (this.active !== run) return
+    const currentHandle = this.activeHandle
+    this.activeHandle = null
+    if (currentHandle !== null) {
+      try {
+        currentHandle.cancel()
+      } catch {
+        // Already settled.
+      }
+    }
+    this.active = null
+    for (const waiter of run.waiters) waiter.resolve(result)
+    this.notifyWrite(result)
+    const next = this.pending
+    this.pending = null
+    if (next === null) return
+    if (run.epoch !== this.epochValue) {
+      const stale = staleRecoveryResult()
+      for (const waiter of next.waiters) waiter.resolve(stale)
+      return
+    }
+    this.startRun(
+      next.input,
+      next.options,
+      next.storage,
+      next.waiters,
+      this.epochValue,
+    )
+  }
+
+  private attemptWrite(
+    storage: UnsavedRecoveryStorage,
+    input: UnsavedRecoveryInput,
+    archives: ResolvedRecoveryArchives,
+    options: { savedAt: number; maxPayloadChars?: number },
+  ): {
+    persisted: boolean
+    reason?: UnsavedRecoveryFailureReason
+    serializeMs: number
+    storageMs: number
+  } {
+    const serializeStartedAt = this.nowMs()
+    let serialized: string | null
+    try {
+      serialized = serializeUnsavedRecoverySnapshot(input, archives, {
+        savedAt: options.savedAt,
+        maxPayloadChars: options.maxPayloadChars,
+      })
+    } catch {
+      return {
+        persisted: false,
+        reason: 'write-failed',
+        serializeMs: this.nowMs() - serializeStartedAt,
+        storageMs: 0,
+      }
+    }
+    const serializeMs = this.nowMs() - serializeStartedAt
+    if (serialized === null) {
+      this.storageFailureCountValue += 1
+      return {
+        persisted: false,
+        reason: 'oversized',
+        serializeMs,
+        storageMs: 0,
+      }
+    }
+    const storageStartedAt = this.nowMs()
+    try {
+      storage.setItem(UNSAVED_RECOVERY_STORAGE_KEY, serialized)
+      const storageMs = this.nowMs() - storageStartedAt
+      this.storageWriteCountValue += 1
+      return { persisted: true, serializeMs, storageMs }
+    } catch {
+      const storageMs = this.nowMs() - storageStartedAt
+      this.storageFailureCountValue += 1
+      return {
+        persisted: false,
+        reason: 'storage-refused',
+        serializeMs,
+        storageMs,
+      }
+    }
+  }
+
+  private emitTiming(timing: UnsavedRecoveryWriteTiming): void {
+    try {
+      this.onTimingValue?.(timing)
+    } catch {
+      // Measurement hooks never change recovery outcome.
+    }
+  }
+
+  private notifyTiming(timing: UnsavedRecoveryWriteTiming): void {
+    this.emitTiming(timing)
+  }
+
+  private notifyWrite(result: UnsavedRecoveryPersistResult): void {
+    try {
+      this.onWriteValue?.(result)
+    } catch {
+      // Host UI callbacks never change recovery outcome.
+    }
   }
 }
 

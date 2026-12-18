@@ -21,6 +21,7 @@ const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-fpi')
 const RUN = process.env.LOWPOLY_UNSAVED_RECOVERY_E2E === '1'
 const describeOrSkip = RUN ? describe : describe.skip
 const PART_ID = 'fpi-packaged-box'
+const REFUSAL_PART_ID = 'fpi-packaged-refusal-box'
 const STORAGE_KEY = 'lowpoly-modler:unsaved-recovery:v1'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -54,6 +55,12 @@ const readState = () =>
         recoveredAttr: app?.dataset.unsavedRecovered ?? null,
         banner: document.querySelector('[data-unsaved-recovery]') !== null,
         snapshot: window.localStorage.getItem(storageKey) !== null,
+        workerSupported: typeof window.Worker === 'function',
+        recoverySyncEncodes: Number(app?.dataset.recoverySyncEncodes ?? NaN),
+        recoveryAsyncEncodes: Number(app?.dataset.recoveryAsyncEncodes ?? NaN),
+        recoveryStorageWrites: Number(app?.dataset.recoveryStorageWrites ?? NaN),
+        recoveryStorageFailures: Number(app?.dataset.recoveryStorageFailures ?? NaN),
+        recoveryInFlight: app?.dataset.recoveryInFlight ?? null,
       }
     },
     PART_ID,
@@ -158,6 +165,8 @@ describeOrSkip('packaged unsaved-project recovery', () => {
       partPreserved: recovered.partCount === '1',
       selectionPreserved: recovered.selected,
       bannerShown: recovered.banner === true && recovered.recoveredAttr === 'true',
+      normalDebounceZeroUiThreadEncodes:
+        !preReload.workerSupported || preReload.recoverySyncEncodes === 0,
     }
     writeFileSync(
       path.join(EVIDENCE, 'wdio-packaged.json'),
@@ -168,6 +177,7 @@ describeOrSkip('packaged unsaved-project recovery', () => {
     expect(report.checks.partPreserved).toBe(true)
     expect(report.checks.selectionPreserved).toBe(true)
     expect(report.checks.bannerShown).toBe(true)
+    expect(report.checks.normalDebounceZeroUiThreadEncodes).toBe(true)
 
     // Explicit discard clears the snapshot and starts a fresh session.
     await browser.execute(() => {
@@ -182,11 +192,77 @@ describeOrSkip('packaged unsaved-project recovery', () => {
     )
     const discarded = await readState()
     report.steps.afterDiscard = discarded
+    expect(discarded.partCount).toBe('0')
+
+    // Storage refusal: no snapshot is written and a dirty unload is blocked.
+    await browser.execute((storageKey) => {
+      window.__lowpolyRecoveryOriginalSetItem = Storage.prototype.setItem
+      const original = window.__lowpolyRecoveryOriginalSetItem
+      Storage.prototype.setItem = function (key, value) {
+        if (key === storageKey) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+        }
+        return original.call(this, key, value)
+      }
+    }, STORAGE_KEY)
+    const refusalEdit = await browser.execute((partId) => {
+      return window.lowpolyEditorApi.execute({
+        dslVersion: 1,
+        baseRevision: window.lowpolyEditorApi.inspect().revision,
+        commands: [
+          {
+            type: 'add-part',
+            partId,
+            primitive: 'box',
+            name: 'Packaged Refusal Box',
+            position: { x: 0, y: 0, z: 0 },
+            scale: { x: 1.6, y: 1.6, z: 1.6 },
+            baseColor: [110, 150, 210, 255],
+          },
+        ],
+      })
+    }, REFUSAL_PART_ID)
+    expect(refusalEdit?.ok).toBe(true)
+    await waitFor(
+      async () => {
+        const s = await readState()
+        return s.recoveryStorageFailures >= 1 && !s.snapshot
+      },
+      { label: 'storage refusal recorded in packaged app' },
+    )
+    const refusalState = await readState()
+    const refusalUnloadBlocked = await browser.execute(() => {
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+    report.steps.storageRefusal = {
+      state: refusalState,
+      unloadBlocked: refusalUnloadBlocked,
+    }
+    expect(refusalState.dirty).toBe('true')
+    expect(refusalState.snapshot).toBe(false)
+    expect(refusalUnloadBlocked).toBe(true)
+
+    await browser.execute(() => {
+      Storage.prototype.setItem = window.__lowpolyRecoveryOriginalSetItem
+      delete window.__lowpolyRecoveryOriginalSetItem
+      document.querySelector('[data-project-save]')?.click()
+    })
+    await waitFor(
+      async () => (await readState()).dirty === 'false',
+      { label: 'refusal edit saved clean' },
+    )
+    await sleep(700)
+    const afterSave = await readState()
+    report.steps.afterSave = afterSave
+    expect(afterSave.snapshot).toBe(false)
+    expect(afterSave.recoveryInFlight).toBe('false')
+
     report.result = 'pass'
     writeFileSync(
       path.join(EVIDENCE, 'wdio-packaged.json'),
       `${JSON.stringify(report, null, 2)}\n`,
     )
-    expect(discarded.partCount).toBe('0')
   })
 })

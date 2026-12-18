@@ -307,6 +307,26 @@ describe('EditorSession', () => {
     expect(session.canUndo).toBe(true)
   })
 
+  it('keeps committed recovery identity stable across previews, commits and undo', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 2))
+    const previewed = session.document
+    expect(session.committedDocument).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.isEditing).toBe(true)
+
+    expect(session.commit()).toBe(true)
+    expect(session.committedDocument).toBe(previewed)
+    expect(session.revision).toBe(1)
+    expect(session.isEditing).toBe(false)
+
+    expect(session.undo()).toBe(true)
+    expect(session.committedDocument).toBe(start)
+    expect(session.revision).toBe(2)
+  })
+
   it('publishes commit and replacement transitions independently of document identity', () => {
     const start = createSampleDocument()
     const session = new EditorSession(start)

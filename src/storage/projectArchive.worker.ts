@@ -30,6 +30,12 @@ export interface EncodeProjectArchiveRequest {
   type: 'encode-project-archive'
   requestId: number
   document: ProjectDocument
+  /**
+   * Optional response encoding. `base64` asks the worker to convert the
+   * archive bytes to the recovery snapshot's base64 text off the UI thread;
+   * omitted/`bytes` preserves the transferable byte-buffer response.
+   */
+  output?: 'bytes' | 'base64'
 }
 
 export interface DecodedArchiveErrorPayload {
@@ -58,7 +64,9 @@ export type EncodeProjectArchiveResponse =
       type: 'encode-project-archive-result'
       requestId: number
       ok: true
-      bytes: Uint8Array
+      bytes?: Uint8Array
+      /** Base64 archive text when the request asked for `output: 'base64'`. */
+      base64?: string
       /** Worker-side canonical encode time in milliseconds (optional). */
       encodeMs?: number
     }
@@ -88,6 +96,34 @@ function nowMs(): number {
     return performance.now()
   }
   return Date.now()
+}
+
+const BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/** Chunked base64 conversion used inside the encode worker. */
+function archiveBytesToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = []
+  let chunk = ''
+  for (let index = 0; index < bytes.length; index += 3) {
+    const remaining = bytes.length - index
+    const a = bytes[index]
+    const b = remaining > 1 ? bytes[index + 1] : 0
+    const c = remaining > 2 ? bytes[index + 2] : 0
+    chunk +=
+      BASE64_ALPHABET[a >> 2] +
+      BASE64_ALPHABET[((a & 0x03) << 4) | (b >> 4)] +
+      (remaining > 1
+        ? BASE64_ALPHABET[((b & 0x0f) << 2) | (c >> 6)]
+        : '=') +
+      (remaining > 2 ? BASE64_ALPHABET[c & 0x3f] : '=')
+    if (chunk.length >= 8192) {
+      chunks.push(chunk)
+      chunk = ''
+    }
+  }
+  if (chunk.length > 0) chunks.push(chunk)
+  return chunks.join('')
 }
 
 function errorPayload(error: unknown): DecodedArchiveErrorPayload {
@@ -221,6 +257,19 @@ export function encodeProjectArchiveMessage(
   const started = nowMs()
   try {
     const archive = encodeProjectArchive(request.document)
+    if (request.output === 'base64') {
+      const base64 = archiveBytesToBase64(archive)
+      return {
+        response: {
+          type: 'encode-project-archive-result',
+          requestId,
+          ok: true,
+          base64,
+          encodeMs: nowMs() - started,
+        },
+        transfer: [],
+      }
+    }
     // Track whether the canonical codec returned an exact owned buffer;
     // otherwise slice so the response owns a transferable ArrayBuffer.
     const bytes =

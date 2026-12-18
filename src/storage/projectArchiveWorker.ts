@@ -146,6 +146,11 @@ export interface EncodeProjectArchiveHandle {
   cancel: () => void
 }
 
+export interface EncodeProjectArchiveBase64Handle {
+  promise: Promise<string>
+  cancel: () => void
+}
+
 export interface DecodeProjectArchiveHandle {
   promise: Promise<ProjectDocument>
   cancel: () => void
@@ -177,8 +182,11 @@ function rejectedHandle(error: unknown): DecodeProjectArchiveHandle {
   return { promise, cancel: () => {} }
 }
 
-function rejectedEncodeHandle(error: unknown): EncodeProjectArchiveHandle {
-  const promise = Promise.reject(error)
+function rejectedEncodeHandle<T>(error: unknown): {
+  promise: Promise<T>
+  cancel: () => void
+} {
+  const promise = Promise.reject<T>(error)
   promise.catch(() => undefined)
   return { promise, cancel: () => {} }
 }
@@ -241,6 +249,33 @@ function isEncodeResponse(
     candidate.requestId === requestId &&
     typeof candidate.ok === 'boolean'
   )
+}
+
+const ARCHIVE_BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function archiveBytesToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = []
+  let chunk = ''
+  for (let index = 0; index < bytes.length; index += 3) {
+    const remaining = bytes.length - index
+    const a = bytes[index]
+    const b = remaining > 1 ? bytes[index + 1] : 0
+    const c = remaining > 2 ? bytes[index + 2] : 0
+    chunk +=
+      ARCHIVE_BASE64_ALPHABET[a >> 2] +
+      ARCHIVE_BASE64_ALPHABET[((a & 0x03) << 4) | (b >> 4)] +
+      (remaining > 1
+        ? ARCHIVE_BASE64_ALPHABET[((b & 0x0f) << 2) | (c >> 6)]
+        : '=') +
+      (remaining > 2 ? ARCHIVE_BASE64_ALPHABET[c & 0x3f] : '=')
+    if (chunk.length >= 8192) {
+      chunks.push(chunk)
+      chunk = ''
+    }
+  }
+  if (chunk.length > 0) chunks.push(chunk)
+  return chunks.join('')
 }
 
 /**
@@ -517,13 +552,16 @@ function reportEncodeMetrics(
  * synchronous canonical encode (still asynchronous promise contract) on
  * hosts without Web Workers.
  */
-export function runEncodeProjectArchive(
+function runEncodeProjectArchiveCore(
   document: ProjectDocument,
-  options: EncodeProjectArchiveAsyncOptions = {},
-): EncodeProjectArchiveHandle {
+  options: EncodeProjectArchiveAsyncOptions,
+  output: 'bytes' | 'base64',
+): { promise: Promise<Uint8Array | string>; cancel: () => void } {
   const startedAt = nowMs()
   if (options.signal?.aborted) {
-    return rejectedEncodeHandle(new ProjectArchiveEncodeCancelledError())
+    return rejectedEncodeHandle<Uint8Array | string>(
+      new ProjectArchiveEncodeCancelledError(),
+    )
   }
 
   const factory =
@@ -535,7 +573,9 @@ export function runEncodeProjectArchive(
         throw new ProjectArchiveEncodeCancelledError()
       }
       const encodeStartedAt = nowMs()
-      const bytes = encodeProjectArchive(document)
+      const archive = encodeProjectArchive(document)
+      const encoded =
+        output === 'base64' ? archiveBytesToBase64(archive) : archive
       const encodeMs = nowMs() - encodeStartedAt
       if (options.signal?.aborted) {
         throw new ProjectArchiveEncodeCancelledError()
@@ -549,7 +589,7 @@ export function runEncodeProjectArchive(
         totalMs,
         inputBufferBytes: 0,
       })
-      return bytes
+      return encoded
     })
     promise.catch(() => undefined)
     return { promise, cancel: () => {} }
@@ -563,7 +603,7 @@ export function runEncodeProjectArchive(
     cloneMs = nowMs() - cloneStartedAt
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    return rejectedEncodeHandle(
+    return rejectedEncodeHandle<Uint8Array | string>(
       new ProjectArchiveWorkerError(
         'dispatch-failed',
         `Could not prepare the project archive encode: ${message}`,
@@ -572,9 +612,9 @@ export function runEncodeProjectArchive(
     )
   }
 
-  let resolvePromise: (bytes: Uint8Array) => void = () => {}
+  let resolvePromise: (value: Uint8Array | string) => void = () => {}
   let rejectPromise: (error: unknown) => void = () => {}
-  const promise = new Promise<Uint8Array>((resolve, reject) => {
+  const promise = new Promise<Uint8Array | string>((resolve, reject) => {
     resolvePromise = resolve
     rejectPromise = reject
   })
@@ -602,7 +642,10 @@ export function runEncodeProjectArchive(
       worker = null
     }
   }
-  const succeed = (bytes: Uint8Array, encodeMs: number): void => {
+  const succeed = (
+    value: Uint8Array | string,
+    encodeMs: number,
+  ): void => {
     if (settled) return
     const receivedAt = nowMs()
     settled = true
@@ -616,7 +659,7 @@ export function runEncodeProjectArchive(
       totalMs,
       inputBufferBytes: owned.inputBufferBytes,
     })
-    resolvePromise(bytes)
+    resolvePromise(value)
   }
   const fail = (error: unknown): void => {
     if (settled) return
@@ -639,14 +682,29 @@ export function runEncodeProjectArchive(
       return
     }
     if (data.ok) {
-      if (!(data.bytes instanceof Uint8Array) || data.bytes.byteLength === 0) {
-        fail(
-          new ProjectArchiveWorkerError(
-            'malformed-response',
-            'Project archive worker returned a malformed response',
-          ),
-        )
-        return
+      let value: Uint8Array | string
+      if (output === 'base64') {
+        if (typeof data.base64 !== 'string' || data.base64.length === 0) {
+          fail(
+            new ProjectArchiveWorkerError(
+              'malformed-response',
+              'Project archive worker returned a malformed response',
+            ),
+          )
+          return
+        }
+        value = data.base64
+      } else {
+        if (!(data.bytes instanceof Uint8Array) || data.bytes.byteLength === 0) {
+          fail(
+            new ProjectArchiveWorkerError(
+              'malformed-response',
+              'Project archive worker returned a malformed response',
+            ),
+          )
+          return
+        }
+        value = data.bytes
       }
       const encodeMs =
         typeof data.encodeMs === 'number' &&
@@ -654,7 +712,7 @@ export function runEncodeProjectArchive(
         data.encodeMs >= 0
           ? data.encodeMs
           : 0
-      succeed(data.bytes, encodeMs)
+      succeed(value, encodeMs)
       return
     }
     if (!isValidErrorPayload(data.error)) {
@@ -712,6 +770,7 @@ export function runEncodeProjectArchive(
     type: 'encode-project-archive',
     requestId,
     document: owned.document,
+    ...(output === 'base64' ? { output: 'base64' as const } : {}),
   }
   const postStartedAt = nowMs()
   try {
@@ -745,12 +804,55 @@ export function runEncodeProjectArchive(
   }
 }
 
+/**
+ * Start one off-thread archive encode. The captured document's texture
+ * buffers are copied into an owned request before transfer so no snapshot
+ * buffer is ever detached; the canonical codec runs in a fresh worker and
+ * the returned archive bytes belong to the caller. Falls back to a
+ * synchronous canonical encode (still asynchronous promise contract) on
+ * hosts without Web Workers.
+ */
+export function runEncodeProjectArchive(
+  document: ProjectDocument,
+  options: EncodeProjectArchiveAsyncOptions = {},
+): EncodeProjectArchiveHandle {
+  const core = runEncodeProjectArchiveCore(document, options, 'bytes')
+  return {
+    promise: core.promise as Promise<Uint8Array>,
+    cancel: core.cancel,
+  }
+}
+
+/**
+ * Off-thread archive encode that returns the snapshot-ready base64 text.
+ * The worker performs the byte-to-base64 conversion so large recovery
+ * archives do not block the UI thread after encoding.
+ */
+export function runEncodeProjectArchiveBase64(
+  document: ProjectDocument,
+  options: EncodeProjectArchiveAsyncOptions = {},
+): EncodeProjectArchiveBase64Handle {
+  const core = runEncodeProjectArchiveCore(document, options, 'base64')
+  return {
+    promise: core.promise as Promise<string>,
+    cancel: core.cancel,
+  }
+}
+
 /** Promise-shaped form of {@link runEncodeProjectArchive}. */
 export function encodeProjectArchiveAsync(
   document: ProjectDocument,
   options: EncodeProjectArchiveAsyncOptions = {},
 ): Promise<Uint8Array> {
   return runEncodeProjectArchive(document, options).promise
+}
+
+/** Promise-shaped form of {@link runEncodeProjectArchiveBase64}. */
+export function encodeProjectArchiveBase64Async(
+  document: ProjectDocument,
+  options: EncodeProjectArchiveAsyncOptions = {},
+): Promise<string> {
+  return runEncodeProjectArchiveBase64(document, options).promise
 }
 
 /** Promise-shaped form of {@link runDecodeProjectArchive}. */

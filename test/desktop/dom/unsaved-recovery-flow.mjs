@@ -30,11 +30,17 @@ import { createServer } from 'vite'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-fpi')
 const DEMO_OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.1')
+const MEASURE_OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.6')
 const GARDEN_FIXTURE = path.join(
   ROOT,
   'example/hadal-garden/Hadal-Garden-Optimized.lowpoly',
 )
 const GARDEN_PART_COUNT = 236
+const COLONY_FIXTURE = path.join(
+  ROOT,
+  'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+)
+const COLONY_PART_COUNT = 1592
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -147,10 +153,27 @@ const state = () =>
       banner: document.querySelector('[data-unsaved-recovery]') !== null,
       snapshot: localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) !== null,
       recoveryEncodes: Number(app?.dataset.recoveryEncodes ?? NaN),
+      recoverySyncEncodes: Number(app?.dataset.recoverySyncEncodes ?? NaN),
+      recoveryAsyncEncodes: Number(app?.dataset.recoveryAsyncEncodes ?? NaN),
       recoveryReuses: Number(app?.dataset.recoveryReuses ?? NaN),
       recoveryCachedArchives: Number(
         app?.dataset.recoveryCachedArchives ?? NaN,
       ),
+      recoveryStorageWrites: Number(
+        app?.dataset.recoveryStorageWrites ?? NaN,
+      ),
+      recoveryStorageFailures: Number(
+        app?.dataset.recoveryStorageFailures ?? NaN,
+      ),
+      recoveryPending: Number(app?.dataset.recoveryPending ?? NaN),
+      recoveryInFlight: app?.dataset.recoveryInFlight ?? null,
+      recoveryPersisted: app?.dataset.recoveryPersisted ?? null,
+      recoveryLastDispatchMs: Number(
+        app?.dataset.recoveryLastDispatchMs ?? NaN,
+      ),
+      recoveryLastEncodeMs: Number(app?.dataset.recoveryLastEncodeMs ?? NaN),
+      recoveryLastStorageMs: Number(app?.dataset.recoveryLastStorageMs ?? NaN),
+      workerSupported: typeof Worker === 'function',
     }
   })()`)
 
@@ -171,7 +194,7 @@ async function clickButtonText(text) {
   if (!clicked) throw new Error(`button "${text}" not found or disabled`)
 }
 
-async function openGardenFixture() {
+async function openFixtureFile(fixturePath, partCount, label) {
   const documentNode = await send('DOM.getDocument', { depth: -1 })
   const input = await send('DOM.querySelector', {
     nodeId: documentNode.root.nodeId,
@@ -179,20 +202,24 @@ async function openGardenFixture() {
   })
   if (input.nodeId === 0) throw new Error('project file input not found')
   await send('DOM.setFileInputFiles', {
-    files: [GARDEN_FIXTURE],
+    files: [fixturePath],
     nodeId: input.nodeId,
   })
   await waitFor(
-    `document.querySelector('.app')?.dataset.partCount === '${GARDEN_PART_COUNT}'`,
-    'Garden archive opened',
+    `document.querySelector('.app')?.dataset.partCount === '${partCount}'`,
+    `${label} archive opened`,
     120000,
   )
   await waitFor(
     `document.querySelector('[data-project-save]')?.dataset.projectDirty === 'false'`,
-    'Garden clean baseline',
+    `${label} clean baseline`,
     120000,
   )
   await sleep(600)
+}
+
+async function openGardenFixture() {
+  await openFixtureFile(GARDEN_FIXTURE, GARDEN_PART_COUNT, 'Garden')
 }
 
 async function renameFirstGardenPart(newName) {
@@ -294,12 +321,19 @@ async function runGardenDemo() {
     check('garden-rename-dirty', afterRename.dirty === 'true' && afterRename.partCount === '236' && afterRename.snapshot === true, afterRename)
     check(
       'garden-dirty-encodes-two',
-      afterRename.recoveryEncodes === 2 &&
+      afterRename.recoveryEncodes === opened.recoveryEncodes + 2 &&
         afterRename.recoveryCachedArchives === 2,
+      { afterRename, opened },
+    )
+    check(
+      'garden-dirty-zero-sync-encodes',
+      afterRename.recoverySyncEncodes === 0 &&
+        afterRename.recoveryAsyncEncodes === afterRename.recoveryEncodes,
       afterRename,
     )
     demo.counts.twoDirtySlots = {
-      encodes: afterRename.recoveryEncodes,
+      encodes: afterRename.recoveryEncodes - opened.recoveryEncodes,
+      totalEncodes: afterRename.recoveryEncodes,
       reuses: afterRename.recoveryReuses,
       cachedArchives: afterRename.recoveryCachedArchives,
     }
@@ -434,6 +468,379 @@ async function runGardenDemo() {
   }
 }
 
+function nearestRankPercentile(values, percentile) {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((left, right) => left - right)
+  const rank = Math.max(1, Math.ceil((percentile / 100) * sorted.length))
+  return sorted[Math.min(sorted.length - 1, rank - 1)]
+}
+
+function maxOf(values) {
+  return values.length === 0 ? null : Math.max(...values)
+}
+
+const roundMs = (value) =>
+  value === null || !Number.isFinite(value)
+    ? null
+    : Math.round(value * 1000) / 1000
+
+async function measureFixture(fixturePath, partCount, label) {
+  await openFixtureFile(fixturePath, partCount, label)
+  const firstPartId = await evaluate(
+    `document.querySelector('[data-part-id]')?.getAttribute('data-part-id') ?? null`,
+  )
+  if (firstPartId === null) throw new Error(`no part row for ${label}`)
+  const observer = await evaluate(`(() => {
+    performance.clearMeasures()
+    window.__recoveryLongTasks = []
+    window.__recoveryWorkers = []
+    window.__recoveryIterationLongTasks = []
+    window.__recoveryIterationGaps = []
+    if (!window.__lowpolyNativeWorker) {
+      window.__lowpolyNativeWorker = window.Worker
+    }
+    if (!window.__lowpolyWorkerWrapped) {
+      const NativeWorker = window.__lowpolyNativeWorker
+      if (typeof NativeWorker === 'function') {
+        const WrappedWorker = function (...args) {
+          const worker = new NativeWorker(...args)
+          const entry = {
+            url: String(args[0]),
+            options: args[1] ?? null,
+            created: performance.now(),
+            terminated: null,
+            posts: 0,
+            messages: 0,
+          }
+          window.__recoveryWorkers.push(entry)
+          const post = worker.postMessage.bind(worker)
+          worker.postMessage = (message, transfer) => {
+            entry.posts += 1
+            return post(message, transfer)
+          }
+          worker.addEventListener('message', () => {
+            entry.messages += 1
+          })
+          const terminate = worker.terminate.bind(worker)
+          worker.terminate = () => {
+            entry.terminated = performance.now()
+            return terminate()
+          }
+          return worker
+        }
+        WrappedWorker.prototype = NativeWorker.prototype
+        window.Worker = WrappedWorker
+        window.__lowpolyWorkerWrapped = true
+      }
+    }
+    window.__recoveryLongTaskObserver?.disconnect?.()
+    let longTaskSupported = false
+    try {
+      if (PerformanceObserver.supportedEntryTypes?.includes('longtask')) {
+        window.__recoveryLongTaskObserver = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            window.__recoveryLongTasks.push({
+              startTime: entry.startTime,
+              duration: entry.duration,
+            })
+          }
+        })
+        window.__recoveryLongTaskObserver.observe({ type: 'longtask' })
+        longTaskSupported = true
+      }
+    } catch {}
+    window.__recoveryGapMonitor?.stop?.()
+    const monitor = {
+      maxGapMs: 0,
+      last: performance.now(),
+      active: true,
+      timer: null,
+      stop() {
+        this.active = false
+        if (this.timer !== null) clearTimeout(this.timer)
+      },
+    }
+    const tick = () => {
+      if (!monitor.active) return
+      const now = performance.now()
+      const gap = now - monitor.last
+      if (gap > monitor.maxGapMs) monitor.maxGapMs = gap
+      monitor.last = now
+      monitor.timer = setTimeout(tick, 4)
+    }
+    monitor.timer = setTimeout(tick, 4)
+    window.__recoveryGapMonitor = monitor
+    const app = document.querySelector('.app')
+    return {
+      longTaskSupported,
+      baseline: {
+        encodes: Number(app?.dataset.recoveryEncodes ?? NaN),
+        syncEncodes: Number(app?.dataset.recoverySyncEncodes ?? NaN),
+        asyncEncodes: Number(app?.dataset.recoveryAsyncEncodes ?? NaN),
+        reuses: Number(app?.dataset.recoveryReuses ?? NaN),
+        storageWrites: Number(app?.dataset.recoveryStorageWrites ?? NaN),
+        storageFailures: Number(app?.dataset.recoveryStorageFailures ?? NaN),
+      },
+    }
+  })()`)
+
+  const iterations = 6
+  const rawIterations = []
+  for (let index = 0; index < iterations; index += 1) {
+    const edit = await evaluate(`(async () => {
+      const api = window.lowpolyEditorApi
+      const baseRevision = api.inspect().revision
+      const started = performance.now()
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision,
+        commands: [{
+          type: 'set-part',
+          partId: ${JSON.stringify(firstPartId)},
+          name: ${JSON.stringify(`${label} recovery measure ${index}`)},
+        }],
+      })
+      // Let the edit's own React/viewport commit settle, then start the
+      // recovery measurement window before the 400 ms debounce fires.
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      const monitor = window.__recoveryGapMonitor
+      const windowStart = performance.now()
+      if (monitor) {
+        monitor.maxGapMs = 0
+        monitor.last = windowStart
+      }
+      window.__recoveryWindowStart = windowStart
+      window.__recoveryLongTasks = []
+      return {
+        ok: result?.ok === true,
+        revision: api.inspect().revision,
+        editMs: performance.now() - started,
+      }
+    })()`)
+    if (!edit.ok) throw new Error(`${label} edit ${index} failed`)
+    await waitFor(
+      `(() => {
+        const raw = localStorage.getItem(${JSON.stringify(STORAGE_KEY)})
+        if (raw === null) return false
+        try {
+          return JSON.parse(raw).revision === ${edit.revision}
+        } catch {
+          return false
+        }
+      })()`,
+      `${label} recovery sample ${index}`,
+      120000,
+    )
+    await waitFor(
+      `document.querySelector('.app')?.dataset.recoveryInFlight === 'false' && document.querySelector('.app')?.dataset.recoveryPending === '0'`,
+      `${label} recovery settle ${index}`,
+      120000,
+    )
+    const iteration = await evaluate(`(() => {
+      const windowStart = window.__recoveryWindowStart ?? 0
+      const tasks = (window.__recoveryLongTasks ?? [])
+        .filter((entry) => entry.startTime >= windowStart)
+        .map((entry) => ({
+          startTime: entry.startTime,
+          duration: entry.duration,
+        }))
+      const monitor = window.__recoveryGapMonitor
+      window.__recoveryIterationLongTasks.push(...tasks)
+      window.__recoveryIterationGaps.push(monitor?.maxGapMs ?? 0)
+      return { tasks, gapMs: monitor?.maxGapMs ?? 0 }
+    })()`)
+    rawIterations.push({ editMs: edit.editMs, ...iteration })
+  }
+
+  const raw = await evaluate(`(() => {
+    const measures = performance.getEntriesByType('measure')
+    const pick = (name) =>
+      measures
+        .filter((entry) => entry.name === 'lowpoly-recovery-' + name)
+        .map((entry) => entry.duration)
+    const longTasks = window.__recoveryIterationLongTasks ?? []
+    const gaps = window.__recoveryIterationGaps ?? []
+    const monitor = window.__recoveryGapMonitor
+    if (monitor) monitor.stop()
+    const app = document.querySelector('.app')
+    return {
+      dispatch: pick('dispatch'),
+      encode: pick('encode'),
+      serialize: pick('serialize'),
+      storage: pick('storage'),
+      total: pick('total'),
+      longTasks,
+      workers: window.__recoveryWorkers ?? [],
+      longestLongTaskMs: longTasks.reduce(
+        (maximum, entry) => Math.max(maximum, entry.duration),
+        0,
+      ),
+      maxEventLoopGapMs: gaps.reduce(
+        (maximum, gap) => Math.max(maximum, gap),
+        0,
+      ),
+      counts: {
+        encodes: Number(app?.dataset.recoveryEncodes ?? NaN),
+        syncEncodes: Number(app?.dataset.recoverySyncEncodes ?? NaN),
+        asyncEncodes: Number(app?.dataset.recoveryAsyncEncodes ?? NaN),
+        reuses: Number(app?.dataset.recoveryReuses ?? NaN),
+        storageWrites: Number(app?.dataset.recoveryStorageWrites ?? NaN),
+        storageFailures: Number(app?.dataset.recoveryStorageFailures ?? NaN),
+      },
+      last: {
+        dispatchMs: Number(app?.dataset.recoveryLastDispatchMs ?? NaN),
+        encodeMs: Number(app?.dataset.recoveryLastEncodeMs ?? NaN),
+        storageMs: Number(app?.dataset.recoveryLastStorageMs ?? NaN),
+      },
+    }
+  })()`)
+
+  const longestUiTaskMs = Math.max(
+    raw.longestLongTaskMs,
+    raw.maxEventLoopGapMs,
+  )
+  const summary = {
+    label,
+    fixture: {
+      path: path.relative(ROOT, fixturePath),
+      byteLength: statSync(fixturePath).size,
+      sha256: createHash('sha256').update(readFileSync(fixturePath)).digest('hex'),
+      parts: partCount,
+    },
+    iterations,
+    longTaskSupported: observer.longTaskSupported,
+    samples: {
+      dispatchMs: raw.dispatch.map(roundMs),
+      encodeMs: raw.encode.map(roundMs),
+      serializeMs: raw.serialize.map(roundMs),
+      storageMs: raw.storage.map(roundMs),
+      totalMs: raw.total.map(roundMs),
+    },
+    dispatchMs: {
+      p95: roundMs(nearestRankPercentile(raw.dispatch, 95)),
+      longest: roundMs(maxOf(raw.dispatch)),
+    },
+    encodeMs: {
+      p95: roundMs(nearestRankPercentile(raw.encode, 95)),
+      longest: roundMs(maxOf(raw.encode)),
+    },
+    serializeMs: {
+      p95: roundMs(nearestRankPercentile(raw.serialize, 95)),
+      longest: roundMs(maxOf(raw.serialize)),
+    },
+    storageMs: {
+      p95: roundMs(nearestRankPercentile(raw.storage, 95)),
+      longest: roundMs(maxOf(raw.storage)),
+    },
+    totalMs: {
+      p95: roundMs(nearestRankPercentile(raw.total, 95)),
+      longest: roundMs(maxOf(raw.total)),
+    },
+    longestUiTaskMs: roundMs(longestUiTaskMs),
+    longestLongTaskMs: roundMs(raw.longestLongTaskMs),
+    maxEventLoopGapMs: roundMs(raw.maxEventLoopGapMs),
+    editSettleMs: {
+      p95: roundMs(
+        nearestRankPercentile(
+          rawIterations.map((entry) => entry.editMs),
+          95,
+        ),
+      ),
+      longest: roundMs(
+        maxOf(rawIterations.map((entry) => entry.editMs)),
+      ),
+    },
+    iterationsDetail: rawIterations.map((entry) => ({
+      editMs: roundMs(entry.editMs),
+      recoveryLongestLongTaskMs: roundMs(
+        entry.tasks.reduce(
+          (maximum, task) => Math.max(maximum, task.duration),
+          0,
+        ),
+      ),
+      recoveryMaxEventLoopGapMs: roundMs(entry.gapMs),
+    })),
+    longTasks: raw.longTasks.map((entry) => ({
+      startTime: roundMs(entry.startTime),
+      duration: roundMs(entry.duration),
+    })),
+    workers: raw.workers.map((entry) => ({
+      url: entry.url,
+      posts: entry.posts,
+      messages: entry.messages,
+      created: roundMs(entry.created),
+      terminated: roundMs(entry.terminated),
+    })),
+    counts: raw.counts,
+    baselineCounts: observer.baseline,
+    measuredCounts: {
+      encodes: raw.counts.encodes - observer.baseline.encodes,
+      syncEncodes: raw.counts.syncEncodes - observer.baseline.syncEncodes,
+      asyncEncodes: raw.counts.asyncEncodes - observer.baseline.asyncEncodes,
+      reuses: raw.counts.reuses - observer.baseline.reuses,
+      storageWrites:
+        raw.counts.storageWrites - observer.baseline.storageWrites,
+      storageFailures:
+        raw.counts.storageFailures - observer.baseline.storageFailures,
+    },
+    last: raw.last,
+  }
+
+  // Save then confirm no late recovery resurrection.
+  await evaluate(`document.querySelector('[data-project-save]').click()`)
+  await waitFor(
+    `document.querySelector('[data-project-save]')?.dataset.projectDirty === 'false' && localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) === null`,
+    `${label} save clean`,
+    120000,
+  )
+  await sleep(700)
+  const afterSave = await state()
+  summary.afterSave = afterSave
+  return summary
+}
+
+async function runMeasurements() {
+  mkdirSync(MEASURE_OUT, { recursive: true })
+  const measurements = {
+    issue: 'lowpoly-modler-a8h.6',
+    host: {
+      platform: process.platform,
+      arch: process.arch,
+      node: process.version,
+      chrome: CHROME,
+    },
+    method:
+      'Real headless Chrome app via Vite; 6 consecutive committed edit recoveries per fixture after opening fixture clean; 400 ms debounce, worker-backed archive encodes; performance.measure reports dispatch clone/post, worker encode, serialize and storage separately; edit-settle tasks are excluded by resetting the PerformanceObserver and 4 ms event-loop gap probe 60 ms after each commit (still before the 400 ms debounce), then measuring the recovery window through snapshot persistence.',
+    fixtures: {},
+    result: 'fail',
+  }
+  try {
+    measurements.fixtures.Garden = await measureFixture(
+      GARDEN_FIXTURE,
+      GARDEN_PART_COUNT,
+      'Garden',
+    )
+    measurements.fixtures.Colony = await measureFixture(
+      COLONY_FIXTURE,
+      COLONY_PART_COUNT,
+      'Colony',
+    )
+    measurements.result = 'pass'
+  } catch (error) {
+    measurements.error = error instanceof Error ? error.message : String(error)
+    writeFileSync(
+      path.join(MEASURE_OUT, 'measurements.json'),
+      `${JSON.stringify(measurements, null, 2)}\n`,
+    )
+    throw error
+  }
+  writeFileSync(
+    path.join(MEASURE_OUT, 'measurements.json'),
+    `${JSON.stringify(measurements, null, 2)}\n`,
+  )
+  return measurements
+}
+
 const report = { issue: 'lowpoly-modler-fpi', checks, steps: {} }
 try {
   await send('Page.enable')
@@ -463,6 +870,18 @@ try {
   check(
     'warm-cache-encodes-two',
     warmed.recoveryEncodes === 2 && warmed.recoveryCachedArchives === 2,
+    warmed,
+  )
+  check(
+    'normal-debounce-zero-ui-thread-encodes',
+    warmed.recoverySyncEncodes === 0 && warmed.recoveryAsyncEncodes === 2,
+    warmed,
+  )
+  check(
+    'normal-debounce-dispatch-storage-measured',
+    Number.isFinite(warmed.recoveryLastDispatchMs) &&
+      Number.isFinite(warmed.recoveryLastStorageMs) &&
+      warmed.recoveryLastStorageMs >= 0,
     warmed,
   )
   await evaluate(`document.querySelector('[data-part-id="${PART_ID}"]')?.click()`)
@@ -517,6 +936,12 @@ try {
       recoveredWarm.recoveryCachedArchives === 2,
     recoveredWarm,
   )
+  check(
+    'recovered-warm-zero-sync-encodes',
+    recoveredWarm.recoverySyncEncodes === 0 &&
+      recoveredWarm.recoveryAsyncEncodes === 2,
+    recoveredWarm,
+  )
   await evaluate(`document.querySelector('[data-part-id="${PART_ID}"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))`)
   await waitFor(
     `(() => {
@@ -550,6 +975,18 @@ try {
     s.snapshot === false && s.recoveryCachedArchives === 0,
     s,
   )
+  // A late worker completion from before the save must never resurrect it.
+  await sleep(700)
+  const afterSaveLate = await state()
+  report.steps.afterSaveLate = afterSaveLate
+  check(
+    'save-no-late-recovery',
+    afterSaveLate.snapshot === false &&
+      afterSaveLate.recoveryCachedArchives === 0 &&
+      afterSaveLate.dirty === 'false' &&
+      afterSaveLate.recoveryInFlight === 'false',
+    afterSaveLate,
+  )
 
   await send('Page.reload')
   await waitApp('post-save-reload')
@@ -578,6 +1015,11 @@ try {
     secondDirty.recoveryEncodes === 2 && secondDirty.recoveryCachedArchives === 2,
     secondDirty,
   )
+  check(
+    'second-dirty-zero-sync-encodes',
+    secondDirty.recoverySyncEncodes === 0 && secondDirty.recoveryAsyncEncodes === 2,
+    secondDirty,
+  )
   await send('Page.reload')
   await waitApp('second-reload')
   await waitFor(`document.querySelector('[data-unsaved-recovery]') !== null`, 'recovery banner again')
@@ -592,6 +1034,185 @@ try {
     s,
   )
 
+  // 5. Rapid edits then an immediate forced reload before the 400 ms debounce:
+  // the lifecycle boundary flush persists the latest committed snapshot
+  // synchronously (canonical fallback) and the reload recovers it.
+  const rapid = await evaluate(`(() => {
+    const api = window.lowpolyEditorApi
+    const base0 = api.inspect().revision
+    const added = api.execute({
+      dslVersion: 1,
+      baseRevision: base0,
+      commands: [{ type: 'add-part', partId: 'rapid-recovery-box', primitive: 'box', name: 'Rapid Initial', position: { x: 0, y: 0, z: 0 }, scale: { x: 1.6, y: 1.6, z: 1.6 }, baseColor: [110, 150, 210, 255] }],
+    })
+    const base1 = api.inspect().revision
+    const renamed = api.execute({
+      dslVersion: 1,
+      baseRevision: base1,
+      commands: [{ type: 'set-part', partId: 'rapid-recovery-box', name: 'Rapid Latest' }],
+    })
+    window.addEventListener('beforeunload', () => {
+      try {
+        sessionStorage.setItem(
+          'lowpoly-rapid-sync-encodes',
+          document.querySelector('.app')?.dataset.recoverySyncEncodes ?? '',
+        )
+      } catch {}
+    })
+    return {
+      added: added?.ok === true,
+      renamed: renamed?.ok === true,
+      revision: api.inspect().revision,
+    }
+  })()`)
+  report.steps.rapidBeforeReload = rapid
+  check('rapid-edits-applied', rapid.added && rapid.renamed, rapid)
+  await send('Page.reload')
+  await waitApp('rapid-forced-reload')
+  await waitFor(`document.querySelector('[data-unsaved-recovery]') !== null`, 'rapid recovery banner', 120000)
+  await waitFor(
+    `[...document.querySelectorAll('.part-name')].some((node) => node.textContent === 'Rapid Latest')`,
+    'rapid latest committed name recovered',
+    120000,
+  )
+  const rapidRecovered = await state()
+  const rapidSync = await evaluate(`Number(sessionStorage.getItem('lowpoly-rapid-sync-encodes') ?? NaN)`)
+  report.steps.rapidAfterReload = { ...rapidRecovered, boundarySyncEncodes: rapidSync }
+  check(
+    'rapid-reload-latest-committed',
+    rapidRecovered.dirty === 'true' &&
+      rapidRecovered.revision === rapid.revision &&
+      rapidRecovered.partCount === '1',
+    { rapidRecovered, rapid },
+  )
+  check('rapid-reload-sync-boundary-fallback', rapidSync > 0, { rapidSync })
+  await evaluate(`document.querySelector('[data-unsaved-recovery-discard]')?.click()`)
+  await waitFor(
+    `document.querySelector('[data-project-save]')?.dataset.projectDirty === 'false' && document.querySelector('.app')?.dataset.partCount === '0' && localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) === null`,
+    'rapid recovery discarded',
+    120000,
+  )
+
+  // 6. Storage refusal: the snapshot cannot be written and a dirty unload is
+  // blocked with the existing confirmation rule.
+  await evaluate(`(() => {
+    window.__lowpolyOriginalSetItem = Storage.prototype.setItem
+    const original = window.__lowpolyOriginalSetItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === ${JSON.stringify(STORAGE_KEY)}) {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+      }
+      return original.call(this, key, value)
+    }
+    return true
+  })()`)
+  const refusal = await evaluate(`window.lowpolyEditorApi.execute({
+    dslVersion: 1,
+    baseRevision: window.lowpolyEditorApi.inspect().revision,
+    commands: [{ type: 'add-part', partId: 'refusal-recovery-box', primitive: 'box', name: 'Refusal Box', position: { x: 0, y: 0, z: 0 }, scale: { x: 1.6, y: 1.6, z: 1.6 }, baseColor: [110, 150, 210, 255] }],
+  })`)
+  check('refusal-edit-applied', refusal?.ok === true, refusal)
+  await waitFor(
+    `Number(document.querySelector('.app')?.dataset.recoveryStorageFailures ?? 0) >= 1`,
+    'refusal storage failure recorded',
+    30000,
+  )
+  const refusalState = await state()
+  const unloadBlocked = await evaluate(`(() => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  })()`)
+  report.steps.storageRefusal = { ...refusalState, unloadBlocked }
+  check(
+    'storage-refusal-no-snapshot',
+    refusalState.snapshot === false &&
+      refusalState.dirty === 'true' &&
+      refusalState.recoveryStorageFailures >= 1,
+    refusalState,
+  )
+  check('storage-refusal-blocks-dirty-unload', unloadBlocked === true, { unloadBlocked })
+  await evaluate(`(() => {
+    Storage.prototype.setItem = window.__lowpolyOriginalSetItem
+    delete window.__lowpolyOriginalSetItem
+    return true
+  })()`)
+  await evaluate(`document.querySelector('[data-project-save]').click()`)
+  await waitFor(
+    `document.querySelector('[data-project-save]')?.dataset.projectDirty === 'false'`,
+    'refusal project saved clean',
+    120000,
+  )
+  await sleep(300)
+
+  // 7. Over-limit payload: refusing to write past the bounded cap leaves the
+  // previous snapshot intact and a normal schedule still persists.
+  const overLimit = await evaluate(`(async () => {
+    const docs = await import('/src/editor/document.fixtures.ts')
+    const recovery = await import('/src/editor/unsavedRecovery.ts')
+    const saved = docs.createSampleDocument()
+    const current = {
+      ...saved,
+      parts: saved.parts.map((part, index) =>
+        index === 0
+          ? { ...part, position: { ...part.position, x: part.position.x + 1 } }
+          : part,
+      ),
+    }
+    const input = {
+      document: current,
+      savedDocument: saved,
+      revision: 2,
+      generation: 0,
+      lifecycleGeneration: 0,
+      savedRevision: 1,
+      selection: { partIds: [], groupIds: [], faceIds: [] },
+    }
+    const map = new Map()
+    const storage = {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => { map.set(key, value) },
+      removeItem: (key) => { map.delete(key) },
+    }
+    const oversized = recovery.writeUnsavedRecovery(storage, input, {
+      maxPayloadChars: 64,
+    })
+    const storedAfterOversized = map.has(recovery.UNSAVED_RECOVERY_STORAGE_KEY)
+    const normal = recovery.writeUnsavedRecovery(storage, input)
+    return {
+      oversized,
+      storedAfterOversized,
+      normal,
+      storedAfterNormal: map.has(recovery.UNSAVED_RECOVERY_STORAGE_KEY),
+    }
+  })()`)
+  report.steps.overLimit = overLimit
+  check(
+    'over-limit-refuses-without-write',
+    overLimit.oversized === false &&
+      overLimit.storedAfterOversized === false &&
+      overLimit.normal === true &&
+      overLimit.storedAfterNormal === true,
+    overLimit,
+  )
+
+  if (process.env.LOWPOLY_RECOVERY_MEASURE === '1') {
+    const measurements = await runMeasurements()
+    report.measurements = {
+      result: measurements.result,
+      fixtures: Object.fromEntries(
+        Object.entries(measurements.fixtures).map(([name, entry]) => [
+          name,
+          {
+            dispatchMs: entry.dispatchMs,
+            storageMs: entry.storageMs,
+            longestUiTaskMs: entry.longestUiTaskMs,
+            counts: entry.counts,
+          },
+        ]),
+      ),
+    }
+  }
   if (process.env.LOWPOLY_RECOVERY_GARDEN_DEMO === '1') {
     const gardenDemo = await runGardenDemo()
     report.gardenDemo = { result: gardenDemo.result, counts: gardenDemo.counts }

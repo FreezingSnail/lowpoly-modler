@@ -149,13 +149,13 @@ import {
 } from './editor/projectLifecycle'
 import {
   UnsavedRecoveryArchiveCache,
+  UnsavedRecoveryCoordinator,
   browserUnsavedRecoveryStorage,
   captureUnsavedRecoveryState,
-  clearUnsavedRecovery,
   loadUnsavedRecovery,
   sanitizeUnsavedRecoverySelection,
   shouldBlockUnloadWhileDirty,
-  writeUnsavedRecovery,
+  type UnsavedRecoveryWriteTiming,
 } from './editor/unsavedRecovery'
 import { ViewportGesture } from './editor/viewportGesture'
 import {
@@ -620,6 +620,9 @@ function isShortcutTarget(target: EventTarget | null): boolean {
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
   const [recoveryCache] = useState(() => new UnsavedRecoveryArchiveCache())
+  const [recoveryCoordinator] = useState(
+    () => new UnsavedRecoveryCoordinator({ cache: recoveryCache }),
+  )
   // fpi: a dirty snapshot persisted before an unexpected renderer reload
   // (dev full-reload, manual reload, WKWebView crash) folds back into the
   // fresh session below; absent/corrupt snapshots start empty as before.
@@ -828,16 +831,40 @@ export default function App() {
   const [recoveredBanner, setRecoveredBanner] = useState<string | null>(
     () => recoveredProject?.projectName ?? null,
   )
-  const recoveryPersistedRef = useRef(recoveredProject !== null)
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const appRootRef = useRef<HTMLDivElement | null>(null)
   const syncRecoveryDiagnostics = useCallback((): void => {
     const root = appRootRef.current
     if (root === null) return
-    root.dataset.recoveryEncodes = String(recoveryCache.encodeCount)
+    root.dataset.recoveryEncodes = String(
+      recoveryCache.encodeCount + recoveryCoordinator.asyncEncodeCount,
+    )
+    root.dataset.recoverySyncEncodes = String(recoveryCache.encodeCount)
+    root.dataset.recoveryAsyncEncodes = String(
+      recoveryCoordinator.asyncEncodeCount,
+    )
     root.dataset.recoveryReuses = String(recoveryCache.reuseCount)
     root.dataset.recoveryCachedArchives = String(recoveryCache.size)
-  }, [recoveryCache])
+    root.dataset.recoveryStorageWrites = String(
+      recoveryCoordinator.storageWriteCount,
+    )
+    root.dataset.recoveryStorageFailures = String(
+      recoveryCoordinator.storageFailureCount,
+    )
+    root.dataset.recoveryPending = String(recoveryCoordinator.pendingCount)
+    root.dataset.recoveryInFlight = recoveryCoordinator.inFlight
+      ? 'true'
+      : 'false'
+    root.dataset.recoveryPersisted = recoveryCoordinator.hasPersistedState
+      ? 'true'
+      : 'false'
+    const last = recoveryCoordinator.lastTiming
+    if (last !== null) {
+      root.dataset.recoveryLastDispatchMs = last.dispatchMs.toFixed(3)
+      root.dataset.recoveryLastEncodeMs = last.encodeMs.toFixed(3)
+      root.dataset.recoveryLastStorageMs = last.storageMs.toFixed(3)
+    }
+  }, [recoveryCache, recoveryCoordinator])
   const [addOpen, setAddOpen] = useState(false)
   const [addSegments, setAddSegments] =
     useState<RoundPrimitiveSegments>(DEFAULT_ROUND_PRIMITIVE_SEGMENTS)
@@ -1150,6 +1177,8 @@ export default function App() {
           if (!projectLifecycle.isGenerationCurrent(generation)) {
             return { outcome: 'stale' }
           }
+          // Explicit save takes precedence over background recovery work.
+          recoveryCoordinator.yieldToExplicitSave()
           const outcome = await projectLifecycle.saveProject(
             async (document, context) => {
               if (
@@ -1174,16 +1203,14 @@ export default function App() {
           // identity may not change.
           if (outcome.status === 'saved') {
             if (!outcome.isDirty) {
-              clearUnsavedRecovery(
-                browserUnsavedRecoveryStorage(),
-                recoveryCache,
-              )
-              recoveryPersistedRef.current = false
+              recoveryCoordinator.clear(browserUnsavedRecoveryStorage())
               setRecoveredBanner(null)
               syncRecoveryDiagnostics()
             } else {
               setRecoveryBaselineTick((tick) => tick + 1)
             }
+          } else if (projectLifecycle.isDirty) {
+            setRecoveryBaselineTick((tick) => tick + 1)
           }
           switch (outcome.status) {
             case 'saved':
@@ -1219,11 +1246,7 @@ export default function App() {
             case 'replaced':
               // fpi: the replacement project is clean; any snapshot of the
               // replaced project must not resurrect on the next reload.
-              clearUnsavedRecovery(
-                browserUnsavedRecoveryStorage(),
-                recoveryCache,
-              )
-              recoveryPersistedRef.current = false
+              recoveryCoordinator.clear(browserUnsavedRecoveryStorage())
               syncRecoveryDiagnostics()
               if (desktopRuntime) {
                 void clearActiveProjectFileDesktop().catch(() => undefined)
@@ -1426,55 +1449,101 @@ export default function App() {
     }
   }, [selectedPartIds, selectedGroupId, selectedFaceIds])
 
-  // fpi: persist the dirty committed state (debounced) so a forced reload
-  // recovers it; clear the snapshot the moment the project is clean (save,
-  // undo-to-baseline, replacement). Gesture previews never snapshot: the
-  // commit publish re-runs this effect with editing finished.
-  const flushUnsavedRecovery = useCallback((): boolean => {
+  // A6: recovery write listeners/diagnostics and recovered-state stamp.
+  useEffect(() => {
+    recoveryCoordinator.setListeners({
+      onWrite: () => syncRecoveryDiagnostics(),
+      onTiming: (timing: UnsavedRecoveryWriteTiming) => {
+        syncRecoveryDiagnostics()
+        if (
+          typeof performance !== 'undefined' &&
+          typeof performance.measure === 'function'
+        ) {
+          const now =
+            typeof performance.now === 'function' ? performance.now() : 0
+          const phases: Array<[string, number]> = [
+            ['dispatch', timing.dispatchMs],
+            ['encode', timing.encodeMs],
+            ['serialize', timing.serializeMs],
+            ['storage', timing.storageMs],
+            ['total', timing.totalMs],
+          ]
+          for (const [phase, duration] of phases) {
+            if (!Number.isFinite(duration) || duration < 0) continue
+            try {
+              performance.measure(`lowpoly-recovery-${phase}`, {
+                start: Math.max(0, now - duration),
+                duration,
+              })
+            } catch {
+              // Performance measurement is diagnostic only.
+            }
+          }
+        }
+      },
+    })
+    if (recoveredProject !== null) {
+      const capture = captureUnsavedRecoveryState(
+        session,
+        projectLifecycle,
+        liveSelectionRef.current,
+        { committedWhileEditing: true },
+      )
+      if (capture.status === 'dirty') {
+        recoveryCoordinator.markPersisted(capture.input)
+      }
+    }
+    syncRecoveryDiagnostics()
+    return () => {
+      recoveryCoordinator.setListeners({})
+    }
+  }, [
+    projectLifecycle,
+    recoveredProject,
+    recoveryCoordinator,
+    session,
+    syncRecoveryDiagnostics,
+  ])
+
+  // fpi/A6: persist the dirty committed state after the debounce so a forced
+  // reload recovers it; clear the snapshot the moment the project is clean
+  // (save, undo-to-baseline, replacement). Gesture previews never snapshot:
+  // the commit publish re-runs this effect with editing finished. Explicit
+  // saves take precedence over autosave work.
+  const queueUnsavedRecovery = useCallback((): void => {
     const capture = captureUnsavedRecoveryState(
       session,
       projectLifecycle,
       liveSelectionRef.current,
     )
-    if (capture.status === 'editing') {
-      return recoveryPersistedRef.current
-    }
+    if (capture.status === 'editing') return
     const storage = browserUnsavedRecoveryStorage()
-    if (storage === null) {
-      recoveryPersistedRef.current = false
-      syncRecoveryDiagnostics()
-      return false
-    }
     if (capture.status === 'clean') {
-      clearUnsavedRecovery(storage, recoveryCache)
-      recoveryPersistedRef.current = false
+      recoveryCoordinator.clear(storage)
       syncRecoveryDiagnostics()
-      return true
+      return
     }
-    const persisted = writeUnsavedRecovery(storage, capture.input, {
-      cache: recoveryCache,
-    })
-    recoveryPersistedRef.current = persisted
-    syncRecoveryDiagnostics()
-    return persisted
+    if (projectLifecycle.isSavePending) return
+    void recoveryCoordinator
+      .schedule(capture.input, { storage })
+      .then(() => syncRecoveryDiagnostics())
   }, [
     session,
     projectLifecycle,
-    recoveryCache,
+    recoveryCoordinator,
     syncRecoveryDiagnostics,
   ])
 
   useEffect(() => {
     if (session.isEditing) return
     if (!projectLifecycle.isDirty) {
-      clearUnsavedRecovery(browserUnsavedRecoveryStorage(), recoveryCache)
-      recoveryPersistedRef.current = false
+      recoveryCoordinator.clear(browserUnsavedRecoveryStorage())
       syncRecoveryDiagnostics()
       return
     }
     recoveryTimerRef.current = setTimeout(() => {
       recoveryTimerRef.current = null
-      flushUnsavedRecovery()
+      queueUnsavedRecovery()
     }, 400)
     return () => {
       if (recoveryTimerRef.current !== null) {
@@ -1494,13 +1563,14 @@ export default function App() {
     selectedFaceIds,
     session,
     projectLifecycle,
-    recoveryCache,
-    flushUnsavedRecovery,
+    recoveryCoordinator,
+    queueUnsavedRecovery,
     syncRecoveryDiagnostics,
   ])
 
-  // Invalidate retained archive encodings on teardown; the stored snapshot
-  // itself stays for reload recovery and is owned by the flush effects.
+  // Invalidate outstanding work and retained archive encodings on teardown;
+  // the stored snapshot itself stays for reload recovery and is owned by the
+  // flush effects.
   useEffect(() => {
     syncRecoveryDiagnostics()
     return () => {
@@ -1508,19 +1578,67 @@ export default function App() {
         clearTimeout(recoveryTimerRef.current)
         recoveryTimerRef.current = null
       }
-      recoveryCache.invalidate()
+      recoveryCoordinator.dispose()
     }
-  }, [recoveryCache, syncRecoveryDiagnostics])
+  }, [recoveryCoordinator, syncRecoveryDiagnostics])
+
+  /**
+   * Synchronous lifecycle-boundary flush (hidden/pagehide/beforeunload):
+   * never relies on an async worker completion. Previews are not persisted;
+   * the latest committed snapshot is used while a gesture is active, so a
+   * dirty unload still recovers or warns.
+   */
+  const flushUnsavedRecoverySync = useCallback((): boolean => {
+    const storage = browserUnsavedRecoveryStorage()
+    const capture = captureUnsavedRecoveryState(
+      session,
+      projectLifecycle,
+      liveSelectionRef.current,
+      { committedWhileEditing: true },
+    )
+    if (capture.status === 'clean') {
+      recoveryCoordinator.clear(storage)
+      syncRecoveryDiagnostics()
+      return true
+    }
+    if (capture.status === 'editing') {
+      const persisted = recoveryCoordinator.hasPersistedState
+      syncRecoveryDiagnostics()
+      return persisted
+    }
+    const persisted = recoveryCoordinator.flushSync(capture.input, {
+      storage,
+    })
+    syncRecoveryDiagnostics()
+    return persisted
+  }, [
+    session,
+    projectLifecycle,
+    recoveryCoordinator,
+    syncRecoveryDiagnostics,
+  ])
 
   // Flush synchronously on unload; block the unload with a confirmation
   // only when dirty work could not be persisted (oversized project or
   // refused storage). A persisted snapshot reloads silently and recovers.
   useEffect(() => {
+    const flushBeforeBoundary = (): boolean => {
+      if (recoveryTimerRef.current !== null) {
+        clearTimeout(recoveryTimerRef.current)
+        recoveryTimerRef.current = null
+      }
+      return flushUnsavedRecoverySync()
+    }
+    const onVisibilityChange = (): void => {
+      if (window.document.visibilityState === 'hidden') {
+        flushBeforeBoundary()
+      }
+    }
     const onPageHide = (): void => {
-      flushUnsavedRecovery()
+      flushBeforeBoundary()
     }
     const onBeforeUnload = (event: BeforeUnloadEvent): void => {
-      const persisted = flushUnsavedRecovery()
+      const persisted = flushBeforeBoundary()
       if (shouldBlockUnloadWhileDirty(projectLifecycle.isDirty, persisted)) {
         event.preventDefault()
         event.returnValue = ''
@@ -1528,11 +1646,16 @@ export default function App() {
     }
     window.addEventListener('pagehide', onPageHide)
     window.addEventListener('beforeunload', onBeforeUnload)
+    window.document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('beforeunload', onBeforeUnload)
+      window.document.removeEventListener(
+        'visibilitychange',
+        onVisibilityChange,
+      )
     }
-  }, [flushUnsavedRecovery, projectLifecycle])
+  }, [flushUnsavedRecoverySync, projectLifecycle])
 
   // Frame an import only after its documents reach the viewport scene.
   useEffect(() => {
@@ -4850,6 +4973,13 @@ export default function App() {
       // The lifecycle reports `already-pending` without invoking the writer.
       return projectLifecycle.saveProject(writeProjectFile)
     }
+    // Explicit save takes precedence: cancel outstanding autosave work while
+    // keeping the still-valid stored snapshot and reusable archive slots.
+    recoveryCoordinator.yieldToExplicitSave()
+    if (recoveryTimerRef.current !== null) {
+      clearTimeout(recoveryTimerRef.current)
+      recoveryTimerRef.current = null
+    }
     const generation = projectLifecycle.generation
     setSavingProject(true)
     try {
@@ -4858,16 +4988,16 @@ export default function App() {
       // edits committed during the write stay dirty and keep their snapshot.
       if (outcome.status === 'saved') {
         if (!outcome.isDirty) {
-          clearUnsavedRecovery(
-            browserUnsavedRecoveryStorage(),
-            recoveryCache,
-          )
-          recoveryPersistedRef.current = false
+          recoveryCoordinator.clear(browserUnsavedRecoveryStorage())
           setRecoveredBanner(null)
           syncRecoveryDiagnostics()
         } else {
           setRecoveryBaselineTick((tick) => tick + 1)
         }
+      } else if (projectLifecycle.isDirty) {
+        // A cancelled/failed save leaves the project dirty; resume recovery
+        // from the accepted state instead of leaving a yielded slot empty.
+        setRecoveryBaselineTick((tick) => tick + 1)
       }
       return outcome
     } finally {
@@ -4895,8 +5025,7 @@ export default function App() {
    * desktop active destination is forgotten like UI New).
    */
   const handleDiscardRecoveredProject = (): void => {
-    clearUnsavedRecovery(browserUnsavedRecoveryStorage(), recoveryCache)
-    recoveryPersistedRef.current = false
+    recoveryCoordinator.clear(browserUnsavedRecoveryStorage())
     setRecoveredBanner(null)
     syncRecoveryDiagnostics()
     try {
@@ -5254,8 +5383,7 @@ export default function App() {
       clearTimeout(recoveryTimerRef.current)
       recoveryTimerRef.current = null
     }
-    clearUnsavedRecovery(browserUnsavedRecoveryStorage(), recoveryCache)
-    recoveryPersistedRef.current = false
+    recoveryCoordinator.clear(browserUnsavedRecoveryStorage())
     setRecoveredBanner(null)
     syncRecoveryDiagnostics()
     setSimplifyOverflow(null)
