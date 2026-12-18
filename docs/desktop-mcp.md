@@ -3825,6 +3825,23 @@ stdio proof is the native `stdio.rs` kiosk tests. A real agent evaluation
 belongs to `lowpoly-modler-2uz.11` and must be recorded separately from these
 fixture reports.
 
+#### Matched DeepSeek compact-build evaluation
+
+`scripts/benchmark/deepseek-compact-build-brief.json` records the focused
+matched multi-turn evaluation for the prior 20-tool and updated 21-tool compact
+helpers on DeepSeek V4.1 Flash. `deepseek-compact-capture.mjs` launches fresh
+blank app projects, captures real OpenCode session JSONL public MCP calls
+(inputs, outputs, errors, timings, retries and usage), runs a scripted
+correction turn, collects fixed-view render hashes, visibility, paint, clip
+and procedural-detail evidence, scores randomized unlabeled render copies with
+the deterministic blinded rubric and writes the validated report
+`deepseek-compact-build-report.json`. The checked-in fixture/sample report is
+always synthetic; the published live report lists sample size, model access and
+missing telemetry explicitly and claims no win. See
+[deepseek-compact-benchmark.md](./deepseek-compact-benchmark.md) for the brief,
+recorded fields, live sample results and commands
+(`node scripts/benchmark/deepseek-compact-build.mjs --check-fixtures`).
+
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.

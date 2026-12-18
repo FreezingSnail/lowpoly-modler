@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 1,
+  "id": "deepseek-compact-build-multiturn-v1",
+  "title": "Matched multi-turn inspection kiosk with procedural vent detail, paint, clip and occlusion correction",
+  "model": {
+    "id": "deepseek-v4.1-flash",
+    "provider": "opencode-go",
+    "variant": "default",
+    "requested": "opencode-go/deepseek-v4.1-flash"
+  },
+  "requestedFinishRevision": 10,
+  "boundary": {
+    "client": "Only public lowpoly modler MCP tools from an ordinary compact helper launched by OpenCode; no repository source, fixtures, hidden scoring or specialist tools in the creating context.",
+    "project": "One fresh disposable native blank Untitled project per run from a freshly launched app; never open, mutate or save over a personal project.",
+    "isolation": "Reset the app to a fresh blank project before every run; both conversation turns share one OpenCode session and one helper process.",
+    "capture": "Record real stdio MCP tool calls from the OpenCode session JSONL (tool names, inputs, outputs, errors, timings, output sizes), retries, scripted user correction, usage/cost, helper/app build identity, fixed-view render hashes, target visibility, paint and clip measurements and blinded render scoring."
+  },
+  "disposableProject": {
+    "projectName": "Untitled project",
+    "resetBeforeRun": true,
+    "discardAfterRun": false,
+    "note": "Fresh blank app launch per run; between runs the app is killed and relaunched. The final run's scene is left untouched."
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "kind": "initial",
+      "prompt": "Using only the public lowpoly modler MCP tools on the fresh blank project, build a small inspection kiosk with these exact stored ids:\n- part `base`: a grounded plinth about 2.0 m wide (x), 0.2 m tall (y) and 1.2 m deep (z), sitting on y=0.\n- part `enclosure`: a box housing about 1.6 wide, 1.1 tall and 0.9 deep placed on top of `base`.\n- part `front-panel`: a dark blue-grey (#2f4f6f) panel about 1.5 x 0.7 x 0.08 m on the front (+Z) of `enclosure`, with lighter (#9fc3e0) mapped stripes or a window-grid pattern painted on its front face.\n- part `window`: a bright cyan (#38c8e8) window about 0.55 x 0.32 x 0.06 m on the upper front of `enclosure` (in front of `front-panel`), clearly visible from the front.\n- part `side-panel`: a 0.08 x 0.7 x 0.7 m plate on the +X (right) side of `enclosure`.\n- part `indicator`: a small amber (#ffb000) 0.12 x 0.12 x 0.12 m lamp on top of `enclosure`.\n- part `window-cover`: a neutral grey (#808080) 0.7 x 0.42 x 0.08 m shipping shutter placed in front of and covering `window`.\nAdd one procedural detail task with style_parts: run style_parts with style `detail`, preset `vent`, target `side-panel`, outputGroupId `side-vent`, idPrefix `vent`, seed 7, density 0.05, maxCount 1, scale 0.55. Create one committed clip with exact clipId `indicator-clip` (a short 24-frame loop) that animates `indicator` (for example with animate-oscillate or animate-rotation). Keep the paint mapped and the clip intact. Inspect the fixed front and three-quarter views with fixed camera targets and report what you built. The host will send one correction after this turn; do not treat this as the final delivery. Do not open, modify or save over any other project.",
+      "promptSha256": "fbbb4749799d7ab29a7e3ebf918a3bf74d08458c54a966dd7d636883828fab8d"
+    },
+    {
+      "turn": 2,
+      "kind": "correction",
+      "prompt": "Correction: the fixed front view shows `window-cover` still occludes the `window`. Relocate `window-cover` to the lower front of `enclosure` below the window (for example y around 0.55 and z just in front of the front panel) or onto the front of `base` so `window` is unobstructed from the fixed front and three-quarter views. Do not delete the window, the painted `front-panel` faces, the procedural `side-vent` detail, or the `indicator-clip` animation. Re-measure the fixed front and three-quarter views (include visibilityChecks on `window` and `window-cover` if your review_model supports it), finish the corrected project at revision 10 when practical, and report the final revision, the visibility evidence, and what changed. Only use public lowpoly modler MCP tools and do not touch any other project.",
+      "promptSha256": "c7427ed0d98483e35b1de5b39f8684041ee5252e0262d26061d5a9e751df4e25"
+    }
+  ],
+  "requiredIds": {
+    "parts": [
+      "base",
+      "enclosure",
+      "front-panel",
+      "window",
+      "side-panel",
+      "indicator",
+      "window-cover"
+    ],
+    "groups": [
+      "side-vent"
+    ],
+    "clips": [
+      "indicator-clip"
+    ]
+  },
+  "proceduralDetailTask": {
+    "tool": "style_parts",
+    "style": "detail",
+    "preset": "vent",
+    "targetPartId": "side-panel",
+    "outputGroupId": "side-vent",
+    "idPrefix": "vent",
+    "seed": 7,
+    "density": 0.05,
+    "maxCount": 1,
+    "scale": 0.55,
+    "expectedPlateLocalMeters": {
+      "x": 0.44,
+      "y": 0.0275,
+      "z": 0.33
+    },
+    "expectedSlatLocalMeters": {
+      "x": 0.341,
+      "y": 0.0165,
+      "z": 0.033
+    },
+    "measurementNote": "Local expected sizes describe identity-parent vent geometry at scale 0.55; evaluator records placed bounds because the preset orients to the sampled support face."
+  },
+  "paintTask": {
+    "targetPartId": "front-panel",
+    "baseColor": "#2f4f6f",
+    "markingColor": "#9fc3e0",
+    "markingKind": "stripes-or-window-grid",
+    "markingFace": "front face",
+    "preservationNote": "Mapped paint and painted panel faces must remain after the correction turn."
+  },
+  "clipTask": {
+    "clipId": "indicator-clip",
+    "targetPartId": "indicator",
+    "expectedLoop": true,
+    "expectedEndFrame": 24,
+    "sampleFrames": [0, 6]
+  },
+  "deliberateOcclusion": {
+    "id": "window-cover",
+    "code": "front-window-occluded",
+    "subjectId": "window",
+    "occluderId": "window-cover",
+    "viewId": "front",
+    "introducedInTurn": 1,
+    "correctedInTurn": 2
+  },
+  "viewTargets": [
+    {
+      "id": "front",
+      "view": "front",
+      "cameraId": "front-camera",
+      "projection": "perspective",
+      "yawDegrees": 0,
+      "tiltDegrees": -20,
+      "zoom": 1,
+      "padding": 2
+    },
+    {
+      "id": "three-quarter",
+      "view": "three-quarter",
+      "cameraId": "three-quarter-camera",
+      "projection": "perspective",
+      "yawDegrees": 35,
+      "tiltDegrees": -25,
+      "zoom": 1,
+      "padding": 2
+    },
+    {
+      "id": "right",
+      "view": "right",
+      "cameraId": "side-camera",
+      "projection": "orthographic",
+      "yawDegrees": 90,
+      "tiltDegrees": -20,
+      "zoom": 1,
+      "padding": 1
+    }
+  ],
+  "arms": [
+    {
+      "armId": "prior-compact",
+      "label": "Prior compact helper",
+      "expectedHelper": {
+        "buildId": "e64b22acee1ce0ce",
+        "catalogFingerprint": "f2dec2ae048bd4ab",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "toolCount": 20,
+        "toolsListWireBytes": 42804,
+        "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c"
+      }
+    },
+    {
+      "armId": "updated-compact",
+      "label": "Updated compact helper",
+      "expectedHelper": {
+        "buildId": "233110c79ab64148",
+        "catalogFingerprint": "01c49a8bbb3301d2",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "toolCount": 21,
+        "toolsListWireBytes": 57435,
+        "binarySha256": "6d1a76de2609386483bebf20d435803d1a5b7c2da97cbeaf374df68e77f2e0de"
+      }
+    }
+  ],
+  "budget": {
+    "maxCalls": 120,
+    "maxWallMs": 900000,
+    "maxTokens": null,
+    "maxRequestBytes": null,
+    "note": "At most 120 public MCP tool calls and 15 minutes per run across both turns; unknown token caps stay null."
+  },
+  "blindedRubric": {
+    "id": "deepseek-compact-blinded-rubric-v1",
+    "note": "Deterministic pixel rubric applied to unlabeled randomized render folders without model, build or run identity.",
+    "verdictScores": {
+      "pass": 1,
+      "partial": 0.5,
+      "fail": 0
+    },
+    "requiredViews": ["front", "three-quarter", "right"],
+    "criteria": [
+      {
+        "id": "silhouette-framing",
+        "label": "Framing and non-empty silhouette",
+        "description": "Every fixed view has non-background subject coverage between the minimum and maximum fractions without touching the frame edge.",
+        "thresholds": {
+          "minCoverageFraction": 0.02,
+          "maxCoverageFraction": 0.75,
+          "edgeMarginPx": 1
+        }
+      },
+      {
+        "id": "paint-and-markings",
+        "label": "Panel paint and mapped markings visible",
+        "description": "Front and three-quarter renders show dark blue-grey panel pixels and lighter blue/contrast marking pixels.",
+        "thresholds": {
+          "minPanelPixelsPerView": 80,
+          "minMarkingPixelsPerView": 20
+        }
+      },
+      {
+        "id": "window-unoccluded",
+        "label": "Cyan window visible in fixed views",
+        "description": "Front and three-quarter renders show cyan window pixels after correction.",
+        "thresholds": {
+          "minCyanPixelsPerView": 30
+        }
+      },
+      {
+        "id": "feature-completeness",
+        "label": "Required color features present across views",
+        "description": "Across the three fixed renders, pixels classify into at least the required number of distinct feature families (cyan window, amber indicator, blue-grey panel, light marking, neutral structure).",
+        "thresholds": {
+          "minFeatureFamilies": 4
+        }
+      }
+    ]
+  }
+}

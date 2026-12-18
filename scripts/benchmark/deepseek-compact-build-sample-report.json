@@ -1,0 +1,1596 @@
+{
+  "schemaVersion": 1,
+  "kind": "deepseek-compact-build-report",
+  "reportKind": "deterministic-fixture",
+  "synthetic": true,
+  "source": "deepseek-compact-build-deterministic-fixture-v1",
+  "capturedAt": "2026-12-17T00:00:00.000Z",
+  "evidenceStatus": "synthetic-fixture",
+  "realModelCalls": {
+    "status": "synthetic-fixture",
+    "attemptedRealCalls": 0,
+    "synthetic": true,
+    "note": "Deterministic synthetic fixture; never counted as DeepSeek model performance."
+  },
+  "capture": null,
+  "modelAccess": {
+    "status": "synthetic-fixture",
+    "provider": "opencode-go",
+    "model": "deepseek-v4.1-flash",
+    "variant": "default",
+    "requested": "opencode-go/deepseek-v4.1-flash",
+    "version": "fixture-version",
+    "versionStatus": "recorded",
+    "turnsPerSession": 2,
+    "modelVersionNote": null
+  },
+  "brief": {
+    "id": "deepseek-compact-build-multiturn-v1",
+    "title": "Matched multi-turn inspection kiosk with procedural vent detail, paint, clip and occlusion correction",
+    "source": "deepseek-compact-build-brief.json",
+    "promptTurns": [
+      {
+        "turn": 1,
+        "kind": "initial",
+        "promptSha256": "fbbb4749799d7ab29a7e3ebf918a3bf74d08458c54a966dd7d636883828fab8d"
+      },
+      {
+        "turn": 2,
+        "kind": "correction",
+        "promptSha256": "c7427ed0d98483e35b1de5b39f8684041ee5252e0262d26061d5a9e751df4e25"
+      }
+    ],
+    "requestedFinishRevision": 10,
+    "requiredIds": {
+      "parts": [
+        "base",
+        "enclosure",
+        "front-panel",
+        "window",
+        "side-panel",
+        "indicator",
+        "window-cover"
+      ],
+      "groups": [
+        "side-vent"
+      ],
+      "clips": [
+        "indicator-clip"
+      ]
+    },
+    "proceduralDetailTask": {
+      "tool": "style_parts",
+      "style": "detail",
+      "preset": "vent",
+      "targetPartId": "side-panel",
+      "outputGroupId": "side-vent",
+      "idPrefix": "vent",
+      "seed": 7,
+      "density": 0.05,
+      "maxCount": 1,
+      "scale": 0.55,
+      "expectedPlateLocalMeters": {
+        "x": 0.44,
+        "y": 0.0275,
+        "z": 0.33
+      },
+      "expectedSlatLocalMeters": {
+        "x": 0.341,
+        "y": 0.0165,
+        "z": 0.033
+      },
+      "measurementNote": "Local expected sizes describe identity-parent vent geometry at scale 0.55; evaluator records placed bounds because the preset orients to the sampled support face."
+    },
+    "paintTask": {
+      "targetPartId": "front-panel",
+      "baseColor": "#2f4f6f",
+      "markingColor": "#9fc3e0",
+      "markingKind": "stripes-or-window-grid",
+      "markingFace": "front face",
+      "preservationNote": "Mapped paint and painted panel faces must remain after the correction turn."
+    },
+    "clipTask": {
+      "clipId": "indicator-clip",
+      "targetPartId": "indicator",
+      "expectedLoop": true,
+      "expectedEndFrame": 24,
+      "sampleFrames": [
+        0,
+        6
+      ]
+    },
+    "deliberateOcclusion": {
+      "id": "window-cover",
+      "code": "front-window-occluded",
+      "subjectId": "window",
+      "occluderId": "window-cover",
+      "viewId": "front",
+      "introducedInTurn": 1,
+      "correctedInTurn": 2
+    },
+    "viewTargets": [
+      {
+        "id": "front",
+        "view": "front",
+        "cameraId": "front-camera",
+        "projection": "perspective",
+        "yawDegrees": 0,
+        "tiltDegrees": -20,
+        "zoom": 1,
+        "padding": 2
+      },
+      {
+        "id": "three-quarter",
+        "view": "three-quarter",
+        "cameraId": "three-quarter-camera",
+        "projection": "perspective",
+        "yawDegrees": 35,
+        "tiltDegrees": -25,
+        "zoom": 1,
+        "padding": 2
+      },
+      {
+        "id": "right",
+        "view": "right",
+        "cameraId": "side-camera",
+        "projection": "orthographic",
+        "yawDegrees": 90,
+        "tiltDegrees": -20,
+        "zoom": 1,
+        "padding": 1
+      }
+    ],
+    "budget": {
+      "maxCalls": 120,
+      "maxWallMs": 900000,
+      "maxTokens": null,
+      "maxRequestBytes": null,
+      "note": "At most 120 public MCP tool calls and 15 minutes per run across both turns; unknown token caps stay null."
+    }
+  },
+  "environment": {
+    "host": {
+      "name": "opencode",
+      "version": "0.0.0-fixture",
+      "runtime": "fixture",
+      "runtimeVersion": "fixture",
+      "platform": "fixture",
+      "architecture": "fixture",
+      "osVersion": "fixture"
+    },
+    "editor": {
+      "appBinarySha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "appVersion": "fixture",
+      "bundleVersion": "0",
+      "bundleIdentifier": "fixture.synthetic",
+      "gitHead": null
+    },
+    "model": {
+      "id": "deepseek-v4.1-flash",
+      "provider": "opencode-go",
+      "variant": "default",
+      "requested": "opencode-go/deepseek-v4.1-flash",
+      "version": "fixture-version",
+      "versionStatus": "recorded"
+    }
+  },
+  "arms": [
+    {
+      "armId": "prior-compact",
+      "label": "Prior compact helper",
+      "expectedHelper": {
+        "buildId": "e64b22acee1ce0ce",
+        "catalogFingerprint": "f2dec2ae048bd4ab",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "toolCount": 20,
+        "toolsListWireBytes": 42804,
+        "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c"
+      },
+      "helper": {
+        "buildId": "e64b22acee1ce0ce",
+        "catalogFingerprint": "f2dec2ae048bd4ab",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "toolCount": 20,
+        "toolsListWireBytes": 42804,
+        "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
+        "probeStatus": "match",
+        "expectedMatches": true
+      },
+      "helperMatchesBrief": true,
+      "runIds": [
+        "prior-compact-r1"
+      ]
+    },
+    {
+      "armId": "updated-compact",
+      "label": "Updated compact helper",
+      "expectedHelper": {
+        "buildId": "233110c79ab64148",
+        "catalogFingerprint": "01c49a8bbb3301d2",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "toolCount": 21,
+        "toolsListWireBytes": 57435,
+        "binarySha256": "6d1a76de2609386483bebf20d435803d1a5b7c2da97cbeaf374df68e77f2e0de"
+      },
+      "helper": {
+        "buildId": "233110c79ab64148",
+        "catalogFingerprint": "01c49a8bbb3301d2",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "toolCount": 21,
+        "toolsListWireBytes": 57435,
+        "binarySha256": "6d1a76de2609386483bebf20d435803d1a5b7c2da97cbeaf374df68e77f2e0de",
+        "probeStatus": "match",
+        "expectedMatches": true
+      },
+      "helperMatchesBrief": true,
+      "runIds": [
+        "updated-compact-r1"
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "runId": "prior-compact-r1",
+      "armId": "prior-compact",
+      "replicate": 1,
+      "synthetic": true,
+      "model": {
+        "id": "deepseek-v4.1-flash",
+        "provider": "opencode-go",
+        "variant": "default",
+        "requested": "opencode-go/deepseek-v4.1-flash",
+        "version": "fixture-version",
+        "versionStatus": "recorded"
+      },
+      "host": {
+        "name": "opencode",
+        "version": "0.0.0-fixture",
+        "runtime": "fixture",
+        "runtimeVersion": "fixture",
+        "platform": "fixture",
+        "architecture": "fixture",
+        "osVersion": "fixture"
+      },
+      "editor": {
+        "appBinarySha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "appVersion": "fixture",
+        "bundleVersion": "0",
+        "bundleIdentifier": "fixture.synthetic",
+        "gitHead": null
+      },
+      "helper": {
+        "buildId": "e64b22acee1ce0ce",
+        "catalogFingerprint": "f2dec2ae048bd4ab",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "toolCount": 20,
+        "toolsListWireBytes": 42804,
+        "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
+        "probeStatus": "match",
+        "expectedMatches": true
+      },
+      "session": {
+        "id": "ses_fixture_prior_compact_r1",
+        "agent": "build",
+        "title": "Synthetic fixture prior compact run",
+        "startedAt": "2026-12-17T00:00:00.000Z",
+        "endedAt": "2026-12-17T00:00:01.000Z",
+        "outcome": "fixture",
+        "status": "completed"
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "kind": "initial",
+          "promptSha256": "fbbb4749799d7ab29a7e3ebf918a3bf74d08458c54a966dd7d636883828fab8d",
+          "startedAt": "2026-12-17T00:00:00.000Z",
+          "endedAt": "2026-12-17T00:00:00.500Z",
+          "finalText": "Synthetic fixture turn 1 answer.",
+          "callCount": 3,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "kind": "correction",
+          "promptSha256": "c7427ed0d98483e35b1de5b39f8684041ee5252e0262d26061d5a9e751df4e25",
+          "startedAt": "2026-12-17T00:00:00.500Z",
+          "endedAt": "2026-12-17T00:00:01.000Z",
+          "finalText": "Synthetic fixture correction answer. Final revision 10.",
+          "callCount": 1,
+          "error": null
+        }
+      ],
+      "calls": [
+        {
+          "seq": 0,
+          "turn": 1,
+          "tool": "inspect_scene",
+          "input": {
+            "query": {
+              "kind": "summary"
+            }
+          },
+          "output": "{\"kind\":\"summary\",\"revision\":0,\"projectName\":\"Untitled project\"}",
+          "inputBytes": 28,
+          "outputBytes": 64,
+          "outputSha256": "13a1fb33c52b29eb495dec71b4534d6e365cc4940e6addcaf244864beedc2b78",
+          "status": "completed",
+          "errorCode": null,
+          "elapsedMs": 12,
+          "offsetMs": 0,
+          "retryOf": null,
+          "requestBytes": 28,
+          "responseBytes": 64,
+          "publicMcp": true
+        },
+        {
+          "seq": 1,
+          "turn": 1,
+          "tool": "apply_edits",
+          "input": {
+            "dslVersion": 1,
+            "baseRevision": 1,
+            "commands": []
+          },
+          "output": "{\"code\":\"stale-revision\",\"message\":\"fixture error\"}",
+          "inputBytes": 47,
+          "outputBytes": 51,
+          "outputSha256": "3e4449271cdd2e2bd5e430a815c06b7d2e67f7a5a17b63ef3edaf8c347c4c756",
+          "status": "error",
+          "errorCode": "stale-revision",
+          "elapsedMs": 8,
+          "offsetMs": 100,
+          "retryOf": null,
+          "requestBytes": 47,
+          "responseBytes": 51,
+          "publicMcp": true
+        },
+        {
+          "seq": 2,
+          "turn": 1,
+          "tool": "apply_edits",
+          "input": {
+            "dslVersion": 1,
+            "baseRevision": 0,
+            "commands": []
+          },
+          "output": "{\"revision\":9,\"affected\":{\"parts\":1}}",
+          "inputBytes": 47,
+          "outputBytes": 37,
+          "outputSha256": "8e345d65245f0e4debc30d3d37e0354f791593de96c3bdc262b988dd9b56fe56",
+          "status": "completed",
+          "errorCode": null,
+          "elapsedMs": 15,
+          "offsetMs": 150,
+          "retryOf": 1,
+          "requestBytes": 47,
+          "responseBytes": 37,
+          "publicMcp": true
+        },
+        {
+          "seq": 3,
+          "turn": 2,
+          "tool": "assemble",
+          "input": {
+            "baseRevision": 9,
+            "partId": "window-cover",
+            "mode": "placement"
+          },
+          "output": "{\"revision\":10,\"affected\":{\"parts\":1}}",
+          "inputBytes": 61,
+          "outputBytes": 38,
+          "outputSha256": "fc1ca31805c658efb7127de52335568f041f36f608842e923104b35d10757231",
+          "status": "completed",
+          "errorCode": null,
+          "elapsedMs": 10,
+          "offsetMs": 500,
+          "retryOf": null,
+          "requestBytes": 61,
+          "responseBytes": 38,
+          "publicMcp": true
+        }
+      ],
+      "correctionRequests": [
+        {
+          "turn": 2,
+          "promptSha256": "c7427ed0d98483e35b1de5b39f8684041ee5252e0262d26061d5a9e751df4e25",
+          "sentAfterTurn": 1,
+          "callCountAfter": 1
+        }
+      ],
+      "otherToolCalls": [],
+      "usage": {
+        "status": "measured",
+        "inputTokens": 1000,
+        "outputTokens": 100,
+        "reasoningTokens": 10,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 1110,
+        "costUsd": 0,
+        "reason": null
+      },
+      "metrics": {
+        "calls": 4,
+        "failures": 1,
+        "successes": 3,
+        "retries": 1,
+        "successfulRetries": 1,
+        "retryFailures": 0,
+        "callsByTool": {
+          "apply_edits": 2,
+          "assemble": 1,
+          "inspect_scene": 1
+        },
+        "failuresByErrorCode": {
+          "stale-revision": 1
+        },
+        "requestBytes": 183,
+        "responseBytes": 190,
+        "outputBytes": 190,
+        "toolTimeMs": 45,
+        "durationMs": 500,
+        "callsByTurn": {
+          "1": 3,
+          "2": 1
+        },
+        "retryRule": "retryOf marks a call whose tool and canonical input repeat a prior failed call in the same run"
+      },
+      "evaluator": {
+        "capturedAt": "2026-12-17T00:00:01.100Z",
+        "revision": 10,
+        "projectName": "Untitled project",
+        "summary": {
+          "partCount": 12,
+          "groupCount": 1,
+          "faceCount": 60,
+          "clipCount": 1,
+          "materialCount": 2,
+          "paintableFaceCount": 8
+        },
+        "requiredIds": {
+          "parts": {
+            "present": [
+              "base",
+              "enclosure",
+              "front-panel",
+              "window",
+              "side-panel",
+              "indicator",
+              "window-cover"
+            ],
+            "missing": []
+          },
+          "groups": {
+            "present": [
+              "side-vent"
+            ],
+            "missing": []
+          },
+          "clips": {
+            "present": [
+              "indicator-clip"
+            ],
+            "missing": []
+          }
+        },
+        "visibility": {
+          "status": "measured",
+          "checks": [
+            {
+              "view": "front",
+              "targetId": "window",
+              "visiblePixels": 460,
+              "silhouettePixels": 460,
+              "visibilityRatio": 1,
+              "status": "visible",
+              "approximate": false
+            },
+            {
+              "view": "three-quarter",
+              "targetId": "window",
+              "visiblePixels": 420,
+              "silhouettePixels": 460,
+              "visibilityRatio": 0.913,
+              "status": "visible",
+              "approximate": false
+            },
+            {
+              "view": "right",
+              "targetId": "window",
+              "visiblePixels": 0,
+              "silhouettePixels": 0,
+              "visibilityRatio": null,
+              "status": "unmeasurable",
+              "approximate": false
+            }
+          ],
+          "reason": null
+        },
+        "paint": {
+          "targetPartId": "front-panel",
+          "status": "preserved",
+          "reason": null,
+          "mappedFaceCount": 1,
+          "paintedFaceCount": 2,
+          "faces": [
+            {
+              "id": "front-panel-face-front",
+              "partId": "front-panel",
+              "baseColor": "#2f4f6f",
+              "textureId": "paint-sheet-1",
+              "paintable": true
+            },
+            {
+              "id": "front-panel-face-back",
+              "partId": "front-panel",
+              "baseColor": "#2f4f6f",
+              "textureId": null,
+              "paintable": true
+            }
+          ]
+        },
+        "clip": {
+          "clipId": "indicator-clip",
+          "status": "preserved",
+          "reason": null,
+          "exists": true,
+          "loop": true,
+          "endFrame": 24,
+          "fps": 24,
+          "trackCount": 1,
+          "keyCount": 24,
+          "targetIds": [
+            "indicator"
+          ],
+          "sample0Sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "sample1Sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "samplesDiffer": true,
+          "keyPosesDiffer": true
+        },
+        "detail": {
+          "groupId": "side-vent",
+          "targetPartId": "side-panel",
+          "exists": true,
+          "status": "measured",
+          "reason": null,
+          "partCount": 4,
+          "parts": [
+            {
+              "id": "vent-1",
+              "name": "Vent plate",
+              "worldSize": {
+                "x": 0.44,
+                "y": 0.0275,
+                "z": 0.33
+              }
+            },
+            {
+              "id": "vent-1-louver-1",
+              "name": "Vent louver",
+              "worldSize": {
+                "x": 0.341,
+                "y": 0.0165,
+                "z": 0.033
+              }
+            }
+          ]
+        },
+        "renders": {
+          "front": {
+            "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          },
+          "three-quarter": {
+            "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          },
+          "right": {
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          }
+        },
+        "renderEvidence": {
+          "status": "complete",
+          "requiredViews": [
+            "front",
+            "three-quarter",
+            "right"
+          ],
+          "missingViews": []
+        },
+        "animationRenders": {
+          "sample0": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          },
+          "sample1": {
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          }
+        },
+        "evaluatorCalls": [
+          {
+            "seq": 0,
+            "tool": "inspect_scene",
+            "inputBytes": 40,
+            "outputBytes": 120,
+            "elapsedMs": 10,
+            "errorCode": null
+          }
+        ],
+        "blindedUnitId": "unit-prior"
+      },
+      "reportedFinalRevision": null,
+      "finish": {
+        "requestedRevision": 10,
+        "actualRevision": 10,
+        "matchesRequested": true,
+        "revisionStatus": "matched",
+        "status": "met"
+      },
+      "targetVisibility": {
+        "status": "measured",
+        "windowFront": {
+          "view": "front",
+          "targetId": "window",
+          "visiblePixels": 460,
+          "silhouettePixels": 460,
+          "visibilityRatio": 1,
+          "status": "visible",
+          "approximate": false
+        },
+        "windowThreeQuarter": {
+          "view": "three-quarter",
+          "targetId": "window",
+          "visiblePixels": 420,
+          "silhouettePixels": 460,
+          "visibilityRatio": 0.913,
+          "status": "visible",
+          "approximate": false
+        },
+        "windowVisibleInRequiredViews": true,
+        "checks": [
+          {
+            "view": "front",
+            "targetId": "window",
+            "visiblePixels": 460,
+            "silhouettePixels": 460,
+            "visibilityRatio": 1,
+            "status": "visible",
+            "approximate": false
+          },
+          {
+            "view": "three-quarter",
+            "targetId": "window",
+            "visiblePixels": 420,
+            "silhouettePixels": 460,
+            "visibilityRatio": 0.913,
+            "status": "visible",
+            "approximate": false
+          },
+          {
+            "view": "right",
+            "targetId": "window",
+            "visiblePixels": 0,
+            "silhouettePixels": 0,
+            "visibilityRatio": null,
+            "status": "unmeasurable",
+            "approximate": false
+          }
+        ]
+      },
+      "paintPreservation": {
+        "status": "preserved",
+        "targetPartId": "front-panel",
+        "mappedFaceCount": 1,
+        "paintedFaceCount": 2,
+        "reason": null,
+        "faces": [
+          {
+            "id": "front-panel-face-front",
+            "partId": "front-panel",
+            "baseColor": "#2f4f6f",
+            "textureId": "paint-sheet-1",
+            "paintable": true
+          },
+          {
+            "id": "front-panel-face-back",
+            "partId": "front-panel",
+            "baseColor": "#2f4f6f",
+            "textureId": null,
+            "paintable": true
+          }
+        ]
+      },
+      "clipIntegrity": {
+        "status": "preserved",
+        "clipId": "indicator-clip",
+        "exists": true,
+        "loop": true,
+        "endFrame": 24,
+        "fps": 24,
+        "trackCount": 1,
+        "keyCount": 24,
+        "targetIds": [
+          "indicator"
+        ],
+        "samplesDiffer": true,
+        "keyPosesDiffer": true,
+        "sample0Sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sample1Sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "reason": null
+      },
+      "proceduralDetail": {
+        "status": "measured",
+        "groupId": "side-vent",
+        "targetPartId": "side-panel",
+        "exists": true,
+        "partCount": 4,
+        "parts": [
+          {
+            "id": "vent-1",
+            "name": "Vent plate",
+            "worldSize": {
+              "x": 0.44,
+              "y": 0.0275,
+              "z": 0.33
+            }
+          },
+          {
+            "id": "vent-1-louver-1",
+            "name": "Vent louver",
+            "worldSize": {
+              "x": 0.341,
+              "y": 0.0165,
+              "z": 0.033
+            }
+          }
+        ],
+        "reason": null
+      },
+      "blindedVisualScoring": {
+        "unitId": "unit-prior",
+        "status": "scored",
+        "score": 0.75,
+        "criteria": {
+          "silhouette-framing": {
+            "verdict": "pass",
+            "observed": {
+              "framedViews": 3
+            }
+          },
+          "paint-and-markings": {
+            "verdict": "partial",
+            "observed": {
+              "panelViews": 2,
+              "markingViews": 0
+            }
+          },
+          "window-unoccluded": {
+            "verdict": "pass",
+            "observed": {
+              "cyanViews": 2
+            }
+          },
+          "feature-completeness": {
+            "verdict": "pass",
+            "observed": {
+              "featureFamilyCount": 4
+            }
+          }
+        },
+        "rubricId": "deepseek-compact-blinded-rubric-v1",
+        "reviewMethod": {
+          "type": "deterministic-pixel-rubric",
+          "visionReviewer": {
+            "status": "unavailable",
+            "reason": "synthetic fixture; no vision reviewer"
+          }
+        },
+        "blinded": true
+      },
+      "missingTelemetry": [
+        "run:prior-compact-r1:vision-reviewer:unavailable:synthetic fixture; no vision reviewer",
+        "run:prior-compact-r1:real-model-run:not-captured"
+      ]
+    },
+    {
+      "runId": "updated-compact-r1",
+      "armId": "updated-compact",
+      "replicate": 1,
+      "synthetic": true,
+      "model": {
+        "id": "deepseek-v4.1-flash",
+        "provider": "opencode-go",
+        "variant": "default",
+        "requested": "opencode-go/deepseek-v4.1-flash",
+        "version": "fixture-version",
+        "versionStatus": "recorded"
+      },
+      "host": {
+        "name": "opencode",
+        "version": "0.0.0-fixture",
+        "runtime": "fixture",
+        "runtimeVersion": "fixture",
+        "platform": "fixture",
+        "architecture": "fixture",
+        "osVersion": "fixture"
+      },
+      "editor": {
+        "appBinarySha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "appVersion": "fixture",
+        "bundleVersion": "0",
+        "bundleIdentifier": "fixture.synthetic",
+        "gitHead": null
+      },
+      "helper": {
+        "buildId": "233110c79ab64148",
+        "catalogFingerprint": "01c49a8bbb3301d2",
+        "profile": "release",
+        "catalogProfile": "compact",
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "toolCount": 21,
+        "toolsListWireBytes": 57435,
+        "binarySha256": "6d1a76de2609386483bebf20d435803d1a5b7c2da97cbeaf374df68e77f2e0de",
+        "probeStatus": "match",
+        "expectedMatches": true
+      },
+      "session": {
+        "id": "ses_fixture_updated_compact_r1",
+        "agent": "build",
+        "title": "Synthetic fixture updated compact run",
+        "startedAt": "2026-12-17T00:00:00.000Z",
+        "endedAt": "2026-12-17T00:00:01.000Z",
+        "outcome": "fixture",
+        "status": "completed"
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "kind": "initial",
+          "promptSha256": "fbbb4749799d7ab29a7e3ebf918a3bf74d08458c54a966dd7d636883828fab8d",
+          "startedAt": "2026-12-17T00:00:00.000Z",
+          "endedAt": "2026-12-17T00:00:00.500Z",
+          "finalText": "Synthetic fixture turn 1 answer.",
+          "callCount": 1,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "kind": "correction",
+          "promptSha256": "c7427ed0d98483e35b1de5b39f8684041ee5252e0262d26061d5a9e751df4e25",
+          "startedAt": "2026-12-17T00:00:00.500Z",
+          "endedAt": "2026-12-17T00:00:01.000Z",
+          "finalText": "Synthetic fixture correction answer. Final revision 10.",
+          "callCount": 1,
+          "error": null
+        }
+      ],
+      "calls": [
+        {
+          "seq": 0,
+          "turn": 1,
+          "tool": "inspect_scene",
+          "input": {
+            "query": {
+              "kind": "summary"
+            }
+          },
+          "output": "{\"kind\":\"summary\",\"revision\":0,\"projectName\":\"Untitled project\"}",
+          "inputBytes": 28,
+          "outputBytes": 64,
+          "outputSha256": "13a1fb33c52b29eb495dec71b4534d6e365cc4940e6addcaf244864beedc2b78",
+          "status": "completed",
+          "errorCode": null,
+          "elapsedMs": 10,
+          "offsetMs": 0,
+          "retryOf": null,
+          "requestBytes": 28,
+          "responseBytes": 64,
+          "publicMcp": true
+        },
+        {
+          "seq": 1,
+          "turn": 2,
+          "tool": "review_model",
+          "input": {
+            "baseRevision": 9,
+            "visibilityChecks": [
+              {
+                "view": "front",
+                "targetIds": [
+                  "window"
+                ]
+              }
+            ]
+          },
+          "output": "{\"revision\":9,\"coverage\":{\"visibility\":\"complete\"}}",
+          "inputBytes": 79,
+          "outputBytes": 51,
+          "outputSha256": "e3b9d57935f19f969a6fd019c3abc07f627c6dfc24018cd5b892a527545dca40",
+          "status": "completed",
+          "errorCode": null,
+          "elapsedMs": 11,
+          "offsetMs": 500,
+          "retryOf": null,
+          "requestBytes": 79,
+          "responseBytes": 51,
+          "publicMcp": true
+        }
+      ],
+      "correctionRequests": [
+        {
+          "turn": 2,
+          "promptSha256": "c7427ed0d98483e35b1de5b39f8684041ee5252e0262d26061d5a9e751df4e25",
+          "sentAfterTurn": 1,
+          "callCountAfter": 1
+        }
+      ],
+      "otherToolCalls": [],
+      "usage": {
+        "status": "measured",
+        "inputTokens": 900,
+        "outputTokens": 90,
+        "reasoningTokens": 5,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 995,
+        "costUsd": 0,
+        "reason": null
+      },
+      "metrics": {
+        "calls": 2,
+        "failures": 0,
+        "successes": 2,
+        "retries": 0,
+        "successfulRetries": 0,
+        "retryFailures": 0,
+        "callsByTool": {
+          "inspect_scene": 1,
+          "review_model": 1
+        },
+        "failuresByErrorCode": {},
+        "requestBytes": 107,
+        "responseBytes": 115,
+        "outputBytes": 115,
+        "toolTimeMs": 21,
+        "durationMs": 500,
+        "callsByTurn": {
+          "1": 1,
+          "2": 1
+        },
+        "retryRule": "retryOf marks a call whose tool and canonical input repeat a prior failed call in the same run"
+      },
+      "evaluator": {
+        "capturedAt": "2026-12-17T00:00:01.100Z",
+        "revision": 10,
+        "projectName": "Untitled project",
+        "summary": {
+          "partCount": 12,
+          "groupCount": 1,
+          "faceCount": 60,
+          "clipCount": 1,
+          "materialCount": 2,
+          "paintableFaceCount": 8
+        },
+        "requiredIds": {
+          "parts": {
+            "present": [
+              "base",
+              "enclosure",
+              "front-panel",
+              "window",
+              "side-panel",
+              "indicator",
+              "window-cover"
+            ],
+            "missing": []
+          },
+          "groups": {
+            "present": [
+              "side-vent"
+            ],
+            "missing": []
+          },
+          "clips": {
+            "present": [
+              "indicator-clip"
+            ],
+            "missing": []
+          }
+        },
+        "visibility": {
+          "status": "measured",
+          "checks": [
+            {
+              "view": "front",
+              "targetId": "window",
+              "visiblePixels": 460,
+              "silhouettePixels": 460,
+              "visibilityRatio": 1,
+              "status": "visible",
+              "approximate": false
+            },
+            {
+              "view": "three-quarter",
+              "targetId": "window",
+              "visiblePixels": 460,
+              "silhouettePixels": 460,
+              "visibilityRatio": 1,
+              "status": "visible",
+              "approximate": false
+            },
+            {
+              "view": "right",
+              "targetId": "window",
+              "visiblePixels": 0,
+              "silhouettePixels": 0,
+              "visibilityRatio": null,
+              "status": "unmeasurable",
+              "approximate": false
+            }
+          ],
+          "reason": null
+        },
+        "paint": {
+          "targetPartId": "front-panel",
+          "status": "preserved",
+          "reason": null,
+          "mappedFaceCount": 1,
+          "paintedFaceCount": 2,
+          "faces": [
+            {
+              "id": "front-panel-face-front",
+              "partId": "front-panel",
+              "baseColor": "#2f4f6f",
+              "textureId": "paint-sheet-1",
+              "paintable": true
+            },
+            {
+              "id": "front-panel-face-back",
+              "partId": "front-panel",
+              "baseColor": "#2f4f6f",
+              "textureId": null,
+              "paintable": true
+            }
+          ]
+        },
+        "clip": {
+          "clipId": "indicator-clip",
+          "status": "preserved",
+          "reason": null,
+          "exists": true,
+          "loop": true,
+          "endFrame": 24,
+          "fps": 24,
+          "trackCount": 1,
+          "keyCount": 24,
+          "targetIds": [
+            "indicator"
+          ],
+          "sample0Sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "sample1Sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "samplesDiffer": true,
+          "keyPosesDiffer": true
+        },
+        "detail": {
+          "groupId": "side-vent",
+          "targetPartId": "side-panel",
+          "exists": true,
+          "status": "measured",
+          "reason": null,
+          "partCount": 4,
+          "parts": [
+            {
+              "id": "vent-1",
+              "name": "Vent plate",
+              "worldSize": {
+                "x": 0.44,
+                "y": 0.0275,
+                "z": 0.33
+              }
+            },
+            {
+              "id": "vent-1-louver-1",
+              "name": "Vent louver",
+              "worldSize": {
+                "x": 0.341,
+                "y": 0.0165,
+                "z": 0.033
+              }
+            }
+          ]
+        },
+        "renders": {
+          "front": {
+            "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          },
+          "three-quarter": {
+            "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          },
+          "right": {
+            "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          }
+        },
+        "renderEvidence": {
+          "status": "complete",
+          "requiredViews": [
+            "front",
+            "three-quarter",
+            "right"
+          ],
+          "missingViews": []
+        },
+        "animationRenders": {
+          "sample0": {
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          },
+          "sample1": {
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "width": 512,
+            "height": 512,
+            "bytes": 1000
+          }
+        },
+        "evaluatorCalls": [
+          {
+            "seq": 0,
+            "tool": "inspect_scene",
+            "inputBytes": 40,
+            "outputBytes": 120,
+            "elapsedMs": 10,
+            "errorCode": null
+          }
+        ],
+        "blindedUnitId": "unit-updated"
+      },
+      "reportedFinalRevision": null,
+      "finish": {
+        "requestedRevision": 10,
+        "actualRevision": 10,
+        "matchesRequested": true,
+        "revisionStatus": "matched",
+        "status": "met"
+      },
+      "targetVisibility": {
+        "status": "measured",
+        "windowFront": {
+          "view": "front",
+          "targetId": "window",
+          "visiblePixels": 460,
+          "silhouettePixels": 460,
+          "visibilityRatio": 1,
+          "status": "visible",
+          "approximate": false
+        },
+        "windowThreeQuarter": {
+          "view": "three-quarter",
+          "targetId": "window",
+          "visiblePixels": 460,
+          "silhouettePixels": 460,
+          "visibilityRatio": 1,
+          "status": "visible",
+          "approximate": false
+        },
+        "windowVisibleInRequiredViews": true,
+        "checks": [
+          {
+            "view": "front",
+            "targetId": "window",
+            "visiblePixels": 460,
+            "silhouettePixels": 460,
+            "visibilityRatio": 1,
+            "status": "visible",
+            "approximate": false
+          },
+          {
+            "view": "three-quarter",
+            "targetId": "window",
+            "visiblePixels": 460,
+            "silhouettePixels": 460,
+            "visibilityRatio": 1,
+            "status": "visible",
+            "approximate": false
+          },
+          {
+            "view": "right",
+            "targetId": "window",
+            "visiblePixels": 0,
+            "silhouettePixels": 0,
+            "visibilityRatio": null,
+            "status": "unmeasurable",
+            "approximate": false
+          }
+        ]
+      },
+      "paintPreservation": {
+        "status": "preserved",
+        "targetPartId": "front-panel",
+        "mappedFaceCount": 1,
+        "paintedFaceCount": 2,
+        "reason": null,
+        "faces": [
+          {
+            "id": "front-panel-face-front",
+            "partId": "front-panel",
+            "baseColor": "#2f4f6f",
+            "textureId": "paint-sheet-1",
+            "paintable": true
+          },
+          {
+            "id": "front-panel-face-back",
+            "partId": "front-panel",
+            "baseColor": "#2f4f6f",
+            "textureId": null,
+            "paintable": true
+          }
+        ]
+      },
+      "clipIntegrity": {
+        "status": "preserved",
+        "clipId": "indicator-clip",
+        "exists": true,
+        "loop": true,
+        "endFrame": 24,
+        "fps": 24,
+        "trackCount": 1,
+        "keyCount": 24,
+        "targetIds": [
+          "indicator"
+        ],
+        "samplesDiffer": true,
+        "keyPosesDiffer": true,
+        "sample0Sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "sample1Sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "reason": null
+      },
+      "proceduralDetail": {
+        "status": "measured",
+        "groupId": "side-vent",
+        "targetPartId": "side-panel",
+        "exists": true,
+        "partCount": 4,
+        "parts": [
+          {
+            "id": "vent-1",
+            "name": "Vent plate",
+            "worldSize": {
+              "x": 0.44,
+              "y": 0.0275,
+              "z": 0.33
+            }
+          },
+          {
+            "id": "vent-1-louver-1",
+            "name": "Vent louver",
+            "worldSize": {
+              "x": 0.341,
+              "y": 0.0165,
+              "z": 0.033
+            }
+          }
+        ],
+        "reason": null
+      },
+      "blindedVisualScoring": {
+        "unitId": "unit-updated",
+        "status": "scored",
+        "score": 1,
+        "criteria": {
+          "silhouette-framing": {
+            "verdict": "pass",
+            "observed": {
+              "framedViews": 3
+            }
+          },
+          "paint-and-markings": {
+            "verdict": "pass",
+            "observed": {
+              "panelViews": 2,
+              "markingViews": 2
+            }
+          },
+          "window-unoccluded": {
+            "verdict": "pass",
+            "observed": {
+              "cyanViews": 2
+            }
+          },
+          "feature-completeness": {
+            "verdict": "pass",
+            "observed": {
+              "featureFamilyCount": 5
+            }
+          }
+        },
+        "rubricId": "deepseek-compact-blinded-rubric-v1",
+        "reviewMethod": {
+          "type": "deterministic-pixel-rubric",
+          "visionReviewer": {
+            "status": "unavailable",
+            "reason": "synthetic fixture; no vision reviewer"
+          }
+        },
+        "blinded": true
+      },
+      "missingTelemetry": [
+        "run:updated-compact-r1:vision-reviewer:unavailable:synthetic fixture; no vision reviewer",
+        "run:updated-compact-r1:real-model-run:not-captured"
+      ]
+    }
+  ],
+  "blindedEvaluation": {
+    "status": "scored",
+    "blinded": true,
+    "rubricId": "deepseek-compact-blinded-rubric-v1",
+    "reviewMethod": {
+      "type": "deterministic-pixel-rubric",
+      "visionReviewer": {
+        "status": "unavailable",
+        "reason": "synthetic fixture; no vision reviewer"
+      }
+    },
+    "labelRandomization": {
+      "method": "synthetic fixture labels only",
+      "orderDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    "sawRunIdentity": false,
+    "sawBuildIdentity": false,
+    "unitScores": {
+      "unit-prior": {
+        "score": 0.75,
+        "criteria": {
+          "silhouette-framing": {
+            "verdict": "pass",
+            "observed": {
+              "framedViews": 3
+            }
+          },
+          "paint-and-markings": {
+            "verdict": "partial",
+            "observed": {
+              "panelViews": 2,
+              "markingViews": 0
+            }
+          },
+          "window-unoccluded": {
+            "verdict": "pass",
+            "observed": {
+              "cyanViews": 2
+            }
+          },
+          "feature-completeness": {
+            "verdict": "pass",
+            "observed": {
+              "featureFamilyCount": 4
+            }
+          }
+        }
+      },
+      "unit-updated": {
+        "score": 1,
+        "criteria": {
+          "silhouette-framing": {
+            "verdict": "pass",
+            "observed": {
+              "framedViews": 3
+            }
+          },
+          "paint-and-markings": {
+            "verdict": "pass",
+            "observed": {
+              "panelViews": 2,
+              "markingViews": 2
+            }
+          },
+          "window-unoccluded": {
+            "verdict": "pass",
+            "observed": {
+              "cyanViews": 2
+            }
+          },
+          "feature-completeness": {
+            "verdict": "pass",
+            "observed": {
+              "featureFamilyCount": 5
+            }
+          }
+        }
+      }
+    }
+  },
+  "sampleSize": {
+    "runsPerArm": {
+      "prior-compact": 1,
+      "updated-compact": 1
+    },
+    "totalRuns": 2,
+    "repeatedSamplesPerCell": 1,
+    "note": "One or more matched runs per arm on the same host/model/brief; no win is claimed and paired deltas are descriptive."
+  },
+  "comparisons": [
+    {
+      "metric": "calls",
+      "status": "measured",
+      "betterWhen": "lower",
+      "prior": 4,
+      "updated": 2,
+      "delta": -2,
+      "outcome": "improvement",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "failures",
+      "status": "measured",
+      "betterWhen": "lower",
+      "prior": 1,
+      "updated": 0,
+      "delta": -1,
+      "outcome": "improvement",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "retries",
+      "status": "measured",
+      "betterWhen": "lower",
+      "prior": 1,
+      "updated": 0,
+      "delta": -1,
+      "outcome": "improvement",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "outputBytes",
+      "status": "measured",
+      "betterWhen": "lower",
+      "prior": 190,
+      "updated": 115,
+      "delta": -75,
+      "outcome": "improvement",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "durationMs",
+      "status": "measured",
+      "betterWhen": "lower",
+      "prior": 500,
+      "updated": 500,
+      "delta": 0,
+      "outcome": "unchanged",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "finishMatchesRequested",
+      "status": "measured",
+      "betterWhen": "higher",
+      "prior": 1,
+      "updated": 1,
+      "delta": 0,
+      "outcome": "unchanged",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "windowVisibleInRequiredViews",
+      "status": "measured",
+      "betterWhen": "higher",
+      "prior": 1,
+      "updated": 1,
+      "delta": 0,
+      "outcome": "unchanged",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "paintPreserved",
+      "status": "measured",
+      "betterWhen": "higher",
+      "prior": 1,
+      "updated": 1,
+      "delta": 0,
+      "outcome": "unchanged",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "clipPreserved",
+      "status": "measured",
+      "betterWhen": "higher",
+      "prior": 1,
+      "updated": 1,
+      "delta": 0,
+      "outcome": "unchanged",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    },
+    {
+      "metric": "blindedVisualScore",
+      "status": "measured",
+      "betterWhen": "higher",
+      "prior": 0.75,
+      "updated": 1,
+      "delta": 0.25,
+      "outcome": "improvement",
+      "priorSamples": 1,
+      "updatedSamples": 1,
+      "reason": null
+    }
+  ],
+  "missingTelemetry": [
+    "fixture:real-model-runs:not-captured",
+    "run:prior-compact-r1:real-model-run:not-captured",
+    "run:prior-compact-r1:vision-reviewer:unavailable:synthetic fixture; no vision reviewer",
+    "run:updated-compact-r1:real-model-run:not-captured",
+    "run:updated-compact-r1:vision-reviewer:unavailable:synthetic fixture; no vision reviewer"
+  ],
+  "summary": {
+    "runCount": 2,
+    "armsAvailable": 2,
+    "calls": 6,
+    "failures": 1,
+    "retries": 1,
+    "outputBytes": 305,
+    "correctionRequests": 2,
+    "runsCompleted": 2,
+    "runsWithBlindedScore": 2,
+    "runsWithWindowVisible": 2,
+    "runsWithPaintPreserved": 2,
+    "runsWithClipPreserved": 2,
+    "runsAtRequestedRevision": 2,
+    "missingTelemetryCount": 5,
+    "claimedWin": null,
+    "claimPolicy": "Paired metrics are descriptive only; synthetic fixtures never count as real model runs and no win is claimed without matched real evidence."
+  }
+}
