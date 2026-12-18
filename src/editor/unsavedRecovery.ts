@@ -30,9 +30,10 @@ import {
   decodeProjectArchive,
   encodeProjectArchive,
 } from '../storage/projectArchive'
-import {
-  runEncodeProjectArchiveBase64,
-  type ProjectArchiveEncodeMetrics,
+import { ProjectArchiveIncrementalEncoder } from '../storage/projectArchiveIncremental'
+import type {
+  ProjectArchiveEncodeMetrics,
+  ProjectArchiveWorkerLike,
 } from '../storage/projectArchiveWorker'
 
 export const UNSAVED_RECOVERY_STORAGE_KEY =
@@ -527,6 +528,19 @@ export interface UnsavedRecoveryWriteTiming {
   storageMs: number
   totalMs: number
   encodes: number
+  /** Optional A16 incremental worker phase/cache measurements. */
+  manifestMs?: number
+  pngMs?: number
+  pngEncodes?: number
+  zipMs?: number
+  base64Ms?: number
+  reusedEntries?: number
+  retainedBytes?: number
+  cacheBudgetBytes?: number
+  /** Unique texture/source bytes cloned/transferred for this write. */
+  transferBytes?: number
+  reseeded?: boolean
+  incrementalFallback?: boolean
 }
 
 export interface UnsavedRecoveryPersistResult {
@@ -545,6 +559,10 @@ export interface UnsavedRecoveryEncodeHandle {
 
 export interface UnsavedRecoveryEncodeContext {
   onMetrics?: (metrics: ProjectArchiveEncodeMetrics) => void
+  /** Session project generation supplied to the default incremental encoder. */
+  generation?: number
+  /** Lifecycle project generation supplied to the default incremental encoder. */
+  lifecycleGeneration?: number
 }
 
 export type UnsavedRecoveryAsyncEncoder = (
@@ -563,9 +581,19 @@ export interface UnsavedRecoveryCoordinatorOptions {
   cache?: UnsavedRecoveryArchiveCache
   encode?: UnsavedRecoveryAsyncEncoder
   /**
+   * Worker factory for the default background incremental encoder (A16).
+   * Injectable for tests; defaults to the bundled local archive worker.
+   */
+  workerFactory?: () => ProjectArchiveWorkerLike
+  /** Encoded-entry cache budget for the default incremental worker (bytes). */
+  cacheBudgetBytes?: number
+  /** Per-encode timeout for the default incremental/fallback path. */
+  encodeTimeoutMs?: number
+  /**
    * Whether worker-backed async encoding is available. Defaults to true
-   * when an encoder is injected and to `typeof Worker === 'function'`
-   * otherwise; false uses the synchronous canonical fallback.
+   * when an encoder or worker factory is injected and to
+   * `typeof Worker === 'function'` otherwise; false uses the synchronous
+   * canonical fallback.
    */
   supportsWorker?: boolean
   storage?: UnsavedRecoveryStorage | null
@@ -607,14 +635,6 @@ interface PendingRecoveryRun {
   storage: UnsavedRecoveryStorage
   waiters: RecoveryWaiter[]
 }
-
-const defaultRecoveryEncoder: UnsavedRecoveryAsyncEncoder = (
-  document,
-  context,
-) =>
-  runEncodeProjectArchiveBase64(document, {
-    onMetrics: context.onMetrics,
-  })
 
 function defaultNowMs(): number {
   if (
@@ -696,6 +716,7 @@ function staleRecoveryResult(): UnsavedRecoveryPersistResult {
 export class UnsavedRecoveryCoordinator {
   readonly cache: UnsavedRecoveryArchiveCache
   private readonly encode: UnsavedRecoveryAsyncEncoder
+  private readonly defaultEncoder: ProjectArchiveIncrementalEncoder | null
   private readonly supportsWorker: boolean
   private readonly defaultStorage: UnsavedRecoveryStorage | null
   private readonly nowMs: () => number
@@ -716,10 +737,29 @@ export class UnsavedRecoveryCoordinator {
 
   constructor(options: UnsavedRecoveryCoordinatorOptions = {}) {
     this.cache = options.cache ?? new UnsavedRecoveryArchiveCache()
-    this.encode = options.encode ?? defaultRecoveryEncoder
+    if (options.encode !== undefined) {
+      this.encode = options.encode
+      this.defaultEncoder = null
+    } else {
+      const encoder = new ProjectArchiveIncrementalEncoder({
+        ...(options.workerFactory !== undefined
+          ? { workerFactory: options.workerFactory }
+          : {}),
+        ...(options.cacheBudgetBytes !== undefined
+          ? { cacheBudgetBytes: options.cacheBudgetBytes }
+          : {}),
+        ...(options.encodeTimeoutMs !== undefined
+          ? { timeoutMs: options.encodeTimeoutMs }
+          : {}),
+      })
+      this.defaultEncoder = encoder
+      this.encode = (document, context) => encoder.encode(document, context)
+    }
     this.supportsWorker =
       options.supportsWorker ??
-      (options.encode !== undefined || typeof Worker === 'function')
+      (options.encode !== undefined ||
+        options.workerFactory !== undefined ||
+        typeof Worker === 'function')
     this.defaultStorage = options.storage ?? null
     this.nowMs = options.now ?? defaultNowMs
     this.timestamp = options.timestamp ?? (() => Date.now())
@@ -822,7 +862,10 @@ export class UnsavedRecoveryCoordinator {
       this.pending = null
       for (const waiter of pending.waiters) waiter.resolve(stale)
     }
-    if (options.clearCache === true) this.cache.invalidate()
+    if (options.clearCache === true) {
+      this.cache.invalidate()
+      this.defaultEncoder?.reset()
+    }
     if (options.clearPersisted === true) this.persistedStateValue = null
   }
 
@@ -1085,6 +1128,8 @@ export class UnsavedRecoveryCoordinator {
             onMetrics: (measured) => {
               metrics = measured
             },
+            generation: request.generation,
+            lifecycleGeneration: request.lifecycleGeneration,
           })
         } catch {
           const dispatchMs = this.nowMs() - dispatchStartedAt
@@ -1134,6 +1179,43 @@ export class UnsavedRecoveryCoordinator {
             measured.dispatchCloneMs + measured.dispatchPostMs
           timing.encodeMs += measured.encodeMs
           timing.returnMs += measured.returnMs
+          if (measured.archiveManifestMs !== undefined) {
+            timing.manifestMs =
+              (timing.manifestMs ?? 0) + measured.archiveManifestMs
+          }
+          if (measured.archivePngMs !== undefined) {
+            timing.pngMs = (timing.pngMs ?? 0) + measured.archivePngMs
+          }
+          if (measured.archivePngEncodes !== undefined) {
+            timing.pngEncodes =
+              (timing.pngEncodes ?? 0) + measured.archivePngEncodes
+          }
+          if (measured.archiveZipMs !== undefined) {
+            timing.zipMs = (timing.zipMs ?? 0) + measured.archiveZipMs
+          }
+          if (measured.archiveBase64Ms !== undefined) {
+            timing.base64Ms =
+              (timing.base64Ms ?? 0) + measured.archiveBase64Ms
+          }
+          if (measured.archiveReusedEntries !== undefined) {
+            timing.reusedEntries =
+              (timing.reusedEntries ?? 0) + measured.archiveReusedEntries
+          }
+          if (measured.archiveRetainedBytes !== undefined) {
+            timing.retainedBytes = Math.max(
+              timing.retainedBytes ?? 0,
+              measured.archiveRetainedBytes,
+            )
+          }
+          if (measured.archiveCacheBudgetBytes !== undefined) {
+            timing.cacheBudgetBytes = measured.archiveCacheBudgetBytes
+          }
+          timing.transferBytes =
+            (timing.transferBytes ?? 0) + measured.inputBufferBytes
+          if (measured.archiveReseeded === true) timing.reseeded = true
+          if (measured.archiveIncrementalFallback === true) {
+            timing.incrementalFallback = true
+          }
         } else {
           timing.dispatchMs += fallbackDispatchMs
           timing.encodeMs += Math.max(0, waitMs)

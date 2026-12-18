@@ -889,6 +889,57 @@ export default function App() {
       root.dataset.recoveryLastDispatchMs = last.dispatchMs.toFixed(3)
       root.dataset.recoveryLastEncodeMs = last.encodeMs.toFixed(3)
       root.dataset.recoveryLastStorageMs = last.storageMs.toFixed(3)
+      const optionalDatasets: Array<[string, string | undefined]> = [
+        [
+          'recoveryLastPngEncodes',
+          last.pngEncodes === undefined ? undefined : String(last.pngEncodes),
+        ],
+        [
+          'recoveryLastZipMs',
+          last.zipMs === undefined ? undefined : last.zipMs.toFixed(3),
+        ],
+        [
+          'recoveryLastManifestMs',
+          last.manifestMs === undefined
+            ? undefined
+            : last.manifestMs.toFixed(3),
+        ],
+        [
+          'recoveryLastTransferBytes',
+          last.transferBytes === undefined
+            ? undefined
+            : String(last.transferBytes),
+        ],
+        [
+          'recoveryLastReusedEntries',
+          last.reusedEntries === undefined
+            ? undefined
+            : String(last.reusedEntries),
+        ],
+        [
+          'recoveryLastRetainedBytes',
+          last.retainedBytes === undefined
+            ? undefined
+            : String(last.retainedBytes),
+        ],
+        [
+          'recoveryCacheBudgetBytes',
+          last.cacheBudgetBytes === undefined
+            ? undefined
+            : String(last.cacheBudgetBytes),
+        ],
+        [
+          'recoveryLastReseeded',
+          last.reseeded === true ? 'true' : undefined,
+        ],
+      ]
+      for (const [name, value] of optionalDatasets) {
+        if (value === undefined) {
+          delete root.dataset[name]
+        } else {
+          root.dataset[name] = value
+        }
+      }
     }
   }, [recoveryCache, recoveryCoordinator])
   const [addOpen, setAddOpen] = useState(false)

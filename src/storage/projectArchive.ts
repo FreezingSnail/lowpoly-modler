@@ -63,22 +63,36 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Encode a project and its textures as a `.lowpoly` ZIP payload. */
-export function encodeProjectArchive(document: ProjectDocument): Uint8Array {
-  // Validates the document and drops an invalid project before writing.
-  const manifest = serializeProjectManifest(document)
+/**
+ * Encode a project and its textures as a `.lowpoly` ZIP payload.
+ *
+ * Internal helper for the incremental recovery encoder (A16): a caller that
+ * already holds canonical encoded texture entries may supply them by archive
+ * path so unchanged PNG work is skipped. Missing entries are encoded exactly
+ * like the full canonical path, and entry ordering/JSON/PNG options are
+ * identical, so an archive built with canonical entries is byte-identical to
+ * `encodeProjectArchive`.
+ */
+export function encodeProjectArchiveFromManifest(
+  document: ProjectDocument,
+  manifest: ProjectManifest,
+  preparedEntries?: ReadonlyMap<string, Uint8Array>,
+): Uint8Array {
   const entries: Record<string, Uint8Array> = {
     [PROJECT_MANIFEST_ENTRY]: strToU8(JSON.stringify(manifest, null, 2)),
   }
 
   for (const texture of document.textures) {
-    entries[texturePath(manifest, texture.id)] = encodePng({
-      width: texture.width,
-      height: texture.height,
-      data: texture.pixels,
-      channels: 4,
-      depth: 8,
-    })
+    const imagePath = texturePath(manifest, texture.id)
+    entries[imagePath] =
+      preparedEntries?.get(imagePath) ??
+      encodePng({
+        width: texture.width,
+        height: texture.height,
+        data: texture.pixels,
+        channels: 4,
+        depth: 8,
+      })
     if (texture.normalMap !== undefined) {
       const normalEntry = manifest.textures.find(
         (entry) => entry.id === texture.id,
@@ -89,11 +103,20 @@ export function encodeProjectArchive(document: ProjectDocument): Uint8Array {
         )
       }
       // Immutable authored source bytes, stored verbatim (RGB/RGBA kept).
-      entries[normalEntry.image] = new Uint8Array(texture.normalMap.sourceBytes)
+      entries[normalEntry.image] =
+        preparedEntries?.get(normalEntry.image) ??
+        new Uint8Array(texture.normalMap.sourceBytes)
     }
   }
 
   return zipSync(entries)
+}
+
+/** Encode a project and its textures as a `.lowpoly` ZIP payload. */
+export function encodeProjectArchive(document: ProjectDocument): Uint8Array {
+  // Validates the document and drops an invalid project before writing.
+  const manifest = serializeProjectManifest(document)
+  return encodeProjectArchiveFromManifest(document, manifest)
 }
 
 function texturePath(manifest: ProjectManifest, textureId: string): string {

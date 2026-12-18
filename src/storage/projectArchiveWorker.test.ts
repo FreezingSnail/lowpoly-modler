@@ -15,6 +15,7 @@ import {
   decodeProjectArchive,
   encodeProjectArchive,
 } from './projectArchive'
+import { ProjectArchiveIncrementalEncoder } from './projectArchiveIncremental'
 import {
   ProjectArchiveDecodeCancelledError,
   ProjectArchiveEncodeCancelledError,
@@ -931,6 +932,47 @@ describe('project archive encode worker', () => {
     expect((decodeError as ProjectArchiveWorkerError).kind).toBe('timeout')
     expect(decodeWorker.terminated).toBe(1)
     expect(decodeWorker.listenerCount('error')).toBe(0)
+  })
+
+  it('falls back to the A5 full encode when the incremental worker fails', async () => {
+    const document = layeredTextureDocument()
+    const expected = encodeProjectArchive(document)
+    let calls = 0
+    const workers: FakeArchiveWorker[] = []
+    const encoder = new ProjectArchiveIncrementalEncoder({
+      workerFactory: () => {
+        calls += 1
+        const worker = new FakeArchiveWorker()
+        if (calls === 1) {
+          worker.mode = 'error'
+        } else {
+          worker.mode = 'precompute-encode'
+          worker.precomputedEncodeBytes = expected
+        }
+        workers.push(worker)
+        return worker
+      },
+      output: 'bytes',
+    })
+    instrumentedCalls.archive = 0
+    instrumentedCalls.png = 0
+    instrumentedCalls.zip = 0
+    let metrics: ProjectArchiveEncodeMetrics | null = null
+    const handle = encoder.encode(document, {
+      generation: 0,
+      lifecycleGeneration: 0,
+      onMetrics: (measured) => {
+        metrics = measured
+      },
+    })
+    const encoded = await handle.promise
+    expect(encoded).toEqual(expected)
+    expect(calls).toBe(2)
+    expect(workers[0]!.terminated).toBe(1)
+    expect(workers[1]!.encodeRequests).toHaveLength(1)
+    expect(instrumentedCalls).toEqual({ archive: 0, png: 0, zip: 0 })
+    expect(metrics!.archiveIncrementalFallback).toBe(true)
+    expect(metrics!.inputBufferBytes).toBeGreaterThan(0)
   })
 
   it('cancels encodes, honours AbortSignal and ignores late replies', async () => {

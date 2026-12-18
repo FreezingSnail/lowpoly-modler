@@ -5,6 +5,7 @@ import { EditorSession } from './session'
 import { ProjectLifecycle } from './projectLifecycle'
 import { encodeProjectArchive } from '../storage/projectArchive'
 import { encodeProjectArchiveBase64Async } from '../storage/projectArchiveWorker'
+import { FakeIncrementalArchiveWorker } from '../storage/projectArchiveIncremental.testSupport'
 import {
   UnsavedRecoveryArchiveCache,
   UnsavedRecoveryCoordinator,
@@ -1068,6 +1069,197 @@ describe('unsavedRecovery background coordinator (A6)', () => {
     const loaded = loadUnsavedRecovery(storage)
     expect(loaded?.revision).toBe(h.session.revision)
     expect(loaded?.savedRevision).toBe(h.lifecycle.savedRevision)
+  })
+
+  it('reuses default incremental worker texture entries across background saves and resets on clear', async () => {
+    const savedDocument = createSampleDocument()
+    const session = new EditorSession(savedDocument)
+    const lifecycle = new ProjectLifecycle(session)
+    const storage = memoryStorage()
+    const workers: FakeIncrementalArchiveWorker[] = []
+    const coordinator = new UnsavedRecoveryCoordinator({
+      cache: new UnsavedRecoveryArchiveCache(),
+      workerFactory: () => {
+        const worker = new FakeIncrementalArchiveWorker()
+        workers.push(worker)
+        return worker
+      },
+    })
+    const timings: UnsavedRecoveryWriteTiming[] = []
+    coordinator.setListeners({
+      onTiming: (timing) => timings.push({ ...timing }),
+    })
+    const selection: UnsavedRecoverySelection = {
+      partIds: [],
+      groupIds: [],
+      faceIds: [],
+    }
+    const schedule = async () => {
+      const capture = captureUnsavedRecoveryState(
+        session,
+        lifecycle,
+        selection,
+      )
+      if (capture.status !== 'dirty') {
+        throw new Error(`expected dirty capture, got ${capture.status}`)
+      }
+      return coordinator.schedule(capture.input, { storage })
+    }
+
+    expect(session.apply((doc) => translatePartX(doc, 1))).toBe(true)
+    const first = await schedule()
+    expect(first.status).toBe('persisted')
+    expect(coordinator.asyncEncodeCount).toBe(2)
+    expect(workers).toHaveLength(1)
+    const worker = workers[0]!
+    expect(worker.requests).toHaveLength(2)
+    // Seed request sends the texture buffer; the saved baseline encode in the
+    // same run reuses it with no buffer transfer and no extra PNG encode.
+    expect(worker.transfers[0]).toHaveLength(1)
+    expect(worker.transfers[1]).toEqual([])
+    const seedTiming = timings.at(-1)!
+    expect(seedTiming.pngEncodes).toBe(1)
+    expect(seedTiming.reusedEntries).toBe(1)
+    expect(seedTiming.cacheBudgetBytes).toBe(8 * 1024 * 1024)
+    expect(seedTiming.retainedBytes).toBeGreaterThan(0)
+    expect(seedTiming.reseeded).toBeUndefined()
+
+    session.apply((doc) => ({ ...doc, name: 'Warm renamed recovery' }))
+    const warm = await schedule()
+    expect(warm.status).toBe('persisted')
+    expect(coordinator.asyncEncodeCount).toBe(3)
+    expect(workers).toHaveLength(1)
+    expect(worker.requests).toHaveLength(3)
+    expect(worker.transfers[2]).toEqual([])
+    for (const reference of worker.requests[2]!.textures) {
+      expect(reference.color.bytes).toBeUndefined()
+      if (reference.normal !== undefined) {
+        expect(reference.normal.bytes).toBeUndefined()
+      }
+    }
+    const warmTiming = timings.at(-1)!
+    expect(warmTiming.pngEncodes).toBe(0)
+    expect(warmTiming.reusedEntries).toBe(1)
+    const loadedWarm = loadUnsavedRecovery(storage)
+    expect(loadedWarm).not.toBeNull()
+    expect(encodeProjectArchive(loadedWarm!.document)).toEqual(
+      encodeProjectArchive(session.committedDocument),
+    )
+    expect(encodeProjectArchive(loadedWarm!.savedDocument)).toEqual(
+      encodeProjectArchive(lifecycle.savedDocument),
+    )
+
+    // Clear resets tokens and terminates the persistent worker.
+    coordinator.clear(storage)
+    expect(worker.terminated).toBe(1)
+    expect(coordinator.cache.size).toBe(0)
+    expect(session.apply((doc) => translatePartX(doc, 1))).toBe(true)
+    const restarted = await schedule()
+    expect(restarted.status).toBe('persisted')
+    expect(workers).toHaveLength(2)
+    expect(workers[1]!.requests).toHaveLength(2)
+    expect(workers[1]!.transfers[0]).toHaveLength(1)
+    expect(workers[1]!.transfers[1]).toEqual([])
+    expect(timings.at(-1)!.pngEncodes).toBe(1)
+    const loadedRestart = loadUnsavedRecovery(storage)
+    expect(encodeProjectArchive(loadedRestart!.document)).toEqual(
+      encodeProjectArchive(session.committedDocument),
+    )
+  })
+
+  it('reseed default incremental worker cache loss and preserves A6 fallback semantics', async () => {
+    const savedDocument = createSampleDocument()
+    const session = new EditorSession(savedDocument)
+    const lifecycle = new ProjectLifecycle(session)
+    const storage = memoryStorage()
+    const workers: FakeIncrementalArchiveWorker[] = []
+    const coordinator = new UnsavedRecoveryCoordinator({
+      cache: new UnsavedRecoveryArchiveCache(),
+      workerFactory: () => {
+        const worker = new FakeIncrementalArchiveWorker()
+        workers.push(worker)
+        return worker
+      },
+      cacheBudgetBytes: 1024 * 1024,
+    })
+    const timings: UnsavedRecoveryWriteTiming[] = []
+    coordinator.setListeners({
+      onTiming: (timing) => timings.push({ ...timing }),
+    })
+    const selection: UnsavedRecoverySelection = {
+      partIds: [],
+      groupIds: [],
+      faceIds: [],
+    }
+    const schedule = async () => {
+      const capture = captureUnsavedRecoveryState(
+        session,
+        lifecycle,
+        selection,
+      )
+      if (capture.status !== 'dirty') {
+        throw new Error(`expected dirty capture, got ${capture.status}`)
+      }
+      return coordinator.schedule(capture.input, { storage })
+    }
+
+    expect(session.apply((doc) => translatePartX(doc, 1))).toBe(true)
+    expect((await schedule()).status).toBe('persisted')
+    const worker = workers[0]!
+    expect(timings.at(-1)!.cacheBudgetBytes).toBe(1024 * 1024)
+
+    // Explicit-save yield keeps tokens; worker cache loss triggers a reseed.
+    coordinator.yieldToExplicitSave()
+    worker.loseCache()
+    session.apply((doc) => ({ ...doc, name: 'After worker loss' }))
+    const afterLoss = await schedule()
+    expect(afterLoss.status).toBe('persisted')
+    expect(afterLoss.encodes).toBe(1)
+    const workerRequests = worker.requests.length
+    expect(workerRequests).toBeGreaterThanOrEqual(4)
+    const lastRequest = worker.requests[workerRequests - 1]!
+    expect(
+      lastRequest.textures.every(
+        (texture) => texture.color.bytes instanceof Uint8Array,
+      ),
+    ).toBe(true)
+    expect(timings.at(-1)!.reseeded).toBe(true)
+    expect(timings.at(-1)!.pngEncodes).toBe(1)
+    const loaded = loadUnsavedRecovery(storage)
+    expect(encodeProjectArchive(loaded!.document)).toEqual(
+      encodeProjectArchive(session.committedDocument),
+    )
+
+    // Unsupported worker host (Node, no factory) uses A5 canonical fallback.
+    const fallbackStorage = memoryStorage()
+    const fallbackCoordinator = new UnsavedRecoveryCoordinator({
+      cache: new UnsavedRecoveryArchiveCache(),
+      supportsWorker: true,
+      storage: fallbackStorage,
+    })
+    const fallbackSession = new EditorSession(createSampleDocument())
+    const fallbackLifecycle = new ProjectLifecycle(fallbackSession)
+    let fallbackTiming: UnsavedRecoveryWriteTiming | null = null
+    fallbackCoordinator.setListeners({
+      onTiming: (timing) => {
+        fallbackTiming = { ...timing }
+      },
+    })
+    expect(fallbackSession.apply((doc) => translatePartX(doc, 2))).toBe(true)
+    const capture = captureUnsavedRecoveryState(
+      fallbackSession,
+      fallbackLifecycle,
+      { partIds: [], groupIds: [], faceIds: [] },
+    )
+    if (capture.status !== 'dirty') throw new Error('expected dirty')
+    const fallbackResult = await fallbackCoordinator.schedule(capture.input)
+    expect(fallbackResult.status).toBe('persisted')
+    expect(fallbackCoordinator.asyncEncodeCount).toBe(2)
+    expect(fallbackTiming!.incrementalFallback).toBe(true)
+    const fallbackLoaded = loadUnsavedRecovery(fallbackStorage)
+    expect(encodeProjectArchive(fallbackLoaded!.document)).toEqual(
+      encodeProjectArchive(fallbackSession.committedDocument),
+    )
   })
 
   it('measures dispatch, encode and storage separately', async () => {

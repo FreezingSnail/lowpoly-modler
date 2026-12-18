@@ -106,14 +106,35 @@ export interface ProjectArchiveEncodeMetrics {
   dispatchCloneMs: number
   /** Time spent in the postMessage dispatch call (structured clone). */
   dispatchPostMs: number
-  /** Canonical encode time reported by the worker (or sync fallback). */
+  /**
+   * Canonical encode time reported by the worker (or sync fallback). For the
+   * incremental recovery encoder this is the whole worker request handling
+   * time (manifest + PNG + ZIP + base64), with individual phases below.
+   */
   encodeMs: number
   /** Transfer/receive residual after worker encode completed. */
   returnMs: number
   /** End-to-end elapsed time from entry to returned bytes. */
   totalMs: number
-  /** Unique texture/source byte length copied into the owned request. */
+  /**
+   * Unique texture/source byte length copied/transferred into the owned
+   * request. For the incremental encoder this counts delta buffers only;
+   * unchanged cached texture buffers are never sent.
+   */
   inputBufferBytes: number
+  /** Optional A16 incremental worker phase/cache measurements. */
+  archiveManifestMs?: number
+  archivePngMs?: number
+  archivePngEncodes?: number
+  archiveZipMs?: number
+  archiveBase64Ms?: number
+  archiveReusedEntries?: number
+  archiveRetainedBytes?: number
+  archiveCacheBudgetBytes?: number
+  archiveEvictedEntries?: number
+  archiveReseeded?: boolean
+  /** True when the incremental encoder fell back to the A5 full encode. */
+  archiveIncrementalFallback?: boolean
 }
 
 export interface DecodeProjectArchiveAsyncOptions {

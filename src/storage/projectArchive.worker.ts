@@ -19,6 +19,8 @@ import {
   ProjectArchiveError,
   type ProjectArchiveErrorCode,
 } from './projectArchive'
+import { IncrementalArchiveWorkerState } from './projectArchiveIncrementalWorker'
+import type { EncodeProjectArchiveIncrementalRequest } from './projectArchiveIncrementalProtocol'
 
 export interface DecodeProjectArchiveRequest {
   type: 'decode-project-archive'
@@ -305,14 +307,29 @@ export function encodeProjectArchiveMessage(
 }
 
 if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') {
+  const incrementalState = new IncrementalArchiveWorkerState()
   self.addEventListener(
     'message',
     (
       event: MessageEvent<
-        DecodeProjectArchiveRequest | EncodeProjectArchiveRequest
+        | DecodeProjectArchiveRequest
+        | EncodeProjectArchiveRequest
+        | EncodeProjectArchiveIncrementalRequest
       >,
     ) => {
       const request = event.data
+      if (
+        request !== null &&
+        typeof request === 'object' &&
+        'type' in request &&
+        request.type === 'encode-project-archive-incremental'
+      ) {
+        const { response, transfer } = incrementalState.handle(
+          request as EncodeProjectArchiveIncrementalRequest,
+        )
+        ;(self as unknown as Worker).postMessage(response, transfer)
+        return
+      }
       if (
         request !== null &&
         typeof request === 'object' &&

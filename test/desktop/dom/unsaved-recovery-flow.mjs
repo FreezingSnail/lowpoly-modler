@@ -29,8 +29,18 @@ import { createServer } from 'vite'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-fpi')
-const DEMO_OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.1')
-const MEASURE_OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.6')
+const DEMO_OUT = path.join(
+  ROOT,
+  'evidence',
+  process.env.LOWPOLY_RECOVERY_DEMO_DIR ?? 'lowpoly-modler-a8h.1',
+)
+const MEASURE_OUT = path.join(
+  ROOT,
+  'evidence',
+  process.env.LOWPOLY_RECOVERY_MEASURE_DIR ?? 'lowpoly-modler-a8h.6',
+)
+const MEASURE_ISSUE =
+  process.env.LOWPOLY_RECOVERY_MEASURE_ISSUE ?? 'lowpoly-modler-a8h.6'
 const GARDEN_FIXTURE = path.join(
   ROOT,
   'example/hadal-garden/Hadal-Garden-Optimized.lowpoly',
@@ -173,6 +183,26 @@ const state = () =>
       ),
       recoveryLastEncodeMs: Number(app?.dataset.recoveryLastEncodeMs ?? NaN),
       recoveryLastStorageMs: Number(app?.dataset.recoveryLastStorageMs ?? NaN),
+      recoveryLastPngEncodes: Number(
+        app?.dataset.recoveryLastPngEncodes ?? NaN,
+      ),
+      recoveryLastZipMs: Number(app?.dataset.recoveryLastZipMs ?? NaN),
+      recoveryLastManifestMs: Number(
+        app?.dataset.recoveryLastManifestMs ?? NaN,
+      ),
+      recoveryLastTransferBytes: Number(
+        app?.dataset.recoveryLastTransferBytes ?? NaN,
+      ),
+      recoveryLastReusedEntries: Number(
+        app?.dataset.recoveryLastReusedEntries ?? NaN,
+      ),
+      recoveryLastRetainedBytes: Number(
+        app?.dataset.recoveryLastRetainedBytes ?? NaN,
+      ),
+      recoveryCacheBudgetBytes: Number(
+        app?.dataset.recoveryCacheBudgetBytes ?? NaN,
+      ),
+      recoveryLastReseeded: app?.dataset.recoveryLastReseeded ?? null,
       workerSupported: typeof Worker === 'function',
     }
   })()`)
@@ -329,6 +359,13 @@ async function runGardenDemo() {
       'garden-dirty-zero-sync-encodes',
       afterRename.recoverySyncEncodes === 0 &&
         afterRename.recoveryAsyncEncodes === afterRename.recoveryEncodes,
+      afterRename,
+    )
+    check(
+      'garden-seed-transfers-texture-buffers',
+      afterRename.recoveryLastTransferBytes > 0 &&
+        afterRename.recoveryLastPngEncodes > 0 &&
+        afterRename.recoveryCacheBudgetBytes === 8 * 1024 * 1024,
       afterRename,
     )
     demo.counts.twoDirtySlots = {
@@ -496,6 +533,7 @@ async function measureFixture(fixturePath, partCount, label) {
     window.__recoveryWorkers = []
     window.__recoveryIterationLongTasks = []
     window.__recoveryIterationGaps = []
+    window.__recoveryIterationIncremental = []
     if (!window.__lowpolyNativeWorker) {
       window.__lowpolyNativeWorker = window.Worker
     }
@@ -647,7 +685,25 @@ async function measureFixture(fixturePath, partCount, label) {
       const monitor = window.__recoveryGapMonitor
       window.__recoveryIterationLongTasks.push(...tasks)
       window.__recoveryIterationGaps.push(monitor?.maxGapMs ?? 0)
-      return { tasks, gapMs: monitor?.maxGapMs ?? 0 }
+      const app = document.querySelector('.app')
+      const numeric = (name) => {
+        const raw = app?.dataset[name]
+        if (raw === undefined) return null
+        const value = Number(raw)
+        return Number.isFinite(value) ? value : null
+      }
+      const incremental = {
+        pngEncodes: numeric('recoveryLastPngEncodes'),
+        zipMs: numeric('recoveryLastZipMs'),
+        manifestMs: numeric('recoveryLastManifestMs'),
+        transferBytes: numeric('recoveryLastTransferBytes'),
+        reusedEntries: numeric('recoveryLastReusedEntries'),
+        retainedBytes: numeric('recoveryLastRetainedBytes'),
+        cacheBudgetBytes: numeric('recoveryCacheBudgetBytes'),
+        reseeded: app?.dataset.recoveryLastReseeded === 'true',
+      }
+      window.__recoveryIterationIncremental.push(incremental)
+      return { tasks, gapMs: monitor?.maxGapMs ?? 0, incremental }
     })()`)
     rawIterations.push({ editMs: edit.editMs, ...iteration })
   }
@@ -670,6 +726,7 @@ async function measureFixture(fixturePath, partCount, label) {
       storage: pick('storage'),
       total: pick('total'),
       longTasks,
+      incrementalSamples: window.__recoveryIterationIncremental ?? [],
       workers: window.__recoveryWorkers ?? [],
       longestLongTaskMs: longTasks.reduce(
         (maximum, entry) => Math.max(maximum, entry.duration),
@@ -699,6 +756,82 @@ async function measureFixture(fixturePath, partCount, label) {
     raw.longestLongTaskMs,
     raw.maxEventLoopGapMs,
   )
+  const incrementalSamples = raw.incrementalSamples ?? []
+  const finiteValues = (values) =>
+    values.filter((value) => typeof value === 'number' && Number.isFinite(value))
+  const sumIncremental = (samples, key) =>
+    samples.reduce(
+      (total, sample) =>
+        total +
+        (typeof sample[key] === 'number' && Number.isFinite(sample[key])
+          ? sample[key]
+          : 0),
+      0,
+    )
+  const warmIncremental = incrementalSamples.slice(1)
+  const incrementalZip = finiteValues(
+    incrementalSamples.map((sample) => sample.zipMs),
+  )
+  const incrementalManifest = finiteValues(
+    incrementalSamples.map((sample) => sample.manifestMs),
+  )
+  const incremental = {
+    samples: incrementalSamples,
+    totalPngEncodes: sumIncremental(incrementalSamples, 'pngEncodes'),
+    totalTransferBytes: sumIncremental(incrementalSamples, 'transferBytes'),
+    warmPngEncodes: sumIncremental(warmIncremental, 'pngEncodes'),
+    warmTransferBytes: sumIncremental(warmIncremental, 'transferBytes'),
+    peakRetainedBytes: Math.max(
+      0,
+      ...incrementalSamples.map((sample) =>
+        typeof sample.retainedBytes === 'number' &&
+        Number.isFinite(sample.retainedBytes)
+          ? sample.retainedBytes
+          : 0,
+      ),
+    ),
+    cacheBudgetBytes:
+      incrementalSamples.findLast(
+        (sample) => typeof sample.cacheBudgetBytes === 'number',
+      )?.cacheBudgetBytes ?? null,
+    zipMs: {
+      p95: roundMs(nearestRankPercentile(incrementalZip, 95)),
+      longest: roundMs(maxOf(incrementalZip)),
+    },
+    manifestMs: {
+      p95: roundMs(nearestRankPercentile(incrementalManifest, 95)),
+      longest: roundMs(maxOf(incrementalManifest)),
+    },
+  }
+  if (incrementalSamples.length !== iterations) {
+    throw new Error(
+      `${label} incremental samples ${incrementalSamples.length} !== ${iterations}`,
+    )
+  }
+  if (
+    !(incrementalSamples[0]?.pngEncodes > 0) ||
+    !(incrementalSamples[0]?.transferBytes > 0)
+  ) {
+    throw new Error(`${label} seed did not transfer/encode textures`)
+  }
+  if (
+    warmIncremental.some(
+      (sample) => sample.pngEncodes !== 0 || sample.transferBytes !== 0,
+    )
+  ) {
+    throw new Error(
+      `${label} warm recovery still transferred or PNG-encoded textures: ${JSON.stringify(warmIncremental)}`,
+    )
+  }
+  if (
+    !incrementalSamples.every(
+      (sample) =>
+        sample.retainedBytes === null ||
+        sample.retainedBytes <= sample.cacheBudgetBytes,
+    )
+  ) {
+    throw new Error(`${label} retained bytes exceeded budget`)
+  }
   const summary = {
     label,
     fixture: {
@@ -784,6 +917,7 @@ async function measureFixture(fixturePath, partCount, label) {
         raw.counts.storageFailures - observer.baseline.storageFailures,
     },
     last: raw.last,
+    incremental,
   }
 
   // Save then confirm no late recovery resurrection.
@@ -802,7 +936,7 @@ async function measureFixture(fixturePath, partCount, label) {
 async function runMeasurements() {
   mkdirSync(MEASURE_OUT, { recursive: true })
   const measurements = {
-    issue: 'lowpoly-modler-a8h.6',
+    issue: MEASURE_ISSUE,
     host: {
       platform: process.platform,
       arch: process.arch,
