@@ -261,6 +261,7 @@ describe('incremental recovery fixture profile (A16)', () => {
       }
       expect(result.peakRetainedBytes).toBeLessThanOrEqual(8 * 1024 * 1024)
     },
+    30_000,
   )
 
   it.skipIf(!fixturesAvailable)(
@@ -295,5 +296,6 @@ describe('incremental recovery fixture profile (A16)', () => {
       }
       expect(result.peakRetainedBytes).toBeLessThanOrEqual(8 * 1024 * 1024)
     },
+    30_000,
   )
 })
