@@ -160,11 +160,53 @@ function paletteSampleIndices(plan: GifExportPlan): number[] {
   return indices
 }
 
-interface GifCaptureSession {
+/** Reusable private capture session with on-demand single-frame access. */
+export interface GifCaptureSession {
   readonly framing: TurntableFraming
   readonly shot: ResolvedShotCamera | null
-  /** Render one authored frame and return top-left RGBA pixels. */
+  /** Output gate width in pixels. */
+  readonly width: number
+  /** Output gate height in pixels. */
+  readonly height: number
+  /** Render one authored source frame into top-left RGBA pixels. */
   captureFrame(frame: number): Uint8Array
+  /** Render one planned sample index (from the frozen plan's `sampleFrames`). */
+  captureSample(sampleIndex: number): Uint8Array
+  /** Release the private renderer, target and scene. Idempotent. */
+  dispose(): void
+}
+
+interface GifFitUnionCacheEntry {
+  readonly document: ProjectDocument
+  readonly hiddenPartIds: ReadonlySet<string>
+  readonly union: THREE.Box3
+}
+
+/**
+ * Fit union cache keyed by the frozen export plan. Draft preview sessions and
+ * the encode session share the same plan object, so repeated opens across a
+ * scrub reuse the union bounds computed for the first capture instead of
+ * rescanning every sampled pose. The document identity and hidden-set
+ * contents are checked so a reused plan object cannot serve stale bounds.
+ */
+const gifFitUnionCache = new WeakMap<GifExportPlan, GifFitUnionCacheEntry>()
+
+function sameHiddenPartIds(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  if (left === right) {
+    return true
+  }
+  if (left.size !== right.size) {
+    return false
+  }
+  for (const id of left) {
+    if (!right.has(id)) {
+      return false
+    }
+  }
+  return true
 }
 
 /** Metadata mirror of an explicit resolved camera for result compatibility. */
@@ -216,17 +258,19 @@ function framingFromResolvedShot(
 }
 
 /**
- * One private capture session shared by the collecting and streaming entry
- * points: resolve the clip, resolve the explicit shot or fit one fixed camera
- * from the union of posed bounds, create the isolated renderer/target/scene,
- * and dispose everything on success, cancellation and failure. Poses are
- * sampled on demand so no per-frame pose array is retained.
+ * One private capture session shared by draft preview, collecting and
+ * streaming entry points: resolve the clip, resolve the explicit shot or fit
+ * one fixed camera from the union of posed bounds, create the isolated
+ * renderer/target/scene, and expose single-frame/sample access with explicit
+ * disposal. Poses are sampled on demand so no per-frame pose array is
+ * retained. Successful opens return ownership to the caller, who must dispose
+ * on close, cancellation or project replacement; failed setup releases every
+ * created resource before rethrowing.
  */
-async function withGifCaptureSession<T>(
+export async function openGifCaptureSession(
   snapshot: GifCaptureSnapshot,
-  options: GifRenderOptions,
-  body: (session: GifCaptureSession) => Promise<T>,
-): Promise<T> {
+  options: GifRenderOptions = {},
+): Promise<GifCaptureSession> {
   throwIfAborted(options.signal)
 
   const { plan } = snapshot
@@ -251,15 +295,30 @@ async function withGifCaptureSession<T>(
   const hiddenPartIds = new Set(snapshot.hiddenPartIds)
 
   if (source.kind === 'fit') {
-    const union = new THREE.Box3()
-    for (const frame of plan.sampleFrames) {
-      throwIfAborted(options.signal)
-      const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
-      const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
-      if (bounds === null) {
-        throw new Error('Cannot export a GIF without visible parts.')
+    const cached = gifFitUnionCache.get(plan)
+    let union: THREE.Box3
+    if (
+      cached !== undefined &&
+      cached.document === snapshot.document &&
+      sameHiddenPartIds(cached.hiddenPartIds, hiddenPartIds)
+    ) {
+      union = cached.union
+    } else {
+      union = new THREE.Box3()
+      for (const frame of plan.sampleFrames) {
+        throwIfAborted(options.signal)
+        const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
+        const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
+        if (bounds === null) {
+          throw new Error('Cannot export a GIF without visible parts.')
+        }
+        union.union(bounds)
       }
-      union.union(bounds)
+      gifFitUnionCache.set(plan, {
+        document: snapshot.document,
+        hiddenPartIds,
+        union,
+      })
     }
 
     framing = planTurntableFraming({
@@ -321,6 +380,20 @@ async function withGifCaptureSession<T>(
   let renderTarget: THREE.WebGLRenderTarget | null = null
   let documentScene: DocumentScene | null = null
   let scene: THREE.Scene | null = null
+  let disposed = false
+
+  const dispose = (): void => {
+    if (disposed) {
+      return
+    }
+    disposed = true
+    renderer.setRenderTarget(null)
+    documentScene?.dispose()
+    renderTarget?.dispose()
+    renderer.dispose()
+    renderer.forceContextLoss()
+    scene?.clear()
+  }
 
   try {
     renderer.setPixelRatio(1)
@@ -397,50 +470,97 @@ async function withGifCaptureSession<T>(
     const activeCamera = camera
     const activePivotGroup = pivotGroup
 
-    const session: GifCaptureSession = {
-      framing,
-      shot: explicitShot,
-      captureFrame(frame: number): Uint8Array {
-        activeDocumentScene.applyPose(
-          snapshot.document,
-          sampleClipPose(tracks, frame),
-        )
-        if (activePivotGroup !== null) {
-          activePivotGroup.updateMatrixWorld(true)
-        } else {
-          activeDocumentScene.root.updateMatrixWorld(true)
-        }
-        // D04: supply the D03 grain frame from the actual raster camera
-        // and this GIF's individual cell height (pixel ratio is 1),
-        // refreshed for every capture so palette and frame passes share
-        // the effective camera. Captured frames stay pre-palette RGBA.
-        activeDocumentScene.setLightingFrame(activeCamera, plan.height)
+    const captureFrame = (frame: number): Uint8Array => {
+      if (disposed) {
+        throw new Error('GIF capture session has been disposed.')
+      }
+      throwIfAborted(options.signal)
+      activeDocumentScene.applyPose(
+        snapshot.document,
+        sampleClipPose(tracks, frame),
+      )
+      if (activePivotGroup !== null) {
+        activePivotGroup.updateMatrixWorld(true)
+      } else {
+        activeDocumentScene.root.updateMatrixWorld(true)
+      }
+      // D04: supply the D03 grain frame from the actual raster camera
+      // and this GIF's individual cell height (pixel ratio is 1),
+      // refreshed for every capture so palette and frame passes share
+      // the effective camera. Captured frames stay pre-palette RGBA.
+      activeDocumentScene.setLightingFrame(activeCamera, plan.height)
 
-        renderer.setRenderTarget(activeRenderTarget)
-        renderer.clear(true, true, true)
-        renderer.render(activeScene, activeCamera)
-        renderer.readRenderTargetPixels(
-          activeRenderTarget,
-          0,
-          0,
-          plan.width,
-          plan.height,
-          bottomUp,
-        )
+      renderer.setRenderTarget(activeRenderTarget)
+      renderer.clear(true, true, true)
+      renderer.render(activeScene, activeCamera)
+      renderer.readRenderTargetPixels(
+        activeRenderTarget,
+        0,
+        0,
+        plan.width,
+        plan.height,
+        bottomUp,
+      )
 
-        return flipRgbaRowsTopLeft(bottomUp, plan.width, plan.height)
-      },
+      return flipRgbaRowsTopLeft(bottomUp, plan.width, plan.height)
     }
 
+    return {
+      framing,
+      shot: explicitShot,
+      width: plan.width,
+      height: plan.height,
+      captureFrame,
+      captureSample(sampleIndex: number): Uint8Array {
+        if (
+          !Number.isSafeInteger(sampleIndex) ||
+          sampleIndex < 0 ||
+          sampleIndex >= plan.sampleFrames.length
+        ) {
+          throw new RangeError(
+            `GIF sample index ${sampleIndex} is out of range for ${plan.sampleFrames.length} planned samples.`,
+          )
+        }
+        return captureFrame(plan.sampleFrames[sampleIndex])
+      },
+      dispose,
+    }
+  } catch (error) {
+    dispose()
+    throw error
+  }
+}
+
+/** Open a private capture session, run the body and always release resources. */
+async function withGifCaptureSession<T>(
+  snapshot: GifCaptureSnapshot,
+  options: GifRenderOptions,
+  body: (session: GifCaptureSession) => Promise<T>,
+): Promise<T> {
+  const session = await openGifCaptureSession(snapshot, options)
+  try {
     return await body(session)
   } finally {
-    renderer.setRenderTarget(null)
-    documentScene?.dispose()
-    renderTarget?.dispose()
-    renderer.dispose()
-    renderer.forceContextLoss()
-    scene?.clear()
+    session.dispose()
   }
+}
+
+/**
+ * Render one authored source frame through a private capture session and
+ * release it immediately. Uses the same frozen snapshot/plan resolution as
+ * encode so draft pixels match the pre-encode frame exactly.
+ */
+export async function captureGifPreviewFrame(
+  snapshot: GifCaptureSnapshot,
+  frame: number,
+  options: GifRenderOptions = {},
+): Promise<GifCapturedFrame> {
+  return withGifCaptureSession(snapshot, options, async (session) => ({
+    frame,
+    width: session.width,
+    height: session.height,
+    rgba: session.captureFrame(frame),
+  }))
 }
 
 /**

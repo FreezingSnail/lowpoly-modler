@@ -351,3 +351,563 @@ export class LatestGifRequest {
     this.latest += 1
   }
 }
+
+/** Clamp a scrubber sample index into the frozen plan's sample schedule. */
+export function clampGifPreviewSample(
+  sampleIndex: number,
+  sampleCount: number,
+): number {
+  if (!Number.isFinite(sampleIndex) || sampleCount < 1) {
+    return 0
+  }
+  return Math.min(Math.max(0, Math.trunc(sampleIndex)), sampleCount - 1)
+}
+
+/**
+ * Advance one playback step through the planned sample schedule. Repeating
+ * plans wrap to sample zero; play-once plans hold the terminal sample.
+ */
+export function nextGifPreviewSample(
+  sampleIndex: number,
+  sampleCount: number,
+  repeat: boolean,
+): number {
+  if (sampleCount < 1) {
+    return 0
+  }
+  const current = clampGifPreviewSample(sampleIndex, sampleCount)
+  const next = current + 1
+  if (next < sampleCount) {
+    return next
+  }
+  return repeat ? 0 : sampleCount - 1
+}
+
+/** Current source-frame readout for the scrubber, using the plan schedule. */
+export function gifPreviewFrameLabel(
+  sampleIndex: number,
+  plan: Pick<GifExportPlan, 'sampleFrames'>,
+): string {
+  const count = plan.sampleFrames.length
+  if (count === 0) {
+    return 'No frames'
+  }
+  const index = clampGifPreviewSample(sampleIndex, count)
+  return `Source frame ${plan.sampleFrames[index]} · sample ${index + 1} of ${count}`
+}
+
+/** Planned display delay in milliseconds for one scrub sample. */
+export function gifPreviewSampleDelayMs(
+  plan: Pick<GifExportPlan, 'delaysCs'>,
+  sampleIndex: number,
+): number {
+  const delay = plan.delaysCs[sampleIndex]
+  if (delay === undefined || !Number.isFinite(delay) || delay <= 0) {
+    return 0
+  }
+  return delay * 10
+}
+
+/** Framing guide overlay options; UI-only, never part of capture settings. */
+export interface GifGuideOptions {
+  readonly thirds: boolean
+  readonly safe: boolean
+}
+
+/** Defaults: rule-of-thirds visible, safe-area rectangle hidden. */
+export const DEFAULT_GIF_GUIDES: GifGuideOptions = {
+  thirds: true,
+  safe: false,
+}
+
+/** Safe-area guide inset from each edge (5% per side = 90% safe rectangle). */
+export const GIF_SAFE_AREA_INSET = 0.05
+
+export interface GifGuideLine {
+  readonly x1: number
+  readonly y1: number
+  readonly x2: number
+  readonly y2: number
+}
+
+export interface GifGuideGeometry {
+  readonly thirds: readonly GifGuideLine[]
+  readonly safe: {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+  }
+}
+
+/** Normalized (0..1) UI overlay geometry: thirds lines and safe rectangle. */
+export function gifGuideGeometry(): GifGuideGeometry {
+  const third = 1 / 3
+  const twoThirds = 2 / 3
+  const inset = GIF_SAFE_AREA_INSET
+  return {
+    thirds: [
+      { x1: third, y1: 0, x2: third, y2: 1 },
+      { x1: twoThirds, y1: 0, x2: twoThirds, y2: 1 },
+      { x1: 0, y1: third, x2: 1, y2: third },
+      { x1: 0, y1: twoThirds, x2: 1, y2: twoThirds },
+    ],
+    safe: {
+      x: inset,
+      y: inset,
+      width: 1 - inset * 2,
+      height: 1 - inset * 2,
+    },
+  }
+}
+
+/** Return guide state with one toggle changed (pure, UI-only). */
+export function toggleGifGuide(
+  guides: GifGuideOptions,
+  guide: 'thirds' | 'safe',
+  value?: boolean,
+): GifGuideOptions {
+  const next = value ?? !guides[guide]
+  return guide === 'thirds'
+    ? { ...guides, thirds: next }
+    : { ...guides, safe: next }
+}
+
+/** Encoded previews are invalid for any other settings key (never draft). */
+export function gifEncodedPreviewIsCurrent(
+  preview: { readonly key: string } | null,
+  settingsKey: string,
+): boolean {
+  return preview !== null && preview.key === settingsKey
+}
+
+/**
+ * Save is enabled only for fresh encoded bytes matching the current form.
+ * Draft/scrub preview state is intentionally not an input.
+ */
+export function canSaveGifEncodedPreview(input: {
+  readonly preview: { readonly key: string } | null
+  readonly settingsKey: string
+  readonly running: boolean
+  readonly saving: boolean
+}): boolean {
+  return (
+    gifEncodedPreviewIsCurrent(input.preview, input.settingsKey) &&
+    !input.running &&
+    !input.saving
+  )
+}
+
+/**
+ * Publish gate for an encode completion: aborted or superseded work and bytes
+ * whose form key no longer matches must never replace the displayed preview.
+ */
+export function gifEncodeCanPublish(input: {
+  readonly aborted: boolean
+  readonly tokenCurrent: boolean
+  readonly encodedKey: string
+  readonly settingsKey: string
+}): boolean {
+  return (
+    !input.aborted &&
+    input.tokenCurrent &&
+    input.encodedKey === input.settingsKey
+  )
+}
+
+/** One rendered draft preview frame. */
+export interface GifDraftPixels {
+  readonly width: number
+  readonly height: number
+  readonly rgba: Uint8Array
+}
+
+/** On-demand private preview capture session owned by the controller. */
+export interface GifDraftSession {
+  captureFrame(sourceFrame: number): Uint8Array | Promise<Uint8Array>
+  dispose(): void
+}
+
+/** Frozen capture context shared by every request of one form state. */
+export interface GifDraftContext {
+  readonly settingsKey: string
+  readonly width: number
+  readonly height: number
+  readonly sampleFrames: readonly number[]
+  readonly openSession: (signal: AbortSignal) => Promise<GifDraftSession>
+}
+
+export type GifDraftStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+export interface GifDraftPreviewState {
+  readonly status: GifDraftStatus
+  readonly key: string | null
+  readonly sampleIndex: number | null
+  readonly sourceFrame: number | null
+  readonly width: number | null
+  readonly height: number | null
+  readonly url: string | null
+  readonly error: string | null
+  readonly activeSampleIndex: number | null
+  readonly pendingSampleIndex: number | null
+}
+
+export interface GifDraftPreviewControllerOptions {
+  /** Create a display URL for clean preview pixels; previous URLs are revoked. */
+  readonly createUrl: (pixels: GifDraftPixels) => string | null
+  readonly revokeUrl: (url: string) => void
+  readonly onState?: (state: GifDraftPreviewState) => void
+  readonly describeError?: (error: unknown) => string | null
+}
+
+interface ActiveDraftRequest {
+  readonly token: number
+  readonly sampleIndex: number
+  readonly sourceFrame: number
+  readonly generation: number
+  readonly controller: AbortController
+}
+
+/**
+ * Bounded draft scrub preview controller.
+ *
+ * Keeps at most one active capture and one latest pending sample request, so
+ * rapid scrub drags coalesce instead of queuing every event. Each frozen
+ * context opens one private session reused across scrubs and disposed on
+ * settings change, cancellation, project replacement or close. Published
+ * preview URLs are revoked on replacement and disposal; late results from an
+ * aborted or superseded generation are discarded. Draft pixels are never an
+ * input to Save.
+ */
+export class GifDraftPreviewController {
+  private readonly options: GifDraftPreviewControllerOptions
+  private context: GifDraftContext | null = null
+  private contextAbort: AbortController | null = null
+  private session: GifDraftSession | null = null
+  private openingSession: Promise<GifDraftSession | null> | null = null
+  private active: ActiveDraftRequest | null = null
+  private pending: { readonly sampleIndex: number } | null = null
+  private generation = 0
+  private tokenCounter = 0
+  private disposed = false
+  private state: GifDraftPreviewState = idleGifDraftPreviewState()
+  private idleWaiters: Array<() => void> = []
+
+  constructor(options: GifDraftPreviewControllerOptions) {
+    this.options = options
+  }
+
+  get currentState(): GifDraftPreviewState {
+    return this.snapshotState()
+  }
+
+  /** Freeze a new form context, discarding the prior preview and session. */
+  configure(context: GifDraftContext): void {
+    if (this.disposed) {
+      return
+    }
+    this.teardown(true)
+    this.context = context
+    this.contextAbort = new AbortController()
+    this.emit()
+  }
+
+  /** Request one sample index; coalesces into the single latest pending slot. */
+  requestSample(sampleIndex: number): void {
+    if (this.disposed || this.context === null) {
+      return
+    }
+    const count = this.context.sampleFrames.length
+    if (count < 1) {
+      return
+    }
+    const index = clampGifPreviewSample(sampleIndex, count)
+    if (this.active !== null) {
+      if (this.active.sampleIndex === index) {
+        if (this.pending !== null) {
+          this.pending = null
+          this.emit()
+        }
+        return
+      }
+      if (this.pending?.sampleIndex === index) {
+        return
+      }
+      this.pending = { sampleIndex: index }
+      this.emit()
+      return
+    }
+    if (
+      this.state.status === 'ready' &&
+      this.state.key === this.context.settingsKey &&
+      this.state.sampleIndex === index &&
+      this.state.error === null
+    ) {
+      return
+    }
+    this.pending = { sampleIndex: index }
+    this.emit()
+    this.startNext()
+  }
+
+  /** Cancel in-flight/displayed draft work but keep the frozen context. */
+  reset(): void {
+    this.teardown(false)
+  }
+
+  /** Release every resource permanently (dialog close/project replacement). */
+  dispose(): void {
+    if (this.disposed) {
+      return
+    }
+    this.disposed = true
+    this.teardown(true)
+  }
+
+  /** Resolve once no draft request is active or pending. */
+  whenIdle(): Promise<void> {
+    if (this.active === null && this.pending === null) {
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+      this.idleWaiters.push(resolve)
+    })
+  }
+
+  private teardown(clearContext: boolean): void {
+    this.generation += 1
+    this.active?.controller.abort()
+    this.active = null
+    this.pending = null
+    this.contextAbort?.abort()
+    this.contextAbort = null
+    this.openingSession = null
+    if (this.session !== null) {
+      this.session.dispose()
+      this.session = null
+    }
+    const previousUrl = this.state.url
+    this.state = idleGifDraftPreviewState()
+    if (previousUrl !== null) {
+      this.options.revokeUrl(previousUrl)
+    }
+    if (clearContext) {
+      this.context = null
+    } else if (this.context !== null) {
+      this.contextAbort = new AbortController()
+    }
+    this.emit()
+    this.notifyIdle()
+  }
+
+  private startNext(): void {
+    if (
+      this.disposed ||
+      this.context === null ||
+      this.contextAbort === null
+    ) {
+      this.notifyIdle()
+      return
+    }
+    if (this.active !== null) {
+      return
+    }
+    if (this.pending === null) {
+      this.notifyIdle()
+      return
+    }
+    const context = this.context
+    const pending = this.pending
+    this.pending = null
+    const sampleIndex = pending.sampleIndex
+    const sourceFrame = context.sampleFrames[sampleIndex]
+    if (sourceFrame === undefined) {
+      this.notifyIdle()
+      return
+    }
+    const generation = this.generation
+    const controller = new AbortController()
+    const token = ++this.tokenCounter
+    this.active = {
+      token,
+      sampleIndex,
+      sourceFrame,
+      generation,
+      controller,
+    }
+    this.emit()
+    void this.runActive(context, generation, sampleIndex, sourceFrame)
+  }
+
+  private isStale(
+    context: GifDraftContext,
+    generation: number,
+  ): boolean {
+    return (
+      this.disposed ||
+      this.generation !== generation ||
+      this.context !== context
+    )
+  }
+
+  private async ensureSession(
+    context: GifDraftContext,
+    generation: number,
+  ): Promise<GifDraftSession | null> {
+    if (this.session !== null) {
+      return this.session
+    }
+    if (this.openingSession !== null) {
+      return this.openingSession
+    }
+    const signal = this.contextAbort?.signal
+    if (signal === undefined) {
+      return null
+    }
+    const opening = context.openSession(signal).then((session) => {
+      if (
+        this.disposed ||
+        this.generation !== generation ||
+        this.context !== context
+      ) {
+        session.dispose()
+        return null
+      }
+      this.session = session
+      return session
+    })
+    this.openingSession = opening
+    try {
+      return await opening
+    } finally {
+      if (this.openingSession === opening) {
+        this.openingSession = null
+      }
+    }
+  }
+
+  private isActiveAborted(active: ActiveDraftRequest | null): boolean {
+    return active === null || active.controller.signal.aborted
+  }
+
+  private async runActive(
+    context: GifDraftContext,
+    generation: number,
+    sampleIndex: number,
+    sourceFrame: number,
+  ): Promise<void> {
+    const active = this.active
+    try {
+      const session = await this.ensureSession(context, generation)
+      if (session === null || this.isStale(context, generation) || this.isActiveAborted(active)) {
+        return
+      }
+      const rgba = await session.captureFrame(sourceFrame)
+      if (this.isStale(context, generation) || this.isActiveAborted(active)) {
+        return
+      }
+      const url = this.options.createUrl({
+        width: context.width,
+        height: context.height,
+        rgba,
+      })
+      if (this.isStale(context, generation) || this.isActiveAborted(active)) {
+        if (url !== null) {
+          this.options.revokeUrl(url)
+        }
+        return
+      }
+      const previousUrl = this.state.url
+      if (previousUrl !== null && previousUrl !== url) {
+        this.options.revokeUrl(previousUrl)
+      }
+      this.state = {
+        status: 'ready',
+        key: context.settingsKey,
+        sampleIndex,
+        sourceFrame,
+        width: context.width,
+        height: context.height,
+        url,
+        error: null,
+        activeSampleIndex: null,
+        pendingSampleIndex: this.pending?.sampleIndex ?? null,
+      }
+    } catch (error) {
+      if (this.isStale(context, generation) || this.isActiveAborted(active)) {
+        return
+      }
+      const describe = this.options.describeError ?? describeGifCaptureError
+      const message = describe(error)
+      if (message !== null) {
+        this.state = {
+          ...this.state,
+          status: 'error',
+          error: message,
+          activeSampleIndex: null,
+          pendingSampleIndex: this.pending?.sampleIndex ?? null,
+        }
+      }
+    } finally {
+      if (this.active?.token === active?.token) {
+        this.active = null
+      }
+      this.emit()
+      if (
+        !this.disposed &&
+        this.generation === generation &&
+        this.context === context &&
+        this.pending !== null
+      ) {
+        queueMicrotask(() => {
+          this.startNext()
+        })
+      } else {
+        this.notifyIdle()
+      }
+    }
+  }
+
+  private emit(): void {
+    this.options.onState?.(this.snapshotState())
+  }
+
+  private snapshotState(): GifDraftPreviewState {
+    const activeSampleIndex = this.active?.sampleIndex ?? null
+    return {
+      ...this.state,
+      status:
+        activeSampleIndex !== null && this.state.status === 'idle'
+          ? 'loading'
+          : this.state.status,
+      activeSampleIndex,
+      pendingSampleIndex: this.pending?.sampleIndex ?? null,
+    }
+  }
+
+  private notifyIdle(): void {
+    if (this.active !== null || this.pending !== null) {
+      return
+    }
+    const waiters = this.idleWaiters
+    this.idleWaiters = []
+    for (const resolve of waiters) {
+      resolve()
+    }
+  }
+}
+
+export function idleGifDraftPreviewState(): GifDraftPreviewState {
+  return {
+    status: 'idle',
+    key: null,
+    sampleIndex: null,
+    sourceFrame: null,
+    width: null,
+    height: null,
+    url: null,
+    error: null,
+    activeSampleIndex: null,
+    pendingSampleIndex: null,
+  }
+}

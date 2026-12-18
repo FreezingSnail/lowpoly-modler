@@ -4599,6 +4599,64 @@
   box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
 }
 
+.gif-preview-media {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+}
+
+.gif-preview-media .turntable-preview-canvas {
+  display: block;
+}
+
+/* UI-only framing guides above the clean preview; never part of capture. */
+.gif-guide-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.gif-guide-overlay [data-gif-guide='thirds'] {
+  stroke: rgba(255, 255, 255, 0.78);
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.8));
+}
+
+.gif-guide-overlay [data-gif-guide='safe'] {
+  stroke: #ffb547;
+  stroke-dasharray: 4 3;
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.8));
+}
+
+.gif-scrubber {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.gif-scrubber-range {
+  min-width: 0;
+}
+
+.gif-scrubber-label {
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.gif-guides {
+  margin: 0;
+}
+
+.gif-guides small {
+  flex-basis: 100%;
+  color: var(--putty-dark);
+}
+
 .turntable-preview-empty {
   margin: 0;
   padding: 24px 12px;

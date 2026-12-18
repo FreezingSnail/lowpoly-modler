@@ -5,26 +5,43 @@ import { createProject, type ProjectDocument } from '../editor/document'
 import type { AnimationClip } from '../editor/animationTypes'
 import { createPrimitivePart } from '../editor/primitives'
 import GifExportDialog, {
+  GifGuideOverlay,
   type GifExportDialogSnapshot,
 } from './GifExportDialog'
 import {
   LatestGifRequest,
   GIF_VIEWPORT_ASPECT_LONG_SIDE,
+  DEFAULT_GIF_GUIDES,
+  GIF_SAFE_AREA_INSET,
+  GifDraftPreviewController,
+  canSaveGifEncodedPreview,
+  clampGifPreviewSample,
   describeGifCaptureError,
   gifDimensionsForAspect,
   gifDurationText,
+  gifEncodeCanPublish,
+  gifEncodedPreviewIsCurrent,
+  gifGuideGeometry,
   gifPlanSummary,
   gifPresetSelectionValue,
+  gifPreviewFrameLabel,
+  gifPreviewSampleDelayMs,
   gifSettingsKey,
   gifSourceOptions,
   gifSourceValue,
   hexToRgbTuple,
+  idleGifDraftPreviewState,
   initialGifSourceValue,
+  nextGifPreviewSample,
   parseGifPresetSelection,
   parseGifSourceValue,
   resolveGifSourceSelection,
   rgbTupleToHex,
   swapGifDimensions,
+  toggleGifGuide,
+  type GifDraftPixels,
+  type GifDraftPreviewState,
+  type GifDraftSession,
 } from './gifDialogModel'
 import type { ShotCameraPose } from '../export/shotResolution'
 import { planGifExport } from '../export/gifPlan'
@@ -496,5 +513,535 @@ describe('GifExportDialog markup', () => {
     expect(markup).toContain('Garden View')
     expect(markup).toContain('Fit whole animation (legacy)')
     expect(markup).not.toContain('Current view (unavailable)')
+  })
+
+  it('renders the clean scrub controls and UI-only guide toggles', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(
+      snapshotFor(document, { viewport: VIEWPORT_POSE }),
+    )
+    expect(markup).toContain('data-gif-scrubber=""')
+    expect(markup).toContain('data-gif-play-toggle=""')
+    expect(markup).toContain('data-gif-scrubber-range=""')
+    expect(markup).toContain('data-gif-scrubber-label=""')
+    expect(markup).toContain('Source frame 0 · sample 1 of 24')
+    expect(markup).toContain('data-gif-source-frame="0"')
+    expect(markup).toContain('data-gif-guides=""')
+    expect(markup).toContain('data-gif-guides-thirds=""')
+    expect(markup).toContain('data-gif-guides-safe=""')
+    expect(markup).toMatch(/data-gif-guides-thirds=""[^>]*checked/)
+    expect(markup).not.toMatch(/data-gif-guides-safe=""[^>]*checked/)
+    expect(markup).toContain('Overlay only')
+    // No capture has run during SSR: encoded/draft preview elements absent.
+    expect(markup).not.toContain('data-gif-preview=""')
+    expect(markup).not.toContain('data-gif-draft-preview=""')
+    expect(markup).not.toContain('data-gif-guide-overlay=""')
+  })
+})
+
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (error: unknown) => void
+} {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const flushTasks = (): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0)
+  })
+
+describe('gif clean scrub preview model', () => {
+  it('clamps scrub samples, advances playback by schedule and labels source frames', () => {
+    const document = documentWith([loopingClip()])
+    const plan = planGifExport(document, 'clip-walk')
+    expect(clampGifPreviewSample(-3, 24)).toBe(0)
+    expect(clampGifPreviewSample(99, 24)).toBe(23)
+    expect(clampGifPreviewSample(Number.NaN, 24)).toBe(0)
+    expect(clampGifPreviewSample(2, 0)).toBe(0)
+    expect(nextGifPreviewSample(0, 24, true)).toBe(1)
+    expect(nextGifPreviewSample(23, 24, true)).toBe(0)
+    expect(nextGifPreviewSample(23, 24, false)).toBe(23)
+    expect(nextGifPreviewSample(4, 5, false)).toBe(4)
+    expect(nextGifPreviewSample(0, 0, true)).toBe(0)
+    expect(gifPreviewFrameLabel(0, plan)).toBe(
+      'Source frame 0 · sample 1 of 24',
+    )
+    expect(gifPreviewFrameLabel(23, plan)).toBe(
+      'Source frame 23 · sample 24 of 24',
+    )
+    expect(gifPreviewFrameLabel(999, plan)).toBe(
+      'Source frame 23 · sample 24 of 24',
+    )
+    expect(gifPreviewSampleDelayMs(plan, 0)).toBe(40)
+    expect(gifPreviewSampleDelayMs({ delaysCs: [] }, 0)).toBe(0)
+
+    const stepped = planGifExport(document, 'clip-walk', { frameStep: 4 })
+    expect(gifPreviewFrameLabel(2, stepped)).toBe(
+      'Source frame 8 · sample 3 of 6',
+    )
+  })
+
+  it('derives thirds and safe-area guide geometry and toggles without touching settings identity', () => {
+    const geometry = gifGuideGeometry()
+    expect(geometry.thirds).toHaveLength(4)
+    expect(geometry.thirds[0].x1).toBeCloseTo(1 / 3, 12)
+    expect(geometry.thirds[0].y1).toBe(0)
+    expect(geometry.thirds[0].x2).toBeCloseTo(1 / 3, 12)
+    expect(geometry.thirds[0].y2).toBe(1)
+    expect(geometry.thirds[1].x1).toBeCloseTo(2 / 3, 12)
+    expect(geometry.thirds[2].y1).toBeCloseTo(1 / 3, 12)
+    expect(geometry.thirds[3].y1).toBeCloseTo(2 / 3, 12)
+    expect(GIF_SAFE_AREA_INSET).toBe(0.05)
+    expect(geometry.safe).toEqual({
+      x: 0.05,
+      y: 0.05,
+      width: 0.9,
+      height: 0.9,
+    })
+
+    expect(DEFAULT_GIF_GUIDES).toEqual({ thirds: true, safe: false })
+    const thirdsOff = toggleGifGuide(DEFAULT_GIF_GUIDES, 'thirds')
+    expect(thirdsOff).toEqual({ thirds: false, safe: false })
+    const bothOn = toggleGifGuide(thirdsOff, 'safe')
+    expect(bothOn).toEqual({ thirds: false, safe: true })
+    expect(toggleGifGuide(bothOn, 'safe', false)).toEqual({
+      thirds: false,
+      safe: false,
+    })
+
+    // Guides are UI-only: the capture settings/preview identity is unchanged.
+    const base = {
+      clipId: 'clip-walk',
+      width: 540,
+      height: 960,
+      background: { kind: 'transparent' as const },
+      repeat: true,
+      frameStep: 1,
+      source: 'viewport',
+    }
+    const key = gifSettingsKey(base)
+    expect(gifSettingsKey(base)).toBe(key)
+
+    const thirdsOnly = renderToStaticMarkup(
+      createElement(GifGuideOverlay, {
+        guides: { thirds: true, safe: false },
+      }),
+    )
+    expect(thirdsOnly).toContain('data-gif-guide-overlay=""')
+    expect(thirdsOnly).toContain('data-gif-guide="thirds"')
+    expect(thirdsOnly).not.toContain('data-gif-guide="safe"')
+    expect(thirdsOnly).not.toContain('<img')
+    const both = renderToStaticMarkup(
+      createElement(GifGuideOverlay, { guides: { thirds: true, safe: true } }),
+    )
+    expect(both).toContain('data-gif-guide="safe"')
+    expect(both).toContain('x="5"')
+    expect(both).toContain('width="90"')
+    expect((both.match(/data-gif-guide="thirds"/g) ?? []).length).toBe(4)
+    expect(
+      renderToStaticMarkup(
+        createElement(GifGuideOverlay, {
+          guides: { thirds: false, safe: false },
+        }),
+      ),
+    ).toBe('')
+  })
+
+  it('keeps Save tied to fresh encoded bytes and rejects stale/aborted publishes', () => {
+    const current = { key: 'clip|540x960|transparent|repeat|1|source:viewport' }
+    expect(gifEncodedPreviewIsCurrent(current, current.key)).toBe(true)
+    expect(gifEncodedPreviewIsCurrent(null, current.key)).toBe(false)
+    expect(gifEncodedPreviewIsCurrent(current, 'other')).toBe(false)
+    expect(
+      canSaveGifEncodedPreview({
+        preview: current,
+        settingsKey: current.key,
+        running: false,
+        saving: false,
+      }),
+    ).toBe(true)
+    expect(
+      canSaveGifEncodedPreview({
+        preview: null,
+        settingsKey: current.key,
+        running: false,
+        saving: false,
+      }),
+    ).toBe(false)
+    expect(
+      canSaveGifEncodedPreview({
+        preview: current,
+        settingsKey: current.key,
+        running: true,
+        saving: false,
+      }),
+    ).toBe(false)
+    expect(
+      canSaveGifEncodedPreview({
+        preview: current,
+        settingsKey: current.key,
+        running: false,
+        saving: true,
+      }),
+    ).toBe(false)
+    expect(
+      canSaveGifEncodedPreview({
+        preview: { key: 'old-key' },
+        settingsKey: current.key,
+        running: false,
+        saving: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEncodeCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        encodedKey: current.key,
+        settingsKey: current.key,
+      }),
+    ).toBe(true)
+    expect(
+      gifEncodeCanPublish({
+        aborted: true,
+        tokenCurrent: true,
+        encodedKey: current.key,
+        settingsKey: current.key,
+      }),
+    ).toBe(false)
+    expect(
+      gifEncodeCanPublish({
+        aborted: false,
+        tokenCurrent: false,
+        encodedKey: current.key,
+        settingsKey: current.key,
+      }),
+    ).toBe(false)
+    expect(
+      gifEncodeCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        encodedKey: 'old-key',
+        settingsKey: current.key,
+      }),
+    ).toBe(false)
+  })
+
+  it('coalesces rapid scrubs into one active capture and latest pending sample with URL revocation', async () => {
+    const captureCalls: number[] = []
+    const activeSignals: AbortSignal[] = []
+    const firstGate = deferred<Uint8Array>()
+    let inFlight = 0
+    let maxInFlight = 0
+    const disposed = vi.fn()
+    const session: GifDraftSession = {
+      captureFrame: async (frame) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        captureCalls.push(frame)
+        try {
+          if (frame === 0) {
+            return await firstGate.promise
+          }
+          return new Uint8Array([frame, 7])
+        } finally {
+          inFlight -= 1
+        }
+      },
+      dispose: disposed,
+    }
+    const pixels: GifDraftPixels[] = []
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    let urlCounter = 0
+    const states: GifDraftPreviewState[] = []
+    const controller = new GifDraftPreviewController({
+      createUrl: (value) => {
+        pixels.push(value)
+        const url = `blob:draft-${(urlCounter += 1)}`
+        createdUrls.push(url)
+        return url
+      },
+      revokeUrl: (url) => revokedUrls.push(url),
+      onState: (state) => states.push(state),
+    })
+    let openCalls = 0
+    controller.configure({
+      settingsKey: 'key-portrait',
+      width: 54,
+      height: 96,
+      sampleFrames: [0, 24, 48, 72, 96],
+      openSession: async (signal) => {
+        openCalls += 1
+        activeSignals.push(signal)
+        return session
+      },
+    })
+
+    controller.requestSample(0)
+    controller.requestSample(1)
+    controller.requestSample(2)
+    controller.requestSample(3)
+    controller.requestSample(4)
+    await flushTasks()
+    expect(openCalls).toBe(1)
+    expect(captureCalls).toEqual([0])
+    const midState = controller.currentState
+    expect(midState.activeSampleIndex).toBe(0)
+    expect(midState.pendingSampleIndex).toBe(4)
+    expect(midState.status).toBe('loading')
+
+    firstGate.resolve(new Uint8Array([0, 6]))
+    await controller.whenIdle()
+    expect(captureCalls).toEqual([0, 96])
+    expect(maxInFlight).toBe(1)
+    expect(pixels.map((value) => [value.width, value.height])).toEqual([
+      [54, 96],
+      [54, 96],
+    ])
+    expect(pixels[1].rgba).toEqual(new Uint8Array([96, 7]))
+    expect(createdUrls).toEqual(['blob:draft-1', 'blob:draft-2'])
+    expect(revokedUrls).toEqual(['blob:draft-1'])
+    expect(disposed).not.toHaveBeenCalled()
+    expect(states.at(-1)).toMatchObject({
+      status: 'ready',
+      key: 'key-portrait',
+      sampleIndex: 4,
+      sourceFrame: 96,
+      url: 'blob:draft-2',
+      error: null,
+    })
+
+    // Repeating the already displayed sample does not recapture or re-open.
+    controller.requestSample(4)
+    await controller.whenIdle()
+    expect(captureCalls).toEqual([0, 96])
+    expect(openCalls).toBe(1)
+
+    // Dragging back to the active sample cancels the pending intermediate.
+    const secondGate = deferred<Uint8Array>()
+    let gateFrame = -1
+    session.captureFrame = async (frame) => {
+      captureCalls.push(frame)
+      if (frame === 24) {
+        gateFrame = frame
+        return await secondGate.promise
+      }
+      return new Uint8Array([frame, 7])
+    }
+    controller.requestSample(1)
+    await flushTasks()
+    controller.requestSample(3)
+    controller.requestSample(1)
+    expect(gateFrame).toBe(24)
+    secondGate.resolve(new Uint8Array([24, 7]))
+    await controller.whenIdle()
+    expect(captureCalls).toEqual([0, 96, 24])
+    expect(controller.currentState.sourceFrame).toBe(24)
+
+    controller.dispose()
+    expect(disposed).toHaveBeenCalledTimes(1)
+    expect(revokedUrls).toContain('blob:draft-3')
+    expect(controller.currentState).toEqual(idleGifDraftPreviewState())
+    expect(activeSignals[0].aborted).toBe(true)
+    // dispose is idempotent and suppresses later work.
+    controller.dispose()
+    expect(disposed).toHaveBeenCalledTimes(1)
+    controller.requestSample(0)
+    await flushTasks()
+    expect(captureCalls).toEqual([0, 96, 24])
+  })
+
+  it('cancels active/pending work, aborts, revokes URLs and disposes sessions on reset', async () => {
+    const gate = deferred<Uint8Array>()
+    const signals: AbortSignal[] = []
+    let captures = 0
+    const firstDispose = vi.fn()
+    const secondDispose = vi.fn()
+    let sessionCount = 0
+    const revoked: string[] = []
+    let urlCounter = 0
+    const controller = new GifDraftPreviewController({
+      createUrl: () => `blob:${(urlCounter += 1)}`,
+      revokeUrl: (url) => revoked.push(url),
+    })
+    const context = {
+      settingsKey: 'key-a',
+      width: 10,
+      height: 20,
+      sampleFrames: [0, 1, 2],
+      openSession: async (signal: AbortSignal) => {
+        signals.push(signal)
+        sessionCount += 1
+        const dispose = sessionCount === 1 ? firstDispose : secondDispose
+        return {
+          captureFrame: async () => {
+            captures += 1
+            return await gate.promise
+          },
+          dispose,
+        }
+      },
+    }
+    controller.configure(context)
+    controller.requestSample(0)
+    await flushTasks()
+    expect(captures).toBe(1)
+    controller.requestSample(2)
+    controller.reset()
+    expect(signals[0].aborted).toBe(true)
+    expect(firstDispose).toHaveBeenCalledTimes(1)
+    expect(controller.currentState).toEqual(idleGifDraftPreviewState())
+    gate.resolve(new Uint8Array([9]))
+    await flushTasks()
+    expect(urlCounter).toBe(0)
+    expect(revoked).toEqual([])
+
+    // A fresh request after reset opens a new session at the same context.
+    const secondGate = deferred<Uint8Array>()
+    sessionCount = 1
+    Object.defineProperty(context, 'openSession', {
+      value: async (signal: AbortSignal) => {
+        signals.push(signal)
+        sessionCount += 1
+        return {
+          captureFrame: async () => await secondGate.promise,
+          dispose: secondDispose,
+        } satisfies GifDraftSession
+      },
+    })
+    controller.requestSample(1)
+    await flushTasks()
+    secondGate.resolve(new Uint8Array([3]))
+    await controller.whenIdle()
+    expect(revoked).toEqual([])
+    expect(controller.currentState.url).toBe('blob:1')
+    controller.reset()
+    expect(secondDispose).toHaveBeenCalledTimes(1)
+    expect(revoked).toEqual(['blob:1'])
+  })
+
+  it('aborts stale work and disposes late-opened sessions on project replacement', async () => {
+    const oldOpen = deferred<GifDraftSession>()
+    const newOpen = deferred<GifDraftSession>()
+    const oldSessionDispose = vi.fn()
+    const newSessionDispose = vi.fn()
+    const revoked: string[] = []
+    const errors: Array<string | null> = []
+    let urlCounter = 0
+    const controller = new GifDraftPreviewController({
+      createUrl: () => `blob:${(urlCounter += 1)}`,
+      revokeUrl: (url) => revoked.push(url),
+      describeError: (error) => {
+        errors.push(String(error))
+        return null
+      },
+    })
+    const signals: AbortSignal[] = []
+    controller.configure({
+      settingsKey: 'project-a',
+      width: 8,
+      height: 8,
+      sampleFrames: [0, 1],
+      openSession: (signal) => {
+        signals.push(signal)
+        return oldOpen.promise
+      },
+    })
+    controller.requestSample(1)
+    await flushTasks()
+    expect(signals).toHaveLength(1)
+
+    // Project replacement: freeze a new context while the old open is pending.
+    controller.configure({
+      settingsKey: 'project-b',
+      width: 12,
+      height: 14,
+      sampleFrames: [0, 1],
+      openSession: (signal) => {
+        signals.push(signal)
+        return newOpen.promise
+      },
+    })
+    expect(signals[0].aborted).toBe(true)
+    oldOpen.resolve({
+      captureFrame: vi.fn(() => new Uint8Array([1])),
+      dispose: oldSessionDispose,
+    })
+    await flushTasks()
+    expect(oldSessionDispose).toHaveBeenCalledTimes(1)
+    expect(urlCounter).toBe(0)
+
+    controller.requestSample(0)
+    await flushTasks()
+    newOpen.resolve({
+      captureFrame: () => new Uint8Array([2]),
+      dispose: newSessionDispose,
+    })
+    await controller.whenIdle()
+    expect(controller.currentState).toMatchObject({
+      status: 'ready',
+      key: 'project-b',
+      width: 12,
+      height: 14,
+      url: 'blob:1',
+    })
+    expect(errors).toEqual([])
+    controller.dispose()
+    expect(newSessionDispose).toHaveBeenCalledTimes(1)
+    expect(revoked).toEqual(['blob:1'])
+  })
+
+  it('reports draft capture errors without leaking URLs and retries on the next scrub', async () => {
+    const disposed = vi.fn()
+    const revoked: string[] = []
+    let fail = true
+    const controller = new GifDraftPreviewController({
+      createUrl: () => 'blob:ok',
+      revokeUrl: (url) => revoked.push(url),
+    })
+    controller.configure({
+      settingsKey: 'key-error',
+      width: 4,
+      height: 4,
+      sampleFrames: [0, 1],
+      openSession: async () => ({
+        captureFrame: () => {
+          if (fail) {
+            fail = false
+            throw new Error('draft render failed')
+          }
+          return new Uint8Array([5])
+        },
+        dispose: disposed,
+      }),
+    })
+    controller.requestSample(0)
+    await controller.whenIdle()
+    expect(controller.currentState).toMatchObject({
+      status: 'error',
+      error: 'draft render failed',
+      url: null,
+    })
+    expect(revoked).toEqual([])
+    controller.requestSample(1)
+    await controller.whenIdle()
+    expect(controller.currentState).toMatchObject({
+      status: 'ready',
+      sampleIndex: 1,
+      sourceFrame: 1,
+      url: 'blob:ok',
+      error: null,
+    })
+    controller.dispose()
+    expect(revoked).toEqual(['blob:ok'])
+    expect(disposed).toHaveBeenCalledTimes(1)
   })
 })

@@ -18,7 +18,9 @@ import { createPartWorldMatrix } from '../viewport/meshGeometry'
 import { planGifExport } from './gifPlan'
 import {
   captureAnimationGifFrames,
+  captureGifPreviewFrame,
   exportAnimationGif,
+  openGifCaptureSession,
   type GifCaptureSnapshot,
 } from './gifRenderer'
 import {
@@ -140,6 +142,7 @@ class FakeRenderer {
   } | null> = []
   readonly names = new Set<string>()
   disposed = false
+  disposeCalls = 0
   contextLost = false
   onRender: (() => void) | null = null
 
@@ -217,6 +220,7 @@ class FakeRenderer {
 
   dispose(): void {
     this.disposed = true
+    this.disposeCalls += 1
   }
 
   forceContextLoss(): void {
@@ -1195,5 +1199,189 @@ describe('explicit GIF shot sources', () => {
     expect(explicitFit.framing.halfWidth).toBeCloseTo(legacy.framing.halfWidth, 12)
     expect(explicitFit.framing.halfHeight).toBeCloseTo(legacy.framing.halfHeight, 12)
     expect(explicitFit.framing.pixelsPerUnit).toBeCloseTo(legacy.framing.pixelsPerUnit, 12)
+  })
+})
+
+describe('reusable GIF capture sessions and draft preview', () => {
+  it('serves portrait draft samples 0, 96 and 191 from one frozen shot/gate and matches pre-encode pixels', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const longClip: AnimationClip = { ...clip, endFrame: 192, loop: true }
+    const longDocument = createProject({
+      name: document.name,
+      groups: document.groups,
+      parts: document.parts,
+      clips: [longClip],
+    })
+    const hidden = new Set(['part-hidden'])
+    const rig = new ViewportCamera()
+    rig.setViewportSize(540, 960)
+    rig.setCameraState({
+      position: { x: 5.2, y: 3.1, z: 6.4 },
+      target: { x: 0.8, y: 0.45, z: -0.2 },
+    })
+    rig.pan(120, -70)
+    const pose = rig.getShotCameraState()
+    const basePlan = planGifExport(
+      longDocument,
+      longClip.id,
+      { width: 54, height: 96 },
+      hidden,
+    )
+    const plan = {
+      ...basePlan,
+      sampleFrames: [0, 96, 191] as readonly number[],
+      delaysCs: [1, 1, 1] as readonly number[],
+      frameCount: 3,
+      totalDelayCs: 3,
+      durationSeconds: 0.03,
+      pixelFrames: 3 * 54 * 96,
+      estimatedRgbaBytes: 3 * 54 * 96 * 4,
+    }
+    const snapshot: GifCaptureSnapshot = {
+      ...snapshotFor(longDocument, longClip, hidden),
+      source: { kind: 'viewport', pose },
+      plan,
+    }
+    const docBefore = JSON.stringify(longDocument)
+    const rigBefore = rig.getShotCameraState()
+    const fake = new FakeRenderer()
+    let factoryCalls = 0
+
+    const session = await openGifCaptureSession(snapshot, {
+      rendererFactory: () => {
+        factoryCalls += 1
+        return fake as unknown as THREE.WebGLRenderer
+      },
+    })
+    expect(factoryCalls).toBe(1)
+    expect(fake.sizes).toEqual([[54, 96, false]])
+    expect(session.width).toBe(54)
+    expect(session.height).toBe(96)
+    expect(session.shot?.kind).toBe('viewport')
+    expect(session.framing.cellWidth).toBe(54)
+    expect(session.framing.cellHeight).toBe(96)
+
+    const captured = [0, 1, 2].map((index) => session.captureSample(index))
+    expect(captured.map((rgba) => rgba.length)).toEqual([
+      54 * 96 * 4,
+      54 * 96 * 4,
+      54 * 96 * 4,
+    ])
+    // One frozen camera/view for all three portrait samples.
+    for (const projection of fake.projections) {
+      expect(projection).toEqual(fake.projections[0])
+    }
+    for (const viewMatrix of fake.viewMatrices) {
+      expect(viewMatrix).toEqual(fake.viewMatrices[0])
+    }
+    expect(() => session.captureSample(3)).toThrow(/out of range/)
+    expect(fake.disposeCalls).toBe(0)
+    session.dispose()
+    expect(fake.disposed).toBe(true)
+    expect(fake.contextLost).toBe(true)
+    expect(fake.disposeCalls).toBe(1)
+    session.dispose()
+    expect(fake.disposeCalls).toBe(1)
+    expect(() => session.captureFrame(0)).toThrow(/disposed/)
+
+    // The same frozen snapshot/plan through the encode capture path produces
+    // identical clean pre-encode pixels and camera matrices for every sample.
+    const encodeFake = new FakeRenderer()
+    const encodedFrames = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => encodeFake as unknown as THREE.WebGLRenderer,
+    })
+    captured.forEach((rgba, index) => {
+      expect(encodedFrames.frames[index].rgba).toEqual(rgba)
+    })
+    expect(encodeFake.viewMatrices).toEqual(fake.viewMatrices)
+    expect(encodeFake.projections).toEqual(fake.projections)
+    expect(encodeFake.disposeCalls).toBe(1)
+
+    // Single-frame preview helper opens and releases its own session.
+    const previewFake = new FakeRenderer()
+    const preview = await captureGifPreviewFrame(snapshot, 96, {
+      rendererFactory: () => previewFake as unknown as THREE.WebGLRenderer,
+    })
+    expect(preview.frame).toBe(96)
+    expect(preview.width).toBe(54)
+    expect(preview.height).toBe(96)
+    expect(preview.rgba).toEqual(captured[1])
+    expect(previewFake.disposeCalls).toBe(1)
+    expect(previewFake.disposed).toBe(true)
+
+    // Live document/editor camera are untouched by draft and encode captures.
+    expect(JSON.stringify(longDocument)).toBe(docBefore)
+    expect(rig.getShotCameraState()).toEqual(rigBefore)
+  })
+
+  it('caches the legacy Fit union per plan across preview and encode sessions', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    let partsReads = 0
+    const tracked = {
+      ...document,
+      get parts() {
+        partsReads += 1
+        return document.parts
+      },
+    } as ProjectDocument
+    const plan = planGifExport(tracked, clip.id, { size: 256 }, hidden)
+    const snapshot: GifCaptureSnapshot = {
+      ...snapshotFor(tracked, clip, hidden),
+      plan,
+    }
+
+    partsReads = 0
+    const firstFake = new FakeRenderer()
+    const first = await openGifCaptureSession(snapshot, {
+      rendererFactory: () => firstFake as unknown as THREE.WebGLRenderer,
+    })
+    const firstReads = partsReads
+    first.dispose()
+
+    partsReads = 0
+    const secondFake = new FakeRenderer()
+    const second = await openGifCaptureSession(snapshot, {
+      rendererFactory: () => secondFake as unknown as THREE.WebGLRenderer,
+    })
+    const secondReads = partsReads
+    second.dispose()
+
+    // Reusing the same plan avoids the per-sample union bounds scan but
+    // produces the same fixed framing and camera.
+    expect(firstReads).toBeGreaterThan(secondReads * 2)
+    expect(secondReads).toBeGreaterThan(0)
+    expect(second.framing.halfWidth).toBeCloseTo(first.framing.halfWidth, 12)
+    expect(second.framing.halfHeight).toBeCloseTo(first.framing.halfHeight, 12)
+    expect(secondFake.cameraPositions).toEqual(
+      firstFake.cameraPositions.slice(0, secondFake.cameraPositions.length),
+    )
+
+    // A different plan object recomputes the union; an equal hidden set hits.
+    const equalHiddenPlan = { ...plan }
+    partsReads = 0
+    const thirdFake = new FakeRenderer()
+    const third = await openGifCaptureSession(
+      { ...snapshot, plan: equalHiddenPlan },
+      { rendererFactory: () => thirdFake as unknown as THREE.WebGLRenderer },
+    )
+    const thirdReads = partsReads
+    third.dispose()
+    expect(thirdReads).toBe(firstReads)
+    expect(third.framing.halfWidth).toBeCloseTo(first.framing.halfWidth, 12)
+
+    // Changed visibility cannot reuse stale union bounds from the same plan.
+    partsReads = 0
+    const visibleFake = new FakeRenderer()
+    const visible = await openGifCaptureSession(
+      { ...snapshot, hiddenPartIds: new Set<string>() },
+      { rendererFactory: () => visibleFake as unknown as THREE.WebGLRenderer },
+    )
+    const visibleReads = partsReads
+    visible.dispose()
+    expect(visibleReads).toBe(firstReads)
+    expect(visible.framing.focus.y).not.toBeCloseTo(first.framing.focus.y, 6)
   })
 })

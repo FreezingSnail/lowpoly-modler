@@ -16,7 +16,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactElement,
 } from 'react'
+import { encode as encodePng } from 'fast-png'
 import type { ProjectDocument } from '../editor/document'
 import {
   DEFAULT_GIF_EXPORT_SIZE,
@@ -31,23 +33,40 @@ import {
 } from '../export/gifPlan'
 import {
   exportAnimationGif,
+  openGifCaptureSession,
+  type GifCaptureSession,
   type GifCaptureSnapshot,
   type GifExportProgress,
   type GifRenderOptions,
 } from '../export/gifRenderer'
 import type { ShotCameraPose } from '../export/shotResolution'
 import {
+  DEFAULT_GIF_GUIDES,
+  GifDraftPreviewController,
   LatestGifRequest,
+  canSaveGifEncodedPreview,
+  clampGifPreviewSample,
   describeGifCaptureError,
   gifDimensionsForAspect,
+  gifEncodeCanPublish,
+  gifGuideGeometry,
   gifPlanSummary,
   gifPresetSelectionValue,
+  gifPreviewFrameLabel,
+  gifPreviewSampleDelayMs,
   gifSettingsKey,
   gifSourceOptions,
+  gifEncodedPreviewIsCurrent,
   initialGifSourceValue,
+  nextGifPreviewSample,
   parseGifPresetSelection,
   resolveGifSourceSelection,
+  toggleGifGuide,
   hexToRgbTuple,
+  idleGifDraftPreviewState,
+  type GifDraftPixels,
+  type GifDraftPreviewState,
+  type GifGuideOptions,
 } from './gifDialogModel'
 
 /** Everything frozen when the dialog opens. */
@@ -82,6 +101,11 @@ export interface GifExportDialogProps {
     snapshot: GifCaptureSnapshot,
     options?: GifRenderOptions,
   ) => Promise<Uint8Array>
+  /** Test seam for the private draft-preview capture session. */
+  openPreviewSession?: (
+    snapshot: GifCaptureSnapshot,
+    options?: GifRenderOptions,
+  ) => Promise<GifCaptureSession>
 }
 
 interface EncodedPreview {
@@ -129,18 +153,89 @@ function revokePreviewUrl(url: string | null): void {
   }
 }
 
+function createDraftPreviewUrl(pixels: GifDraftPixels): string | null {
+  if (typeof URL.createObjectURL !== 'function') {
+    return null
+  }
+  try {
+    const png = encodePng({
+      width: pixels.width,
+      height: pixels.height,
+      data: pixels.rgba,
+      channels: 4,
+      depth: 8,
+    })
+    return URL.createObjectURL(
+      new Blob([png.slice().buffer], { type: 'image/png' }),
+    )
+  } catch {
+    return null
+  }
+}
+
+/** UI-only framing guide overlay rendered above clean preview pixels. */
+export function GifGuideOverlay({
+  guides,
+}: {
+  guides: GifGuideOptions
+}): ReactElement | null {
+  if (!guides.thirds && !guides.safe) {
+    return null
+  }
+  const geometry = gifGuideGeometry()
+  const toPercent = (value: number): number => value * 100
+  return (
+    <svg
+      className="gif-guide-overlay"
+      data-gif-guide-overlay=""
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {guides.safe && (
+        <rect
+          data-gif-guide="safe"
+          x={toPercent(geometry.safe.x)}
+          y={toPercent(geometry.safe.y)}
+          width={toPercent(geometry.safe.width)}
+          height={toPercent(geometry.safe.height)}
+          fill="none"
+          strokeWidth={0.35}
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
+      {guides.thirds &&
+        geometry.thirds.map((line, index) => (
+          <line
+            key={index}
+            data-gif-guide="thirds"
+            x1={toPercent(line.x1)}
+            y1={toPercent(line.y1)}
+            x2={toPercent(line.x2)}
+            y2={toPercent(line.y2)}
+            strokeWidth={0.35}
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+    </svg>
+  )
+}
+
 export default function GifExportDialog({
   snapshot,
   onClose,
   onStatus,
   saveGif,
   renderGif = exportAnimationGif,
+  openPreviewSession = openGifCaptureSession,
 }: GifExportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const requestRef = useRef(new LatestGifRequest())
   const abortRef = useRef<AbortController | null>(null)
   const previewRef = useRef<EncodedPreview | null>(null)
+  const previewControllerRef = useRef<GifDraftPreviewController | null>(null)
 
   const cameras = snapshot.document.cameras ?? []
   const viewport = snapshot.viewport ?? null
@@ -166,6 +261,21 @@ export default function GifExportDialog({
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<string | null>(null)
+  const [selectedSampleIndex, setSelectedSampleIndex] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [guides, setGuides] = useState<GifGuideOptions>(() => ({
+    ...DEFAULT_GIF_GUIDES,
+  }))
+  const [draftPreview, setDraftPreview] = useState<GifDraftPreviewState>(() =>
+    idleGifDraftPreviewState(),
+  )
+  if (previewControllerRef.current === null) {
+    previewControllerRef.current = new GifDraftPreviewController({
+      createUrl: createDraftPreviewUrl,
+      revokeUrl: revokePreviewUrl,
+      onState: setDraftPreview,
+    })
+  }
 
   const background: GifBackground = useMemo(() => {
     if (backgroundKind === 'transparent') {
@@ -244,12 +354,56 @@ export default function GifExportDialog({
     }
   }, [snapshot.document, snapshot.hiddenPartIds, clipId, width, height, background, repeat, frameStep])
 
+  const captureSnapshot = useMemo<GifCaptureSnapshot | null>(() => {
+    if (plan.plan === null || sourceResolution.source === null) {
+      return null
+    }
+    return {
+      document: snapshot.document,
+      clip: plan.plan.clip,
+      hiddenPartIds: snapshot.hiddenPartIds,
+      headingDegrees: snapshot.headingDegrees,
+      tiltDegrees: snapshot.tiltDegrees,
+      ditheredLighting: snapshot.ditheredLighting,
+      plan: plan.plan,
+      source: sourceResolution.source,
+    }
+  }, [
+    snapshot.document,
+    snapshot.hiddenPartIds,
+    snapshot.headingDegrees,
+    snapshot.tiltDegrees,
+    snapshot.ditheredLighting,
+    plan.plan,
+    sourceResolution.source,
+  ])
+
   const dialogError = plan.error ?? sourceResolution.error
-  const currentPreview =
-    preview !== null && preview.key === settingsKey ? preview : null
+  const currentPreview = gifEncodedPreviewIsCurrent(preview, settingsKey)
+    ? preview
+    : null
+  const sampleFrames = plan.plan?.sampleFrames ?? []
+  const frameCount = sampleFrames.length
+  const clampedSampleIndex = clampGifPreviewSample(
+    selectedSampleIndex,
+    frameCount,
+  )
+  const currentSourceFrame =
+    frameCount > 0 ? sampleFrames[clampedSampleIndex] : null
+  const activeDraft =
+    draftPreview.status === 'ready' &&
+    draftPreview.key === settingsKey &&
+    draftPreview.url !== null
+      ? { ...draftPreview, url: draftPreview.url }
+      : null
   const canRun =
     plan.plan !== null && sourceResolution.source !== null && !running && !saving
-  const canSave = currentPreview !== null && !running && !saving
+  const canSave = canSaveGifEncodedPreview({
+    preview: currentPreview,
+    settingsKey,
+    running,
+    saving,
+  })
 
   const clearPreview = (): void => {
     revokePreviewUrl(previewRef.current?.url ?? null)
@@ -269,6 +423,7 @@ export default function GifExportDialog({
     clearPreview()
     setSaveError(null)
     setSaveStatus(null)
+    setPlaying(false)
   }
 
   const handleClipChange = (nextClipId: string): void => {
@@ -350,22 +505,126 @@ export default function GifExportDialog({
       abortRef.current?.abort()
       revokePreviewUrl(previewRef.current?.url ?? null)
       previewRef.current = null
+      previewControllerRef.current?.reset()
       if (dialog.open) {
         dialog.close()
       }
     }
   }, [])
 
-  const handleRun = async (): Promise<void> => {
-    if (plan.plan === null || sourceResolution.source === null || running) {
+  // Clamp the scrub selection whenever the planned schedule changes.
+  useEffect(() => {
+    setSelectedSampleIndex((current) =>
+      clampGifPreviewSample(current, frameCount),
+    )
+  }, [frameCount])
+
+  // Freeze one preview capture context per form plan; settings changes,
+  // close and project replacement reset it and release session/resources.
+  useEffect(() => {
+    const controller = previewControllerRef.current
+    if (controller === null) {
       return
     }
+    if (captureSnapshot === null || plan.plan === null) {
+      controller.reset()
+      return
+    }
+    const activeSnapshot = captureSnapshot
     const activePlan = plan.plan
-    const activeSource = sourceResolution.source
+    controller.configure({
+      settingsKey,
+      width: activePlan.width,
+      height: activePlan.height,
+      sampleFrames: activePlan.sampleFrames,
+      openSession: (signal) =>
+        openPreviewSession(activeSnapshot, { signal }),
+    })
+    return () => {
+      controller.reset()
+    }
+  }, [captureSnapshot, plan.plan, settingsKey, openPreviewSession])
+
+  // Request the selected sample; the controller coalesces rapid drags and
+  // keeps one active capture plus one latest pending request.
+  useEffect(() => {
+    if (
+      captureSnapshot === null ||
+      plan.plan === null ||
+      running ||
+      saving ||
+      currentPreview !== null
+    ) {
+      return
+    }
+    previewControllerRef.current?.requestSample(clampedSampleIndex)
+  }, [
+    captureSnapshot,
+    plan.plan,
+    settingsKey,
+    clampedSampleIndex,
+    running,
+    saving,
+    currentPreview,
+  ])
+
+  // Playback advances through the plan's sample schedule at its planned
+  // per-sample delays, looping only for repeating plans.
+  useEffect(() => {
+    const activePlan = plan.plan
+    if (!playing || activePlan === null || frameCount < 2) {
+      return
+    }
+    const delayMs = Math.max(
+      10,
+      gifPreviewSampleDelayMs(activePlan, clampedSampleIndex),
+    )
+    const handle = setTimeout(() => {
+      const next = nextGifPreviewSample(
+        clampedSampleIndex,
+        frameCount,
+        activePlan.repeat,
+      )
+      if (next === clampedSampleIndex) {
+        setPlaying(false)
+        return
+      }
+      setSelectedSampleIndex(next)
+    }, delayMs)
+    return () => {
+      clearTimeout(handle)
+    }
+  }, [playing, plan.plan, frameCount, clampedSampleIndex])
+
+  const handleScrubberChange = (value: string): void => {
+    setPlaying(false)
+    setSelectedSampleIndex(
+      clampGifPreviewSample(Number(value), frameCount),
+    )
+  }
+
+  const handleToggleGuide = (
+    guide: 'thirds' | 'safe',
+    checked: boolean,
+  ): void => {
+    setGuides((current) => toggleGifGuide(current, guide, checked))
+  }
+
+  const handleRun = async (): Promise<void> => {
+    if (captureSnapshot === null || plan.plan === null || running) {
+      return
+    }
+    const activeSnapshot = captureSnapshot
+    const activePlan = plan.plan
+    const runSettingsKey = settingsKey
     const token = requestRef.current.begin()
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
+    setPlaying(false)
+    // Release draft-preview GPU resources/URLs; encode opens its own private
+    // session from the same frozen snapshot/plan (sharing the Fit union cache).
+    previewControllerRef.current?.reset()
     clearPreview()
     setRunning(true)
     setProgress(null)
@@ -373,19 +632,8 @@ export default function GifExportDialog({
     setSaveError(null)
     setSaveStatus(null)
 
-    const captureSnapshot: GifCaptureSnapshot = {
-      document: snapshot.document,
-      clip: activePlan.clip,
-      hiddenPartIds: snapshot.hiddenPartIds,
-      headingDegrees: snapshot.headingDegrees,
-      tiltDegrees: snapshot.tiltDegrees,
-      ditheredLighting: snapshot.ditheredLighting,
-      plan: activePlan,
-      source: activeSource,
-    }
-
     try {
-      const bytes = await renderGif(captureSnapshot, {
+      const bytes = await renderGif(activeSnapshot, {
         signal: controller.signal,
         onProgress: (next) => {
           if (
@@ -397,14 +645,18 @@ export default function GifExportDialog({
         },
       })
       if (
-        controller.signal.aborted ||
-        !requestRef.current.isCurrent(token)
+        !gifEncodeCanPublish({
+          aborted: controller.signal.aborted,
+          tokenCurrent: requestRef.current.isCurrent(token),
+          encodedKey: runSettingsKey,
+          settingsKey: runSettingsKey,
+        })
       ) {
         return
       }
       const url = createPreviewUrl(bytes)
       const encoded: EncodedPreview = {
-        key: settingsKey,
+        key: runSettingsKey,
         bytes,
         filename: activePlan.filename,
         url,
@@ -436,6 +688,8 @@ export default function GifExportDialog({
     abortRef.current = null
     setRunning(false)
     setProgress(null)
+    previewControllerRef.current?.reset()
+    setPlaying(false)
   }
 
   const handleSave = async (): Promise<void> => {
@@ -519,25 +773,135 @@ export default function GifExportDialog({
             <div
               className="turntable-preview-frame"
               data-gif-preview-frame=""
-              aria-busy={running}
+              data-gif-draft-state={draftPreview.status}
+              aria-busy={running || draftPreview.status === 'loading'}
             >
               {currentPreview !== null && currentPreview.url !== null ? (
-                <img
-                  className="turntable-preview-canvas"
-                  data-gif-preview=""
-                  src={currentPreview.url}
-                  alt={`Encoded GIF preview of ${currentPreview.filename}`}
-                />
+                <div
+                  className="gif-preview-media"
+                  data-gif-preview-media="encoded"
+                >
+                  <img
+                    className="turntable-preview-canvas"
+                    data-gif-preview=""
+                    src={currentPreview.url}
+                    alt={`Encoded GIF preview of ${currentPreview.filename}`}
+                  />
+                  <GifGuideOverlay guides={guides} />
+                </div>
+              ) : activeDraft !== null ? (
+                <div
+                  className="gif-preview-media"
+                  data-gif-preview-media="draft"
+                >
+                  <img
+                    className="turntable-preview-canvas"
+                    data-gif-draft-preview=""
+                    data-gif-draft-source-frame={String(activeDraft.sourceFrame)}
+                    src={activeDraft.url}
+                    alt={`Clean output preview of source frame ${activeDraft.sourceFrame}`}
+                  />
+                  <GifGuideOverlay guides={guides} />
+                </div>
               ) : (
                 <p className="turntable-preview-empty">
                   {dialogError !== null
                     ? 'Fix the settings to preview.'
                     : running
                       ? progressText
-                      : 'Export to see the encoded GIF preview.'}
+                      : draftPreview.status === 'loading'
+                        ? 'Rendering clean preview…'
+                        : 'Scrub to preview the clean output before encoding.'}
                 </p>
               )}
             </div>
+            {draftPreview.error !== null &&
+              currentPreview === null &&
+              !running && (
+                <p
+                  className="turntable-message turntable-message--error"
+                  data-gif-preview-error=""
+                  role="alert"
+                >
+                  {draftPreview.error}
+                </p>
+              )}
+            <div className="gif-scrubber" data-gif-scrubber="">
+              <button
+                type="button"
+                className="gif-play-toggle"
+                data-gif-play-toggle=""
+                aria-pressed={playing}
+                aria-label={playing ? 'Pause output preview' : 'Play output preview'}
+                disabled={
+                  plan.plan === null ||
+                  frameCount < 2 ||
+                  running ||
+                  saving
+                }
+                onClick={() => setPlaying((current) => !current)}
+              >
+                {playing ? 'Pause' : 'Play'}
+              </button>
+              <input
+                type="range"
+                className="gif-scrubber-range"
+                data-gif-scrubber-range=""
+                min={0}
+                max={Math.max(0, frameCount - 1)}
+                step={1}
+                value={clampedSampleIndex}
+                disabled={
+                  plan.plan === null ||
+                  frameCount < 1 ||
+                  running ||
+                  saving
+                }
+                aria-label="Source frame"
+                onChange={(event) =>
+                  handleScrubberChange(event.currentTarget.value)
+                }
+              />
+              <span
+                className="gif-scrubber-label"
+                data-gif-scrubber-label=""
+                data-gif-source-frame={
+                  currentSourceFrame === null
+                    ? ''
+                    : String(currentSourceFrame)
+                }
+              >
+                {plan.plan !== null
+                  ? gifPreviewFrameLabel(clampedSampleIndex, plan.plan)
+                  : 'No frames'}
+              </span>
+            </div>
+            <fieldset className="turntable-presets gif-guides" data-gif-guides="">
+              <legend>Framing guides</legend>
+              <label className="turntable-field turntable-field--inline">
+                <input
+                  type="checkbox"
+                  data-gif-guides-thirds=""
+                  checked={guides.thirds}
+                  onChange={(event) =>
+                    handleToggleGuide('thirds', event.currentTarget.checked)
+                  }
+                />
+                <span>Thirds</span>
+              </label>
+              <label className="turntable-field turntable-field--inline">
+                <input
+                  type="checkbox"
+                  data-gif-guides-safe=""
+                  checked={guides.safe}
+                  onChange={(event) =>
+                    handleToggleGuide('safe', event.currentTarget.checked)
+                  }
+                />
+                <span>Safe area</span>
+              </label>
+              <small>Overlay only — never captured or saved.</small>
+            </fieldset>
             <div className="turntable-summary" data-gif-summary="" role="status" aria-live="polite">
               {plan.plan !== null
                 ? gifPlanSummary(plan.plan)

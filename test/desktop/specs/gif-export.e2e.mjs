@@ -202,6 +202,170 @@ function parseGif(bytes) {
   return { width, height, frameCount, totalDelayCs, hasLoop }
 }
 
+async function setRangeValue(selector, value) {
+  const ok = await browser.execute(
+    (sel, nextValue) => {
+      const element = document.querySelector(sel)
+      if (!(element instanceof HTMLInputElement)) return false
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      ).set
+      setter.call(element, String(nextValue))
+      element.dispatchEvent(new Event('input', { bubbles: true }))
+      element.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    },
+    selector,
+    value,
+  )
+  expect(ok).toBe(true)
+}
+
+async function setCheckbox(selector, checked) {
+  const ok = await browser.execute(
+    (sel, nextChecked) => {
+      const element = document.querySelector(sel)
+      if (!(element instanceof HTMLInputElement)) return false
+      if (element.checked !== nextChecked) {
+        element.click()
+      }
+      return element.checked === nextChecked
+    },
+    selector,
+    checked,
+  )
+  expect(ok).toBe(true)
+}
+
+async function readEncodedPreviewBytes() {
+  return browser.execute(async () => {
+    const img = document.querySelector('[data-gif-preview]')
+    if (!(img instanceof HTMLImageElement)) {
+      return { error: 'no encoded preview image' }
+    }
+    const buffer = await (await fetch(img.src)).arrayBuffer()
+    const bytes = new Uint8Array(buffer)
+    let binary = ''
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+    }
+    const overlay = document.querySelector('[data-gif-guide-overlay]')
+    return {
+      base64: btoa(binary),
+      byteLength: bytes.length,
+      guideOverlaySeparate:
+        overlay !== null &&
+        overlay.parentElement !== null &&
+        overlay.parentElement.contains(img) &&
+        !overlay.contains(img) &&
+        !img.contains(overlay),
+    }
+  })
+}
+
+async function exerciseScrubPreview() {
+  const maxValue = await browser.execute(() => {
+    const input = document.querySelector('[data-gif-scrubber-range]')
+    return input instanceof HTMLInputElement ? Number(input.max) : -1
+  })
+  expect(maxValue).toBeGreaterThanOrEqual(2)
+  const targets = [0, Math.floor(maxValue / 2), maxValue]
+  const samples = []
+  for (const value of targets) {
+    await setRangeValue('[data-gif-scrubber-range]', value)
+    await waitFor(
+      async () => {
+        const state = await browser.execute((expected) => {
+          const frame = document.querySelector('[data-gif-draft-source-frame]')
+          const root = document.querySelector('[data-gif-preview-frame]')
+          const label =
+            document.querySelector('[data-gif-scrubber-label]')?.textContent
+              ?.trim() ?? ''
+          const encoded = document.querySelector('[data-gif-preview]') !== null
+          return {
+            draftFrame:
+              frame?.getAttribute('data-gif-draft-source-frame') ?? '',
+            draftState:
+              root?.getAttribute('data-gif-draft-state') ?? '',
+            label,
+            encoded,
+          }
+        }, value)
+        return (
+          state.draftFrame === String(value) &&
+          state.draftState === 'ready' &&
+          state.label.includes(`Source frame ${value}`) &&
+          !state.encoded
+        )
+      },
+      { timeout: 60000, label: `clean draft preview frame ${value}` },
+    )
+    samples.push(
+      await browser.execute(() => ({
+        label:
+          document.querySelector('[data-gif-scrubber-label]')?.textContent
+            ?.trim() ?? '',
+        sourceFrame:
+          document
+            .querySelector('[data-gif-draft-preview]')
+            ?.getAttribute('data-gif-draft-source-frame') ?? '',
+        draftSrc:
+          document
+            .querySelector('[data-gif-draft-preview]')
+            ?.getAttribute('src') ?? '',
+      })),
+    )
+  }
+  const beforeGuideSrc = samples[samples.length - 1].draftSrc
+  const thirdsDefault = await browser.execute(
+    () =>
+      document.querySelectorAll('[data-gif-guide-overlay] [data-gif-guide="thirds"]')
+        .length,
+  )
+  expect(thirdsDefault).toBe(4)
+  await setCheckbox('[data-gif-guides-safe]', true)
+  await waitFor(
+    async () =>
+      (await browser.execute(
+        () =>
+          document.querySelector(
+            '[data-gif-guide-overlay] [data-gif-guide="safe"]',
+          ) !== null,
+      )),
+    { timeout: 10000, label: 'safe guide overlay' },
+  )
+  await setCheckbox('[data-gif-guides-thirds]', false)
+  const overlayAfterToggle = await browser.execute(() => ({
+    thirds:
+      document.querySelectorAll('[data-gif-guide-overlay] [data-gif-guide="thirds"]')
+        .length,
+    safe:
+      document.querySelector(
+        '[data-gif-guide-overlay] [data-gif-guide="safe"]',
+      ) !== null,
+    draftSrc:
+      document
+        .querySelector('[data-gif-draft-preview]')
+        ?.getAttribute('src') ?? '',
+  }))
+  expect(overlayAfterToggle).toEqual({
+    thirds: 0,
+    safe: true,
+    draftSrc: beforeGuideSrc,
+  })
+  await setCheckbox('[data-gif-guides-safe]', false)
+  await setCheckbox('[data-gif-guides-thirds]', true)
+  return {
+    samples,
+    guideToggleKeptDraftSrc: overlayAfterToggle.draftSrc === beforeGuideSrc,
+    guideOverlayAfterToggle: {
+      thirds: overlayAfterToggle.thirds,
+      safe: overlayAfterToggle.safe,
+    },
+  }
+}
+
 async function runExportCase({ clipName, expectSummaryParts }) {
   await clickButton('Export GIF')
   await waitFor(async () => (await appState()).gifState !== '', {
@@ -231,14 +395,23 @@ async function runExportCase({ clipName, expectSummaryParts }) {
   )
   const summary = (await appState()).gifSummary
 
-  await $('[data-gif-export]').click()
-  await waitFor(
-    async () => {
-      const state = await appState()
-      return state.gifState === 'ready' && state.gifPreviewPresent
-    },
-    { timeout: 180000, label: `gif encoded preview for ${clipName}` },
-  )
+  // Scrub clean output previews at the first/middle/last planned samples,
+  // toggle UI-only guides, then encode once below.
+  const scrub = await exerciseScrubPreview()
+  const encodedPreviewBefore = await (async () => {
+    await $('[data-gif-export]').click()
+    await waitFor(
+      async () => {
+        const state = await appState()
+        return state.gifState === 'ready' && state.gifPreviewPresent
+      },
+      { timeout: 180000, label: `gif encoded preview for ${clipName}` },
+    )
+    return readEncodedPreviewBytes()
+  })()
+  if (encodedPreviewBefore.error) {
+    throw new Error(encodedPreviewBefore.error)
+  }
 
   rmSync(GIF_PATH, { force: true })
   await $('[data-gif-save]').click()
@@ -251,6 +424,10 @@ async function runExportCase({ clipName, expectSummaryParts }) {
   )
   expect(existsSync(GIF_PATH)).toBe(true)
   const bytes = readFileSync(GIF_PATH)
+  const previewBytes = Buffer.from(encodedPreviewBefore.base64, 'base64')
+  // The encoded GIF bytes fetched from the displayed preview URL are exactly
+  // the bytes written by the save flow.
+  expect(previewBytes.equals(bytes)).toBe(true)
   const parsed = parseGif(bytes)
   // Keep the loop-case bytes as durable evidence beside the JSON.
   const evidenceGif = path.join(
@@ -263,6 +440,11 @@ async function runExportCase({ clipName, expectSummaryParts }) {
     parsed,
     evidenceGif: path.relative(ROOT, evidenceGif),
     byteLength: bytes.length,
+    previewBytesEqualSaved: previewBytes.equals(bytes),
+    previewBytesFetched: encodedPreviewBefore.byteLength,
+    guideOverlaySeparateFromSavedImage:
+      encodedPreviewBefore.guideOverlaySeparate,
+    scrub,
   }
 }
 
@@ -330,6 +512,11 @@ describe(`packaged animated GIF export (${MODE})`, () => {
             parsed: loopCase.parsed,
             evidenceGif: loopCase.evidenceGif,
             byteLength: loopCase.byteLength,
+            previewBytesEqualSaved: loopCase.previewBytesEqualSaved,
+            previewBytesFetched: loopCase.previewBytesFetched,
+            guideOverlaySeparateFromSavedImage:
+              loopCase.guideOverlaySeparateFromSavedImage,
+            scrub: loopCase.scrub,
           },
           onceCase: {
             clip: 'DoorSwing',
@@ -338,6 +525,11 @@ describe(`packaged animated GIF export (${MODE})`, () => {
             parsed: onceCase.parsed,
             evidenceGif: onceCase.evidenceGif,
             byteLength: onceCase.byteLength,
+            previewBytesEqualSaved: onceCase.previewBytesEqualSaved,
+            previewBytesFetched: onceCase.previewBytesFetched,
+            guideOverlaySeparateFromSavedImage:
+              onceCase.guideOverlaySeparateFromSavedImage,
+            scrub: onceCase.scrub,
           },
           partCountBefore: opened.partCount,
           partCountAfter: after.partCount,
