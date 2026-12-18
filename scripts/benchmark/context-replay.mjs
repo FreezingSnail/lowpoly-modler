@@ -16,6 +16,7 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -23,7 +24,9 @@ import {
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { performance } from 'node:perf_hooks'
 
+import { encode as officialToonEncode } from '@toon-format/toon'
 import { build as esbuildBuild } from 'esbuild'
 
 import {
@@ -34,6 +37,23 @@ import {
   loadTokenizerFromEnv,
   unavailableTokenizerReport,
 } from './o200k-tokenizer.mjs'
+import {
+  TOON_ADAPTER_VERSION,
+  TOON_COLOR_LABEL,
+  TOON_CODEC_PACKAGE,
+  TOON_CODEC_VERSION,
+  TOON_LABEL,
+  TOON_MAX_CANONICAL_BYTES,
+  TOON_MAX_DURATION_MS,
+  TOON_MAX_ORIGINAL_BYTES,
+  TOON_MIN_ROWS,
+  TOON_MIN_SAVED_BYTES,
+  TOON_MIN_SAVED_RATIO,
+  TOON_SPEC_VERSION,
+  decodeProjectedInspection,
+  projectInspection,
+  structuralEqual,
+} from './toon-adapter.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(MODULE_DIR, '..', '..')
@@ -654,6 +674,446 @@ function tokenField(status, count, reason) {
   }
 }
 
+function roundMs(value) {
+  return Math.round(value * 1000) / 1000
+}
+
+function roundRatio(value) {
+  return Math.round(value * 1_000_000) / 1_000_000
+}
+
+/**
+ * Mutable per-query/per-project accumulator for guarded TOON projection
+ * metrics. Only counts, bytes, stable keep reasons, timing and memory
+ * observations are retained; no page text or scene payload is stored.
+ */
+export function createToonMetricsAccumulator(
+  tokenizerEngine = null,
+  tokenizerReason = null,
+) {
+  return {
+    pages: 0,
+    rows: 0,
+    replacedPages: 0,
+    keptPages: 0,
+    replacedRows: 0,
+    keptRows: 0,
+    keepReasons: {},
+    jsonBytes: 0,
+    guardedBytes: 0,
+    tokenMeasured: tokenizerEngine !== null,
+    tokenizerReason,
+    jsonTokens: 0,
+    guardedTokens: 0,
+    conversion: {
+      pagesMeasured: 0,
+      totalMs: 0,
+      maxPageMs: 0,
+      memory: {
+        heapStartBytes: null,
+        heapEndBytes: null,
+        rssStartBytes: null,
+        rssEndBytes: null,
+        peakRssBytes: null,
+        peakHeapUsedBytes: null,
+      },
+    },
+    regressions: {
+      pagesWithIncrease: 0,
+      maxIncrease: 0,
+      top: [],
+    },
+  }
+}
+
+function allowedColumnsForEntry(entry) {
+  if (entry.recipeKind === 'summary') return undefined
+  if (!Array.isArray(entry.query?.fields)) return undefined
+  return entry.query.fields
+}
+
+/**
+ * Evaluate one helper inspection page through the pure C5 adapter and
+ * measure only sanitized facts. The decision text is returned separately so
+ * the caller can tokenize the exact chosen page text, but it is never stored
+ * in the accumulated report metrics.
+ */
+export function evaluateToonInspectionPage({
+  kind,
+  canonical,
+  originalText,
+  allowedColumns,
+  tokenizerEngine = null,
+  tokenizerReason = null,
+  sourceId = null,
+  recipeId = null,
+  pageIndex = 0,
+}) {
+  let rowCount = 0
+  if (typeof canonical === 'object' && canonical !== null) {
+    const rows = kind === 'summary' ? canonical.groups : canonical.items
+    if (Array.isArray(rows)) rowCount = rows.length
+  }
+  const memoryBefore = process.memoryUsage()
+  const started = performance.now()
+  let decision
+  try {
+    const options =
+      allowedColumns === undefined ? {} : { allowedColumns }
+    decision = projectInspection(kind, canonical, originalText, options)
+  } catch {
+    decision = { action: 'keep', reason: 'unexpected-error' }
+  }
+  const elapsedMs = performance.now() - started
+  const memoryAfter = process.memoryUsage()
+  const replaced = decision.action === 'replace'
+  const chosenText = replaced ? decision.text : originalText
+  const inputBytes = replaced
+    ? decision.inputBytes
+    : Buffer.byteLength(originalText, 'utf8')
+  const outputBytes = replaced
+    ? decision.outputBytes
+    : inputBytes
+  const jsonTokens =
+    tokenizerEngine === null ? null : tokenizerEngine.count(originalText)
+  const guardedTokens =
+    tokenizerEngine === null ? null : tokenizerEngine.count(chosenText)
+  const record = {
+    sourceId,
+    recipeId,
+    kind,
+    pageIndex,
+    rows: rowCount,
+    action: decision.action,
+    reason: decision.action === 'keep' ? decision.reason : null,
+    inputBytes,
+    outputBytes,
+    elapsedMs,
+    memory: {
+      heapBeforeBytes: memoryBefore.heapUsed,
+      heapAfterBytes: memoryAfter.heapUsed,
+      rssBeforeBytes: memoryBefore.rss,
+      rssAfterBytes: memoryAfter.rss,
+    },
+    jsonTokens,
+    guardedTokens,
+    tokenDelta:
+      jsonTokens === null || guardedTokens === null
+        ? null
+        : guardedTokens - jsonTokens,
+  }
+  return { record, decision, chosenText }
+}
+
+export function recordToonPageMetrics(accumulator, record) {
+  accumulator.pages += 1
+  accumulator.rows += record.rows
+  if (record.action === 'replace') {
+    accumulator.replacedPages += 1
+    accumulator.replacedRows += record.rows
+  } else {
+    accumulator.keptPages += 1
+    accumulator.keptRows += record.rows
+    const reason = record.reason ?? 'unknown'
+    accumulator.keepReasons[reason] =
+      (accumulator.keepReasons[reason] ?? 0) + 1
+  }
+  accumulator.jsonBytes += record.inputBytes
+  accumulator.guardedBytes += record.outputBytes
+  const conversion = accumulator.conversion
+  conversion.pagesMeasured += 1
+  conversion.totalMs += record.elapsedMs
+  if (record.elapsedMs > conversion.maxPageMs) {
+    conversion.maxPageMs = record.elapsedMs
+  }
+  const memory = conversion.memory
+  if (memory.heapStartBytes === null) {
+    memory.heapStartBytes = record.memory.heapBeforeBytes
+  }
+  memory.heapEndBytes = record.memory.heapAfterBytes
+  if (memory.rssStartBytes === null) {
+    memory.rssStartBytes = record.memory.rssBeforeBytes
+  }
+  memory.rssEndBytes = record.memory.rssAfterBytes
+  memory.peakRssBytes = Math.max(
+    memory.peakRssBytes ?? 0,
+    record.memory.rssBeforeBytes,
+    record.memory.rssAfterBytes,
+  )
+  memory.peakHeapUsedBytes = Math.max(
+    memory.peakHeapUsedBytes ?? 0,
+    record.memory.heapBeforeBytes,
+    record.memory.heapAfterBytes,
+  )
+  if (accumulator.tokenMeasured && record.jsonTokens !== null && record.guardedTokens !== null) {
+    accumulator.jsonTokens += record.jsonTokens
+    accumulator.guardedTokens += record.guardedTokens
+    if (record.tokenDelta > 0) {
+      accumulator.regressions.pagesWithIncrease += 1
+      if (record.tokenDelta > accumulator.regressions.maxIncrease) {
+        accumulator.regressions.maxIncrease = record.tokenDelta
+      }
+      accumulator.regressions.top.push({
+        sourceId: record.sourceId,
+        recipeId: record.recipeId,
+        kind: record.kind,
+        pageIndex: record.pageIndex,
+        jsonTokens: record.jsonTokens,
+        guardedTokens: record.guardedTokens,
+        delta: record.tokenDelta,
+      })
+      accumulator.regressions.top.sort((left, right) => {
+        if (right.delta !== left.delta) return right.delta - left.delta
+        if (String(left.sourceId) !== String(right.sourceId)) {
+          return String(left.sourceId).localeCompare(String(right.sourceId))
+        }
+        if (String(left.recipeId) !== String(right.recipeId)) {
+          return String(left.recipeId).localeCompare(String(right.recipeId))
+        }
+        return left.pageIndex - right.pageIndex
+      })
+      if (accumulator.regressions.top.length > 5) {
+        accumulator.regressions.top.length = 5
+      }
+    }
+  }
+}
+
+export function finalizeToonMetrics(accumulator) {
+  const measured = accumulator.tokenMeasured
+  const reason = accumulator.tokenizerReason
+  const savedBytes = accumulator.jsonBytes - accumulator.guardedBytes
+  const conversion = accumulator.conversion
+  const memory = conversion.memory
+  const heapDelta =
+    memory.heapStartBytes !== null && memory.heapEndBytes !== null
+      ? memory.heapEndBytes - memory.heapStartBytes
+      : null
+  const rssDelta =
+    memory.rssStartBytes !== null && memory.rssEndBytes !== null
+      ? memory.rssEndBytes - memory.rssStartBytes
+      : null
+  return {
+    pages: accumulator.pages,
+    rows: accumulator.rows,
+    replacedPages: accumulator.replacedPages,
+    keptPages: accumulator.keptPages,
+    replacedRows: accumulator.replacedRows,
+    keptRows: accumulator.keptRows,
+    keepReasons: { ...accumulator.keepReasons },
+    bytes: {
+      json: accumulator.jsonBytes,
+      guarded: accumulator.guardedBytes,
+      saved: savedBytes,
+      savedFraction:
+        accumulator.jsonBytes > 0
+          ? roundRatio(savedBytes / accumulator.jsonBytes)
+          : null,
+    },
+    tokens: {
+      json: tokenField(measured ? 'measured' : 'unavailable', measured ? accumulator.jsonTokens : null, reason),
+      guarded: tokenField(measured ? 'measured' : 'unavailable', measured ? accumulator.guardedTokens : null, reason),
+      saved: tokenField(
+        measured ? 'measured' : 'unavailable',
+        measured ? accumulator.jsonTokens - accumulator.guardedTokens : null,
+        reason,
+      ),
+    },
+    conversion: {
+      pagesMeasured: conversion.pagesMeasured,
+      totalMs: roundMs(conversion.totalMs),
+      maxPageMs: roundMs(conversion.maxPageMs),
+      meanMs: conversion.pagesMeasured > 0 ? roundMs(conversion.totalMs / conversion.pagesMeasured) : 0,
+      memory: {
+        basis:
+          'process.memoryUsage() sampled immediately before/after each guarded projection decision including label, strict decode, inverse and guard',
+        heapStartBytes: memory.heapStartBytes,
+        heapEndBytes: memory.heapEndBytes,
+        heapDeltaBytes: heapDelta,
+        rssStartBytes: memory.rssStartBytes,
+        rssEndBytes: memory.rssEndBytes,
+        rssDeltaBytes: rssDelta,
+        peakRssBytes: memory.peakRssBytes,
+        peakHeapUsedBytes: memory.peakHeapUsedBytes,
+      },
+    },
+    worstRegressions: measured
+      ? {
+          status: 'measured',
+          reason: null,
+          pagesWithIncrease: accumulator.regressions.pagesWithIncrease,
+          maxIncrease: accumulator.regressions.maxIncrease,
+          top: accumulator.regressions.top.slice(0, 5),
+        }
+      : {
+          status: 'unavailable',
+          reason,
+          pagesWithIncrease: null,
+          maxIncrease: null,
+          top: [],
+        },
+  }
+}
+
+function mergeKeepReasons(summaries) {
+  const merged = {}
+  for (const summary of summaries) {
+    for (const [reason, count] of Object.entries(summary.keepReasons ?? {})) {
+      merged[reason] = (merged[reason] ?? 0) + count
+    }
+  }
+  return merged
+}
+
+/** Merge finalized per-query/per-project TOON metrics without payloads. */
+export function mergeToonMetrics(summaries) {
+  const list = (summaries ?? []).filter(
+    (summary) => summary !== null && summary !== undefined,
+  )
+  if (list.length === 0) {
+    return finalizeToonMetrics(createToonMetricsAccumulator(null, 'no-pages'))
+  }
+  if (list.length === 1) return list[0]
+  const pages = list.reduce((sum, item) => sum + item.pages, 0)
+  const rows = list.reduce((sum, item) => sum + item.rows, 0)
+  const replacedPages = list.reduce((sum, item) => sum + item.replacedPages, 0)
+  const keptPages = list.reduce((sum, item) => sum + item.keptPages, 0)
+  const replacedRows = list.reduce((sum, item) => sum + item.replacedRows, 0)
+  const keptRows = list.reduce((sum, item) => sum + item.keptRows, 0)
+  const jsonBytes = list.reduce((sum, item) => sum + item.bytes.json, 0)
+  const guardedBytes = list.reduce((sum, item) => sum + item.bytes.guarded, 0)
+  const savedBytes = jsonBytes - guardedBytes
+  const measured = list.every((item) => item.tokens.json.status === 'measured')
+  const reason =
+    list.find((item) => item.tokens.json.reason !== null)?.tokens.json.reason ??
+    null
+  const jsonTokens = measured
+    ? list.reduce((sum, item) => sum + item.tokens.json.count, 0)
+    : null
+  const guardedTokens = measured
+    ? list.reduce((sum, item) => sum + item.tokens.guarded.count, 0)
+    : null
+  const savedTokens =
+    measured ? list.reduce((sum, item) => sum + item.tokens.saved.count, 0) : null
+  const totalMs = list.reduce((sum, item) => sum + item.conversion.totalMs, 0)
+  const maxPageMs = list.reduce(
+    (max, item) => Math.max(max, item.conversion.maxPageMs),
+    0,
+  )
+  const pagesMeasured = list.reduce(
+    (sum, item) => sum + item.conversion.pagesMeasured,
+    0,
+  )
+  const firstMemory = list[0].conversion.memory
+  const lastMemory = list[list.length - 1].conversion.memory
+  const heapStartBytes = firstMemory.heapStartBytes
+  const heapEndBytes = lastMemory.heapEndBytes
+  const rssStartBytes = firstMemory.rssStartBytes
+  const rssEndBytes = lastMemory.rssEndBytes
+  const peakRssBytes = list.reduce(
+    (max, item) => Math.max(max, item.conversion.memory.peakRssBytes ?? 0),
+    0,
+  )
+  const peakHeapUsedBytes = list.reduce(
+    (max, item) => Math.max(max, item.conversion.memory.peakHeapUsedBytes ?? 0),
+    0,
+  )
+  const regressionStatus = list.every(
+    (item) => item.worstRegressions.status === 'measured',
+  )
+    ? 'measured'
+    : 'unavailable'
+  const regressionReason =
+    list.find((item) => item.worstRegressions.reason !== null)
+      ?.worstRegressions.reason ?? null
+  const regressionEntries = list
+    .flatMap((item) => item.worstRegressions.top ?? [])
+  regressionEntries.sort((left, right) => {
+    if (right.delta !== left.delta) return right.delta - left.delta
+    if (String(left.sourceId) !== String(right.sourceId)) {
+      return String(left.sourceId).localeCompare(String(right.sourceId))
+    }
+    if (String(left.recipeId) !== String(right.recipeId)) {
+      return String(left.recipeId).localeCompare(String(right.recipeId))
+    }
+    return left.pageIndex - right.pageIndex
+  })
+  const pagesWithIncrease =
+    regressionStatus === 'measured'
+      ? list.reduce(
+          (sum, item) => sum + (item.worstRegressions.pagesWithIncrease ?? 0),
+          0,
+        )
+      : null
+  const maxIncrease =
+    regressionStatus === 'measured'
+      ? list.reduce(
+          (max, item) => Math.max(max, item.worstRegressions.maxIncrease ?? 0),
+          0,
+        )
+      : null
+  return {
+    pages,
+    rows,
+    replacedPages,
+    keptPages,
+    replacedRows,
+    keptRows,
+    keepReasons: mergeKeepReasons(list),
+    bytes: {
+      json: jsonBytes,
+      guarded: guardedBytes,
+      saved: savedBytes,
+      savedFraction: jsonBytes > 0 ? roundRatio(savedBytes / jsonBytes) : null,
+    },
+    tokens: {
+      json: tokenField(measured ? 'measured' : 'unavailable', jsonTokens, reason),
+      guarded: tokenField(measured ? 'measured' : 'unavailable', guardedTokens, reason),
+      saved: tokenField(measured ? 'measured' : 'unavailable', savedTokens, reason),
+    },
+    conversion: {
+      pagesMeasured,
+      totalMs: roundMs(totalMs),
+      maxPageMs: roundMs(maxPageMs),
+      meanMs: pagesMeasured > 0 ? roundMs(totalMs / pagesMeasured) : 0,
+      memory: {
+        basis:
+          'process.memoryUsage() sampled immediately before/after each guarded projection decision including label, strict decode, inverse and guard',
+        heapStartBytes,
+        heapEndBytes,
+        heapDeltaBytes:
+          heapStartBytes !== null && heapEndBytes !== null
+            ? heapEndBytes - heapStartBytes
+            : null,
+        rssStartBytes,
+        rssEndBytes,
+        rssDeltaBytes:
+          rssStartBytes !== null && rssEndBytes !== null
+            ? rssEndBytes - rssStartBytes
+            : null,
+        peakRssBytes: peakRssBytes > 0 ? peakRssBytes : null,
+        peakHeapUsedBytes: peakHeapUsedBytes > 0 ? peakHeapUsedBytes : null,
+      },
+    },
+    worstRegressions:
+      regressionStatus === 'measured'
+        ? {
+            status: 'measured',
+            reason: null,
+            pagesWithIncrease,
+            maxIncrease,
+            top: regressionEntries.slice(0, 5),
+          }
+        : {
+            status: 'unavailable',
+            reason: regressionReason,
+            pagesWithIncrease: null,
+            maxIncrease: null,
+            top: [],
+          },
+  }
+}
+
 function emptyDriftBucket() {
   return {
     pagesWithDrift: 0,
@@ -755,6 +1215,10 @@ function aggregateCorpus(projects, projectIds, tokenizerMeasured, tokenizerReaso
   const queryTokenSums = Object.fromEntries(
     RECIPE_ORDER.map((recipeId) => [recipeId, 0]),
   )
+  const queryToonLists = Object.fromEntries(
+    RECIPE_ORDER.map((recipeId) => [recipeId, []]),
+  )
+  const projectToonList = []
   const projectTotals = {}
   let pages = 0
   let rows = 0
@@ -779,6 +1243,7 @@ function aggregateCorpus(projects, projectIds, tokenizerMeasured, tokenizerReaso
     structuredBytes += project.structuredBytes
     envelopeBytes += project.envelopeBytes
     if (tokenizerMeasured) tokenCount += project.tokens.count
+    if (project.toon !== undefined) projectToonList.push(project.toon)
     for (const [recipeId, query] of Object.entries(project.queries)) {
       const total = queryTotals[recipeId]
       total.pages += query.pages
@@ -789,12 +1254,16 @@ function aggregateCorpus(projects, projectIds, tokenizerMeasured, tokenizerReaso
       if (tokenizerMeasured) {
         queryTokenSums[recipeId] += query.tokens.count
       }
+      if (query.toon !== undefined) queryToonLists[recipeId].push(query.toon)
     }
     projectTotals[projectId].tokens = tokenField(
       tokenizerMeasured ? 'measured' : 'unavailable',
       tokenizerMeasured ? projectTokenCount : null,
       tokenizerReason,
     )
+    if (project.toon !== undefined) {
+      projectTotals[projectId].toon = project.toon
+    }
   }
   for (const recipeId of RECIPE_ORDER) {
     const total = queryTotals[recipeId]
@@ -803,6 +1272,7 @@ function aggregateCorpus(projects, projectIds, tokenizerMeasured, tokenizerReaso
       tokenizerMeasured ? queryTokenSums[recipeId] : null,
       tokenizerReason,
     )
+    total.toon = mergeToonMetrics(queryToonLists[recipeId])
   }
   return {
     projectIds,
@@ -816,6 +1286,7 @@ function aggregateCorpus(projects, projectIds, tokenizerMeasured, tokenizerReaso
       tokenizerMeasured ? tokenCount : null,
       tokenizerReason,
     ),
+    toon: mergeToonMetrics(projectToonList),
     byProject: projectTotals,
     byQuery: queryTotals,
   }
@@ -905,6 +1376,7 @@ async function runProjectReplay({
     const measured = tokenizerEngine !== null
     const tokenStatus = measured ? 'measured' : 'unavailable'
     const queryObservations = {}
+    const queryToonAccumulators = {}
     for (const recipe of corpus.recipes) {
       queryObservations[recipe.id] = {
         ...emptyQueryObservation(recipe),
@@ -914,7 +1386,15 @@ async function runProjectReplay({
           editorVsStructured: emptyDriftBucket(),
         },
       }
+      queryToonAccumulators[recipe.id] = createToonMetricsAccumulator(
+        tokenizerEngine,
+        tokenizerReason,
+      )
     }
+    const projectToonAccumulator = createToonMetricsAccumulator(
+      tokenizerEngine,
+      tokenizerReason,
+    )
 
     let previousNextCursorByRecipe = new Map()
     for (const { entry, response } of protocol.callResponses) {
@@ -1047,9 +1527,24 @@ async function runProjectReplay({
       observation.textBytes += utf8Bytes(text)
       observation.structuredBytes += utf8Bytes(JSON.stringify(structured))
       observation.envelopeBytes += responseBytes
-      const tokenCount = measured ? tokenizerEngine.count(text) : null
+      const projection = evaluateToonInspectionPage({
+        kind: entry.recipeKind,
+        canonical: structured,
+        originalText: text,
+        allowedColumns: allowedColumnsForEntry(entry),
+        tokenizerEngine,
+        tokenizerReason,
+        sourceId,
+        recipeId: entry.recipeId,
+        pageIndex: entry.pageIndex,
+      })
+      recordToonPageMetrics(
+        queryToonAccumulators[entry.recipeId],
+        projection.record,
+      )
+      recordToonPageMetrics(projectToonAccumulator, projection.record)
       observation.tokenCount = measured
-        ? (observation.tokenCount ?? 0) + tokenCount
+        ? (observation.tokenCount ?? 0) + projection.record.jsonTokens
         : null
       observation.tokens = tokenField(tokenStatus, observation.tokenCount, tokenizerReason)
       addDrift(observation.drift.editorVsText, entry.recipeId, editorDiffText)
@@ -1073,6 +1568,9 @@ async function runProjectReplay({
         observation.tokens = tokenField('unavailable', null, tokenizerReason)
       }
       delete observation.tokenCount
+      observation.toon = finalizeToonMetrics(
+        queryToonAccumulators[recipe.id],
+      )
       queries[recipe.id] = observation
     }
 
@@ -1119,6 +1617,7 @@ async function runProjectReplay({
       structuredBytes,
       envelopeBytes,
       tokens: tokenField(measured ? 'measured' : 'unavailable', measured ? tokens : null, tokenizerReason),
+      toon: finalizeToonMetrics(projectToonAccumulator),
       queries,
     }
   } finally {
@@ -1415,6 +1914,14 @@ export async function runReplayCorpus(options = {}) {
       toolListBytes: 'canonical JSON bytes of the tools array from tools/list',
       toolListResponseBytes: 'exact observed JSON-RPC response line bytes for tools/list',
       tokens: 'offline pinned o200k_base-compatible BPE count over helper text only',
+      toonGuard:
+        'at least 4 rows and savings >= max(64 UTF-8 bytes, 10% of original model text) including the TOON 4.4 label line',
+      toonBytes:
+        'UTF-8 bytes of the guarded selected model text (labeled TOON with optional RGBA hint when replaced, original helper text when kept)',
+      toonTokens:
+        'offline pinned o200k_base-compatible BPE count over the guarded selected model text including the label line',
+      toonConversion:
+        'wall-clock elapsed and process.memoryUsage() sampled around each pure projection decision, including validation, label, official encode, strict decode, inverse equality check and size guard',
     },
     environment: {
       node: process.version,
@@ -1439,6 +1946,40 @@ export async function runReplayCorpus(options = {}) {
       toolList: helperToolList,
     },
     tokenizer: tokenizerState.report,
+    toon: {
+      adapterVersion: TOON_ADAPTER_VERSION,
+      codec: {
+        package: TOON_CODEC_PACKAGE,
+        version: TOON_CODEC_VERSION,
+        specVersion: TOON_SPEC_VERSION,
+      },
+      labels: {
+        plain: TOON_LABEL,
+        color: TOON_COLOR_LABEL,
+      },
+      guard: {
+        minRows: TOON_MIN_ROWS,
+        minSavedBytes: TOON_MIN_SAVED_BYTES,
+        minSavedRatio: TOON_MIN_SAVED_RATIO,
+        maxCanonicalBytes: TOON_MAX_CANONICAL_BYTES,
+        maxOriginalBytes: TOON_MAX_ORIGINAL_BYTES,
+        maxDurationMs: TOON_MAX_DURATION_MS,
+        threshold:
+          'savings >= max(64 UTF-8 bytes, 10% of original model text) including label',
+      },
+      byFamily: Object.fromEntries(
+        RECIPE_ORDER.map((recipeId) => [
+          recipeId,
+          corpus.byQuery[recipeId].toon,
+        ]),
+      ),
+      total: corpus.toon,
+      control: control === null ? null : control.toon,
+      worstRegressions: {
+        corpus: corpus.toon.worstRegressions,
+        control: control === null ? null : control.toon.worstRegressions,
+      },
+    },
     observations: {
       corpus: {
         projectIds: corpusProjectIds,
@@ -1448,6 +1989,7 @@ export async function runReplayCorpus(options = {}) {
         structuredBytes: corpus.structuredBytes,
         envelopeBytes: corpus.envelopeBytes,
         tokens: corpus.tokens,
+        toon: corpus.toon,
         byProject: corpus.byProject,
         byQuery: corpus.byQuery,
       },
@@ -1462,6 +2004,7 @@ export async function runReplayCorpus(options = {}) {
               structuredBytes: control.structuredBytes,
               envelopeBytes: control.envelopeBytes,
               tokens: control.tokens,
+              toon: control.toon,
               byQuery: control.byQuery,
             },
       projects,
@@ -1503,6 +2046,7 @@ export function buildFaceProjectionDrill(report, recipeId) {
   let measured = report.tokenizer.status === 'measured'
   let tokens = 0
   const projectIds = report.observations.corpus.projectIds
+  const toonList = []
   for (const sourceId of projectIds) {
     const project = report.observations.projects[sourceId]
     const query = project.queries[recipeId]
@@ -1513,8 +2057,10 @@ export function buildFaceProjectionDrill(report, recipeId) {
       structuredBytes: query.structuredBytes,
       envelopeBytes: query.envelopeBytes,
       tokens: query.tokens,
+      toon: query.toon,
       drift: query.drift,
     }
+    if (query.toon !== undefined) toonList.push(query.toon)
     pages += query.pages
     rows += query.rows
     textBytes += query.textBytes
@@ -1545,6 +2091,7 @@ export function buildFaceProjectionDrill(report, recipeId) {
       measured ? tokens : null,
       report.tokenizer.reason,
     ),
+    toon: mergeToonMetrics(toonList),
     tokenizer: report.tokenizer,
     projects,
     drift: report.observations.drift,
@@ -1613,8 +2160,227 @@ export async function demoFixtureHashRejection(options = {}) {
   }
 }
 
+/**
+ * Demo/report for C5: replay summary, transforms, face colors and a
+ * singleton from a real project archive through the pure adapter, verify
+ * exact reconstruction for every replacement, then demonstrate a rejected
+ * corrupt TOON document and a simulated decode failure falling back to the
+ * unchanged original JSON text. Reports sanitized counts/bytes only.
+ */
+export async function demoToonProjection(options = {}) {
+  const repoRoot = options.repoRoot ?? REPO_ROOT
+  const core = options.core ?? (await loadCoreModule())
+  const tokenizerEngine = options.tokenizer ?? null
+  const tokenizerReason =
+    options.tokenizerReason ?? (tokenizerEngine === null ? 'missing-prereq' : null)
+  const heldOutRelative =
+    'example/hadal-garden/Hadal-Garden-Titanium.lowpoly'
+  const controlRelative = 'test/desktop/fixtures/example-project.lowpoly'
+  let projectPath = options.projectPath
+  let sourceId = options.sourceId
+  if (projectPath === undefined) {
+    const heldOutPath = resolve(repoRoot, heldOutRelative)
+    if (existsSync(heldOutPath)) {
+      projectPath = heldOutPath
+      sourceId = sourceId ?? 'heldout-titanium'
+    } else {
+      projectPath = resolve(repoRoot, controlRelative)
+      sourceId = sourceId ?? 'control'
+    }
+  } else {
+    projectPath = resolve(repoRoot, projectPath)
+    sourceId = sourceId ?? 'provided-project'
+  }
+  const sourceBytes = readFileSync(projectPath)
+  const corpus = core.buildProjectReplayCorpus(new Uint8Array(sourceBytes))
+  const selectedRecipeIds = ['summary', 'transforms', 'colors', 'single']
+  const recipes = {}
+  let decodeSample = null
+  for (const recipeId of selectedRecipeIds) {
+    const recipe = corpus.recipes.find((entry) => entry.id === recipeId)
+    if (recipe === undefined) continue
+    const accumulator = createToonMetricsAccumulator(
+      tokenizerEngine,
+      tokenizerReason,
+    )
+    let exactReplacements = 0
+    let mismatches = 0
+    for (let pageIndex = 0; pageIndex < recipe.queries.length; pageIndex += 1) {
+      const queryPage = recipe.queries[pageIndex]
+      const canonical = queryPage.result
+      const originalText = JSON.stringify(canonical)
+      const projection = evaluateToonInspectionPage({
+        kind: recipe.kind,
+        canonical,
+        originalText,
+        allowedColumns: Array.isArray(queryPage.query?.fields)
+          ? queryPage.query.fields
+          : undefined,
+        tokenizerEngine,
+        tokenizerReason,
+        sourceId,
+        recipeId,
+        pageIndex,
+      })
+      recordToonPageMetrics(accumulator, projection.record)
+      if (projection.decision.action === 'replace') {
+        try {
+          const decoded = decodeProjectedInspection(
+            recipe.kind,
+            projection.decision.text,
+          )
+          if (structuralEqual(decoded, canonical)) exactReplacements += 1
+          else mismatches += 1
+        } catch {
+          mismatches += 1
+        }
+        if (decodeSample === null) {
+          decodeSample = {
+            recipeId,
+            kind: recipe.kind,
+            pageIndex,
+            canonical,
+            originalText,
+            allowedColumns: Array.isArray(queryPage.query?.fields)
+              ? queryPage.query.fields
+              : undefined,
+            text: projection.decision.text,
+          }
+        }
+      }
+    }
+    const metrics = finalizeToonMetrics(accumulator)
+    recipes[recipeId] = {
+      recipeId,
+      kind: recipe.kind,
+      pages: metrics.pages,
+      rows: metrics.rows,
+      replacedPages: metrics.replacedPages,
+      keptPages: metrics.keptPages,
+      keepReasons: metrics.keepReasons,
+      inputBytes: metrics.bytes.json,
+      outputBytes: metrics.bytes.guarded,
+      savedBytes: metrics.bytes.saved,
+      savedFraction: metrics.bytes.savedFraction,
+      tokens: metrics.tokens,
+      conversion: metrics.conversion,
+      exactReplacements,
+      reconstructionMismatches: mismatches,
+    }
+  }
+
+  let decodeFailure = null
+  if (decodeSample !== null) {
+    const newline = decodeSample.text.indexOf('\n')
+    const label = decodeSample.text.slice(0, newline)
+    const body = decodeSample.text.slice(newline + 1)
+    const corruptMatch = body.match(/\[(\d+)\]/)
+    const corruptBody = corruptMatch
+      ? body.replace(
+          corruptMatch[0],
+          `[${Number(corruptMatch[1]) + 1}]`,
+        )
+      : `${body}\ncorrupt`
+    const corruptText = `${label}\n${corruptBody}`
+    let corruptRejected = false
+    try {
+      decodeProjectedInspection(decodeSample.kind, corruptText)
+    } catch {
+      corruptRejected = true
+    }
+    const fallbackDecision = projectInspection(
+      decodeSample.kind,
+      decodeSample.canonical,
+      decodeSample.originalText,
+      {
+        allowedColumns: decodeSample.allowedColumns,
+        codec: {
+          encode: officialToonEncode,
+          decode: () => {
+            throw new Error('simulated decode failure')
+          },
+        },
+      },
+    )
+    const fallbackText =
+      fallbackDecision.action === 'replace'
+        ? fallbackDecision.text
+        : decodeSample.originalText
+    decodeFailure = {
+      recipeId: decodeSample.recipeId,
+      kind: decodeSample.kind,
+      pageIndex: decodeSample.pageIndex,
+      simulatedFailure: 'decode-failed',
+      corruptLabeledTextRejected: corruptRejected,
+      decisionAction: fallbackDecision.action,
+      keepReason:
+        fallbackDecision.action === 'keep' ? fallbackDecision.reason : null,
+      originalJsonBytes: Buffer.byteLength(decodeSample.originalText, 'utf8'),
+      outputBytes: Buffer.byteLength(fallbackText, 'utf8'),
+      unchangedJsonByteIdentical: fallbackText === decodeSample.originalText,
+    }
+  }
+
+  const recipeList = Object.values(recipes)
+  return {
+    schemaVersion: REPORT_SCHEMA_VERSION,
+    runnerVersion: RUNNER_VERSION,
+    demo: 'toon-projection',
+    source: {
+      id: sourceId,
+      project: {
+        partCount: corpus.partCount,
+        groupCount: corpus.groupCount,
+        faceCount: corpus.faceCount,
+      },
+    },
+    adapterVersion: TOON_ADAPTER_VERSION,
+    codec: {
+      package: TOON_CODEC_PACKAGE,
+      version: TOON_CODEC_VERSION,
+      specVersion: TOON_SPEC_VERSION,
+    },
+    labels: { plain: TOON_LABEL, color: TOON_COLOR_LABEL },
+    guard: {
+      minRows: TOON_MIN_ROWS,
+      minSavedBytes: TOON_MIN_SAVED_BYTES,
+      minSavedRatio: TOON_MIN_SAVED_RATIO,
+      maxCanonicalBytes: TOON_MAX_CANONICAL_BYTES,
+      maxOriginalBytes: TOON_MAX_ORIGINAL_BYTES,
+      maxDurationMs: TOON_MAX_DURATION_MS,
+    },
+    recipes,
+    totals: recipeList.reduce(
+      (total, recipe) => ({
+        pages: total.pages + recipe.pages,
+        rows: total.rows + recipe.rows,
+        replacedPages: total.replacedPages + recipe.replacedPages,
+        keptPages: total.keptPages + recipe.keptPages,
+        inputBytes: total.inputBytes + recipe.inputBytes,
+        outputBytes: total.outputBytes + recipe.outputBytes,
+        savedBytes: total.savedBytes + recipe.savedBytes,
+        exactReplacements: total.exactReplacements + recipe.exactReplacements,
+        reconstructionMismatches:
+          total.reconstructionMismatches + recipe.reconstructionMismatches,
+      }),
+      {
+        pages: 0,
+        rows: 0,
+        replacedPages: 0,
+        keptPages: 0,
+        inputBytes: 0,
+        outputBytes: 0,
+        savedBytes: 0,
+        exactReplacements: 0,
+        reconstructionMismatches: 0,
+      },
+    ),
+    decodeFailure,
+  }
+}
+
 function parseCliArgs(argv) {
-  const options = { out: null, drill: null, tamper: false }
+  const options = { out: null, drill: null, tamper: false, toonDemo: false }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--out') {
@@ -1633,6 +2399,8 @@ function parseCliArgs(argv) {
       options.drill = arg.slice('--drill='.length)
     } else if (arg === '--tamper-fixture') {
       options.tamper = true
+    } else if (arg === '--toon-demo') {
+      options.toonDemo = true
     } else if (arg === '--help' || arg === '-h') {
       options.help = true
     } else {
@@ -1656,6 +2424,7 @@ function summarizeReportForStdout(report) {
       structuredBytes: report.observations.corpus.structuredBytes,
       envelopeBytes: report.observations.corpus.envelopeBytes,
       tokens: report.observations.corpus.tokens,
+      toon: report.observations.corpus.toon,
     },
     control:
       report.observations.control === null
@@ -1665,7 +2434,9 @@ function summarizeReportForStdout(report) {
             rows: report.observations.control.rows,
             textBytes: report.observations.control.textBytes,
             tokens: report.observations.control.tokens,
+            toon: report.observations.control.toon,
           },
+    toon: report.toon,
     drift: report.observations.drift,
     comparison: {
       pagesMatch: report.comparison.pagesMatch,
@@ -1686,6 +2457,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         'node scripts/benchmark/context-replay.mjs [--out <path>]',
         'node scripts/benchmark/context-replay.mjs --drill faces|colors|summary|... [--out <path>]',
         'node scripts/benchmark/context-replay.mjs --tamper-fixture [--out <path>]',
+        'node scripts/benchmark/context-replay.mjs --toon-demo [--out <path>]',
         `Tokenizer vocabulary path is read only from ${O200K_VOCAB_ENV}.`,
       ],
     }
@@ -1693,6 +2465,8 @@ export async function runCli(argv = process.argv.slice(2)) {
   let output
   if (options.tamper) {
     output = await demoFixtureHashRejection()
+  } else if (options.toonDemo) {
+    output = await demoToonProjection()
   } else {
     const report = await runReplayCorpus()
     output = options.drill
@@ -1705,7 +2479,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       output = { ...output, evidenceWritten: true }
     }
   }
-  if (options.out && (options.tamper || options.drill)) {
+  if (options.out && (options.tamper || options.drill || options.toonDemo)) {
     const fs = await import('node:fs')
     fs.mkdirSync(dirname(resolve(options.out)), { recursive: true })
     fs.writeFileSync(options.out, `${JSON.stringify(output, null, 2)}\n`)
