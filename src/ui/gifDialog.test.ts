@@ -10,6 +10,7 @@ import GifExportDialog, {
 } from './GifExportDialog'
 import {
   LatestGifRequest,
+  GIF_DIRECTION_OPTIONS,
   GIF_VIEWPORT_ASPECT_LONG_SIDE,
   DEFAULT_GIF_GUIDES,
   GIF_SAFE_AREA_INSET,
@@ -17,8 +18,11 @@ import {
   canSaveGifEncodedPreview,
   clampGifPreviewSample,
   describeGifCaptureError,
+  formatGifNumber,
+  formatGifSpeed,
   gifDimensionsForAspect,
   gifDurationText,
+  gifEffectiveCadenceText,
   gifEncodeCanPublish,
   gifEncodedPreviewIsCurrent,
   gifGuideGeometry,
@@ -44,7 +48,14 @@ import {
   type GifDraftSession,
 } from './gifDialogModel'
 import type { ShotCameraPose } from '../export/shotResolution'
-import { planGifExport } from '../export/gifPlan'
+import {
+  GIF_FPS_PRESETS,
+  GIF_SPEED_PRESETS,
+  gifEffectiveFps,
+  gifFrameStepForFps,
+  gifFpsForFrameStep,
+  planGifExport,
+} from '../export/gifPlan'
 
 function loopingClip(): AnimationClip {
   return {
@@ -241,6 +252,101 @@ describe('gif dialog model', () => {
     expect(rgbTupleToHex([255, 0, 128])).toBe('#ff0080')
   })
 
+  it('formats FPS/frame-step cadence, speed and effective output cadence', () => {
+    expect(GIF_FPS_PRESETS).toEqual([24, 12, 8, 6, 4, 3, 2, 1])
+    expect(gifFrameStepForFps(12)).toBe(2)
+    expect(gifFpsForFrameStep(4)).toBe(6)
+    expect(gifEffectiveFps(1, 0.25)).toBeCloseTo(6, 12)
+    expect(gifEffectiveFps(1, 2)).toBe(48)
+    expect(GIF_SPEED_PRESETS).toContain(0.25)
+    expect(GIF_SPEED_PRESETS).toContain(2)
+    expect(formatGifNumber(1.5)).toBe('1.5')
+    expect(formatGifNumber(1)).toBe('1')
+    expect(formatGifSpeed(0.25)).toBe('0.25×')
+    expect(formatGifSpeed(2)).toBe('2×')
+    expect(gifEffectiveCadenceText(1, 2)).toContain('48 fps effective')
+    expect(gifEffectiveCadenceText(4, 1)).toContain('6 fps effective')
+    expect(GIF_DIRECTION_OPTIONS.map((option) => option.value)).toEqual([
+      'forward',
+      'reverse',
+      'bounce',
+    ])
+  })
+
+  it('includes range, fps, speed and direction in settings identity', () => {
+    const base = {
+      clipId: 'clip-walk',
+      width: 512,
+      height: 512,
+      background: { kind: 'transparent' as const },
+      repeat: true,
+      frameStep: 2,
+    }
+    // Omitted new fields keep the legacy key shape.
+    expect(gifSettingsKey(base)).toBe('clip-walk|512|transparent|repeat|2')
+    expect(
+      gifSettingsKey({
+        ...base,
+        startFrame: 24,
+        endFrame: 96,
+        fps: 12,
+        speed: 0.25,
+        direction: 'reverse',
+        source: 'viewport',
+      }),
+    ).toBe(
+      'clip-walk|512|transparent|repeat|2|range:24-96|fps:12|speed:0.25|direction:reverse|source:viewport',
+    )
+    const bounce = gifSettingsKey({
+      ...base,
+      direction: 'bounce',
+      speed: 2,
+    })
+    expect(bounce).not.toBe(gifSettingsKey(base))
+    expect(bounce).toContain('speed:2')
+    expect(bounce).toContain('direction:bounce')
+  })
+
+  it('summarizes trimmed range, direction and speed-scaled effective cadence', () => {
+    const longClip: AnimationClip = {
+      id: 'clip-walk',
+      name: 'Walk Cycle',
+      endFrame: 192,
+      loop: true,
+      tracks: [],
+    }
+    const document = documentWith([longClip])
+    const plan = planGifExport(document, 'clip-walk', {
+      startFrame: 24,
+      endFrame: 96,
+      frameStep: 2,
+      fps: 12,
+      speed: 2,
+      direction: 'reverse',
+      repeat: true,
+    })
+    expect(plan.frameCount).toBe(36)
+    expect(plan.totalDelayCs).toBe(150)
+    expect(plan.effectiveFps).toBe(24)
+    expect(gifDurationText(plan)).toBe(
+      '1.50 s (36 frames at 24 fps, 24 fps effective)',
+    )
+    const summary = gifPlanSummary(plan)
+    expect(summary).toContain('frames 24–96')
+    expect(summary).toContain('reverse')
+    expect(summary).toContain('2× speed')
+    expect(summary).toContain('24 fps effective')
+
+    const bounce = planGifExport(document, 'clip-walk', {
+      startFrame: 0,
+      endFrame: 4,
+      direction: 'bounce',
+      repeat: true,
+    })
+    expect(gifPlanSummary(bounce)).toContain('ping-pong')
+    expect(gifPlanSummary(bounce)).toContain('24 fps effective')
+  })
+
   it('ignores obsolete run tokens and aborted failures', () => {
     const requests = new LatestGifRequest()
     const first = requests.begin()
@@ -412,6 +518,28 @@ describe('GifExportDialog markup', () => {
     expect(markup).toContain('data-gif-export=""')
     expect(markup).toContain('data-gif-save=""')
     expect(markup).not.toContain('data-gif-staged-warning')
+  })
+
+  it('offers range, FPS/frame-step, speed, direction and effective cadence controls', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document))
+    expect(markup).toContain('data-gif-range=""')
+    expect(markup).toContain('data-gif-start-frame=""')
+    expect(markup).toContain('data-gif-end-frame=""')
+    expect(markup).toMatch(/data-gif-start-frame=""[^>]*value="0"/)
+    expect(markup).toMatch(/data-gif-end-frame=""[^>]*value="24"/)
+    expect(markup).toContain('Every frame · 24 fps')
+    expect(markup).toContain('data-gif-effective-cadence=""')
+    expect(markup).toContain('24 fps effective')
+    expect(markup).toContain('data-gif-speed=""')
+    expect(markup).toMatch(/value="1"[^>]*selected[^>]*>1×/)
+    expect(markup).toContain('0.25×')
+    expect(markup).toContain('2×')
+    expect(markup).toContain('data-gif-direction=""')
+    expect(markup).toMatch(/value="forward"[^>]*selected[^>]*>Forward/)
+    expect(markup).toContain('Reverse')
+    expect(markup).toContain('Ping-pong')
+    expect(markup).toContain('Loop samples [start, end)')
   })
 
   it('starts play-once when the active clip does not loop', () => {

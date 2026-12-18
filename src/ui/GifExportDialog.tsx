@@ -21,14 +21,20 @@ import {
 import { encode as encodePng } from 'fast-png'
 import type { ProjectDocument } from '../editor/document'
 import {
+  DEFAULT_GIF_DIRECTION,
   DEFAULT_GIF_EXPORT_SIZE,
   DEFAULT_GIF_FRAME_STEP,
+  DEFAULT_GIF_SPEED,
   GIF_EXPORT_PRESETS,
-  GIF_FRAME_STEPS,
+  GIF_FPS_PRESETS,
+  GIF_SPEED_PRESETS,
   MAX_GIF_DIMENSION,
   MIN_GIF_DIMENSION,
+  gifFrameStepForFps,
+  gifFpsForFrameStep,
   planGifExport,
   type GifBackground,
+  type GifDirection,
   type GifExportPlan,
 } from '../export/gifPlan'
 import {
@@ -42,12 +48,15 @@ import {
 import type { ShotCameraPose } from '../export/shotResolution'
 import {
   DEFAULT_GIF_GUIDES,
+  GIF_DIRECTION_OPTIONS,
   GifDraftPreviewController,
   LatestGifRequest,
   canSaveGifEncodedPreview,
   clampGifPreviewSample,
   describeGifCaptureError,
+  formatGifSpeed,
   gifDimensionsForAspect,
+  gifEffectiveCadenceText,
   gifEncodeCanPublish,
   gifGuideGeometry,
   gifPlanSummary,
@@ -129,6 +138,10 @@ function initialRepeat(snapshot: GifExportDialogSnapshot, clipId: string): boole
   return (
     snapshot.document.clips.find((clip) => clip.id === clipId)?.loop ?? false
   )
+}
+
+function initialEndFrame(snapshot: GifExportDialogSnapshot, clipId: string): number {
+  return snapshot.document.clips.find((clip) => clip.id === clipId)?.endFrame ?? 0
 }
 
 function parseDimensionInput(value: string): number {
@@ -247,6 +260,12 @@ export default function GifExportDialog({
   const [heightText, setHeightText] = useState(String(DEFAULT_GIF_EXPORT_SIZE))
   const [customMode, setCustomMode] = useState(false)
   const [frameStep, setFrameStep] = useState<number>(DEFAULT_GIF_FRAME_STEP)
+  const [startFrameText, setStartFrameText] = useState('0')
+  const [endFrameText, setEndFrameText] = useState(() =>
+    String(initialEndFrame(snapshot, initialClipId(snapshot))),
+  )
+  const [speed, setSpeed] = useState<number>(DEFAULT_GIF_SPEED)
+  const [direction, setDirection] = useState<GifDirection>(DEFAULT_GIF_DIRECTION)
   const [backgroundKind, setBackgroundKind] = useState<'transparent' | 'solid'>(
     'transparent',
   )
@@ -298,6 +317,9 @@ export default function GifExportDialog({
   )
   const width = parseDimensionInput(widthText)
   const height = parseDimensionInput(heightText)
+  const startFrame = parseDimensionInput(startFrameText)
+  const endFrame = parseDimensionInput(endFrameText)
+  const fps = gifFpsForFrameStep(frameStep)
   const presetSelection = gifPresetSelectionValue({ width, height })
   const sizeSelection = customMode ? 'custom' : presetSelection
   const viewportAspect = viewport?.aspect
@@ -319,6 +341,11 @@ export default function GifExportDialog({
     background,
     repeat,
     frameStep,
+    startFrame,
+    endFrame,
+    fps,
+    speed,
+    direction,
     source: sourceResolution.identity,
   })
 
@@ -340,7 +367,18 @@ export default function GifExportDialog({
         plan: planGifExport(
           snapshot.document,
           clipId,
-          { width, height, background, repeat, frameStep },
+          {
+            width,
+            height,
+            background,
+            repeat,
+            frameStep,
+            fps,
+            startFrame,
+            endFrame,
+            speed,
+            direction,
+          },
           snapshot.hiddenPartIds,
         ),
         error: null,
@@ -352,7 +390,21 @@ export default function GifExportDialog({
           error instanceof Error ? error.message : 'Invalid GIF export settings.',
       }
     }
-  }, [snapshot.document, snapshot.hiddenPartIds, clipId, width, height, background, repeat, frameStep])
+  }, [
+    snapshot.document,
+    snapshot.hiddenPartIds,
+    clipId,
+    width,
+    height,
+    background,
+    repeat,
+    frameStep,
+    fps,
+    startFrame,
+    endFrame,
+    speed,
+    direction,
+  ])
 
   const captureSnapshot = useMemo<GifCaptureSnapshot | null>(() => {
     if (plan.plan === null || sourceResolution.source === null) {
@@ -382,7 +434,7 @@ export default function GifExportDialog({
   const currentPreview = gifEncodedPreviewIsCurrent(preview, settingsKey)
     ? preview
     : null
-  const sampleFrames = plan.plan?.sampleFrames ?? []
+  const sampleFrames = plan.plan?.schedule.sourceFrames ?? []
   const frameCount = sampleFrames.length
   const clampedSampleIndex = clampGifPreviewSample(
     selectedSampleIndex,
@@ -404,6 +456,7 @@ export default function GifExportDialog({
     running,
     saving,
   })
+  const effectiveCadenceText = gifEffectiveCadenceText(frameStep, speed)
 
   const clearPreview = (): void => {
     revokePreviewUrl(previewRef.current?.url ?? null)
@@ -430,6 +483,8 @@ export default function GifExportDialog({
     invalidateRun()
     setClipId(nextClipId)
     setRepeat(initialRepeat(snapshot, nextClipId))
+    setStartFrameText('0')
+    setEndFrameText(String(initialEndFrame(snapshot, nextClipId)))
   }
 
   const applyDimensions = (nextWidth: number, nextHeight: number): void => {
@@ -536,7 +591,7 @@ export default function GifExportDialog({
       settingsKey,
       width: activePlan.width,
       height: activePlan.height,
-      sampleFrames: activePlan.sampleFrames,
+      sampleFrames: activePlan.schedule.sourceFrames,
       openSession: (signal) =>
         openPreviewSession(activeSnapshot, { signal }),
     })
@@ -933,6 +988,44 @@ export default function GifExportDialog({
               <small>Defaults to the active clip</small>
             </label>
 
+            <fieldset className="turntable-presets" data-gif-range="">
+              <legend>Source range</legend>
+              <label className="turntable-field turntable-field--inline">
+                <span>Start</span>
+                <input
+                  type="number"
+                  data-gif-start-frame=""
+                  min={0}
+                  step={1}
+                  value={startFrameText}
+                  disabled={running || saving}
+                  onChange={(event) => {
+                    invalidateRun()
+                    setStartFrameText(event.target.value)
+                  }}
+                />
+              </label>
+              <label className="turntable-field turntable-field--inline">
+                <span>End</span>
+                <input
+                  type="number"
+                  data-gif-end-frame=""
+                  min={1}
+                  step={1}
+                  value={endFrameText}
+                  disabled={running || saving}
+                  onChange={(event) => {
+                    invalidateRun()
+                    setEndFrameText(event.target.value)
+                  }}
+                />
+              </label>
+              <small>
+                Loop samples [start, end); play-once appends the end pose and
+                holds it one source tick.
+              </small>
+            </fieldset>
+
             <label className="turntable-field">
               <span>View</span>
               <select
@@ -1053,7 +1146,7 @@ export default function GifExportDialog({
             </fieldset>
 
             <label className="turntable-field">
-              <span>Frame step</span>
+              <span>Frame rate / step</span>
               <select
                 data-gif-frame-step=""
                 value={frameStep}
@@ -1063,13 +1156,68 @@ export default function GifExportDialog({
                   setFrameStep(Number(event.target.value))
                 }}
               >
-                {GIF_FRAME_STEPS.map((candidate) => (
+                {GIF_FPS_PRESETS.map((fpsPreset) => {
+                  const candidate = gifFrameStepForFps(fpsPreset)
+                  return (
+                    <option key={candidate} value={candidate}>
+                      {candidate === 1
+                        ? 'Every frame'
+                        : `Every ${candidate}th frame`}{' '}
+                      · {fpsPreset} fps
+                    </option>
+                  )
+                })}
+              </select>
+              <small data-gif-effective-cadence="">
+                {effectiveCadenceText} · keeps full range duration
+              </small>
+            </label>
+
+            <label className="turntable-field">
+              <span>Speed</span>
+              <select
+                data-gif-speed=""
+                value={speed}
+                disabled={running || saving}
+                onChange={(event) => {
+                  invalidateRun()
+                  setSpeed(Number(event.target.value))
+                }}
+              >
+                {GIF_SPEED_PRESETS.map((candidate) => (
                   <option key={candidate} value={candidate}>
-                    {candidate === 1 ? 'Every frame' : `Every ${candidate}th frame`}
+                    {formatGifSpeed(candidate)}
+                    {candidate === 1 ? ' (normal)' : ''}
                   </option>
                 ))}
               </select>
-              <small>Keeps full clip duration · samples fewer frames</small>
+              <small>
+                Rational time scaling from 0.25× through 2× · duration changes,
+                sampled poses do not.
+              </small>
+            </label>
+
+            <label className="turntable-field">
+              <span>Direction</span>
+              <select
+                data-gif-direction=""
+                value={direction}
+                disabled={running || saving}
+                onChange={(event) => {
+                  invalidateRun()
+                  setDirection(event.target.value as GifDirection)
+                }}
+              >
+                {GIF_DIRECTION_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <small>
+                Reverse reverses held samples; ping-pong turns once at the far
+                endpoint without a duplicated turn frame.
+              </small>
             </label>
 
             <fieldset className="turntable-presets">

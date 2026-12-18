@@ -11,7 +11,10 @@ import type { NamedCameraRecord } from '../editor/document'
 import {
   DEFAULT_GIF_EXPORT_SIZE,
   GIF_EXPORT_PRESETS,
+  gifEffectiveFps,
+  gifFpsForFrameStep,
   type GifBackground,
+  type GifDirection,
   type GifExportPlan,
 } from '../export/gifPlan'
 import {
@@ -270,6 +273,49 @@ function gifDimensionIdentity(input: {
   return String(input.size ?? DEFAULT_GIF_EXPORT_SIZE)
 }
 
+/** Dialog direction selector choices. */
+export const GIF_DIRECTION_OPTIONS: readonly {
+  readonly value: GifDirection
+  readonly label: string
+}[] = [
+  { value: 'forward', label: 'Forward' },
+  { value: 'reverse', label: 'Reverse' },
+  { value: 'bounce', label: 'Ping-pong' },
+]
+
+/** Friendly direction label (`bounce` is shown as Ping-pong). */
+export function gifDirectionLabel(direction: GifDirection): string {
+  return direction === 'bounce'
+    ? 'ping-pong'
+    : direction
+}
+
+/** Compact numeric label for speeds/cadences (drops trailing zeros). */
+export function formatGifNumber(value: number): string {
+  if (!Number.isFinite(value)) {
+    return String(value)
+  }
+  return Number(value.toFixed(4)).toString()
+}
+
+/** Speed text, e.g. `0.25×` or `2×`. */
+export function formatGifSpeed(speed: number): string {
+  return `${formatGifNumber(speed)}×`
+}
+
+/**
+ * Effective output cadence text after speed scaling, e.g.
+ * `6 fps at 0.5× speed`, for the dialog's summary/help text.
+ */
+export function gifEffectiveCadenceText(
+  frameStep: number,
+  speed: number,
+): string {
+  const effective = gifEffectiveFps(frameStep, speed)
+  const sampling = gifFpsForFrameStep(frameStep)
+  return `${formatGifNumber(effective)} fps effective (${formatGifNumber(sampling)} fps sampled at ${formatGifSpeed(speed)})`
+}
+
 /** Stable key for the current form, used to reject stale encodings. */
 export function gifSettingsKey(input: {
   clipId: string
@@ -281,6 +327,15 @@ export function gifSettingsKey(input: {
   background: GifBackground
   repeat: boolean
   frameStep: number
+  /** Trimmed source range; omitted keeps the legacy full-clip key. */
+  startFrame?: number
+  endFrame?: number
+  /** Sampling FPS preset; omitted keeps the legacy key. */
+  fps?: number
+  /** Playback speed; omitted keeps the legacy key. */
+  speed?: number
+  /** Playback direction; omitted keeps the legacy key. */
+  direction?: GifDirection
   /** Selected shot source; omitted keeps the legacy fit-era key. */
   source?: ShotSource | string
 }): string {
@@ -295,6 +350,20 @@ export function gifSettingsKey(input: {
     input.repeat ? 'repeat' : 'once',
     input.frameStep,
   ]
+  if (input.startFrame !== undefined || input.endFrame !== undefined) {
+    parts.push(
+      `range:${input.startFrame ?? 0}-${input.endFrame ?? 'end'}`,
+    )
+  }
+  if (input.fps !== undefined) {
+    parts.push(`fps:${formatGifNumber(input.fps)}`)
+  }
+  if (input.speed !== undefined) {
+    parts.push(`speed:${formatGifNumber(input.speed)}`)
+  }
+  if (input.direction !== undefined) {
+    parts.push(`direction:${input.direction}`)
+  }
   if (input.source !== undefined) {
     parts.push(`source:${gifSourceIdentity(input.source)}`)
   }
@@ -304,15 +373,54 @@ export function gifSettingsKey(input: {
 /** Estimated duration text, e.g. `1.00 s (24 frames at 24 fps)`. */
 export function gifDurationText(plan: GifExportPlan): string {
   const frameLabel = plan.frameCount === 1 ? '1 frame' : `${plan.frameCount} frames`
-  return `${plan.durationSeconds.toFixed(2)} s (${frameLabel} at 24 fps)`
+  const cadence =
+    plan.speed !== 1
+      ? `, ${formatGifNumber(plan.effectiveFps)} fps effective`
+      : ''
+  return `${plan.durationSeconds.toFixed(2)} s (${frameLabel} at 24 fps${cadence})`
+}
+
+function ordinalSuffix(value: number): string {
+  const modulo100 = value % 100
+  if (modulo100 >= 11 && modulo100 <= 13) {
+    return 'th'
+  }
+  switch (value % 10) {
+    case 1:
+      return 'st'
+    case 2:
+      return 'nd'
+    case 3:
+      return 'rd'
+    default:
+      return 'th'
+  }
 }
 
 /** Human-readable dimensions and timing for a valid plan. */
 export function gifPlanSummary(plan: GifExportPlan): string {
   const repeatText = plan.repeat ? 'loops' : 'plays once'
   const stepText =
-    plan.frameStep > 1 ? ` · every ${plan.frameStep}th frame` : ''
-  return `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}${stepText}`
+    plan.frameStep > 1
+      ? ` · every ${plan.frameStep}${ordinalSuffix(plan.frameStep)} frame`
+      : ''
+  const trimmed =
+    plan.startFrame > 0 || plan.endFrame !== plan.clip.endFrame
+  const extras: string[] = []
+  if (trimmed) {
+    extras.push(`frames ${plan.startFrame}–${plan.endFrame}`)
+  }
+  if (plan.direction !== 'forward') {
+    extras.push(gifDirectionLabel(plan.direction))
+  }
+  if (plan.speed !== 1) {
+    extras.push(`${formatGifSpeed(plan.speed)} speed`)
+  }
+  if (trimmed || plan.direction !== 'forward' || plan.speed !== 1) {
+    extras.push(`${formatGifNumber(plan.effectiveFps)} fps effective`)
+  }
+  const extraText = extras.length > 0 ? ` · ${extras.join(' · ')}` : ''
+  return `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}${stepText}${extraText}`
 }
 
 /**

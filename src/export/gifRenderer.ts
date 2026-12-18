@@ -144,20 +144,32 @@ function paletteSampleIndices(plan: GifExportPlan): number[] {
     1,
     Math.floor(PALETTE_SAMPLE_PIXEL_BUDGET / pixelsPerFrame),
   )
+  const scheduleSamples = plan.schedule.samples
   const count = Math.min(
-    plan.sampleFrames.length,
+    scheduleSamples.length,
     MAX_PALETTE_SAMPLE_FRAMES,
     budgetFrames,
   )
   if (count <= 1) {
     return [0]
   }
-  const last = plan.sampleFrames.length - 1
+  const last = scheduleSamples.length - 1
   const indices: number[] = []
   for (let sample = 0; sample < count; sample += 1) {
     indices.push(Math.round((sample * last) / (count - 1)))
   }
   return indices
+}
+
+/** Source frame of one schedule sample shared by palette and encode passes. */
+function scheduleSourceFrame(plan: GifExportPlan, sampleIndex: number): number {
+  const sample = plan.schedule.samples[sampleIndex]
+  if (sample === undefined) {
+    throw new RangeError(
+      `GIF sample index ${sampleIndex} is out of range for ${plan.schedule.samples.length} scheduled samples.`,
+    )
+  }
+  return sample.sourceFrame
 }
 
 /** Reusable private capture session with on-demand single-frame access. */
@@ -170,7 +182,7 @@ export interface GifCaptureSession {
   readonly height: number
   /** Render one authored source frame into top-left RGBA pixels. */
   captureFrame(frame: number): Uint8Array
-  /** Render one planned sample index (from the frozen plan's `sampleFrames`). */
+  /** Render one planned sample index (from the frozen plan's sample schedule). */
   captureSample(sampleIndex: number): Uint8Array
   /** Release the private renderer, target and scene. Idempotent. */
   dispose(): void
@@ -305,9 +317,9 @@ export async function openGifCaptureSession(
       union = cached.union
     } else {
       union = new THREE.Box3()
-      for (const frame of plan.sampleFrames) {
+      for (const sample of plan.schedule.samples) {
         throwIfAborted(options.signal)
-        const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
+        const poses: PoseOverrideMap = sampleClipPose(tracks, sample.sourceFrame)
         const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
         if (bounds === null) {
           throw new Error('Cannot export a GIF without visible parts.')
@@ -354,9 +366,9 @@ export async function openGifCaptureSession(
       throw new Error('Cannot resolve the selected GIF camera.')
     }
     // Preserve the all-hidden rejection without union-fitting the scene.
-    for (const frame of plan.sampleFrames) {
+    for (const sample of plan.schedule.samples) {
       throwIfAborted(options.signal)
-      const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
+      const poses: PoseOverrideMap = sampleClipPose(tracks, sample.sourceFrame)
       const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
       if (bounds === null) {
         throw new Error('Cannot export a GIF without visible parts.')
@@ -422,7 +434,7 @@ export async function openGifCaptureSession(
     documentScene.setHiddenPartIds(hiddenPartIds)
     documentScene.sync(
       snapshot.document,
-      sampleClipPose(tracks, plan.sampleFrames[0]),
+      sampleClipPose(tracks, plan.schedule.samples[0].sourceFrame),
     )
 
     let pivotGroup: THREE.Group | null = null
@@ -515,13 +527,13 @@ export async function openGifCaptureSession(
         if (
           !Number.isSafeInteger(sampleIndex) ||
           sampleIndex < 0 ||
-          sampleIndex >= plan.sampleFrames.length
+          sampleIndex >= plan.schedule.samples.length
         ) {
           throw new RangeError(
-            `GIF sample index ${sampleIndex} is out of range for ${plan.sampleFrames.length} planned samples.`,
+            `GIF sample index ${sampleIndex} is out of range for ${plan.schedule.samples.length} planned samples.`,
           )
         }
-        return captureFrame(plan.sampleFrames[sampleIndex])
+        return captureFrame(scheduleSourceFrame(plan, sampleIndex))
       },
       dispose,
     }
@@ -574,17 +586,18 @@ export async function captureAnimationGifFrames(
 ): Promise<GifCaptureResult> {
   return withGifCaptureSession(snapshot, options, async (session) => {
     const { plan } = snapshot
-    const total = plan.sampleFrames.length
+    const total = plan.schedule.samples.length
     const frames: GifCapturedFrame[] = []
 
     for (let index = 0; index < total; index += 1) {
       throwIfAborted(options.signal)
+      const sourceFrame = scheduleSourceFrame(plan, index)
 
       frames.push({
-        frame: plan.sampleFrames[index],
+        frame: sourceFrame,
         width: plan.width,
         height: plan.height,
-        rgba: session.captureFrame(plan.sampleFrames[index]),
+        rgba: session.captureFrame(sourceFrame),
       })
       options.onProgress?.({
         stage: 'capture',
@@ -616,13 +629,13 @@ export async function exportAnimationGif(
 ): Promise<Uint8Array> {
   return withGifCaptureSession(snapshot, options, async (session) => {
     const { plan } = snapshot
-    const total = plan.sampleFrames.length
+    const total = plan.schedule.samples.length
 
     const paletteSamples: GifRgbaFrame[] = []
     for (const sampleIndex of paletteSampleIndices(plan)) {
       throwIfAborted(options.signal)
       paletteSamples.push({
-        rgba: session.captureFrame(plan.sampleFrames[sampleIndex]),
+        rgba: session.captureFrame(scheduleSourceFrame(plan, sampleIndex)),
         width: plan.width,
         height: plan.height,
         delayCs: plan.delaysCs[sampleIndex],
@@ -646,7 +659,7 @@ export async function exportAnimationGif(
     for (let index = 0; index < total; index += 1) {
       throwIfAborted(options.signal)
 
-      const rgba = session.captureFrame(plan.sampleFrames[index])
+      const rgba = session.captureFrame(scheduleSourceFrame(plan, index))
       options.onProgress?.({ stage: 'capture', completed: index + 1, total })
 
       throwIfAborted(options.signal)

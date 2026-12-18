@@ -700,6 +700,64 @@ function referenceFixedCameraMatrices(
   }
 }
 
+function gifFrameDelays(bytes: Uint8Array): number[] {
+  let offset = 6
+  const packed = bytes[offset + 4]
+  offset += 7
+  if ((packed & 0x80) !== 0) {
+    offset += 3 * (2 << (packed & 0x07))
+  }
+  const skipSubBlocks = (): void => {
+    for (;;) {
+      const size = bytes[offset]
+      offset += 1
+      if (size === 0) {
+        return
+      }
+      offset += size
+    }
+  }
+  const delays: number[] = []
+  let pendingDelay = 0
+  for (;;) {
+    const marker = bytes[offset]
+    offset += 1
+    if (marker === 0x3b) {
+      return delays
+    }
+    if (marker === 0x21) {
+      const label = bytes[offset]
+      offset += 1
+      if (label === 0xf9) {
+        const size = bytes[offset]
+        offset += 1
+        if (size !== 4) {
+          throw new Error('unexpected graphic control extension size')
+        }
+        pendingDelay = bytes[offset + 1] | (bytes[offset + 2] << 8)
+        offset += size
+        offset += 1
+      } else {
+        skipSubBlocks()
+      }
+      continue
+    }
+    if (marker === 0x2c) {
+      const imagePacked = bytes[offset + 8]
+      offset += 9
+      if ((imagePacked & 0x80) !== 0) {
+        offset += 3 * (2 << (imagePacked & 0x07))
+      }
+      offset += 1
+      skipSubBlocks()
+      delays.push(pendingDelay)
+      pendingDelay = 0
+      continue
+    }
+    throw new Error(`unexpected GIF marker ${marker}`)
+  }
+}
+
 function snapshotWithSource(
   document: ProjectDocument,
   clip: AnimationClip,
@@ -1228,15 +1286,34 @@ describe('reusable GIF capture sessions and draft preview', () => {
       { width: 54, height: 96 },
       hidden,
     )
+    const selectedFrames = [0, 96, 191] as const
     const plan = {
       ...basePlan,
-      sampleFrames: [0, 96, 191] as readonly number[],
+      sampleFrames: selectedFrames,
+      holdsTicks: [1, 1, 1] as readonly number[],
       delaysCs: [1, 1, 1] as readonly number[],
       frameCount: 3,
       totalDelayCs: 3,
       durationSeconds: 0.03,
       pixelFrames: 3 * 54 * 96,
       estimatedRgbaBytes: 3 * 54 * 96 * 4,
+      schedule: {
+        ...basePlan.schedule,
+        samples: selectedFrames.map((sourceFrame, index) => ({
+          sourceFrame,
+          startTicks: index,
+          holdTicks: 1,
+          startSeconds: index / 24,
+          durationSeconds: 1 / 24,
+        })),
+        sourceFrames: selectedFrames,
+        holdsTicks: [1, 1, 1],
+        clock: {
+          ...basePlan.schedule.clock,
+          totalTicks: 3,
+          durationSeconds: 3 / 24,
+        },
+      },
     }
     const snapshot: GifCaptureSnapshot = {
       ...snapshotFor(longDocument, longClip, hidden),
@@ -1313,6 +1390,91 @@ describe('reusable GIF capture sessions and draft preview', () => {
     // Live document/editor camera are untouched by draft and encode captures.
     expect(JSON.stringify(longDocument)).toBe(docBefore)
     expect(rig.getShotCameraState()).toEqual(rigBefore)
+  })
+
+  it('captures bounce schedules and encodes reverse/speed via both schedule passes', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const tracks = resolveClipTracks(document, clip)
+    const door = document.parts.find((part) => part.id === 'part-door')!
+
+    // Bounce 0–4: captureAnimationGifFrames follows the schedule in order.
+    const bouncePlan = planGifExport(
+      document,
+      clip.id,
+      {
+        width: 16,
+        height: 16,
+        startFrame: 0,
+        endFrame: 4,
+        frameStep: 1,
+        direction: 'bounce',
+        repeat: true,
+      },
+      hidden,
+    )
+    expect(bouncePlan.sampleFrames).toEqual([0, 1, 2, 3, 4, 3, 2, 1])
+    const bounceFake = new FakeRenderer()
+    const bounceResult = await captureAnimationGifFrames(
+      { ...snapshotFor(document, clip, hidden), plan: bouncePlan },
+      { rendererFactory: () => bounceFake as unknown as THREE.WebGLRenderer },
+    )
+    expect(bounceResult.frames.map((frame) => frame.frame)).toEqual([
+      0, 1, 2, 3, 4, 3, 2, 1,
+    ])
+    bounceResult.frames.forEach((frame, index) => {
+      const expected = createPartWorldMatrix(
+        door,
+        document,
+        sampleClipPose(tracks, frame.frame),
+      )
+      expect(bounceFake.localMatricesByFrame[index].get('part-door')).toEqual([
+        ...expected.elements,
+      ])
+    })
+
+    // Reverse + trim + 2× speed: palette sampling and encode passes both walk
+    // the sample schedule (source frames 5, 3, 1) with quantized delays.
+    const reversePlan = planGifExport(
+      document,
+      clip.id,
+      {
+        width: 16,
+        height: 16,
+        startFrame: 1,
+        endFrame: 7,
+        frameStep: 2,
+        speed: 2,
+        direction: 'reverse',
+        repeat: true,
+      },
+      hidden,
+    )
+    expect(reversePlan.sampleFrames).toEqual([5, 3, 1])
+    expect(reversePlan.delaysCs).toEqual([4, 4, 5])
+    expect(reversePlan.totalDelayCs).toBe(13)
+    const reverseFake = new FakeRenderer()
+    const bytes = await exportAnimationGif(
+      { ...snapshotFor(document, clip, hidden), plan: reversePlan },
+      { rendererFactory: () => reverseFake as unknown as THREE.WebGLRenderer },
+    )
+    expect(String.fromCharCode(...bytes.subarray(0, 6))).toBe('GIF89a')
+    expect(gifFrameDelays(bytes)).toEqual([4, 4, 5])
+    // 3 palette samples + 3 encoded frames, each pass in schedule order.
+    expect(reverseFake.localMatricesByFrame).toHaveLength(6)
+    const schedule = [5, 3, 1, 5, 3, 1]
+    schedule.forEach((sourceFrame, index) => {
+      const expected = createPartWorldMatrix(
+        door,
+        document,
+        sampleClipPose(tracks, sourceFrame),
+      )
+      expect(reverseFake.localMatricesByFrame[index].get('part-door')).toEqual([
+        ...expected.elements,
+      ])
+    })
+    expect(reverseFake.disposeCalls).toBe(1)
   })
 
   it('caches the legacy Fit union per plan across preview and encode sessions', async () => {

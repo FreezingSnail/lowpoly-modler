@@ -11,14 +11,24 @@ import {
   DEFAULT_GIF_FRAME_STEP,
   GIF_EXPORT_PRESETS,
   GIF_EXPORT_SIZES,
+  GIF_FPS_PRESETS,
   GIF_FRAME_STEPS,
+  GIF_SPEED_PRESETS,
   MAX_GIF_DIMENSION,
   MAX_GIF_PIXELS_PER_FRAME,
   gifDelaySchedule,
+  gifEffectiveFps,
   gifExportFileName,
+  gifFrameStepForFps,
+  gifFpsForFrameStep,
   gifSampleDelays,
   gifSampleFrames,
+  gifSampleSchedule,
+  gifScheduleDelays,
+  normalizeGifCadence,
   normalizeGifDimensions,
+  normalizeGifRange,
+  normalizeGifSpeed,
   planGifExport,
 } from './gifPlan'
 
@@ -471,5 +481,314 @@ describe('planGifExport', () => {
     planGifExport(document, 'clip-walk')
     expect(JSON.stringify(document.parts[0].position)).toBe(before)
     void createIdentityTransform
+  })
+})
+
+describe('gif cadence, range, speed and direction schedule', () => {
+  it('maps supported FPS presets to divisors of 24 and equivalent frame steps', () => {
+    expect(GIF_FPS_PRESETS).toEqual([24, 12, 8, 6, 4, 3, 2, 1])
+    expect(GIF_FPS_PRESETS.map((fps) => gifFrameStepForFps(fps))).toEqual([
+      1, 2, 3, 4, 6, 8, 12, 24,
+    ])
+    for (const step of GIF_FRAME_STEPS) {
+      expect(gifFrameStepForFps(gifFpsForFrameStep(step))).toBe(step)
+    }
+    expect(normalizeGifCadence({})).toEqual({ frameStep: 1, fps: 24 })
+    expect(normalizeGifCadence({ fps: 12 })).toEqual({ frameStep: 2, fps: 12 })
+    expect(normalizeGifCadence({ frameStep: 4 })).toEqual({
+      frameStep: 4,
+      fps: 6,
+    })
+    expect(normalizeGifCadence({ fps: 12, frameStep: 2 })).toEqual({
+      frameStep: 2,
+      fps: 12,
+    })
+    expect(() => normalizeGifCadence({ fps: 5 })).toThrow(/divisors of 24/)
+    expect(() => normalizeGifCadence({ fps: 12, frameStep: 3 })).toThrow(
+      /conflict/,
+    )
+    expect(() => gifFrameStepForFps(0)).toThrow(/divisors of 24/)
+    expect(() => gifFpsForFrameStep(0)).toThrow(/positive integer/)
+    expect(gifEffectiveFps(1, 0.25)).toBeCloseTo(6, 12)
+    expect(gifEffectiveFps(1, 2)).toBe(48)
+    expect(gifEffectiveFps(2, 2)).toBe(24)
+  })
+
+  it('plans FPS presets through the same schedule as frame steps', () => {
+    const document = documentWith([clip()])
+    const byFps = planGifExport(document, 'clip-walk', { fps: 12 })
+    const byStep = planGifExport(document, 'clip-walk', { frameStep: 2 })
+    expect(byFps.fps).toBe(12)
+    expect(byFps.frameStep).toBe(2)
+    expect(byFps.sampleFrames).toEqual(byStep.sampleFrames)
+    expect(byFps.delaysCs).toEqual(byStep.delaysCs)
+    expect(byFps.totalDelayCs).toBe(100)
+    expect(byFps.effectiveFps).toBe(12)
+    expect(() =>
+      planGifExport(document, 'clip-walk', { fps: 12, frameStep: 3 }),
+    ).toThrow(/conflict/)
+  })
+
+  it('normalizes and rejects invalid trimmed ranges', () => {
+    const document = documentWith([clip({ endFrame: 24 })])
+    expect(normalizeGifRange(document.clips[0])).toEqual({
+      startFrame: 0,
+      endFrame: 24,
+    })
+    expect(
+      normalizeGifRange(document.clips[0], { startFrame: 4, endFrame: 12 }),
+    ).toEqual({ startFrame: 4, endFrame: 12 })
+    for (const settings of [
+      { startFrame: -1, endFrame: 12 },
+      { startFrame: 12, endFrame: 12 },
+      { startFrame: 13, endFrame: 12 },
+      { startFrame: 0, endFrame: 25 },
+      { startFrame: 1.5, endFrame: 12 },
+      { startFrame: 0, endFrame: 2.5 },
+      { startFrame: Number.NaN, endFrame: 12 },
+      { startFrame: 0, endFrame: Number.NaN },
+    ]) {
+      expect(() => planGifExport(document, 'clip-walk', settings)).toThrow(
+        /range/,
+      )
+    }
+  })
+
+  it('keeps forward holds per uneven source interval and appends one-shot end', () => {
+    const document = documentWith([clip({ endFrame: 24 })])
+    const repeat = planGifExport(document, 'clip-walk', {
+      startFrame: 2,
+      endFrame: 16,
+      frameStep: 5,
+      repeat: true,
+    })
+    expect(repeat.sampleFrames).toEqual([2, 7, 12])
+    expect(repeat.holdsTicks).toEqual([5, 5, 4])
+    expect(repeat.schedule.samples.map((sample) => sample.startTicks)).toEqual([
+      0, 5, 10,
+    ])
+    expect(repeat.schedule.clock.totalTicks).toBe(14)
+    expect(repeat.schedule.clock.durationSeconds).toBeCloseTo(14 / 24, 12)
+    expect(repeat.delaysCs).toEqual([21, 21, 16])
+    expect(repeat.totalDelayCs).toBe(58)
+
+    const once = planGifExport(document, 'clip-walk', {
+      startFrame: 2,
+      endFrame: 16,
+      frameStep: 5,
+      repeat: false,
+    })
+    expect(once.sampleFrames).toEqual([2, 7, 12, 16])
+    expect(once.holdsTicks).toEqual([5, 5, 4, 1])
+    expect(once.schedule.clock.totalTicks).toBe(15)
+    expect(once.delaysCs.reduce((sum, delay) => sum + delay, 0)).toBe(63)
+  })
+
+  it('reverses ordered samples with their holds while presentation time rises', () => {
+    const document = documentWith([clip({ endFrame: 25 })])
+    const plan = planGifExport(document, 'clip-walk', {
+      endFrame: 25,
+      frameStep: 8,
+      direction: 'reverse',
+      repeat: true,
+    })
+    expect(plan.sampleFrames).toEqual([24, 16, 8, 0])
+    expect(plan.holdsTicks).toEqual([1, 8, 8, 8])
+    expect(plan.schedule.samples.map((sample) => sample.startTicks)).toEqual([
+      0, 1, 9, 17,
+    ])
+    expect(plan.schedule.clock.totalTicks).toBe(25)
+    expect(plan.delaysCs).toEqual([4, 34, 33, 33])
+    expect(plan.totalDelayCs).toBe(104)
+
+    const once = planGifExport(document, 'clip-walk', {
+      endFrame: 25,
+      frameStep: 8,
+      direction: 'reverse',
+      repeat: false,
+    })
+    expect(once.sampleFrames).toEqual([25, 24, 16, 8, 0])
+    expect(once.holdsTicks).toEqual([1, 1, 8, 8, 8])
+    expect(once.schedule.clock.totalTicks).toBe(26)
+    expect(once.totalDelayCs).toBe(108)
+  })
+
+  it('walks a repeating 0–4 bounce without doubled turn frames over eight ticks', () => {
+    const document = documentWith([clip({ endFrame: 4, loop: true, tracks: [] })])
+    const plan = planGifExport(document, 'clip-walk', {
+      startFrame: 0,
+      endFrame: 4,
+      frameStep: 1,
+      direction: 'bounce',
+      repeat: true,
+    })
+    expect(plan.sampleFrames).toEqual([0, 1, 2, 3, 4, 3, 2, 1])
+    expect(plan.holdsTicks).toEqual([1, 1, 1, 1, 1, 1, 1, 1])
+    expect(plan.schedule.clock.totalTicks).toBe(8)
+    expect(plan.schedule.clock.durationSeconds).toBeCloseTo(8 / 24, 12)
+    expect(plan.delaysCs).toEqual([4, 4, 5, 4, 4, 4, 4, 4])
+    expect(plan.totalDelayCs).toBe(33)
+    // No adjacent duplicate turns; the turn endpoint appears once.
+    for (let index = 1; index < plan.sampleFrames.length; index += 1) {
+      expect(plan.sampleFrames[index]).not.toBe(plan.sampleFrames[index - 1])
+    }
+    expect(plan.sampleFrames.filter((frame) => frame === 4)).toHaveLength(1)
+    expect(plan.sampleFrames.filter((frame) => frame === 0)).toHaveLength(1)
+
+    const once = planGifExport(document, 'clip-walk', {
+      startFrame: 0,
+      endFrame: 4,
+      frameStep: 1,
+      direction: 'bounce',
+      repeat: false,
+    })
+    expect(once.sampleFrames).toEqual([0, 1, 2, 3, 4, 3, 2, 1, 0])
+    expect(once.holdsTicks).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1])
+    expect(once.schedule.clock.totalTicks).toBe(9)
+    expect(once.totalDelayCs).toBe(38)
+  })
+
+  it('bounces two poses with no duplicate adjacent turnaround frames', () => {
+    const document = documentWith([clip({ endFrame: 2, loop: true, tracks: [] })])
+    const plan = planGifExport(document, 'clip-walk', {
+      startFrame: 0,
+      endFrame: 1,
+      frameStep: 1,
+      direction: 'bounce',
+      repeat: true,
+    })
+    expect(plan.sampleFrames).toEqual([0, 1])
+    expect(plan.holdsTicks).toEqual([1, 1])
+    expect(plan.schedule.clock.totalTicks).toBe(2)
+
+    const once = planGifExport(document, 'clip-walk', {
+      startFrame: 0,
+      endFrame: 1,
+      frameStep: 1,
+      direction: 'bounce',
+      repeat: false,
+    })
+    expect(once.sampleFrames).toEqual([0, 1, 0])
+    expect(once.holdsTicks).toEqual([1, 1, 1])
+    expect(once.schedule.clock.totalTicks).toBe(3)
+
+    const uneven = planGifExport(document, 'clip-walk', {
+      startFrame: 0,
+      endFrame: 2,
+      frameStep: 2,
+      direction: 'bounce',
+      repeat: true,
+    })
+    expect(uneven.sampleFrames).toEqual([0, 2])
+    expect(uneven.holdsTicks).toEqual([2, 2])
+    expect(uneven.schedule.clock.totalTicks).toBe(4)
+  })
+
+  it('scales presentation time rationally at 0.25× and 2× independent of step', () => {
+    const document = documentWith([clip({ endFrame: 24, loop: true })])
+    const quarter = planGifExport(document, 'clip-walk', {
+      speed: 0.25,
+      frameStep: 1,
+    })
+    expect(quarter.speed).toBeCloseTo(0.25, 12)
+    expect(quarter.schedule.clock.speedNumerator).toBe(1)
+    expect(quarter.schedule.clock.speedDenominator).toBe(4)
+    expect(quarter.schedule.clock.ticksPerSecond).toBeCloseTo(6, 12)
+    expect(quarter.schedule.clock.durationSeconds).toBeCloseTo(4, 12)
+    expect(quarter.durationSeconds).toBe(4)
+    expect(quarter.totalDelayCs).toBe(400)
+    expect(quarter.delaysCs).toHaveLength(24)
+    expect(quarter.effectiveFps).toBeCloseTo(6, 12)
+    expect(quarter.delaysCs.reduce((sum, delay) => sum + delay, 0)).toBe(400)
+
+    const double = planGifExport(document, 'clip-walk', {
+      speed: 2,
+      frameStep: 1,
+    })
+    expect(double.schedule.clock.speedNumerator).toBe(2)
+    expect(double.schedule.clock.speedDenominator).toBe(1)
+    expect(double.schedule.clock.durationSeconds).toBeCloseTo(0.5, 12)
+    expect(double.durationSeconds).toBe(0.5)
+    expect(double.totalDelayCs).toBe(50)
+    expect(double.delaysCs).toHaveLength(24)
+    expect(double.effectiveFps).toBe(48)
+    expect(new Set(double.delaysCs)).toEqual(new Set([2, 3]))
+    expect(double.delaysCs.reduce((sum, delay) => sum + delay, 0)).toBe(50)
+
+    const quarterStepped = planGifExport(document, 'clip-walk', {
+      speed: 0.25,
+      frameStep: 2,
+    })
+    const doubleStepped = planGifExport(document, 'clip-walk', {
+      speed: 2,
+      frameStep: 2,
+    })
+    expect(quarterStepped.frameCount).toBe(12)
+    expect(quarterStepped.totalDelayCs).toBe(quarter.totalDelayCs)
+    expect(quarterStepped.durationSeconds).toBe(quarter.durationSeconds)
+    expect(doubleStepped.frameCount).toBe(12)
+    expect(doubleStepped.totalDelayCs).toBe(double.totalDelayCs)
+    expect(doubleStepped.durationSeconds).toBe(double.durationSeconds)
+
+    expect(() => normalizeGifSpeed(0.2)).toThrow(/speed/)
+    expect(() => normalizeGifSpeed(2.5)).toThrow(/speed/)
+    expect(() => normalizeGifSpeed(Number.NaN)).toThrow(/speed/)
+    expect(() => normalizeGifSpeed(0)).toThrow(/speed/)
+  })
+
+  it('rejects unrepresentable or overflowing delays explicitly', () => {
+    const tooFast = {
+      samples: [
+        {
+          sourceFrame: 0,
+          startTicks: 0,
+          holdTicks: 1,
+          startSeconds: 0,
+          durationSeconds: 0,
+        },
+      ],
+      clock: {
+        sourceTicksPerSecond: 24,
+        speedNumerator: 1000,
+        speedDenominator: 1,
+        speed: 1000,
+        ticksPerSecond: 24000,
+        totalTicks: 1,
+        durationSeconds: 1 / 24000,
+      },
+    }
+    expect(() => gifScheduleDelays(tooFast)).toThrow(/unrepresentable/)
+
+    const document = documentWith([clip({ endFrame: 400_000, loop: true })])
+    expect(() =>
+      planGifExport(document, 'clip-walk', {
+        startFrame: 0,
+        endFrame: 400_000,
+        frameStep: 200_000,
+        speed: 0.25,
+      }),
+    ).toThrow(/exceeds the 65535 cs GIF limit/)
+  })
+
+  it('exposes a format-neutral schedule matching legacy full-clip timing', () => {
+    const document = documentWith([clip()])
+    const schedule = gifSampleSchedule(document.clips[0], { repeat: true })
+    expect(schedule.sourceFrames).toEqual(gifSampleFrames(clip(), true))
+    expect(schedule.holdsTicks).toEqual(new Array(24).fill(1))
+    expect(schedule.samples[0]).toMatchObject({
+      sourceFrame: 0,
+      startTicks: 0,
+      holdTicks: 1,
+    })
+    expect(schedule.clock.sourceTicksPerSecond).toBe(24)
+    expect(schedule.clock.durationSeconds).toBeCloseTo(1, 12)
+    expect(new Set(GIF_SPEED_PRESETS)).toEqual(
+      new Set([0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]),
+    )
+    for (let index = 1; index < schedule.samples.length; index += 1) {
+      expect(schedule.samples[index].startTicks).toBeGreaterThan(
+        schedule.samples[index - 1].startTicks,
+      )
+    }
   })
 })

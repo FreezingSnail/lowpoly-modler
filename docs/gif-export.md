@@ -54,6 +54,53 @@ rectangular cell. Capture buffers, render target size, logical lighting height,
 grain, palette sampling and the GIF logical screen and per-frame image
 descriptors all carry the chosen width and height.
 
+## Output schedule: range, rate, speed and direction
+
+The planner separates monotone presentation time from authored source frame
+indices, so reverse and ping-pong playback can still be encoded with ascending
+timestamps. `gifSampleSchedule` produces a format-neutral schedule of
+`{ sourceFrame, startTicks, holdTicks, startSeconds, durationSeconds }`
+samples plus a rational presentation clock (source ticks per second, exact
+speed rational, total ticks, exact duration). Codec adapters quantize the
+cumulative boundaries in their own time base.
+
+- **Range** — Start and End trim the source range and must satisfy
+  `0 ≤ start < end ≤ clip.endFrame` as integers. Legacy callers that omit the
+  range keep the full clip `[0, clip.endFrame)`.
+- **FPS presets and frame steps** — Supported FPS presets are the divisors of
+  the 24 fps source: `24, 12, 8, 6, 4, 3, 2, 1`. Each maps to an equivalent
+  frame step (`24 / fps`: `1, 2, 3, 4, 6, 8, 12, 24`). Legacy `frameStep`
+  inputs keep working; supplying both requires agreement. A step of N samples
+  every Nth authored frame and holds each sample for N source intervals, so
+  range duration is independent of step. The dialog shows the **effective
+  output cadence after speed scaling** (`fps × speed`).
+- **Speed** — Positive rational presets from `0.25×` through `2×` scale
+  presentation time without changing sampled poses. `2×` halves duration and
+  doubles effective cadence; `0.25×` quadruples duration and quarters cadence.
+  Timing uses exact rational arithmetic, not accumulated floating point.
+- **Forward endpoints** — Repeating output samples `[start, end)` and never
+  duplicates the loop boundary. Play-once output appends `end` even when the
+  step does not land on it and holds the terminal pose for one source tick.
+- **Reverse** — Reverses the ordered forward samples together with their
+  holds, so source frames decrease while presentation time stays ascending.
+- **Ping-pong (bounce)** — Walks to the inclusive far endpoint then back
+  without adjacent duplicate turn frames. Repeating output omits the duplicate
+  return start; play-once keeps the terminal start and holds it one source
+  tick. Each leg's holds come from its traveled source intervals. For range
+  `0–4` at step 1 the repeating bounce is `0,1,2,3,4,3,2,1` over eight ticks.
+- **Delays** — Holds are built before speed scaling. Cumulative elapsed
+  boundaries are quantized as `round(elapsedTicks * 100 / (24 * speed))` and
+  each delay is the subtraction of consecutive boundaries, so totals do not
+  drift. A zero/negative delay or one beyond the 16-bit GIF limit is rejected
+  explicitly instead of clamped; duration never depends on the frame step.
+
+The range, FPS/frame-step cadence, speed and direction are part of the dialog
+settings key and plan summary; encoding and draft preview both consume the
+same saved sample schedule (`sampleFrames`, `holdsTicks`, `delaysCs`). Both
+the palette-sampling pass and the encode pass walk the scheduled source
+frames in order. Legacy full-clip defaults (0..end, step 1, forward, 1×)
+produce the existing timing and summary text.
+
 ## Clean scrub preview and framing guides
 
 Before encoding, the dialog shows a clean draft of the composition from the
@@ -100,6 +147,10 @@ The displayed encoded preview URL and the saved file are the same bytes.
 - The scrub preview shows one planned source frame per request; smooth
   playback caps and larger interactive monitors are not part of this
   increment.
+- Range, rate, speed and direction affect GIF output timing only; they never
+  rewrite authored clip keys or the live playhead. Trimmed/reversed/ping-pong
+  schedules capture each scheduled sample (including repeated source poses
+  during a bounce) so palette and encode passes stay consistent.
 - Packaged desktop save flows use the existing native file chooser; browser
   builds download the encoded GIF. The displayed preview bytes and saved bytes
   are the same encoded payload.

@@ -2,23 +2,28 @@
  * Pure planner for animated-GIF clip export.
  *
  * The planner freezes every decision that does not need pixels: which clip is
- * eligible, which authored integer frames are sampled at `ANIMATION_FPS`, the
- * GIF centisecond delay schedule, repeat metadata, the download filename and
- * per-frame sanity limits. The capture renderer and the encoder consume only a
- * validated plan, so missing/invalid clips, empty or all-hidden scenes,
- * invalid settings fail before any renderer resource is allocated. Long clips
- * are not refused; the renderer streams capture and encoding so total pixel
- * count only affects duration, not resident memory. An optional frame step
- * samples every Nth authored frame but holds each sample for N frame
- * intervals, so export cost drops while duration still matches the clip.
+ * eligible, which authored integer frames are sampled at `ANIMATION_FPS`,
+ * holds per source interval, the GIF centisecond delay schedule after speed
+ * scaling, repeat metadata, the download filename and per-frame sanity
+ * limits. The capture renderer and the encoder consume only a validated plan,
+ * so missing/invalid clips, empty or all-hidden scenes, invalid settings fail
+ * before any renderer resource is allocated. Long clips are not refused; the
+ * renderer streams capture and encoding so total pixel count only affects
+ * duration, not resident memory. An optional frame step samples every Nth
+ * authored frame but holds each sample for N frame intervals, so export cost
+ * drops while duration still matches the clip.
  *
- * Timing contract (from the feature design): repeating output samples frames
- * `0..endFrame-1` (the loop boundary is not duplicated); play-once output
- * samples `0..endFrame`, holding the terminal pose for one frame interval.
- * Cumulative frame boundaries are quantized to GIF centiseconds and each
- * per-frame delay is derived by subtraction, so 24 fps distributes 4/5 cs
- * delays with no cumulative drift (24 frames total exactly 100 cs = 1.00 s).
- * Keys are never rewritten and an open loop seam is never repaired.
+ * Timing contract (from the feature design): repeating forward output samples
+ * `[startFrame, endFrame)` (the loop boundary is not duplicated); play-once
+ * output appends `endFrame` even on an uneven step and holds it for one source
+ * tick. Reverse reverses ordered samples with their holds. Ping-pong walks to
+ * the inclusive far endpoint then back without adjacent duplicate turns; on
+ * repeat the duplicate return start is omitted. Holds are built from traveled
+ * source intervals before cumulative presentation boundaries are quantized to
+ * GIF centiseconds after rational speed scaling. Each per-frame delay is
+ * derived by subtraction, so 24 fps distributes 4/5 cs delays with no
+ * cumulative drift (24 frames total exactly 100 cs = 1.00 s). Keys are never
+ * rewritten and an open loop seam is never repaired.
  */
 
 import type { AnimationClip } from '../editor/animationTypes'
@@ -68,8 +73,36 @@ export const GIF_EXPORT_PRESETS: readonly GifExportPreset[] = [
 export const GIF_FRAME_STEPS = [1, 2, 3, 4, 6, 8, 12, 24] as const
 export type GifFrameStep = (typeof GIF_FRAME_STEPS)[number]
 
+/**
+ * Supported sampling FPS presets, expressed as divisors of the authored 24
+ * fps source. Each maps to an equivalent frame step (`24 / fps`).
+ */
+export const GIF_FPS_PRESETS = [24, 12, 8, 6, 4, 3, 2, 1] as const
+export type GifFpsPreset = (typeof GIF_FPS_PRESETS)[number]
+
 /** Default sampling step: capture every authored frame. */
 export const DEFAULT_GIF_FRAME_STEP = 1
+
+/** Playback direction over the (trimmed) source range. */
+export type GifDirection = 'forward' | 'reverse' | 'bounce'
+
+/** Default direction: authored order. */
+export const DEFAULT_GIF_DIRECTION: GifDirection = 'forward'
+
+/**
+ * Positive rational speed presets from 0.25× through 2×. Speed scales output
+ * time: 2× halves the duration and doubles the effective output cadence.
+ */
+export const GIF_SPEED_PRESETS = [
+  0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2,
+] as const
+
+/** Default playback speed (1×). */
+export const DEFAULT_GIF_SPEED = 1
+
+/** Inclusive speed bounds, in output durations per source duration. */
+export const MIN_GIF_SPEED = 0.25
+export const MAX_GIF_SPEED = 2
 
 /**
  * Per-frame sanity bound only: no offered export size exceeds this, so it can
@@ -103,6 +136,75 @@ export interface GifExportSettingsInput {
    * frame count and export time drop. Defaults to 1 (every frame).
    */
   readonly frameStep?: number
+  /**
+   * Supported sampling FPS preset (a divisor of 24). Maps to an equivalent
+   * frame step; supplying both `fps` and `frameStep` requires agreement.
+   */
+  readonly fps?: number
+  /** Trimmed source range `[startFrame, endFrame)`. Defaults to the clip. */
+  readonly startFrame?: number
+  /** Exclusive loop endpoint / inclusive one-shot endpoint. Defaults to clip end. */
+  readonly endFrame?: number
+  /** Positive rational speed from 0.25× through 2×. Defaults to 1×. */
+  readonly speed?: number
+  /** Forward, reverse or ping-pong traversal. Defaults to forward. */
+  readonly direction?: GifDirection
+}
+
+/** One format-neutral scheduled sample on a monotone presentation clock. */
+export interface GifScheduleSample {
+  /** Authored source frame shown at this sample. */
+  readonly sourceFrame: number
+  /** Monotone presentation start in source ticks. */
+  readonly startTicks: number
+  /** Held duration in source ticks before the next sample. */
+  readonly holdTicks: number
+  /** Presentation start in output seconds after speed scaling. */
+  readonly startSeconds: number
+  /** Displayed duration in output seconds after speed scaling. */
+  readonly durationSeconds: number
+}
+
+/** Rational presentation clock shared with future codecs. */
+export interface GifPresentationClock {
+  /** Authored source ticks per source second (24 at the clip frame rate). */
+  readonly sourceTicksPerSecond: number
+  /** Output speed as an exact reduced rational. */
+  readonly speedNumerator: number
+  readonly speedDenominator: number
+  /** Numeric speed value. */
+  readonly speed: number
+  /**
+   * Presentation ticks (source ticks) per real output second at this speed:
+   * `sourceTicksPerSecond * speed`.
+   */
+  readonly ticksPerSecond: number
+  /** Total source ticks in the schedule. */
+  readonly totalTicks: number
+  /** Exact output duration in seconds (before GIF centisecond quantization). */
+  readonly durationSeconds: number
+}
+
+/**
+ * Format-neutral sample schedule: authored source frames, per-sample holds,
+ * monotone presentation time and the rational output clock. Codec adapters
+ * quantize the cumulative boundaries in their own time base (GIF uses
+ * centiseconds) instead of deriving timing from ascending source indices.
+ */
+export interface GifSampleSchedule {
+  readonly samples: readonly GifScheduleSample[]
+  readonly sourceFrames: readonly number[]
+  readonly holdsTicks: readonly number[]
+  readonly clock: GifPresentationClock
+  readonly direction: GifDirection
+  readonly repeat: boolean
+  readonly startFrame: number
+  readonly endFrame: number
+  readonly frameStep: number
+  /** Sampling cadence before speed scaling (`24 / frameStep`). */
+  readonly sampledFps: number
+  /** Effective output cadence after speed scaling (`sampledFps * speed`). */
+  readonly effectiveFps: number
 }
 
 /** A fully validated export ready for capture. */
@@ -115,7 +217,21 @@ export interface GifExportPlan {
   readonly background: GifBackground
   /** Sampling step; sampled frames are held for this many frame intervals. */
   readonly frameStep: number
-  /** Authored integer frames to sample, in order. */
+  /** Sampling cadence before speed scaling (`24 / frameStep`). */
+  readonly fps: number
+  /** Effective output cadence after speed scaling (`fps * speed`). */
+  readonly effectiveFps: number
+  /** Trimmed source range start, inclusive. */
+  readonly startFrame: number
+  /** Trimmed source range end: exclusive loop endpoint, inclusive one-shot. */
+  readonly endFrame: number
+  readonly direction: GifDirection
+  readonly speed: number
+  /** Format-neutral sample schedule consumed by both renderer passes. */
+  readonly schedule: GifSampleSchedule
+  /** Per-sample source-tick holds, aligned with `sampleFrames`. */
+  readonly holdsTicks: readonly number[]
+  /** Authored integer frames to sample, in presentation order. */
   readonly sampleFrames: readonly number[]
   /** Per-frame GIF delays in centiseconds, aligned with `sampleFrames`. */
   readonly delaysCs: readonly number[]
@@ -249,10 +365,481 @@ export function normalizeGifDimensions(input: {
 }
 
 /**
+ * Convert a supported sampling FPS preset to its equivalent frame step.
+ * Presets are the positive divisors of the authored 24 fps base.
+ */
+export function gifFrameStepForFps(fps: number): number {
+  if (!Number.isSafeInteger(fps) || fps < 1 || ANIMATION_FPS % fps !== 0) {
+    throw new Error(
+      `GIF frame rate must be one of the divisors of ${ANIMATION_FPS} fps (${GIF_FPS_PRESETS.join(', ')}); received ${fps}.`,
+    )
+  }
+  return ANIMATION_FPS / fps
+}
+
+/**
+ * Equivalent sampling cadence for a frame step (`24 / step`). Preset steps
+ * map exactly onto `GIF_FPS_PRESETS`.
+ */
+export function gifFpsForFrameStep(frameStep: number): number {
+  if (!Number.isSafeInteger(frameStep) || frameStep < 1) {
+    throw new Error(
+      `GIF frame step must be a positive integer; received ${frameStep}.`,
+    )
+  }
+  return ANIMATION_FPS / frameStep
+}
+
+/** Effective output cadence after rational speed scaling. */
+export function gifEffectiveFps(frameStep: number, speed: number): number {
+  return gifFpsForFrameStep(frameStep) * speed
+}
+
+/**
+ * Normalize the FPS preset / frame-step cadence. `frameStep` keeps legacy
+ * callers; `fps` accepts supported divisors of 24. Supplying both requires
+ * them to describe the same cadence.
+ */
+export function normalizeGifCadence(input: {
+  readonly frameStep?: number
+  readonly fps?: number
+}): { frameStep: number; fps: number } {
+  let frameStep: number | undefined
+  if (input.frameStep !== undefined) {
+    if (!Number.isSafeInteger(input.frameStep) || input.frameStep < 1) {
+      throw new Error(
+        `GIF frame step must be a positive integer; received ${input.frameStep}.`,
+      )
+    }
+    frameStep = input.frameStep
+  }
+  if (input.fps !== undefined) {
+    const fpsStep = gifFrameStepForFps(input.fps)
+    if (input.frameStep !== undefined && input.frameStep !== fpsStep) {
+      throw new Error(
+        `GIF settings conflict: ${input.fps} fps maps to frame step ${fpsStep}, which does not match frame step ${input.frameStep}.`,
+      )
+    }
+    frameStep = fpsStep
+  }
+  const resolvedStep = frameStep ?? DEFAULT_GIF_FRAME_STEP
+  return {
+    frameStep: resolvedStep,
+    fps:
+      input.fps !== undefined
+        ? input.fps
+        : ANIMATION_FPS / resolvedStep,
+  }
+}
+
+export interface GifRational {
+  readonly numerator: number
+  readonly denominator: number
+  readonly value: number
+}
+
+function greatestCommonDivisor(left: bigint, right: bigint): bigint {
+  let a = left < 0n ? -left : left
+  let b = right < 0n ? -right : right
+  while (b !== 0n) {
+    const next = a % b
+    a = b
+    b = next
+  }
+  return a === 0n ? 1n : a
+}
+
+function exactDecimalRational(text: string): GifRational | null {
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text)
+  if (match === null) {
+    return null
+  }
+  const whole = match[1]
+  const fraction = match[2] ?? ''
+  const exponent = match[3] === undefined ? 0 : Number(match[3])
+  if (!Number.isSafeInteger(exponent)) {
+    return null
+  }
+  let numerator = BigInt(`${whole}${fraction}`)
+  let denominator = 1n
+  const scale = exponent - fraction.length
+  if (scale >= 0) {
+    numerator *= 10n ** BigInt(scale)
+  } else {
+    denominator = 10n ** BigInt(-scale)
+  }
+  const divisor = greatestCommonDivisor(numerator, denominator)
+  numerator /= divisor
+  denominator /= divisor
+  const maxSafe = BigInt(Number.MAX_SAFE_INTEGER)
+  if (numerator > maxSafe || denominator > maxSafe) {
+    return null
+  }
+  return {
+    numerator: Number(numerator),
+    denominator: Number(denominator),
+    value: Number(numerator) / Number(denominator),
+  }
+}
+
+function approximateRational(
+  value: number,
+  maxDenominator: number = 10000,
+  tolerance: number = 1e-9,
+): GifRational | null {
+  // Continued-fraction convergents, preferring the simplest exact match.
+  const sign = value < 0 ? -1 : 1
+  const target = Math.abs(value)
+  let remaining = target
+  let previousNumerator = 0
+  let numerator = 1
+  let previousDenominator = 1
+  let denominator = 0
+  for (let iteration = 0; iteration < 64; iteration += 1) {
+    const whole = Math.floor(remaining)
+    const nextNumerator = whole * numerator + previousNumerator
+    const nextDenominator = whole * denominator + previousDenominator
+    if (
+      nextDenominator > maxDenominator ||
+      !Number.isSafeInteger(nextNumerator) ||
+      nextDenominator === 0
+    ) {
+      break
+    }
+    previousNumerator = numerator
+    numerator = nextNumerator
+    previousDenominator = denominator
+    denominator = nextDenominator
+    if (Math.abs(target - numerator / denominator) <= tolerance) {
+      return {
+        numerator: sign * numerator,
+        denominator,
+        value: (sign * numerator) / denominator,
+      }
+    }
+    const fraction = remaining - whole
+    if (fraction <= 1e-15) {
+      break
+    }
+    remaining = 1 / fraction
+  }
+  if (denominator !== 0 && Math.abs(target - numerator / denominator) <= tolerance) {
+    return {
+      numerator: sign * numerator,
+      denominator,
+      value: (sign * numerator) / denominator,
+    }
+  }
+  return null
+}
+
+/**
+ * Normalize playback speed to a positive rational in [0.25×, 2×]. Rational
+ * arithmetic is kept through boundary quantization; non-rational inputs are
+ * rejected with a readable message rather than silently drifting.
+ */
+export function normalizeGifSpeed(speed?: number): GifRational {
+  const value = speed ?? DEFAULT_GIF_SPEED
+  if (
+    !Number.isFinite(value) ||
+    value < MIN_GIF_SPEED ||
+    value > MAX_GIF_SPEED
+  ) {
+    throw new Error(
+      `GIF speed must be a finite number from ${MIN_GIF_SPEED}x through ${MAX_GIF_SPEED}x; received ${speed}.`,
+    )
+  }
+  const exact = exactDecimalRational(String(value))
+  if (exact !== null) {
+    return exact
+  }
+  const approximated = approximateRational(value)
+  if (approximated === null) {
+    throw new Error(
+      `GIF speed must be a rational number from ${MIN_GIF_SPEED}x through ${MAX_GIF_SPEED}x; received ${speed}.`,
+    )
+  }
+  return approximated
+}
+
+/** Validate the trimmed range against the clip's authored frame domain. */
+export function normalizeGifRange(
+  clip: AnimationClip,
+  input: {
+    readonly startFrame?: number
+    readonly endFrame?: number
+  } = {},
+): { startFrame: number; endFrame: number } {
+  if (!Number.isSafeInteger(clip.endFrame) || clip.endFrame < 1) {
+    throw new Error(
+      `Animation clip "${clip.name}" has an invalid end frame ${clip.endFrame}.`,
+    )
+  }
+  const startFrame = input.startFrame ?? 0
+  const endFrame = input.endFrame ?? clip.endFrame
+  if (!Number.isSafeInteger(startFrame)) {
+    throw new Error(
+      `GIF frame range start must be an integer from 0 to ${clip.endFrame - 1}; received ${input.startFrame}.`,
+    )
+  }
+  if (!Number.isSafeInteger(endFrame)) {
+    throw new Error(
+      `GIF frame range end must be an integer from ${startFrame + 1} to ${clip.endFrame}; received ${input.endFrame}.`,
+    )
+  }
+  if (startFrame < 0 || startFrame >= endFrame || endFrame > clip.endFrame) {
+    throw new Error(
+      `GIF frame range must satisfy 0 ≤ start < end ≤ ${clip.endFrame}; received ${startFrame}–${endFrame}.`,
+    )
+  }
+  return { startFrame, endFrame }
+}
+
+interface HeldSample {
+  readonly sourceFrame: number
+  readonly holdTicks: number
+}
+
+function validateStepFrames(
+  startFrame: number,
+  endFrame: number,
+  step: number,
+): number[] {
+  const frames: number[] = []
+  for (let frame = startFrame; frame < endFrame; frame += step) {
+    frames.push(frame)
+  }
+  return frames
+}
+
+function reversePairs(pairs: readonly HeldSample[]): HeldSample[] {
+  return [...pairs].reverse()
+}
+
+function forwardPairs(
+  startFrame: number,
+  endFrame: number,
+  step: number,
+  repeat: boolean,
+): HeldSample[] {
+  const stepped = validateStepFrames(startFrame, endFrame, step)
+  const frames = repeat ? stepped : [...stepped, endFrame]
+  return frames.map((sourceFrame, index) => {
+    if (index + 1 < frames.length) {
+      return { sourceFrame, holdTicks: frames[index + 1] - sourceFrame }
+    }
+    return {
+      sourceFrame,
+      holdTicks: repeat ? endFrame - sourceFrame : 1,
+    }
+  })
+}
+
+function bouncePairs(
+  startFrame: number,
+  endFrame: number,
+  step: number,
+  repeat: boolean,
+): HeldSample[] {
+  const stepped = validateStepFrames(startFrame, endFrame, step)
+  const rising = [...stepped, endFrame]
+  const descending = [...stepped].reverse()
+  // Repeat omits the duplicate return start; once keeps the terminal start
+  // and holds it one source tick, mirroring forward one-shot endpoint rules.
+  const fall = repeat ? descending.slice(0, -1) : descending
+  const frames = [...rising, ...fall]
+  return frames.map((sourceFrame, index) => {
+    if (index + 1 < frames.length) {
+      return {
+        sourceFrame,
+        holdTicks: Math.abs(frames[index + 1] - sourceFrame),
+      }
+    }
+    return {
+      sourceFrame,
+      holdTicks: repeat ? Math.abs(frames[0] - sourceFrame) : 1,
+    }
+  })
+}
+
+function orderedHeldSamples(
+  startFrame: number,
+  endFrame: number,
+  step: number,
+  repeat: boolean,
+  direction: GifDirection,
+): HeldSample[] {
+  if (direction === 'forward') {
+    return forwardPairs(startFrame, endFrame, step, repeat)
+  }
+  if (direction === 'reverse') {
+    return reversePairs(forwardPairs(startFrame, endFrame, step, repeat))
+  }
+  return bouncePairs(startFrame, endFrame, step, repeat)
+}
+
+/**
+ * Build the format-neutral sample schedule for one clip export. Presentation
+ * time is monotone in source ticks even when source frames reverse or bounce.
+ * Holds are computed from traveled source intervals before any codec boundary
+ * quantization or speed scaling.
+ */
+export function gifSampleSchedule(
+  clip: AnimationClip,
+  options: {
+    readonly repeat?: boolean
+    readonly frameStep?: number
+    readonly fps?: number
+    readonly startFrame?: number
+    readonly endFrame?: number
+    readonly speed?: number
+    readonly direction?: GifDirection
+  } = {},
+): GifSampleSchedule {
+  const { startFrame, endFrame } = normalizeGifRange(clip, options)
+  const cadence = normalizeGifCadence(options)
+  const speed = normalizeGifSpeed(options.speed)
+  const direction = options.direction ?? DEFAULT_GIF_DIRECTION
+  if (
+    direction !== 'forward' &&
+    direction !== 'reverse' &&
+    direction !== 'bounce'
+  ) {
+    throw new Error(
+      `GIF direction must be forward, reverse or bounce; received ${String(direction)}.`,
+    )
+  }
+  const repeat = options.repeat ?? clip.loop
+  const held = orderedHeldSamples(
+    startFrame,
+    endFrame,
+    cadence.frameStep,
+    repeat,
+    direction,
+  )
+  const ticksPerSecond = (ANIMATION_FPS * speed.numerator) / speed.denominator
+  let cursor = 0
+  const samples: GifScheduleSample[] = held.map(({ sourceFrame, holdTicks }) => {
+    if (!Number.isSafeInteger(holdTicks) || holdTicks < 1) {
+      throw new Error(
+        `GIF sample hold must be a positive integer; received ${holdTicks}.`,
+      )
+    }
+    const startTicks = cursor
+    cursor += holdTicks
+    return {
+      sourceFrame,
+      startTicks,
+      holdTicks,
+      startSeconds: startTicks / ticksPerSecond,
+      durationSeconds: holdTicks / ticksPerSecond,
+    }
+  })
+  const sampledFps = cadence.fps
+  const effectiveFps = sampledFps * speed.value
+  return {
+    samples,
+    sourceFrames: samples.map((sample) => sample.sourceFrame),
+    holdsTicks: samples.map((sample) => sample.holdTicks),
+    clock: {
+      sourceTicksPerSecond: ANIMATION_FPS,
+      speedNumerator: speed.numerator,
+      speedDenominator: speed.denominator,
+      speed: speed.value,
+      ticksPerSecond,
+      totalTicks: cursor,
+      durationSeconds: cursor / ticksPerSecond,
+    },
+    direction,
+    repeat,
+    startFrame,
+    endFrame,
+    frameStep: cadence.frameStep,
+    sampledFps,
+    effectiveFps,
+  }
+}
+
+function roundPositiveRatio(numerator: bigint, denominator: bigint): number {
+  const quotient = numerator / denominator
+  const remainder = numerator % denominator
+  return Number(remainder * 2n >= denominator ? quotient + 1n : quotient)
+}
+
+/** GIF graphic-control delays are 16-bit centiseconds. */
+export const MAX_GIF_DELAY_CS = 65535
+
+/**
+ * Quantize cumulative source-tick boundaries to GIF centiseconds after
+ * rational speed scaling, then subtract consecutive boundaries per sample.
+ * Boundaries use exact rational arithmetic (`round(ticks * 100 / (24 * speed))`)
+ * so total duration never drifts. A zero/negative delay or one beyond the
+ * 16-bit GIF field is rejected rather than clamped.
+ */
+export function gifScheduleDelays(
+  schedule: Pick<GifSampleSchedule, 'samples' | 'clock'>,
+): number[] {
+  const {
+    sourceTicksPerSecond,
+    speedNumerator,
+    speedDenominator,
+  } = schedule.clock
+  if (schedule.samples.length === 0) {
+    throw new RangeError('GIF sample schedule must not be empty.')
+  }
+  if (
+    !Number.isSafeInteger(speedNumerator) ||
+    !Number.isSafeInteger(speedDenominator) ||
+    speedNumerator <= 0 ||
+    speedDenominator <= 0
+  ) {
+    throw new RangeError('GIF presentation clock speed is invalid.')
+  }
+  const denominatorBase =
+    BigInt(sourceTicksPerSecond) * BigInt(speedNumerator)
+  const tickScale = BigInt(speedDenominator) * 100n
+  let cursor = 0
+  let previousBoundary = 0
+  const delays: number[] = []
+  for (const sample of schedule.samples) {
+    if (
+      !Number.isSafeInteger(sample.startTicks) ||
+      sample.startTicks !== cursor ||
+      !Number.isSafeInteger(sample.holdTicks) ||
+      sample.holdTicks < 1
+    ) {
+      throw new RangeError(
+        `GIF sample at source frame ${sample.sourceFrame} is not monotone in presentation ticks.`,
+      )
+    }
+    cursor += sample.holdTicks
+    const boundary = roundPositiveRatio(
+      BigInt(cursor) * tickScale,
+      denominatorBase,
+    )
+    const delay = boundary - previousBoundary
+    if (delay <= 0) {
+      throw new RangeError(
+        `GIF frame delay is unrepresentable for source frame ${sample.sourceFrame}: no centisecond elapses at this speed and sampling rate.`,
+      )
+    }
+    if (delay > MAX_GIF_DELAY_CS) {
+      throw new RangeError(
+        `GIF frame delay ${delay} cs for source frame ${sample.sourceFrame} exceeds the ${MAX_GIF_DELAY_CS} cs GIF limit; use a faster speed or smaller frame step.`,
+      )
+    }
+    delays.push(delay)
+    previousBoundary = boundary
+  }
+  return delays
+}
+
+/**
  * Sampled authored frames for one clip under the repeat setting and step.
  * Frames start at 0 and advance by `step`. Repeating output stops before the
  * loop boundary (`endFrame` is never sampled); play-once output includes the
  * terminal `endFrame` pose, appending it when the step does not land on it.
+ * Kept as the legacy full-clip helper; new code uses `gifSampleSchedule`.
  */
 export function gifSampleFrames(
   clip: AnimationClip,
@@ -403,15 +990,22 @@ export function planGifExport(
   }
 
   const repeat = settings.repeat ?? clip.loop
-  const frameStep = settings.frameStep ?? DEFAULT_GIF_FRAME_STEP
-  const sampleFrames = gifSampleFrames(clip, repeat, frameStep)
+  const schedule = gifSampleSchedule(clip, {
+    repeat,
+    ...(settings.frameStep === undefined ? {} : { frameStep: settings.frameStep }),
+    ...(settings.fps === undefined ? {} : { fps: settings.fps }),
+    ...(settings.startFrame === undefined ? {} : { startFrame: settings.startFrame }),
+    ...(settings.endFrame === undefined ? {} : { endFrame: settings.endFrame }),
+    ...(settings.speed === undefined ? {} : { speed: settings.speed }),
+    ...(settings.direction === undefined ? {} : { direction: settings.direction }),
+  })
+  const sampleFrames = schedule.sourceFrames
   const frameCount = sampleFrames.length
 
   const pixelsPerFrame = width * height
   const pixelFrames = frameCount * pixelsPerFrame
 
-  const durationFrames = repeat ? clip.endFrame : clip.endFrame + 1
-  const delaysCs = gifSampleDelays(sampleFrames, durationFrames)
+  const delaysCs = gifScheduleDelays(schedule)
   const totalDelayCs = delaysCs.reduce((sum, delay) => sum + delay, 0)
 
   return {
@@ -421,7 +1015,15 @@ export function planGifExport(
     width,
     height,
     background,
-    frameStep,
+    frameStep: schedule.frameStep,
+    fps: schedule.sampledFps,
+    effectiveFps: schedule.effectiveFps,
+    startFrame: schedule.startFrame,
+    endFrame: schedule.endFrame,
+    direction: schedule.direction,
+    speed: schedule.clock.speed,
+    schedule,
+    holdsTicks: schedule.holdsTicks,
     sampleFrames,
     delaysCs,
     frameCount,

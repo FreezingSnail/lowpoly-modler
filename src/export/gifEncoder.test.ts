@@ -7,7 +7,9 @@ import {
   encodeGifSync,
   type GifRgbaFrame,
 } from './gifEncoder'
-import { gifDelaySchedule } from './gifPlan'
+import { createProject } from '../editor/document'
+import { createPrimitivePart } from '../editor/primitives'
+import { gifDelaySchedule, planGifExport } from './gifPlan'
 
 /**
  * Independent GIF89a decoder for these tests. It parses the container,
@@ -539,6 +541,123 @@ describe('encodeGifSync decoded with an independent decoder', () => {
         onFrameEncoded: () => controller.abort(),
       }),
     ).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+function scheduleDocument(endFrame: number, loop: boolean) {
+  return createProject({
+    name: 'Schedule test',
+    parts: [
+      createPrimitivePart({ id: 'part-box', name: 'Box', kind: 'box' }),
+    ],
+    clips: [
+      {
+        id: 'clip-schedule',
+        name: 'Schedule',
+        endFrame,
+        loop,
+        tracks: [],
+      },
+    ],
+  })
+}
+
+function frameForSourceFrame(sourceFrame: number): GifRgbaFrame {
+  return solidFrame(4, 4, [sourceFrame * 8, 40, 120, 255], 0)
+}
+
+describe('schedule-driven decoded GIF timing', () => {
+  it('decodes bouncing 0–4 delays and source order without doubled turns', async () => {
+    const document = scheduleDocument(4, true)
+    const plan = planGifExport(document, 'clip-schedule', {
+      width: 4,
+      height: 4,
+      startFrame: 0,
+      endFrame: 4,
+      frameStep: 1,
+      direction: 'bounce',
+      repeat: true,
+    })
+    expect(plan.sampleFrames).toEqual([0, 1, 2, 3, 4, 3, 2, 1])
+    const frames = plan.sampleFrames.map((sourceFrame, index) => ({
+      ...frameForSourceFrame(sourceFrame),
+      delayCs: plan.delaysCs[index],
+    }))
+    const decoded = decodeGif(
+      await encodeGif(frames, { repeat: true, transparent: true }),
+    )
+    expect(decoded.frames.map((frame) => frame.delayCs)).toEqual(
+      plan.delaysCs,
+    )
+    expect(decoded.frames.reduce((sum, frame) => sum + frame.delayCs, 0)).toBe(
+      33,
+    )
+    expect(decoded.frames.map((frame) => pixelAt(frame, 0, 0, 4)[0])).toEqual(
+      [0, 8, 16, 24, 32, 24, 16, 8],
+    )
+    expect(decoded.hasLoopExtension).toBe(true)
+    expect(decoded.loopCount).toBe(0)
+  })
+
+  it('decodes trimmed reverse at 0.25× speed with exact cumulative delays', async () => {
+    const document = scheduleDocument(24, true)
+    const plan = planGifExport(document, 'clip-schedule', {
+      width: 4,
+      height: 4,
+      startFrame: 0,
+      endFrame: 24,
+      frameStep: 2,
+      fps: 12,
+      speed: 0.25,
+      direction: 'reverse',
+      repeat: true,
+    })
+    expect(plan.frameCount).toBe(12)
+    expect(plan.sampleFrames[0]).toBe(22)
+    expect(plan.sampleFrames[11]).toBe(0)
+    const frames = plan.sampleFrames.map((sourceFrame, index) => ({
+      ...frameForSourceFrame(sourceFrame),
+      delayCs: plan.delaysCs[index],
+    }))
+    const decoded = decodeGif(
+      await encodeGifSync(frames, { repeat: true, transparent: true }),
+    )
+    expect(decoded.frames).toHaveLength(12)
+    expect(decoded.frames.map((frame) => frame.delayCs)).toEqual(
+      plan.delaysCs,
+    )
+    expect(decoded.frames.reduce((sum, frame) => sum + frame.delayCs, 0)).toBe(
+      400,
+    )
+    expect(decoded.frames.map((frame) => pixelAt(frame, 0, 0, 4)[0])).toEqual(
+      plan.sampleFrames.map((sourceFrame) => sourceFrame * 8),
+    )
+  })
+
+  it('decodes 2× speed delays independently', async () => {
+    const document = scheduleDocument(8, true)
+    const plan = planGifExport(document, 'clip-schedule', {
+      width: 4,
+      height: 4,
+      startFrame: 0,
+      endFrame: 8,
+      frameStep: 1,
+      speed: 2,
+      direction: 'forward',
+      repeat: true,
+    })
+    expect(plan.delaysCs).toEqual([2, 2, 2, 2, 2, 3, 2, 2])
+    const frames = plan.sampleFrames.map((sourceFrame, index) => ({
+      ...frameForSourceFrame(sourceFrame),
+      delayCs: plan.delaysCs[index],
+    }))
+    const decoded = decodeGif(
+      await encodeGif(frames, { repeat: true, transparent: true }),
+    )
+    expect(decoded.frames.map((frame) => frame.delayCs)).toEqual(plan.delaysCs)
+    expect(decoded.frames.reduce((sum, frame) => sum + frame.delayCs, 0)).toBe(
+      17,
+    )
   })
 })
 
