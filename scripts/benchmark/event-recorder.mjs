@@ -51,6 +51,22 @@ export const KNOWN_TOOLS = [
   'specialist_handoff',
   'specialist_resume',
   'specialist_review',
+  'side-channel',
+]
+
+/** Event phases keep trusted harness setup separate from agent actions. */
+export const EVENT_PHASES = ['harness-setup', 'agent', 'evaluator', 'manual']
+
+/** Side-channel actions that disqualify a native-only run. */
+export const SIDE_CHANNELS = [
+  'archive-unpack',
+  'filesystem-inspection',
+  'external-script',
+  'python',
+  'node-script',
+  'external-geometry-verification',
+  'unsolicited-export',
+  'other-external',
 ]
 
 /** Tools whose first success marks delivery of the run. */
@@ -73,6 +89,11 @@ const EVENT_FIELDS = new Set([
   'missingImages',
   'outputBytes',
   'intervention',
+  'phase',
+  'role',
+  'stageId',
+  'sideChannel',
+  'manualIntervention',
 ])
 
 const META_FIELDS = new Set([
@@ -87,6 +108,11 @@ const META_FIELDS = new Set([
   'missingImages',
   'outputBytes',
   'intervention',
+  'phase',
+  'role',
+  'stageId',
+  'sideChannel',
+  'manualIntervention',
 ])
 
 const ERROR_CODE_PATTERN = /^[a-z][a-z0-9-]*$/
@@ -94,6 +120,18 @@ const CHECK_NAME_PATTERN = /^[a-z][a-z0-9-]{0,63}$/
 const COVERAGE_VALUES = ['complete', 'partial', 'unavailable']
 const CHECK_STATUSES = ['pass', 'partial', 'fail', 'unavailable', 'not-measured']
 const INTERVENTION_VALUES = ['user-correction', 'explicit-authorization', 'user-intervention', 'cancel']
+const PHASE_VALUES = ['harness-setup', 'agent', 'evaluator', 'manual']
+const SIDE_CHANNEL_VALUES = [
+  'archive-unpack',
+  'filesystem-inspection',
+  'external-script',
+  'python',
+  'node-script',
+  'external-geometry-verification',
+  'unsolicited-export',
+  'other-external',
+]
+const ROLE_SLUG_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
 
 function optionalCount(field, value) {
   if (value === undefined || value === null) return null
@@ -181,6 +219,30 @@ function optionalIntervention(value) {
   return value
 }
 
+function optionalPhase(value) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !PHASE_VALUES.includes(value)) {
+    throw new TypeError('invalid phase')
+  }
+  return value
+}
+
+function optionalSlug(field, value) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !ROLE_SLUG_PATTERN.test(value)) {
+    throw new TypeError(`invalid ${field}`)
+  }
+  return value
+}
+
+function optionalSideChannel(value) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !SIDE_CHANNEL_VALUES.includes(value)) {
+    throw new TypeError('invalid side channel')
+  }
+  return value
+}
+
 /**
  * Validate one raw event against the allowlist and return a clean copy
  * with exactly the storable fields. Values are never echoed in errors.
@@ -194,12 +256,17 @@ export function sanitizeEvent(input) {
       throw new TypeError('unknown event field')
     }
   }
-  if (typeof input.tool !== 'string' || !KNOWN_TOOLS.includes(input.tool)) {
+  const sideChannel = optionalSideChannel(input.sideChannel)
+  const tool = input.tool === undefined && sideChannel !== undefined ? 'side-channel' : input.tool
+  if (typeof tool !== 'string' || !KNOWN_TOOLS.includes(tool)) {
     throw new TypeError('invalid tool name')
+  }
+  if (tool === 'side-channel' && sideChannel === undefined) {
+    throw new TypeError('invalid side channel')
   }
   const clean = {
     seq: optionalCount('seq', input.seq),
-    tool: input.tool,
+    tool,
     baseRevision: optionalCount('baseRevision', input.baseRevision),
     revision: optionalCount('revision', input.revision),
     requestBytes: optionalCount('requestBytes', input.requestBytes),
@@ -223,6 +290,19 @@ export function sanitizeEvent(input) {
   if (outputBytes !== null) clean.outputBytes = outputBytes
   const intervention = optionalIntervention(input.intervention)
   if (intervention !== undefined) clean.intervention = intervention
+  const phase = optionalPhase(input.phase)
+  if (phase !== undefined) clean.phase = phase
+  const role = optionalSlug('role', input.role)
+  if (role !== undefined) clean.role = role
+  const stageId = optionalSlug('stageId', input.stageId)
+  if (stageId !== undefined) clean.stageId = stageId
+  if (sideChannel !== undefined) clean.sideChannel = sideChannel
+  if (input.manualIntervention !== undefined && input.manualIntervention !== null) {
+    if (typeof input.manualIntervention !== 'boolean') {
+      throw new TypeError('invalid manual intervention')
+    }
+    clean.manualIntervention = input.manualIntervention
+  }
   return clean
 }
 
@@ -286,6 +366,11 @@ export function summarizeEvents(events) {
   let outputBytesTotal = 0
   let outputBytesRecorded = 0
   let interventions = null
+  let phaseCounts = null
+  let phaseUnrecorded = 0
+  let sideChannelCounts = null
+  let manualInterventions = null
+  let manualInterventionRecorded = false
 
   for (const event of sanitized) {
     callsByTool[event.tool] = (callsByTool[event.tool] ?? 0) + 1
@@ -360,6 +445,23 @@ export function summarizeEvents(events) {
       interventions ??= {}
       interventions[event.intervention] = (interventions[event.intervention] ?? 0) + 1
     }
+    if (event.phase !== undefined) {
+      phaseCounts ??= { 'harness-setup': 0, agent: 0, evaluator: 0, manual: 0 }
+      phaseCounts[event.phase] += 1
+    } else {
+      phaseUnrecorded += 1
+    }
+    if (event.sideChannel !== undefined) {
+      sideChannelCounts ??= {}
+      sideChannelCounts[event.sideChannel] =
+        (sideChannelCounts[event.sideChannel] ?? 0) + 1
+    }
+    if (event.manualIntervention !== undefined) {
+      manualInterventionRecorded = true
+      if (event.manualIntervention === true) {
+        manualInterventions = (manualInterventions ?? 0) + 1
+      }
+    }
   }
 
   const summary = {
@@ -395,6 +497,21 @@ export function summarizeEvents(events) {
   }
   if (interventions !== null) {
     summary.interventions = sortedCounts(interventions)
+  }
+  if (phaseCounts !== null) {
+    summary.phases = {
+      'harness-setup': phaseCounts?.['harness-setup'] ?? 0,
+      agent: phaseCounts?.agent ?? 0,
+      evaluator: phaseCounts?.evaluator ?? 0,
+      manual: phaseCounts?.manual ?? 0,
+      unrecorded: phaseUnrecorded,
+    }
+  }
+  if (sideChannelCounts !== null) {
+    summary.sideChannels = sortedCounts(sideChannelCounts)
+  }
+  if (manualInterventionRecorded) {
+    summary.manualInterventions = manualInterventions ?? 0
   }
   return summary
 }
@@ -468,6 +585,15 @@ export function formatReport(report) {
     ...(summary.interventions !== undefined
       ? [`interventions: ${formatCounts(summary.interventions)}`]
       : []),
+    ...(summary.phases !== undefined
+      ? [`phases: ${formatCounts(summary.phases)}`]
+      : []),
+    ...(summary.sideChannels !== undefined
+      ? [`side-channels: ${formatCounts(summary.sideChannels)}`]
+      : []),
+    ...(summary.manualInterventions !== undefined
+      ? [`manual-interventions: ${formatValue(summary.manualInterventions)}`]
+      : []),
     `first-render-ms: ${formatValue(summary.firstRenderMs)}`,
     `delivery-ms: ${formatValue(summary.deliveryMs)}`,
     `duration-ms: ${formatValue(summary.durationMs)}`,
@@ -490,6 +616,11 @@ function optionalMeta(clean) {
     'missingImages',
     'outputBytes',
     'intervention',
+    'phase',
+    'role',
+    'stageId',
+    'sideChannel',
+    'manualIntervention',
   ]) {
     if (clean[key] !== undefined) out[key] = clean[key]
   }

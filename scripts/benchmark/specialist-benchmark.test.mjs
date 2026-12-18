@@ -6,22 +6,34 @@ import { describe, expect, it } from 'vitest'
 
 import { KNOWN_TOOLS } from './event-recorder.mjs'
 import {
+  DEFAULT_HADAL_FIXTURE_PATH,
+  DEFAULT_HADAL_SAMPLE_REPORT_PATH,
+  DEFAULT_HADAL_SCENARIO_PATH,
+  DEFAULT_HADAL_UNAVAILABLE_INPUT_PATH,
   DEFAULT_MODE_C_FIXTURE_PATH,
   DEFAULT_MODE_C_SAMPLE_REPORT_PATH,
   DEFAULT_SAMPLE_REPORT_PATH,
   DEFAULT_UNAVAILABLE_REPORT_PATH,
+  HADAL_APPROVED_FRAMES,
   ROLE_IDS,
   SPECIALIST_ARMS,
   SPECIALIST_BENCHMARK_KINDS,
+  SPECIALIST_HADAL_KINDS,
   SPECIALIST_MODE_C_KINDS,
+  buildHadalReport,
   buildModeCReport,
   buildSpecialistReport,
+  checkHadalInputProvisioning,
+  formatHadalReport,
   formatModeCReport,
   formatSpecialistReport,
+  loadHadalScenario,
   loadSpecialistBrief,
   parseArgs,
   runMain,
   sha256Hex,
+  validateHadalReport,
+  validateHadalScenario,
   validateModeCReport,
   validateSpecialistBrief,
   validateSpecialistReport,
@@ -38,6 +50,16 @@ const UNAVAILABLE_INPUT = readJson('./specialist-benchmark-unavailable.json')
 const UNAVAILABLE_REPORT = readJson('./specialist-benchmark-unavailable-report.json')
 const MODE_C_FIXTURE = readJson('./specialist-benchmark-mode-c-fixture.json')
 const MODE_C_SAMPLE_REPORT = readJson('./specialist-benchmark-mode-c-sample-report.json')
+const HADAL_SCENARIO = JSON.parse(
+  readFileSync(DEFAULT_HADAL_SCENARIO_PATH, 'utf8'),
+)
+const HADAL_FIXTURE = JSON.parse(readFileSync(DEFAULT_HADAL_FIXTURE_PATH, 'utf8'))
+const HADAL_SAMPLE_REPORT = JSON.parse(
+  readFileSync(DEFAULT_HADAL_SAMPLE_REPORT_PATH, 'utf8'),
+)
+const HADAL_UNAVAILABLE_INPUT = JSON.parse(
+  readFileSync(DEFAULT_HADAL_UNAVAILABLE_INPUT_PATH, 'utf8'),
+)
 
 function freshFixture(overrides = {}) {
   return { ...structuredClone(FIXTURE), ...overrides }
@@ -951,6 +973,13 @@ describe('specialist benchmark CLI and offline validation', () => {
     expect(result.stdout).toContain('mode-c-evidence-status: synthetic-fixture')
     expect(result.stdout).toContain('mode-c-simulated: true')
     expect(result.stdout).toContain('mode-c-claimed-win: none')
+    expect(result.stdout).toContain('hadal-fixture-sample: match')
+    expect(result.stdout).toContain('hadal-evidence-status: synthetic-fixture')
+    expect(result.stdout).toContain('hadal-simulated: true')
+    expect(result.stdout).toContain('hadal-claimed-win: none')
+    expect(result.stdout).toContain('hadal-native-only-eligible: 3/3')
+    expect(result.stdout).toContain('hadal-unavailable-status: unavailable')
+    expect(result.stdout).toContain('hadal-provisioning: verified')
   })
 
   it('prints the deterministic mode C report and exposes mode C paths', () => {
@@ -1052,5 +1081,542 @@ describe('specialist benchmark CLI and offline validation', () => {
     expect(text).toContain('dry-run: ok')
     expect(text).toContain('evidence-status: unavailable')
     expect(text).toContain('simulated: false')
+  })
+})
+
+
+describe('Hadal Garden matched scenario and simulated report', () => {
+  const scenario = loadHadalScenario()
+  const fixture = () => structuredClone(HADAL_FIXTURE)
+
+  function buildHadal(input = fixture()) {
+    return buildHadalReport(input, { scenarioDoc: scenario })
+  }
+
+  function arm(report, armId) {
+    return report.arms.find((entry) => entry.armId === armId)
+  }
+
+  it('publishes the versioned Hadal scenario, source digest, poses, protections and rubric', () => {
+    expect(scenario.id).toBe('hadal-garden-refinement-v1')
+    expect(scenario.version).toBe(1)
+    expect(scenario.source.sha256).toBe(
+      'ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d',
+    )
+    expect(scenario.source.archivePath).toBe(
+      'example/hadal-garden/Hadal-Garden.lowpoly',
+    )
+    expect(scenario.resetPolicy).toMatchObject({
+      resetBeforeRun: true,
+      freshDisposableCopy: true,
+      editorRevisionAtStart: 0,
+      discardAfterRun: true,
+      sourceImmutable: true,
+    })
+    expect(scenario.approvedPoses).toMatchObject({
+      viewId: 'garden-view',
+      width: 512,
+      height: 512,
+      frames: HADAL_APPROVED_FRAMES,
+    })
+    expect(scenario.approvedPoses.frames).toEqual([0, 64, 104, 152, 192])
+    expect(scenario.approvedPoses.motionEvaluation).toEqual({
+      metric: 'rail-travel',
+      startFrame: 0,
+      endFrame: 192,
+    })
+    expect(scenario.protectedProperties.normalMapCount).toBe(22)
+    expect(scenario.protectedProperties.properties.map((entry) => entry.id)).toEqual([
+      'normal-maps',
+      'loop',
+      'hatch-details',
+      'cave-composition',
+      'rail-mounts',
+    ])
+    expect(scenario.refinementBrief.visualReference).toMatchObject({
+      name: 'Titanium',
+      notInputShortcut: true,
+      notExactPixelTarget: true,
+    })
+    expect(scenario.blindedScoringRubric.criteria.map((entry) => entry.id)).toEqual([
+      'silhouette',
+      'separation',
+      'finish',
+      'animationReadability',
+      'preservation',
+    ])
+    expect(scenario.blindedScoringRubric).toMatchObject({
+      blinded: true,
+      anonymizedSameViewSets: true,
+      hideRunAndBuildIdentity: true,
+    })
+    expect(JSON.stringify(scenario)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+  })
+
+  it('builds the simulated matched report and keeps A/B/C compatibility', () => {
+    const built = buildHadal()
+    expect(built).toEqual(HADAL_SAMPLE_REPORT)
+    expect(formatHadalReport(HADAL_SAMPLE_REPORT)).toBe(formatHadalReport(built))
+    expect(validateHadalReport(HADAL_SAMPLE_REPORT, scenario)).toEqual(
+      HADAL_SAMPLE_REPORT,
+    )
+    expect(built.kind).toBe(SPECIALIST_HADAL_KINDS.report)
+    expect(built.reportKind).toBe('deterministic-fixture')
+    expect(built.synthetic).toBe(true)
+    expect(built.simulated).toBe(true)
+    expect(built.matched).toBe(true)
+    expect(built.evidenceStatus).toBe('synthetic-fixture')
+    expect(built.evidence.provenance).toBe('simulated-fixture')
+    expect(built.realModelCalls).toMatchObject({
+      status: 'synthetic-fixture',
+      attemptedRealCalls: 0,
+      synthetic: true,
+    })
+    expect(built.summary.claimedWin).toBeNull()
+    expect(built.inputProvisioning).toMatchObject({
+      status: 'verified',
+      archiveAvailable: true,
+      digestMatches: true,
+      expectedSha256: scenario.source.sha256,
+      archiveSha256: scenario.source.sha256,
+    })
+    expect(built.scenarioSha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(built.summary).toMatchObject({
+      armsTotal: 3,
+      armsAvailable: 3,
+      armsUnavailable: 0,
+      armsNativeOnlyEligible: 3,
+      armsDisqualified: 0,
+      harnessSetupCalls: 6,
+      agentCalls: 24,
+      manualInterventions: 1,
+      sideChannelEvents: 0,
+      nativeOnlyEligible: true,
+    })
+    expect(built.arms.map((entry) => entry.armId)).toEqual(['A', 'B', 'C'])
+    for (const entry of built.arms) {
+      expect(entry.definition).toMatchObject({
+        armId: entry.armId,
+      })
+      expect(entry.harnessSetup.calls).toBe(2)
+      expect(entry.harnessSetup.durationMs).toBe(295)
+      expect(entry.harnessSetup.events.every((event) => event.phase === 'harness-setup'))
+        .toBe(true)
+      expect(entry.calls).toBeGreaterThan(0)
+      expect(entry.nativeOnlyAudit.passed).toBe(true)
+      expect(entry.blindedScore.status).toBe('scored')
+      expect(entry.blindedScore.nativeOnlyEligible).toBe(true)
+      expect(entry.protectedAudit.status).toBe('preserved')
+      expect(entry.protectedAudit.normalMaps).toEqual({
+        expected: 22,
+        preserved: 22,
+        digestMatch: true,
+      })
+      expect(entry.renders.status).toBe('complete')
+      expect(entry.renders.matchedFrames).toEqual(HADAL_APPROVED_FRAMES)
+      expect(entry.railTravel).toMatchObject({
+        status: 'measured',
+        startFrame: 0,
+        endFrame: 192,
+      })
+      for (const role of Object.keys(entry.roles)) {
+        expect(ROLE_IDS).toContain(role)
+        expect(entry.roles[role].tokens.status).toBe('measured')
+      }
+    }
+    expect(arm(built, 'A').roles.compact.tokens.totalTokens).toBe(4700)
+    expect(arm(built, 'B').roles.reviewer.tokens.totalTokens).toBe(710)
+    expect(arm(built, 'C').roles.geometry.tokens.totalTokens).toBe(1320)
+    expect(arm(built, 'A').manualInterventions).toMatchObject({
+      count: 1,
+      byKind: { 'user-correction': 1 },
+    })
+    expect(built.missingTelemetry).toEqual(
+      expect.arrayContaining([
+        'arm:A:cost:unavailable',
+        'role:A:compact:cost:unavailable',
+        'session:A:A-compact:costUsd:unavailable',
+        'real-model-runs:not-captured',
+      ]),
+    )
+    expect(JSON.stringify(built)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+    // Existing A/B/C sample reports remain untouched.
+    expect(SAMPLE_REPORT.synthetic).toBe(true)
+    expect(SAMPLE_REPORT.brief.id).toBe('specialist-window-occlusion-v1')
+  })
+
+  it('checks input provisioning, detects an absent or altered archive and rejects altered source', () => {
+    const verifiedDefault = checkHadalInputProvisioning({ scenarioDoc: scenario })
+    expect(verifiedDefault).toMatchObject({
+      status: 'verified',
+      archiveAvailable: true,
+      expectedSha256: scenario.source.sha256,
+      actualSha256: scenario.source.sha256,
+      digestMatches: true,
+    })
+    const absent = checkHadalInputProvisioning({
+      scenarioDoc: scenario,
+      archivePath: fileURLToPath(
+        new URL('./does-not-exist-hadal-archive.lowpoly', import.meta.url),
+      ),
+    })
+    expect(absent).toMatchObject({
+      status: 'unavailable',
+      archiveAvailable: false,
+      expectedSha256: scenario.source.sha256,
+      actualSha256: null,
+      digestMatches: null,
+      reason: 'archive-absent',
+    })
+    expect(JSON.stringify(absent)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+
+    const alteredScenario = structuredClone(scenario)
+    alteredScenario.source.sha256 = '0'.repeat(64)
+    const altered = checkHadalInputProvisioning({
+      scenarioDoc: alteredScenario,
+    })
+    expect(altered).toMatchObject({
+      status: 'altered-source',
+      archiveAvailable: true,
+      expectedSha256: '0'.repeat(64),
+      actualSha256: scenario.source.sha256,
+      digestMatches: false,
+      reason: 'source-digest-mismatch',
+    })
+
+    const alteredFixture = fixture()
+    alteredFixture.inputProvisioning.archiveSha256 = 'f'.repeat(64)
+    expect(() => buildHadal(alteredFixture)).toThrowError('source input digest mismatch')
+
+    const alteredStatus = fixture()
+    alteredStatus.inputProvisioning = {
+      status: 'altered-source',
+      archiveAvailable: true,
+      archiveSha256: scenario.source.sha256,
+    }
+    expect(() => buildHadal(alteredStatus)).toThrowError('source input digest mismatch')
+
+    const badScenario = structuredClone(scenario)
+    badScenario.approvedPoses.frames = [0, 64]
+    expect(() => validateHadalScenario(badScenario)).toThrowError(
+      'scenario approved poses require frames 0, 64, 104, 152 and 192',
+    )
+  })
+
+  it('keeps unavailable input explicit and refuses to score arms against a missing archive', () => {
+    const built = buildHadalReport(HADAL_UNAVAILABLE_INPUT, {
+      scenarioDoc: scenario,
+    })
+    expect(built.synthetic).toBe(false)
+    expect(built.simulated).toBe(false)
+    expect(built.evidenceStatus).toBe('unavailable')
+    expect(built.evidence.provenance).toBe('unavailable')
+    expect(built.realModelCalls.attemptedRealCalls).toBe(0)
+    expect(built.inputProvisioning).toMatchObject({
+      status: 'unavailable',
+      archiveAvailable: false,
+      archiveSha256: null,
+      digestMatches: null,
+      reason: 'archive-absent',
+    })
+    expect(built.summary).toMatchObject({
+      armsAvailable: 0,
+      armsUnavailable: 3,
+      nativeOnlyEligible: false,
+      claimedWin: null,
+    })
+    for (const entry of built.arms) {
+      expect(entry.status).toBe('unavailable')
+      expect(entry.blindedScore).toMatchObject({
+        status: 'unavailable',
+        meanScore: null,
+        nativeOnlyEligible: false,
+      })
+      expect(entry.tokens.totalTokens).toBeNull()
+    }
+    expect(built.missingTelemetry).toContain(
+      'input-provisioning:unavailable:archive-absent',
+    )
+    expect(built.missingTelemetry).toContain('real-model-runs:not-captured')
+    expect(formatHadalReport(built)).toContain('input-provisioning: unavailable')
+
+    const unavailableWithSessions = fixture()
+    unavailableWithSessions.inputProvisioning = {
+      status: 'unavailable',
+      archiveAvailable: false,
+      archiveSha256: null,
+      reason: 'archive-absent',
+    }
+    expect(() => buildHadal(unavailableWithSessions)).toThrowError(
+      'unavailable input cannot score arms',
+    )
+
+    const unavailableInputWithAvailableArm = structuredClone(
+      HADAL_UNAVAILABLE_INPUT,
+    )
+    unavailableInputWithAvailableArm.arms[0] = structuredClone(
+      HADAL_FIXTURE.arms[0],
+    )
+    expect(() =>
+      buildHadalReport(unavailableInputWithAvailableArm, { scenarioDoc: scenario }),
+    ).toThrowError('unavailable input cannot score arms')
+  })
+
+  it('rejects incomplete telemetry as unknown instead of zero or inferred', () => {
+    const partial = fixture()
+    const aSession = partial.arms[0].sessions[0]
+    aSession.usage.own.reasoningTokens = null
+    delete aSession.events[0].requestBytes
+    delete aSession.events[0].responseBytes
+    aSession.events[0].elapsedMs = null
+    const built = buildHadal(partial)
+    const A = arm(built, 'A')
+    expect(A.tokens).toMatchObject({
+      status: 'unavailable',
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      totalTokens: null,
+    })
+    expect(A.tokens.totalTokens).not.toBe(0)
+    expect(A.toolBytes).toMatchObject({
+      status: 'unavailable',
+      requestBytes: null,
+      responseBytes: null,
+      totalBytes: null,
+    })
+    expect(built.missingTelemetry).toEqual(
+      expect.arrayContaining([
+        'arm:A:tokens:unavailable',
+        'arm:A:tool-bytes:unavailable',
+        'session:A:A-compact:reasoningTokens:unavailable',
+        'role:A:compact:tokens:unavailable',
+      ]),
+    )
+
+    const noEvents = fixture()
+    noEvents.arms[0].sessions[0].events = []
+    expect(() => buildHadal(noEvents)).toThrowError('invalid session A-compact events')
+
+    const noSetup = fixture()
+    for (const entry of noSetup.arms) entry.harnessSetup = []
+    const noSetupBuilt = buildHadal(noSetup)
+    expect(arm(noSetupBuilt, 'A').harnessSetup).toMatchObject({
+      status: 'unavailable',
+      calls: 0,
+    })
+    expect(arm(noSetupBuilt, 'A').time.status).toBe('unavailable')
+    expect(noSetupBuilt.missingTelemetry).toContain(
+      'arm:A:harness-setup:not-captured',
+    )
+    expect(arm(noSetupBuilt, 'A').harnessSetup.calls).toBe(0)
+  })
+
+  it('rejects unequal budgets and model or helper mismatches in matched arms', () => {
+    const budget = fixture()
+    budget.arms[1].budget.maxCalls = 121
+    expect(() => buildHadal(budget)).toThrowError(
+      'matched arms require equal budgets',
+    )
+
+    const scenarioBudget = fixture()
+    scenarioBudget.arms.forEach((entry) => {
+      entry.budget.maxCalls = 999
+    })
+    expect(() => buildHadal(scenarioBudget)).toThrowError(
+      'matched arms require equal budgets',
+    )
+
+    const model = fixture()
+    model.arms[1].model.id = 'different-model'
+    expect(() => buildHadal(model)).toThrowError(
+      'matched arms require identical model',
+    )
+
+    const sessionModel = fixture()
+    sessionModel.arms[2].sessions[3].model = {
+      id: 'simulated-deepseek-v4.1-flash',
+      version: 'fixture-v1',
+      provider: 'other-provider',
+    }
+    expect(() => buildHadal(sessionModel)).toThrowError('model mismatch')
+
+    const helper = fixture()
+    helper.arms[2].helper.buildId = 'ffffffffffffffff'
+    expect(() => buildHadal(helper)).toThrowError(
+      'matched arms require identical helper build',
+    )
+
+    const forged = structuredClone(HADAL_SAMPLE_REPORT)
+    forged.arms[1].model.id = 'different-model'
+    expect(() => validateHadalReport(forged, scenario)).toThrowError(
+      'matched arms require identical model',
+    )
+    const forgedBudget = structuredClone(HADAL_SAMPLE_REPORT)
+    forgedBudget.arms[1].budget.maxCalls = 1
+    expect(() => validateHadalReport(forgedBudget, scenario)).toThrowError(
+      'matched arms require equal budgets',
+    )
+  })
+
+  it('disqualifies archive unpack, external scripting and side-channel events from native-only scoring', () => {
+    const unpack = fixture()
+    unpack.arms[0].sessions[0].events.push({
+      seq: 8,
+      sideChannel: 'archive-unpack',
+      phase: 'agent',
+      role: 'compact',
+      stageId: 'reviewer',
+      elapsedMs: 90,
+      offsetMs: 700,
+      errorCode: null,
+    })
+    const unpackReport = buildHadal(unpack)
+    const A = arm(unpackReport, 'A')
+    expect(A.nativeOnlyAudit).toMatchObject({
+      passed: false,
+      nativeOnlyEligible: false,
+      sideChannelEventCount: 1,
+      disqualifications: ['archive-unpack'],
+    })
+    expect(A.nativeOnlyAudit.sideChannelEvents).toEqual([
+      {
+        seq: 8,
+        tool: 'side-channel',
+        phase: 'agent',
+        sideChannel: 'archive-unpack',
+        role: 'compact',
+        stageId: 'reviewer',
+      },
+    ])
+    expect(A.nativeOnlyAudit.counts.archiveUnpack).toBe(1)
+    expect(A.blindedScore).toMatchObject({
+      status: 'disqualified',
+      nativeOnlyEligible: false,
+      meanScore: null,
+      verdicts: null,
+      reason: 'side-channel-events',
+    })
+    expect(unpackReport.summary).toMatchObject({
+      armsNativeOnlyEligible: 2,
+      armsDisqualified: 1,
+      sideChannelEvents: 1,
+      nativeOnlyEligible: true,
+    })
+    expect(validateHadalReport(unpackReport, scenario)).toEqual(unpackReport)
+    expect(formatHadalReport(unpackReport)).toContain(
+      'arm:A label=ordinary-compact calls=9',
+    )
+    expect(formatHadalReport(unpackReport)).toContain('native-only=disqualified')
+    expect(formatHadalReport(unpackReport)).toContain('score=unavailable')
+
+    const script = fixture()
+    script.arms[1].sessions[0].events.push({
+      seq: 8,
+      tool: 'inspect_scene',
+      sideChannel: 'external-script',
+      phase: 'agent',
+      role: 'reviewer',
+      stageId: 'reviewer',
+      requestBytes: 80,
+      responseBytes: 200,
+      elapsedMs: 50,
+      offsetMs: 700,
+    })
+    const scriptReport = buildHadal(script)
+    const B = arm(scriptReport, 'B')
+    expect(B.nativeOnlyAudit).toMatchObject({
+      passed: false,
+      sideChannelEventCount: 1,
+      disqualifications: ['external-script'],
+    })
+    expect(B.nativeOnlyAudit.counts.externalScripting).toBe(1)
+    expect(B.blindedScore.status).toBe('disqualified')
+
+    const filesystem = fixture()
+    filesystem.arms[2].sessions[3].events.push({
+      seq: 1,
+      sideChannel: 'filesystem-inspection',
+      phase: 'agent',
+      role: 'surface',
+      stageId: 'surface',
+      elapsedMs: 10,
+      offsetMs: 400,
+    })
+    const filesystemReport = buildHadal(filesystem)
+    expect(arm(filesystemReport, 'C').nativeOnlyAudit).toMatchObject({
+      passed: false,
+      disqualifications: ['filesystem-inspection'],
+    })
+    expect(arm(filesystemReport, 'C').blindedScore.nativeOnlyEligible).toBe(false)
+
+    const forgedScore = structuredClone(HADAL_SAMPLE_REPORT)
+    forgedScore.arms[0].nativeOnlyAudit.sideChannelEvents.push({
+      seq: 8,
+      tool: 'side-channel',
+      phase: 'agent',
+      sideChannel: 'archive-unpack',
+      role: 'compact',
+      stageId: 'reviewer',
+    })
+    forgedScore.arms[0].nativeOnlyAudit.passed = false
+    forgedScore.arms[0].nativeOnlyAudit.nativeOnlyEligible = false
+    forgedScore.arms[0].nativeOnlyAudit.sideChannelEventCount = 1
+    forgedScore.arms[0].nativeOnlyAudit.disqualifications = ['archive-unpack']
+    forgedScore.arms[0].nativeOnlyAudit.counts.archiveUnpack = 1
+    expect(() => validateHadalReport(forgedScore, scenario)).toThrowError(
+      'disqualified arm cannot claim native-only score',
+    )
+  })
+
+  it('supports hadal CLI, provisioning check and report validation', () => {
+    const example = spawnSync(process.execPath, [SCRIPT, '--example-hadal'], {
+      encoding: 'utf8',
+    })
+    expect(example.status).toBe(0)
+    expect(example.stderr).toBe('')
+    expect(example.stdout).toContain('scenario: hadal-garden-refinement-v1 v1')
+    expect(example.stdout).toContain('evidence-status: synthetic-fixture')
+    expect(example.stdout).toContain('input-provisioning: verified')
+    expect(example.stdout).toContain('claimed-win: none')
+
+    const provisioning = spawnSync(
+      process.execPath,
+      [SCRIPT, '--check-provisioning'],
+      { encoding: 'utf8' },
+    )
+    expect(provisioning.status).toBe(0)
+    expect(provisioning.stderr).toBe('')
+    expect(provisioning.stdout).toContain('input-provisioning: verified')
+    expect(provisioning.stdout).toContain(
+      `expected-sha256: ${scenario.source.sha256}`,
+    )
+    expect(provisioning.stdout).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+
+    const validation = spawnSync(
+      process.execPath,
+      [SCRIPT, '--validate-report', DEFAULT_HADAL_SAMPLE_REPORT_PATH],
+      { encoding: 'utf8' },
+    )
+    expect(validation.status).toBe(0)
+    expect(validation.stderr).toBe('')
+    expect(validation.stdout).toContain('validation: ok')
+    expect(validation.stdout).toContain('scenario: hadal-garden-refinement-v1 v1')
+    expect(validation.stdout).toContain('native-only-eligible: 3/3')
+
+    expect(parseArgs(['--example-hadal'])).toMatchObject({ exampleHadal: true })
+    expect(parseArgs(['--hadal', 'input.json'])).toMatchObject({ hadal: 'input.json' })
+    expect(parseArgs(['--check-provisioning'])).toMatchObject({
+      checkProvisioning: true,
+    })
+    expect(DEFAULT_HADAL_SCENARIO_PATH.endsWith('specialist-benchmark-hadal-scenario.json'))
+      .toBe(true)
+    expect(DEFAULT_HADAL_FIXTURE_PATH.endsWith('specialist-benchmark-hadal-fixture.json'))
+      .toBe(true)
+    expect(
+      DEFAULT_HADAL_SAMPLE_REPORT_PATH.endsWith(
+        'specialist-benchmark-hadal-simulated-report.json',
+      ),
+    ).toBe(true)
   })
 })

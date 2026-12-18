@@ -47,6 +47,18 @@ export const DEFAULT_MODE_C_FIXTURE_PATH = fileURLToPath(
 export const DEFAULT_MODE_C_SAMPLE_REPORT_PATH = fileURLToPath(
   new URL('./specialist-benchmark-mode-c-sample-report.json', HERE),
 )
+export const DEFAULT_HADAL_SCENARIO_PATH = fileURLToPath(
+  new URL('./specialist-benchmark-hadal-scenario.json', HERE),
+)
+export const DEFAULT_HADAL_FIXTURE_PATH = fileURLToPath(
+  new URL('./specialist-benchmark-hadal-fixture.json', HERE),
+)
+export const DEFAULT_HADAL_SAMPLE_REPORT_PATH = fileURLToPath(
+  new URL('./specialist-benchmark-hadal-simulated-report.json', HERE),
+)
+export const DEFAULT_HADAL_UNAVAILABLE_INPUT_PATH = fileURLToPath(
+  new URL('./specialist-benchmark-hadal-unavailable.json', HERE),
+)
 
 export const SPECIALIST_BENCHMARK_KINDS = {
   fixture: 'specialist-benchmark-fixture',
@@ -58,6 +70,23 @@ export const SPECIALIST_MODE_C_KINDS = {
   fixture: 'specialist-benchmark-mode-c-fixture',
   report: 'specialist-benchmark-mode-c-report',
 }
+
+export const SPECIALIST_HADAL_KINDS = {
+  scenario: 'specialist-benchmark-hadal-scenario',
+  fixture: 'specialist-benchmark-hadal-fixture',
+  modelRun: 'specialist-benchmark-hadal-model-run',
+  report: 'specialist-benchmark-hadal-report',
+}
+
+export const HADAL_APPROVED_FRAMES = [0, 64, 104, 152, 192]
+export const HADAL_STAGE_ORDER = [
+  'director',
+  'blockout',
+  'geometry',
+  'surface',
+  'animation',
+  'reviewer',
+]
 
 export const MODE_C_FALLBACK_WORKFLOW = 'staged-single-context'
 export const MODE_C_EXCLUDED_SECTIONS = [
@@ -3307,15 +3336,1857 @@ export function formatSpecialistReport(report) {
   return lines.join('\n')
 }
 
+function hadalCanonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => hadalCanonicalJson(entry)).join(',')}]`
+  }
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${hadalCanonicalJson(value[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+function normalizeHadalBudget(input, label = 'arm budget') {
+  const budget = assertObject(input, label)
+  for (const key of Object.keys(budget)) {
+    if (!['maxCalls', 'maxWallMs', 'maxTokens', 'maxRequestBytes'].includes(key)) {
+      fail(`unknown ${label} field`)
+    }
+  }
+  return {
+    maxCalls: requiredCount(budget.maxCalls, `${label} max calls`, { min: 1 }),
+    maxWallMs: requiredCount(budget.maxWallMs, `${label} max wall ms`, { min: 1 }),
+    maxTokens: optionalCount(budget.maxTokens, `${label} max tokens`, { min: 1 }),
+    maxRequestBytes: optionalCount(
+      budget.maxRequestBytes,
+      `${label} max request bytes`,
+      { min: 1 },
+    ),
+  }
+}
+
+export function validateHadalScenario(doc) {
+  assertObject(doc, 'Hadal scenario')
+  if (doc.schemaVersion !== 1) fail('unsupported Hadal scenario schema')
+  if (doc.kind !== SPECIALIST_HADAL_KINDS.scenario) {
+    fail('invalid Hadal scenario kind')
+  }
+  if (doc.version !== 1) fail('unsupported Hadal scenario version')
+  safeText(doc.id, 'scenario id', { max: 120 })
+  safeText(doc.title, 'scenario title', { max: 160 })
+  const source = assertObject(doc.source, 'scenario source')
+  safeText(source.archiveName, 'scenario source archive name', { max: 160 })
+  const archivePath = safeText(source.archivePath, 'scenario source archive path', {
+    max: 220,
+  })
+  if (archivePath.startsWith('/') || archivePath.includes('..')) {
+    fail('invalid scenario source archive path')
+  }
+  hexField(source.sha256, 'scenario source sha256', 64)
+  if (source.pin !== 'source-content-separate-from-editor-revision') {
+    fail('invalid scenario source pin')
+  }
+  const reset = assertObject(doc.resetPolicy, 'scenario reset policy')
+  for (const flag of [
+    'resetBeforeRun',
+    'freshDisposableCopy',
+    'discardAfterRun',
+    'sourceImmutable',
+  ]) {
+    if (reset[flag] !== true) fail('scenario reset policy must require disposable reset')
+  }
+  if (reset.editorRevisionAtStart !== 0) {
+    fail('scenario reset policy must start at revision 0')
+  }
+  safeText(reset.note, 'scenario reset note', { max: 300 })
+  requiredCount(doc.requestedFinishRevision, 'scenario requested finish revision', {
+    min: 1,
+  })
+  const brief = assertObject(doc.refinementBrief, 'scenario refinement brief')
+  safeText(brief.prompt, 'scenario refinement prompt', { max: 2000 })
+  if (!Array.isArray(brief.goals) || brief.goals.length === 0) {
+    fail('invalid scenario refinement goals')
+  }
+  const goalIds = new Set()
+  for (const rawGoal of brief.goals) {
+    const goal = assertObject(rawGoal, 'scenario refinement goal')
+    const id = stableId(goal.id, 'scenario refinement goal id')
+    if (goalIds.has(id)) fail('duplicate scenario refinement goal id')
+    goalIds.add(id)
+    safeText(goal.description, 'scenario refinement goal description', { max: 200 })
+    if (goal.targetMeters !== undefined) {
+      requiredNumber(goal.targetMeters, 'scenario refinement goal target', { min: 0.001 })
+    }
+  }
+  const reference = assertObject(brief.visualReference, 'scenario visual reference')
+  safeText(reference.name, 'scenario visual reference name', { max: 80 })
+  if (
+    reference.notInputShortcut !== true ||
+    reference.notExactPixelTarget !== true
+  ) {
+    fail('scenario visual reference cannot be an input shortcut or pixel target')
+  }
+  const poses = assertObject(doc.approvedPoses, 'scenario approved poses')
+  safeText(poses.viewId, 'scenario approved view id', { max: 80 })
+  if (poses.width !== 512 || poses.height !== 512) {
+    fail('scenario approved poses must be 512 square')
+  }
+  if (
+    !Array.isArray(poses.frames) ||
+    poses.frames.length !== HADAL_APPROVED_FRAMES.length ||
+    poses.frames.some((frame, index) => frame !== HADAL_APPROVED_FRAMES[index])
+  ) {
+    fail('scenario approved poses require frames 0, 64, 104, 152 and 192')
+  }
+  const motion = assertObject(poses.motionEvaluation, 'scenario motion evaluation')
+  if (motion.metric !== 'rail-travel') fail('invalid scenario motion metric')
+  if (motion.startFrame !== 0 || motion.endFrame !== 192) {
+    fail('scenario motion evaluation requires frames 0-192')
+  }
+  const protectedProps = assertObject(
+    doc.protectedProperties,
+    'scenario protected properties',
+  )
+  if (protectedProps.normalMapCount !== 22) {
+    fail('scenario protected properties require 22 normal maps')
+  }
+  if (!Array.isArray(protectedProps.properties) || protectedProps.properties.length === 0) {
+    fail('invalid scenario protected properties list')
+  }
+  const protectedIds = new Set()
+  for (const rawProperty of protectedProps.properties) {
+    const property = assertObject(rawProperty, 'scenario protected property')
+    const id = stableId(property.id, 'scenario protected property id')
+    if (protectedIds.has(id)) fail('duplicate scenario protected property id')
+    protectedIds.add(id)
+    safeText(property.label, 'scenario protected property label', { max: 120 })
+  }
+  for (const requiredId of [
+    'normal-maps',
+    'loop',
+    'hatch-details',
+    'cave-composition',
+    'rail-mounts',
+  ]) {
+    if (!protectedIds.has(requiredId)) fail('missing scenario protected property')
+  }
+  if (!Array.isArray(doc.stages) || doc.stages.length !== HADAL_STAGE_ORDER.length) {
+    fail('invalid scenario stages')
+  }
+  const stageIds = new Set()
+  doc.stages.forEach((rawStage, index) => {
+    const stage = assertObject(rawStage, `scenario stage ${index}`)
+    const id = stableId(stage.id, 'scenario stage id')
+    if (stageIds.has(id)) fail('duplicate scenario stage id')
+    stageIds.add(id)
+    if (id !== HADAL_STAGE_ORDER[index]) fail('scenario stage order mismatch')
+    roleField(stage.role, 'scenario stage role')
+    const objective = safeText(stage.objective, 'scenario stage objective', { max: 240 })
+    return { id, role: stage.role, objective }
+  })
+  normalizeHadalBudget(doc.budget, 'scenario budget')
+  const rubric = assertObject(doc.blindedScoringRubric, 'scenario blinded rubric')
+  safeText(rubric.id, 'scenario rubric id', { max: 120 })
+  if (
+    rubric.blinded !== true ||
+    rubric.anonymizedSameViewSets !== true ||
+    rubric.hideRunAndBuildIdentity !== true
+  ) {
+    fail('scenario blinded rubric must hide run and build identity')
+  }
+  if (
+    rubric.verdictScores?.pass !== 1 ||
+    rubric.verdictScores?.partial !== 0.5 ||
+    rubric.verdictScores?.fail !== 0
+  ) {
+    fail('invalid scenario verdict scores')
+  }
+  if (
+    !Array.isArray(rubric.requiredFrames) ||
+    rubric.requiredFrames.length !== HADAL_APPROVED_FRAMES.length ||
+    rubric.requiredFrames.some((frame, index) => frame !== HADAL_APPROVED_FRAMES[index])
+  ) {
+    fail('scenario rubric required frames mismatch')
+  }
+  if (
+    !Array.isArray(rubric.requiredViews) ||
+    rubric.requiredViews.length !== 1 ||
+    rubric.requiredViews[0] !== poses.viewId
+  ) {
+    fail('scenario rubric required views mismatch')
+  }
+  if (!Array.isArray(rubric.criteria) || rubric.criteria.length !== 5) {
+    fail('invalid scenario rubric criteria')
+  }
+  const criterionIds = new Set()
+  for (const rawCriterion of rubric.criteria) {
+    const criterion = assertObject(rawCriterion, 'scenario rubric criterion')
+    const id = stableId(criterion.id, 'scenario rubric criterion id')
+    if (criterionIds.has(id)) fail('duplicate scenario rubric criterion id')
+    criterionIds.add(id)
+    safeText(criterion.label, 'scenario rubric criterion label', { max: 120 })
+    safeText(criterion.description, 'scenario rubric criterion description', {
+      max: 260,
+    })
+  }
+  for (const requiredId of [
+    'silhouette',
+    'separation',
+    'finish',
+    'animationReadability',
+    'preservation',
+  ]) {
+    if (!criterionIds.has(requiredId)) fail('missing scenario rubric criterion')
+  }
+  return doc
+}
+
+export function loadHadalScenario(scenarioPath = DEFAULT_HADAL_SCENARIO_PATH) {
+  const doc = loadJsonSync(scenarioPath, 'Hadal scenario')
+  return validateHadalScenario(doc)
+}
+
+function sha256FileHex(path) {
+  try {
+    return createHash('sha256').update(readFileSync(path)).digest('hex')
+  } catch {
+    return null
+  }
+}
+
+export function checkHadalInputProvisioning({
+  scenarioDoc,
+  archivePath,
+} = {}) {
+  const scenario = scenarioDoc ?? loadHadalScenario()
+  validateHadalScenario(scenario)
+  const path =
+    archivePath ??
+    fileURLToPath(new URL(`../../${scenario.source.archivePath}`, HERE))
+  const expectedSha256 = scenario.source.sha256
+  const actualSha256 = sha256FileHex(path)
+  if (actualSha256 === null) {
+    return {
+      scenarioId: scenario.id,
+      scenarioVersion: scenario.version,
+      archiveName: scenario.source.archiveName,
+      status: 'unavailable',
+      archiveAvailable: false,
+      expectedSha256,
+      actualSha256: null,
+      digestMatches: null,
+      reason: 'archive-absent',
+    }
+  }
+  if (actualSha256 !== expectedSha256) {
+    return {
+      scenarioId: scenario.id,
+      scenarioVersion: scenario.version,
+      archiveName: scenario.source.archiveName,
+      status: 'altered-source',
+      archiveAvailable: true,
+      expectedSha256,
+      actualSha256,
+      digestMatches: false,
+      reason: 'source-digest-mismatch',
+    }
+  }
+  return {
+    scenarioId: scenario.id,
+    scenarioVersion: scenario.version,
+    archiveName: scenario.source.archiveName,
+    status: 'verified',
+    archiveAvailable: true,
+    expectedSha256,
+    actualSha256,
+    digestMatches: true,
+    reason: null,
+  }
+}
+
+function normalizeHadalInputProvisioning(raw, scenario) {
+  const input = assertObject(raw, 'input provisioning')
+  if (input.status === 'altered-source') fail('source input digest mismatch')
+  if (!['verified', 'unavailable'].includes(input.status)) {
+    fail('invalid input provisioning status')
+  }
+  const archiveAvailable = booleanField(
+    input.archiveAvailable,
+    'input archive available',
+  )
+  const checkedBy = optionalSafeText(input.checkedBy, 'input checked by', { max: 80 })
+  const expectedSha256 = scenario.source.sha256
+  if (input.status === 'verified') {
+    if (!archiveAvailable) fail('verified input requires available archive')
+    const archiveSha256 = hexField(input.archiveSha256, 'input archive sha256', 64)
+    if (archiveSha256 !== expectedSha256) fail('source input digest mismatch')
+    return {
+      status: 'verified',
+      archiveName: scenario.source.archiveName,
+      archiveAvailable: true,
+      expectedSha256,
+      archiveSha256,
+      digestMatches: true,
+      reason: null,
+      checkedBy,
+    }
+  }
+  if (archiveAvailable) fail('unavailable input cannot claim archive availability')
+  if (input.archiveSha256 !== undefined && input.archiveSha256 !== null) {
+    fail('unavailable input cannot claim archive digest')
+  }
+  const reason = safeText(input.reason, 'input unavailable reason', { max: 160 })
+  return {
+    status: 'unavailable',
+    archiveName: scenario.source.archiveName,
+    archiveAvailable: false,
+    expectedSha256,
+    archiveSha256: null,
+    digestMatches: null,
+    reason,
+    checkedBy,
+  }
+}
+
+function sameHadalModel(left, right) {
+  return (
+    left !== null &&
+    right !== null &&
+    left.id === right.id &&
+    left.version === right.version &&
+    left.provider === right.provider
+  )
+}
+
+function hadalHelperBuildKey(helper) {
+  return {
+    buildId: helper.buildId,
+    catalogFingerprint: helper.catalogFingerprint,
+    binarySha256: helper.binarySha256,
+  }
+}
+
+function hadalBudgetEqual(left, right) {
+  return hadalCanonicalJson(left) === hadalCanonicalJson(right)
+}
+
+function hadalUnavailableArmSummary(rawArm, { fixture, armIndex, defaultCode, defaultReason }) {
+  const arm = assertObject(rawArm, `arm ${armIndex}`)
+  const armId = typeof arm.armId === 'string' ? arm.armId : arm.id
+  const definition = armDefinition(armId)
+  if (arm.label !== undefined && arm.label !== definition.label) {
+    fail('arm label mismatch')
+  }
+  if (arm.status !== 'unavailable') fail('invalid arm status')
+  const unavailableInput =
+    arm.unavailable === undefined || arm.unavailable === null
+      ? {}
+      : assertObject(arm.unavailable, 'arm unavailable')
+  if (
+    unavailableInput.claimedResult !== undefined &&
+    unavailableInput.claimedResult !== null
+  ) {
+    fail('unavailable arm cannot claim a result')
+  }
+  const requestedModel =
+    arm.requestedModel === undefined || arm.requestedModel === null
+      ? null
+      : safeText(arm.requestedModel, 'requested model', { max: 120 })
+  const code =
+    unavailableInput.code === undefined
+      ? defaultCode
+      : safeText(unavailableInput.code, 'unavailable code', { max: 80 })
+  const reason =
+    unavailableInput.reason === undefined
+      ? defaultReason
+      : safeText(unavailableInput.reason, 'unavailable reason', { max: 360 })
+  const attemptedRealCalls =
+    optionalCount(unavailableInput.attemptedRealCalls, 'unavailable attempted real calls') ??
+    0
+  const missingTelemetry = [`arm-unavailable:${armId}:${code}`]
+  return {
+    status: 'unavailable',
+    armId,
+    label: definition.label,
+    definition: { ...definition },
+    simulated: fixture,
+    requestedModel,
+    model: null,
+    models: [],
+    helper: null,
+    sessions: [],
+    roles: {},
+    harnessSetup: {
+      status: 'unavailable',
+      calls: null,
+      durationMs: null,
+      events: [],
+    },
+    stages: [],
+    renders: {
+      status: 'unavailable',
+      viewId: null,
+      width: null,
+      height: null,
+      frames: [],
+      matchedFrames: [],
+      missingFrames: [],
+    },
+    protectedAudit: null,
+    nativeOnlyAudit: {
+      passed: null,
+      nativeOnlyEligible: false,
+      sideChannelEventCount: 0,
+      sideChannelEvents: [],
+      disqualifications: [],
+      counts: {
+        archiveUnpack: 0,
+        filesystemInspection: 0,
+        externalScripting: 0,
+        externalGeometryVerification: 0,
+        unsolicitedExport: 0,
+      },
+    },
+    blindedScore: {
+      status: 'unavailable',
+      rubricId: null,
+      nativeOnlyEligible: false,
+      blinded: true,
+      sawRunIdentity: false,
+      sawBuildIdentity: false,
+      verdicts: null,
+      scores: null,
+      meanScore: null,
+      reason: 'arm-unavailable',
+    },
+    manualInterventions: { count: 0, byKind: {}, events: [] },
+    calls: null,
+    failures: null,
+    retries: null,
+    successfulRetries: null,
+    retryFailures: null,
+    callsByTool: {},
+    failuresByErrorCode: {},
+    toolBytes: {
+      status: 'unavailable',
+      requestBytes: null,
+      responseBytes: null,
+      totalBytes: null,
+    },
+    time: {
+      status: 'unavailable',
+      agentDurationMs: null,
+      setupDurationMs: null,
+      durationMs: null,
+      reason: 'arm-unavailable',
+    },
+    tokens: {
+      status: 'unavailable',
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      totalTokens: null,
+      reason: 'arm-unavailable',
+    },
+    cost: { status: 'unavailable', costUsd: null, reason: 'arm-unavailable' },
+    finish: null,
+    budget: null,
+    usageAggregation: null,
+    missingTelemetry,
+    unavailable: {
+      code,
+      reason,
+      attemptedRealCalls,
+      claimedResult: null,
+    },
+  }
+}
+
+function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
+  const arm = assertObject(rawArm, `arm ${armIndex}`)
+  const armId = typeof arm.armId === 'string' ? arm.armId : arm.id
+  const definition = armDefinition(armId)
+  if (arm.status === 'unavailable') {
+    return hadalUnavailableArmSummary(arm, {
+      fixture,
+      armIndex,
+      defaultCode: 'model-access-unavailable',
+      defaultReason: 'Arm was explicitly unavailable; no result is claimed.',
+    })
+  }
+  if (arm.status !== undefined && arm.status !== 'available') {
+    fail('invalid arm status')
+  }
+  validateArmShape(arm, definition)
+  const model = normalizeModel(arm.model, 'arm model')
+  const helper = normalizeHelper(arm.helper, 'arm helper')
+  const host = normalizeHost(arm.host)
+  const capabilities = normalizeCapabilities(arm.capabilities, 'arm capabilities')
+  const budget = normalizeHadalBudget(arm.budget, 'arm budget')
+  const briefStageIds = new Set(scenario.stages.map((stage) => stage.id))
+  if (!Array.isArray(arm.harnessSetup)) fail('invalid harness setup')
+  const setupEvents = arm.harnessSetup.map((rawEvent, index) => {
+    const label = `arm ${armId} harness setup ${index}`
+    const clean = sanitizeEvent(assertObject(rawEvent, label))
+    if (clean.tool === 'side-channel' || clean.sideChannel !== undefined) {
+      fail(`${label} cannot record a side-channel action`)
+    }
+    const phase = clean.phase ?? 'harness-setup'
+    if (phase !== 'harness-setup') fail(`${label} must be harness-setup`)
+    return { ...clean, seq: clean.seq ?? index, phase }
+  })
+  const setupSummary = summarizeEvents(setupEvents)
+  let setupDurationMs = setupEvents.length === 0 ? null : 0
+  let setupTimingComplete = setupEvents.length > 0
+  for (const event of setupEvents) {
+    if (event.elapsedMs === null) {
+      setupTimingComplete = false
+    } else {
+      setupDurationMs += event.elapsedMs
+    }
+  }
+  if (!setupTimingComplete) setupDurationMs = null
+
+  if (!Array.isArray(arm.sessions) || arm.sessions.length === 0) {
+    fail('invalid sessions')
+  }
+  const sessionIds = new Set()
+  const eventIds = new Set()
+  const normalizedSessions = []
+  for (const [index, rawSession] of arm.sessions.entries()) {
+    const session = assertObject(rawSession, `session ${index}`)
+    const sessionId = stableId(session.sessionId, 'session id')
+    if (sessionIds.has(sessionId)) fail('duplicate session id')
+    sessionIds.add(sessionId)
+    const label = `session ${sessionId}`
+    const role = roleField(session.role, `${label} role`)
+    const contextKind = session.contextKind ?? 'single'
+    if (!['single', 'fresh'].includes(contextKind)) fail(`invalid ${label} context kind`)
+    if (definition.contextMode === 'fresh-contexts' && contextKind !== 'fresh') {
+      fail(`${label} must be a fresh context`)
+    }
+    if (definition.contextMode === 'single-context' && contextKind !== 'single') {
+      fail(`${label} must be a single context`)
+    }
+    const independent =
+      session.independent === undefined
+        ? false
+        : booleanField(session.independent, `${label} independent`)
+    let parentSessionId = null
+    if (session.parentSessionId !== undefined && session.parentSessionId !== null) {
+      parentSessionId = stableId(session.parentSessionId, `${label} parent`)
+    }
+    const sessionModel =
+      session.model === undefined || session.model === null
+        ? model
+        : normalizeModel(session.model, `${label} model`)
+    if (!sameHadalModel(sessionModel, model)) fail(`${label} model mismatch`)
+    const sessionHelper =
+      session.helper === undefined || session.helper === null
+        ? helper
+        : normalizeHelper(session.helper, `${label} helper`)
+    if (
+      hadalCanonicalJson(hadalHelperBuildKey(sessionHelper)) !==
+      hadalCanonicalJson(hadalHelperBuildKey(helper))
+    ) {
+      fail(`${label} helper mismatch`)
+    }
+    const sessionHost =
+      session.host === undefined || session.host === null
+        ? host
+        : normalizeHost(session.host)
+    const sessionCapabilities =
+      session.capabilities === undefined || session.capabilities === null
+        ? capabilities
+        : normalizeCapabilities(session.capabilities, `${label} capabilities`)
+    if (
+      sessionCapabilities.catalogRole !== 'compact' &&
+      sessionCapabilities.catalogRole !== role
+    ) {
+      fail(`${label} catalog role mismatch`)
+    }
+    const usage = normalizeSessionUsage(session.usage, `${label} usage`)
+    if (!Array.isArray(session.events) || session.events.length === 0) {
+      fail(`invalid ${label} events`)
+    }
+    const normalizedEvents = session.events.map((rawEvent, eventIndex) => {
+      const eventLabel = `${label} event ${eventIndex}`
+      const normalized = normalizeEvent(rawEvent, {
+        session: { role },
+        briefStageIds,
+        armId,
+        label: eventLabel,
+      })
+      const phase = normalized.clean.phase ?? 'agent'
+      if (phase === 'harness-setup') fail(`${eventLabel} cannot be harness setup`)
+      if (normalized.eventId !== null) {
+        if (eventIds.has(normalized.eventId)) fail('duplicate event id')
+        eventIds.add(normalized.eventId)
+      }
+      return {
+        ...normalized,
+        phase,
+        clean: { ...normalized.clean, phase },
+      }
+    })
+    let roleUsage = null
+    if (session.roleUsage !== undefined && session.roleUsage !== null) {
+      const rawRoleUsage = assertObject(session.roleUsage, `${label} role usage`)
+      roleUsage = {}
+      const eventRoles = new Set(normalizedEvents.map((event) => event.role))
+      for (const key of Object.keys(rawRoleUsage)) {
+        const roleKey = roleField(key, `${label} role usage role`)
+        if (!eventRoles.has(roleKey)) fail(`${label} role usage role has no events`)
+        roleUsage[roleKey] = normalizeUsageFields(
+          rawRoleUsage[roleKey],
+          `${label} role usage ${roleKey}`,
+        )
+      }
+      for (const field of USAGE_FIELDS) {
+        const values = Object.values(roleUsage).map((fields) => fields[field])
+        const ownValue = usage.own[field]
+        if (ownValue === null) {
+          if (values.some((value) => value !== null)) fail(`${label} role usage mismatch`)
+        } else {
+          if (values.some((value) => value === null)) fail(`${label} role usage mismatch`)
+          if (values.reduce((sum, value) => sum + value, 0) !== ownValue) {
+            fail(`${label} role usage mismatch`)
+          }
+        }
+      }
+    }
+    normalizedSessions.push({
+      sessionId,
+      role,
+      contextKind,
+      independent,
+      parentSessionId,
+      model: sessionModel,
+      helper: sessionHelper,
+      host: sessionHost,
+      capabilities: sessionCapabilities,
+      usage,
+      roleUsage,
+      cleanEvents: normalizedEvents.map((event) => event.clean),
+      eventMeta: normalizedEvents.map((event) => ({
+        role: event.role,
+        stageId: event.stageId,
+        eventId: event.eventId,
+        phase: event.phase,
+      })),
+      events: normalizedEvents.map((event, eventIndex) => ({
+        ...event.clean,
+        seq: event.clean.seq ?? eventIndex,
+        role: event.role,
+        stageId: event.stageId,
+        ...(event.eventId === null ? {} : { eventId: event.eventId }),
+      })),
+    })
+  }
+  for (const session of normalizedSessions) {
+    if (session.parentSessionId !== null) {
+      if (!sessionIds.has(session.parentSessionId)) fail('unknown parent session')
+      if (session.parentSessionId === session.sessionId) fail('session parent cycle')
+    }
+  }
+  const byId = new Map(normalizedSessions.map((session) => [session.sessionId, session]))
+  function descendantsOf(sessionId, seen = new Set()) {
+    if (seen.has(sessionId)) fail('session parent cycle')
+    seen.add(sessionId)
+    const result = []
+    for (const child of normalizedSessions.filter(
+      (session) => session.parentSessionId === sessionId,
+    )) {
+      result.push(child)
+      result.push(...descendantsOf(child.sessionId, seen))
+    }
+    return result
+  }
+  for (const session of normalizedSessions) {
+    session.descendants = descendantsOf(session.sessionId).map((entry) => entry.sessionId)
+    if (session.usage.subtree !== null) {
+      if (session.descendants.length === 0) fail('subtree rollup without children')
+      const members = [
+        session,
+        ...session.descendants.map((id) => byId.get(id)),
+      ]
+      for (const field of USAGE_FIELDS) {
+        const rollup = session.usage.subtree[field]
+        if (rollup === null) continue
+        if (members.some((member) => member.usage.own[field] === null)) {
+          fail('subtree rollup mismatch')
+        }
+        const computed = members.reduce(
+          (sum, member) => sum + member.usage.own[field],
+          0,
+        )
+        if (computed !== rollup) fail('subtree rollup mismatch')
+      }
+      session.subtreeMatchesComputed = true
+    } else {
+      session.subtreeMatchesComputed = null
+    }
+  }
+  const sessionCount = normalizedSessions.length
+  if ((definition.armId === 'A' || definition.armId === 'B') && sessionCount !== 1) {
+    fail(`${definition.label} requires one session`)
+  }
+  if (definition.armId === 'C') {
+    if (sessionCount < 2) fail('isolated arm requires fresh child sessions')
+    if (!normalizedSessions.some((session) => session.parentSessionId !== null)) {
+      fail('isolated arm requires parent-child sessions')
+    }
+  }
+
+  if (!Array.isArray(arm.stages) || arm.stages.length !== scenario.stages.length) {
+    fail('invalid arm stages')
+  }
+  const stageIdSet = new Set()
+  const stages = arm.stages.map((rawStage, index) => {
+    const stage = assertObject(rawStage, `stage ${index}`)
+    const expected = scenario.stages[index]
+    if (stage.stageId !== expected.id) fail('stage order mismatch')
+    if (stageIdSet.has(stage.stageId)) fail('duplicate stage id')
+    stageIdSet.add(stage.stageId)
+    const sessionId = stableId(stage.sessionId, 'stage session')
+    const session = byId.get(sessionId)
+    if (!session) fail('unknown stage session')
+    const expectedRole = definition.armId === 'A' ? 'compact' : expected.role
+    const role = roleField(stage.role, 'stage role')
+    if (role !== expectedRole) fail('stage role mismatch')
+    if (definition.armId === 'B' && sessionId !== normalizedSessions[0].sessionId) {
+      fail('staged single-context stage must share the session')
+    }
+    if (definition.armId === 'A' && sessionId !== normalizedSessions[0].sessionId) {
+      fail('ordinary compact stage must share the session')
+    }
+    if (definition.armId === 'C') {
+      if (session.role !== expected.role) fail('isolated stage session role mismatch')
+    }
+    const baselineRevision = requiredCount(stage.baselineRevision, 'stage baseline revision')
+    const resultRevision = requiredCount(stage.resultRevision, 'stage result revision')
+    if (resultRevision < baselineRevision) fail('stage revision moved backwards')
+    if (index === 0 && baselineRevision !== 0) {
+      fail('first stage baseline revision must be zero')
+    }
+    if (index > 0) {
+      const previous = arm.stages[index - 1]
+      if (baselineRevision !== previous.resultRevision) {
+        fail('stage baseline revision mismatch')
+      }
+    }
+    return {
+      stageId: expected.id,
+      expectedRole: expected.role,
+      role,
+      sessionId,
+      baselineRevision,
+      resultRevision,
+    }
+  })
+  if (definition.armId === 'C') {
+    if (new Set(stages.map((stage) => stage.sessionId)).size !== stages.length) {
+      fail('isolated arm stages require distinct fresh contexts')
+    }
+    const reviewerStage = stages.find((stage) => stage.stageId === 'reviewer')
+    const reviewer = byId.get(reviewerStage.sessionId)
+    if (reviewer.role !== 'reviewer') fail('reviewer session role mismatch')
+    if (!reviewer.independent) fail('reviewer session must be independent')
+    if (!reviewer.capabilities.readOnly) fail('reviewer session must be read-only')
+    if (reviewer.contextKind !== 'fresh') fail('reviewer session must be fresh')
+    if (
+      !normalizedSessions.some(
+        (session) =>
+          session.sessionId !== reviewer.sessionId &&
+          session.parentSessionId === reviewer.parentSessionId,
+      )
+    ) {
+      fail('reviewer session must be a sibling fresh context')
+    }
+  }
+  const finishInput = assertObject(arm.finish, 'arm finish')
+  const actualRevision = requiredCount(finishInput.revision, 'finish revision')
+  const finishRunStatus =
+    finishInput.status === undefined
+      ? 'completed'
+      : safeText(finishInput.status, 'finish status', { max: 40 })
+  if (!['completed', 'timeout', 'failed', 'blocked'].includes(finishRunStatus)) {
+    fail('invalid finish status')
+  }
+  if (stages[stages.length - 1].resultRevision !== actualRevision) {
+    fail('finish revision mismatch')
+  }
+  const finish = {
+    requestedRevision: scenario.requestedFinishRevision,
+    actualRevision,
+    matchesRequested: actualRevision === scenario.requestedFinishRevision,
+    revisionStatus:
+      actualRevision === scenario.requestedFinishRevision ? 'matched' : 'mismatch',
+    status: finishRunStatus,
+  }
+
+  const approved = scenario.approvedPoses
+  const rawRenders = arm.renders === undefined ? [] : arm.renders
+  if (!Array.isArray(rawRenders)) fail('invalid renders')
+  const seenFrames = new Set()
+  const renderItems = rawRenders.map((rawRender, index) => {
+    const render = assertObject(rawRender, `render ${index}`)
+    const frame = requiredCount(render.frame, 'render frame')
+    if (!approved.frames.includes(frame)) fail('unknown render frame')
+    if (seenFrames.has(frame)) fail('duplicate render frame')
+    seenFrames.add(frame)
+    if (render.viewId !== approved.viewId) fail('unknown render view')
+    if (render.width !== approved.width) fail('render width mismatch')
+    if (render.height !== approved.height) fail('render height mismatch')
+    const sha256 = hexField(render.sha256, 'render sha256', 64)
+    return { frame, viewId: render.viewId, width: render.width, height: render.height, sha256 }
+  })
+  renderItems.sort((left, right) => left.frame - right.frame)
+  const missingFrames = approved.frames.filter((frame) => !seenFrames.has(frame))
+  const renders = {
+    status: missingFrames.length === 0 ? 'complete' : 'partial',
+    viewId: approved.viewId,
+    width: approved.width,
+    height: approved.height,
+    frames: renderItems,
+    matchedFrames: renderItems.map((item) => item.frame),
+    missingFrames,
+  }
+
+  let railTravel = null
+  if (arm.railTravel !== undefined && arm.railTravel !== null) {
+    const rawRail = assertObject(arm.railTravel, 'rail travel')
+    if (!['measured', 'unavailable'].includes(rawRail.status)) {
+      fail('invalid rail travel status')
+    }
+    if (rawRail.status === 'measured') {
+      if (
+        rawRail.startFrame !== undefined &&
+        rawRail.startFrame !== scenario.approvedPoses.motionEvaluation.startFrame
+      ) {
+        fail('rail travel start frame mismatch')
+      }
+      if (
+        rawRail.endFrame !== undefined &&
+        rawRail.endFrame !== scenario.approvedPoses.motionEvaluation.endFrame
+      ) {
+        fail('rail travel end frame mismatch')
+      }
+      railTravel = {
+        status: 'measured',
+        startFrame: scenario.approvedPoses.motionEvaluation.startFrame,
+        endFrame: scenario.approvedPoses.motionEvaluation.endFrame,
+        maxDisplacementMeters: requiredNumber(
+          rawRail.maxDisplacementMeters,
+          'rail travel displacement',
+          { min: 0 },
+        ),
+      }
+    } else {
+      railTravel = {
+        status: 'unavailable',
+        startFrame: scenario.approvedPoses.motionEvaluation.startFrame,
+        endFrame: scenario.approvedPoses.motionEvaluation.endFrame,
+        maxDisplacementMeters: null,
+      }
+    }
+  }
+
+  const rawProtected = assertObject(arm.protectedAudit, 'protected audit')
+  const rawNormalMaps = assertObject(rawProtected.normalMaps, 'protected normal maps')
+  const normalExpected = requiredCount(
+    rawNormalMaps.expected,
+    'protected normal map expected',
+  )
+  if (normalExpected !== scenario.protectedProperties.normalMapCount) {
+    fail('protected normal map count mismatch')
+  }
+  const normalPreserved = requiredCount(
+    rawNormalMaps.preserved,
+    'protected normal map preserved',
+  )
+  if (normalPreserved > normalExpected) {
+    fail('protected normal maps preserved exceeds expected')
+  }
+  const protectedAudit = {
+    normalMaps: {
+      expected: normalExpected,
+      preserved: normalPreserved,
+      digestMatch: booleanField(rawNormalMaps.digestMatch, 'normal map digest match'),
+    },
+    loopPreserved: booleanField(rawProtected.loopPreserved, 'loop preserved'),
+    hatchDetailsPreserved: booleanField(
+      rawProtected.hatchDetailsPreserved,
+      'hatch details preserved',
+    ),
+    caveCompositionPreserved: booleanField(
+      rawProtected.caveCompositionPreserved,
+      'cave composition preserved',
+    ),
+    railMountsPreserved: booleanField(
+      rawProtected.railMountsPreserved,
+      'rail mounts preserved',
+    ),
+  }
+  protectedAudit.status =
+    protectedAudit.normalMaps.digestMatch &&
+    normalPreserved === normalExpected &&
+    protectedAudit.loopPreserved &&
+    protectedAudit.hatchDetailsPreserved &&
+    protectedAudit.caveCompositionPreserved &&
+    protectedAudit.railMountsPreserved
+      ? 'preserved'
+      : 'changed'
+  if (rawProtected.status !== undefined && rawProtected.status !== protectedAudit.status) {
+    fail('protected audit status mismatch')
+  }
+
+  const rawScore = assertObject(arm.blindedScore, 'blinded score')
+  const blindedFlag = booleanField(rawScore.blinded, 'blinded scoring')
+  if (!blindedFlag) fail('blinded scoring must be blinded')
+  const sawRunIdentity = booleanField(rawScore.sawRunIdentity, 'blinded saw run identity')
+  const sawBuildIdentity = booleanField(
+    rawScore.sawBuildIdentity,
+    'blinded saw build identity',
+  )
+  if (sawRunIdentity || sawBuildIdentity) {
+    fail('blinded scoring cannot see run or build identity')
+  }
+  const rubric = scenario.blindedScoringRubric
+  const verdictsInput = assertObject(rawScore.verdicts, 'blinded verdicts')
+  const verdicts = {}
+  const scores = {}
+  let scoreTotal = 0
+  for (const criterion of rubric.criteria) {
+    if (!(criterion.id in verdictsInput)) fail('missing blinded verdict')
+    const verdict = verdictsInput[criterion.id]
+    if (!['pass', 'partial', 'fail'].includes(verdict)) fail('invalid blinded verdict')
+    verdicts[criterion.id] = verdict
+    scores[criterion.id] = rubric.verdictScores[verdict]
+    scoreTotal += scores[criterion.id]
+  }
+  for (const key of Object.keys(verdictsInput)) {
+    if (!(key in verdicts)) fail('unknown blinded verdict')
+  }
+  const computedMean = Math.round((scoreTotal / rubric.criteria.length) * 1e6) / 1e6
+
+  const allCleanEvents = normalizedSessions.flatMap((session) => session.cleanEvents)
+  const sideChannelEvents = []
+  const sessionEventRecords = []
+  normalizedSessions.forEach((session) => {
+    session.events.forEach((event, index) => {
+      const meta = session.eventMeta[index]
+      if (event.sideChannel !== undefined) {
+        sideChannelEvents.push({
+          seq: event.seq,
+          tool: event.tool,
+          phase: meta.phase,
+          sideChannel: event.sideChannel,
+          role: meta.role,
+          stageId: meta.stageId,
+        })
+      }
+      if (event.intervention !== undefined || event.manualIntervention === true) {
+        sessionEventRecords.push({
+          seq: event.seq,
+          phase: meta.phase,
+          role: meta.role,
+          stageId: meta.stageId,
+          kind: event.intervention ?? 'manual-intervention',
+        })
+      }
+    })
+  })
+  for (const event of setupEvents) {
+    if (event.intervention !== undefined || event.manualIntervention === true) {
+      sessionEventRecords.push({
+        seq: event.seq,
+        phase: 'harness-setup',
+        role: null,
+        stageId: null,
+        kind: event.intervention ?? 'manual-intervention',
+      })
+    }
+  }
+  const manualInterventionCounts = {}
+  for (const record of sessionEventRecords) {
+    manualInterventionCounts[record.kind] =
+      (manualInterventionCounts[record.kind] ?? 0) + 1
+  }
+  const manualInterventions = {
+    count: sessionEventRecords.length,
+    byKind: sortedCounts(manualInterventionCounts),
+    events: sessionEventRecords,
+  }
+  const sideChannelCounts = {
+    archiveUnpack: 0,
+    filesystemInspection: 0,
+    externalScripting: 0,
+    externalGeometryVerification: 0,
+    unsolicitedExport: 0,
+  }
+  for (const event of sideChannelEvents) {
+    if (event.sideChannel === 'archive-unpack') sideChannelCounts.archiveUnpack += 1
+    else if (event.sideChannel === 'filesystem-inspection') {
+      sideChannelCounts.filesystemInspection += 1
+    } else if (
+      ['external-script', 'python', 'node-script'].includes(event.sideChannel)
+    ) {
+      sideChannelCounts.externalScripting += 1
+    } else if (event.sideChannel === 'external-geometry-verification') {
+      sideChannelCounts.externalGeometryVerification += 1
+    } else if (event.sideChannel === 'unsolicited-export') {
+      sideChannelCounts.unsolicitedExport += 1
+    }
+  }
+  const nativeOnlyAudit = {
+    passed: sideChannelEvents.length === 0,
+    nativeOnlyEligible: sideChannelEvents.length === 0,
+    sideChannelEventCount: sideChannelEvents.length,
+    sideChannelEvents,
+    disqualifications: [...new Set(sideChannelEvents.map((event) => event.sideChannel))].sort(),
+    counts: sideChannelCounts,
+  }
+  let blindedScore
+  if (!nativeOnlyAudit.passed) {
+    blindedScore = {
+      status: 'disqualified',
+      rubricId: rubric.id,
+      nativeOnlyEligible: false,
+      blinded: true,
+      sawRunIdentity: false,
+      sawBuildIdentity: false,
+      verdicts: null,
+      scores: null,
+      meanScore: null,
+      reason: 'side-channel-events',
+    }
+  } else {
+    blindedScore = {
+      status: 'scored',
+      rubricId: rubric.id,
+      nativeOnlyEligible: true,
+      blinded: true,
+      sawRunIdentity: false,
+      sawBuildIdentity: false,
+      verdicts,
+      scores,
+      meanScore: computedMean,
+      reason: null,
+    }
+  }
+
+  const allRoles = new Set()
+  for (const session of normalizedSessions) {
+    for (const meta of session.eventMeta) allRoles.add(meta.role)
+  }
+  for (const stage of stages) allRoles.add(stage.role)
+  const roles = {}
+  for (const role of [...allRoles].sort()) {
+    const roleEvents = []
+    const roleUsageFields = []
+    const roleSessionIds = []
+    const roleModels = []
+    const roleHelpers = []
+    const roleCapabilities = []
+    const roleToolsListBytes = new Set()
+    for (const session of normalizedSessions) {
+      const hasRoleEvent = session.eventMeta.some((meta) => meta.role === role)
+      const servesStageRole = stages.some(
+        (stage) => stage.role === role && stage.sessionId === session.sessionId,
+      )
+      if (!hasRoleEvent && !servesStageRole) continue
+      if (!roleSessionIds.includes(session.sessionId)) roleSessionIds.push(session.sessionId)
+      roleModels.push(session.model)
+      roleHelpers.push(session.helper)
+      roleCapabilities.push(session.capabilities)
+      if (session.helper.toolsListWireBytes !== null) {
+        roleToolsListBytes.add(session.helper.toolsListWireBytes)
+      }
+      session.cleanEvents.forEach((clean, index) => {
+        if (session.eventMeta[index].role === role) roleEvents.push(clean)
+      })
+      if (session.roleUsage !== null && session.roleUsage[role] !== undefined) {
+        roleUsageFields.push(session.roleUsage[role])
+      } else if (session.role === role) {
+        roleUsageFields.push(session.usage.own)
+      }
+    }
+    const summary = summarizeEvents(roleEvents)
+    const bytes = toolBytesFromSummary(summary)
+    const roleUsage = aggregateUsageFields(roleUsageFields)
+    const uniqueModels = collectUnique(roleModels)
+    const uniqueHelpers = collectUnique(roleHelpers)
+    const uniqueCapabilities = collectUnique(roleCapabilities)
+    roles[role] = {
+      role,
+      sessionIds: roleSessionIds,
+      calls: summary.calls,
+      successes: summary.successes,
+      failures: summary.failures,
+      retries: summary.retries,
+      successfulRetries: summary.successfulRetries,
+      retryFailures: summary.retryFailures,
+      callsByTool: sortedCounts(summary.callsByTool),
+      failuresByErrorCode: sortedCounts(summary.failuresByErrorCode),
+      sideChannelEventCount: summary.sideChannels
+        ? Object.values(summary.sideChannels).reduce((sum, count) => sum + count, 0)
+        : 0,
+      toolBytes: bytes,
+      toolsListWireBytes:
+        roleToolsListBytes.size === 0
+          ? null
+          : [...roleToolsListBytes].reduce((sum, value) => sum + value, 0),
+      toolTimeMs: toolTimeFromCleanEvents(roleEvents),
+      time: {
+        status: roleUsage.time.status,
+        durationMs: roleUsage.time.durationMs,
+        reason: roleUsage.time.reason,
+        toolTimeMs: toolTimeFromCleanEvents(roleEvents),
+      },
+      tokens: roleUsage.tokens,
+      cost: roleUsage.cost,
+      model: uniqueModels.length > 0 ? uniqueModels[0] : null,
+      helper: uniqueHelpers.length > 0 ? uniqueHelpers[0] : null,
+      capabilities: uniqueCapabilities.length > 0 ? uniqueCapabilities[0] : null,
+      identities: {
+        models: uniqueModels,
+        helpers: uniqueHelpers,
+        capabilities: uniqueCapabilities,
+      },
+    }
+  }
+  const summary = summarizeEvents(allCleanEvents)
+  const toolBytes = toolBytesFromSummary(summary)
+  const aggregated = aggregateUsageFields(
+    normalizedSessions.map((session) => session.usage.own),
+  )
+  const agentDurationMs = aggregated.time.durationMs
+  const totalDurationMs =
+    agentDurationMs !== null && setupDurationMs !== null
+      ? agentDurationMs + setupDurationMs
+      : null
+  const time = {
+    status:
+      agentDurationMs !== null && setupDurationMs !== null ? 'measured' : 'unavailable',
+    agentDurationMs,
+    setupDurationMs,
+    durationMs: totalDurationMs,
+    reason:
+      agentDurationMs !== null && setupDurationMs !== null
+        ? null
+        : `agent=${aggregated.time.status},setup=${setupDurationMs === null ? 'unavailable' : 'measured'}`,
+  }
+  const missingTelemetry = []
+  if (aggregated.tokens.status !== 'measured') {
+    missingTelemetry.push(`arm:${armId}:tokens:unavailable`)
+  }
+  if (aggregated.cost.status !== 'measured') {
+    missingTelemetry.push(`arm:${armId}:cost:unavailable`)
+  }
+  if (time.status !== 'measured') {
+    missingTelemetry.push(`arm:${armId}:time:unavailable`)
+  }
+  if (setupEvents.length === 0) {
+    missingTelemetry.push(`arm:${armId}:harness-setup:not-captured`)
+  } else if (setupDurationMs === null) {
+    missingTelemetry.push(`arm:${armId}:setup-time:unavailable`)
+  }
+  if (toolBytes.status !== 'measured') {
+    missingTelemetry.push(`arm:${armId}:tool-bytes:unavailable`)
+  }
+  for (const session of normalizedSessions) {
+    if (session.helper.toolsListWireBytes === null) {
+      missingTelemetry.push(
+        `session:${armId}:${session.sessionId}:tools-list-wire-bytes:unavailable`,
+      )
+    }
+    for (const field of USAGE_FIELDS) {
+      if (session.usage.own[field] === null) {
+        missingTelemetry.push(
+          `session:${armId}:${session.sessionId}:${field}:unavailable`,
+        )
+      }
+    }
+    if (session.model.version === null) {
+      missingTelemetry.push(
+        `session:${armId}:${session.sessionId}:model-version:unavailable`,
+      )
+    }
+  }
+  for (const role of Object.keys(roles)) {
+    const roleEntry = roles[role]
+    if (roleEntry.toolBytes.status !== 'measured') {
+      missingTelemetry.push(`role:${armId}:${role}:tool-bytes:unavailable`)
+    }
+    if (roleEntry.toolsListWireBytes === null) {
+      missingTelemetry.push(`role:${armId}:${role}:tools-list-wire-bytes:unavailable`)
+    }
+    if (roleEntry.tokens.status !== 'measured') {
+      missingTelemetry.push(`role:${armId}:${role}:tokens:unavailable`)
+    }
+    if (roleEntry.cost.status !== 'measured') {
+      missingTelemetry.push(`role:${armId}:${role}:cost:unavailable`)
+    }
+    if (roleEntry.time.status !== 'measured') {
+      missingTelemetry.push(`role:${armId}:${role}:time:unavailable`)
+    }
+  }
+  for (const frame of missingFrames) {
+    missingTelemetry.push(`arm:${armId}:render:frame-${frame}:missing`)
+  }
+  if (railTravel === null) {
+    missingTelemetry.push(`arm:${armId}:rail-travel:not-captured`)
+  } else if (railTravel.status !== 'measured') {
+    missingTelemetry.push(`arm:${armId}:rail-travel:unavailable`)
+  }
+  const sessionSummaries = normalizedSessions.map((session) => {
+    const sessionSummary = summarizeEvents(session.cleanEvents)
+    const sessionBytes = toolBytesFromSummary(sessionSummary)
+    const sessionRoles = [...new Set(session.eventMeta.map((meta) => meta.role))].sort()
+    return {
+      sessionId: session.sessionId,
+      role: session.role,
+      roles: sessionRoles,
+      contextKind: session.contextKind,
+      independent: session.independent,
+      parentSessionId: session.parentSessionId,
+      descendantSessionIds: session.descendants,
+      model: session.model,
+      helper: session.helper,
+      host: session.host,
+      capabilities: session.capabilities,
+      calls: sessionSummary.calls,
+      successes: sessionSummary.successes,
+      failures: sessionSummary.failures,
+      retries: sessionSummary.retries,
+      successfulRetries: sessionSummary.successfulRetries,
+      toolBytes: sessionBytes,
+      toolsListWireBytes: session.helper.toolsListWireBytes,
+      toolTimeMs: toolTimeFromCleanEvents(session.cleanEvents),
+      events: session.events,
+      usage: {
+        own: session.usage.own,
+        subtree: session.usage.subtree,
+        tokensStatus: session.usage.ownStatus.tokensStatus,
+        costStatus: session.usage.ownStatus.costStatus,
+        timeStatus: session.usage.ownStatus.timeStatus,
+        subtreeMatchesComputed: session.subtreeMatchesComputed,
+        roleUsage:
+          session.roleUsage === null ? null : structuredClone(session.roleUsage),
+      },
+    }
+  })
+  const uniqueModels = collectUnique(normalizedSessions.map((session) => session.model))
+  const uniqueHelpers = collectUnique(normalizedSessions.map((session) => session.helper))
+  const uniqueHosts = collectUnique(normalizedSessions.map((session) => session.host))
+  return {
+    status: 'available',
+    armId,
+    label: definition.label,
+    definition: { ...definition },
+    simulated: fixture,
+    model: uniqueModels[0] ?? model,
+    models: uniqueModels,
+    helper: uniqueHelpers[0] ?? helper,
+    helpers: uniqueHelpers,
+    hosts: uniqueHosts,
+    host: uniqueHosts[0] ?? host,
+    capabilities: sessionSummaries[0]?.capabilities ?? capabilities,
+    budget,
+    sessions: sessionSummaries,
+    roles,
+    stages,
+    harnessSetup: {
+      status: setupEvents.length > 0 ? 'recorded' : 'unavailable',
+      calls: setupSummary.calls,
+      durationMs: setupDurationMs,
+      events: setupEvents,
+      summary: setupSummary,
+    },
+    calls: summary.calls,
+    failures: summary.failures,
+    successes: summary.successes,
+    retries: summary.retries,
+    successfulRetries: summary.successfulRetries,
+    retryFailures: summary.retryFailures,
+    callsByTool: sortedCounts(summary.callsByTool),
+    failuresByErrorCode: sortedCounts(summary.failuresByErrorCode),
+    toolBytes,
+    toolsListWireBytes:
+      uniqueHelpers.length === 0
+        ? null
+        : uniqueHelpers.reduce(
+            (sum, entry) =>
+              entry.toolsListWireBytes === null ? sum : sum + entry.toolsListWireBytes,
+            0,
+          ),
+    time,
+    tokens: aggregated.tokens,
+    cost: aggregated.cost,
+    usageAggregation: {
+      ownSessionsCounted: normalizedSessions.length,
+      subtreeRollupsExcludedFromTotals: true,
+      duplicateEventsRejected: true,
+      sessionIds: normalizedSessions.map((session) => session.sessionId),
+    },
+    renders,
+    railTravel,
+    protectedAudit,
+    nativeOnlyAudit,
+    blindedScore,
+    manualInterventions,
+    finish,
+    missingTelemetry: [...new Set(missingTelemetry)],
+  }
+}
+
+function hadalReportFlags(input, fixture, modelRun) {
+  if (fixture && input.synthetic !== true) fail('fixture run must be marked synthetic')
+  if (modelRun && input.synthetic === true) fail('model run cannot be synthetic')
+  if (fixture) {
+    const attempted = optionalCount(input.attemptedRealCalls, 'attempted real calls')
+    if (attempted !== null && attempted !== 0) fail('fixture cannot claim real calls')
+  }
+  let fixtureId = null
+  if (input.fixtureId !== undefined && input.fixtureId !== null) {
+    if (modelRun) fail('model run cannot include fixture id')
+    fixtureId = safeText(input.fixtureId, 'fixture id', { max: 120 })
+  } else if (fixture) {
+    fail('missing fixture id')
+  }
+  return fixtureId
+}
+
+export function buildHadalReport(input, { scenarioDoc } = {}) {
+  const scenario = scenarioDoc ?? loadHadalScenario()
+  validateHadalScenario(scenario)
+  assertObject(input, 'Hadal input')
+  if (input.schemaVersion !== 1) fail('unsupported Hadal input schema')
+  const fixture = input.kind === SPECIALIST_HADAL_KINDS.fixture
+  const modelRun = input.kind === SPECIALIST_HADAL_KINDS.modelRun
+  if (!fixture && !modelRun) fail('unsupported Hadal scenario kind')
+  const fixtureId = hadalReportFlags(input, fixture, modelRun)
+  const note = optionalSafeText(input.note, 'scenario note', { max: 800 })
+  if (input.scenario !== undefined && input.scenario !== null) {
+    const ref = assertObject(input.scenario, 'scenario reference')
+    if (ref.id !== scenario.id) fail('scenario id mismatch')
+    if (ref.version !== scenario.version) fail('scenario version mismatch')
+    if (ref.sourceSha256 !== undefined && ref.sourceSha256 !== scenario.source.sha256) {
+      fail('scenario source digest mismatch')
+    }
+  }
+  const inputProvisioning = normalizeHadalInputProvisioning(
+    input.inputProvisioning,
+    scenario,
+  )
+  if (!Array.isArray(input.arms) || input.arms.length !== SPECIALIST_ARMS.length) {
+    fail('invalid arms')
+  }
+  const armIdsSeen = new Set()
+  for (const rawArm of input.arms) {
+    const arm = assertObject(rawArm, 'arm')
+    const armId = typeof arm.armId === 'string' ? arm.armId : arm.id
+    armDefinition(armId)
+    if (armIdsSeen.has(armId)) fail('duplicate arm id')
+    armIdsSeen.add(armId)
+  }
+  const arms = []
+  if (inputProvisioning.status === 'unavailable') {
+    for (const [index, rawArm] of input.arms.entries()) {
+      const arm = assertObject(rawArm, `arm ${index}`)
+      if (arm.status !== 'unavailable' || (arm.sessions && arm.sessions.length > 0)) {
+        fail('unavailable input cannot score arms')
+      }
+      arms.push(
+        hadalUnavailableArmSummary(arm, {
+          fixture,
+          armIndex: index,
+          defaultCode: 'input-provisioning-unavailable',
+          defaultReason: `Input archive unavailable: ${inputProvisioning.reason}`,
+        }),
+      )
+    }
+  } else {
+    for (const [index, rawArm] of input.arms.entries()) {
+      arms.push(hadalArmFromInput(rawArm, { scenario, fixture, armIndex: index }))
+    }
+  }
+  arms.sort(
+    (left, right) =>
+      SPECIALIST_ARMS.findIndex((arm) => arm.armId === left.armId) -
+      SPECIALIST_ARMS.findIndex((arm) => arm.armId === right.armId),
+  )
+  const availableArms = arms.filter((arm) => arm.status === 'available')
+  const unavailableArms = arms.filter((arm) => arm.status === 'unavailable')
+  if (availableArms.length > 0) {
+    const first = availableArms[0]
+    for (const arm of availableArms) {
+      if (!sameHadalModel(arm.model, first.model)) {
+        fail('matched arms require identical model')
+      }
+      if (
+        hadalCanonicalJson(hadalHelperBuildKey(arm.helper)) !==
+        hadalCanonicalJson(hadalHelperBuildKey(first.helper))
+      ) {
+        fail('matched arms require identical helper build')
+      }
+      if (!hadalBudgetEqual(arm.budget, scenario.budget)) {
+        fail('matched arms require equal budgets')
+      }
+    }
+  }
+  const globalMissing = []
+  if (fixture) globalMissing.push('real-model-runs:not-captured')
+  else if (availableArms.length === 0) globalMissing.push('real-model-runs:not-captured')
+  if (inputProvisioning.status === 'unavailable') {
+    globalMissing.push(
+      `input-provisioning:unavailable:${inputProvisioning.reason}`,
+    )
+  }
+  for (const arm of unavailableArms) {
+    for (const entry of arm.missingTelemetry) globalMissing.push(entry)
+  }
+  for (const arm of availableArms) {
+    for (const entry of arm.missingTelemetry) globalMissing.push(entry)
+  }
+  const uniqueMissing = [...new Set(globalMissing)].sort((left, right) =>
+    left.localeCompare(right),
+  )
+  const availableEmpty = availableArms.length === 0
+  const evidenceStatus = availableEmpty
+    ? 'unavailable'
+    : availableArms.length === arms.length
+      ? fixture
+        ? 'synthetic-fixture'
+        : 'real-evidence'
+      : 'partial-real-evidence'
+  const realModelCalls = {
+    status: fixture
+      ? 'synthetic-fixture'
+      : availableEmpty
+        ? 'unavailable'
+        : 'recorded',
+    attemptedRealCalls: fixture ? 0 : availableEmpty ? 0 : availableArms.length,
+    synthetic: fixture,
+    note: fixture
+      ? 'Deterministic simulated matched Hadal Garden fixture; never counted as a live model run.'
+      : availableEmpty
+        ? 'No live matched Hadal Garden arms were captured or the input archive is unavailable; no result is claimed.'
+        : 'Live matched Hadal Garden model evidence captured from configured sessions.',
+  }
+  const evidence = {
+    status: evidenceStatus,
+    simulated: fixture,
+    provenance: fixture
+      ? 'simulated-fixture'
+      : availableEmpty
+        ? 'unavailable'
+        : 'live-model-run',
+    source: fixtureId,
+    scenarioId: scenario.id,
+    scenarioVersion: scenario.version,
+    scenarioSha256: sha256Hex(hadalCanonicalJson(scenario)),
+    sourceSha256: scenario.source.sha256,
+    note: fixture
+      ? 'All events, tokens, renders, scores and checks are simulated fixture data.'
+      : availableEmpty
+        ? 'No simulated evidence is presented as live evidence; no result is claimed.'
+        : 'Live matched Hadal Garden refinement evidence.',
+  }
+  const report = {
+    schemaVersion: 1,
+    kind: SPECIALIST_HADAL_KINDS.report,
+    reportKind: fixture ? 'deterministic-fixture' : 'model-run',
+    synthetic: fixture,
+    simulated: fixture,
+    matched: true,
+    fixtureId,
+    source: fixtureId,
+    note,
+    scenarioVersion: scenario.version,
+    scenarioId: scenario.id,
+    scenarioSha256: sha256Hex(hadalCanonicalJson(scenario)),
+    scenario: structuredClone(scenario),
+    inputProvisioning,
+    evidenceStatus,
+    evidence,
+    realModelCalls,
+    approvedPoses: structuredClone(scenario.approvedPoses),
+    protectedProperties: structuredClone(scenario.protectedProperties),
+    resetPolicy: structuredClone(scenario.resetPolicy),
+    blindedRubric: structuredClone(scenario.blindedScoringRubric),
+    arms,
+    summary: {
+      armsTotal: arms.length,
+      armsAvailable: availableArms.length,
+      armsUnavailable: unavailableArms.length,
+      armsNativeOnlyEligible: availableArms.filter(
+        (arm) => arm.blindedScore.nativeOnlyEligible === true,
+      ).length,
+      armsDisqualified: availableArms.filter(
+        (arm) => arm.blindedScore.status === 'disqualified',
+      ).length,
+      harnessSetupCalls: availableArms.reduce(
+        (sum, arm) => sum + (arm.harnessSetup.calls ?? 0),
+        0,
+      ),
+      agentCalls: availableArms.reduce((sum, arm) => sum + (arm.calls ?? 0), 0),
+      manualInterventions: availableArms.reduce(
+        (sum, arm) => sum + arm.manualInterventions.count,
+        0,
+      ),
+      sideChannelEvents: availableArms.reduce(
+        (sum, arm) => sum + arm.nativeOnlyAudit.sideChannelEventCount,
+        0,
+      ),
+      nativeOnlyEligible: availableArms.some(
+        (arm) => arm.blindedScore.nativeOnlyEligible === true,
+      ),
+      missingTelemetryCount: uniqueMissing.length,
+      claimedWin: null,
+      claimPolicy:
+        'Simulated evidence is labelled and never presented as a live model result; no winner is claimed. Side-channel events disqualify native-only scoring.',
+    },
+    missingTelemetry: uniqueMissing,
+  }
+  return validateHadalReport(report, scenario)
+}
+
+export function validateHadalReport(report, scenarioDoc) {
+  const scenario = scenarioDoc ?? loadHadalScenario()
+  validateHadalScenario(scenario)
+  assertObject(report, 'Hadal report')
+  if (report.schemaVersion !== 1) fail('unsupported Hadal report schema')
+  if (report.kind !== SPECIALIST_HADAL_KINDS.report) fail('invalid Hadal report kind')
+  if (typeof report.synthetic !== 'boolean') fail('invalid report synthetic flag')
+  if (typeof report.simulated !== 'boolean') fail('invalid report simulated flag')
+  if (report.simulated !== report.synthetic) fail('simulated flag mismatch')
+  if (report.reportKind !== (report.synthetic ? 'deterministic-fixture' : 'model-run')) {
+    fail('report kind mismatch')
+  }
+  if (report.matched !== true) fail('Hadal report must be matched')
+  if (report.scenarioVersion !== scenario.version) fail('scenario version mismatch')
+  if (report.scenarioId !== scenario.id) fail('scenario id mismatch')
+  const scenarioSha = sha256Hex(hadalCanonicalJson(scenario))
+  if (report.scenarioSha256 !== scenarioSha) fail('scenario sha mismatch')
+  if (hadalCanonicalJson(report.scenario) !== hadalCanonicalJson(scenario)) {
+    fail('scenario sha mismatch')
+  }
+  if (hadalCanonicalJson(report.approvedPoses) !== hadalCanonicalJson(scenario.approvedPoses)) {
+    fail('approved poses mismatch')
+  }
+  if (
+    hadalCanonicalJson(report.protectedProperties) !==
+    hadalCanonicalJson(scenario.protectedProperties)
+  ) {
+    fail('protected properties mismatch')
+  }
+  if (hadalCanonicalJson(report.resetPolicy) !== hadalCanonicalJson(scenario.resetPolicy)) {
+    fail('reset policy mismatch')
+  }
+  if (
+    hadalCanonicalJson(report.blindedRubric) !==
+    hadalCanonicalJson(scenario.blindedScoringRubric)
+  ) {
+    fail('blinded rubric mismatch')
+  }
+  const provisioning = assertObject(report.inputProvisioning, 'report input provisioning')
+  if (!['verified', 'unavailable'].includes(provisioning.status)) {
+    fail('invalid report input provisioning')
+  }
+  if (provisioning.expectedSha256 !== scenario.source.sha256) {
+    fail('input provisioning digest mismatch')
+  }
+  if (provisioning.status === 'verified') {
+    if (
+      provisioning.archiveAvailable !== true ||
+      provisioning.digestMatches !== true ||
+      provisioning.archiveSha256 !== scenario.source.sha256
+    ) {
+      fail('source input digest mismatch')
+    }
+  } else if (
+    provisioning.archiveAvailable !== false ||
+    provisioning.archiveSha256 !== null ||
+    provisioning.digestMatches !== null
+  ) {
+    fail('invalid unavailable provisioning')
+  }
+  if (!Array.isArray(report.arms) || report.arms.length !== SPECIALIST_ARMS.length) {
+    fail('invalid report arms')
+  }
+  if (
+    report.arms.map((arm) => arm.armId).join(',') !==
+    SPECIALIST_ARMS.map((arm) => arm.armId).join(',')
+  ) {
+    fail('invalid report arm order')
+  }
+  const availableArms = []
+  const missingAll = []
+  for (const arm of report.arms) {
+    if (!['available', 'unavailable'].includes(arm.status)) fail('invalid arm status')
+    if (!Array.isArray(arm.missingTelemetry)) fail('invalid missing telemetry')
+    missingAll.push(...arm.missingTelemetry)
+    if (arm.status === 'unavailable') {
+      if (arm.model !== null || arm.tokens.totalTokens !== null) {
+        fail('unavailable arm claims telemetry')
+      }
+      if (arm.unavailable?.claimedResult !== null) fail('unavailable arm claims result')
+      if (arm.blindedScore?.meanScore !== null) fail('unavailable arm claims score')
+      if (provisioning.status === 'verified' && report.evidenceStatus === 'unavailable') {
+        fail('verified provisioning report has no available arm')
+      }
+      continue
+    }
+    if (provisioning.status !== 'verified') {
+      fail('unavailable input cannot score arms')
+    }
+    availableArms.push(arm)
+    if (!arm.duplicateEventsRejected && !arm.usageAggregation?.duplicateEventsRejected) {
+      fail('invalid event aggregation')
+    }
+    if (arm.usageAggregation.ownSessionsCounted !== arm.sessions.length) {
+      fail('session aggregation mismatch')
+    }
+    const ownFields = arm.sessions.map((session) => session.usage.own)
+    const expected = aggregateUsageFields(ownFields)
+    if (arm.tokens.status !== expected.tokens.status) fail('token aggregation mismatch')
+    if (arm.tokens.totalTokens !== expected.tokens.totalTokens) {
+      fail('token total mismatch')
+    }
+    if (arm.cost.costUsd !== expected.cost.costUsd) fail('cost aggregation mismatch')
+    if (arm.time.agentDurationMs !== expected.time.durationMs) {
+      fail('time aggregation mismatch')
+    }
+    if (arm.harnessSetup.calls !== arm.harnessSetup.summary.calls) {
+      fail('harness setup mismatch')
+    }
+    if (
+      arm.harnessSetup.events.length === 0 &&
+      arm.harnessSetup.status !== 'unavailable'
+    ) {
+      fail('harness setup mismatch')
+    }
+    if (arm.stages.length !== scenario.stages.length) fail('stage count mismatch')
+    if (arm.stages[arm.stages.length - 1].resultRevision !== arm.finish.actualRevision) {
+      fail('finish stage revision mismatch')
+    }
+    if (arm.finish.requestedRevision !== scenario.requestedFinishRevision) {
+      fail('finish requested revision mismatch')
+    }
+    if (arm.renders.viewId !== scenario.approvedPoses.viewId) fail('render view mismatch')
+    for (const item of arm.renders.frames) {
+      if (!HADAL_APPROVED_FRAMES.includes(item.frame)) fail('unknown render frame')
+      if (item.width !== scenario.approvedPoses.width) fail('render width mismatch')
+      if (item.height !== scenario.approvedPoses.height) fail('render height mismatch')
+    }
+    const audit = arm.nativeOnlyAudit
+    if (!audit || !Array.isArray(audit.sideChannelEvents)) {
+      fail('missing native-only audit')
+    }
+    const passed = audit.sideChannelEvents.length === 0
+    if (audit.passed !== passed || audit.nativeOnlyEligible !== passed) {
+      fail('native-only audit mismatch')
+    }
+    if (audit.sideChannelEventCount !== audit.sideChannelEvents.length) {
+      fail('native-only audit count mismatch')
+    }
+    const score = arm.blindedScore
+    if (passed) {
+      if (score.status !== 'scored' || score.nativeOnlyEligible !== true) {
+        fail('native-only audit passed but score missing')
+      }
+      if (score.meanScore === null || score.verdicts === null) {
+        fail('native-only score missing')
+      }
+      let total = 0
+      for (const criterion of scenario.blindedScoringRubric.criteria) {
+        const verdict = score.verdicts[criterion.id]
+        if (!['pass', 'partial', 'fail'].includes(verdict)) {
+          fail('invalid blinded verdict')
+        }
+        total += scenario.blindedScoringRubric.verdictScores[verdict]
+      }
+      const expectedMean =
+        Math.round((total / scenario.blindedScoringRubric.criteria.length) * 1e6) / 1e6
+      if (score.meanScore !== expectedMean) fail('blinded score mismatch')
+      if (score.blinded !== true || score.sawRunIdentity !== false || score.sawBuildIdentity !== false) {
+        fail('blinded scoring provenance mismatch')
+      }
+    } else {
+      if (
+        score.status !== 'disqualified' ||
+        score.nativeOnlyEligible !== false ||
+        score.meanScore !== null ||
+        score.verdicts !== null
+      ) {
+        fail('disqualified arm cannot claim native-only score')
+      }
+      if (
+        audit.counts.archiveUnpack > 0 &&
+        !audit.disqualifications.includes('archive-unpack')
+      ) {
+        fail('archive unpack must be recorded as disqualification')
+      }
+    }
+    const protectedAudit = arm.protectedAudit
+    if (
+      protectedAudit?.normalMaps?.expected !==
+      scenario.protectedProperties.normalMapCount
+    ) {
+      fail('protected normal map count mismatch')
+    }
+    for (const key of [
+      'loopPreserved',
+      'hatchDetailsPreserved',
+      'caveCompositionPreserved',
+      'railMountsPreserved',
+    ]) {
+      if (typeof protectedAudit[key] !== 'boolean') fail('invalid protected audit')
+    }
+    if (
+      arm.manualInterventions.count !==
+      Object.values(arm.manualInterventions.byKind).reduce((sum, count) => sum + count, 0)
+    ) {
+      fail('manual intervention count mismatch')
+    }
+    for (const role of Object.keys(arm.roles)) {
+      if (!ROLE_SET.has(role)) fail('invalid role summary')
+      const roleSummary = arm.roles[role]
+      if (!roleSummary.toolBytes || !('status' in roleSummary.toolBytes)) {
+        fail('missing role tool bytes')
+      }
+      if (
+        roleSummary.tokens.status === 'measured' &&
+        roleSummary.tokens.totalTokens === null
+      ) {
+        fail('missing role token total')
+      }
+    }
+  }
+  if (availableArms.length > 0) {
+    const first = availableArms[0]
+    for (const arm of availableArms) {
+      if (!sameHadalModel(arm.model, first.model)) {
+        fail('matched arms require identical model')
+      }
+      if (
+        hadalCanonicalJson(hadalHelperBuildKey(arm.helper)) !==
+        hadalCanonicalJson(hadalHelperBuildKey(first.helper))
+      ) {
+        fail('matched arms require identical helper build')
+      }
+      if (!hadalBudgetEqual(arm.budget, scenario.budget)) {
+        fail('matched arms require equal budgets')
+      }
+      if (!hadalBudgetEqual(arm.budget, first.budget)) {
+        fail('matched arms require equal budgets')
+      }
+    }
+  }
+  const hasAvailable = availableArms.length > 0
+  if (!report.synthetic && provisioning.status === 'verified' && !hasAvailable) {
+    fail('verified provisioning report has no available arm')
+  }
+  if (provisioning.status === 'unavailable' && hasAvailable) {
+    fail('unavailable input cannot score arms')
+  }
+  if (provisioning.status === 'unavailable' && report.evidenceStatus !== 'unavailable') {
+    fail('unavailable input evidence status mismatch')
+  }
+  if (report.evidenceStatus !==
+    (!hasAvailable
+      ? 'unavailable'
+      : availableArms.length === report.arms.length
+        ? report.synthetic
+          ? 'synthetic-fixture'
+          : 'real-evidence'
+        : 'partial-real-evidence')) {
+    fail('evidence status mismatch')
+  }
+  if (report.realModelCalls.attemptedRealCalls !==
+    (report.synthetic ? 0 : hasAvailable ? availableArms.length : 0)) {
+    fail('attempted real calls mismatch')
+  }
+  if (report.summary?.claimedWin !== null) fail('Hadal report cannot claim a winner')
+  const expectedMissing = [...missingAll]
+  if (report.synthetic) expectedMissing.push('real-model-runs:not-captured')
+  else if (!hasAvailable) expectedMissing.push('real-model-runs:not-captured')
+  if (provisioning.status === 'unavailable') {
+    expectedMissing.push(`input-provisioning:unavailable:${provisioning.reason}`)
+  }
+  const uniqueMissing = [...new Set(expectedMissing)].sort((left, right) =>
+    left.localeCompare(right),
+  )
+  if (hadalCanonicalJson(report.missingTelemetry) !== hadalCanonicalJson(uniqueMissing)) {
+    fail('missing telemetry mismatch')
+  }
+  if (
+    report.summary?.armsAvailable !== availableArms.length ||
+    report.summary?.armsUnavailable !== report.arms.length - availableArms.length ||
+    report.summary?.armsTotal !== report.arms.length
+  ) {
+    fail('summary arm count mismatch')
+  }
+  if (report.summary?.nativeOnlyEligible !==
+    availableArms.some((arm) => arm.blindedScore.nativeOnlyEligible === true)) {
+    fail('summary native-only mismatch')
+  }
+  return report
+}
+
+export function formatHadalReport(report) {
+  const lines = [
+    `scenario: ${report.scenarioId} v${report.scenarioVersion}`,
+    `scenario-sha256: ${report.scenarioSha256}`,
+    `source-sha256: ${report.inputProvisioning.expectedSha256}`,
+    `input-provisioning: ${report.inputProvisioning.status}`,
+    `synthetic: ${report.synthetic}`,
+    `simulated: ${report.simulated}`,
+    `evidence-status: ${report.evidenceStatus}`,
+    `matched: ${report.matched}`,
+    `claimed-win: ${report.summary.claimedWin === null ? 'none' : 'claimed'}`,
+    `arms: total=${report.summary.armsTotal} available=${report.summary.armsAvailable} ` +
+      `native-only-eligible=${report.summary.armsNativeOnlyEligible} ` +
+      `disqualified=${report.summary.armsDisqualified}`,
+    `harness-setup-calls: ${report.summary.harnessSetupCalls}`,
+    `agent-calls: ${report.summary.agentCalls}`,
+    `manual-interventions: ${report.summary.manualInterventions}`,
+    `side-channel-events: ${report.summary.sideChannelEvents}`,
+  ]
+  for (const arm of report.arms) {
+    if (arm.status === 'unavailable') {
+      lines.push(`arm:${arm.armId} unavailable=${arm.unavailable.code}`)
+      continue
+    }
+    lines.push(
+      `arm:${arm.armId} label=${arm.label} calls=${arm.calls} ` +
+        `setup-calls=${arm.harnessSetup.calls} failures=${arm.failures} ` +
+        `retries=${arm.retries} tokens=${formatTokens(arm.tokens)} ` +
+        `native-only=${arm.blindedScore.nativeOnlyEligible ? 'eligible' : 'disqualified'} ` +
+        `score=${formatMaybe(arm.blindedScore.meanScore)}`,
+    )
+  }
+  lines.push(`missing-telemetry: ${report.missingTelemetry.length}`)
+  return lines.join('\n')
+}
+
 export function parseArgs(argv) {
   const options = {
     example: false,
     exampleModeC: false,
+    exampleHadal: false,
     modeC: null,
+    hadal: null,
     run: null,
     dryRun: null,
     validateReport: null,
     checkFixtures: false,
+    checkProvisioning: false,
     out: null,
     help: false,
   }
@@ -3333,8 +5204,16 @@ export function parseArgs(argv) {
       options.exampleModeC = true
       continue
     }
+    if (arg === '--example-hadal') {
+      options.exampleHadal = true
+      continue
+    }
     if (arg === '--check-fixtures') {
       options.checkFixtures = true
+      continue
+    }
+    if (arg === '--check-provisioning') {
+      options.checkProvisioning = true
       continue
     }
     if (
@@ -3342,7 +5221,8 @@ export function parseArgs(argv) {
       arg === '--dry-run' ||
       arg === '--validate-report' ||
       arg === '--out' ||
-      arg === '--mode-c'
+      arg === '--mode-c' ||
+      arg === '--hadal'
     ) {
       const value = argv[index + 1]
       index += 1
@@ -3354,6 +5234,7 @@ export function parseArgs(argv) {
       if (arg === '--validate-report') options.validateReport = value
       if (arg === '--out') options.out = value
       if (arg === '--mode-c') options.modeC = value
+      if (arg === '--hadal') options.hadal = value
       continue
     }
     throw new Error('unknown argument')
@@ -3363,8 +5244,9 @@ export function parseArgs(argv) {
 
 const USAGE =
   'Usage: node scripts/benchmark/specialist-benchmark.mjs ' +
-  '(--example | --example-mode-c | --run <input.json> | --mode-c <input.json> | ' +
-  '--dry-run <input.json> | --validate-report <report.json> | --check-fixtures) ' +
+  '(--example | --example-mode-c | --example-hadal | --run <input.json> | ' +
+  '--mode-c <input.json> | --hadal <input.json> | --dry-run <input.json> | ' +
+  '--validate-report <report.json> | --check-fixtures | --check-provisioning) ' +
   '[--out <report.json>]'
 
 async function readJsonFile(path, failureMessage) {
@@ -3394,18 +5276,37 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
   const modes = [
     options.example,
     options.exampleModeC,
+    options.exampleHadal,
     options.run !== null,
     options.modeC !== null,
+    options.hadal !== null,
     options.dryRun !== null,
     options.validateReport !== null,
     options.checkFixtures,
+    options.checkProvisioning,
   ].filter(Boolean)
   if (modes.length !== 1) {
     throw new Error(
-      'choose exactly one of --example, --example-mode-c, --run, --mode-c, --dry-run, --validate-report or --check-fixtures',
+      'choose exactly one of --example, --example-mode-c, --example-hadal, --run, --mode-c, --hadal, --dry-run, --validate-report, --check-fixtures or --check-provisioning',
     )
   }
   const brief = loadSpecialistBrief()
+  if (options.checkProvisioning) {
+    const scenario = loadHadalScenario()
+    const provisioning = checkHadalInputProvisioning({ scenarioDoc: scenario })
+    io.stdout.write(
+      [
+        `scenario: ${scenario.id} v${scenario.version}`,
+        `input-provisioning: ${provisioning.status}`,
+        `archive: ${provisioning.archiveName}`,
+        `archive-available: ${provisioning.archiveAvailable}`,
+        `expected-sha256: ${provisioning.expectedSha256}`,
+        `actual-sha256: ${provisioning.actualSha256 ?? 'unavailable'}`,
+        `reason: ${provisioning.reason ?? 'none'}`,
+      ].join('\n') + '\n',
+    )
+    return provisioning.status === 'verified' ? 0 : 1
+  }
   if (options.checkFixtures) {
     const fixtureInput = await readJsonFile(
       DEFAULT_FIXTURE_PATH,
@@ -3439,6 +5340,29 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
       'could not read specialist mode C sample report',
     )
     const modeCMatches = reportsEqual(modeCReport, modeCSampleReport)
+    const hadalScenario = loadHadalScenario()
+    const hadalFixtureInput = await readJsonFile(
+      DEFAULT_HADAL_FIXTURE_PATH,
+      'could not read specialist Hadal fixture file',
+    )
+    const hadalReport = buildHadalReport(hadalFixtureInput, {
+      scenarioDoc: hadalScenario,
+    })
+    const hadalSampleReport = await readJsonFile(
+      DEFAULT_HADAL_SAMPLE_REPORT_PATH,
+      'could not read specialist Hadal sample report',
+    )
+    const hadalMatches = reportsEqual(hadalReport, hadalSampleReport)
+    const hadalUnavailableInput = await readJsonFile(
+      DEFAULT_HADAL_UNAVAILABLE_INPUT_PATH,
+      'could not read specialist Hadal unavailable input',
+    )
+    const hadalUnavailableReport = buildHadalReport(hadalUnavailableInput, {
+      scenarioDoc: hadalScenario,
+    })
+    const hadalProvisioning = checkHadalInputProvisioning({
+      scenarioDoc: hadalScenario,
+    })
     io.stdout.write(
       [
         `fixture-sample: ${fixtureMatches ? 'match' : 'drift'}`,
@@ -3453,9 +5377,24 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
         `mode-c-evidence-status: ${modeCReport.evidenceStatus}`,
         `mode-c-simulated: ${modeCReport.simulated}`,
         `mode-c-claimed-win: ${modeCReport.summary.claimedWin === null ? 'none' : 'claimed'}`,
+        `hadal-fixture-sample: ${hadalMatches ? 'match' : 'drift'}`,
+        `hadal-evidence-status: ${hadalReport.evidenceStatus}`,
+        `hadal-simulated: ${hadalReport.simulated}`,
+        `hadal-claimed-win: ${hadalReport.summary.claimedWin === null ? 'none' : 'claimed'}`,
+        `hadal-native-only-eligible: ${hadalReport.summary.armsNativeOnlyEligible}/${hadalReport.summary.armsAvailable}`,
+        `hadal-unavailable-status: ${hadalUnavailableReport.evidenceStatus}`,
+        `hadal-provisioning: ${hadalProvisioning.status}`,
       ].join('\n') + '\n',
     )
-    if (!fixtureMatches || !unavailableMatches || !modeCMatches) return 1
+    if (
+      !fixtureMatches ||
+      !unavailableMatches ||
+      !modeCMatches ||
+      !hadalMatches ||
+      hadalUnavailableReport.evidenceStatus !== 'unavailable'
+    ) {
+      return 1
+    }
     return 0
   }
   if (options.validateReport !== null) {
@@ -3463,6 +5402,24 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
       options.validateReport,
       'could not read specialist report file',
     )
+    if (report.kind === SPECIALIST_HADAL_KINDS.report) {
+      const scenario = loadHadalScenario()
+      validateHadalReport(report, scenario)
+      io.stdout.write(
+        [
+          'validation: ok',
+          `report-kind: ${report.reportKind}`,
+          `scenario: ${report.scenarioId} v${report.scenarioVersion}`,
+          `synthetic: ${report.synthetic}`,
+          `simulated: ${report.simulated}`,
+          `evidence-status: ${report.evidenceStatus}`,
+          `input-provisioning: ${report.inputProvisioning.status}`,
+          `arms-available: ${report.summary.armsAvailable}/${report.summary.armsTotal}`,
+          `native-only-eligible: ${report.summary.armsNativeOnlyEligible}/${report.summary.armsAvailable}`,
+        ].join('\n') + '\n',
+      )
+      return 0
+    }
     validateSpecialistReport(report, brief)
     const lines = [
       'validation: ok',
@@ -3479,6 +5436,25 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
       )
     }
     io.stdout.write(`${lines.join('\n')}\n`)
+    return 0
+  }
+  if (options.exampleHadal || options.hadal !== null) {
+    const scenario = loadHadalScenario()
+    const inputPath =
+      options.hadal !== null ? options.hadal : DEFAULT_HADAL_FIXTURE_PATH
+    const input = await readJsonFile(
+      inputPath,
+      'could not read specialist Hadal input file',
+    )
+    const report = buildHadalReport(input, { scenarioDoc: scenario })
+    io.stdout.write(`${formatHadalReport(report)}\n`)
+    if (options.out !== null) {
+      try {
+        await writeFile(options.out, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+      } catch {
+        throw new Error('could not write specialist Hadal report file')
+      }
+    }
     return 0
   }
   if (options.exampleModeC || options.modeC !== null) {

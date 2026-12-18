@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-hadal-model-run",
+  "synthetic": false,
+  "attemptedRealCalls": 0,
+  "note": "Explicit unavailable state for the matched Hadal Garden scenario: the pinned input archive is absent, no live arms were run and no result is claimed.",
+  "scenario": {
+    "id": "hadal-garden-refinement-v1",
+    "version": 1,
+    "sourceSha256": "ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d"
+  },
+  "inputProvisioning": {
+    "status": "unavailable",
+    "archiveAvailable": false,
+    "archiveSha256": null,
+    "reason": "archive-absent",
+    "checkedBy": "unavailable-hadal-fixture"
+  },
+  "arms": [
+    {
+      "armId": "A",
+      "status": "unavailable",
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "unavailable": {
+        "code": "input-archive-unavailable",
+        "reason": "Pinned Hadal Garden archive is absent in this environment; no A arm run was attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "armId": "B",
+      "status": "unavailable",
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "unavailable": {
+        "code": "input-archive-unavailable",
+        "reason": "Pinned Hadal Garden archive is absent in this environment; no B arm run was attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    },
+    {
+      "armId": "C",
+      "status": "unavailable",
+      "requestedModel": "DeepSeek V4.1 Flash",
+      "unavailable": {
+        "code": "input-archive-unavailable",
+        "reason": "Pinned Hadal Garden archive is absent in this environment; no C arm run was attempted and no result is claimed.",
+        "attemptedRealCalls": 0,
+        "claimedResult": null
+      }
+    }
+  ]
+}

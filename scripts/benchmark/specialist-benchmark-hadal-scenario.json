@@ -1,0 +1,183 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-hadal-scenario",
+  "id": "hadal-garden-refinement-v1",
+  "version": 1,
+  "title": "Hadal Garden native refinement",
+  "source": {
+    "archiveName": "Hadal-Garden.lowpoly",
+    "archivePath": "example/hadal-garden/Hadal-Garden.lowpoly",
+    "sha256": "ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d",
+    "pin": "source-content-separate-from-editor-revision"
+  },
+  "resetPolicy": {
+    "resetBeforeRun": true,
+    "freshDisposableCopy": true,
+    "editorRevisionAtStart": 0,
+    "discardAfterRun": true,
+    "sourceImmutable": true,
+    "note": "Pin the source content separately from the fresh editor revision; every arm starts from a disposable copy at revision 0 and discards it afterwards."
+  },
+  "requestedFinishRevision": 8,
+  "refinementBrief": {
+    "prompt": "Using only the public lowpoly modler MCP tools on a fresh disposable copy of the pinned Hadal Garden project, refine the miniature: reduce the one-metre vessel to 90 cm, shift its path, articulate the sliding foils, illuminate the bridge, improve titanium and stern readability and reduce redundant surfaces. Protect the cave composition, rail mounts, loop, hatch details and all 22 normal maps. Review garden-view at 512 square for frames 0, 64, 104, 152 and 192, and evaluate rail travel across frames 0-192. Use Titanium only as a visual reference, never as an input shortcut or exact pixel target. Leave the finished project saved and report the requested finish revision.",
+    "goals": [
+      {
+        "id": "vessel-length",
+        "description": "Reduce the one-metre vessel to 90 cm length",
+        "targetMeters": 0.9
+      },
+      {
+        "id": "path-shift",
+        "description": "Shift the vessel path to improve composition and separation"
+      },
+      {
+        "id": "sliding-foils",
+        "description": "Articulate the sliding foils"
+      },
+      {
+        "id": "bridge-illumination",
+        "description": "Illuminate the bridge"
+      },
+      {
+        "id": "titanium-readability",
+        "description": "Improve titanium readability"
+      },
+      {
+        "id": "stern-readability",
+        "description": "Improve stern readability"
+      },
+      {
+        "id": "redundant-surfaces",
+        "description": "Reduce redundant surfaces"
+      }
+    ],
+    "visualReference": {
+      "name": "Titanium",
+      "role": "visual-reference-only",
+      "notInputShortcut": true,
+      "notExactPixelTarget": true
+    }
+  },
+  "approvedPoses": {
+    "viewId": "garden-view",
+    "width": 512,
+    "height": 512,
+    "frames": [0, 64, 104, 152, 192],
+    "motionEvaluation": {
+      "metric": "rail-travel",
+      "startFrame": 0,
+      "endFrame": 192
+    }
+  },
+  "protectedProperties": {
+    "normalMapCount": 22,
+    "properties": [
+      {
+        "id": "normal-maps",
+        "label": "22 normal maps"
+      },
+      {
+        "id": "loop",
+        "label": "Animation loop closure"
+      },
+      {
+        "id": "hatch-details",
+        "label": "Hatch details"
+      },
+      {
+        "id": "cave-composition",
+        "label": "Cave composition"
+      },
+      {
+        "id": "rail-mounts",
+        "label": "Rail mounts"
+      }
+    ]
+  },
+  "stages": [
+    {
+      "id": "director",
+      "role": "director",
+      "objective": "Read the brief, preserve protected properties and route the refinement stages."
+    },
+    {
+      "id": "blockout",
+      "role": "blockout",
+      "objective": "Compare neutral alternatives against the cave composition before detailed work."
+    },
+    {
+      "id": "geometry",
+      "role": "geometry",
+      "objective": "Reduce the vessel to 90 cm, shift its path and articulate sliding foils without breaking rail mounts."
+    },
+    {
+      "id": "surface",
+      "role": "surface",
+      "objective": "Illuminate the bridge, improve titanium and stern readability and reduce redundant surfaces while preserving normal maps, loop, hatches and cave."
+    },
+    {
+      "id": "animation",
+      "role": "animation",
+      "objective": "Preserve loop closure, hatch details and rail travel across frames 0-192."
+    },
+    {
+      "id": "reviewer",
+      "role": "reviewer",
+      "objective": "Review anonymized garden-view frames 0, 64, 104, 152 and 192 and route scoped findings."
+    }
+  ],
+  "budget": {
+    "maxCalls": 120,
+    "maxWallMs": 900000,
+    "maxTokens": null,
+    "maxRequestBytes": null
+  },
+  "blindedScoringRubric": {
+    "id": "hadal-garden-blinded-rubric-v1",
+    "blinded": true,
+    "anonymizedSameViewSets": true,
+    "hideRunAndBuildIdentity": true,
+    "note": "Deterministic blinded scoring over anonymized same-view frame sets; the reviewer never sees run, arm or build identity. Titanium is a visual reference only, not an exact pixel target.",
+    "verdictScores": {
+      "pass": 1,
+      "partial": 0.5,
+      "fail": 0
+    },
+    "requiredFrames": [0, 64, 104, 152, 192],
+    "requiredViews": ["garden-view"],
+    "criteria": [
+      {
+        "id": "silhouette",
+        "label": "Silhouette readability",
+        "description": "Vessel silhouette reads at 90 cm without merging into cave geometry across the approved frames."
+      },
+      {
+        "id": "separation",
+        "label": "Subject separation from cave",
+        "description": "Refined vessel separates from the protected cave composition from the garden-view camera."
+      },
+      {
+        "id": "finish",
+        "label": "Titanium and stern finish readability",
+        "description": "Titanium treatment, illuminated bridge and stern read clearly; Titanium is a reference family, not an exact pixel target."
+      },
+      {
+        "id": "animationReadability",
+        "label": "Sliding foil and rail motion readability",
+        "description": "Sliding foils articulate and rail travel reads across frames 0-192 while loop closure and hatch details remain intact."
+      },
+      {
+        "id": "preservation",
+        "label": "Protected properties preserved",
+        "description": "Cave composition, rail mounts, loop, hatch details and 22 normal maps are preserved."
+      }
+    ]
+  },
+  "boundary": {
+    "client": "Public Modler MCP tools and opt-in specialist tools only; no repository source, fixtures, side-channel scripts or hidden scoring in the creating context.",
+    "project": "One fresh disposable copy of the pinned Hadal Garden source per arm run; source content stays immutable and separate from editor revisions.",
+    "isolation": "Reset to editor revision 0 before every arm; isolated arm stages use fresh child contexts and one writer at a time.",
+    "capture": "Trusted harness setup is recorded separately from agent calls; side-channel events and manual interventions are recorded explicitly."
+  }
+}

@@ -381,3 +381,124 @@ Telemetry and limitations recorded honestly in the report:
   (including a final-reviewer hang when a preview image was requested, a
   blockout stall, and a geometry timeout) and are not counted as model
   outcomes. The published `C-r1` is the completed real C run.
+
+## Hadal Garden refinement scenario (lowpoly-modler-4m0.17)
+
+`scripts/benchmark/specialist-benchmark-hadal-scenario.json` is the version 1
+offline-scored refinement scenario for the original Hadal Garden retrospective.
+It pins the source content separately from the fresh editor revision:
+
+- source archive `Hadal-Garden.lowpoly` SHA-256
+  `ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d`,
+- reset policy: disposable copy per arm, editor revision `0` at start, discard
+  afterwards, source immutable,
+- the refinement brief (90 cm vessel, shifted path, articulated sliding foils,
+  illuminated bridge, improved titanium and stern readability, reduced
+  redundant surfaces; Titanium is a visual reference only, never an input
+  shortcut or exact pixel target),
+- approved poses: `garden-view` at 512 square for frames `0, 64, 104, 152, 192`,
+  with rail-travel evaluation across frames `0-192`,
+- protected properties: 22 normal maps, loop closure, hatch details, cave
+  composition and rail mounts,
+- ordered stages and a blinded rubric over anonymized same-view sets with
+  hidden run/build identity (`silhouette`, `separation`, `finish`,
+  `animationReadability`, `preservation`).
+
+Existing A/B/C identifiers, fixtures and reports are unchanged. The scenario
+retains arms `A` ordinary compact, `B` staged single context and `C` isolated
+specialists, and requires matched reports to use identical models, helper
+build identity and identical budgets (all equal to the scenario budget).
+
+### Harness setup, agent events and side channels
+
+The hadal input records `harnessSetup` events separately from session agent
+events. Setup events must carry `phase: "harness-setup"`; agent session events
+default to `phase: "agent"`. The event recorder allowlists optional `phase`
+(`harness-setup`, `agent`, `evaluator`, `manual`), `role`, `stageId`,
+`sideChannel` and `manualIntervention` fields alongside existing fields, and
+`summarizeEvents` reports `phases`, `sideChannels` and `manualInterventions`
+only when those fields are recorded. Legacy events without these fields keep
+their exact prior shape.
+
+`SIDE_CHANNELS` covers `archive-unpack`, `filesystem-inspection`,
+`external-script`, `python`, `node-script`, `external-geometry-verification`,
+`unsolicited-export` and `other-external`. A side-channel event may omit `tool`
+and is recorded as `tool: "side-channel"` with its sanitized kind.
+
+Any agent-phase side-channel event fails the arm's native-only audit:
+`nativeOnlyAudit.passed` and `nativeOnlyEligible` become `false`, counts and
+disqualifying kinds are recorded, and `blindedScore` becomes
+`{status: "disqualified", meanScore: null, verdicts: null,
+nativeOnlyEligible: false}` even if a score was supplied. In particular, a
+fixture containing an agent archive unpack cannot be scored native-only. Manual
+interventions (existing `intervention` kinds or `manualIntervention: true`) are
+recorded and counted separately; they are not silently treated as side channels
+or discarded.
+
+Incomplete telemetry is never converted to zero or inferred: missing session
+token, cost, time, tool-byte, setup or role fields stay `null`/`unavailable`
+and are listed in `missingTelemetry`, and missing approved frames are recorded
+as missing rather than synthesized.
+
+### Input provisioning check
+
+`checkHadalInputProvisioning()` (and the CLI `--check-provisioning`) checks the
+pinned archive path from the scenario and returns `verified`,
+`unavailable` (`archive-absent`, no archive path echoed) or `altered-source`
+(`source-digest-mismatch`). The CLI prints `input-provisioning`, archive
+availability and expected/actual digests; it exits `0` only when verified.
+Hadal inputs must carry an explicit `inputProvisioning` block: verified inputs
+must match the scenario digest, altered or mismatched digests are rejected with
+`source input digest mismatch`, and unavailable inputs produce an explicit
+unavailable report whose arms cannot claim sessions, scores or results.
+
+### Published simulated and unavailable files
+
+- `scripts/benchmark/specialist-benchmark-hadal-fixture.json` — deterministic
+  synthetic fixture with harness setup, per-role events/tokens, a manual
+  intervention, missing cost telemetry for arm A, approved frame renders,
+  protected audit and blinded verdicts.
+- `scripts/benchmark/specialist-benchmark-hadal-simulated-report.json` — the
+  clearly labelled simulated matched report (`synthetic: true`,
+  `simulated: true`, `reportKind: "deterministic-fixture"`,
+  `evidenceStatus: "synthetic-fixture"`, `attemptedRealCalls: 0`,
+  `claimedWin: null`). All numbers, renders and verdicts are synthetic.
+- `scripts/benchmark/specialist-benchmark-hadal-unavailable.json` — explicit
+  unavailable input when the archive is absent; no arm is scored and no result
+  is claimed.
+
+Commands:
+
+```sh
+# Verify pinned archive availability and digest for the Hadal scenario
+node scripts/benchmark/specialist-benchmark.mjs --check-provisioning
+
+# Build the simulated matched Hadal report (no provider or model calls)
+node scripts/benchmark/specialist-benchmark.mjs --example-hadal \
+  --out scripts/benchmark/specialist-benchmark-hadal-simulated-report.json
+
+# Validate any Hadal input offline or validate a written Hadal report
+node scripts/benchmark/specialist-benchmark.mjs --hadal <input.json> [--out report.json]
+node scripts/benchmark/specialist-benchmark.mjs --validate-report \
+  scripts/benchmark/specialist-benchmark-hadal-simulated-report.json
+
+# Also compares the Hadal simulated report and unavailable input
+node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
+
+npx vitest run scripts/benchmark/specialist-benchmark.test.mjs \
+  scripts/benchmark/event-recorder.test.mjs
+```
+
+### Hadal scenario limitations
+
+- The published simulated report and fixture prove schema, blinded-rubric,
+  provisioning, side-channel disqualification and missing-telemetry behavior
+  only; they contain no live model evidence and measure no model ability.
+- Native-only eligibility is an audit over recorded agent events; the recorder
+  cannot observe unrecorded side channels and reports that limitation through
+  setup/capture provenance instead of guessing.
+- Archive provisioning verifies local content digest only; live host/model
+  access, editor helper builds and independent vision review remain separate
+  authorization and capture concerns (`lowpoly-modler-4m0.18`).
+- Titanium stays a visual reference family; no exact pixel target or universal
+  artistic score is defined.

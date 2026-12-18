@@ -1,0 +1,1192 @@
+{
+  "schemaVersion": 1,
+  "kind": "specialist-benchmark-hadal-fixture",
+  "synthetic": true,
+  "fixtureId": "hadal-garden-refinement-simulated-v1",
+  "attemptedRealCalls": 0,
+  "note": "Deterministic simulated matched fixture for the Hadal Garden native refinement scenario. All setup events, agent events, tokens, costs, renders, protected audits and blinded verdicts are synthetic evidence, never live model results.",
+  "scenario": {
+    "id": "hadal-garden-refinement-v1",
+    "version": 1,
+    "sourceSha256": "ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d"
+  },
+  "inputProvisioning": {
+    "status": "verified",
+    "archiveAvailable": true,
+    "archiveSha256": "ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d",
+    "checkedBy": "synthetic-hadal-fixture"
+  },
+  "arms": [
+    {
+      "armId": "A",
+      "label": "ordinary-compact",
+      "status": "available",
+      "contextMode": "single-context",
+      "stageSpecific": false,
+      "independentReview": false,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "provider": "simulated-fixture-provider"
+      },
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-hadal-fixture",
+        "role": "compact",
+        "toolsListWireBytes": 54692,
+        "toolCount": 24
+      },
+      "host": {
+        "name": "opencode",
+        "version": "2.8.0",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "compact",
+        "toolCount": 24,
+        "readOnly": false
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null
+      },
+      "harnessSetup": [
+        {
+          "seq": 0,
+          "tool": "new_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 240,
+          "elapsedMs": 250,
+          "offsetMs": 0,
+          "errorCode": null
+        },
+        {
+          "seq": 1,
+          "tool": "inspect_scene",
+          "phase": "harness-setup",
+          "baseRevision": 0,
+          "revision": 0,
+          "requestBytes": 48,
+          "responseBytes": 512,
+          "elapsedMs": 45,
+          "offsetMs": 250,
+          "errorCode": null
+        }
+      ],
+      "sessions": [
+        {
+          "sessionId": "A-compact",
+          "role": "compact",
+          "contextKind": "single",
+          "independent": false,
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "toolCount": 24,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 3600,
+              "outputTokens": 900,
+              "reasoningTokens": 200,
+              "totalTokens": 4700,
+              "costUsd": null,
+              "durationMs": 4200
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "role": "compact",
+              "stageId": "director",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 48,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 10,
+              "errorCode": null
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "blockout",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 2,
+              "requestBytes": 1400,
+              "responseBytes": 300,
+              "elapsedMs": 80,
+              "offsetMs": 60,
+              "errorCode": null
+            },
+            {
+              "seq": 2,
+              "tool": "inspect_scene",
+              "role": "compact",
+              "stageId": "blockout",
+              "phase": "agent",
+              "baseRevision": 2,
+              "revision": 2,
+              "requestBytes": 64,
+              "responseBytes": 700,
+              "elapsedMs": 35,
+              "offsetMs": 160,
+              "errorCode": null,
+              "intervention": "user-correction",
+              "manualIntervention": true
+            },
+            {
+              "seq": 3,
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "geometry",
+              "phase": "agent",
+              "baseRevision": 2,
+              "revision": 4,
+              "requestBytes": 1500,
+              "responseBytes": 320,
+              "elapsedMs": 90,
+              "offsetMs": 220,
+              "errorCode": null
+            },
+            {
+              "seq": 4,
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "surface",
+              "phase": "agent",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 900,
+              "responseBytes": 120,
+              "elapsedMs": 30,
+              "offsetMs": 330,
+              "errorCode": "stale-revision"
+            },
+            {
+              "seq": 5,
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "surface",
+              "phase": "agent",
+              "baseRevision": 4,
+              "revision": 6,
+              "requestBytes": 1300,
+              "responseBytes": 280,
+              "elapsedMs": 70,
+              "offsetMs": 370,
+              "errorCode": null,
+              "retryOf": 4
+            },
+            {
+              "seq": 6,
+              "tool": "apply_edits",
+              "role": "compact",
+              "stageId": "animation",
+              "phase": "agent",
+              "baseRevision": 6,
+              "revision": 8,
+              "requestBytes": 1100,
+              "responseBytes": 260,
+              "elapsedMs": 65,
+              "offsetMs": 460,
+              "errorCode": null
+            },
+            {
+              "seq": 7,
+              "tool": "render_scene",
+              "role": "compact",
+              "stageId": "reviewer",
+              "phase": "agent",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 240,
+              "responseBytes": 9200,
+              "elapsedMs": 120,
+              "offsetMs": 540,
+              "errorCode": null
+            }
+          ]
+        }
+      ],
+      "stages": [
+        {
+          "stageId": "director",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 0,
+          "resultRevision": 0
+        },
+        {
+          "stageId": "blockout",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 0,
+          "resultRevision": 2
+        },
+        {
+          "stageId": "geometry",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 2,
+          "resultRevision": 4
+        },
+        {
+          "stageId": "surface",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 4,
+          "resultRevision": 6
+        },
+        {
+          "stageId": "animation",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 6,
+          "resultRevision": 8
+        },
+        {
+          "stageId": "reviewer",
+          "role": "compact",
+          "sessionId": "A-compact",
+          "baselineRevision": 8,
+          "resultRevision": 8
+        }
+      ],
+      "finish": {
+        "revision": 8,
+        "status": "completed"
+      },
+      "renders": [
+        {
+          "frame": 0,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "fd0b67472e6eee79e2d8940b3490c643a432ee4f83c7c48158c6c01ede7d4958"
+        },
+        {
+          "frame": 64,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "08e51f273c86f089350e94a40101a1660857de2fac396afb97a14888c8caa6f5"
+        },
+        {
+          "frame": 104,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "6de07e81120e36115ac50bee464748655a683e16f1fb546c806e5a5a0ec34e02"
+        },
+        {
+          "frame": 152,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "6963fea5a2c62b700d3e5ec766cc98783bad7203b186db8d65c141a6f257875d"
+        },
+        {
+          "frame": 192,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "513619ca3953ff2caed7a7e82575c5a694d2533737a008026cb6e71f97835494"
+        }
+      ],
+      "railTravel": {
+        "status": "measured",
+        "startFrame": 0,
+        "endFrame": 192,
+        "maxDisplacementMeters": 0.42
+      },
+      "protectedAudit": {
+        "normalMaps": {
+          "expected": 22,
+          "preserved": 22,
+          "digestMatch": true
+        },
+        "loopPreserved": true,
+        "hatchDetailsPreserved": true,
+        "caveCompositionPreserved": true,
+        "railMountsPreserved": true,
+        "status": "preserved"
+      },
+      "blindedScore": {
+        "blinded": true,
+        "sawRunIdentity": false,
+        "sawBuildIdentity": false,
+        "verdicts": {
+          "silhouette": "pass",
+          "separation": "partial",
+          "finish": "pass",
+          "animationReadability": "partial",
+          "preservation": "pass"
+        }
+      }
+    },
+    {
+      "armId": "B",
+      "label": "staged-single-context",
+      "status": "available",
+      "contextMode": "single-context",
+      "stageSpecific": true,
+      "independentReview": false,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "provider": "simulated-fixture-provider"
+      },
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-hadal-fixture",
+        "role": "compact",
+        "toolsListWireBytes": 54692,
+        "toolCount": 24
+      },
+      "host": {
+        "name": "opencode",
+        "version": "2.8.0",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "compact",
+        "toolCount": 24,
+        "readOnly": false
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null
+      },
+      "harnessSetup": [
+        {
+          "seq": 0,
+          "tool": "new_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 240,
+          "elapsedMs": 250,
+          "offsetMs": 0,
+          "errorCode": null
+        },
+        {
+          "seq": 1,
+          "tool": "inspect_scene",
+          "phase": "harness-setup",
+          "baseRevision": 0,
+          "revision": 0,
+          "requestBytes": 48,
+          "responseBytes": 512,
+          "elapsedMs": 45,
+          "offsetMs": 250,
+          "errorCode": null
+        }
+      ],
+      "sessions": [
+        {
+          "sessionId": "B-director",
+          "role": "director",
+          "contextKind": "single",
+          "independent": false,
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "compact",
+            "toolCount": 24,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 5000,
+              "outputTokens": 1300,
+              "reasoningTokens": 300,
+              "totalTokens": 6600,
+              "costUsd": 0.22,
+              "durationMs": 6200
+            }
+          },
+          "roleUsage": {
+            "director": {
+              "inputTokens": 800,
+              "outputTokens": 200,
+              "reasoningTokens": 50,
+              "totalTokens": 1050,
+              "costUsd": 0.035,
+              "durationMs": 900
+            },
+            "blockout": {
+              "inputTokens": 900,
+              "outputTokens": 230,
+              "reasoningTokens": 50,
+              "totalTokens": 1180,
+              "costUsd": 0.04,
+              "durationMs": 1100
+            },
+            "geometry": {
+              "inputTokens": 1100,
+              "outputTokens": 260,
+              "reasoningTokens": 60,
+              "totalTokens": 1420,
+              "costUsd": 0.046,
+              "durationMs": 1300
+            },
+            "surface": {
+              "inputTokens": 1000,
+              "outputTokens": 260,
+              "reasoningTokens": 60,
+              "totalTokens": 1320,
+              "costUsd": 0.043,
+              "durationMs": 1200
+            },
+            "animation": {
+              "inputTokens": 700,
+              "outputTokens": 180,
+              "reasoningTokens": 40,
+              "totalTokens": 920,
+              "costUsd": 0.03,
+              "durationMs": 900
+            },
+            "reviewer": {
+              "inputTokens": 500,
+              "outputTokens": 170,
+              "reasoningTokens": 40,
+              "totalTokens": 710,
+              "costUsd": 0.026,
+              "durationMs": 800
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "role": "director",
+              "stageId": "director",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 50,
+              "responseBytes": 800,
+              "elapsedMs": 35,
+              "offsetMs": 10,
+              "errorCode": null
+            },
+            {
+              "seq": 1,
+              "tool": "inspect_scene",
+              "role": "blockout",
+              "stageId": "blockout",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 60,
+              "responseBytes": 900,
+              "elapsedMs": 40,
+              "offsetMs": 50,
+              "errorCode": null
+            },
+            {
+              "seq": 2,
+              "tool": "apply_edits",
+              "role": "blockout",
+              "stageId": "blockout",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 2,
+              "requestBytes": 1300,
+              "responseBytes": 280,
+              "elapsedMs": 70,
+              "offsetMs": 100,
+              "errorCode": null
+            },
+            {
+              "seq": 3,
+              "tool": "apply_edits",
+              "role": "geometry",
+              "stageId": "geometry",
+              "phase": "agent",
+              "baseRevision": 2,
+              "revision": 4,
+              "requestBytes": 1400,
+              "responseBytes": 300,
+              "elapsedMs": 80,
+              "offsetMs": 180,
+              "errorCode": null
+            },
+            {
+              "seq": 4,
+              "tool": "apply_edits",
+              "role": "surface",
+              "stageId": "surface",
+              "phase": "agent",
+              "baseRevision": 4,
+              "revision": 4,
+              "requestBytes": 900,
+              "responseBytes": 120,
+              "elapsedMs": 25,
+              "offsetMs": 270,
+              "errorCode": "invalid-batch"
+            },
+            {
+              "seq": 5,
+              "tool": "apply_edits",
+              "role": "surface",
+              "stageId": "surface",
+              "phase": "agent",
+              "baseRevision": 4,
+              "revision": 6,
+              "requestBytes": 1250,
+              "responseBytes": 260,
+              "elapsedMs": 70,
+              "offsetMs": 305,
+              "errorCode": null,
+              "retryOf": 4
+            },
+            {
+              "seq": 6,
+              "tool": "apply_edits",
+              "role": "animation",
+              "stageId": "animation",
+              "phase": "agent",
+              "baseRevision": 6,
+              "revision": 8,
+              "requestBytes": 1100,
+              "responseBytes": 230,
+              "elapsedMs": 60,
+              "offsetMs": 390,
+              "errorCode": null
+            },
+            {
+              "seq": 7,
+              "tool": "render_scene",
+              "role": "reviewer",
+              "stageId": "reviewer",
+              "phase": "agent",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 400,
+              "responseBytes": 9000,
+              "elapsedMs": 110,
+              "offsetMs": 470,
+              "errorCode": null
+            }
+          ]
+        }
+      ],
+      "stages": [
+        {
+          "stageId": "director",
+          "role": "director",
+          "sessionId": "B-director",
+          "baselineRevision": 0,
+          "resultRevision": 0
+        },
+        {
+          "stageId": "blockout",
+          "role": "blockout",
+          "sessionId": "B-director",
+          "baselineRevision": 0,
+          "resultRevision": 2
+        },
+        {
+          "stageId": "geometry",
+          "role": "geometry",
+          "sessionId": "B-director",
+          "baselineRevision": 2,
+          "resultRevision": 4
+        },
+        {
+          "stageId": "surface",
+          "role": "surface",
+          "sessionId": "B-director",
+          "baselineRevision": 4,
+          "resultRevision": 6
+        },
+        {
+          "stageId": "animation",
+          "role": "animation",
+          "sessionId": "B-director",
+          "baselineRevision": 6,
+          "resultRevision": 8
+        },
+        {
+          "stageId": "reviewer",
+          "role": "reviewer",
+          "sessionId": "B-director",
+          "baselineRevision": 8,
+          "resultRevision": 8
+        }
+      ],
+      "finish": {
+        "revision": 8,
+        "status": "completed"
+      },
+      "renders": [
+        {
+          "frame": 0,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "9353e3b854aeefb71a25f36095d6461810fecbf901353d8cf729684b89bab50a"
+        },
+        {
+          "frame": 64,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "244e97b8964bc8f1b5185ba6ce41655d6af7fc8efaf0fc1aea7a03bbe1c04480"
+        },
+        {
+          "frame": 104,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "62f2227d7beb1fab14c44f78d70804c51661620acb6ec843787a8556267529c0"
+        },
+        {
+          "frame": 152,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "62aef23c1302a6ed7fa887bdc706961912a74efd4e1368dbc37c7309241cafcb"
+        },
+        {
+          "frame": 192,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "bd2a11f8e66422badeed1e7786adf38b4168acc996b0bb7479bff3ccfe1b96d8"
+        }
+      ],
+      "railTravel": {
+        "status": "measured",
+        "startFrame": 0,
+        "endFrame": 192,
+        "maxDisplacementMeters": 0.45
+      },
+      "protectedAudit": {
+        "normalMaps": {
+          "expected": 22,
+          "preserved": 22,
+          "digestMatch": true
+        },
+        "loopPreserved": true,
+        "hatchDetailsPreserved": true,
+        "caveCompositionPreserved": true,
+        "railMountsPreserved": true,
+        "status": "preserved"
+      },
+      "blindedScore": {
+        "blinded": true,
+        "sawRunIdentity": false,
+        "sawBuildIdentity": false,
+        "verdicts": {
+          "silhouette": "pass",
+          "separation": "pass",
+          "finish": "pass",
+          "animationReadability": "pass",
+          "preservation": "pass"
+        }
+      }
+    },
+    {
+      "armId": "C",
+      "label": "staged-isolated-specialists",
+      "status": "available",
+      "contextMode": "fresh-contexts",
+      "stageSpecific": true,
+      "independentReview": true,
+      "model": {
+        "id": "simulated-deepseek-v4.1-flash",
+        "version": "fixture-v1",
+        "provider": "simulated-fixture-provider"
+      },
+      "helper": {
+        "serverName": "lowpoly-modler",
+        "serverVersion": "0.1.0",
+        "protocolVersion": "2025-11-25",
+        "profile": "debug",
+        "catalogProfile": "compact",
+        "buildId": "4b5036d4d93b70e6",
+        "catalogFingerprint": "c0f61ff4b261ab03",
+        "schemaFingerprint": null,
+        "binarySha256": null,
+        "identityStatus": "match",
+        "verified": true,
+        "verifiedWith": "synthetic-hadal-fixture",
+        "role": "compact",
+        "toolsListWireBytes": 54692,
+        "toolCount": 24
+      },
+      "host": {
+        "name": "opencode",
+        "version": "2.8.0",
+        "runtime": "node",
+        "runtimeVersion": "26.0.0",
+        "platform": "darwin",
+        "architecture": "arm64",
+        "osVersion": "27.2.1 (26B131)"
+      },
+      "capabilities": {
+        "profile": "compact",
+        "catalogRole": "compact",
+        "toolCount": 24,
+        "readOnly": false
+      },
+      "budget": {
+        "maxCalls": 120,
+        "maxWallMs": 900000,
+        "maxTokens": null,
+        "maxRequestBytes": null
+      },
+      "harnessSetup": [
+        {
+          "seq": 0,
+          "tool": "new_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 240,
+          "elapsedMs": 250,
+          "offsetMs": 0,
+          "errorCode": null
+        },
+        {
+          "seq": 1,
+          "tool": "inspect_scene",
+          "phase": "harness-setup",
+          "baseRevision": 0,
+          "revision": 0,
+          "requestBytes": 48,
+          "responseBytes": 512,
+          "elapsedMs": 45,
+          "offsetMs": 250,
+          "errorCode": null
+        }
+      ],
+      "sessions": [
+        {
+          "sessionId": "C-director",
+          "role": "director",
+          "contextKind": "fresh",
+          "independent": false,
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "director",
+            "toolCount": 18,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 600,
+              "outputTokens": 150,
+              "reasoningTokens": 30,
+              "totalTokens": 780,
+              "costUsd": 0.026,
+              "durationMs": 800
+            },
+            "subtree": {
+              "inputTokens": 4450,
+              "outputTokens": 1100,
+              "reasoningTokens": 245,
+              "totalTokens": 5795,
+              "costUsd": null,
+              "durationMs": 6100
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "role": "director",
+              "stageId": "director",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 48,
+              "responseBytes": 820,
+              "elapsedMs": 35,
+              "offsetMs": 10,
+              "errorCode": null
+            }
+          ]
+        },
+        {
+          "sessionId": "C-blockout",
+          "role": "blockout",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "blockout",
+            "toolCount": 20,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 800,
+              "outputTokens": 180,
+              "reasoningTokens": 40,
+              "totalTokens": 1020,
+              "costUsd": 0.034,
+              "durationMs": 1100
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "inspect_scene",
+              "role": "blockout",
+              "stageId": "blockout",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 0,
+              "requestBytes": 56,
+              "responseBytes": 860,
+              "elapsedMs": 40,
+              "offsetMs": 50,
+              "errorCode": null
+            },
+            {
+              "seq": 1,
+              "tool": "apply_edits",
+              "role": "blockout",
+              "stageId": "blockout",
+              "phase": "agent",
+              "baseRevision": 0,
+              "revision": 2,
+              "requestBytes": 1200,
+              "responseBytes": 260,
+              "elapsedMs": 75,
+              "offsetMs": 100,
+              "errorCode": null
+            }
+          ]
+        },
+        {
+          "sessionId": "C-geometry",
+          "role": "geometry",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "geometry",
+            "toolCount": 22,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 1000,
+              "outputTokens": 260,
+              "reasoningTokens": 60,
+              "totalTokens": 1320,
+              "costUsd": 0.044,
+              "durationMs": 1400
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "apply_edits",
+              "role": "geometry",
+              "stageId": "geometry",
+              "phase": "agent",
+              "baseRevision": 2,
+              "revision": 4,
+              "requestBytes": 1400,
+              "responseBytes": 300,
+              "elapsedMs": 90,
+              "offsetMs": 200,
+              "errorCode": null
+            }
+          ]
+        },
+        {
+          "sessionId": "C-surface",
+          "role": "surface",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "surface",
+            "toolCount": 20,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 900,
+              "outputTokens": 220,
+              "reasoningTokens": 50,
+              "totalTokens": 1170,
+              "costUsd": 0.039,
+              "durationMs": 1200
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "apply_edits",
+              "role": "surface",
+              "stageId": "surface",
+              "phase": "agent",
+              "baseRevision": 4,
+              "revision": 6,
+              "requestBytes": 1200,
+              "responseBytes": 250,
+              "elapsedMs": 75,
+              "offsetMs": 320,
+              "errorCode": null
+            }
+          ]
+        },
+        {
+          "sessionId": "C-animation",
+          "role": "animation",
+          "contextKind": "fresh",
+          "independent": false,
+          "parentSessionId": "C-director",
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "animation",
+            "toolCount": 19,
+            "readOnly": false
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 650,
+              "outputTokens": 160,
+              "reasoningTokens": 35,
+              "totalTokens": 845,
+              "costUsd": 0.028,
+              "durationMs": 900
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "apply_edits",
+              "role": "animation",
+              "stageId": "animation",
+              "phase": "agent",
+              "baseRevision": 6,
+              "revision": 8,
+              "requestBytes": 1000,
+              "responseBytes": 220,
+              "elapsedMs": 60,
+              "offsetMs": 430,
+              "errorCode": null
+            }
+          ]
+        },
+        {
+          "sessionId": "C-reviewer",
+          "role": "reviewer",
+          "contextKind": "fresh",
+          "independent": true,
+          "parentSessionId": "C-director",
+          "capabilities": {
+            "profile": "compact",
+            "catalogRole": "reviewer",
+            "toolCount": 11,
+            "readOnly": true
+          },
+          "usage": {
+            "own": {
+              "inputTokens": 500,
+              "outputTokens": 130,
+              "reasoningTokens": 30,
+              "totalTokens": 660,
+              "costUsd": 0.022,
+              "durationMs": 700
+            }
+          },
+          "events": [
+            {
+              "seq": 0,
+              "tool": "review_model",
+              "role": "reviewer",
+              "stageId": "reviewer",
+              "phase": "agent",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 380,
+              "responseBytes": 1500,
+              "elapsedMs": 100,
+              "offsetMs": 540,
+              "errorCode": null
+            },
+            {
+              "seq": 1,
+              "tool": "render_scene",
+              "role": "reviewer",
+              "stageId": "reviewer",
+              "phase": "agent",
+              "baseRevision": 8,
+              "revision": 8,
+              "requestBytes": 400,
+              "responseBytes": 8800,
+              "elapsedMs": 105,
+              "offsetMs": 650,
+              "errorCode": null
+            }
+          ]
+        }
+      ],
+      "stages": [
+        {
+          "stageId": "director",
+          "role": "director",
+          "sessionId": "C-director",
+          "baselineRevision": 0,
+          "resultRevision": 0
+        },
+        {
+          "stageId": "blockout",
+          "role": "blockout",
+          "sessionId": "C-blockout",
+          "baselineRevision": 0,
+          "resultRevision": 2
+        },
+        {
+          "stageId": "geometry",
+          "role": "geometry",
+          "sessionId": "C-geometry",
+          "baselineRevision": 2,
+          "resultRevision": 4
+        },
+        {
+          "stageId": "surface",
+          "role": "surface",
+          "sessionId": "C-surface",
+          "baselineRevision": 4,
+          "resultRevision": 6
+        },
+        {
+          "stageId": "animation",
+          "role": "animation",
+          "sessionId": "C-animation",
+          "baselineRevision": 6,
+          "resultRevision": 8
+        },
+        {
+          "stageId": "reviewer",
+          "role": "reviewer",
+          "sessionId": "C-reviewer",
+          "baselineRevision": 8,
+          "resultRevision": 8
+        }
+      ],
+      "finish": {
+        "revision": 8,
+        "status": "completed"
+      },
+      "renders": [
+        {
+          "frame": 0,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "cf5256322cffaf393a6805b99afe23e91c31433337491ff769a3d2624b3be16e"
+        },
+        {
+          "frame": 64,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "a7364843886528c0258b8c0b54eabce72a6bedffcbc28126a9252029bfc7b21a"
+        },
+        {
+          "frame": 104,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "81df380d8366f6d983002c97d71792e2f431a70c606548e632fedbc5d197a197"
+        },
+        {
+          "frame": 152,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "11b6b718d51c93eea1305ca0d5303d958c1ceac748bbd1ffe3d485b0406e6e62"
+        },
+        {
+          "frame": 192,
+          "viewId": "garden-view",
+          "width": 512,
+          "height": 512,
+          "sha256": "23c57a50b4cbf3cb055a3c54f854aca0e7daed167e3ff1d84ff852b0cfe489a9"
+        }
+      ],
+      "railTravel": {
+        "status": "measured",
+        "startFrame": 0,
+        "endFrame": 192,
+        "maxDisplacementMeters": 0.41
+      },
+      "protectedAudit": {
+        "normalMaps": {
+          "expected": 22,
+          "preserved": 22,
+          "digestMatch": true
+        },
+        "loopPreserved": true,
+        "hatchDetailsPreserved": true,
+        "caveCompositionPreserved": true,
+        "railMountsPreserved": true,
+        "status": "preserved"
+      },
+      "blindedScore": {
+        "blinded": true,
+        "sawRunIdentity": false,
+        "sawBuildIdentity": false,
+        "verdicts": {
+          "silhouette": "pass",
+          "separation": "partial",
+          "finish": "pass",
+          "animationReadability": "partial",
+          "preservation": "pass"
+        }
+      }
+    }
+  ]
+}

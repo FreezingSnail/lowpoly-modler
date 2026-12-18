@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import {
+  EVENT_PHASES,
   KNOWN_TOOLS,
+  SIDE_CHANNELS,
   buildReport,
   createEventRecorder,
   formatReport,
@@ -530,5 +532,164 @@ describe('review-loop metadata extension', () => {
     ['invalid intervention', { tool: 'review_model', intervention: 'auto-fix' }],
   ])('rejects %s', (_label, input) => {
     expect(() => sanitizeEvent(input)).toThrowError(TypeError)
+  })
+})
+
+
+describe('phased events, side channels and manual interventions', () => {
+  it('records optional phase, role, stage, side-channel and manual intervention fields without changing legacy events', () => {
+    expect(EVENT_PHASES).toEqual(['harness-setup', 'agent', 'evaluator', 'manual'])
+    expect(SIDE_CHANNELS).toContain('archive-unpack')
+    expect(SIDE_CHANNELS).toContain('external-script')
+    expect(sanitizeEvent({ tool: 'inspect_scene', revision: 0 })).not.toHaveProperty(
+      'phase',
+    )
+    const enriched = sanitizeEvent({
+      tool: 'inspect_scene',
+      phase: 'harness-setup',
+      role: 'director',
+      stageId: 'director',
+      errorCode: null,
+      elapsedMs: 12,
+      offsetMs: 34,
+      manualIntervention: true,
+    })
+    expect(enriched).toMatchObject({
+      tool: 'inspect_scene',
+      phase: 'harness-setup',
+      role: 'director',
+      stageId: 'director',
+      elapsedMs: 12,
+      offsetMs: 34,
+      manualIntervention: true,
+    })
+    const side = sanitizeEvent({
+      sideChannel: 'archive-unpack',
+      phase: 'agent',
+      role: 'geometry',
+      stageId: 'geometry',
+      elapsedMs: 8,
+      offsetMs: 9,
+    })
+    expect(side).toMatchObject({
+      tool: 'side-channel',
+      sideChannel: 'archive-unpack',
+      phase: 'agent',
+      role: 'geometry',
+      stageId: 'geometry',
+    })
+    expect(KNOWN_TOOLS).toContain('side-channel')
+  })
+
+  it.each([
+    ['invalid phase', { tool: 'inspect_scene', phase: 'setup' }],
+    ['invalid side channel', { sideChannel: 'carrier-pigeon' }],
+    ['side-channel tool without kind', { tool: 'side-channel' }],
+    ['invalid role slug', { tool: 'inspect_scene', role: 'Director User' }],
+    ['invalid stage slug', { tool: 'inspect_scene', stageId: '/Users/x' }],
+    ['non-boolean manual intervention', { tool: 'inspect_scene', manualIntervention: 'yes' }],
+  ])('rejects %s', (_label, input) => {
+    expect(() => sanitizeEvent(input)).toThrowError(TypeError)
+  })
+
+  it('summarizes phases, side channels and manual interventions only when recorded', () => {
+    const legacy = summarizeEvents([{ tool: 'inspect_scene', revision: 0 }])
+    expect(legacy).not.toHaveProperty('phases')
+    expect(legacy).not.toHaveProperty('sideChannels')
+    expect(legacy).not.toHaveProperty('manualInterventions')
+
+    const summary = summarizeEvents([
+      {
+        tool: 'new_project',
+        phase: 'harness-setup',
+        elapsedMs: 10,
+        offsetMs: 10,
+      },
+      {
+        tool: 'inspect_scene',
+        phase: 'agent',
+        intervention: 'user-correction',
+        manualIntervention: true,
+        elapsedMs: 20,
+        offsetMs: 30,
+      },
+      {
+        sideChannel: 'archive-unpack',
+        phase: 'agent',
+        elapsedMs: 5,
+        offsetMs: 35,
+      },
+      { tool: 'apply_edits' },
+    ])
+    expect(summary.phases).toEqual({
+      'harness-setup': 1,
+      agent: 2,
+      evaluator: 0,
+      manual: 0,
+      unrecorded: 1,
+    })
+    expect(summary.sideChannels).toEqual({ 'archive-unpack': 1 })
+    expect(summary.manualInterventions).toBe(1)
+    expect(summary.interventions).toEqual({ 'user-correction': 1 })
+    expect(summary.manualInterventions).not.toBe(summary.interventions)
+
+    const text = formatReport(
+      buildReport([
+        { tool: 'new_project', phase: 'harness-setup', elapsedMs: 10, offsetMs: 10 },
+        { sideChannel: 'external-script', phase: 'agent', elapsedMs: 5, offsetMs: 15 },
+        {
+          tool: 'apply_edits',
+          phase: 'agent',
+          manualIntervention: true,
+          elapsedMs: 1,
+          offsetMs: 16,
+        },
+      ]),
+    )
+    expect(text).toContain(
+      'phases: harness-setup=1, agent=2, evaluator=0, manual=0, unrecorded=0',
+    )
+    expect(text).toContain('side-channels: external-script=1')
+    expect(text).toContain('manual-interventions: 1')
+  })
+
+  it('preserves phase and side-channel metadata through recordTimed', async () => {
+    const clock = fakeClock()
+    const recorder = createEventRecorder({ now: clock.now })
+    await recorder.recordTimed(
+      'inspect_scene',
+      async () => {
+        clock.advance(4)
+        return 'ok'
+      },
+      { phase: 'agent', role: 'reviewer', stageId: 'reviewer' },
+    )
+    const event = recorder.events()[0]
+    expect(event).toMatchObject({
+      tool: 'inspect_scene',
+      phase: 'agent',
+      role: 'reviewer',
+      stageId: 'reviewer',
+      elapsedMs: 4,
+    })
+    expect(recorder.summary().phases).toMatchObject({ agent: 1 })
+    await recorder.recordTimed(
+      'inspect_scene',
+      async () => 'ok',
+      { sideChannel: 'python' },
+    )
+    const side = recorder.events()[1]
+    expect(side).toMatchObject({
+      tool: 'inspect_scene',
+      sideChannel: 'python',
+    })
+    expect(recorder.summary().sideChannels).toEqual({ python: 1 })
+    await expect(
+      recorder.recordTimed(
+        'inspect_scene',
+        async () => 'ok',
+        { secretPath: '/Users/example' },
+      ),
+    ).rejects.toThrowError('unknown event field')
   })
 })
