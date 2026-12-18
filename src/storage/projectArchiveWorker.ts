@@ -13,9 +13,14 @@
  * the caller's bytes intact (the message then structured-clones them).
  * Decoded texture pixel buffers are transferred back from the worker.
  */
-import type { ProjectDocument, ValidationIssue } from '../editor/document'
+import {
+  ProjectDocumentValidationError,
+  type ProjectDocument,
+  type ValidationIssue,
+} from '../editor/document'
 import {
   decodeProjectArchive,
+  encodeProjectArchive,
   ProjectArchiveError,
   type ProjectArchiveErrorCode,
 } from './projectArchive'
@@ -23,6 +28,8 @@ import type {
   DecodeProjectArchiveRequest,
   DecodeProjectArchiveResponse,
   DecodedArchiveErrorPayload,
+  EncodeProjectArchiveRequest,
+  EncodeProjectArchiveResponse,
 } from './projectArchive.worker'
 
 export interface ProjectArchiveWorkerLike {
@@ -43,6 +50,7 @@ export type ProjectArchiveWorkerErrorKind =
   | 'dispatch-failed'
   | 'worker-error'
   | 'malformed-response'
+  | 'timeout'
 
 export class ProjectArchiveWorkerError extends Error {
   readonly kind: ProjectArchiveWorkerErrorKind
@@ -65,6 +73,49 @@ export class ProjectArchiveDecodeCancelledError extends Error {
   }
 }
 
+export class ProjectArchiveEncodeCancelledError extends Error {
+  constructor(message = 'Project archive encode was cancelled') {
+    super(message)
+    this.name = 'AbortError'
+  }
+}
+
+export const DEFAULT_ARCHIVE_WORKER_TIMEOUT_MS = 120_000
+
+function effectiveTimeoutMs(timeoutMs: number | undefined): number {
+  return timeoutMs !== undefined &&
+    Number.isFinite(timeoutMs) &&
+    timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_ARCHIVE_WORKER_TIMEOUT_MS
+}
+
+function nowMs(): number {
+  if (
+    typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+  ) {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+/** Phase measurements for one asynchronous encode job (optional hook). */
+export interface ProjectArchiveEncodeMetrics {
+  /** Time spent cloning/owning texture bytes before dispatch. */
+  dispatchCloneMs: number
+  /** Time spent in the postMessage dispatch call (structured clone). */
+  dispatchPostMs: number
+  /** Canonical encode time reported by the worker (or sync fallback). */
+  encodeMs: number
+  /** Transfer/receive residual after worker encode completed. */
+  returnMs: number
+  /** End-to-end elapsed time from entry to returned bytes. */
+  totalMs: number
+  /** Unique texture/source byte length copied into the owned request. */
+  inputBufferBytes: number
+}
+
 export interface DecodeProjectArchiveAsyncOptions {
   /** Worker factory; defaults to the bundled local worker. Injectable for tests. */
   workerFactory?: () => ProjectArchiveWorkerLike
@@ -75,6 +126,24 @@ export interface DecodeProjectArchiveAsyncOptions {
    * cloning it. Defaults to true; pass false when the caller keeps the bytes.
    */
   transferInput?: boolean
+  /** Per-job worker timeout in milliseconds (defaults to 120000). */
+  timeoutMs?: number
+}
+
+export interface EncodeProjectArchiveAsyncOptions {
+  /** Worker factory; defaults to the bundled local worker. Injectable for tests. */
+  workerFactory?: () => ProjectArchiveWorkerLike
+  /** Cancels an in-flight encode and terminates its worker. */
+  signal?: AbortSignal
+  /** Per-job worker timeout in milliseconds (defaults to 120000). */
+  timeoutMs?: number
+  /** Optional phase measurements callback (evidence/tests). */
+  onMetrics?: (metrics: ProjectArchiveEncodeMetrics) => void
+}
+
+export interface EncodeProjectArchiveHandle {
+  promise: Promise<Uint8Array>
+  cancel: () => void
 }
 
 export interface DecodeProjectArchiveHandle {
@@ -108,6 +177,12 @@ function rejectedHandle(error: unknown): DecodeProjectArchiveHandle {
   return { promise, cancel: () => {} }
 }
 
+function rejectedEncodeHandle(error: unknown): EncodeProjectArchiveHandle {
+  const promise = Promise.reject(error)
+  promise.catch(() => undefined)
+  return { promise, cancel: () => {} }
+}
+
 function reconstructError(payload: DecodedArchiveErrorPayload): Error {
   if (
     typeof payload.code === 'string' &&
@@ -121,6 +196,12 @@ function reconstructError(payload: DecodedArchiveErrorPayload): Error {
       payload.message,
       issues,
     )
+  }
+  if (
+    payload.name === 'ProjectDocumentValidationError' &&
+    Array.isArray(payload.issues)
+  ) {
+    return new ProjectDocumentValidationError(payload.issues)
   }
   const error = new Error(payload.message)
   error.name = typeof payload.name === 'string' ? payload.name : 'Error'
@@ -146,6 +227,19 @@ function isValidErrorPayload(value: unknown): value is DecodedArchiveErrorPayloa
   return (
     typeof candidate.message === 'string' &&
     (candidate.code === undefined || typeof candidate.code === 'string')
+  )
+}
+
+function isEncodeResponse(
+  value: unknown,
+  requestId: number,
+): value is EncodeProjectArchiveResponse {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Partial<EncodeProjectArchiveResponse>
+  return (
+    candidate.type === 'encode-project-archive-result' &&
+    candidate.requestId === requestId &&
+    typeof candidate.ok === 'boolean'
   )
 }
 
@@ -199,8 +293,13 @@ export function runDecodeProjectArchive(
   let requestId = 0
   let worker: ProjectArchiveWorkerLike | null = null
   let settled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
 
   const cleanup = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
     if (options.signal) {
       options.signal.removeEventListener('abort', onAbort)
     }
@@ -289,6 +388,15 @@ export function runDecodeProjectArchive(
   if (options.signal) {
     options.signal.addEventListener('abort', onAbort, { once: true })
   }
+  const timeoutMs = effectiveTimeoutMs(options.timeoutMs)
+  timer = setTimeout(() => {
+    fail(
+      new ProjectArchiveWorkerError(
+        'timeout',
+        `Project archive decode timed out after ${timeoutMs} ms`,
+      ),
+    )
+  }, timeoutMs)
 
   requestCounter += 1
   requestId = requestCounter
@@ -325,6 +433,324 @@ export function runDecodeProjectArchive(
       fail(new ProjectArchiveDecodeCancelledError())
     },
   }
+}
+
+interface OwnedEncodeInput {
+  document: ProjectDocument
+  transfer: ArrayBuffer[]
+  inputBufferBytes: number
+}
+
+/**
+ * Clone only the mutable `Uint8Array` sources (color pixels, normal/height
+ * PNG bytes) into a request the worker may own and receive without
+ * detaching any buffer still referenced by the editor snapshot. The rest of
+ * the document is structured-cloned once by `postMessage`.
+ */
+function ownEncodeInput(document: ProjectDocument): OwnedEncodeInput {
+  if (typeof document !== 'object' || document === null) {
+    return { document, transfer: [], inputBufferBytes: 0 }
+  }
+  const textures = (document as { textures?: unknown }).textures
+  if (!Array.isArray(textures)) {
+    return { document, transfer: [], inputBufferBytes: 0 }
+  }
+  const transfer: ArrayBuffer[] = []
+  const seen = new Set<ArrayBuffer>()
+  let inputBufferBytes = 0
+  const ownBuffer = (bytes: Uint8Array): Uint8Array => {
+    const copy = bytes.slice()
+    if (copy.buffer instanceof ArrayBuffer && !seen.has(copy.buffer)) {
+      seen.add(copy.buffer)
+      transfer.push(copy.buffer)
+      inputBufferBytes += copy.buffer.byteLength
+    }
+    return copy
+  }
+  const ownedTextures = textures.map((texture: unknown) => {
+    if (typeof texture !== 'object' || texture === null) return texture
+    const record = texture as Record<string, unknown>
+    let owned: Record<string, unknown> = record
+    if (record.pixels instanceof Uint8Array) {
+      owned = { ...owned, pixels: ownBuffer(record.pixels) }
+    }
+    const normalMap = record.normalMap
+    if (
+      typeof normalMap === 'object' &&
+      normalMap !== null &&
+      (normalMap as { sourceBytes?: unknown }).sourceBytes instanceof Uint8Array
+    ) {
+      const sourceBytes = ownBuffer(
+        (normalMap as { sourceBytes: Uint8Array }).sourceBytes,
+      )
+      owned = {
+        ...owned,
+        normalMap: { ...(normalMap as Record<string, unknown>), sourceBytes },
+      }
+    }
+    return owned
+  })
+  return {
+    document: { ...document, textures: ownedTextures } as ProjectDocument,
+    transfer,
+    inputBufferBytes,
+  }
+}
+
+function reportEncodeMetrics(
+  options: EncodeProjectArchiveAsyncOptions,
+  metrics: ProjectArchiveEncodeMetrics,
+): void {
+  if (options.onMetrics === undefined) return
+  try {
+    options.onMetrics(metrics)
+  } catch {
+    // Measurement hooks must never change the encode outcome.
+  }
+}
+
+/**
+ * Start one off-thread archive encode. The captured document's texture
+ * buffers are copied into an owned request before transfer so no snapshot
+ * buffer is ever detached; the canonical codec runs in a fresh worker and
+ * the returned archive bytes belong to the caller. Falls back to a
+ * synchronous canonical encode (still asynchronous promise contract) on
+ * hosts without Web Workers.
+ */
+export function runEncodeProjectArchive(
+  document: ProjectDocument,
+  options: EncodeProjectArchiveAsyncOptions = {},
+): EncodeProjectArchiveHandle {
+  const startedAt = nowMs()
+  if (options.signal?.aborted) {
+    return rejectedEncodeHandle(new ProjectArchiveEncodeCancelledError())
+  }
+
+  const factory =
+    options.workerFactory ??
+    (typeof Worker === 'function' ? defaultWorkerFactory : null)
+  if (factory === null) {
+    const promise = Promise.resolve().then(() => {
+      if (options.signal?.aborted) {
+        throw new ProjectArchiveEncodeCancelledError()
+      }
+      const encodeStartedAt = nowMs()
+      const bytes = encodeProjectArchive(document)
+      const encodeMs = nowMs() - encodeStartedAt
+      if (options.signal?.aborted) {
+        throw new ProjectArchiveEncodeCancelledError()
+      }
+      const totalMs = nowMs() - startedAt
+      reportEncodeMetrics(options, {
+        dispatchCloneMs: 0,
+        dispatchPostMs: 0,
+        encodeMs,
+        returnMs: Math.max(0, totalMs - encodeMs),
+        totalMs,
+        inputBufferBytes: 0,
+      })
+      return bytes
+    })
+    promise.catch(() => undefined)
+    return { promise, cancel: () => {} }
+  }
+
+  let owned: OwnedEncodeInput
+  let cloneMs = 0
+  try {
+    const cloneStartedAt = nowMs()
+    owned = ownEncodeInput(document)
+    cloneMs = nowMs() - cloneStartedAt
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return rejectedEncodeHandle(
+      new ProjectArchiveWorkerError(
+        'dispatch-failed',
+        `Could not prepare the project archive encode: ${message}`,
+        { cause: error },
+      ),
+    )
+  }
+
+  let resolvePromise: (bytes: Uint8Array) => void = () => {}
+  let rejectPromise: (error: unknown) => void = () => {}
+  const promise = new Promise<Uint8Array>((resolve, reject) => {
+    resolvePromise = resolve
+    rejectPromise = reject
+  })
+  promise.catch(() => undefined)
+
+  let requestId = 0
+  let worker: ProjectArchiveWorkerLike | null = null
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let postEndedAt = startedAt
+  let postMs = 0
+
+  const cleanup = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onAbort)
+    }
+    if (worker !== null) {
+      worker.removeEventListener('message', onMessage)
+      worker.removeEventListener('error', onError)
+      worker.terminate()
+      worker = null
+    }
+  }
+  const succeed = (bytes: Uint8Array, encodeMs: number): void => {
+    if (settled) return
+    const receivedAt = nowMs()
+    settled = true
+    cleanup()
+    const totalMs = receivedAt - startedAt
+    reportEncodeMetrics(options, {
+      dispatchCloneMs: cloneMs,
+      dispatchPostMs: postMs,
+      encodeMs,
+      returnMs: Math.max(0, receivedAt - postEndedAt - encodeMs),
+      totalMs,
+      inputBufferBytes: owned.inputBufferBytes,
+    })
+    resolvePromise(bytes)
+  }
+  const fail = (error: unknown): void => {
+    if (settled) return
+    settled = true
+    cleanup()
+    rejectPromise(error)
+  }
+  const onAbort = (): void => {
+    fail(new ProjectArchiveEncodeCancelledError())
+  }
+  const onMessage = (event: { data?: unknown }): void => {
+    const data = event.data
+    if (!isEncodeResponse(data, requestId)) {
+      fail(
+        new ProjectArchiveWorkerError(
+          'malformed-response',
+          'Project archive worker returned a malformed response',
+        ),
+      )
+      return
+    }
+    if (data.ok) {
+      if (!(data.bytes instanceof Uint8Array) || data.bytes.byteLength === 0) {
+        fail(
+          new ProjectArchiveWorkerError(
+            'malformed-response',
+            'Project archive worker returned a malformed response',
+          ),
+        )
+        return
+      }
+      const encodeMs =
+        typeof data.encodeMs === 'number' &&
+        Number.isFinite(data.encodeMs) &&
+        data.encodeMs >= 0
+          ? data.encodeMs
+          : 0
+      succeed(data.bytes, encodeMs)
+      return
+    }
+    if (!isValidErrorPayload(data.error)) {
+      fail(
+        new ProjectArchiveWorkerError(
+          'malformed-response',
+          'Project archive worker returned a malformed response',
+        ),
+      )
+      return
+    }
+    fail(reconstructError(data.error))
+  }
+  const onError = (event: { message?: string }): void => {
+    fail(
+      new ProjectArchiveWorkerError(
+        'worker-error',
+        `Project archive worker failed: ${event.message ?? 'unknown worker error'}`,
+      ),
+    )
+  }
+
+  try {
+    worker = factory()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    fail(
+      new ProjectArchiveWorkerError(
+        'start-failed',
+        `Could not start the project archive worker: ${message}`,
+        { cause: error },
+      ),
+    )
+    return { promise, cancel: () => {} }
+  }
+
+  worker.addEventListener('message', onMessage)
+  worker.addEventListener('error', onError)
+  if (options.signal) {
+    options.signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const timeoutMs = effectiveTimeoutMs(options.timeoutMs)
+  timer = setTimeout(() => {
+    fail(
+      new ProjectArchiveWorkerError(
+        'timeout',
+        `Project archive encode timed out after ${timeoutMs} ms`,
+      ),
+    )
+  }, timeoutMs)
+
+  requestCounter += 1
+  requestId = requestCounter
+  const request: EncodeProjectArchiveRequest = {
+    type: 'encode-project-archive',
+    requestId,
+    document: owned.document,
+  }
+  const postStartedAt = nowMs()
+  try {
+    worker.postMessage(request, owned.transfer)
+  } catch (error) {
+    postEndedAt = nowMs()
+    postMs = postEndedAt - postStartedAt
+    const message = error instanceof Error ? error.message : String(error)
+    fail(
+      new ProjectArchiveWorkerError(
+        'dispatch-failed',
+        `Could not dispatch the project archive encode: ${message}`,
+        { cause: error },
+      ),
+    )
+    return {
+      promise,
+      cancel: () => {
+        fail(new ProjectArchiveEncodeCancelledError())
+      },
+    }
+  }
+  postEndedAt = nowMs()
+  postMs = postEndedAt - postStartedAt
+
+  return {
+    promise,
+    cancel: () => {
+      fail(new ProjectArchiveEncodeCancelledError())
+    },
+  }
+}
+
+/** Promise-shaped form of {@link runEncodeProjectArchive}. */
+export function encodeProjectArchiveAsync(
+  document: ProjectDocument,
+  options: EncodeProjectArchiveAsyncOptions = {},
+): Promise<Uint8Array> {
+  return runEncodeProjectArchive(document, options).promise
 }
 
 /** Promise-shaped form of {@link runDecodeProjectArchive}. */

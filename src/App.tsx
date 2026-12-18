@@ -144,6 +144,7 @@ import {
   ProjectLifecycle,
   type DirtyReplacementConfirmation,
   type PreparedProjectReplacement,
+  type ProjectSaveContext,
   type ProjectSaveOutcome,
 } from './editor/projectLifecycle'
 import {
@@ -297,7 +298,7 @@ import {
 } from './desktop/projectIo'
 import {
   openProjectFile,
-  saveProjectFile,
+  saveProjectFileAsync,
   type OpenedProjectFile,
 } from './ui/projectFile'
 import {
@@ -1139,12 +1140,29 @@ export default function App() {
           if (!desktopRuntime) {
             return { outcome: 'unsupported-host' }
           }
+          // Pin the generation before any await so a replacement during the
+          // destination check or async archive encode never receives this
+          // old project's write.
+          const generation = projectLifecycle.generation
           if (!(await hasActiveProjectFileDesktop())) {
             return { outcome: 'unsaved' }
           }
+          if (!projectLifecycle.isGenerationCurrent(generation)) {
+            return { outcome: 'stale' }
+          }
           const outcome = await projectLifecycle.saveProject(
-            async (document) => {
-              const saved = await saveActiveProjectFileDesktop(document)
+            async (document, context) => {
+              if (
+                !projectLifecycle.isGenerationCurrent(generation) ||
+                !context.isCurrent()
+              ) {
+                return null
+              }
+              const saved = await saveActiveProjectFileDesktop(document, {
+                canDispatch: () =>
+                  projectLifecycle.isGenerationCurrent(generation) &&
+                  context.isCurrent(),
+              })
               return saved?.filename ?? null
             },
             { document: pinned.document, revision: pinned.revision },
@@ -4808,12 +4826,18 @@ export default function App() {
    */
   const writeProjectFile = async (
     document: ProjectDocument,
+    context: ProjectSaveContext,
   ): Promise<string | null> => {
     if (desktopRuntime) {
-      const saved = await saveProjectFileDesktop(document)
+      const saved = await saveProjectFileDesktop(document, {
+        canDispatch: () => context.isCurrent(),
+      })
       return saved?.filename ?? null
     }
-    return saveProjectFile(document).filename
+    const saved = await saveProjectFileAsync(document, {
+      canDispatch: () => context.isCurrent(),
+    })
+    return saved?.filename ?? null
   }
 
   /**

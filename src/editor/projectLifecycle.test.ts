@@ -9,6 +9,7 @@ import { EditorSession } from './session'
 import {
   ProjectLifecycle,
   type ProjectReplacementAdapters,
+  type ProjectSaveContext,
 } from './projectLifecycle'
 import { createAsepriteLinkTarget } from '../paint/asepriteLink'
 import { createAsepriteCoordinator } from '../paint/asepriteCoordinator'
@@ -638,6 +639,43 @@ describe('saved snapshot and dirty state', () => {
     expect(outcome).toEqual({ status: 'stale', generation: 0 })
     expect(session.document).toBe(fresh)
     expect(lifecycle.savedDocument).toBe(fresh)
+    expect(lifecycle.isDirty).toBe(false)
+  })
+
+  it('hands the writer a pinned save context that guards dispatch across edits and replacement', async () => {
+    const { session, lifecycle } = setup()
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const pinnedRevision = session.revision
+    const preserved = deferred<string | null>()
+    let seen: ProjectSaveContext | null = null
+
+    const pending = lifecycle.saveProject((document, context) => {
+      seen = context
+      expect(document).toBe(session.document)
+      expect(context.generation).toBe(lifecycle.generation)
+      expect(context.revision).toBe(pinnedRevision)
+      expect(context.isCurrent()).toBe(true)
+      return preserved.promise
+    })
+
+    expect(seen).not.toBeNull()
+    expect(seen!.isCurrent()).toBe(true)
+
+    // An edit during the async write leaves the captured save current (its
+    // baseline is pinned) while the new edit stays dirty.
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    expect(seen!.isCurrent()).toBe(true)
+
+    // A replacement flips the guard false before the new project publishes.
+    const replacement = openedCandidate()
+    lifecycle.replaceProject(replacement)
+    expect(seen!.isCurrent()).toBe(false)
+    expect(lifecycle.pendingSave).toBeNull()
+
+    preserved.resolve('Sample.lowpoly')
+    const outcome = await pending
+    expect(outcome).toEqual({ status: 'stale', generation: 0 })
+    expect(lifecycle.savedDocument).toBe(replacement.document)
     expect(lifecycle.isDirty).toBe(false)
   })
 

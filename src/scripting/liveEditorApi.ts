@@ -638,11 +638,12 @@ import {
   ContactGraphError,
   inspectContactGraph,
 } from '../editor/contactGraph'
+import { decodeProjectArchive } from '../storage/projectArchive'
 import {
-  decodeProjectArchive,
-  encodeProjectArchive,
-} from '../storage/projectArchive'
-import { decodeProjectArchiveAsync } from '../storage/projectArchiveWorker'
+  decodeProjectArchiveAsync,
+  encodeProjectArchiveAsync,
+  type EncodeProjectArchiveAsyncOptions,
+} from '../storage/projectArchiveWorker'
 import {
   appendImportedModel,
   importModelFiles,
@@ -1062,6 +1063,11 @@ export interface LiveEditorApiOptions {
    * per API instance serves both the desktop panel and MCP.
    */
   bake?: LiveEditorBakeOptions
+  /**
+   * Archive encode worker seam for `snapshot_project`; omitted uses the
+   * bundled local archive worker with the canonical fallback.
+   */
+  projectArchiveEncode?: EncodeProjectArchiveAsyncOptions
   /**
    * Host camera snapshot for the desktop-local `frameNodes`/`restoreView`
    * view actions. Omitted (or returning null) means framing is still
@@ -28847,9 +28853,16 @@ export function createLiveEditorApi(
           message: 'Inspect the scene and retry with the current revision.',
         }
       }
+      // Pin identity, generation and filename before awaiting the worker;
+      // the snapshot always encodes this exact captured document.
+      const generation = currentGenerationToken(document)
+      const filename = projectFileName(document.name)
       let bytes: Uint8Array
       try {
-        bytes = encodeProjectArchive(document)
+        bytes = await encodeProjectArchiveAsync(
+          document,
+          options.projectArchiveEncode,
+        )
       } catch {
         return {
           ok: false,
@@ -28860,8 +28873,8 @@ export function createLiveEditorApi(
       return {
         ok: true,
         revision,
-        generation: currentGenerationToken(document),
-        filename: projectFileName(document.name),
+        generation,
+        filename,
         mediaType: 'application/zip',
         byteLength: bytes.length,
         bytes: bytesToBase64(bytes),

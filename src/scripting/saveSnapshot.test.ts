@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createGroup,
   createPart,
@@ -11,12 +11,169 @@ import {
   decodeProjectArchive,
   encodeProjectArchive,
 } from '../storage/projectArchive'
+import {
+  encodeProjectArchiveAsync,
+  type ProjectArchiveWorkerLike,
+} from '../storage/projectArchiveWorker'
+import {
+  encodeProjectArchiveMessage,
+  type EncodeProjectArchiveRequest,
+  type EncodeProjectArchiveResponse,
+} from '../storage/projectArchive.worker'
 import { createSampleDocument } from '../editor/document.fixtures'
 import {
   createLiveEditorApi,
   type SaveActiveProjectPin,
   type SaveHostOutcome,
 } from './liveEditorApi'
+
+const instrumentedCalls = vi.hoisted(() => ({
+  archive: 0,
+  png: 0,
+  zip: 0,
+}))
+
+vi.mock('../storage/projectArchive', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../storage/projectArchive')>()
+  return {
+    ...actual,
+    encodeProjectArchive: (
+      ...args: Parameters<typeof actual.encodeProjectArchive>
+    ) => {
+      instrumentedCalls.archive += 1
+      return actual.encodeProjectArchive(...args)
+    },
+  }
+})
+
+vi.mock('fast-png', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fast-png')>()
+  return {
+    ...actual,
+    encode: (...args: Parameters<typeof actual.encode>) => {
+      instrumentedCalls.png += 1
+      return actual.encode(...args)
+    },
+  }
+})
+
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>()
+  return {
+    ...actual,
+    zipSync: (...args: Parameters<typeof actual.zipSync>) => {
+      instrumentedCalls.zip += 1
+      return actual.zipSync(...args)
+    },
+  }
+})
+
+class SnapshotFakeWorker implements ProjectArchiveWorkerLike {
+  static instances: SnapshotFakeWorker[] = []
+  static mode: 'reply' | 'precompute' | 'deferred' | 'error' | 'silent' =
+    'reply'
+  static encodeBytes: Uint8Array | null = null
+  terminated = 0
+  encodeRequests: EncodeProjectArchiveRequest[] = []
+  encodeTransfers: Array<readonly Transferable[]> = []
+  pending: EncodeProjectArchiveRequest[] = []
+  private listeners = new Map<string, Set<(event: never) => void>>()
+
+  constructor(
+    readonly url: URL | string,
+    readonly options?: { type?: string },
+  ) {
+    SnapshotFakeWorker.instances.push(this)
+  }
+
+  addEventListener(
+    type: 'message' | 'error',
+    listener: (event: never) => void,
+  ): void {
+    const set = this.listeners.get(type) ?? new Set()
+    set.add(listener)
+    this.listeners.set(type, set)
+  }
+
+  removeEventListener(
+    type: 'message' | 'error',
+    listener: (event: never) => void,
+  ): void {
+    this.listeners.get(type)?.delete(listener)
+  }
+
+  terminate(): void {
+    this.terminated += 1
+  }
+
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      ;(listener as (value: unknown) => void)(event)
+    }
+  }
+
+  private reply(request: EncodeProjectArchiveRequest): void {
+    let response: EncodeProjectArchiveResponse
+    let transfer: ArrayBuffer[]
+    if (SnapshotFakeWorker.encodeBytes !== null) {
+      const bytes = SnapshotFakeWorker.encodeBytes.slice()
+      response = {
+        type: 'encode-project-archive-result',
+        requestId: request.requestId,
+        ok: true,
+        bytes,
+        encodeMs: 0,
+      }
+      transfer = [bytes.buffer as ArrayBuffer]
+    } else {
+      const built = encodeProjectArchiveMessage(request)
+      response = built.response
+      transfer = built.transfer
+    }
+    const data = structuredClone(response, {
+      transfer: transfer as unknown as Transferable[],
+    })
+    this.emit('message', { data })
+  }
+
+  release(): boolean {
+    const request = this.pending.shift()
+    if (request === undefined) return false
+    queueMicrotask(() => this.reply(request))
+    return true
+  }
+
+  postMessage(
+    message: unknown,
+    transfer: readonly Transferable[] = [],
+  ): void {
+    const request = message as EncodeProjectArchiveRequest
+    if (request?.type !== 'encode-project-archive') {
+      throw new Error('unexpected non-encode request in snapshot test worker')
+    }
+    this.encodeRequests.push(request)
+    this.encodeTransfers.push([...(transfer ?? [])])
+    if (SnapshotFakeWorker.mode === 'silent') return
+    if (SnapshotFakeWorker.mode === 'error') {
+      queueMicrotask(() =>
+        this.emit('error', { message: 'synthetic worker failure' }),
+      )
+      return
+    }
+    if (SnapshotFakeWorker.mode === 'deferred') {
+      this.pending.push(request)
+      return
+    }
+    queueMicrotask(() => this.reply(request))
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  SnapshotFakeWorker.instances = []
+  SnapshotFakeWorker.mode = 'reply'
+  SnapshotFakeWorker.encodeBytes = null
+})
 
 const SECRET_PATH = '/Users/fake/secret/model.lowpoly'
 
@@ -104,10 +261,16 @@ class FakeSaveHost {
       return { outcome: 'canceled' }
     }
     const outcome = await this.lifecycle.saveProject(
-      async (document) => {
-        const bytes = encodeProjectArchive(document)
+      async (document, context) => {
+        const bytes = await encodeProjectArchiveAsync(document)
         if (this.gate !== null) {
           await this.gate.promise
+        }
+        // Mirror the host writers: recheck the pinned dispatch guard right
+        // before starting the write so a replaced project never receives the
+        // old archive bytes.
+        if (!context.isCurrent()) {
+          return null
         }
         if (this.failNextWrite) {
           this.failNextWrite = false
@@ -483,5 +646,186 @@ describe('save → edit → snapshot → edit → save demo', () => {
       dirty: false,
     })
     expect(lifecycle.isDirty).toBe(false)
+  })
+})
+
+describe('async archive worker encoding for saves and snapshots', () => {
+  it('snapshots the pinned document in the worker with zero main-thread ZIP/PNG encodes', async () => {
+    const { session, api } = setup()
+    const pinned = session.committedDocument
+    const expected = encodeProjectArchive(pinned)
+    instrumentedCalls.archive = 0
+    instrumentedCalls.png = 0
+    instrumentedCalls.zip = 0
+    vi.stubGlobal('Worker', SnapshotFakeWorker)
+    SnapshotFakeWorker.mode = 'deferred'
+    SnapshotFakeWorker.encodeBytes = expected
+
+    const pending = api.snapshotProject({ baseRevision: 0 })
+    const worker = SnapshotFakeWorker.instances[0]!
+    expect(worker.encodeRequests).toHaveLength(1)
+    const sent = worker.encodeRequests[0]!.document
+    expect(sent).not.toBe(pinned)
+    expect(sent.name).toBe(pinned.name)
+    expect(sent.textures[0]!.pixels).not.toBe(pinned.textures[0]!.pixels)
+    for (const buffer of [pinned.textures[0]!.pixels.buffer]) {
+      expect(worker.encodeTransfers[0]).not.toContain(buffer)
+    }
+
+    editPartName(session, 'part-sign', 'Edited during snapshot')
+    expect(session.revision).toBe(1)
+    expect(worker.release()).toBe(true)
+    const result = await pending
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.revision).toBe(0)
+    expect(result.filename).toBe('Save Snapshot Fixture.lowpoly')
+    expect(result.generation).toContain(pinned.id)
+    expect(result.byteLength).toBe(expected.length)
+    const bytes = snapshotBytes(result)
+    expect(bytes).toEqual(expected)
+    const reopened = reopen(bytes)
+    expect(reopened.name).toBe('Save Snapshot Fixture')
+    expect(reopened.parts.find((p) => p.id === 'part-sign')?.name).toBe('Sign')
+    expect(session.revision).toBe(1)
+    expect(instrumentedCalls).toEqual({ archive: 0, png: 0, zip: 0 })
+    expect(worker.terminated).toBe(1)
+  })
+
+  it('returns the originally captured snapshot metadata when the project is replaced mid-encode', async () => {
+    const { session, lifecycle, api } = setup()
+    const pinned = session.committedDocument
+    const expected = encodeProjectArchive(pinned)
+    vi.stubGlobal('Worker', SnapshotFakeWorker)
+    SnapshotFakeWorker.mode = 'deferred'
+    SnapshotFakeWorker.encodeBytes = expected
+
+    const pending = api.snapshotProject({ baseRevision: 0 })
+    const worker = SnapshotFakeWorker.instances[0]!
+    const replacement = createProject({ id: 'replacement-new', name: 'Replacement' })
+    lifecycle.replaceProject({ filename: 'Replacement.lowpoly', document: replacement })
+    expect(session.committedDocument).toBe(replacement)
+    expect(worker.release()).toBe(true)
+    const result = await pending
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.revision).toBe(0)
+    expect(result.filename).toBe('Save Snapshot Fixture.lowpoly')
+    expect(result.generation).toContain(pinned.id)
+    expect(reopen(snapshotBytes(result)).id).toBe(pinned.id)
+    expect(lifecycle.savedDocument).toBe(replacement)
+    expect(lifecycle.isDirty).toBe(false)
+    expect(worker.terminated).toBe(1)
+  })
+
+  it('saves the captured baseline off-thread while an edit committed during encoding stays dirty', async () => {
+    const { session, lifecycle, host, api } = setup()
+    const pinned = session.committedDocument
+    const expected = encodeProjectArchive(pinned)
+    instrumentedCalls.archive = 0
+    instrumentedCalls.png = 0
+    instrumentedCalls.zip = 0
+    vi.stubGlobal('Worker', SnapshotFakeWorker)
+    SnapshotFakeWorker.mode = 'deferred'
+    SnapshotFakeWorker.encodeBytes = expected
+
+    const pending = api.saveProject({ baseRevision: 0 })
+    const worker = SnapshotFakeWorker.instances[0]!
+    expect(worker.encodeRequests).toHaveLength(1)
+    expect(worker.encodeRequests[0]!.document.name).toBe(pinned.name)
+    for (const buffer of [pinned.textures[0]!.pixels.buffer]) {
+      expect(worker.encodeTransfers[0]).not.toContain(buffer)
+    }
+
+    editPartName(session, 'part-sign', 'Edited during encode')
+    expect(session.revision).toBe(1)
+    expect(worker.release()).toBe(true)
+    const result = await pending
+
+    expect(result).toMatchObject({
+      ok: true,
+      outcome: 'saved',
+      savedRevision: 0,
+      revision: 1,
+      dirty: true,
+    })
+    expect(lifecycle.savedRevision).toBe(0)
+    expect(lifecycle.isDirty).toBe(true)
+    expect(host.written).toHaveLength(1)
+    expect(reopen(host.written[0]).parts.find((p) => p.id === 'part-sign')?.name)
+      .toBe('Sign')
+    expect(instrumentedCalls).toEqual({ archive: 0, png: 0, zip: 0 })
+    expect(worker.terminated).toBe(1)
+  })
+
+  it('writes nothing and reports stale when the project is replaced during async encoding', async () => {
+    const { session, lifecycle, host, api } = setup()
+    const expected = encodeProjectArchive(session.committedDocument)
+    vi.stubGlobal('Worker', SnapshotFakeWorker)
+    SnapshotFakeWorker.mode = 'deferred'
+    SnapshotFakeWorker.encodeBytes = expected
+
+    const pending = api.saveProject({ baseRevision: 0 })
+    const worker = SnapshotFakeWorker.instances[0]!
+    expect(worker.encodeRequests).toHaveLength(1)
+    const replacement = createProject({ id: 'replacement-new', name: 'Replacement' })
+    lifecycle.replaceProject({ filename: 'Replacement.lowpoly', document: replacement })
+    expect(worker.release()).toBe(true)
+    const result = await pending
+
+    expect(result).toMatchObject({ ok: true, outcome: 'stale' })
+    expect(host.written).toHaveLength(0)
+    expect(lifecycle.savedDocument).toBe(replacement)
+    expect(lifecycle.isDirty).toBe(false)
+    expect(worker.terminated).toBe(1)
+  })
+
+  it('keeps the baseline and reports failed when worker encoding fails', async () => {
+    const { session, lifecycle, host, api } = setup()
+    editPartName(session, 'part-sign', 'Unsaved edit')
+    vi.stubGlobal('Worker', SnapshotFakeWorker)
+    SnapshotFakeWorker.mode = 'error'
+
+    const result = await api.saveProject({ baseRevision: session.revision })
+
+    expect(result).toMatchObject({ ok: true, outcome: 'failed', dirty: true })
+    if (result.ok) {
+      expect(result.error).toBe('The project could not be written.')
+      expect(JSON.stringify(result)).not.toContain(SECRET_PATH)
+    }
+    expect(lifecycle.savedRevision).toBe(0)
+    expect(lifecycle.isDirty).toBe(true)
+    expect(host.written).toHaveLength(0)
+    expect(SnapshotFakeWorker.instances[0]!.terminated).toBe(1)
+  })
+
+  it('maps snapshot worker failure and timeout to snapshot-failed', async () => {
+    const { session, api } = setup()
+    vi.stubGlobal('Worker', SnapshotFakeWorker)
+    SnapshotFakeWorker.mode = 'error'
+    await expect(api.snapshotProject({ baseRevision: 0 })).resolves.toMatchObject({
+      ok: false,
+      code: 'snapshot-failed',
+    })
+    expect(SnapshotFakeWorker.instances[0]!.terminated).toBe(1)
+
+    SnapshotFakeWorker.mode = 'silent'
+    const timeoutApi = createLiveEditorApi({
+      session,
+      projectArchiveEncode: {
+        workerFactory: () => {
+          const worker = new SnapshotFakeWorker('test-worker', { type: 'module' })
+          return worker
+        },
+        timeoutMs: 5,
+      },
+    })
+    await expect(timeoutApi.snapshotProject({ baseRevision: 0 })).resolves.toMatchObject({
+      ok: false,
+      code: 'snapshot-failed',
+    })
+    expect(SnapshotFakeWorker.instances[1]!.terminated).toBe(1)
   })
 })

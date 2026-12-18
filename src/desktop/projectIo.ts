@@ -10,8 +10,9 @@ import { invoke } from '@tauri-apps/api/core'
 import type { ProjectDocument } from '../editor/document'
 import { exportProjectGlb } from '../export/exportGlb'
 import type { ExportProjectGlbOptions } from '../export/sharedRigExport'
+import type { EncodeProjectArchiveAsyncOptions } from '../storage/projectArchiveWorker'
 import {
-  encodeProjectFile,
+  encodeProjectFileAsync,
   openProjectFileBytes,
   type EncodedProjectFile,
   type OpenedProjectFile,
@@ -82,11 +83,25 @@ export async function pickNormalMapPngDesktop(): Promise<{
   return { filename: picked.filename, bytes: Uint8Array.from(picked.bytes) }
 }
 
+export interface SaveProjectFileDesktopOptions
+  extends EncodeProjectArchiveAsyncOptions {
+  /**
+   * Rechecked synchronously immediately before the native write command is
+   * dispatched; returning false suppresses the write (project replaced).
+   */
+  canDispatch?: () => boolean
+}
+
 /** Encode the project and let the native save dialog write it. */
 export async function saveProjectFileDesktop(
   project: ProjectDocument,
+  options: SaveProjectFileDesktopOptions = {},
 ): Promise<EncodedProjectFile | null> {
-  const encoded = encodeProjectFile(project)
+  const { canDispatch, ...encodeOptions } = options
+  const encoded = await encodeProjectFileAsync(project, encodeOptions)
+  if (canDispatch !== undefined && !canDispatch()) {
+    return null
+  }
   let savedName: string | null
   try {
     savedName = await invoke<string | null>('save_project_file', {
@@ -109,8 +124,13 @@ export async function saveProjectFileDesktop(
  */
 export async function saveActiveProjectFileDesktop(
   project: ProjectDocument,
+  options: SaveProjectFileDesktopOptions = {},
 ): Promise<EncodedProjectFile | null> {
-  const encoded = encodeProjectFile(project)
+  const { canDispatch, ...encodeOptions } = options
+  const encoded = await encodeProjectFileAsync(project, encodeOptions)
+  if (canDispatch !== undefined && !canDispatch()) {
+    return null
+  }
   let savedName: string | null
   try {
     savedName = await invoke<string | null>('save_active_project_file', {

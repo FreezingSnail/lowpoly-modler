@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createProject } from '../editor/document'
+import { createPart, createProject, type ProjectDocument } from '../editor/document'
 import {
   encodeProjectArchive,
   ProjectArchiveError,
 } from '../storage/projectArchive'
-import type { ProjectArchiveWorkerLike } from '../storage/projectArchiveWorker'
+import {
+  ProjectArchiveWorkerError,
+  type ProjectArchiveWorkerLike,
+} from '../storage/projectArchiveWorker'
 import {
   decodeProjectArchiveMessage,
+  encodeProjectArchiveMessage,
   type DecodeProjectArchiveRequest,
+  type EncodeProjectArchiveRequest,
+  type EncodeProjectArchiveResponse,
 } from '../storage/projectArchive.worker'
 import {
   clearActiveProjectFileDesktop,
@@ -23,6 +29,47 @@ import {
   saveProjectFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './projectIo'
+
+const instrumentedCalls = vi.hoisted(() => ({
+  archive: 0,
+  png: 0,
+  zip: 0,
+}))
+
+vi.mock('../storage/projectArchive', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../storage/projectArchive')>()
+  return {
+    ...actual,
+    encodeProjectArchive: (
+      ...args: Parameters<typeof actual.encodeProjectArchive>
+    ) => {
+      instrumentedCalls.archive += 1
+      return actual.encodeProjectArchive(...args)
+    },
+  }
+})
+
+vi.mock('fast-png', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fast-png')>()
+  return {
+    ...actual,
+    encode: (...args: Parameters<typeof actual.encode>) => {
+      instrumentedCalls.png += 1
+      return actual.encode(...args)
+    },
+  }
+})
+
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>()
+  return {
+    ...actual,
+    zipSync: (...args: Parameters<typeof actual.zipSync>) => {
+      instrumentedCalls.zip += 1
+      return actual.zipSync(...args)
+    },
+  }
+})
 
 const invokeMock = vi.hoisted(() => vi.fn())
 const exportMock = vi.hoisted(() => vi.fn())
@@ -48,13 +95,20 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  DesktopFakeWorker.instances = []
+  DesktopFakeWorker.mode = 'reply'
+  DesktopFakeWorker.encodeBytes = null
 })
 
 class DesktopFakeWorker implements ProjectArchiveWorkerLike {
   static instances: DesktopFakeWorker[] = []
+  static mode: 'reply' | 'precompute' | 'error' | 'silent' = 'reply'
+  static encodeBytes: Uint8Array | null = null
   terminated = 0
   requests: DecodeProjectArchiveRequest[] = []
   transfers: Array<readonly Transferable[]> = []
+  encodeRequests: EncodeProjectArchiveRequest[] = []
+  encodeTransfers: Array<readonly Transferable[]> = []
   private listeners = new Map<string, Set<(event: never) => void>>()
 
   constructor(
@@ -78,7 +132,56 @@ class DesktopFakeWorker implements ProjectArchiveWorkerLike {
     this.terminated += 1
   }
 
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      ;(listener as (value: unknown) => void)(event)
+    }
+  }
+
   postMessage(message: unknown, transfer: readonly Transferable[] = []): void {
+    const type =
+      typeof message === 'object' && message !== null
+        ? (message as { type?: unknown }).type
+        : undefined
+    if (type === 'encode-project-archive') {
+      const request = message as EncodeProjectArchiveRequest
+      this.encodeRequests.push(request)
+      this.encodeTransfers.push([...(transfer ?? [])])
+      if (DesktopFakeWorker.mode === 'silent') return
+      if (DesktopFakeWorker.mode === 'error') {
+        queueMicrotask(() =>
+          this.emit('error', { message: 'synthetic worker failure' }),
+        )
+        return
+      }
+      queueMicrotask(() => {
+        let response: EncodeProjectArchiveResponse
+        let responseTransfer: ArrayBuffer[]
+        if (
+          DesktopFakeWorker.mode === 'precompute' &&
+          DesktopFakeWorker.encodeBytes !== null
+        ) {
+          const bytes = DesktopFakeWorker.encodeBytes.slice()
+          response = {
+            type: 'encode-project-archive-result',
+            requestId: request.requestId,
+            ok: true,
+            bytes,
+            encodeMs: 0,
+          }
+          responseTransfer = [bytes.buffer as ArrayBuffer]
+        } else {
+          const built = encodeProjectArchiveMessage(request)
+          response = built.response
+          responseTransfer = built.transfer
+        }
+        const data = structuredClone(response, {
+          transfer: responseTransfer as unknown as Transferable[],
+        })
+        this.emit('message', { data })
+      })
+      return
+    }
     const request = message as DecodeProjectArchiveRequest
     this.requests.push(request)
     this.transfers.push([...(transfer ?? [])])
@@ -93,6 +196,54 @@ class DesktopFakeWorker implements ProjectArchiveWorkerLike {
       }
     })
   }
+}
+
+function texturedProject(): ProjectDocument {
+  const pixels = new Uint8Array([
+    255, 0, 0, 255,
+    0, 255, 0, 128,
+    0, 0, 255, 255,
+    12, 34, 56, 255,
+  ])
+  const part = createPart({
+    id: 'part-crate',
+    name: 'Crate',
+    mesh: {
+      vertices: [
+        { id: 'v0', position: { x: 0, y: 0, z: 0 } },
+        { id: 'v1', position: { x: 1, y: 0, z: 0 } },
+        { id: 'v2', position: { x: 0, y: 1, z: 0 } },
+      ],
+      faces: [
+        {
+          id: 'face-front',
+          vertexIds: ['v0', 'v1', 'v2'],
+          baseColor: [200, 180, 150, 255],
+          textureId: 'texture-crate',
+          slot: 0,
+          uvs: [
+            { u: 0, v: 0 },
+            { u: 1, v: 0 },
+            { u: 0, v: 1 },
+          ],
+        },
+      ],
+    },
+  })
+  return createProject({
+    id: 'project-crate',
+    name: 'Crate project',
+    parts: [part],
+    textures: [
+      {
+        id: 'texture-crate',
+        ownerPartId: part.id,
+        width: 2,
+        height: 2,
+        pixels,
+      },
+    ],
+  })
 }
 
 describe('openProjectFileDesktop', () => {
@@ -183,6 +334,97 @@ describe('saveProjectFileDesktop', () => {
       'Could not write the selected file: denied',
     )
   })
+
+  it('encodes in the archive worker with owned inputs and zero main-thread encodes', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    const textured = texturedProject()
+    const originalPixels = textured.textures[0]!.pixels
+    const pixelsSnapshot = originalPixels.slice()
+    const expected = encodeProjectArchive(textured)
+    instrumentedCalls.archive = 0
+    instrumentedCalls.png = 0
+    instrumentedCalls.zip = 0
+    DesktopFakeWorker.mode = 'precompute'
+    DesktopFakeWorker.encodeBytes = expected
+    invokeMock.mockResolvedValue('Crate project copy.lowpoly')
+
+    const pending = saveProjectFileDesktop(textured)
+    textured.name = 'Renamed during save'
+    const saved = await pending
+
+    expect(saved?.filename).toBe('Crate project copy.lowpoly')
+    expect(saved?.bytes).toEqual(expected)
+    expect(instrumentedCalls).toEqual({ archive: 0, png: 0, zip: 0 })
+    expect(DesktopFakeWorker.instances).toHaveLength(1)
+    const worker = DesktopFakeWorker.instances[0]!
+    expect(String(worker.url)).toContain('projectArchive.worker')
+    expect(worker.terminated).toBe(1)
+    expect(worker.encodeRequests).toHaveLength(1)
+    expect(worker.encodeRequests[0]!.document.name).toBe('Crate project')
+    expect(worker.encodeRequests[0]!.document.textures[0]!.pixels).not.toBe(
+      originalPixels,
+    )
+    expect(worker.encodeTransfers[0]).toHaveLength(1)
+    expect(originalPixels.buffer).not.toBe(
+      worker.encodeRequests[0]!.document.textures[0]!.pixels.buffer,
+    )
+    expect(originalPixels.byteLength).toBe(pixelsSnapshot.length)
+    expect(originalPixels).toEqual(pixelsSnapshot)
+    expect(invokeMock).toHaveBeenCalledWith('save_project_file', {
+      suggestedName: 'Crate project.lowpoly',
+      bytes: Array.from(expected),
+    })
+  })
+
+  it('returns null when the native dialog is cancelled after worker encoding', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    const textured = texturedProject()
+    const expected = encodeProjectArchive(textured)
+    DesktopFakeWorker.mode = 'precompute'
+    DesktopFakeWorker.encodeBytes = expected
+    invokeMock.mockResolvedValue(null)
+
+    const saved = await saveProjectFileDesktop(textured)
+
+    expect(saved).toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_project_file',
+      expect.objectContaining({
+        suggestedName: 'Crate project.lowpoly',
+        bytes: Array.from(expected),
+      }),
+    )
+    expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
+  })
+
+  it('suppresses the native command when the dispatch guard reports replacement', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    const textured = texturedProject()
+    DesktopFakeWorker.mode = 'precompute'
+    DesktopFakeWorker.encodeBytes = encodeProjectArchive(textured)
+    invokeMock.mockResolvedValue('should-not-write.lowpoly')
+
+    const saved = await saveProjectFileDesktop(textured, {
+      canDispatch: () => false,
+    })
+
+    expect(saved).toBeNull()
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
+  })
+
+  it('propagates a worker timeout before opening the native dialog', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    DesktopFakeWorker.mode = 'silent'
+    const error = await saveProjectFileDesktop(texturedProject(), {
+      timeoutMs: 5,
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ProjectArchiveWorkerError)
+    expect((error as ProjectArchiveWorkerError).kind).toBe('timeout')
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
+  })
 })
 
 describe('active project destination', () => {
@@ -206,6 +448,62 @@ describe('active project destination', () => {
     invokeMock.mockResolvedValue(null)
 
     await expect(saveActiveProjectFileDesktop(project)).resolves.toBeNull()
+  })
+
+  it('writes active-destination bytes from the archive worker with zero main-thread encodes', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    const textured = texturedProject()
+    const originalPixels = textured.textures[0]!.pixels
+    const pixelsSnapshot = originalPixels.slice()
+    const expected = encodeProjectArchive(textured)
+    instrumentedCalls.archive = 0
+    instrumentedCalls.png = 0
+    instrumentedCalls.zip = 0
+    DesktopFakeWorker.mode = 'precompute'
+    DesktopFakeWorker.encodeBytes = expected
+    invokeMock.mockResolvedValue('Crate project.lowpoly')
+
+    const saved = await saveActiveProjectFileDesktop(textured)
+
+    expect(saved?.filename).toBe('Crate project.lowpoly')
+    expect(saved?.bytes).toEqual(expected)
+    expect(instrumentedCalls).toEqual({ archive: 0, png: 0, zip: 0 })
+    expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
+    expect(originalPixels.byteLength).toBe(pixelsSnapshot.length)
+    expect(originalPixels).toEqual(pixelsSnapshot)
+    expect(invokeMock).toHaveBeenCalledWith('save_active_project_file', {
+      bytes: Array.from(expected),
+    })
+    expect(invokeMock.mock.calls.some((call) => call[0] === 'save_project_file')).toBe(false)
+  })
+
+  it('skips the active-destination write when dispatch is stale after encoding', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    const textured = texturedProject()
+    DesktopFakeWorker.mode = 'precompute'
+    DesktopFakeWorker.encodeBytes = encodeProjectArchive(textured)
+    invokeMock.mockResolvedValue('should-not-write.lowpoly')
+
+    const saved = await saveActiveProjectFileDesktop(textured, {
+      canDispatch: () => false,
+    })
+
+    expect(saved).toBeNull()
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
+  })
+
+  it('propagates a worker failure before the active-destination write command', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    DesktopFakeWorker.mode = 'error'
+    const error = await saveActiveProjectFileDesktop(texturedProject()).catch(
+      (caught: unknown) => caught,
+    )
+
+    expect(error).toBeInstanceOf(ProjectArchiveWorkerError)
+    expect((error as ProjectArchiveWorkerError).kind).toBe('worker-error')
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
   })
 
   it('checks and clears the destination by command name only', async () => {

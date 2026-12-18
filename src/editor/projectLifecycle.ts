@@ -126,14 +126,29 @@ export interface PinnedProjectSave {
   readonly revision: number
 }
 
+/** Generation/revision pin handed to a save writer for dispatch guards. */
+export interface ProjectSaveContext {
+  readonly id: number
+  readonly generation: number
+  readonly revision: number
+  /**
+   * Whether this save is still the window's pending save for the current
+   * generation. A project replacement flips this false before the new
+   * project publishes, so a writer can guard its dispatch atomically.
+   */
+  isCurrent: () => boolean
+}
+
 /**
  * Writes a captured project snapshot and reports the destination filename.
- * Returning `null` means the user cancelled the native save dialog; a
- * rejection is a save failure. The browser writer returns as soon as the
- * download has started, which is the browser's success outcome.
+ * Returning `null` means the user cancelled the native save dialog (or the
+ * writer skipped dispatch because `context.isCurrent()` was false); a
+ * rejection is a save failure. The browser writer returns after the download
+ * has started, which is the browser's success outcome.
  */
 export type ProjectSaveWriter = (
   document: ProjectDocument,
+  context: ProjectSaveContext,
 ) => Promise<string | null> | string | null
 
 export type ProjectSaveOutcome =
@@ -368,10 +383,16 @@ export class ProjectLifecycle {
       revision: pinned?.revision ?? this.session.revision,
     }
     this.pendingSaveValue = pending
+    const context: ProjectSaveContext = {
+      id: pending.id,
+      generation: pending.generation,
+      revision: pending.revision,
+      isCurrent: () => this.isPendingSaveCurrent(pending),
+    }
 
     let filename: string | null
     try {
-      filename = await write(pending.document)
+      filename = await write(pending.document, context)
     } catch (error) {
       if (!this.isPendingSaveCurrent(pending)) {
         return { status: 'stale', generation }

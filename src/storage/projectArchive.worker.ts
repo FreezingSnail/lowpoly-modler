@@ -15,6 +15,7 @@
 import type { ProjectDocument, ValidationIssue } from '../editor/document'
 import {
   decodeProjectArchive,
+  encodeProjectArchive,
   ProjectArchiveError,
   type ProjectArchiveErrorCode,
 } from './projectArchive'
@@ -23,6 +24,12 @@ export interface DecodeProjectArchiveRequest {
   type: 'decode-project-archive'
   requestId: number
   bytes: Uint8Array
+}
+
+export interface EncodeProjectArchiveRequest {
+  type: 'encode-project-archive'
+  requestId: number
+  document: ProjectDocument
 }
 
 export interface DecodedArchiveErrorPayload {
@@ -46,9 +53,41 @@ export type DecodeProjectArchiveResponse =
       error: DecodedArchiveErrorPayload
     }
 
+export type EncodeProjectArchiveResponse =
+  | {
+      type: 'encode-project-archive-result'
+      requestId: number
+      ok: true
+      bytes: Uint8Array
+      /** Worker-side canonical encode time in milliseconds (optional). */
+      encodeMs?: number
+    }
+  | {
+      type: 'encode-project-archive-result'
+      requestId: number
+      ok: false
+      error: DecodedArchiveErrorPayload
+      encodeMs?: number
+    }
+
 export interface DecodeProjectArchiveMessage {
   response: DecodeProjectArchiveResponse
   transfer: ArrayBuffer[]
+}
+
+export interface EncodeProjectArchiveMessage {
+  response: EncodeProjectArchiveResponse
+  transfer: ArrayBuffer[]
+}
+
+function nowMs(): number {
+  if (
+    typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+  ) {
+    return performance.now()
+  }
+  return Date.now()
 }
 
 function errorPayload(error: unknown): DecodedArchiveErrorPayload {
@@ -60,10 +99,24 @@ function errorPayload(error: unknown): DecodedArchiveErrorPayload {
       issues: error.issues,
     }
   }
+  const issues =
+    typeof error === 'object' &&
+    error !== null &&
+    Array.isArray((error as { issues?: unknown }).issues)
+      ? ((error as { issues: ValidationIssue[] }).issues)
+      : undefined
   if (error instanceof Error) {
-    return { name: error.name, message: error.message }
+    return {
+      name: error.name,
+      message: error.message,
+      ...(issues !== undefined ? { issues } : {}),
+    }
   }
-  return { name: 'Error', message: String(error) }
+  return {
+    name: 'Error',
+    message: String(error),
+    ...(issues !== undefined ? { issues } : {}),
+  }
 }
 
 /** Build the worker response and its pixel-buffer transfer list. */
@@ -134,12 +187,98 @@ export function decodeProjectArchiveMessage(
   }
 }
 
+/** Build the worker response and its archive-buffer transfer list. */
+export function encodeProjectArchiveMessage(
+  request: EncodeProjectArchiveRequest,
+): EncodeProjectArchiveMessage {
+  const malformed = (requestId: number): EncodeProjectArchiveMessage => ({
+    response: {
+      type: 'encode-project-archive-result',
+      requestId,
+      ok: false,
+      error: {
+        name: 'Error',
+        message: 'Malformed project archive encode request',
+      },
+    },
+    transfer: [],
+  })
+  if (request === null || typeof request !== 'object') {
+    return malformed(0)
+  }
+  const requestId =
+    typeof request.requestId === 'number' && Number.isFinite(request.requestId)
+      ? request.requestId
+      : 0
+  if (
+    request.type !== 'encode-project-archive' ||
+    request.document === null ||
+    typeof request.document !== 'object'
+  ) {
+    return malformed(requestId)
+  }
+
+  const started = nowMs()
+  try {
+    const archive = encodeProjectArchive(request.document)
+    // Track whether the canonical codec returned an exact owned buffer;
+    // otherwise slice so the response owns a transferable ArrayBuffer.
+    const bytes =
+      archive.byteOffset === 0 &&
+      archive.byteLength === archive.buffer.byteLength &&
+      archive.buffer instanceof ArrayBuffer
+        ? archive
+        : archive.slice()
+    const transfer: ArrayBuffer[] =
+      bytes.buffer instanceof ArrayBuffer ? [bytes.buffer] : []
+    return {
+      response: {
+        type: 'encode-project-archive-result',
+        requestId,
+        ok: true,
+        bytes,
+        encodeMs: nowMs() - started,
+      },
+      transfer,
+    }
+  } catch (error) {
+    return {
+      response: {
+        type: 'encode-project-archive-result',
+        requestId,
+        ok: false,
+        error: errorPayload(error),
+        encodeMs: nowMs() - started,
+      },
+      transfer: [],
+    }
+  }
+}
+
 if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') {
   self.addEventListener(
     'message',
-    (event: MessageEvent<DecodeProjectArchiveRequest>) => {
+    (
+      event: MessageEvent<
+        DecodeProjectArchiveRequest | EncodeProjectArchiveRequest
+      >,
+    ) => {
       const request = event.data
-          const { response, transfer } = decodeProjectArchiveMessage(request)
+      if (
+        request !== null &&
+        typeof request === 'object' &&
+        'type' in request &&
+        request.type === 'encode-project-archive'
+      ) {
+        const { response, transfer } = encodeProjectArchiveMessage(
+          request as EncodeProjectArchiveRequest,
+        )
+        ;(self as unknown as Worker).postMessage(response, transfer)
+        return
+      }
+      const { response, transfer } = decodeProjectArchiveMessage(
+        request as DecodeProjectArchiveRequest,
+      )
       ;(self as unknown as Worker).postMessage(response, transfer)
     },
   )

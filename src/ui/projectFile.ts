@@ -11,7 +11,9 @@ import type { ProjectDocument } from '../editor/document'
 import { encodeProjectArchive } from '../storage/projectArchive'
 import {
   decodeProjectArchiveAsync,
+  encodeProjectArchiveAsync,
   type DecodeProjectArchiveAsyncOptions,
+  type EncodeProjectArchiveAsyncOptions,
 } from '../storage/projectArchiveWorker'
 
 export const PROJECT_FILE_EXTENSION = '.lowpoly'
@@ -54,9 +56,32 @@ export function encodeProjectFile(
   }
 }
 
-/** Save a project as a `.lowpoly` download. */
-export function saveProjectFile(project: ProjectDocument): EncodedProjectFile {
-  const encoded = encodeProjectFile(project)
+export type EncodeProjectFileAsyncOptions = EncodeProjectArchiveAsyncOptions
+
+/**
+ * Encode a project for download in the archive worker. The filename is
+ * pinned before awaiting so edits or replacement during encoding cannot
+ * change the computed download name.
+ */
+export async function encodeProjectFileAsync(
+  project: ProjectDocument,
+  options: EncodeProjectFileAsyncOptions = {},
+): Promise<EncodedProjectFile> {
+  const filename = projectFileName(project.name)
+  const bytes = await encodeProjectArchiveAsync(project, options)
+  return { filename, bytes }
+}
+
+export interface SaveProjectFileAsyncOptions
+  extends EncodeProjectFileAsyncOptions {
+  /**
+   * Rechecked synchronously immediately before the browser download is
+   * dispatched; returning false suppresses the write (project replacement).
+   */
+  canDispatch?: () => boolean
+}
+
+function dispatchEncodedProjectFile(encoded: EncodedProjectFile): void {
   const payload = encoded.bytes.slice()
   const url = URL.createObjectURL(
     new Blob([payload.buffer], { type: 'application/zip' }),
@@ -69,6 +94,30 @@ export function saveProjectFile(project: ProjectDocument): EncodedProjectFile {
   anchor.click()
   anchor.remove()
   URL.revokeObjectURL(url)
+}
+
+/** Save a project as a `.lowpoly` download using the synchronous codec. */
+export function saveProjectFile(project: ProjectDocument): EncodedProjectFile {
+  const encoded = encodeProjectFile(project)
+  dispatchEncodedProjectFile(encoded)
+  return encoded
+}
+
+/**
+ * Encode off the UI thread and start the browser download. Returns `null`
+ * when the dispatch guard observed a replaced project, so no old write is
+ * started against the new project.
+ */
+export async function saveProjectFileAsync(
+  project: ProjectDocument,
+  options: SaveProjectFileAsyncOptions = {},
+): Promise<EncodedProjectFile | null> {
+  const { canDispatch, ...encodeOptions } = options
+  const encoded = await encodeProjectFileAsync(project, encodeOptions)
+  if (canDispatch !== undefined && !canDispatch()) {
+    return null
+  }
+  dispatchEncodedProjectFile(encoded)
   return encoded
 }
 

@@ -14,21 +14,69 @@ import {
 } from '../storage/projectArchiveWorker'
 import {
   decodeProjectArchiveMessage,
+  encodeProjectArchiveMessage,
   type DecodeProjectArchiveRequest,
+  type EncodeProjectArchiveRequest,
+  type EncodeProjectArchiveResponse,
 } from '../storage/projectArchive.worker'
 import {
   encodeProjectFile,
   openProjectFile,
   openProjectFileBytes,
   projectFileName,
+  saveProjectFileAsync,
 } from './projectFile'
+
+const instrumentedCalls = vi.hoisted(() => ({
+  archive: 0,
+  png: 0,
+  zip: 0,
+}))
+
+vi.mock('../storage/projectArchive', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../storage/projectArchive')>()
+  return {
+    ...actual,
+    encodeProjectArchive: (
+      ...args: Parameters<typeof actual.encodeProjectArchive>
+    ) => {
+      instrumentedCalls.archive += 1
+      return actual.encodeProjectArchive(...args)
+    },
+  }
+})
+
+vi.mock('fast-png', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fast-png')>()
+  return {
+    ...actual,
+    encode: (...args: Parameters<typeof actual.encode>) => {
+      instrumentedCalls.png += 1
+      return actual.encode(...args)
+    },
+  }
+})
+
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>()
+  return {
+    ...actual,
+    zipSync: (...args: Parameters<typeof actual.zipSync>) => {
+      instrumentedCalls.zip += 1
+      return actual.zipSync(...args)
+    },
+  }
+})
 
 class BrowserFakeWorker implements ProjectArchiveWorkerLike {
   static instances: BrowserFakeWorker[] = []
-  static mode: 'reply' | 'error' | 'silent' = 'reply'
+  static mode: 'reply' | 'error' | 'silent' | 'precompute' = 'reply'
+  static encodeBytes: Uint8Array | null = null
   terminated = 0
   requests: DecodeProjectArchiveRequest[] = []
   transfers: Array<readonly Transferable[]> = []
+  encodeRequests: EncodeProjectArchiveRequest[] = []
+  encodeTransfers: Array<readonly Transferable[]> = []
   private listeners = new Map<string, Set<(event: never) => void>>()
 
   constructor(
@@ -59,6 +107,47 @@ class BrowserFakeWorker implements ProjectArchiveWorkerLike {
   }
 
   postMessage(message: unknown, transfer: readonly Transferable[] = []): void {
+    const type =
+      typeof message === 'object' && message !== null
+        ? (message as { type?: unknown }).type
+        : undefined
+    if (type === 'encode-project-archive') {
+      const request = message as EncodeProjectArchiveRequest
+      this.encodeRequests.push(request)
+      this.encodeTransfers.push([...(transfer ?? [])])
+      if (BrowserFakeWorker.mode === 'silent') return
+      if (BrowserFakeWorker.mode === 'error') {
+        queueMicrotask(() => this.emit('error', { message: 'synthetic worker failure' }))
+        return
+      }
+      queueMicrotask(() => {
+        let response: EncodeProjectArchiveResponse
+        let responseTransfer: ArrayBuffer[]
+        if (
+          BrowserFakeWorker.mode === 'precompute' &&
+          BrowserFakeWorker.encodeBytes !== null
+        ) {
+          const bytes = BrowserFakeWorker.encodeBytes.slice()
+          response = {
+            type: 'encode-project-archive-result',
+            requestId: request.requestId,
+            ok: true,
+            bytes,
+            encodeMs: 0,
+          }
+          responseTransfer = [bytes.buffer as ArrayBuffer]
+        } else {
+          const built = encodeProjectArchiveMessage(request)
+          response = built.response
+          responseTransfer = built.transfer
+        }
+        const data = structuredClone(response, {
+          transfer: responseTransfer as unknown as Transferable[],
+        })
+        this.emit('message', { data })
+      })
+      return
+    }
     const request = message as DecodeProjectArchiveRequest
     this.requests.push(request)
     this.transfers.push([...(transfer ?? [])])
@@ -78,10 +167,60 @@ class BrowserFakeWorker implements ProjectArchiveWorkerLike {
   }
 }
 
+interface BrowserStubs {
+  anchor: {
+    href: string
+    download: string
+    rel: string
+    click: () => void
+    remove: () => void
+  }
+  events: string[]
+  blobs: Array<{ parts: unknown; options: unknown }>
+  revokeObjectURL: ReturnType<typeof vi.fn>
+}
+
+function installBrowserStubs(): BrowserStubs {
+  const events: string[] = []
+  const anchor = {
+    href: '',
+    download: '',
+    rel: '',
+    click: () => events.push('click'),
+    remove: () => events.push('remove'),
+  }
+  const blobs: Array<{ parts: unknown; options: unknown }> = []
+  class TestBlob {
+    parts: unknown
+    options: unknown
+    constructor(parts: unknown, options: unknown) {
+      this.parts = parts
+      this.options = options
+      blobs.push(this)
+    }
+  }
+  const revokeObjectURL = vi.fn()
+  vi.stubGlobal('Blob', TestBlob)
+  const NativeURL = globalThis.URL
+  class StubURL extends NativeURL {}
+  const createObjectURL = vi.fn(() => 'blob:test-project')
+  Object.assign(StubURL, { createObjectURL, revokeObjectURL })
+  vi.stubGlobal('URL', StubURL)
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => {
+      if (tag !== 'a') throw new Error(`unexpected element "${tag}"`)
+      return anchor
+    },
+    body: { append: vi.fn() },
+  })
+  return { anchor, events, blobs, revokeObjectURL }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
   BrowserFakeWorker.instances = []
   BrowserFakeWorker.mode = 'reply'
+  BrowserFakeWorker.encodeBytes = null
 })
 
 function createFixture(): ProjectDocument {
@@ -256,5 +395,99 @@ describe('openProjectFile', () => {
     ).catch((caught: unknown) => caught)
     expect(invalid).toBeInstanceOf(ProjectArchiveError)
     expect((invalid as ProjectArchiveError).code).toBe('invalid-archive')
+  })
+})
+
+describe('saveProjectFileAsync', () => {
+  it('downloads the worker-encoded archive with no main-thread ZIP/PNG encode', async () => {
+    const stubs = installBrowserStubs()
+    vi.stubGlobal('Worker', BrowserFakeWorker)
+    const source = createFixture()
+    const originalPixels = source.textures[0]!.pixels
+    const pixelsSnapshot = originalPixels.slice()
+    const expected = encodeProjectArchive(source)
+    instrumentedCalls.archive = 0
+    instrumentedCalls.png = 0
+    instrumentedCalls.zip = 0
+    BrowserFakeWorker.mode = 'precompute'
+    BrowserFakeWorker.encodeBytes = expected
+
+    const pending = saveProjectFileAsync(source)
+    // Editing the live object after the async save began cannot change the
+    // pinned filename or the captured request bytes.
+    source.name = 'Renamed after await began'
+    const saved = await pending
+
+    expect(saved?.filename).toBe('Crate project.lowpoly')
+    expect(saved?.bytes).toEqual(expected)
+    expect(instrumentedCalls).toEqual({ archive: 0, png: 0, zip: 0 })
+    expect(BrowserFakeWorker.instances).toHaveLength(1)
+    const worker = BrowserFakeWorker.instances[0]!
+    expect(String(worker.url)).toContain('projectArchive.worker')
+    expect(worker.options).toEqual({ type: 'module' })
+    expect(worker.terminated).toBe(1)
+    expect(worker.encodeRequests).toHaveLength(1)
+    expect(worker.encodeRequests[0]!.document.name).toBe('Crate project')
+    expect(worker.encodeRequests[0]!.document.textures[0]!.pixels).not.toBe(
+      originalPixels,
+    )
+    expect(worker.encodeTransfers[0]).toHaveLength(1)
+    expect(originalPixels.buffer).not.toBe(
+      worker.encodeRequests[0]!.document.textures[0]!.pixels.buffer,
+    )
+    expect(originalPixels.byteLength).toBe(pixelsSnapshot.length)
+    expect(originalPixels).toEqual(pixelsSnapshot)
+
+    expect(stubs.blobs).toHaveLength(1)
+    expect(stubs.blobs[0]!.options).toEqual({ type: 'application/zip' })
+    const part = (stubs.blobs[0]!.parts as ArrayBuffer[])[0]!
+    expect(new Uint8Array(part)).toEqual(expected)
+    expect(part).not.toBe(saved!.bytes.buffer)
+    expect(stubs.anchor.download).toBe('Crate project.lowpoly')
+    expect(stubs.anchor.rel).toBe('noopener')
+    expect(stubs.events).toEqual(['click', 'remove'])
+    expect(stubs.revokeObjectURL).toHaveBeenCalledWith('blob:test-project')
+  })
+
+  it('propagates worker failures and timeouts without starting a download', async () => {
+    const stubs = installBrowserStubs()
+    vi.stubGlobal('Worker', BrowserFakeWorker)
+    const source = createFixture()
+
+    BrowserFakeWorker.mode = 'error'
+    const failed = await saveProjectFileAsync(source).catch(
+      (caught: unknown) => caught,
+    )
+    expect(failed).toBeInstanceOf(ProjectArchiveWorkerError)
+    expect((failed as ProjectArchiveWorkerError).kind).toBe('worker-error')
+    expect(BrowserFakeWorker.instances[0]!.terminated).toBe(1)
+    expect(stubs.blobs).toHaveLength(0)
+
+    BrowserFakeWorker.mode = 'silent'
+    const timedOut = await saveProjectFileAsync(source, {
+      timeoutMs: 5,
+    }).catch((caught: unknown) => caught)
+    expect(timedOut).toBeInstanceOf(ProjectArchiveWorkerError)
+    expect((timedOut as ProjectArchiveWorkerError).kind).toBe('timeout')
+    expect(BrowserFakeWorker.instances[1]!.terminated).toBe(1)
+    expect(stubs.blobs).toHaveLength(0)
+  })
+
+  it('suppresses the download when the dispatch guard reports replacement', async () => {
+    const stubs = installBrowserStubs()
+    vi.stubGlobal('Worker', BrowserFakeWorker)
+    const source = createFixture()
+    const expected = encodeProjectArchive(source)
+    BrowserFakeWorker.mode = 'precompute'
+    BrowserFakeWorker.encodeBytes = expected
+
+    const saved = await saveProjectFileAsync(source, {
+      canDispatch: () => false,
+    })
+
+    expect(saved).toBeNull()
+    expect(BrowserFakeWorker.instances[0]!.terminated).toBe(1)
+    expect(stubs.blobs).toHaveLength(0)
+    expect(stubs.events).toEqual([])
   })
 })
