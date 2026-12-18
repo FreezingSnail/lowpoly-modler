@@ -4870,3 +4870,628 @@ describe('instance batches (l5j.2)', () => {
     expect(materialDispose).toHaveBeenCalledTimes(1)
   })
 })
+
+/**
+ * A8 conservative raycast bounds: accelerated and exhaustive queries must
+ * return identical hits, ordering, canonical face/UV reads and hit filtering
+ * across poses, hidden membership, moved parents, mirrored transforms and
+ * instance slot changes.
+ */
+describe('conservative raycast bounds query (A8)', () => {
+  type QueryCounters = {
+    queries: number
+    rootObjects: number
+    boundsChecks: number
+    rootObjectTests: number
+    skippedRootObjects: number
+    instanceTests: number
+    skippedInstances: number
+    triangleTests: number
+    skippedTriangleTests: number
+    accelerated: boolean
+  }
+
+  function emptyCounters(): QueryCounters {
+    return {
+      queries: 0,
+      rootObjects: 0,
+      boundsChecks: 0,
+      rootObjectTests: 0,
+      skippedRootObjects: 0,
+      instanceTests: 0,
+      skippedInstances: 0,
+      triangleTests: 0,
+      skippedTriangleTests: 0,
+      accelerated: false,
+    }
+  }
+
+  function hitSnapshot(scene: DocumentScene, hits: readonly THREE.Intersection[]) {
+    return hits.map((hit) => {
+      const partId = scene.partIdForIntersection(hit)
+      const read = scene.readHit(hit)
+      return {
+        partId,
+        instanceId: hit.instanceId ?? null,
+        distance: hit.distance,
+        point: hit.point
+          ? [hit.point.x, hit.point.y, hit.point.z]
+          : null,
+        read:
+          read === null
+            ? null
+            : {
+                partId: read.partId,
+                faceId: read.faceId,
+                triangleIndex: read.triangleIndex,
+                faceTriangleIndex: read.faceTriangleIndex,
+                distance: read.distance,
+                uv: read.uv,
+                localPoint: read.localPoint,
+                point: read.point,
+              },
+      }
+    })
+  }
+
+  function assertRayParity(
+    scene: DocumentScene,
+    raycaster: THREE.Raycaster,
+    options: { label?: string } = {},
+  ) {
+    const root = scene.root.children
+    const nearBefore = raycaster.near
+    const farBefore = raycaster.far
+    const originBefore = raycaster.ray.origin.clone()
+    const directionBefore = raycaster.ray.direction.clone()
+    const layersMask = raycaster.layers.mask
+    const referenceHits = raycaster.intersectObjects(root, false)
+    const exhaustiveCounters = emptyCounters()
+    const exhaustiveHits = scene.intersectObjects(raycaster, root, {
+      acceleration: 'off',
+      counters: exhaustiveCounters,
+    })
+    const acceleratedCounters = emptyCounters()
+    const acceleratedHits = scene.intersectObjects(raycaster, root, {
+      acceleration: 'on',
+      counters: acceleratedCounters,
+    })
+    const autoCounters = emptyCounters()
+    const autoHits = scene.intersectObjects(raycaster, root, {
+      counters: autoCounters,
+    })
+    const reference = hitSnapshot(scene, referenceHits)
+    const message = options.label ?? 'ray parity'
+    expect(hitSnapshot(scene, exhaustiveHits), `${message}: off`).toEqual(
+      reference,
+    )
+    expect(hitSnapshot(scene, acceleratedHits), `${message}: on`).toEqual(
+      reference,
+    )
+    expect(hitSnapshot(scene, autoHits), `${message}: auto`).toEqual(
+      reference,
+    )
+    expect(exhaustiveCounters.accelerated, `${message}: off mode`).toBe(false)
+    expect(acceleratedCounters.accelerated, `${message}: on mode`).toBe(true)
+    expect(raycaster.near, `${message}: near restored`).toBe(nearBefore)
+    expect(raycaster.far, `${message}: far restored`).toBe(farBefore)
+    expect(raycaster.ray.origin.equals(originBefore)).toBe(true)
+    expect(raycaster.ray.direction.equals(directionBefore)).toBe(true)
+    expect(raycaster.layers.mask).toBe(layersMask)
+    return {
+      reference,
+      exhaustiveCounters,
+      acceleratedCounters,
+      autoCounters,
+    }
+  }
+
+  function sampleRays(
+    camera: THREE.Camera,
+    coords: ReadonlyArray<readonly [number, number]>,
+  ): THREE.Raycaster[] {
+    return coords.map(([x, y]) => {
+      const raycaster = new THREE.Raycaster()
+      raycaster.setFromCamera(new THREE.Vector2(x, y), camera)
+      return raycaster
+    })
+  }
+
+  function gridCoords(
+    count: number,
+    span = 0.88,
+  ): Array<[number, number]> {
+    const coords: Array<[number, number]> = []
+    for (let row = 0; row < count; row += 1) {
+      for (let column = 0; column < count; column += 1) {
+        coords.push([
+          -span + (2 * span * column) / Math.max(1, count - 1),
+          -span + (2 * span * row) / Math.max(1, count - 1),
+        ])
+      }
+    }
+    return coords
+  }
+
+  function orthoCamera(
+    position = new THREE.Vector3(0, 0, 20),
+    up = new THREE.Vector3(0, 1, 0),
+    half = 6.5,
+  ): THREE.OrthographicCamera {
+    const camera = new THREE.OrthographicCamera(
+      -half,
+      half,
+      half,
+      -half,
+      0.1,
+      100,
+    )
+    camera.position.copy(position)
+    camera.up.copy(up)
+    camera.lookAt(0, 0, 0)
+    camera.updateMatrixWorld(true)
+    camera.updateProjectionMatrix()
+    return camera
+  }
+
+  function repeatedGridParts(count: number): PartRecord[] {
+    const perRow = Math.ceil(Math.sqrt(count))
+    return Array.from({ length: count }, (_, index) => {
+      const column = index % perRow
+      const row = Math.floor(index / perRow)
+      return createPart({
+        id: `ray-part-${index}`,
+        name: `Ray part ${index}`,
+        transform: {
+          ...createIdentityTransform(),
+          position: {
+            x: column * 2 - 5,
+            y: row * 2 - 4,
+            z: 0,
+          },
+        },
+        mesh: createBoxMesh({ idPrefix: `ray-part-${index}` }),
+      })
+    })
+  }
+
+  function mixedFixture() {
+    const rig = createGroup({
+      id: 'ray-rig',
+      name: 'Ray rig',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 1, y: 1, z: 0 },
+      },
+    })
+    const grid = repeatedGridParts(16)
+    const hidden = createPart({
+      id: 'ray-hidden',
+      name: 'Ray hidden',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 0, y: 0, z: 1.5 },
+      },
+      mesh: createPlaneMesh({ idPrefix: 'ray-hidden' }),
+    })
+    const cylinder = createPart({
+      id: 'ray-cylinder',
+      name: 'Ray cylinder',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 4.5, y: 2.5, z: 0 },
+      },
+      mesh: createCylinderMesh({ idPrefix: 'ray-cylinder' }),
+    })
+    const groupedPlane = createPart({
+      id: 'ray-group-plane',
+      name: 'Grouped plane',
+      parentGroupId: rig.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: -4.5, y: -2.5, z: 0.5 },
+      },
+      mesh: createPlaneMesh({ idPrefix: 'ray-group-plane' }),
+    })
+    const groupedCylinder = createPart({
+      id: 'ray-group-cylinder',
+      name: 'Grouped cylinder',
+      parentGroupId: rig.id,
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: -5.5, y: 3, z: 0 },
+      },
+      mesh: createCylinderMesh({
+        idPrefix: 'ray-group-cylinder',
+        segments: 16,
+      }),
+    })
+    const mirrored = createPart({
+      id: 'ray-mirrored',
+      name: 'Mirrored box',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 5, y: -3.5, z: 1 },
+        scale: { x: -1.25, y: 0.8, z: 1 },
+      },
+      mesh: createBoxMesh({ idPrefix: 'ray-mirrored' }),
+    })
+    const parts = [
+      ...grid,
+      hidden,
+      cylinder,
+      groupedPlane,
+      groupedCylinder,
+      mirrored,
+    ]
+    return {
+      document: createProject({ groups: [rig], parts }),
+      parts,
+      grid,
+      rig,
+      hidden,
+    }
+  }
+
+  it('matches exhaustive hits across mixed geometry, silhouettes, hidden parts and near/far', () => {
+    const fixture = mixedFixture()
+    const scene = new DocumentScene()
+    try {
+      scene.sync(fixture.document)
+      scene.setHiddenPartIds(new Set([fixture.hidden.id]))
+      scene.sync(fixture.document)
+      expect(scene.instanceBatchViews().length).toBeGreaterThan(0)
+      const reportAfterSync = scene.raycastBoundsReport()
+      expect(reportAfterSync.constructions).toBeGreaterThanOrEqual(2)
+      expect(reportAfterSync.rootEntries).toBe(scene.root.children.length)
+
+      const camera = orthoCamera()
+      const rays = [
+        ...sampleRays(camera, gridCoords(7)),
+        // Silhouette and empty-gap rays around the cylinder and grid edges.
+        ...sampleRays(camera, [
+          [0.72, 0.3],
+          [0.72, 0.32],
+          [-0.7, -0.4],
+          [0.98, 0.98],
+          [-0.98, 0.98],
+        ]),
+      ]
+      for (let index = 0; index < rays.length; index += 1) {
+        assertRayParity(scene, rays[index]!, {
+          label: `ortho ray ${index}`,
+        })
+      }
+      // Angled view exercises silhouettes and the cylinder side faces.
+      const angled = new THREE.PerspectiveCamera(45, 1, 0.1, 100)
+      angled.position.set(8, 7, 12)
+      angled.lookAt(0, 0, 0)
+      angled.updateMatrixWorld(true)
+      angled.updateProjectionMatrix()
+      for (let index = 0; index < 16; index += 1) {
+        const [x, y] = gridCoords(5)[index]!
+        assertRayParity(scene, sampleRays(angled, [[x, y]])[0]!, {
+          label: `angled ray ${index}`,
+        })
+      }
+
+      // Custom near/far values are preserved and filter hits identically.
+      const nearFarRay = sampleRays(camera, [[0, 0]])[0]!
+      nearFarRay.near = 10
+      nearFarRay.far = 30
+      assertRayParity(scene, nearFarRay, { label: 'finite near/far' })
+      const emptyRay = sampleRays(camera, [[0, 0]])[0]!
+      emptyRay.near = 25
+      emptyRay.far = 30
+      assertRayParity(scene, emptyRay, { label: 'clipped near/far' })
+      expect(emptyRay.near).toBe(25)
+      expect(emptyRay.far).toBe(30)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('refits after pose moves, moved parents and mirrored structural syncs without stale bounds', () => {
+    const fixture = mixedFixture()
+    const scene = new DocumentScene()
+    try {
+      scene.sync(fixture.document)
+      const camera = orthoCamera()
+      const shiftedCamera = orthoCamera(
+        new THREE.Vector3(2, 0, 20),
+        new THREE.Vector3(0, 1, 0),
+        7,
+      )
+      const movedSlotPart = fixture.grid[0]!
+      const pose = new Map([
+        [
+          fixture.rig.id,
+          {
+            position: { x: 3.5, y: -1.25, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            scale: { x: 1, y: 1, z: 1 },
+          },
+        ],
+        [
+          movedSlotPart.id,
+          {
+            position: { x: -7.5, y: 4, z: 0.75 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            scale: { x: 1, y: 1, z: 1 },
+          },
+        ],
+      ]) as PoseOverrideMap
+      const beforeRefits = scene.raycastBoundsReport().refits
+      scene.applyPose(fixture.document, pose)
+      const afterPose = scene.raycastBoundsReport()
+      expect(afterPose.refits).toBeGreaterThan(beforeRefits)
+      expect(afterPose.lastRefitMs).toBeGreaterThanOrEqual(0)
+      for (const [x, y] of gridCoords(7)) {
+        assertRayParity(scene, sampleRays(shiftedCamera, [[x, y]])[0]!, {
+          label: `posed ${x},${y}`,
+        })
+        assertRayParity(scene, sampleRays(camera, [[x, y]])[0]!, {
+          label: `old view ${x},${y}`,
+        })
+      }
+      // At the old moved-slot location there is no phantom hit; the new
+      // location resolves through the refitted instance box.
+      const oldRay = new THREE.Raycaster(
+        new THREE.Vector3(-5, -4, 10),
+        new THREE.Vector3(0, 0, -1),
+      )
+      const newRay = new THREE.Raycaster(
+        new THREE.Vector3(-7.5, 4, 10),
+        new THREE.Vector3(0, 0, -1),
+      )
+      expect(assertRayParity(scene, oldRay).reference).toEqual([])
+      expect(assertRayParity(scene, newRay).reference.length).toBeGreaterThan(0)
+
+      // Structural sync after moving and mirroring the shared parent.
+      const movedDocument = createProject({
+        groups: [
+          {
+            ...fixture.rig,
+            position: { x: -2, y: 2.5, z: 0.5 },
+            scale: { x: -1, y: 1, z: 1 },
+          },
+        ],
+        parts: fixture.parts,
+      })
+      const beforeMoveRebuilds = scene.raycastBoundsReport().constructions
+      scene.sync(movedDocument)
+      const afterMove = scene.raycastBoundsReport()
+      expect(afterMove.constructions).toBeGreaterThan(beforeMoveRebuilds)
+      expect(
+        assertRayParity(scene, sampleRays(camera, [[0, 0]])[0]!).reference,
+      ).toBeDefined()
+      expect(
+        assertRayParity(
+          scene,
+          sampleRays(orthoCamera(new THREE.Vector3(-2, 2, 20)), [[0, 0]])[0]!,
+        ).reference,
+      ).toBeDefined()
+      // Selected rays across the mirrored parent's new location.
+      for (const [x, y] of gridCoords(5)) {
+        assertRayParity(scene, sampleRays(camera, [[x, y]])[0]!, {
+          label: `mirrored parent ${x},${y}`,
+        })
+      }
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('rebuilds on hide/show and instance slot changes while preserving exact instance hits', () => {
+    const parts = repeatedGridParts(9)
+    const document = createProject({ parts })
+    const scene = new DocumentScene()
+    try {
+      scene.sync(document)
+      expect(scene.instanceBatchViews()).toHaveLength(1)
+      expect(scene.raycastBoundsReport().instanceEntries).toBe(9)
+      const camera = orthoCamera(new THREE.Vector3(0, 0, 20), undefined, 8)
+      const rays = sampleRays(camera, gridCoords(7))
+      for (const ray of rays) assertRayParity(scene, ray)
+
+      const batchView = scene.instanceBatchViews()[0]!
+      const targetPart = parts[4]!
+      const slotBefore = batchView.partIdToSlot.get(targetPart.id)!
+      const targetPosition = {
+        x: targetPart.position.x,
+        y: targetPart.position.y,
+      }
+      const targetRay = new THREE.Raycaster(
+        new THREE.Vector3(targetPosition.x, targetPosition.y, 10),
+        new THREE.Vector3(0, 0, -1),
+      )
+      const before = assertRayParity(scene, targetRay)
+      expect(before.reference.some((hit) => hit.partId === targetPart.id)).toBe(
+        true,
+      )
+      expect(
+        before.reference.every(
+          (hit) =>
+            hit.partId === targetPart.id &&
+            hit.instanceId === slotBefore,
+        ),
+      ).toBe(true)
+
+      // Hide a lower slot: surviving members shift slot ids and the batch
+      // rebuilds its bounds/bindings; hits still resolve through the new slot.
+      scene.setHiddenPartIds(new Set([parts[0]!.id]))
+      scene.sync(document)
+      expect(scene.raycastBoundsReport().instanceEntries).toBe(8)
+      const shiftedView = scene.instanceBatchViews()[0]!
+      const shiftedSlot = shiftedView.partIdToSlot.get(targetPart.id)!
+      expect(shiftedSlot).toBe(slotBefore - 1)
+      const afterHide = assertRayParity(scene, targetRay)
+      expect(
+        afterHide.reference.every(
+          (hit) =>
+            hit.partId === targetPart.id && hit.instanceId === shiftedSlot,
+        ),
+      ).toBe(true)
+      for (const ray of rays) assertRayParity(scene, ray)
+
+      // Drop the batch below two members: root child returns to ordinary mesh.
+      scene.setHiddenPartIds(
+        new Set(parts.slice(0, parts.length - 1).map((part) => part.id)),
+      )
+      scene.sync(document)
+      expect(scene.instanceBatchViews()).toHaveLength(0)
+      expect(scene.raycastBoundsReport().instanceEntries).toBe(0)
+      for (const ray of rays) assertRayParity(scene, ray)
+      assertRayParity(scene, targetRay)
+
+      // Reveal every part again; hidden parts return and the rebuilt batch's
+      // current slot mapping is used consistently by every query path.
+      scene.setHiddenPartIds(new Set())
+      scene.sync(document)
+      expect(scene.raycastBoundsReport().instanceEntries).toBe(9)
+      for (const ray of rays) assertRayParity(scene, ray)
+      const revealedSlot = scene
+        .instanceBatchViews()[0]!
+        .partIdToSlot.get(targetPart.id)!
+      const revealed = assertRayParity(scene, targetRay)
+      expect(
+        revealed.reference.every(
+          (hit) =>
+            hit.partId === targetPart.id && hit.instanceId === revealedSlot,
+        ),
+      ).toBe(true)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('preserves equal-depth tie order for batched and ordinary root meshes', () => {
+    for (const instanceBatching of [false, true]) {
+      const first = createPart({
+        id: 'tie-a',
+        name: 'Tie A',
+        mesh: createBoxMesh({ idPrefix: 'tie-a' }),
+      })
+      const second = createPart({
+        id: 'tie-b',
+        name: 'Tie B',
+        mesh: createBoxMesh({ idPrefix: 'tie-b' }),
+      })
+      const scene = new DocumentScene({ instanceBatching })
+      try {
+        scene.sync(createProject({ parts: [first, second] }))
+        const ray = new THREE.Raycaster(
+          new THREE.Vector3(0, 0, 5),
+          new THREE.Vector3(0, 0, -1),
+        )
+        const parity = assertRayParity(scene, ray, {
+          label: `tie batching=${instanceBatching}`,
+        })
+        expect(parity.reference.map((hit) => hit.partId)).toEqual([
+          'tie-a',
+          'tie-a',
+          'tie-b',
+          'tie-b',
+        ])
+        expect(parity.reference[0]!.distance).toBe(
+          parity.reference[2]!.distance,
+        )
+      } finally {
+        scene.dispose()
+      }
+    }
+  })
+
+  it('uses the exhaustive fallback on tiny inputs and reduces exact tests on sparse views', () => {
+    const tinyParts = Array.from({ length: 4 }, (_, index) =>
+      createPart({
+        id: `tiny-${index}`,
+        name: `Tiny ${index}`,
+        transform: {
+          ...createIdentityTransform(),
+          position: { x: index * 2, y: 0, z: 0 },
+        },
+        mesh: createBoxMesh({ idPrefix: `tiny-${index}` }),
+      }),
+    )
+    const tinyScene = new DocumentScene({ instanceBatching: false })
+    try {
+      tinyScene.sync(createProject({ parts: tinyParts }))
+      const ray = new THREE.Raycaster(
+        new THREE.Vector3(0, 0, 5),
+        new THREE.Vector3(0, 0, -1),
+      )
+      const root = tinyScene.root.children
+      const referenceHits = ray.intersectObjects(root, false)
+      const autoCounters = emptyCounters()
+      const autoHits = tinyScene.intersectObjects(ray, root, {
+        counters: autoCounters,
+      })
+      expect(hitSnapshot(tinyScene, autoHits)).toEqual(
+        hitSnapshot(tinyScene, referenceHits),
+      )
+      expect(autoCounters.accelerated).toBe(false)
+      expect(autoCounters.boundsChecks).toBe(0)
+      expect(autoCounters.rootObjectTests).toBe(4)
+      const report = tinyScene.raycastBoundsReport()
+      expect(report.fallbackQueries).toBe(1)
+      expect(report.acceleratedQueries).toBe(0)
+      expect(report.lastQueryAccelerated).toBe(false)
+    } finally {
+      tinyScene.dispose()
+    }
+
+    // Sparse view on a 100-part scene: acceleration prunes most root objects.
+    const denseParts = repeatedGridParts(100)
+    const denseScene = new DocumentScene({ instanceBatching: false })
+    try {
+      denseScene.sync(createProject({ parts: denseParts }))
+      const target = denseParts[57]!
+      const ray = new THREE.Raycaster(
+        new THREE.Vector3(target.position.x, target.position.y, 10),
+        new THREE.Vector3(0, 0, -1),
+      )
+      const parity = assertRayParity(denseScene, ray, { label: 'sparse root' })
+      expect(parity.autoCounters.accelerated).toBe(true)
+      expect(parity.reference.length).toBeGreaterThan(0)
+      expect(parity.acceleratedCounters.rootObjectTests).toBeLessThan(
+        parity.exhaustiveCounters.rootObjectTests,
+      )
+      expect(parity.acceleratedCounters.skippedRootObjects).toBeGreaterThan(90)
+      expect(parity.acceleratedCounters.triangleTests).toBeLessThan(
+        parity.exhaustiveCounters.triangleTests / 10,
+      )
+      expect(parity.acceleratedCounters.triangleTests).toBe(
+        parity.exhaustiveCounters.triangleTests -
+          parity.acceleratedCounters.skippedTriangleTests,
+      )
+    } finally {
+      denseScene.dispose()
+    }
+
+    // Instance batches prune exact per-instance tests on the same sparse ray.
+    const batchScene = new DocumentScene()
+    try {
+      batchScene.sync(createProject({ parts: repeatedGridParts(100) }))
+      expect(batchScene.instanceBatchViews()).toHaveLength(1)
+      const target = repeatedGridParts(100)[57]!
+      const ray = new THREE.Raycaster(
+        new THREE.Vector3(target.position.x, target.position.y, 10),
+        new THREE.Vector3(0, 0, -1),
+      )
+      const parity = assertRayParity(batchScene, ray, {
+        label: 'sparse instance',
+      })
+      expect(parity.autoCounters.accelerated).toBe(true)
+      expect(parity.reference.length).toBeGreaterThan(0)
+      expect(parity.exhaustiveCounters.instanceTests).toBe(100)
+      expect(parity.acceleratedCounters.instanceTests).toBeLessThan(5)
+      expect(parity.acceleratedCounters.skippedInstances).toBeGreaterThan(95)
+      expect(parity.acceleratedCounters.triangleTests).toBeLessThan(
+        parity.exhaustiveCounters.triangleTests / 10,
+      )
+    } finally {
+      batchScene.dispose()
+    }
+  })
+})

@@ -2161,3 +2161,245 @@ describe('A7 modeling drag pose preview', () => {
     scene.dispose()
   })
 })
+
+/**
+ * A8 conservative raycast bounds profile: measure bounds construction, refit
+ * and moving-camera query p95 on dense and small projects, verify sparse-view
+ * exact-work reduction, and keep tiny inputs on the exhaustive fallback.
+ */
+describe('A8 raycast bounds performance profile', () => {
+  function makeCounters() {
+    return {
+      queries: 0,
+      rootObjects: 0,
+      boundsChecks: 0,
+      rootObjectTests: 0,
+      skippedRootObjects: 0,
+      instanceTests: 0,
+      skippedInstances: 0,
+      triangleTests: 0,
+      skippedTriangleTests: 0,
+      accelerated: false,
+    }
+  }
+
+  function targetRay(target: { position: Vec3 }): THREE.Raycaster {
+    return new THREE.Raycaster(
+      new THREE.Vector3(target.position.x, 12, target.position.z),
+      new THREE.Vector3(0, -1, 0),
+    )
+  }
+
+  it('logs construction, refit and moving-camera p95 with sparse-view pruning parity', () => {
+    const DENSE_COUNT = 1000
+    const SMALL_COUNT = 8
+    const denseProject = denseDocument(DENSE_COUNT, true)
+    const smallProject = denseDocument(SMALL_COUNT, true)
+
+    // Construction timing: fresh scene syncs expose the bounds build interval
+    // through `raycastBoundsReport().lastConstructionMs`.
+    function constructionSamples(
+      document: ProjectDocument,
+      runs: number,
+    ): number[] {
+      const samples: number[] = []
+      for (let run = 0; run < runs; run += 1) {
+        const scene = new DocumentScene({ instanceBatching: false })
+        scene.sync(document)
+        const report = scene.raycastBoundsReport()
+        expect(report.constructions).toBe(1)
+        expect(report.rootEntries).toBe(document.parts.length)
+        samples.push(report.lastConstructionMs)
+        scene.dispose()
+      }
+      return samples
+    }
+    const denseConstruction = constructionSamples(denseProject, 5)
+    const smallConstruction = constructionSamples(smallProject, 5)
+
+    function measureProject(
+      document: ProjectDocument,
+      expectedEntries: number,
+      label: string,
+    ) {
+      const scene = new DocumentScene({ instanceBatching: false })
+      try {
+        scene.sync(document)
+        expect(scene.raycastBoundsReport().rootEntries).toBe(expectedEntries)
+        const target = document.parts[Math.floor(document.parts.length / 2)]!
+        const ray = targetRay(target)
+        const root = scene.root.children
+        const offCounters = makeCounters()
+        const offHits = scene.intersectObjects(ray, root, {
+          acceleration: 'off',
+          counters: offCounters,
+        })
+        const onCounters = makeCounters()
+        const onHits = scene.intersectObjects(ray, root, {
+          acceleration: 'on',
+          counters: onCounters,
+        })
+        const autoCounters = makeCounters()
+        const autoHits = scene.intersectObjects(ray, root, {
+          counters: autoCounters,
+        })
+        const summarize = (hits: readonly THREE.Intersection[]) =>
+          hits.map((hit) => {
+            const read = scene.readHit(hit)
+            return {
+              distance: hit.distance,
+              point: hit.point
+                ? [hit.point.x, hit.point.y, hit.point.z]
+                : null,
+              partId: read?.partId ?? null,
+              faceId: read?.faceId ?? null,
+              uv: read?.uv ?? null,
+            }
+          })
+        expect(summarize(onHits)).toEqual(summarize(offHits))
+        expect(summarize(autoHits)).toEqual(summarize(offHits))
+        expect(offHits.length).toBeGreaterThan(0)
+        expect(offCounters.accelerated).toBe(false)
+        expect(onCounters.accelerated).toBe(true)
+        expect(onCounters.rootObjectTests, `${label}: root tests`).toBeLessThan(
+          offCounters.rootObjectTests,
+        )
+        expect(
+          onCounters.triangleTests,
+          `${label}: triangle tests`,
+        ).toBeLessThan(
+          offCounters.triangleTests / (expectedEntries > 100 ? 10 : 2),
+        )
+        expect(
+          onCounters.skippedRootObjects,
+          `${label}: skipped roots`,
+        ).toBeGreaterThan(expectedEntries / 2)
+
+        // Refit p95: move the shared parent group every frame and read the
+        // bounds-refit interval from the scene report.
+        const groupId = document.groups[document.groups.length - 1]!.id
+        const baseGroup = document.groups[document.groups.length - 1]!
+        const refitSamples: number[] = []
+        const runPose = (frame: number) => {
+          const overrides: PoseOverrideMap = new Map([
+            [
+              groupId,
+              {
+                position: {
+                  x: baseGroup.position.x + frame * 0.01,
+                  y: baseGroup.position.y,
+                  z: baseGroup.position.z,
+                },
+                rotation: {
+                  x: baseGroup.rotation.x,
+                  y: baseGroup.rotation.y,
+                  z: baseGroup.rotation.z,
+                  w: baseGroup.rotation.w,
+                },
+                scale: {
+                  x: baseGroup.scale.x,
+                  y: baseGroup.scale.y,
+                  z: baseGroup.scale.z,
+                },
+              } satisfies NodePoseOverride,
+            ],
+          ])
+          scene.applyPose(document, overrides)
+        }
+        for (let warm = 1; warm <= 5; warm += 1) runPose(warm)
+        for (let run = 6; run < 36; run += 1) {
+          runPose(run)
+          const report = scene.raycastBoundsReport()
+          expect(report.refits).toBeGreaterThan(0)
+          refitSamples.push(report.lastRefitMs)
+        }
+        // Reset to rest between timing phases.
+        scene.applyPose(document, new Map())
+        scene.applyPose(document, new Map())
+
+        // Moving-camera p95 over orbit frames around the scene center.
+        const center = new THREE.Vector3(
+          target.position.x,
+          target.position.y,
+          target.position.z,
+        )
+        const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000)
+        const ORBIT_FRAMES = 40
+        const runOrbit = (mode: 'auto' | 'off'): number[] => {
+          const values: number[] = []
+          for (let frame = 0; frame < ORBIT_FRAMES + 10; frame += 1) {
+            const angle = frame * 0.035
+            camera.position.set(
+              center.x + Math.cos(angle) * 14,
+              center.y + 6 + Math.sin(angle * 0.5) * 2,
+              center.z + Math.sin(angle) * 14,
+            )
+            camera.lookAt(center)
+            camera.updateMatrixWorld(true)
+            camera.updateProjectionMatrix()
+            const orbitRay = new THREE.Raycaster()
+            orbitRay.setFromCamera(new THREE.Vector2(0, 0), camera)
+            const started = performance.now()
+            const hits = scene.intersectObjects(orbitRay, root, {
+              acceleration: mode,
+            })
+            const elapsed = performance.now() - started
+            expect(hits.length).toBeGreaterThanOrEqual(0)
+            if (frame >= 10) {
+              values.push(elapsed)
+            }
+          }
+          return values
+        }
+        const denseAutoOrbit = runOrbit('auto')
+        const denseOffOrbit = runOrbit('off')
+        const sceneReport = scene.raycastBoundsReport()
+        return {
+          offCounters,
+          onCounters,
+          autoCounters,
+          refitSamples,
+          denseAutoOrbit,
+          denseOffOrbit,
+          sceneReport,
+        }
+      } finally {
+        scene.dispose()
+      }
+    }
+
+    const dense = measureProject(denseProject, DENSE_COUNT, 'dense')
+    const small = measureProject(smallProject, SMALL_COUNT, 'small')
+
+    // Small project stays on the exhaustive direct path by default.
+    expect(small.autoCounters.accelerated).toBe(false)
+    expect(small.autoCounters.boundsChecks).toBe(0)
+    expect(small.sceneReport.fallbackQueries).toBeGreaterThan(0)
+    // Dense sparse ray accelerates and prunes most exact tests.
+    expect(dense.autoCounters.accelerated).toBe(true)
+    expect(dense.autoCounters.rootObjectTests).toBeLessThan(
+      dense.offCounters.rootObjectTests / 4,
+    )
+
+    console.log(
+      `A8 construction (${process.platform}/${process.arch}, ${process.versions.node}): ` +
+        `dense ${DENSE_COUNT} parts median ${median(denseConstruction).toFixed(4)}ms p95 ${p95(denseConstruction).toFixed(4)}ms; ` +
+        `small ${SMALL_COUNT} parts median ${median(smallConstruction).toFixed(4)}ms p95 ${p95(smallConstruction).toFixed(4)}ms`,
+    )
+    console.log(
+      `A8 refit p95 over 30 parent pose frames: ` +
+        `dense ${DENSE_COUNT} parts median ${median(dense.refitSamples).toFixed(4)}ms p95 ${p95(dense.refitSamples).toFixed(4)}ms; ` +
+        `small ${SMALL_COUNT} parts median ${median(small.refitSamples).toFixed(4)}ms p95 ${p95(small.refitSamples).toFixed(4)}ms`,
+    )
+    console.log(
+      `A8 moving-camera p95 over 40 orbit frames (1 ray/frame): ` +
+        `dense auto ${p95(dense.denseAutoOrbit).toFixed(4)}ms vs exhaustive ${p95(dense.denseOffOrbit).toFixed(4)}ms; ` +
+        `small auto ${p95(small.denseAutoOrbit).toFixed(4)}ms vs exhaustive ${p95(small.denseOffOrbit).toFixed(4)}ms`,
+    )
+    console.log(
+      `A8 sparse ray exact work: dense off rootTests=${dense.offCounters.rootObjectTests} triangleTests=${dense.offCounters.triangleTests}, ` +
+        `auto rootTests=${dense.autoCounters.rootObjectTests} triangleTests=${dense.autoCounters.triangleTests} skippedRoots=${dense.autoCounters.skippedRootObjects} skippedTriangles=${dense.autoCounters.skippedTriangleTests}; ` +
+        `small auto tests=${small.autoCounters.rootObjectTests} accelerated=${small.autoCounters.accelerated}`,
+    )
+  })
+})

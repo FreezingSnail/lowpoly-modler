@@ -1140,6 +1140,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         paintTrace: () => PaintTraceEntry[]
         resetPaintTrace: () => void
         renderBatching: () => ReturnType<DocumentScene['renderBatchingReport']>
+        raycastBounds: () => ReturnType<DocumentScene['raycastBoundsReport']>
       }
     }
     const debugHook = {
@@ -1158,6 +1159,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         paintTraceSeq = 0
       },
       renderBatching: () => documentScene.renderBatchingReport(),
+      raycastBounds: () => documentScene.raycastBoundsReport(),
     }
     debugTarget.__lowpolyL5j1ViewportDebug = debugHook
 
@@ -2198,6 +2200,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     window.addEventListener('resize', resize)
 
     const raycaster = new THREE.Raycaster()
+    const intersectRootObjects = (): THREE.Intersection[] =>
+      documentScene.intersectObjects(raycaster, documentScene.root.children)
     const pickPartAt = (clientX: number, clientY: number): string | null => {
       const rect = renderer.domElement.getBoundingClientRect()
       if (rect.width === 0 || rect.height === 0) {
@@ -2212,10 +2216,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraRig.camera,
       )
 
-      for (const hit of raycaster.intersectObjects(
-        documentScene.root.children,
-        false,
-      )) {
+      for (const hit of intersectRootObjects()) {
         const partId = documentScene.partIdForIntersection(hit)
         if (partId !== null) {
           return partId
@@ -2284,10 +2285,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraRig.camera,
       )
 
-      const intersections = raycaster.intersectObjects(
-        documentScene.root.children,
-        false,
-      )
+      const intersections = intersectRootObjects()
       for (const intersection of intersections) {
         const read = documentScene.readHit(intersection)
         if (read !== null) {
@@ -2314,10 +2312,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraRig.camera,
       )
 
-      for (const hit of raycaster.intersectObjects(
-        documentScene.root.children,
-        false,
-      )) {
+      for (const hit of intersectRootObjects()) {
         const read = documentScene.readHit(hit)
         if (read === null) {
           continue
@@ -2362,10 +2357,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraRig.camera,
       )
 
-      for (const hit of raycaster.intersectObjects(
-        documentScene.root.children,
-        false,
-      )) {
+      for (const hit of intersectRootObjects()) {
         const read = documentScene.readHit(hit)
         if (read === null) {
           return null
@@ -2968,6 +2960,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             viewportWidth: rect.width,
             viewportHeight: rect.height,
             counters,
+            raycast: (ray, objects) =>
+              documentScene.intersectObjects(ray, objects),
           })
           overlayStats.cornerVisibilityRays += counters.samples
           overlayStats.cornerVisibilityIntersections += counters.intersections

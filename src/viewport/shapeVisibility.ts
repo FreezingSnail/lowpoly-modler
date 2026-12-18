@@ -29,6 +29,12 @@ export interface PointOcclusionCounters {
   intersections: number
 }
 
+/** Conservative raycast seam supplied by the caller (e.g. DocumentScene). */
+export type OcclusionRaycast = (
+  raycaster: THREE.Raycaster,
+  objects: readonly THREE.Object3D[],
+) => THREE.Intersection[]
+
 export interface PointOcclusionOptions {
   /** Viewport width in CSS pixels, used to convert the sample disc to NDC. */
   viewportWidth: number
@@ -38,6 +44,18 @@ export interface PointOcclusionOptions {
   sampleRadiusPx?: number
   /** Optional work counters incremented as samples are cast. */
   counters?: PointOcclusionCounters
+  /**
+   * Optional bounds-filtered raycast implementation. When omitted the
+   * shared raycaster's exhaustive `intersectObjects(objects, false)` runs.
+   */
+  raycast?: OcclusionRaycast
+  /**
+   * Stop casting the remaining sample offsets once one sample already proves
+   * occlusion. Equivalent to the all-sample Boolean rule but cheaper for
+   * hidden corners; set false for an exhaustive reference comparison.
+   * Defaults to true.
+   */
+  earlyTermination?: boolean
 }
 
 /** Pure inputs that determine cached corner occlusion for one selected part. */
@@ -113,6 +131,10 @@ export interface CornerOcclusionQuery {
   viewportHeight: number
   sampleRadiusPx?: number
   counters?: PointOcclusionCounters
+  /** Optional conservative candidate-filtered raycast seam. */
+  raycast?: OcclusionRaycast
+  /** Defaults to true; false forces all five sample offsets per corner. */
+  earlyTermination?: boolean
 }
 
 /**
@@ -130,6 +152,10 @@ export function queryCornerOcclusion(
       ? {}
       : { sampleRadiusPx: query.sampleRadiusPx }),
     ...(query.counters === undefined ? {} : { counters: query.counters }),
+    ...(query.raycast === undefined ? {} : { raycast: query.raycast }),
+    ...(query.earlyTermination === undefined
+      ? {}
+      : { earlyTermination: query.earlyTermination }),
   }
   const results = new Map<string, boolean>()
   for (const vertexId of query.vertexIds) {
@@ -242,8 +268,9 @@ export function isPointOccluded(
 
   let nearestAny = Number.POSITIVE_INFINITY
   let sawHit = false
-  const targets = [...objects]
+  const targets = objects
   const counters = options.counters
+  const earlyTermination = options.earlyTermination !== false
 
   try {
     for (const [dx, dy] of offsets) {
@@ -256,7 +283,10 @@ export function isPointOccluded(
         counters.samples += 1
       }
 
-      const hits = raycaster.intersectObjects(targets, false)
+      const hits =
+        options.raycast === undefined
+          ? raycaster.intersectObjects(targets as THREE.Object3D[], false)
+          : options.raycast(raycaster, targets)
       if (counters !== undefined) {
         counters.intersections += hits.length
       }
@@ -276,6 +306,12 @@ export function isPointOccluded(
         sawHit = true
         if (nearest < nearestAny) {
           nearestAny = nearest
+        }
+        // Any sample nearer than the corner's tolerance already proves the
+        // corner occluded; terminating yields the same Boolean as scanning
+        // every offset while avoiding remaining rays for hidden corners.
+        if (earlyTermination && isDepthOccluded(cornerDepth, nearest)) {
+          return true
         }
       }
     }

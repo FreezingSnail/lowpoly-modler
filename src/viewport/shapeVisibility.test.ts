@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import {
+  createGroup,
+  createIdentityTransform,
   createPart,
   createProject,
   type Mesh,
   type PartRecord,
 } from '../editor/document'
-import { createBoxMesh, createCylinderMesh } from '../editor/primitives'
+import {
+  createBoxMesh,
+  createCylinderMesh,
+  createPlaneMesh,
+} from '../editor/primitives'
 import type { PoseOverrideMap } from '../scene/sceneMath'
 import { derivePartGeometry } from './meshGeometry'
 import { DocumentScene } from './sceneObjects'
@@ -162,7 +168,10 @@ describe('corner visibility cache', () => {
     const key = cacheKey('cyl', camera)
     const first = evaluate(key)
     expect(first.reused).toBe(false)
-    expect(counters.samples).toBe(part.mesh.vertices.length * 5)
+    // Hidden bottom-rim corners early-terminate once a sample proves
+    // occlusion; visible top-rim corners still cast all five offsets.
+    expect(counters.samples).toBeGreaterThanOrEqual(8 * 5)
+    expect(counters.samples).toBeLessThan(part.mesh.vertices.length * 5)
     expect(counters.intersections).toBeGreaterThan(0)
     const visibleTop = [...Array(8).keys()].filter(
       (index) => first.results.get(`cyl-vertex-top-${index}`) === false,
@@ -287,7 +296,8 @@ describe('corner visibility cache', () => {
       cacheKey('box', camera, { occluderVersion: 2 }),
     )
     expect(changed.reused).toBe(false)
-    expect(changed.counters?.samples).toBe(5)
+    expect(changed.counters?.samples).toBeGreaterThan(0)
+    expect(changed.counters?.samples).toBeLessThanOrEqual(5)
   })
 })
 
@@ -414,5 +424,335 @@ describe('isPointOccluded', () => {
     } finally {
       scene.dispose()
     }
+  })
+})
+
+/**
+ * A8: corner occlusion uses the conservative bounds-filtered raycast seam
+ * and may terminate a corner once one sample proves occlusion. Both must
+ * agree with the exhaustive reference across views, poses, hidden parts and
+ * instance membership changes, without leaving raycaster state behind.
+ */
+describe('accelerated corner occlusion parity (A8)', () => {
+  function visibilityFixture() {
+    const rig = createGroup({
+      id: 'vis-rig',
+      name: 'Visibility rig',
+      transform: createIdentityTransform(),
+    })
+    const occluders = Array.from({ length: 4 }, (_, index) =>
+      createPart({
+        id: `vis-occ-${index}`,
+        name: `Occluder ${index}`,
+        parentGroupId: rig.id,
+        transform: {
+          ...createIdentityTransform(),
+          position: {
+            x: 0.55,
+            y: 0.9 + (index % 2) * 0.3,
+            z: (index - 1.5) * 0.6,
+          },
+        },
+        mesh: createBoxMesh({ idPrefix: `vis-occ-${index}` }),
+      }),
+    )
+    const thinPlane = createPart({
+      id: 'vis-thin-plane',
+      name: 'Thin occluder plane',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: -0.42, y: 0.58, z: 0 },
+        scale: { x: 0.22, y: 1, z: 1 },
+      },
+      mesh: createPlaneMesh({ idPrefix: 'vis-thin-plane' }),
+    })
+    const hidden = createPart({
+      id: 'vis-hidden',
+      name: 'Hidden cylinder',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: 6, y: 0, z: 0 },
+      },
+      mesh: createCylinderMesh({
+        idPrefix: 'vis-hidden',
+        segments: 16,
+      }),
+    })
+    const target = createPart({
+      id: 'vis-target',
+      name: 'Visibility target',
+      mesh: createCylinderMesh({ idPrefix: 'vis-target' }),
+    })
+    const parts = [...occluders, thinPlane, hidden, target]
+    return {
+      document: createProject({ groups: [rig], parts }),
+      target,
+      rig,
+      occluders,
+      hidden,
+    }
+  }
+
+  function makeCameras(): Array<[string, THREE.OrthographicCamera]> {
+    return [
+      [
+        'top',
+        cameraAt(
+          new THREE.Vector3(0, 5, 0),
+          new THREE.Vector3(0, 0, -1),
+        ),
+      ],
+      [
+        'angle',
+        cameraAt(
+          new THREE.Vector3(2.5, 3.5, 4),
+          new THREE.Vector3(0, 1, 0),
+        ),
+      ],
+      [
+        'front',
+        cameraAt(
+          new THREE.Vector3(0, 0, 5),
+          new THREE.Vector3(0, 1, 0),
+        ),
+      ],
+    ]
+  }
+
+  function queryView(
+    scene: DocumentScene,
+    target: PartRecord,
+    camera: THREE.Camera,
+  ) {
+    const partObject = scene.getPartObject(target.id)
+    if (partObject === undefined) {
+      throw new Error('missing target part object')
+    }
+    partObject.object.updateMatrixWorld(true)
+    const worldMatrix = partObject.object.matrixWorld
+    const positions = new Map(
+      target.mesh.vertices.map(
+        (vertex) => [vertex.id, vertex.position] as const,
+      ),
+    )
+    const vertexIds = target.mesh.vertices.map((vertex) => vertex.id)
+    const worldOf = (vertexId: string): THREE.Vector3 => {
+      const position = positions.get(vertexId)!
+      return new THREE.Vector3(
+        position.x,
+        position.y,
+        position.z,
+      ).applyMatrix4(worldMatrix)
+    }
+    const base = {
+      vertexIds,
+      worldOf,
+      camera,
+      objects: scene.root.children,
+      viewportWidth: VIEWPORT.viewportWidth,
+      viewportHeight: VIEWPORT.viewportHeight,
+    }
+    const exhaustiveCounters: PointOcclusionCounters = {
+      samples: 909,
+      intersections: 909,
+    }
+    const acceleratedCounters: PointOcclusionCounters = {
+      samples: 0,
+      intersections: 320,
+    }
+    const raycaster = new THREE.Raycaster()
+    raycaster.near = 866
+    raycaster.far = 990
+    const exhaustive = queryCornerOcclusion({
+      ...base,
+      raycaster,
+      counters: exhaustiveCounters,
+      earlyTermination: false,
+      raycast: (ray, objects) =>
+        scene.intersectObjects(ray, objects, { acceleration: 'off' }),
+    })
+    expect(raycaster.near).toBe(866)
+    expect(raycaster.far).toBe(990)
+    const accelerated = queryCornerOcclusion({
+      ...base,
+      raycaster,
+      counters: acceleratedCounters,
+      raycast: (ray, objects) =>
+        scene.intersectObjects(ray, objects, { acceleration: 'on' }),
+    })
+    expect(raycaster.near).toBe(866)
+    expect(raycaster.far).toBe(990)
+    // Direct exhaustive raycaster reference (no bounds seam at all).
+    const reference = queryCornerOcclusion({
+      ...base,
+      raycaster: new THREE.Raycaster(),
+      earlyTermination: false,
+    })
+    expect([...accelerated.entries()]).toEqual([...exhaustive.entries()])
+    expect([...exhaustive.entries()]).toEqual([...reference.entries()])
+    expect(acceleratedCounters.samples).toBeLessThanOrEqual(
+      exhaustiveCounters.samples,
+    )
+    expect(exhaustiveCounters.samples).toBeGreaterThan(0)
+    expect(acceleratedCounters.samples).toBeGreaterThan(0)
+    expect(acceleratedCounters.intersections).toBeLessThanOrEqual(
+      exhaustiveCounters.intersections,
+    )
+    return {
+      results: accelerated,
+      acceleratedCounters,
+      exhaustiveCounters,
+    }
+  }
+
+  it('matches exhaustive corner visibility across views, poses, hidden parts and slot changes', () => {
+    const fixture = visibilityFixture()
+    const scene = new DocumentScene()
+    try {
+      scene.setHiddenPartIds(new Set([fixture.hidden.id]))
+      scene.sync(fixture.document)
+      expect(scene.instanceBatchViews()).toHaveLength(1)
+      const cameras = makeCameras()
+      function checkAllViews(label: string) {
+        const seen = new Set<boolean>()
+        let acceleratedSamples = 0
+        let exhaustiveSamples = 0
+        for (const [name, camera] of cameras) {
+          const view = queryView(scene, fixture.target, camera)
+          for (const value of view.results.values()) seen.add(value)
+          acceleratedSamples += view.acceleratedCounters.samples
+          exhaustiveSamples += view.exhaustiveCounters.samples
+          expect(
+            view.acceleratedCounters.samples,
+            `${label}:${name}`,
+          ).toBeLessThanOrEqual(view.exhaustiveCounters.samples)
+        }
+        expect(seen, `${label}: mixed visibility`).toEqual(
+          new Set([false, true]),
+        )
+        expect(acceleratedSamples, `${label}: early termination`).toBeLessThan(
+          exhaustiveSamples,
+        )
+      }
+      checkAllViews('initial')
+
+      // Hide one batched occluder: instance membership/slots rebuild.
+      scene.setHiddenPartIds(
+        new Set([fixture.hidden.id, fixture.occluders[0]!.id]),
+      )
+      scene.sync(fixture.document)
+      expect(scene.raycastBoundsReport().instanceEntries).toBe(3)
+      checkAllViews('hidden-occluder')
+
+      // Reveal all (including the distant hidden cylinder).
+      scene.setHiddenPartIds(new Set())
+      scene.sync(fixture.document)
+      expect(scene.raycastBoundsReport().instanceEntries).toBe(4)
+      checkAllViews('revealed')
+
+      // Pose-only parent move: bounds refit and aggregate batch union update.
+      const beforePose = scene.raycastBoundsReport()
+      scene.applyPose(
+        fixture.document,
+        new Map([
+          [
+            fixture.rig.id,
+            {
+              position: { x: 2.5, y: -0.25, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+              scale: { x: 1, y: 1, z: 1 },
+            },
+          ],
+        ]) as PoseOverrideMap,
+      )
+      const afterPose = scene.raycastBoundsReport()
+      expect(afterPose.refits).toBeGreaterThan(beforePose.refits)
+      checkAllViews('posed-parent')
+      expect(scene.raycastBoundsReport().aggregateRefits).toBeGreaterThan(
+        beforePose.aggregateRefits,
+      )
+
+      // Structural sync back to rest: bounds and root bindings match again.
+      scene.sync(fixture.document)
+      checkAllViews('restored')
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('early-terminates occluded corners without changing the Boolean rule or raycaster state', () => {
+    const part = partWithMesh('cyl', createCylinderMesh({ idPrefix: 'cyl' }))
+    const object = meshObject(part)
+    const camera = cameraAt(
+      new THREE.Vector3(0, 5, 0),
+      new THREE.Vector3(0, 0, -1),
+    )
+    const raycaster = new THREE.Raycaster()
+    raycaster.near = 0.375
+    raycaster.far = 7.25
+    const backRim = worldOf(part, 'cyl-vertex-bottom-0')
+    expect(
+      isPointOccluded(backRim, camera, raycaster, [object], {
+        ...VIEWPORT,
+        raycast: (ray, objects) => ray.intersectObjects([...objects], false),
+        earlyTermination: true,
+      }),
+    ).toBe(true)
+    expect(raycaster.near).toBe(0.375)
+    expect(raycaster.far).toBe(7.25)
+    expect(
+      isPointOccluded(backRim, camera, raycaster, [object], {
+        ...VIEWPORT,
+        earlyTermination: false,
+      }),
+    ).toBe(true)
+    expect(raycaster.near).toBe(0.375)
+    expect(raycaster.far).toBe(7.25)
+    const frontRim = worldOf(part, 'cyl-vertex-top-0')
+    const earlyCounters: PointOcclusionCounters = {
+      samples: 0,
+      intersections: 0,
+    }
+    const fullCounters: PointOcclusionCounters = {
+      samples: 0,
+      intersections: 0,
+    }
+    expect(
+      isPointOccluded(frontRim, camera, new THREE.Raycaster(), [object], {
+        ...VIEWPORT,
+        counters: earlyCounters,
+        earlyTermination: true,
+      }),
+    ).toBe(false)
+    expect(
+      isPointOccluded(frontRim, camera, new THREE.Raycaster(), [object], {
+        ...VIEWPORT,
+        counters: fullCounters,
+        earlyTermination: false,
+      }),
+    ).toBe(false)
+    // Visible tangent corners cast all offsets in either mode.
+    expect(earlyCounters.samples).toBe(5)
+    expect(fullCounters.samples).toBe(5)
+    const backEarly: PointOcclusionCounters = { samples: 0, intersections: 0 }
+    const backFull: PointOcclusionCounters = { samples: 0, intersections: 0 }
+    expect(
+      isPointOccluded(backRim, camera, new THREE.Raycaster(), [object], {
+        ...VIEWPORT,
+        counters: backEarly,
+        earlyTermination: true,
+      }),
+    ).toBe(true)
+    expect(
+      isPointOccluded(backRim, camera, new THREE.Raycaster(), [object], {
+        ...VIEWPORT,
+        counters: backFull,
+        earlyTermination: false,
+      }),
+    ).toBe(true)
+    expect(backEarly.samples).toBeLessThan(backFull.samples)
+    expect(backEarly.intersections).toBeLessThanOrEqual(
+      backFull.intersections,
+    )
   })
 })

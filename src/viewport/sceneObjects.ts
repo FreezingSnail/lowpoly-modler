@@ -2447,6 +2447,226 @@ export const outlineStats = { topologyBuilds: 0 }
 export const boundsStats = { boxTransforms: 0 }
 
 /**
+ * Minimum triangle workload before `DocumentScene.intersectObjects` enables
+ * the conservative world-bounds filter in `auto` mode. Tiny projects keep the
+ * direct raycaster path so the pointer/hover boundary never pays bounds
+ * filtering overhead for a handful of triangles.
+ */
+export const RAYCAST_BOUNDS_MIN_TRIANGLES = 256
+
+/** Per-query exact-work counters (tests and diagnostics). */
+export interface RaycastQueryCounters {
+  queries: number
+  rootObjects: number
+  boundsChecks: number
+  rootObjectTests: number
+  skippedRootObjects: number
+  instanceTests: number
+  skippedInstances: number
+  triangleTests: number
+  skippedTriangleTests: number
+  accelerated: boolean
+}
+
+/** Snapshot of the scene's bounds-query construction, refit and query work. */
+export interface RaycastBoundsReport {
+  rootEntries: number
+  instanceEntries: number
+  rootTriangles: number
+  constructions: number
+  refits: number
+  aggregateRefits: number
+  queries: number
+  acceleratedQueries: number
+  fallbackQueries: number
+  rootObjectTests: number
+  skippedRootObjects: number
+  instanceTests: number
+  skippedInstances: number
+  triangleTests: number
+  skippedTriangleTests: number
+  boundsChecks: number
+  lastConstructionMs: number
+  lastRefitMs: number
+  lastAggregateRefitMs: number
+  lastQueryAccelerated: boolean
+}
+
+export interface RaycastQueryOptions {
+  /**
+   * `auto` (default) uses the conservative world-bounds filter for scenes
+   * above the tiny-input threshold, `off` forces the exhaustive raycaster
+   * reference path and `on` forces bounds filtering even on tiny scenes.
+   */
+  acceleration?: 'auto' | 'off' | 'on'
+  /** Optional cumulative counters incremented for this query. */
+  counters?: RaycastQueryCounters
+}
+
+interface RaycastBoundsRootEntry {
+  object: THREE.Object3D
+  box: THREE.Box3
+  bounded: boolean
+  batch: LiveInstanceBatch | null
+  instanceBoxes: THREE.Box3[]
+  instanceBounded: boolean[]
+  perInstanceTriangles: number
+  triangleCount: number
+  aggregateDirty: boolean
+}
+
+interface RaycastPartBinding {
+  entry: RaycastBoundsRootEntry
+  /** Instance slot for a batched part, or -1 for an ordinary root mesh. */
+  slot: number
+}
+
+const raycastNow = (): number =>
+  typeof performance === 'undefined' ? 0 : performance.now()
+
+/** Reusable scratch mesh for exact per-instance Three.js intersections. */
+const raycastScratchMesh = new THREE.Mesh()
+raycastScratchMesh.matrixAutoUpdate = false
+const raycastScratchDefaultGeometry = raycastScratchMesh.geometry
+const raycastScratchDefaultMaterial = raycastScratchMesh.material
+const raycastScratchMatrix = new THREE.Matrix4()
+const raycastScratchHits: THREE.Intersection[] = []
+const raycastSlabScratch = {
+  ox: 0,
+  oy: 0,
+  oz: 0,
+  invX: 0,
+  invY: 0,
+  invZ: 0,
+}
+
+/**
+ * Allocation-free conservative ray/AABB slab test using the query's
+ * precomputed origin/inverse direction. NaN comparisons leave the bound
+ * unbounded, so degenerate parallel rays can only over-include a box, never
+ * reject a true hit.
+ */
+function rayIntersectsRaycastBox(box: THREE.Box3): boolean {
+  const { ox, oy, oz, invX, invY, invZ } = raycastSlabScratch
+  let tmin = Number.NEGATIVE_INFINITY
+  let tmax = Number.POSITIVE_INFINITY
+  const minX = box.min.x
+  const maxX = box.max.x
+  let t1 = invX >= 0 ? (minX - ox) * invX : (maxX - ox) * invX
+  let t2 = invX >= 0 ? (maxX - ox) * invX : (minX - ox) * invX
+  if (t1 > tmin) tmin = t1
+  if (t2 < tmax) tmax = t2
+  if (tmin > tmax) return false
+  const minY = box.min.y
+  const maxY = box.max.y
+  t1 = invY >= 0 ? (minY - oy) * invY : (maxY - oy) * invY
+  t2 = invY >= 0 ? (maxY - oy) * invY : (minY - oy) * invY
+  if (t1 > tmin) tmin = t1
+  if (t2 < tmax) tmax = t2
+  if (tmin > tmax) return false
+  const minZ = box.min.z
+  const maxZ = box.max.z
+  t1 = invZ >= 0 ? (minZ - oz) * invZ : (maxZ - oz) * invZ
+  t2 = invZ >= 0 ? (maxZ - oz) * invZ : (minZ - oz) * invZ
+  if (t1 > tmin) tmin = t1
+  if (t2 < tmax) tmax = t2
+  return tmin <= tmax && tmax >= 0
+}
+
+const geometryTriangleCountCache = new WeakMap<THREE.BufferGeometry, number>()
+
+function geometryTriangleCount(geometry: THREE.BufferGeometry): number {
+  const cached = geometryTriangleCountCache.get(geometry)
+  if (cached !== undefined) {
+    return cached
+  }
+  let count = 0
+  if (geometry.index !== null) {
+    count = Math.floor(geometry.index.count / 3)
+  } else {
+    const position = geometry.getAttribute('position')
+    if (position !== undefined) {
+      count = Math.floor(position.count / 3)
+    }
+  }
+  geometryTriangleCountCache.set(geometry, count)
+  return count
+}
+
+function objectTriangleCount(object: THREE.Object3D): number {
+  if ((object as THREE.Mesh).isMesh === true) {
+    return geometryTriangleCount((object as THREE.Mesh).geometry)
+  }
+  return 0
+}
+
+/**
+ * Copy a world-space box into raycast storage, padded by a tiny relative and
+ * absolute slack so conservative ray-AABB pruning can never reject a grazing
+ * triangle hit due to transform/double rounding.
+ */
+function copyExpandedRaycastBox(
+  target: THREE.Box3,
+  source: THREE.Box3,
+): boolean {
+  const { min, max } = source
+  if (
+    !Number.isFinite(min.x) ||
+    !Number.isFinite(min.y) ||
+    !Number.isFinite(min.z) ||
+    !Number.isFinite(max.x) ||
+    !Number.isFinite(max.y) ||
+    !Number.isFinite(max.z) ||
+    source.isEmpty()
+  ) {
+    return false
+  }
+  target.min.copy(min)
+  target.max.copy(max)
+  const extent = Math.max(
+    max.x - min.x,
+    max.y - min.y,
+    max.z - min.z,
+  )
+  const pad = Math.max(1e-6, extent * 1e-6)
+  target.min.x -= pad
+  target.min.y -= pad
+  target.min.z -= pad
+  target.max.x += pad
+  target.max.y += pad
+  target.max.z += pad
+  return true
+}
+
+function resetRaycastQueryCounters(counters: RaycastQueryCounters): void {
+  counters.queries = 0
+  counters.rootObjects = 0
+  counters.boundsChecks = 0
+  counters.rootObjectTests = 0
+  counters.skippedRootObjects = 0
+  counters.instanceTests = 0
+  counters.skippedInstances = 0
+  counters.triangleTests = 0
+  counters.skippedTriangleTests = 0
+  counters.accelerated = false
+}
+
+function createRaycastQueryCounters(): RaycastQueryCounters {
+  return {
+    queries: 0,
+    rootObjects: 0,
+    boundsChecks: 0,
+    rootObjectTests: 0,
+    skippedRootObjects: 0,
+    instanceTests: 0,
+    skippedInstances: 0,
+    triangleTests: 0,
+    skippedTriangleTests: 0,
+    accelerated: false,
+  }
+}
+
+/**
  * Diagnostic counter for uniform-only lighting previews (P03,
  * test/diagnostic only, mirroring `boundsStats`): incremented once per
  * `DocumentScene.previewLightingRig` call. A preview application never
@@ -2693,6 +2913,46 @@ export class DocumentScene {
   private visibleBoundsCache: THREE.Box3 | null = null
   private visibleBoundsDirty = true
   private _boundsVersion = 0
+  /**
+   * A8 conservative raycast bounds state: one entry per render-root child
+   * (ordinary part mesh or InstancedMesh batch) plus per-slot instance boxes
+   * for batches. Entries follow `root.children` order; part world boxes come
+   * from `partWorldBounds` and are refit incrementally on pose/transform
+   * changes, while membership/hidden/instance-slot changes rebuild entries.
+   * Queries never mutate the shared raycaster: no near/far or state changes.
+   */
+  private raycastRootEntries: RaycastBoundsRootEntry[] = []
+  private readonly raycastEntryByObject = new Map<
+    THREE.Object3D,
+    RaycastBoundsRootEntry
+  >()
+  private readonly raycastPartBindings = new Map<
+    string,
+    RaycastPartBinding
+  >()
+  private raycastRootTriangleWorkload = 0
+  private raycastAggregatesDirty = false
+  private readonly raycastBoundsCounters = {
+    constructions: 0,
+    refits: 0,
+    aggregateRefits: 0,
+    queries: 0,
+    acceleratedQueries: 0,
+    fallbackQueries: 0,
+    rootObjectTests: 0,
+    skippedRootObjects: 0,
+    instanceTests: 0,
+    skippedInstances: 0,
+    triangleTests: 0,
+    skippedTriangleTests: 0,
+    boundsChecks: 0,
+    lastConstructionMs: 0,
+    lastRefitMs: 0,
+    lastAggregateRefitMs: 0,
+    lastQueryAccelerated: false,
+  }
+  private readonly raycastQueryScratch: RaycastQueryCounters =
+    createRaycastQueryCounters()
 
   /** Incremented whenever the published visible union actually changes. */
   get boundsVersion(): number {
@@ -2730,6 +2990,418 @@ export class DocumentScene {
   getPartWorldBounds(partId: string): THREE.Box3 | null {
     const entry = this.partWorldBounds.get(partId)
     return entry === undefined ? null : entry.box.clone()
+  }
+
+  /** Diagnostic snapshot of convex raycast bounds state and query counters. */
+  raycastBoundsReport(): RaycastBoundsReport {
+    let instanceEntries = 0
+    for (const entry of this.raycastRootEntries) {
+      instanceEntries += entry.batch?.slotToPartId.length ?? 0
+    }
+    return {
+      rootEntries: this.raycastRootEntries.length,
+      instanceEntries,
+      rootTriangles: this.raycastRootTriangleWorkload,
+      ...this.raycastBoundsCounters,
+    }
+  }
+
+  private copyPartRaycastBounds(
+    partId: string,
+    target: THREE.Box3,
+  ): boolean {
+    const source = this.partWorldBounds.get(partId)
+    if (source === undefined) {
+      return false
+    }
+    return copyExpandedRaycastBox(target, source.box)
+  }
+
+  /** Union the padded instance boxes of one batch into its root box. */
+  private computeBatchUnionBox(entry: RaycastBoundsRootEntry): boolean {
+    const count = entry.instanceBoxes.length
+    if (count === 0) {
+      return false
+    }
+    for (let slot = 0; slot < count; slot += 1) {
+      if (entry.instanceBounded[slot] !== true) {
+        return false
+      }
+    }
+    entry.box.copy(entry.instanceBoxes[0]!)
+    for (let slot = 1; slot < count; slot += 1) {
+      entry.box.union(entry.instanceBoxes[slot]!)
+    }
+    return true
+  }
+
+  private rebuildRaycastBounds(): void {
+    const started = raycastNow()
+    this.raycastRootEntries = []
+    this.raycastEntryByObject.clear()
+    this.raycastPartBindings.clear()
+    this.raycastRootTriangleWorkload = 0
+    this.raycastAggregatesDirty = false
+
+    for (const child of this.root.children) {
+      const batch = this.batchByObject.get(child) ?? null
+      const entry: RaycastBoundsRootEntry = {
+        object: child,
+        box: new THREE.Box3(),
+        bounded: false,
+        batch,
+        instanceBoxes: [],
+        instanceBounded: [],
+        perInstanceTriangles: 0,
+        triangleCount: 0,
+        aggregateDirty: false,
+      }
+      if (batch !== null) {
+        const count = batch.slotToPartId.length
+        entry.perInstanceTriangles = batch.triangleCount
+        entry.triangleCount = batch.triangleCount * count
+        for (let slot = 0; slot < count; slot += 1) {
+          const partId = batch.slotToPartId[slot]!
+          const box = new THREE.Box3()
+          entry.instanceBoxes.push(box)
+          entry.instanceBounded.push(false)
+          this.raycastPartBindings.set(partId, { entry, slot })
+          const bounded = this.copyPartRaycastBounds(partId, box)
+          entry.instanceBounded[slot] = bounded
+        }
+        entry.bounded = this.computeBatchUnionBox(entry)
+      } else {
+        const partId =
+          typeof child.userData.partId === 'string'
+            ? child.userData.partId
+            : null
+        if (partId !== null) {
+          this.raycastPartBindings.set(partId, { entry, slot: -1 })
+        }
+        entry.triangleCount = objectTriangleCount(child)
+        entry.bounded =
+          partId !== null && this.copyPartRaycastBounds(partId, entry.box)
+      }
+      this.raycastRootEntries.push(entry)
+      this.raycastEntryByObject.set(child, entry)
+      this.raycastRootTriangleWorkload += entry.triangleCount
+    }
+
+    this.raycastBoundsCounters.constructions += 1
+    this.raycastBoundsCounters.lastConstructionMs = raycastNow() - started
+  }
+
+  /** Incrementally refit boxes for tracked changed part ids only. */
+  private refitRaycastBounds(
+    changedPartIds: ReadonlySet<string>,
+  ): void {
+    if (changedPartIds.size === 0) {
+      return
+    }
+    const started = raycastNow()
+    let touched = false
+    for (const partId of changedPartIds) {
+      const binding = this.raycastPartBindings.get(partId)
+      if (binding === undefined) {
+        continue
+      }
+      touched = true
+      const entry = binding.entry
+      if (binding.slot < 0) {
+        entry.bounded = this.copyPartRaycastBounds(partId, entry.box)
+      } else {
+        const target = entry.instanceBoxes[binding.slot]
+        if (target === undefined) {
+          continue
+        }
+        const bounded = this.copyPartRaycastBounds(partId, target)
+        entry.instanceBounded[binding.slot] = bounded
+        entry.aggregateDirty = true
+        this.raycastAggregatesDirty = true
+      }
+    }
+    if (touched) {
+      this.raycastBoundsCounters.refits += 1
+      this.raycastBoundsCounters.lastRefitMs = raycastNow() - started
+    }
+  }
+
+  private refreshRaycastBounds(
+    rootsChanged: boolean,
+    changedPartIds?: ReadonlySet<string>,
+  ): void {
+    if (rootsChanged) {
+      this.rebuildRaycastBounds()
+    } else if (changedPartIds !== undefined) {
+      this.refitRaycastBounds(changedPartIds)
+    }
+  }
+
+  private refreshDirtyRaycastAggregates(): void {
+    if (!this.raycastAggregatesDirty) {
+      return
+    }
+    let any = false
+    let started = 0
+    for (const entry of this.raycastRootEntries) {
+      if (entry.batch === null || !entry.aggregateDirty) {
+        continue
+      }
+      if (!any) {
+        started = raycastNow()
+        any = true
+      }
+      entry.bounded = this.computeBatchUnionBox(entry)
+      entry.aggregateDirty = false
+    }
+    this.raycastAggregatesDirty = false
+    if (any) {
+      this.raycastBoundsCounters.aggregateRefits += 1
+      this.raycastBoundsCounters.lastAggregateRefitMs = raycastNow() - started
+    }
+  }
+
+  private triangleWorkloadForObjects(
+    objects: readonly THREE.Object3D[],
+  ): number {
+    if (objects === this.root.children) {
+      return this.raycastRootTriangleWorkload
+    }
+    let total = 0
+    for (let index = 0; index < objects.length; index += 1) {
+      const object = objects[index]!
+      const entry = this.raycastEntryByObject.get(object)
+      total +=
+        entry === undefined ? objectTriangleCount(object) : entry.triangleCount
+    }
+    return total
+  }
+
+  /**
+   * Conservative bounds-filtered equivalent of
+   * `raycaster.intersectObjects(objects, false)`.
+   *
+   * Root and instance AABBs prune candidates before exact Three.js
+   * intersections while preserving input/root order, stable equal-distance
+   * ordering, layers, near/far and exact hit filtering. Unknown or unbounded
+   * objects take the full exact raycast fallback; tiny inputs stay on the
+   * direct exhaustive path. The shared raycaster is never mutated.
+   */
+  intersectObjects(
+    raycaster: THREE.Raycaster,
+    objects: readonly THREE.Object3D[],
+    options: RaycastQueryOptions = {},
+  ): THREE.Intersection[] {
+    const q = this.raycastQueryScratch
+    resetRaycastQueryCounters(q)
+    q.queries = 1
+    q.rootObjects = objects.length
+    const intersects: THREE.Intersection[] = []
+    const mode = options.acceleration ?? 'auto'
+    const ray = raycaster.ray
+    const rayFinite =
+      Number.isFinite(ray.origin.x) &&
+      Number.isFinite(ray.origin.y) &&
+      Number.isFinite(ray.origin.z) &&
+      Number.isFinite(ray.direction.x) &&
+      Number.isFinite(ray.direction.y) &&
+      Number.isFinite(ray.direction.z)
+    let accelerated = false
+    if (mode !== 'off' && rayFinite) {
+      const workload = this.triangleWorkloadForObjects(objects)
+      if (
+        mode === 'on' ||
+        (this.raycastRootEntries.length > 0 &&
+          workload >= RAYCAST_BOUNDS_MIN_TRIANGLES)
+      ) {
+        accelerated = true
+        this.refreshDirtyRaycastAggregates()
+        raycastSlabScratch.ox = ray.origin.x
+        raycastSlabScratch.oy = ray.origin.y
+        raycastSlabScratch.oz = ray.origin.z
+        raycastSlabScratch.invX = 1 / ray.direction.x
+        raycastSlabScratch.invY = 1 / ray.direction.y
+        raycastSlabScratch.invZ = 1 / ray.direction.z
+        const alignedRoot =
+          objects === this.root.children &&
+          this.raycastRootEntries.length === objects.length
+        this.intersectObjectsAccelerated(
+          raycaster,
+          objects,
+          alignedRoot,
+          q,
+          intersects,
+        )
+      }
+    }
+    if (!accelerated) {
+      this.intersectObjectsExhaustive(raycaster, objects, q, intersects)
+    }
+    q.accelerated = accelerated
+    intersects.sort((a, b) => a.distance - b.distance)
+
+    const stats = this.raycastBoundsCounters
+    stats.queries += 1
+    if (accelerated) {
+      stats.acceleratedQueries += 1
+    } else {
+      stats.fallbackQueries += 1
+    }
+    stats.boundsChecks += q.boundsChecks
+    stats.rootObjectTests += q.rootObjectTests
+    stats.skippedRootObjects += q.skippedRootObjects
+    stats.instanceTests += q.instanceTests
+    stats.skippedInstances += q.skippedInstances
+    stats.triangleTests += q.triangleTests
+    stats.skippedTriangleTests += q.skippedTriangleTests
+    stats.lastQueryAccelerated = accelerated
+    if (options.counters !== undefined) {
+      const counters = options.counters
+      counters.queries += q.queries
+      counters.rootObjects += q.rootObjects
+      counters.boundsChecks += q.boundsChecks
+      counters.rootObjectTests += q.rootObjectTests
+      counters.skippedRootObjects += q.skippedRootObjects
+      counters.instanceTests += q.instanceTests
+      counters.skippedInstances += q.skippedInstances
+      counters.triangleTests += q.triangleTests
+      counters.skippedTriangleTests += q.skippedTriangleTests
+      counters.accelerated = accelerated
+    }
+    return intersects
+  }
+
+  private intersectObjectsExhaustive(
+    raycaster: THREE.Raycaster,
+    objects: readonly THREE.Object3D[],
+    q: RaycastQueryCounters,
+    intersects: THREE.Intersection[],
+  ): void {
+    for (let index = 0; index < objects.length; index += 1) {
+      const object = objects[index]!
+      if (!object.layers.test(raycaster.layers)) {
+        continue
+      }
+      const entry = this.raycastEntryByObject.get(object)
+      q.rootObjectTests += 1
+      if (entry !== undefined && entry.batch !== null) {
+        q.instanceTests += entry.batch.slotToPartId.length
+        q.triangleTests += entry.triangleCount
+      } else {
+        q.triangleTests +=
+          entry === undefined ? objectTriangleCount(object) : entry.triangleCount
+      }
+      object.raycast(raycaster, intersects)
+    }
+  }
+
+  private intersectObjectsAccelerated(
+    raycaster: THREE.Raycaster,
+    objects: readonly THREE.Object3D[],
+    alignedRoot: boolean,
+    q: RaycastQueryCounters,
+    intersects: THREE.Intersection[],
+  ): void {
+    for (let index = 0; index < objects.length; index += 1) {
+      const object = objects[index]!
+      if (!object.layers.test(raycaster.layers)) {
+        continue
+      }
+      let entry: RaycastBoundsRootEntry | undefined
+      if (alignedRoot) {
+        const candidate = this.raycastRootEntries[index]
+        if (candidate !== undefined && candidate.object === object) {
+          entry = candidate
+        }
+      }
+      if (entry === undefined) {
+        entry = this.raycastEntryByObject.get(object)
+      }
+      if (entry === undefined) {
+        q.rootObjectTests += 1
+        q.triangleTests += objectTriangleCount(object)
+        object.raycast(raycaster, intersects)
+        continue
+      }
+      if (
+        entry.batch !== null &&
+        entry.batch.object === object &&
+        entry.instanceBoxes.length === entry.batch.slotToPartId.length &&
+        (object as unknown as { isInstancedMesh?: boolean }).isInstancedMesh ===
+          true
+      ) {
+        q.boundsChecks += 1
+        if (entry.bounded && !rayIntersectsRaycastBox(entry.box)) {
+          q.skippedRootObjects += 1
+          q.skippedInstances += entry.batch.slotToPartId.length
+          q.skippedTriangleTests += entry.triangleCount
+          continue
+        }
+        q.rootObjectTests += 1
+        this.intersectBatchInstances(raycaster, object, entry, q, intersects)
+        continue
+      }
+      if (entry.bounded) {
+        q.boundsChecks += 1
+        if (!rayIntersectsRaycastBox(entry.box)) {
+          q.skippedRootObjects += 1
+          q.skippedTriangleTests += entry.triangleCount
+          continue
+        }
+      }
+      q.rootObjectTests += 1
+      q.triangleTests += entry.triangleCount
+      object.raycast(raycaster, intersects)
+    }
+  }
+
+  private intersectBatchInstances(
+    raycaster: THREE.Raycaster,
+    object: THREE.Object3D,
+    entry: RaycastBoundsRootEntry,
+    q: RaycastQueryCounters,
+    intersects: THREE.Intersection[],
+  ): void {
+    const batch = entry.batch!
+    const mesh = object as THREE.InstancedMesh
+    const perInstanceTriangles = entry.perInstanceTriangles
+    const count = batch.slotToPartId.length
+    raycastScratchMesh.geometry = mesh.geometry
+    raycastScratchMesh.material = mesh.material
+    for (let slot = 0; slot < count; slot += 1) {
+      if (entry.instanceBounded[slot] === true) {
+        q.boundsChecks += 1
+        const box = entry.instanceBoxes[slot]
+        if (box === undefined || !rayIntersectsRaycastBox(box)) {
+          q.skippedInstances += 1
+          q.skippedTriangleTests += perInstanceTriangles
+          continue
+        }
+      }
+      q.instanceTests += 1
+      q.triangleTests += perInstanceTriangles
+      mesh.getMatrixAt(slot, raycastScratchMatrix)
+      raycastScratchMesh.matrixWorld.multiplyMatrices(
+        mesh.matrixWorld,
+        raycastScratchMatrix,
+      )
+      raycastScratchHits.length = 0
+      raycastScratchMesh.raycast(raycaster, raycastScratchHits)
+      for (
+        let hitIndex = 0;
+        hitIndex < raycastScratchHits.length;
+        hitIndex += 1
+      ) {
+        const hit = raycastScratchHits[hitIndex]!
+        hit.object = object
+        hit.instanceId = slot
+        intersects.push(hit)
+      }
+      raycastScratchHits.length = 0
+    }
+    // Do not retain disposed batch geometry/material between queries.
+    raycastScratchMesh.geometry = raycastScratchDefaultGeometry
+    raycastScratchMesh.material = raycastScratchDefaultMaterial
   }
 
   /**
@@ -3436,6 +4108,7 @@ export class DocumentScene {
       ? new Map<string, readonly number[]>()
       : undefined
     let sceneChanged = false
+    let raycastRootsChanged = false
 
     for (const part of document.parts) {
       if (this.hiddenPartIds.has(part.id)) {
@@ -3505,6 +4178,7 @@ export class DocumentScene {
       this.root.add(next.object)
       boundsChangedPartIds.add(part.id)
       sceneChanged = true
+      raycastRootsChanged = true
     }
 
     for (const [partId, partObject] of [...this.parts]) {
@@ -3518,6 +4192,7 @@ export class DocumentScene {
           this.visibleBoundsDirty = true
         }
         sceneChanged = true
+        raycastRootsChanged = true
       }
     }
 
@@ -3532,6 +4207,7 @@ export class DocumentScene {
     }
     if (this.reconcileInstances()) {
       sceneChanged = true
+      raycastRootsChanged = true
     }
     this.refreshInstanceBounds()
 
@@ -3540,6 +4216,7 @@ export class DocumentScene {
       this.detachedRoot.updateMatrixWorld(true)
     }
     this.refreshPartBoundsCache(boundsChangedPartIds)
+    this.refreshRaycastBounds(raycastRootsChanged, boundsChangedPartIds)
     this.rememberPoseInputs(groupsById, poseOverrides)
     // Acknowledge binding changes only after every part has settled:
     // a throw mid-sync leaves both pending sets intact for the retry.
@@ -3753,6 +4430,7 @@ export class DocumentScene {
     }
     this.refreshInstanceBounds()
     this.refreshPartBoundsCache(boundsChangedPartIds)
+    this.refreshRaycastBounds(false, boundsChangedPartIds)
     this.rememberPoseInputs(groupsById, poseOverrides)
   }
 
@@ -3779,6 +4457,11 @@ export class DocumentScene {
     this.lightingFrameCache = null
     this.poseSnapshot = null
     this.partWorldBounds.clear()
+    this.raycastRootEntries = []
+    this.raycastEntryByObject.clear()
+    this.raycastPartBindings.clear()
+    this.raycastRootTriangleWorkload = 0
+    this.raycastAggregatesDirty = false
     this.visibleBoundsCache = null
     this.visibleBoundsDirty = true
     this.guideSignature = ''
