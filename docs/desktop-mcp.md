@@ -187,7 +187,13 @@ The panel produces this shape:
 
 The `command` value is one argv element. Spaces and JSON escaping stay inside
 that string; do not split it into a shell command. The panel's full default
-configuration keeps `args` empty.
+configuration keeps `args` empty. The same panel shows the current helper
+capability summary (full 13-tool standard default, no specialist roles or
+review tools) with the capability matrix, absent roles, writer ownership and
+startup guidance for supported guided/role-filtered opt-in configs; isolated
+specialists are explained as requiring host orchestration rather than a single
+session launch. See
+[specialist-workflow.md](specialist-workflow.md#setup-capability-summary-and-launch-guidance).
 
 ### Catalog profiles (full and compact)
 
@@ -1054,7 +1060,13 @@ ACP profiles views, subscribe snapshots, session info, ordered status and
 `specialist` events and the React Agent session panel surface bounded
 `mode`, configured `role`/`roleConfigured`, `activeRole`, `stage`, current
 `revision`, structured `findings` (`code`, `severity`, `ownerRole`,
-`affectedIds`) and `cancelled`/`resumeAvailable` state. Metadata via
+`affectedIds`) and `cancelled`/`resumeAvailable` state. The profiles view also
+carries the bounded setup capability summary (in-app compact profile, mode,
+configuration state, enforcement, review availability, writer ownership,
+advertised/absent roles and the capability matrix); the Agent session panel
+shows it with launch guidance, blocks single-session launch for isolated
+host-orchestrated or invalid configs, and explains the unsupported host path
+safely without exposing config paths or secrets. Metadata via
 `_meta["modler/specialist"]` can update display fields only; unknown fields,
 free text, paths and secrets are excluded and metadata can never grant a role
 or change permissions. Cancelling marks the turn cancelled and resumable; the

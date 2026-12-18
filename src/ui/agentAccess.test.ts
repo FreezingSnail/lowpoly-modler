@@ -4,9 +4,15 @@ import { describe, expect, it, vi } from 'vitest'
 import type { DesktopSceneClientState } from '../scripting/desktopSceneClient'
 import {
   createAgentAccessController,
+  guidedCapabilities,
+  invalidCapabilities,
+  isolatedCapabilities,
+  normalizeCapabilities,
   normalizeMcpSetup,
   openCodeConfig,
+  roleFilteredCapabilities,
   serializeOpenCodeConfig,
+  standardCapabilities,
   type AgentAccessSnapshot,
   type SceneAccessClient,
 } from './agentAccess'
@@ -33,6 +39,8 @@ function setup(options: {
   state?: DesktopSceneClientState
   setupValue?: unknown
   setupError?: unknown
+  capabilitiesValue?: unknown
+  capabilitiesError?: unknown
   clipboard?: { writeText: (text: string) => Promise<void> } | null
   revoke?: (grantId: string) => Promise<unknown>
 } = {}) {
@@ -72,9 +80,16 @@ function setup(options: {
       }
     )
   })
+  const loadCapabilities = vi.fn(async () => {
+    if (options.capabilitiesError !== undefined) {
+      throw options.capabilitiesError
+    }
+    return options.capabilitiesValue ?? standardCapabilities('full')
+  })
   const controller = createAgentAccessController({
     client,
     loadSetup,
+    loadCapabilities,
     clipboard: options.clipboard ?? null,
   })
   return {
@@ -82,6 +97,7 @@ function setup(options: {
     client,
     revokeSpy,
     loadSetup,
+    loadCapabilities,
     emit,
     setState(next: DesktopSceneClientState) {
       state = next
@@ -282,5 +298,144 @@ describe('project access panel state', () => {
     const markup = view(snapshot)
     expect(markup).toContain('data-agent-access-status="disconnected"')
     expect(markup).toContain('Replacement project')
+  })
+})
+
+describe('helper capabilities and specialist setup guidance', () => {
+  it('shows the full 13-tool standard default and absent specialist roles', async () => {
+    const { controller } = setup()
+    await controller.refreshSetup()
+    const state = controller.getState()
+    expect(state.capabilities).toEqual(standardCapabilities('full'))
+    const markup = view(state)
+    expect(markup).toContain('data-agent-access-capabilities')
+    expect(markup).toContain('data-capability-profile="full"')
+    expect(markup).toContain('data-capability-mode="standard"')
+    expect(markup).toContain('data-capability-configuration="unconfigured"')
+    expect(markup).toContain('data-capability-enforcement="none"')
+    expect(markup).toContain('data-capability-review="false"')
+    expect(markup).toContain('data-capability-writer="single-native-grant"')
+    expect(markup).toContain('Full (13-tool default catalog)')
+    expect(markup).toContain('Standard (unconfigured default)')
+    expect(markup).toContain('Advertised tools (13)')
+    expect(markup).toContain('inspect_scene')
+    expect(markup).toContain('absent roles: director, blockout, geometry, surface, animation, reviewer')
+    expect(markup).toContain('data-agent-access-guided-startup')
+    expect(markup).toContain('--specialist-config')
+    expect(markup).toContain('data-agent-access-role-startup')
+    expect(markup).toContain('data-agent-access-isolated-explanation')
+    expect(markup).toContain('host orchestration required')
+  })
+
+  it('shows compact guided single-context capabilities and guidance-only enforcement', async () => {
+    const { controller } = setup({
+      capabilitiesValue: guidedCapabilities('compact'),
+    })
+    await controller.refreshSetup()
+    const state = controller.getState()
+    expect(state.capabilities.catalogProfile).toBe('compact')
+    expect(state.capabilities.baseToolCount).toBe(21)
+    expect(state.capabilities.reviewAvailable).toBe(true)
+    expect(state.capabilities.enforcement).toBe('guidance-only')
+    expect(state.capabilities.writerOwnership).toBe('single-native-grant')
+    expect(state.capabilities.advertisedTools).toHaveLength(25)
+    const markup = view(state)
+    expect(markup).toContain('data-capability-profile="compact"')
+    expect(markup).toContain('Compact (21-tool catalog; in-app ACP selects compact explicitly)')
+    expect(markup).toContain('data-capability-mode="staged-single-context"')
+    expect(markup).toContain('data-capability-enforcement="guidance-only"')
+    expect(markup).toContain('data-capability-review="true"')
+    expect(markup).toContain('specialist_review')
+    expect(markup).toContain('role-filtered contexts are absent')
+    expect(markup).toContain('never')
+  })
+
+  it('shows restricted role enforcement, writer ownership and narrowed tools', async () => {
+    const { controller } = setup({
+      capabilitiesValue: roleFilteredCapabilities('compact', 'animation'),
+    })
+    await controller.refreshSetup()
+    const capabilities = controller.getState().capabilities
+    expect(capabilities.mode).toBe('role-filtered')
+    expect(capabilities.role).toBe('animation')
+    expect(capabilities.roleConfigured).toBe(true)
+    expect(capabilities.enforcement).toBe('role-enforced')
+    expect(capabilities.writerOwnership).toBe('one-delegated-writer')
+    expect(capabilities.reviewAvailable).toBe(true)
+    expect(capabilities.advertisedTools).toContain('specialist_review')
+    expect(capabilities.advertisedTools).not.toContain('style_parts')
+    expect(capabilities.absentRoles).toContain('geometry')
+    expect(capabilities.absentRoles).not.toContain('animation')
+    const markup = view(controller.getState())
+    expect(markup).toContain('data-capability-mode="role-filtered"')
+    expect(markup).toContain('data-capability-role="animation"')
+    expect(markup).toContain('Role-filtered specialist (animation)')
+    expect(markup).toContain('data-capability-writer="one-delegated-writer"')
+    expect(markup).toContain('Active role: animation')
+    expect(markup).toContain('data-agent-access-role="animation"')
+    expect(markup).toContain('data-role-export-authorized="true"')
+  })
+
+  it('shows isolated-capable configuration as host orchestrated and refuses a single launch', async () => {
+    const { controller } = setup({
+      capabilitiesValue: isolatedCapabilities('compact'),
+    })
+    await controller.refreshSetup()
+    const capabilities = controller.getState().capabilities
+    expect(capabilities.mode).toBe('isolated-specialists')
+    expect(capabilities.enforcement).toBe('host-orchestrated')
+    expect(capabilities.reviewAvailable).toBe(true)
+    expect(capabilities.writerOwnership).toBe('host-coordinated-one-writer')
+    expect(capabilities.requiresHostOrchestration).toBe(true)
+    expect(capabilities.singleSessionLaunchable).toBe(false)
+    expect(capabilities.advertisedTools).toEqual([])
+    const markup = view(controller.getState())
+    expect(markup).toContain('data-capability-mode="isolated-specialists"')
+    expect(markup).toContain('data-capability-host-orchestration="true"')
+    expect(markup).toContain('data-capability-launchable="false"')
+    expect(markup).toContain('Isolated specialists (mode C; host orchestrated)')
+    expect(markup).toContain('none — no single session is launched')
+    expect(markup).toContain('not a single MCP configuration or single session launch')
+    expect(markup).toContain('host-coordinated-one-writer')
+  })
+
+  it('shows invalid config as a safe fail-closed error without leaking paths or credentials', async () => {
+    const { controller } = setup({
+      capabilitiesValue: invalidCapabilities(
+        'full',
+        'invalid_specialist_config',
+        'The trusted specialist configuration is missing, invalid or contains unsupported fields.',
+      ),
+    })
+    await controller.refreshSetup()
+    const markup = view(controller.getState())
+    expect(markup).toContain('data-capability-configuration="invalid"')
+    expect(markup).toContain('data-agent-access-config-error')
+    expect(markup).toContain('invalid_specialist_config')
+    expect(markup).toContain('data-capability-launchable="false"')
+    expect(markup).not.toContain('credentials')
+    expect(markup).not.toContain('specialist-config.json')
+    expect(markup).not.toContain('/Users/')
+    expect(markup).not.toContain('token=')
+  })
+
+  it('normalizes unexpected capability payloads to the standard fallback and ignores a failed capability read', async () => {
+    expect(normalizeCapabilities({ status: 'weird' }, 'compact')).toEqual(
+      standardCapabilities('compact'),
+    )
+    const { controller } = setup({
+      capabilitiesError: new Error('unavailable'),
+      setupValue: {
+        status: 'ready',
+        executable: '/opt/modler-mcp',
+        args: ['--profile', 'compact'],
+        development: false,
+      },
+    })
+    await controller.refreshSetup()
+    expect(controller.getState().capabilities).toEqual(
+      standardCapabilities('compact'),
+    )
+    expect(controller.getState().setup.status).toBe('ready')
   })
 })

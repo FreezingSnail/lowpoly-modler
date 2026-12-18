@@ -656,6 +656,52 @@ and safe 64-byte tokens. Cancelling a turn marks `cancelled` and
 fresh summary. Stopping or restarting the session releases the old child's
 ticket/grant and reserves a fresh one.
 
+### Setup capability summary and launch guidance
+
+`lowpoly-modler-4m0.6` surfaces the active helper profile, configured mode,
+enforcement, review availability and writer ownership before a worker edits.
+The read-only `mcp_setup_capabilities` Tauri command (external OpenCode setup,
+full default) and additive `capabilities` field on `AcpProfilesView` (in-app
+compact ACP) return one bounded static summary derived from the crate
+capability matrix, `CatalogProfile` tool lists and the existing trusted ACP
+config validation. The summary contains `catalogProfile`, `baseToolCount`,
+`advertisedTools`, `specialistTools`, `mode` (`standard`,
+`staged-single-context`, `role-filtered`, `isolated-specialists`),
+`configuration` (`unconfigured`, `configured`, `invalid`), optional `role`,
+`roleConfigured`, `readOnly`, `enforcement` (`none`, `guidance-only`,
+`role-enforced`, `host-orchestrated`), `reviewAvailable`, `writerOwnership`
+(`single-native-grant`, `one-delegated-writer`, `no-authoring-writer`,
+`host-coordinated-one-writer`), `requiresHostOrchestration`,
+`singleSessionLaunchable`, `absentRoles`, optional static `configError` and the
+six-role capability matrix. It never includes filesystem paths, config
+contents, credentials, tokens, transcripts or caller text; invalid config
+returns a static `invalid_specialist_config` error and fails closed.
+
+Both panels show the current profile (full 13-tool default or compact/21-tool
+in-app profile), configured mode, enforcement, review availability, writer
+ownership, advertised tools, absent roles, capability matrix and explicit
+startup guidance. Standard sessions advertise no specialist role tools and
+list all six roles absent; guided single-context is guidance only with review
+available and no permission transitions; role-filtered sessions show the
+single fixed role, narrowed compact discovery (full stays unfiltered), role
+dispatch enforcement and delegated writer ownership (reviewer read-only,
+director/reviewer never claim the writer lease); isolated specialists are
+host orchestrated, advertise no single-session launch and show a safe
+unsupported-host explanation instead of launching. The ACP panel disables
+start for isolated or invalid configuration and still requires explicit
+per-project consent and a valid available harness for every supported mode. No
+config file is written silently and both hosts keep unconfigured defaults,
+role restrictions and project consent unchanged.
+
+`AgentAccessPanel` offers explicit external launch instructions: guided and
+role-filtered configs use `--specialist-config <path>` (or
+`MODLER_SPECIALIST_CONFIG`) on the copied helper argv, with optional top-level
+`role` and `--profile compact`; isolated mode is documented as requiring an
+orchestrating host with fresh role-configured contexts rather than one MCP
+configuration. `AgentSessionPanel` shows the same matrix/absent-role
+explanation, launch guidance for the supported in-app modes and the
+host-orchestration limitation for mode C.
+
 ### Setup and recovery for both hosts
 
 **OpenCode (standalone or Modler ACP):**
@@ -702,7 +748,10 @@ and scene socket. `src-tauri/tests/acp_specialist.rs` drives:
   `--specialist-config`, only the redacted ticket env, no credentials,
   transcripts, unrestricted host tools or mode C config forwarding. An
   unconfigured session keeps `["--profile", "compact"]` and exposes no
-  specialist status.
+  specialist status; guided, role-filtered, isolated-capable, invalid-config
+  and denied-consent cases also assert the bounded capability summary has no
+  config path or secret leakage and that invalid/isolated/denied launches
+  reserve no ticket or child.
 
 ## Host configuration and modeling brief
 

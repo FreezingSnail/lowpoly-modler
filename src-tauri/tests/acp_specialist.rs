@@ -22,6 +22,7 @@ use lowpoly_modler_lib::scene::{
     SceneRequestEvent,
 };
 use modler_mcp::specialist::{SpecialistHost, SpecialistRole};
+use modler_mcp::CatalogProfile;
 use serde_json::{json, Map, Value};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -425,6 +426,28 @@ fn guided_motion_session_surfaces_bounded_status_and_never_grants_role_from_meta
     );
     assert_eq!(harness.snapshot_specialist, Some(initial.clone()));
 
+    let capabilities = harness.manager.profiles().capabilities;
+    assert_eq!(capabilities.catalog_profile, "compact");
+    assert_eq!(capabilities.base_tool_count, 21);
+    assert_eq!(capabilities.mode, MODE_GUIDED_SINGLE_CONTEXT);
+    assert_eq!(capabilities.configuration, "configured");
+    assert!(!capabilities.role_configured);
+    assert!(capabilities.role.is_none());
+    assert_eq!(capabilities.enforcement, "guidance-only");
+    assert!(capabilities.review_available);
+    assert_eq!(capabilities.writer_ownership, "single-native-grant");
+    assert!(!capabilities.requires_host_orchestration);
+    assert!(capabilities.single_session_launchable);
+    assert_eq!(capabilities.advertised_tools.len(), 25);
+    assert_eq!(capabilities.specialist_tools.len(), 4);
+    assert_eq!(capabilities.absent_roles.len(), 6);
+    assert_eq!(capabilities.capability_matrix.len(), 6);
+    assert!(capabilities.config_error.is_none());
+    let capabilities_json = serde_json::to_string(&capabilities).unwrap();
+    assert!(!capabilities_json.contains(&config_path.to_string_lossy().to_string()));
+    assert!(!capabilities_json.contains("fixture-secret"));
+    assert!(!capabilities_json.contains("credentials"));
+
     // Turn 1: fixture injects a role/mode claim in metadata; host ignores it.
     let prompt = harness
         .manager
@@ -619,6 +642,34 @@ fn role_animation_session_applies_motion_fixture_and_rejects_permission_without_
     assert_eq!(initial.active_role.as_deref(), Some("animation"));
     assert_eq!(initial.stage.as_deref(), Some("animation"));
     assert_eq!(initial.revision, Some(10));
+
+    let capabilities = harness.manager.profiles().capabilities;
+    assert_eq!(capabilities.catalog_profile, "compact");
+    assert_eq!(capabilities.mode, MODE_ROLE_FILTERED);
+    assert_eq!(capabilities.configuration, "configured");
+    assert_eq!(capabilities.role.as_deref(), Some("animation"));
+    assert!(capabilities.role_configured);
+    assert!(!capabilities.read_only);
+    assert_eq!(capabilities.enforcement, "role-enforced");
+    assert!(capabilities.review_available);
+    assert_eq!(capabilities.writer_ownership, "one-delegated-writer");
+    assert!(!capabilities.requires_host_orchestration);
+    assert!(capabilities.single_session_launchable);
+    assert_eq!(
+        capabilities.advertised_tools,
+        modler_mcp::specialist::advertised_tools_for_role(
+            SpecialistRole::Animation,
+            CatalogProfile::Compact
+        )
+    );
+    assert!(!capabilities.advertised_tools.contains(&"style_parts".to_owned()));
+    assert!(capabilities.advertised_tools.contains(&"specialist_review".to_owned()));
+    assert!(capabilities.absent_roles.contains(&"geometry".to_owned()));
+    assert!(!capabilities.absent_roles.contains(&"animation".to_owned()));
+    let capabilities_json = serde_json::to_string(&capabilities).unwrap();
+    assert!(!capabilities_json.contains(&config_path.to_string_lossy().to_string()));
+    assert!(!capabilities_json.contains("fixture-secret"));
+    assert!(!capabilities_json.contains("credentials"));
 
     let prompt = harness
         .manager
@@ -830,6 +881,169 @@ fn isolated_specialists_mode_c_config_is_never_forwarded_to_a_single_session() {
     start_server(scene.clone()).unwrap();
     let mut config = AcpConfig::new(dir.0.clone());
     config.scene = Some(scene.clone());
+    config.specialist_config = Some(config_path.clone());
+    config.mcp_setup = Arc::new(|| McpSetupResult::Ready {
+        executable: "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp".to_owned(),
+        args: COMPACT_PROFILE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
+        development: false,
+    });
+    let manager = AcpManager::new(
+        config,
+        ProfileConfig::explicit(vec![AgentProfile {
+            id: OPENCODE_PROFILE_ID.to_owned(),
+            display_name: "OpenCode".to_owned(),
+            executable: fixture(),
+            args: vec![
+                "--mode".to_owned(),
+                "specialist".to_owned(),
+                "--log".to_owned(),
+                dir.log().to_string_lossy().into_owned(),
+            ],
+        }]),
+    );
+    let profiles = manager.profiles();
+    let status = profiles.specialist.expect("mode C status");
+    assert_eq!(status.mode, MODE_ISOLATED_SPECIALISTS);
+    assert!(!status.role_configured);
+    let capabilities = profiles.capabilities;
+    assert_eq!(capabilities.catalog_profile, "compact");
+    assert_eq!(capabilities.mode, MODE_ISOLATED_SPECIALISTS);
+    assert_eq!(capabilities.configuration, "configured");
+    assert_eq!(capabilities.enforcement, "host-orchestrated");
+    assert!(capabilities.review_available);
+    assert_eq!(
+        capabilities.writer_ownership,
+        "host-coordinated-one-writer"
+    );
+    assert!(capabilities.requires_host_orchestration);
+    assert!(!capabilities.single_session_launchable);
+    assert!(capabilities.advertised_tools.is_empty());
+    assert_eq!(capabilities.specialist_tools.len(), 4);
+    assert!(capabilities.absent_roles.is_empty());
+    let capabilities_json = serde_json::to_string(&capabilities).unwrap();
+    assert!(!capabilities_json.contains(&config_path.to_string_lossy().to_string()));
+    assert!(!capabilities_json.contains("credentials"));
+    let sink = Arc::new(AcpSink::default());
+    manager.subscribe("main", snapshot.registration_id.clone(), 1, sink);
+    let error = manager
+        .start(
+            "main",
+            &snapshot.registration_id,
+            1,
+            OPENCODE_PROFILE_ID,
+            None,
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "specialist_orchestration_required");
+    assert!(!error.message.contains(&dir.0.to_string_lossy().to_string()));
+    assert!(!dir.log().exists(), "no child or helper config was forwarded");
+    assert_eq!(scene.agent_ticket_count(), 0);
+    manager.shutdown();
+    scene.shutdown();
+}
+
+#[test]
+fn invalid_specialist_config_surfaces_safe_capabilities_and_fails_closed() {
+    let dir = TestDir::new("invalid-config");
+    let config_path = dir.0.join("specialist-config.json");
+    std::fs::write(
+        &config_path,
+        br#"{"version":1,"role":"artist","brief":{},"credentials":{"token":"fixture-secret"},"note":"/private/path"}"#,
+    )
+    .unwrap();
+    let scene = SceneManager::new(scene_config(&dir.socket()));
+    let scene_sink = Arc::new(SceneSink::default());
+    let snapshot = scene.register("main", 1, "Test project".to_owned(), scene_sink);
+    start_server(scene.clone()).unwrap();
+    let mut config = AcpConfig::new(dir.0.clone());
+    config.scene = Some(scene.clone());
+    config.specialist_config = Some(config_path.clone());
+    config.mcp_setup = Arc::new(|| McpSetupResult::Ready {
+        executable: "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp".to_owned(),
+        args: COMPACT_PROFILE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
+        development: false,
+    });
+    let manager = AcpManager::new(
+        config,
+        ProfileConfig::explicit(vec![AgentProfile {
+            id: OPENCODE_PROFILE_ID.to_owned(),
+            display_name: "OpenCode".to_owned(),
+            executable: fixture(),
+            args: vec![
+                "--mode".to_owned(),
+                "specialist".to_owned(),
+                "--log".to_owned(),
+                dir.log().to_string_lossy().into_owned(),
+            ],
+        }]),
+    );
+    let profiles = manager.profiles();
+    assert!(profiles.specialist.is_none());
+    let capabilities = profiles.capabilities;
+    assert_eq!(capabilities.catalog_profile, "compact");
+    assert_eq!(capabilities.configuration, "invalid");
+    assert_eq!(capabilities.mode, "standard");
+    assert_eq!(capabilities.enforcement, "none");
+    assert!(!capabilities.review_available);
+    assert!(!capabilities.single_session_launchable);
+    assert!(capabilities.advertised_tools.is_empty());
+    assert_eq!(capabilities.absent_roles.len(), 6);
+    let error = capabilities.config_error.as_ref().expect("config error");
+    assert_eq!(error.code, "invalid_specialist_config");
+    let config_path_text = config_path.to_string_lossy().to_string();
+    let dir_text = dir.0.to_string_lossy().to_string();
+    let serialized = format!(
+        "{} {} {}",
+        serde_json::to_string(&capabilities).unwrap(),
+        serde_json::to_string(&profiles.specialist).unwrap(),
+        error.message
+    );
+    for forbidden in [
+        "fixture-secret",
+        "/private/path",
+        "credentials",
+        "artist",
+        config_path_text.as_str(),
+        dir_text.as_str(),
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "capabilities leaked {forbidden}: {serialized}"
+        );
+    }
+    let sink = Arc::new(AcpSink::default());
+    manager.subscribe("main", snapshot.registration_id.clone(), 1, sink);
+    let error = manager
+        .start(
+            "main",
+            &snapshot.registration_id,
+            1,
+            OPENCODE_PROFILE_ID,
+            None,
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_specialist_config");
+    assert!(!error.message.contains("fixture-secret"));
+    assert!(!error.message.contains("/private/path"));
+    assert!(!error.message.contains(&config_path.to_string_lossy().to_string()));
+    assert!(!dir.log().exists(), "no child was launched for invalid config");
+    assert_eq!(scene.agent_ticket_count(), 0);
+    manager.shutdown();
+    scene.shutdown();
+}
+
+#[test]
+fn denied_consent_blocks_guided_launch_without_ticket_or_child() {
+    let dir = TestDir::new("denied-consent");
+    let config_path = repo_fixture("specialist-config-guided-motion.json");
+    let scene = SceneManager::new(scene_config(&dir.socket()));
+    let scene_sink = Arc::new(SceneSink::default());
+    let snapshot = scene.register("main", 1, "Test project".to_owned(), scene_sink);
+    start_server(scene.clone()).unwrap();
+    let mut config = AcpConfig::new(dir.0.clone());
+    config.scene = Some(scene.clone());
     config.specialist_config = Some(config_path);
     config.mcp_setup = Arc::new(|| McpSetupResult::Ready {
         executable: "/opt/Lowpoly Modler.app/Contents/MacOS/modler-mcp".to_owned(),
@@ -850,9 +1064,10 @@ fn isolated_specialists_mode_c_config_is_never_forwarded_to_a_single_session() {
             ],
         }]),
     );
-    let status = manager.profiles().specialist.expect("mode C status");
-    assert_eq!(status.mode, MODE_ISOLATED_SPECIALISTS);
-    assert!(!status.role_configured);
+    let profiles = manager.profiles();
+    assert_eq!(profiles.capabilities.mode, MODE_GUIDED_SINGLE_CONTEXT);
+    assert_eq!(profiles.capabilities.configuration, "configured");
+    assert_eq!(profiles.capabilities.enforcement, "guidance-only");
     let sink = Arc::new(AcpSink::default());
     manager.subscribe("main", snapshot.registration_id.clone(), 1, sink);
     let error = manager
@@ -862,12 +1077,11 @@ fn isolated_specialists_mode_c_config_is_never_forwarded_to_a_single_session() {
             1,
             OPENCODE_PROFILE_ID,
             None,
-            true,
+            false,
         )
         .unwrap_err();
-    assert_eq!(error.code, "specialist_orchestration_required");
-    assert!(!error.message.contains(&dir.0.to_string_lossy().to_string()));
-    assert!(!dir.log().exists(), "no child or helper config was forwarded");
+    assert_eq!(error.code, "consent_required");
+    assert!(!dir.log().exists(), "no child launched without consent");
     assert_eq!(scene.agent_ticket_count(), 0);
     manager.shutdown();
     scene.shutdown();
@@ -906,7 +1120,35 @@ fn unconfigured_acp_session_keeps_exact_compact_args_and_no_specialist_status() 
             ],
         }]),
     );
-    assert!(manager.profiles().specialist.is_none());
+    let profiles = manager.profiles();
+    assert!(profiles.specialist.is_none());
+    let capabilities = profiles.capabilities;
+    assert_eq!(capabilities.catalog_profile, "compact");
+    assert_eq!(capabilities.base_tool_count, 21);
+    assert_eq!(capabilities.mode, "standard");
+    assert_eq!(capabilities.configuration, "unconfigured");
+    assert!(!capabilities.role_configured);
+    assert!(capabilities.role.is_none());
+    assert_eq!(capabilities.enforcement, "none");
+    assert!(!capabilities.review_available);
+    assert_eq!(capabilities.writer_ownership, "single-native-grant");
+    assert!(!capabilities.requires_host_orchestration);
+    assert!(capabilities.single_session_launchable);
+    assert_eq!(capabilities.advertised_tools.len(), 21);
+    assert_eq!(
+        capabilities.advertised_tools,
+        CatalogProfile::Compact
+            .tool_names()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    );
+    assert!(capabilities.specialist_tools.is_empty());
+    assert_eq!(capabilities.absent_roles.len(), 6);
+    let capabilities_json = serde_json::to_string(&capabilities).unwrap();
+    assert!(!capabilities_json.contains("specialist-config.json"));
+    assert!(!capabilities_json.contains(&dir.0.to_string_lossy().to_string()));
+    assert!(!capabilities_json.contains("credentials"));
     let sink = Arc::new(AcpSink::default());
     let subscribed = manager.subscribe("main", snapshot.registration_id.clone(), 1, sink.clone());
     assert!(subscribed.specialist.is_none());

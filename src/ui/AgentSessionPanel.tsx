@@ -17,6 +17,13 @@ import {
   type DesktopAcpState,
 } from '../scripting/desktopAcpClient'
 import AgentTranscriptMessage from './AgentTranscriptMessage'
+import {
+  guidedCapabilities,
+  isolatedCapabilities,
+  roleFilteredCapabilities,
+  standardCapabilities,
+  type McpSetupCapabilities,
+} from './agentAccess'
 
 export interface SceneBindingSource {
   getState(): DesktopSceneClientState
@@ -92,6 +99,244 @@ function specialistModeLabel(mode: string): string {
     default:
       return mode
   }
+}
+
+function sessionCapabilities(snapshot: DesktopAcpState): McpSetupCapabilities {
+  if (snapshot.capabilities !== undefined && snapshot.capabilities !== null) {
+    return snapshot.capabilities
+  }
+  const specialist = snapshot.specialist
+  if (specialist === null) {
+    return standardCapabilities('compact')
+  }
+  if (specialist.mode === 'staged-single-context') {
+    return guidedCapabilities('compact')
+  }
+  if (specialist.mode === 'role-filtered') {
+    return roleFilteredCapabilities(
+      'compact',
+      specialist.role ?? specialist.activeRole ?? 'director',
+    )
+  }
+  return isolatedCapabilities('compact')
+}
+
+function sessionProfileLabel(capabilities: McpSetupCapabilities): string {
+  return capabilities.catalogProfile === 'compact'
+    ? `In-app compact (${capabilities.baseToolCount}-tool catalog)`
+    : `Full (${capabilities.baseToolCount}-tool catalog)`
+}
+
+function sessionModeLabel(capabilities: McpSetupCapabilities): string {
+  if (capabilities.configuration === 'invalid') {
+    return 'Invalid trusted configuration (fails closed)'
+  }
+  switch (capabilities.mode) {
+    case 'staged-single-context':
+      return 'Guided single-context ACP (mode B)'
+    case 'role-filtered':
+      return `Role-filtered specialist ACP${capabilities.role ? ` (${capabilities.role})` : ''}`
+    case 'isolated-specialists':
+      return 'Isolated specialists (mode C; host orchestrated)'
+    default:
+      return 'Standard (unconfigured compact ACP default)'
+  }
+}
+
+function sessionEnforcementLabel(capabilities: McpSetupCapabilities): string {
+  switch (capabilities.enforcement) {
+    case 'guidance-only':
+      return 'Guidance only — prompts and handoffs never change tools or permissions'
+    case 'role-enforced':
+      return 'Role enforced by the helper at dispatch and compact reference; existing grants, locks and project consent still apply'
+    case 'host-orchestrated':
+      return 'Host orchestrated — fresh role-configured contexts enforce the role matrix and bounded review loops'
+    default:
+      return 'None — ordinary scene grants, revision checks and validation only'
+  }
+}
+
+function sessionReviewLabel(capabilities: McpSetupCapabilities): string {
+  if (capabilities.reviewAvailable) {
+    return capabilities.mode === 'isolated-specialists'
+      ? 'Available through fresh independent read-only reviewer contexts'
+      : 'Available (specialist_review independent read-only reviewer)'
+  }
+  return 'Unavailable in a standard session (opt in with a trusted specialist config)'
+}
+
+function sessionWriterLabel(capabilities: McpSetupCapabilities): string {
+  switch (capabilities.writerOwnership) {
+    case 'one-delegated-writer':
+      return 'One delegated writer lease for this authoring role; parallel sessions stay read-only readers'
+    case 'no-authoring-writer':
+      return capabilities.readOnly
+        ? 'Read-only reviewer — never claims write ownership'
+        : 'No authoring writer role — never claims the delegated write lease'
+    case 'host-coordinated-one-writer':
+      return 'One delegated writer at a time coordinated by the host across fresh contexts'
+    default:
+      return 'Single ordinary native scene grant (no delegated role writer)'
+  }
+}
+
+function sessionAbsentRoles(capabilities: McpSetupCapabilities): string {
+  if (capabilities.mode === 'isolated-specialists') {
+    return 'No single-session role is active; each host-orchestrated fresh context is limited to its configured role.'
+  }
+  if (capabilities.absentRoles.length === 0) {
+    return 'All specialist roles are represented by host-orchestrated fresh contexts.'
+  }
+  const absent = capabilities.absentRoles.join(', ')
+  if (capabilities.mode === 'role-filtered' && capabilities.role !== undefined) {
+    return `Active role: ${capabilities.role}. Other role contexts are absent from this single ACP session: ${absent}.`
+  }
+  if (capabilities.mode === 'staged-single-context') {
+    return `Guided single-context keeps one ordinary catalog; role-filtered contexts are absent: ${absent}.`
+  }
+  return `This standard ACP session advertises no specialist role tools; absent roles: ${absent}.`
+}
+
+function SessionCapabilities({
+  capabilities,
+}: {
+  capabilities: McpSetupCapabilities
+}) {
+  return (
+    <div
+      className="agent-session-capabilities"
+      data-agent-session-capabilities=""
+      data-session-capability-profile={capabilities.catalogProfile}
+      data-session-capability-mode={capabilities.mode}
+      data-session-capability-configuration={capabilities.configuration}
+      data-session-capability-enforcement={capabilities.enforcement}
+      data-session-capability-review={String(capabilities.reviewAvailable)}
+      data-session-capability-writer={capabilities.writerOwnership}
+      data-session-capability-role={capabilities.role ?? ''}
+      data-session-capability-host-orchestration={String(capabilities.requiresHostOrchestration)}
+      data-session-capability-launchable={String(capabilities.singleSessionLaunchable)}
+    >
+      <h4>Helper capabilities</h4>
+      <p className="panel-hint" data-agent-session-profile="">
+        Profile: <strong>{sessionProfileLabel(capabilities)}</strong>
+      </p>
+      <p className="panel-hint" data-agent-session-mode="">
+        Configured mode: <strong>{sessionModeLabel(capabilities)}</strong>
+      </p>
+      {capabilities.configuration === 'invalid' && (
+        <p
+          className="panel-status panel-status--error"
+          role="alert"
+          data-agent-session-config-error=""
+        >
+          {capabilities.configError
+            ? `${capabilities.configError.code}: ${capabilities.configError.message}`
+            : 'The trusted specialist configuration is invalid; no session launches.'}{' '}
+          The helper fails closed before launch; no configuration file is written.
+        </p>
+      )}
+      <p className="panel-hint" data-agent-session-enforcement="">
+        Enforcement: {sessionEnforcementLabel(capabilities)}
+      </p>
+      <p className="panel-hint" data-agent-session-review="">
+        Review availability: {sessionReviewLabel(capabilities)}
+      </p>
+      <p className="panel-hint" data-agent-session-writer-ownership="">
+        Writer ownership: {sessionWriterLabel(capabilities)}
+      </p>
+      <p className="panel-hint" data-agent-session-advertised-tools="">
+        Advertised tools ({capabilities.advertisedTools.length}):{' '}
+        <code>
+          {capabilities.advertisedTools.length > 0
+            ? capabilities.advertisedTools.join(', ')
+            : 'none — no single session is launched'}
+        </code>
+      </p>
+      <p className="panel-hint" data-agent-session-absent-roles="">
+        {sessionAbsentRoles(capabilities)}
+      </p>
+      {capabilities.requiresHostOrchestration && (
+        <p
+          className="panel-hint"
+          role="note"
+          data-agent-session-unsupported-host=""
+        >
+          Host orchestration required: isolated specialist workflows cannot be
+          started as one Modler ACP session. An orchestrating host must launch
+          fresh role-configured contexts (compact or full helper plus trusted
+          explicit-role config per stage, a fresh read-only reviewer per round,
+          bounded review loops/budgets and one delegated writer). This panel
+          will not launch a child or forward config fields for isolated mode;
+          run that workflow through the host orchestrator instead.
+        </p>
+      )}
+      <details className="agent-session-capability-matrix" data-agent-session-capability-matrix="">
+        <summary>Capability matrix by role</summary>
+        <ul>
+          {capabilities.capabilityMatrix.map((row) => (
+            <li
+              key={row.role}
+              data-agent-session-role={row.role}
+              data-role-read-only={String(row.readOnly)}
+              data-role-authoring={String(row.authoring)}
+              data-role-export-authorized={String(row.exportAuthorized)}
+            >
+              <strong>{row.role}</strong>
+              {row.readOnly
+                ? ' · read-only'
+                : row.authoring
+                  ? ' · authoring'
+                  : ' · coordinating'}{' '}
+              · {row.allowedTools.length} tools · {row.allowedCommandCount}{' '}
+              commands
+              {row.exportAuthorized ? ' · trusted-host authorized export' : ' · no export'}.
+              Tools: <code>{row.allowedTools.join(', ')}</code>. {row.roleGuidance}
+            </li>
+          ))}
+        </ul>
+      </details>
+      <details className="agent-session-startup-guidance" data-agent-session-startup-guidance="">
+        <summary>Launch guidance</summary>
+        {capabilities.mode === 'isolated-specialists' ? (
+          <p className="panel-hint" data-agent-session-unsupported-host-guidance="">
+            Single-session launch is unsupported for isolated specialists. Use
+            a host orchestrator to start fresh role-configured contexts; this
+            app does not start one session or write config files for mode C.
+          </p>
+        ) : capabilities.configuration === 'invalid' ? (
+          <p className="panel-hint">
+            Fix the trusted specialist configuration before starting. Malformed,
+            unknown-role or unsafe configs fail closed; no private session data
+            or unrestricted host tools belong in the config.
+          </p>
+        ) : (
+          <>
+            <p className="panel-hint" data-agent-session-startup="">
+              With the project open and explicit project consent granted, Start
+              session launches one in-app compact helper
+              {capabilities.roleConfigured && capabilities.role !== undefined
+                ? ` with the trusted ${capabilities.role} role config`
+                : capabilities.mode === 'staged-single-context'
+                  ? ' with the trusted guided single-context config'
+                  : ' with no specialist config (standard default)'}
+              . The helper, grants, tickets, locks and project consent stay
+              authoritative; no configuration is written silently and no
+              private session data is forwarded.
+            </p>
+            <p className="panel-hint" data-agent-session-opt-in-guidance="">
+              Supported opt-in launches: guided single-context uses a trusted
+              version 1 brief with no top-level role (ordinary catalog plus
+              four specialist tools, guidance only); a restricted specialist
+              adds one explicit top-level role and enforces the capability
+              matrix at dispatch, with one delegated writer for authoring roles
+              and read-only reviewer. Keep trusted configs local without
+              private session data or unrestricted host tools.
+            </p>
+          </>
+        )}
+      </details>
+    </div>
+  )
 }
 
 function SpecialistStatus({
@@ -249,12 +494,18 @@ export function AgentSessionPanelView({
   const stickRef = useRef(true)
   const profile = selectedProfile(snapshot)
   const session = snapshot.session
+  const capabilities = sessionCapabilities(snapshot)
+  const capabilityBlocked =
+    capabilities.configuration === 'invalid' ||
+    capabilities.requiresHostOrchestration ||
+    !capabilities.singleSessionLaunchable
   const model = snapshot.configOptions?.find((option) => (option.category === 'model' || (!option.category && option.id === 'model')) && option.type === 'select')
   const canStart =
     snapshot.binding !== null &&
     profile !== null &&
     profile.available &&
     snapshot.consent &&
+    !capabilityBlocked &&
     snapshot.status !== 'starting' &&
     snapshot.status !== 'prompting' &&
     snapshot.status !== 'cancelling'
@@ -449,6 +700,8 @@ export function AgentSessionPanelView({
           )}
         </div>
       </div>
+
+      <SessionCapabilities capabilities={capabilities} />
 
       <SpecialistStatus snapshot={snapshot} />
 

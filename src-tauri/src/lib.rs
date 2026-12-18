@@ -72,6 +72,7 @@ pub fn run() {
             files::save_sprites_file,
             files::save_gif_file,
             mcp_setup::mcp_setup_command,
+            mcp_setup::mcp_setup_capabilities,
             scene::scene_subscribe,
             scene::scene_project_changed,
             scene::scene_revoke,

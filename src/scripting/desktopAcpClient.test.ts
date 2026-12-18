@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  guidedCapabilities,
+  invalidCapabilities,
+  isolatedCapabilities,
+  roleFilteredCapabilities,
+  standardCapabilities,
+} from '../ui/agentAccess'
+import {
   createDesktopAcpSession,
   type AcpBinding,
   type AcpEvent,
@@ -453,6 +460,91 @@ describe('desktop ACP session adapter', () => {
     expect(client.getState().consent).toBe(true)
     await client.start()
     expect(service.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads capability summaries across profiles without changing session behavior', async () => {
+    const guided = guidedCapabilities('compact')
+    const { client, service, emit } = setup({
+      profiles: profileView({
+        specialist: {
+          mode: 'staged-single-context',
+          roleConfigured: false,
+          activeRole: 'blockout',
+          stage: 'blockout',
+          revision: 7,
+          findings: [],
+          cancelled: false,
+          resumeAvailable: false,
+        },
+        capabilities: guided,
+      }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    expect(client.getState().capabilities).toEqual(guided)
+    expect(client.getState().specialist?.mode).toBe('staged-single-context')
+    client.setConsent(true)
+    await client.start()
+    expect(service.start).toHaveBeenCalledTimes(1)
+    emit(status('ready'))
+    expect(client.getState().capabilities?.mode).toBe('staged-single-context')
+
+    const role = roleFilteredCapabilities('compact', 'reviewer')
+    service.profiles.mockResolvedValueOnce(profileView({ capabilities: role }))
+    await client.refreshProfiles()
+    expect(client.getState().capabilities).toEqual(role)
+    expect(client.getState().capabilities?.readOnly).toBe(true)
+
+    service.profiles.mockResolvedValueOnce(profileView({ capabilities: standardCapabilities('compact') }))
+    await client.refreshProfiles()
+    expect(client.getState().capabilities?.mode).toBe('standard')
+  })
+
+  it('refuses a single-session launch for isolated host-orchestrated capabilities', async () => {
+    const isolated = isolatedCapabilities('compact')
+    const { client, service } = setup({
+      profiles: profileView({ capabilities: isolated }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    expect(client.getState().capabilities).toEqual(isolated)
+    client.setConsent(true)
+    await client.start()
+    expect(service.start).not.toHaveBeenCalled()
+    expect(client.getState().status).toBe('idle')
+    expect(client.getState().error).toContain('specialist_orchestration_required')
+    expect(client.getState().error).toContain('will not launch')
+    expect(client.getState().error).not.toContain('/app/')
+  })
+
+  it('fails closed before launch for invalid config or unconsented guided capabilities', async () => {
+    const invalid = invalidCapabilities(
+      'compact',
+      'invalid_specialist_config',
+      'The trusted specialist configuration is missing, invalid or contains unsupported fields.',
+    )
+    const { client, service } = setup({
+      profiles: profileView({ capabilities: invalid }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    client.setConsent(true)
+    await client.start()
+    expect(service.start).not.toHaveBeenCalled()
+    expect(client.getState().error).toContain('invalid_specialist_config')
+    expect(client.getState().error).not.toContain('specialist-config.json')
+
+    const guidedSetup = setup({
+      profiles: profileView({ capabilities: guidedCapabilities('compact') }),
+    })
+    await guidedSetup.client.setBinding(BINDING)
+    await guidedSetup.client.refreshProfiles()
+    await guidedSetup.client.start()
+    expect(guidedSetup.service.start).not.toHaveBeenCalled()
+    expect(guidedSetup.client.getState().error).toContain('Confirm that this agent')
+    expect(guidedSetup.client.getState().capabilities?.mode).toBe(
+      'staged-single-context',
+    )
   })
 
   it('clears consent when the project generation or harness changes', async () => {

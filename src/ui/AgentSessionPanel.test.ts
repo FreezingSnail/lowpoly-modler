@@ -3,6 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { DesktopAcpState } from '../scripting/desktopAcpClient'
 import {
+  guidedCapabilities,
+  invalidCapabilities,
+  isolatedCapabilities,
+  roleFilteredCapabilities,
+  standardCapabilities,
+} from './agentAccess'
+import {
   AgentSessionPanelView,
   shouldStickToBottom,
   type AgentSessionPanelViewProps,
@@ -270,6 +277,145 @@ describe('agent session panel view', () => {
   it('keeps unconfigured sessions free of specialist status UI', () => {
     const { markup } = render()
     expect(markup).not.toContain('data-agent-session-specialist')
+  })
+
+  it('surfaces the in-app compact standard profile, capability matrix and absent roles', () => {
+    const { markup } = render({
+      capabilities: standardCapabilities('compact'),
+      consent: true,
+    })
+    expect(markup).toContain('data-agent-session-capabilities')
+    expect(markup).toContain('data-session-capability-profile="compact"')
+    expect(markup).toContain('data-session-capability-mode="standard"')
+    expect(markup).toContain('data-session-capability-configuration="unconfigured"')
+    expect(markup).toContain('data-session-capability-enforcement="none"')
+    expect(markup).toContain('data-session-capability-review="false"')
+    expect(markup).toContain('data-session-capability-writer="single-native-grant"')
+    expect(markup).toContain('In-app compact (21-tool catalog)')
+    expect(markup).toContain('Advertised tools (21)')
+    expect(markup).toContain('review_model')
+    expect(markup).toContain(
+      'absent roles: director, blockout, geometry, surface, animation, reviewer',
+    )
+    expect(markup).toContain('data-agent-session-capability-matrix')
+    expect(markup).toContain('data-agent-session-role="director"')
+    expect(markup).toContain('data-agent-session-role="reviewer"')
+    expect(markup).toContain('data-role-read-only="true"')
+    expect(markup).toContain('data-agent-session-startup-guidance')
+    const start =
+      markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(start).not.toContain('disabled')
+  })
+
+  it('surfaces guided single-context capabilities as guidance only with review available', () => {
+    const { markup } = render({
+      capabilities: guidedCapabilities('compact'),
+      consent: true,
+    })
+    expect(markup).toContain('data-session-capability-mode="staged-single-context"')
+    expect(markup).toContain('data-session-capability-enforcement="guidance-only"')
+    expect(markup).toContain('data-session-capability-review="true"')
+    expect(markup).toContain('data-session-capability-writer="single-native-grant"')
+    expect(markup).toContain('Advertised tools (25)')
+    expect(markup).toContain('specialist_review')
+    expect(markup).toContain('with the trusted guided single-context config')
+    expect(markup).toContain('role-filtered contexts are absent')
+    const start =
+      markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(start).not.toContain('disabled')
+  })
+
+  it('surfaces restricted role enforcement, narrowed tools and delegated writer ownership', () => {
+    const { markup } = render({
+      capabilities: roleFilteredCapabilities('compact', 'geometry'),
+      consent: true,
+    })
+    expect(markup).toContain('data-session-capability-mode="role-filtered"')
+    expect(markup).toContain('data-session-capability-role="geometry"')
+    expect(markup).toContain('data-session-capability-enforcement="role-enforced"')
+    expect(markup).toContain('data-session-capability-writer="one-delegated-writer"')
+    expect(markup).toContain('Role-filtered specialist ACP (geometry)')
+    expect(markup).toContain('Active role: geometry')
+    expect(markup).toContain('with the trusted geometry role config')
+    expect(markup).toContain('Advertised tools (16)')
+    const advertised =
+      markup.match(
+        /<p[^>]*data-agent-session-advertised-tools=""><\/p>/,
+      )?.[0] ?? ''
+    if (advertised.length > 0) {
+      expect(advertised).not.toContain('style_parts')
+    }
+    const advertisedSection =
+      markup.slice(
+        markup.indexOf('data-agent-session-advertised-tools'),
+        markup.indexOf('data-agent-session-absent-roles'),
+      )
+    expect(advertisedSection).not.toContain('style_parts')
+    expect(advertisedSection).toContain('build_assembly')
+    const director = markup.match(/<li[^>]*data-agent-session-role="director"[^>]*>/)?.[0] ?? ''
+    expect(director).toContain('data-role-export-authorized="true"')
+    const reviewer =
+      markup.match(/<li[^>]*data-agent-session-role="reviewer"[^>]*>/)?.[0] ?? ''
+    expect(reviewer).toContain('data-role-read-only="true"')
+    const start =
+      markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(start).not.toContain('disabled')
+  })
+
+  it('explains isolated host orchestration safely and blocks a single-session launch', () => {
+    const { markup } = render({
+      capabilities: isolatedCapabilities('compact'),
+      consent: true,
+    })
+    expect(markup).toContain('data-session-capability-mode="isolated-specialists"')
+    expect(markup).toContain('data-session-capability-enforcement="host-orchestrated"')
+    expect(markup).toContain('data-session-capability-review="true"')
+    expect(markup).toContain(
+      'data-session-capability-writer="host-coordinated-one-writer"',
+    )
+    expect(markup).toContain('data-session-capability-host-orchestration="true"')
+    expect(markup).toContain('data-session-capability-launchable="false"')
+    expect(markup).toContain('Isolated specialists (mode C; host orchestrated)')
+    expect(markup).toContain('none — no single session is launched')
+    expect(markup).toContain('data-agent-session-unsupported-host')
+    expect(markup).toContain('Host orchestration required')
+    expect(markup).toContain('fresh role-configured contexts')
+    expect(markup).toContain('Single-session launch is unsupported')
+    const start =
+      markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(start).toContain('disabled')
+  })
+
+  it('surfaces invalid specialist config as a safe fail-closed error and blocks launch', () => {
+    const { markup } = render({
+      capabilities: invalidCapabilities(
+        'compact',
+        'invalid_specialist_config',
+        'The trusted specialist configuration is missing, invalid or contains unsupported fields.',
+      ),
+      consent: true,
+    })
+    expect(markup).toContain('data-session-capability-configuration="invalid"')
+    expect(markup).toContain('data-agent-session-config-error')
+    expect(markup).toContain('invalid_specialist_config')
+    expect(markup).toContain('fails closed')
+    expect(markup).not.toContain('credentials')
+    expect(markup).not.toContain('specialist-config.json')
+    expect(markup).not.toContain('/private/')
+    const start =
+      markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(start).toContain('disabled')
+  })
+
+  it('keeps project consent required even for configured guided capabilities', () => {
+    const { markup } = render({
+      capabilities: guidedCapabilities('compact'),
+      consent: false,
+    })
+    const start =
+      markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
+    expect(start).toContain('disabled')
+    expect(markup).toContain('Allow OpenCode to inspect and edit Test project')
   })
 
   it('shows a readable failure and a deliberate restart action', () => {

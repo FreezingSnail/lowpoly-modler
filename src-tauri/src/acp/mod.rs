@@ -19,7 +19,11 @@ use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
-use crate::mcp_setup::{McpSetupResult, ACP_ATTACH_TICKET_ENV, ACP_SERVER_NAME};
+use crate::mcp_setup::{
+    McpCapabilities, McpSetupResult, ACP_ATTACH_TICKET_ENV, ACP_SERVER_NAME,
+};
+use modler_mcp::specialist::SpecialistRole;
+use modler_mcp::CatalogProfile;
 
 pub use profile::{AgentProfile, AgentProfileView, ProfileConfig, OPENCODE_PROFILE_ID};
 pub use protocol::{
@@ -206,6 +210,10 @@ pub struct AcpProfilesView {
     pub profiles: Vec<AgentProfileView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specialist: Option<AcpSpecialistStatus>,
+    /// Bounded static profile/mode/enforcement/review/ownership summary derived
+    /// from the trusted ACP configuration. Never contains config paths or
+    /// credentials.
+    pub capabilities: McpCapabilities,
 }
 
 struct Binding {
@@ -328,6 +336,29 @@ impl AcpManager {
             .map(|host| host.initial_status().clone())
     }
 
+    /// In-app ACP sessions always launch the compact helper profile. The
+    /// capability summary is static and derived from the same trusted config
+    /// validation used by `start`, so it never exposes paths or secrets.
+    fn capabilities(&self) -> McpCapabilities {
+        const PROFILE: CatalogProfile = CatalogProfile::Compact;
+        if let Some(error) = &self.inner.specialist_error {
+            return McpCapabilities::invalid(PROFILE, &error.code, &error.message);
+        }
+        match &self.inner.specialist {
+            Some(host) if host.requires_orchestrator() => McpCapabilities::isolated(PROFILE),
+            Some(host) => match host
+                .initial_status()
+                .role
+                .as_deref()
+                .and_then(SpecialistRole::parse)
+            {
+                Some(role) => McpCapabilities::role_filtered(PROFILE, role),
+                None => McpCapabilities::guided(PROFILE),
+            },
+            None => McpCapabilities::standard(PROFILE),
+        }
+    }
+
     pub fn profiles(&self) -> AcpProfilesView {
         AcpProfilesView {
             workspace: self
@@ -343,6 +374,7 @@ impl AcpManager {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .list(),
             specialist: self.specialist_initial(),
+            capabilities: self.capabilities(),
         }
     }
 

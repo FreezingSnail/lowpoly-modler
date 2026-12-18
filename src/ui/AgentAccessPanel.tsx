@@ -47,6 +47,224 @@ function recoveryMessage(command: McpSetupUnavailable): string {
   return `The bundled MCP helper is missing or not executable. Reinstall the app from a fresh build, then reopen this project. ${command.message}`
 }
 
+function profileLabel(snapshot: AgentAccessSnapshot): string {
+  const profile = snapshot.capabilities.catalogProfile
+  const count = snapshot.capabilities.baseToolCount
+  return profile === 'compact'
+    ? `Compact (${count}-tool catalog; in-app ACP selects compact explicitly)`
+    : `Full (${count}-tool default catalog)`
+}
+
+function modeLabel(snapshot: AgentAccessSnapshot): string {
+  const capabilities = snapshot.capabilities
+  if (capabilities.configuration === 'invalid') {
+    return 'Invalid trusted configuration (fails closed)'
+  }
+  switch (capabilities.mode) {
+    case 'staged-single-context':
+      return 'Guided single-context (mode B; no fixed role)'
+    case 'role-filtered':
+      return `Role-filtered specialist${capabilities.role ? ` (${capabilities.role})` : ''}`
+    case 'isolated-specialists':
+      return 'Isolated specialists (mode C; host orchestrated)'
+    default:
+      return capabilities.configuration === 'configured'
+        ? 'Standard (configured without role)'
+        : 'Standard (unconfigured default)'
+  }
+}
+
+function enforcementLabel(snapshot: AgentAccessSnapshot): string {
+  switch (snapshot.capabilities.enforcement) {
+    case 'guidance-only':
+      return 'Guidance only — prompts and stage handoffs never change tools or permissions'
+    case 'role-enforced':
+      return 'Role enforced at helper dispatch and compact reference; existing grants, locks and project consent still apply'
+    case 'host-orchestrated':
+      return 'Host orchestrated — fresh role-configured contexts enforce the role matrix and bounded review loops'
+    default:
+      return 'None — ordinary scene grants, revision checks and validation only'
+  }
+}
+
+function reviewLabel(snapshot: AgentAccessSnapshot): string {
+  if (snapshot.capabilities.reviewAvailable) {
+    return snapshot.capabilities.mode === 'isolated-specialists'
+      ? 'Available through fresh independent read-only reviewer contexts'
+      : 'Available (specialist_review independent read-only reviewer)'
+  }
+  return 'Unavailable in a standard session (opt in with a trusted specialist config)'
+}
+
+function writerOwnershipLabel(snapshot: AgentAccessSnapshot): string {
+  switch (snapshot.capabilities.writerOwnership) {
+    case 'one-delegated-writer':
+      return 'One delegated writer lease for this authoring role; other sessions stay pinned read-only readers'
+    case 'no-authoring-writer':
+      return snapshot.capabilities.readOnly
+        ? 'Read-only reviewer — never claims write ownership'
+        : 'No authoring writer role — never claims the delegated write lease'
+    case 'host-coordinated-one-writer':
+      return 'One delegated writer at a time coordinated by the host across fresh specialist contexts'
+    default:
+      return 'Single ordinary native scene grant (no delegated role writer)'
+  }
+}
+
+function absentRolesExplanation(snapshot: AgentAccessSnapshot): string {
+  const capabilities = snapshot.capabilities
+  if (capabilities.mode === 'isolated-specialists') {
+    return 'No single-session role is active here; each host-orchestrated fresh role context is limited to its configured role.'
+  }
+  if (capabilities.absentRoles.length === 0) {
+    return 'All specialist roles are represented by host-orchestrated fresh contexts.'
+  }
+  const absent = capabilities.absentRoles.join(', ')
+  if (capabilities.mode === 'role-filtered' && capabilities.role !== undefined) {
+    return `Active role: ${capabilities.role}. Other role contexts are absent from this single session: ${absent}.`
+  }
+  if (capabilities.mode === 'staged-single-context') {
+    return `Guided single-context keeps one ordinary catalog; role-filtered contexts are absent: ${absent}.`
+  }
+  return `This standard session advertises no specialist role tools or enforcement; absent roles: ${absent}.`
+}
+
+function HelperCapabilities({ snapshot }: { snapshot: AgentAccessSnapshot }) {
+  const capabilities = snapshot.capabilities
+  const launchBlocked =
+    capabilities.configuration === 'invalid' ||
+    capabilities.requiresHostOrchestration ||
+    !capabilities.singleSessionLaunchable
+  return (
+    <div
+      className="agent-access-capabilities"
+      data-agent-access-capabilities=""
+      data-capability-profile={capabilities.catalogProfile}
+      data-capability-role={capabilities.role ?? ''}
+      data-capability-mode={capabilities.mode}
+      data-capability-configuration={capabilities.configuration}
+      data-capability-enforcement={capabilities.enforcement}
+      data-capability-review={String(capabilities.reviewAvailable)}
+      data-capability-writer={capabilities.writerOwnership}
+      data-capability-host-orchestration={String(capabilities.requiresHostOrchestration)}
+      data-capability-launchable={String(capabilities.singleSessionLaunchable)}
+    >
+      <h4>Current helper capabilities</h4>
+      <p className="panel-hint" data-agent-access-profile="">
+        Profile: <strong>{profileLabel(snapshot)}</strong>
+      </p>
+      <p className="panel-hint" data-agent-access-mode="">
+        Configured mode: <strong>{modeLabel(snapshot)}</strong>
+      </p>
+      <p className="panel-hint" data-agent-access-enforcement="">
+        Enforcement: {enforcementLabel(snapshot)}
+      </p>
+      <p className="panel-hint" data-agent-access-review="">
+        Review availability: {reviewLabel(snapshot)}
+      </p>
+      <p className="panel-hint" data-agent-access-writer-ownership="">
+        Writer ownership: {writerOwnershipLabel(snapshot)}
+      </p>
+      {capabilities.configuration === 'invalid' && (
+        <p
+          className="panel-status panel-status--error"
+          role="alert"
+          data-agent-access-config-error=""
+        >
+          {capabilities.configError
+            ? `${capabilities.configError.code}: ${capabilities.configError.message}`
+            : 'The trusted specialist configuration is invalid; the helper fails closed before launch.'}{' '}
+          No session launches and no configuration file is written.
+        </p>
+      )}
+      <p className="panel-hint" data-agent-access-advertised-tools="">
+        Advertised tools ({capabilities.advertisedTools.length}):{' '}
+        <code>
+          {capabilities.advertisedTools.length > 0
+            ? capabilities.advertisedTools.join(', ')
+            : 'none — no single session is launched'}
+        </code>
+      </p>
+      <p className="panel-hint" data-agent-access-absent-roles="">
+        {absentRolesExplanation(snapshot)}
+      </p>
+      <details className="agent-access-capability-matrix" data-agent-access-capability-matrix="">
+        <summary>Capability matrix by role</summary>
+        <ul>
+          {capabilities.capabilityMatrix.map((row) => (
+            <li
+              key={row.role}
+              data-agent-access-role={row.role}
+              data-role-read-only={String(row.readOnly)}
+              data-role-authoring={String(row.authoring)}
+              data-role-export-authorized={String(row.exportAuthorized)}
+            >
+              <strong>{row.role}</strong>
+              {row.readOnly
+                ? ' · read-only'
+                : row.authoring
+                  ? ' · authoring'
+                  : ' · coordinating'}{' '}
+              · {row.allowedTools.length} tools · {row.allowedCommandCount}{' '}
+              commands
+              {row.exportAuthorized ? ' · trusted-host authorized export' : ' · no export'}.
+              Tools: <code>{row.allowedTools.join(', ')}</code>. {row.roleGuidance}
+            </li>
+          ))}
+        </ul>
+      </details>
+      <details className="agent-access-startup-guidance" data-agent-access-startup-guidance="">
+        <summary>Startup instructions for supported opt-in modes</summary>
+        <p className="panel-hint">
+          The copied configuration above is the unconfigured full default: it
+          advertises no specialist role tools, independent review or delegated
+          writer ownership. Unconfigured full and compact catalogs, their wire
+          bytes and instructions stay unchanged.
+        </p>
+        <section data-agent-access-guided-startup="">
+          <h5>Guided single-context (mode B)</h5>
+          <p className="panel-hint">
+            Create one trusted local version 1 specialist config containing a
+            brief and no top-level role, then add{' '}
+            <code>--specialist-config &lt;path&gt;</code> to the helper argv (or
+            set <code>MODLER_SPECIALIST_CONFIG=&lt;path&gt;</code>). The helper
+            keeps the ordinary full or compact catalog plus four specialist
+            tools; stage prompts and handoffs are guidance only and never
+            change permissions, approvals or tool access.
+          </p>
+        </section>
+        <section data-agent-access-role-startup="">
+          <h5>Restricted role-filtered specialist</h5>
+          <p className="panel-hint">
+            Add one explicit top-level <code>&quot;role&quot;</code> (director,
+            blockout, geometry, surface, animation or reviewer) to the same
+            trusted config and pass <code>--specialist-config &lt;path&gt;</code>.
+            Add <code>--profile compact</code> to narrow discovery; the helper
+            enforces the role capability matrix at dispatch and in compact
+            reference results. Authoring roles claim one delegated writer
+            lease, reviewer is read-only, only director export is
+            trusted-host authorized, and existing grants, locks, revision
+            checks and project consent stay authoritative.
+          </p>
+        </section>
+        <section data-agent-access-isolated-explanation="">
+          <h5>Isolated specialists (mode C): host orchestration required</h5>
+          <p className="panel-hint">
+            Isolated specialists are not a single MCP configuration or single
+            session launch. An orchestrating host must start fresh
+            role-configured contexts (one compact or full helper with an
+            explicit-role trusted config per stage, a fresh independent
+            read-only reviewer per checkpoint, bounded review loops/budgets and
+            one delegated writer at the project boundary). Do not start a
+            single session with an isolated config; Modler rejects that launch
+            safely instead of forwarding it. {launchBlocked ? 'This app does not write specialist config files or embed private session data or unrestricted host tools.' : ''}
+          </p>
+        </section>
+      </details>
+    </div>
+  )
+}
+
 /** Pure view so tests can inject an exact controller snapshot. */
 export function AgentAccessPanelView({
   snapshot,
@@ -207,6 +425,8 @@ export function AgentAccessPanelView({
           </details>
         )}
       </div>
+
+      <HelperCapabilities snapshot={snapshot} />
     </section>
   )
 }

@@ -31,10 +31,68 @@ export interface AgentProfileView {
   problem?: string
 }
 
+export type AcpCapabilityMode =
+  | 'standard'
+  | 'staged-single-context'
+  | 'role-filtered'
+  | 'isolated-specialists'
+
+export type AcpCapabilityConfiguration = 'unconfigured' | 'configured' | 'invalid'
+
+export type AcpCapabilityEnforcement =
+  | 'none'
+  | 'guidance-only'
+  | 'role-enforced'
+  | 'host-orchestrated'
+
+export type AcpWriterOwnership =
+  | 'single-native-grant'
+  | 'one-delegated-writer'
+  | 'no-authoring-writer'
+  | 'host-coordinated-one-writer'
+
+export interface AcpCapabilityRole {
+  role: string
+  readOnly: boolean
+  authoring: boolean
+  exportAuthorized: boolean
+  allowedTools: string[]
+  allowedCommandCount: number
+  authoringPaths: string[]
+  roleGuidance: string
+}
+
+export interface AcpCapabilityError {
+  code: string
+  message: string
+}
+
+/** Bounded static setup/session capability summary; never contains paths or secrets. */
+export interface AcpCapabilitySummary {
+  catalogProfile: 'full' | 'compact'
+  baseToolCount: number
+  advertisedTools: string[]
+  specialistTools: string[]
+  mode: AcpCapabilityMode
+  configuration: AcpCapabilityConfiguration
+  role?: string
+  roleConfigured: boolean
+  readOnly: boolean
+  enforcement: AcpCapabilityEnforcement
+  reviewAvailable: boolean
+  writerOwnership: AcpWriterOwnership
+  requiresHostOrchestration: boolean
+  singleSessionLaunchable: boolean
+  absentRoles: string[]
+  configError?: AcpCapabilityError
+  capabilityMatrix: AcpCapabilityRole[]
+}
+
 export interface AcpProfilesView {
   workspace: string
   profiles: AgentProfileView[]
   specialist?: AcpSpecialistStatus
+  capabilities?: AcpCapabilitySummary
 }
 
 export interface AcpSessionInfo {
@@ -242,6 +300,8 @@ export interface DesktopAcpState {
   configOptions: AcpConfigOption[]
   configSubmitting: boolean
   specialist: AcpSpecialistStatus | null
+  /** Bounded trusted setup capability summary, loaded with profiles. */
+  capabilities?: AcpCapabilitySummary | null
   /** Explicit permission for this harness to reach the current project. */
   consent: boolean
 }
@@ -410,6 +470,7 @@ function initialState(): DesktopAcpState {
     configOptions: [],
     configSubmitting: false,
     specialist: null,
+    capabilities: null,
     consent: false,
   }
 }
@@ -664,6 +725,7 @@ export function createDesktopAcpSession(
         selectedProfileId: selected,
         profilesLoading: false,
         specialist: view.specialist ?? null,
+        capabilities: view.capabilities ?? null,
         error: null,
       })
     } catch (cause) {
@@ -797,6 +859,23 @@ export function createDesktopAcpSession(
         error:
           profile.problem ??
           `${profile.displayName} is not available. Select its installed executable.`,
+      })
+      return
+    }
+    const capabilities = state.capabilities ?? null
+    if (capabilities?.configuration === 'invalid') {
+      const detail = capabilities.configError
+      publish({
+        error: detail
+          ? `${detail.code}: ${detail.message}`
+          : 'The trusted specialist configuration is invalid; no agent session was started.',
+      })
+      return
+    }
+    if (capabilities?.requiresHostOrchestration) {
+      publish({
+        error:
+          'specialist_orchestration_required: Isolated specialist workflows are host orchestrated; this ACP session will not launch. Run fresh role-configured contexts from an orchestrating host instead.',
       })
       return
     }
