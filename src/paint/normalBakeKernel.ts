@@ -165,6 +165,50 @@ export type NormalBakeKernelResult =
       pages?: NormalBakePageStats[]
     }
 
+/**
+ * Deterministic per-invocation spatial query counters (lowpoly-modler-a8h.4
+ * test seam). Only the previous query's six integer cell bounds and ordered
+ * bucket references are reused; narrow-phase ray tests, visited stamps,
+ * large-triangle candidates, source-usage counts and tie handling always
+ * run again for every query.
+ */
+export interface NormalBakeQueryCounters {
+  /** Receiver sample ray queries issued. */
+  queries: number
+  /** Queries reusing the previous six bounds' ordered bucket refs. */
+  bucketCacheHits: number
+  /** Queries that invalidated the cache and performed a lookup pass. */
+  bucketCacheMisses: number
+  /** Fresh spatial-grid lookup passes (first query or bounds changed). */
+  bucketLookupPasses: number
+  /** Map.get calls for cell keys (fresh passes only). */
+  gridBucketLookups: number
+  /** Ordered bucket references iterated (cached + fresh). */
+  bucketReferencesIterated: number
+  /** Bucket entries iterated (cached + fresh). */
+  bucketEntriesIterated: number
+  /** Source candidates offered to narrow-phase consideration. */
+  candidateVisits: number
+  /** Candidate visits skipped by per-sample visited stamps. */
+  visitedStampsSkipped: number
+  /** Exact rayTriangle narrow-phase invocations. */
+  narrowRayTests: number
+  /** Oversize source-list candidates considered on every query. */
+  largeTriangleCandidates: number
+}
+
+export interface NormalBakeKernelOptions {
+  limits?: NormalBakeLimits
+  signal?: AbortSignal
+  /**
+   * Test seam: when false every query performs fresh grid lookups instead
+   * of reusing the previous equal-bounds bucket references. Defaults true.
+   */
+  cacheSpatialBuckets?: boolean
+  /** Test seam: observe deterministic query counters after this invocation. */
+  onQueryCounters?: (counters: NormalBakeQueryCounters) => void
+}
+
 const NEUTRAL_R = 128
 const NEUTRAL_G = 128
 const NEUTRAL_B = 255
@@ -330,6 +374,39 @@ interface SourceIndex {
   count: number
 }
 
+/**
+ * Last-query spatial cache (lowpoly-modler-a8h.4): only the previous
+ * query's six integer cell bounds and ordered bucket references. Bounds
+ * change invalidates; narrow-phase work is never cached. Scoped to one
+ * bake invocation and discarded with its source index.
+ */
+interface SourceBucketQueryCache {
+  active: boolean
+  minGx: number
+  maxGx: number
+  minGy: number
+  maxGy: number
+  minGz: number
+  maxGz: number
+  buckets: number[][]
+}
+
+function createQueryCounters(): NormalBakeQueryCounters {
+  return {
+    queries: 0,
+    bucketCacheHits: 0,
+    bucketCacheMisses: 0,
+    bucketLookupPasses: 0,
+    gridBucketLookups: 0,
+    bucketReferencesIterated: 0,
+    bucketEntriesIterated: 0,
+    candidateVisits: 0,
+    visitedStampsSkipped: 0,
+    narrowRayTests: 0,
+    largeTriangleCandidates: 0,
+  }
+}
+
 function buildSourceIndex(
   positions: Float32Array,
   distance: number,
@@ -422,6 +499,8 @@ function raySourceHit(
   stamp: number,
   out: SourceHit,
   throughCounts: Uint32Array | null,
+  bucketCache: SourceBucketQueryCache | null,
+  counters: NormalBakeQueryCounters,
 ): boolean {
   let bestIndex = -1
   let bestT = Number.POSITIVE_INFINITY
@@ -435,8 +514,13 @@ function raySourceHit(
     (Math.abs(t - otherT) <= RAY_TIE_EPSILON && (otherIndex < 0 || i < otherIndex))
 
   const consider = (i: number): void => {
-    if (visited[i] === stamp) return
+    counters.candidateVisits += 1
+    if (visited[i] === stamp) {
+      counters.visitedStampsSkipped += 1
+      return
+    }
     visited[i] = stamp
+    counters.narrowRayTests += 1
     const b = i * 9
     const hit = rayTriangle(
       px, py, pz, dirx, diry, dirz,
@@ -473,17 +557,55 @@ function raySourceHit(
   const maxGy = Math.floor((py + maxDistance) / cellSize)
   const minGz = Math.floor((pz - maxDistance) / cellSize)
   const maxGz = Math.floor((pz + maxDistance) / cellSize)
-  for (let gx = minGx; gx <= maxGx; gx += 1) {
-    for (let gy = minGy; gy <= maxGy; gy += 1) {
-      for (let gz = minGz; gz <= maxGz; gz += 1) {
-        const bucket = index.grid.get(`${gx},${gy},${gz}`)
-        if (bucket !== undefined) {
-          for (const i of bucket) consider(i)
+  counters.queries += 1
+  const cacheHit =
+    bucketCache !== null &&
+    bucketCache.active &&
+    bucketCache.minGx === minGx &&
+    bucketCache.maxGx === maxGx &&
+    bucketCache.minGy === minGy &&
+    bucketCache.maxGy === maxGy &&
+    bucketCache.minGz === minGz &&
+    bucketCache.maxGz === maxGz
+  if (cacheHit) {
+    counters.bucketCacheHits += 1
+    const buckets = bucketCache.buckets
+    for (let bi = 0; bi < buckets.length; bi += 1) {
+      const bucket = buckets[bi]!
+      counters.bucketReferencesIterated += 1
+      counters.bucketEntriesIterated += bucket.length
+      for (let ci = 0; ci < bucket.length; ci += 1) consider(bucket[ci]!)
+    }
+  } else {
+    counters.bucketCacheMisses += 1
+    counters.bucketLookupPasses += 1
+    if (bucketCache !== null) {
+      bucketCache.buckets.length = 0
+      bucketCache.active = true
+      bucketCache.minGx = minGx
+      bucketCache.maxGx = maxGx
+      bucketCache.minGy = minGy
+      bucketCache.maxGy = maxGy
+      bucketCache.minGz = minGz
+      bucketCache.maxGz = maxGz
+    }
+    for (let gx = minGx; gx <= maxGx; gx += 1) {
+      for (let gy = minGy; gy <= maxGy; gy += 1) {
+        for (let gz = minGz; gz <= maxGz; gz += 1) {
+          counters.gridBucketLookups += 1
+          const bucket = index.grid.get(`${gx},${gy},${gz}`)
+          if (bucket !== undefined) {
+            if (bucketCache !== null) bucketCache.buckets.push(bucket)
+            counters.bucketReferencesIterated += 1
+            counters.bucketEntriesIterated += bucket.length
+            for (let ci = 0; ci < bucket.length; ci += 1) consider(bucket[ci]!)
+          }
         }
       }
     }
   }
-  for (const i of index.large) consider(i)
+  counters.largeTriangleCandidates += index.large.length
+  for (let li = 0; li < index.large.length; li += 1) consider(index.large[li]!)
 
   if (bestIndex < 0) return false
   out.index = bestIndex
@@ -554,8 +676,13 @@ interface PageAccum {
  */
 export function bakeNormalsKernel(
   request: NormalBakeKernelRequest,
-  options?: { limits?: NormalBakeLimits; signal?: AbortSignal },
+  options?: NormalBakeKernelOptions,
 ): NormalBakeKernelResult {
+  const counters = createQueryCounters()
+  const done = (result: NormalBakeKernelResult): NormalBakeKernelResult => {
+    options?.onQueryCounters?.(counters)
+    return result
+  }
   const limits = options?.limits ?? NORMAL_BAKE_DEFAULT_LIMITS
   const estimateError = estimateNormalBakeWork(request, limits)
   if (estimateError !== null) {
@@ -563,23 +690,36 @@ export function bakeNormalsKernel(
       estimateError.includes('limit is') || estimateError.includes('limit')
         ? 'budget-exceeded'
         : 'invalid-input'
-    return failure(code, estimateError)
+    return done(failure(code, estimateError))
   }
   if (!allFinite(request.sourcePositions) || !allFinite(request.sourceNormals)) {
-    return failure('invalid-input', 'Normal bake source geometry contains non-finite values')
+    return done(failure('invalid-input', 'Normal bake source geometry contains non-finite values'))
   }
   for (const page of request.pages) {
     if (!allFinite(page.triangles)) {
-      return failure('invalid-input', `Normal bake page "${page.textureId}" receiver geometry contains non-finite values`)
+      return done(failure('invalid-input', `Normal bake page "${page.textureId}" receiver geometry contains non-finite values`))
     }
   }
   if (options?.signal?.aborted) {
-    return failure('cancelled', 'Normal bake was cancelled')
+    return done(failure('cancelled', 'Normal bake was cancelled'))
   }
 
   const distance = request.projectionDistance
   const supersample = request.supersample
   const index = buildSourceIndex(request.sourcePositions, distance)
+  const bucketCache: SourceBucketQueryCache | null =
+    options?.cacheSpatialBuckets === false
+      ? null
+      : {
+          active: false,
+          minGx: 0,
+          maxGx: 0,
+          minGy: 0,
+          maxGy: 0,
+          minGz: 0,
+          maxGz: 0,
+          buckets: [],
+        }
   const visited = new Int32Array(Math.max(1, index.count))
   let stamp = 0
   const scratch: RayHit = { t: 0, w0: 0, w1: 0, w2: 0 }
@@ -636,7 +776,7 @@ export function bakeNormalsKernel(
     const triCount = stats.receiverTriangles
     for (let t = 0; t < triCount; t += 1) {
       if (options?.signal?.aborted) {
-        return failure('cancelled', 'Normal bake was cancelled')
+        return done(failure('cancelled', 'Normal bake was cancelled'))
       }
       const b = t * NORMAL_BAKE_RECEIVER_STRIDE
       const tr = page.triangles
@@ -748,7 +888,7 @@ export function bakeNormalsKernel(
               const found = raySourceHit(
                 index, request.sourcePositions, request.sourceNormals,
                 wx, wy, wz, rnx, rny, rnz, distance, scratch, visited, stamp, hit,
-                throughCounts,
+                throughCounts, bucketCache, counters,
               )
               if (!found) {
                 if (isDifferentOwner && accum.hit[texel] === 1) {
@@ -886,11 +1026,11 @@ export function bakeNormalsKernel(
   const pageStats = outPages.map((p) => p.stats)
   const conflicted = pageStats.find((s) => s.conflictTexels > 0)
   if (conflicted !== undefined) {
-    return failure(
+    return done(failure(
       'conflict',
       `Normal bake receiver UVs overlap incompatibly on page "${conflicted.textureId}" (${conflicted.conflictTexels} conflicting texels from different faces with disagreeing surface samples or resulting normals). Isolate the receivers or resolve the overlap`,
       pageStats,
-    )
+    ))
   }
 
   let used = 0
@@ -905,7 +1045,7 @@ export function bakeNormalsKernel(
       ambiguousIndices.push(i)
     }
   }
-  return {
+  return done({
     ok: true,
     pages: outPages,
     sourceTriangles: index.count,
@@ -920,7 +1060,7 @@ export function bakeNormalsKernel(
           sourceTriangleThroughCounts: Array.from(throughCounts ?? []),
         }
       : {}),
-  }
+  })
 }
 
 type NormalBakeKERNELPage = {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import {
   createPart,
   createProject,
@@ -19,6 +20,7 @@ import {
   bakeNormalsKernel,
   type NormalBakeKernelRequest,
   type NormalBakeKernelResult,
+  type NormalBakeQueryCounters,
 } from '../paint/normalBakeKernel'
 
 /**
@@ -38,7 +40,7 @@ function greyPage(id: string, ownerPartId: string): TextureRecord {
   return { id, ownerPartId, width: PAGE, height: PAGE, pixels }
 }
 
-function quadPart(id: string): PartRecord {
+function quadPart(id: string, textureId = 'page'): PartRecord {
   const vertices = [
     { id: `${id}-v0`, position: { x: -1, y: -1, z: 0 } },
     { id: `${id}-v1`, position: { x: 1, y: -1, z: 0 } },
@@ -49,7 +51,7 @@ function quadPart(id: string): PartRecord {
     id: `${id}-face`,
     vertexIds: vertices.map((v) => v.id),
     baseColor: [200, 30, 30, 255],
-    textureId: 'page',
+    textureId,
     slot: 0,
     uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }],
   }
@@ -87,6 +89,61 @@ function buildDocument(): ProjectDocument {
   })
 }
 
+function buildMultiPageDocument(): ProjectDocument {
+  return createProject({
+    id: 'bake-jobs-multipage-fixture',
+    name: 'Bake jobs multipage fixture',
+    parts: [quadPart('receiver-a', 'page-a'), quadPart('receiver-b', 'page-b'), ridgePart('source')],
+    textures: [greyPage('page-a', 'receiver-a'), greyPage('page-b', 'receiver-b')],
+  })
+}
+
+function multiPageStartArgs(revision: number): Record<string, unknown> {
+  return {
+    action: 'start',
+    baseRevision: revision,
+    sourcePartIds: ['source'],
+    receiverPartIds: ['receiver-a', 'receiver-b'],
+    projectionDistance: 0.6,
+  }
+}
+
+function digestKernelResult(result: NormalBakeKernelResult): string {
+  const hash = createHash('sha256')
+  if (!result.ok) {
+    hash.update(JSON.stringify({ ok: false, code: result.code, message: result.message, pages: result.pages }))
+    return hash.digest('hex')
+  }
+  hash.update(JSON.stringify({
+    ok: true,
+    sourceTriangles: result.sourceTriangles,
+    sourceTrianglesUsed: result.sourceTrianglesUsed,
+    degenerateSourceTriangles: result.degenerateSourceTriangles,
+    ambiguousSamples: result.ambiguousSamples,
+    usedSourceTriangleIndices: result.usedSourceTriangleIndices,
+    ambiguousSourceTriangleIndices: result.ambiguousSourceTriangleIndices,
+    sourceTriangleFirstHitCounts: result.sourceTriangleFirstHitCounts,
+    sourceTriangleThroughCounts: result.sourceTriangleThroughCounts,
+    pages: result.pages.map((page) => ({
+      textureId: page.textureId,
+      width: page.width,
+      height: page.height,
+      stats: page.stats,
+    })),
+  }))
+  for (const page of result.pages) hash.update(page.pixels)
+  return hash.digest('hex')
+}
+
+function normalMapDigests(document: ProjectDocument): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const texture of document.textures) {
+    const bytes = normalBytes(document, texture.id)
+    if (bytes.length > 0) out[texture.id] = createHash('sha256').update(bytes).digest('hex')
+  }
+  return out
+}
+
 function syncRunner() {
   return (request: NormalBakeKernelRequest) => ({
     promise: Promise.resolve(bakeNormalsKernel(request)),
@@ -108,9 +165,23 @@ function startArgs(revision: number): Record<string, unknown> {
   }
 }
 
-function normalBytes(document: ProjectDocument): Uint8Array {
-  const layer = document.textures.find((t) => t.id === 'page')!.normalMap!
-  return layer.kind === 'png' ? layer.sourceBytes : new Uint8Array()
+function normalBytes(document: ProjectDocument, textureId = 'page'): Uint8Array {
+  const layer = document.textures.find((t) => t.id === textureId)?.normalMap
+  return layer?.kind === 'png' ? layer.sourceBytes : new Uint8Array()
+}
+
+async function waitForJobStatus(
+  registry: NormalBakeJobRegistry,
+  jobId: string,
+  expected: readonly string[],
+): Promise<Record<string, unknown>> {
+  for (let i = 0; i < 200; i += 1) {
+    await flush()
+    const status = registry.handle({ action: 'status', jobId })
+    if (expected.includes(status.status as string)) return status
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`normal bake job did not reach ${expected.join('/')}`)
 }
 
 describe('parseNormalBakeStart', () => {
@@ -410,6 +481,110 @@ describe('NormalBakeJobRegistry', () => {
     expect(session.document.textures[0]!.normalMap).toBeUndefined()
     registry.dispose()
     expect(registry.getCandidateDocument(status.candidateId as string)).toBeNull()
+  })
+
+  it('reuses spatial buckets through the worker job path with identical digests', async () => {
+    const session = new EditorSession(buildMultiPageDocument())
+    const requests: NormalBakeKernelRequest[] = []
+    const results: NormalBakeKernelResult[] = []
+    const cachedCounters: NormalBakeQueryCounters[] = []
+    const workerFactory = () => {
+      let onMessage: ((event: { data?: unknown }) => void) | null = null
+      const worker = {
+        postMessage(message: unknown) {
+          const request = message as NormalBakeKernelRequest
+          requests.push(request)
+          const result = bakeNormalsKernel(request, {
+            onQueryCounters: (counters) => { cachedCounters.push(counters) },
+          })
+          results.push(result)
+          queueMicrotask(() => onMessage?.({
+            data: {
+              type: 'geometry-normal-bake-result',
+              requestId: request.requestId,
+              result,
+            },
+          }))
+        },
+        terminate() {},
+        addEventListener(type: string, listener: (event: { data?: unknown }) => void) {
+          if (type === 'message') onMessage = listener
+        },
+        removeEventListener() {},
+      }
+      return worker as never
+    }
+    const registry = new NormalBakeJobRegistry({ session, workerFactory })
+    const started = registry.handle(multiPageStartArgs(session.revision))
+    expect(started.ok).toBe(true)
+    const status = await waitForJobStatus(registry, started.jobId as string, ['ready'])
+    expect(status.status).toBe('ready')
+    expect(requests).toHaveLength(1)
+    expect(cachedCounters).toHaveLength(1)
+    const cachedResult = results[0]!
+    expect(cachedResult.ok).toBe(true)
+    if (!cachedResult.ok) return
+    expect(cachedResult.pages).toHaveLength(2)
+    const request = requests[0]!
+    const holder: { counters: NormalBakeQueryCounters | null } = { counters: null }
+    const uncachedResult = bakeNormalsKernel(request, {
+      cacheSpatialBuckets: false,
+      onQueryCounters: (counters) => { holder.counters = counters },
+    })
+    if (holder.counters === null) throw new Error('expected uncached counters')
+    const uncached = holder.counters
+    expect(digestKernelResult(cachedResult)).toBe(digestKernelResult(uncachedResult))
+    const cached = cachedCounters[0]!
+    expect(cached.queries).toBe(uncached.queries)
+    expect(cached.narrowRayTests).toBe(uncached.narrowRayTests)
+    expect(cached.bucketCacheHits).toBeGreaterThan(0)
+    expect(cached.gridBucketLookups).toBeLessThan(uncached.gridBucketLookups)
+    const candidateDoc = registry.getCandidateDocument(status.candidateId as string) as ProjectDocument
+    expect(Object.keys(normalMapDigests(candidateDoc)).sort()).toEqual(['page-a', 'page-b'])
+    registry.dispose()
+  })
+
+  it('reports a worker timeout typed and terminates the worker', async () => {
+    const session = new EditorSession(buildDocument())
+    let terminated = 0
+    const workerFactory = () => ({
+      postMessage() {},
+      terminate() { terminated += 1 },
+      addEventListener() {},
+      removeEventListener() {},
+    }) as never
+    const registry = new NormalBakeJobRegistry({ session, workerFactory, timeoutMs: 15 })
+    const started = registry.handle(startArgs(session.revision))
+    expect(started.ok).toBe(true)
+    const status = await waitForJobStatus(registry, started.jobId as string, ['failed'])
+    expect(status.status).toBe('failed')
+    expect((status.error as { code: string }).code).toBe('timeout')
+    expect(terminated).toBe(1)
+    expect(session.canUndo).toBe(false)
+    registry.dispose()
+  })
+
+  it('cancels a worker-path job and terminates the worker', async () => {
+    const session = new EditorSession(buildDocument())
+    const before = session.document
+    let terminated = 0
+    const workerFactory = () => ({
+      postMessage() {},
+      terminate() { terminated += 1 },
+      addEventListener() {},
+      removeEventListener() {},
+    }) as never
+    const registry = new NormalBakeJobRegistry({ session, workerFactory })
+    const started = registry.handle(startArgs(session.revision))
+    expect(started.ok).toBe(true)
+    const cancelled = registry.handle({ action: 'cancel', jobId: started.jobId })
+    expect(cancelled.ok).toBe(true)
+    expect(cancelled.status).toBe('cancelled')
+    await flush()
+    expect(terminated).toBe(1)
+    expect(session.document).toBe(before)
+    expect(session.canUndo).toBe(false)
+    registry.dispose()
   })
 
   it('unknown jobs and candidates fail typed', () => {

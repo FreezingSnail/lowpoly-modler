@@ -4,8 +4,11 @@ import {
   bakeNormalsKernel,
   estimateNormalBakeWork,
   runNormalBake,
+  type NormalBakeKernelOptions,
   type NormalBakeKernelRequest,
+  type NormalBakeKernelResult,
   type NormalBakePageRequest,
+  type NormalBakeQueryCounters,
 } from './normalBakeKernel'
 
 /**
@@ -114,6 +117,91 @@ function makeRequest(overrides?: Partial<NormalBakeKernelRequest>): NormalBakeKe
 function texel(pixels: Uint8ClampedArray, x: number, y: number): [number, number, number] {
   const o = (y * SIZE + x) * 4
   return [pixels[o]!, pixels[o + 1]!, pixels[o + 2]!]
+}
+
+function bakeWithCounters(
+  request: NormalBakeKernelRequest,
+  options?: NormalBakeKernelOptions,
+): { result: NormalBakeKernelResult; counters: NormalBakeQueryCounters } {
+  const holder: { counters: NormalBakeQueryCounters | null } = { counters: null }
+  const result = bakeNormalsKernel(request, {
+    ...options,
+    onQueryCounters: (counters) => { holder.counters = counters },
+  })
+  if (holder.counters === null) throw new Error('expected query counters')
+  return { result, counters: holder.counters }
+}
+
+function normalizeBakeResult(result: NormalBakeKernelResult): unknown {
+  if (!result.ok) {
+    return {
+      ok: false,
+      code: result.code,
+      message: result.message,
+      pages: result.pages,
+    }
+  }
+  return {
+    ok: true,
+    sourceTriangles: result.sourceTriangles,
+    sourceTrianglesUsed: result.sourceTrianglesUsed,
+    degenerateSourceTriangles: result.degenerateSourceTriangles,
+    ambiguousSamples: result.ambiguousSamples,
+    usedSourceTriangleIndices: result.usedSourceTriangleIndices,
+    ambiguousSourceTriangleIndices: result.ambiguousSourceTriangleIndices,
+    sourceTriangleFirstHitCounts: result.sourceTriangleFirstHitCounts,
+    sourceTriangleThroughCounts: result.sourceTriangleThroughCounts,
+    pages: result.pages.map((page) => ({
+      textureId: page.textureId,
+      width: page.width,
+      height: page.height,
+      stats: page.stats,
+      pixels: Array.from(page.pixels),
+    })),
+  }
+}
+
+function expectCacheParity(
+  request: NormalBakeKernelRequest,
+  options?: NormalBakeKernelOptions,
+): {
+  cached: { result: NormalBakeKernelResult; counters: NormalBakeQueryCounters }
+  uncached: { result: NormalBakeKernelResult; counters: NormalBakeQueryCounters }
+} {
+  const cached = bakeWithCounters(request, { ...options, cacheSpatialBuckets: true })
+  const uncached = bakeWithCounters(request, { ...options, cacheSpatialBuckets: false })
+  expect(normalizeBakeResult(cached.result)).toEqual(normalizeBakeResult(uncached.result))
+  expect(cached.counters.queries).toBe(uncached.counters.queries)
+  expect(cached.counters.narrowRayTests).toBe(uncached.counters.narrowRayTests)
+  expect(cached.counters.candidateVisits).toBe(uncached.counters.candidateVisits)
+  expect(cached.counters.visitedStampsSkipped).toBe(uncached.counters.visitedStampsSkipped)
+  expect(cached.counters.bucketReferencesIterated).toBe(uncached.counters.bucketReferencesIterated)
+  expect(cached.counters.bucketEntriesIterated).toBe(uncached.counters.bucketEntriesIterated)
+  expect(cached.counters.largeTriangleCandidates).toBe(uncached.counters.largeTriangleCandidates)
+  expect(cached.counters.bucketCacheHits + cached.counters.bucketCacheMisses).toBe(cached.counters.queries)
+  expect(cached.counters.bucketLookupPasses).toBe(cached.counters.bucketCacheMisses)
+  expect(uncached.counters.bucketCacheHits).toBe(0)
+  expect(uncached.counters.bucketCacheMisses).toBe(uncached.counters.queries)
+  expect(uncached.counters.bucketLookupPasses).toBe(uncached.counters.queries)
+  expect(cached.counters.gridBucketLookups).toBeLessThanOrEqual(uncached.counters.gridBucketLookups)
+  return { cached, uncached }
+}
+
+function fullRidgeRequest(
+  overrides?: Partial<NormalBakeKernelRequest>,
+): NormalBakeKernelRequest {
+  const source = ridgeSource()
+  return makeRequest({
+    sourcePositions: source.positions,
+    sourceNormals: source.normals,
+    pages: [{
+      textureId: 'page',
+      width: SIZE,
+      height: SIZE,
+      triangles: quadReceiver([0, 0, 1, 1]),
+    }],
+    ...overrides,
+  })
 }
 
 describe('bakeNormalsKernel', () => {
@@ -536,6 +624,177 @@ describe('receiver-facing ray-cast projection (8ya.4)', () => {
     if (!result.ok) return
     expect(result.ambiguousSamples).toBe(0)
     expect(texel(result.pages[0]!.pixels, 8, 8)).toEqual([128, 128, 255])
+  })
+})
+
+describe('spatial bucket reuse (lowpoly-modler-a8h.4)', () => {
+  function tinyReceiver(): Float32Array {
+    const corners: V3[] = [
+      [0.1, 0.1, 0],
+      [0.18, 0.1, 0],
+      [0.18, 0.18, 0],
+      [0.1, 0.18, 0],
+    ]
+    const n: V3 = [0, 0, 1]
+    const tris = [
+      packReceiverTriangle([corners[0]!, corners[1]!, corners[2]!], [n, n, n], [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75]], 0),
+      packReceiverTriangle([corners[0]!, corners[2]!, corners[3]!], [n, n, n], [[0.25, 0.25], [0.75, 0.75], [0.25, 0.75]], 0),
+    ]
+    return new Float32Array(tris.flat())
+  }
+
+  it('reuses one bucket lookup pass for repeated equal bounds and matches uncached', () => {
+    const source = ridgeSource()
+    const request = makeRequest({
+      sourcePositions: source.positions,
+      sourceNormals: source.normals,
+      pages: [{ textureId: 'page', width: SIZE, height: SIZE, triangles: tinyReceiver() }],
+    })
+    const { cached, uncached } = expectCacheParity(request)
+    expect(cached.result.ok).toBe(true)
+    expect(cached.counters.queries).toBeGreaterThan(1)
+    expect(cached.counters.bucketCacheMisses).toBe(1)
+    expect(cached.counters.bucketLookupPasses).toBe(1)
+    expect(cached.counters.bucketCacheHits).toBe(cached.counters.queries - 1)
+    expect(cached.counters.gridBucketLookups).toBeGreaterThan(0)
+    expect(uncached.counters.gridBucketLookups).toBe(
+      cached.counters.gridBucketLookups * uncached.counters.queries,
+    )
+    expect(cached.counters.narrowRayTests).toBeGreaterThan(0)
+    // Cache is per invocation: a fresh bake starts with an invalid cache.
+    const again = bakeWithCounters(request)
+    expect(again.counters).toEqual(cached.counters)
+    expect(normalizeBakeResult(again.result)).toEqual(normalizeBakeResult(cached.result))
+  })
+
+  it('invalidates on cell-bound changes while matching full ridge results', () => {
+    const request = fullRidgeRequest({ reportSourceUsage: true })
+    const { cached, uncached } = expectCacheParity(request)
+    expect(cached.result.ok).toBe(true)
+    expect(cached.counters.queries).toBeGreaterThan(0)
+    expect(cached.counters.bucketCacheHits).toBeGreaterThan(0)
+    expect(cached.counters.bucketCacheMisses).toBeGreaterThan(1)
+    expect(cached.counters.bucketLookupPasses).toBe(cached.counters.bucketCacheMisses)
+    expect(cached.counters.gridBucketLookups).toBeLessThan(uncached.counters.gridBucketLookups)
+    expect(cached.counters.narrowRayTests).toBe(uncached.counters.narrowRayTests)
+  })
+
+  it('repeats narrow ray tests for moving sample directions with identical results', () => {
+    const source = ridgeSource()
+    const receiver = new Float32Array(packReceiverTriangle(
+      [[-1, -1, 0], [1, -1, 0], [1, 1, 0]],
+      [[0, 0, 1], [0.55, 0, 0.835], [-0.55, 0, 0.835]],
+      [[0, 0], [1, 0], [1, 1]],
+      0,
+    ))
+    const request = makeRequest({
+      sourcePositions: source.positions,
+      sourceNormals: source.normals,
+      pages: [{ textureId: 'page', width: SIZE, height: SIZE, triangles: receiver }],
+      reportSourceUsage: true,
+    })
+    const { cached, uncached } = expectCacheParity(request)
+    expect(cached.result.ok).toBe(true)
+    expect(cached.counters.queries).toBeGreaterThan(0)
+    expect(cached.counters.narrowRayTests).toBeGreaterThan(0)
+    expect(cached.counters.narrowRayTests).toBe(uncached.counters.narrowRayTests)
+  })
+
+  it('repeats large-triangle and degenerate-source handling identically', () => {
+    const positions = new Float32Array([
+      -6, -6, 0.2, 6, -6, 0.2, 6, 6, 0.2,
+      0, 0, 0.2, 0, 0, 0.2, 1, 0, 0.2,
+    ])
+    const normals = new Float32Array(18)
+    for (let i = 2; i < normals.length; i += 3) normals[i] = 1
+    const request = makeRequest({
+      sourcePositions: positions,
+      sourceNormals: normals,
+      reportSourceUsage: true,
+    })
+    const { cached, uncached } = expectCacheParity(request)
+    expect(cached.result.ok).toBe(true)
+    if (!cached.result.ok) return
+    expect(cached.result.degenerateSourceTriangles).toBe(1)
+    expect(cached.result.pages[0]!.stats.hitTexels).toBeGreaterThan(0)
+    expect(cached.counters.largeTriangleCandidates).toBe(cached.counters.queries)
+    expect(cached.counters.largeTriangleCandidates).toBe(uncached.counters.largeTriangleCandidates)
+    expect(cached.counters.narrowRayTests).toBe(uncached.counters.narrowRayTests)
+  })
+
+  it('preserves tie-breaking and ambiguity counts with cached buckets', () => {
+    const positions = new Float32Array([
+      -0.5, -0.5, 0.2, 0.5, -0.5, 0.2, 0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, 0.5, 0.2, -0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, -0.5, 0.2, 0.5, 0.5, 0.2,
+      -0.5, -0.5, 0.2, 0.5, 0.5, 0.2, -0.5, 0.5, 0.2,
+    ])
+    const s = Math.SQRT1_2
+    const normals = new Float32Array([
+      0, 0, 1, 0, 0, 1, 0, 0, 1,
+      0, 0, 1, 0, 0, 1, 0, 0, 1,
+      -s, 0, s, -s, 0, s, -s, 0, s,
+      -s, 0, s, -s, 0, s, -s, 0, s,
+    ])
+    const request = makeRequest({
+      sourcePositions: positions,
+      sourceNormals: normals,
+      reportSourceUsage: true,
+    })
+    const { cached } = expectCacheParity(request)
+    expect(cached.result.ok).toBe(true)
+    if (!cached.result.ok) return
+    expect(cached.result.ambiguousSamples).toBeGreaterThan(0)
+    expect(cached.result.pages[0]!.stats.ambiguousSamples).toBeGreaterThan(0)
+    expect(cached.result.ambiguousSourceTriangleIndices?.length).toBeGreaterThan(0)
+  })
+
+  it('keeps multi-page results, stats and source usage identical', () => {
+    const source = ridgeSource()
+    const request = fullRidgeRequest({
+      sourcePositions: source.positions,
+      sourceNormals: source.normals,
+      reportSourceUsage: true,
+      pages: [
+        { textureId: 'page-a', width: SIZE, height: SIZE, triangles: quadReceiver([0.25, 0.25, 0.75, 0.75], 0) },
+        { textureId: 'page-b', width: SIZE, height: SIZE, triangles: quadReceiver([0.1, 0.1, 0.9, 0.9], 1) },
+      ],
+    })
+    const { cached, uncached } = expectCacheParity(request)
+    expect(cached.result.ok).toBe(true)
+    if (!cached.result.ok) return
+    expect(cached.result.pages).toHaveLength(2)
+    expect(cached.result.pages[0]!.stats.hitTexels).toBeGreaterThan(0)
+    expect(cached.result.pages[1]!.stats.hitTexels).toBeGreaterThan(0)
+    expect(cached.counters.bucketCacheHits).toBeGreaterThan(0)
+    expect(cached.counters.gridBucketLookups).toBeLessThan(uncached.counters.gridBucketLookups)
+  })
+
+  it('rejects tighter budgets identically before any spatial query', () => {
+    const request = fullRidgeRequest()
+    const limits = {
+      maxSourceTriangles: 300_000,
+      maxReceiverTriangles: 200_000,
+      maxOutputTexels: 4_194_304,
+      maxSamples: 10,
+      maxPages: 16,
+    }
+    const { cached } = expectCacheParity(request, { limits })
+    expect(cached.result.ok).toBe(false)
+    if (cached.result.ok) return
+    expect(cached.result.code).toBe('budget-exceeded')
+    expect(cached.counters.queries).toBe(0)
+    expect(cached.counters.bucketLookupPasses).toBe(0)
+  })
+
+  it('cancels identically from cached and uncached paths', () => {
+    const controller = new AbortController()
+    controller.abort()
+    const { cached } = expectCacheParity(fullRidgeRequest(), { signal: controller.signal })
+    expect(cached.result.ok).toBe(false)
+    if (cached.result.ok) return
+    expect(cached.result.code).toBe('cancelled')
+    expect(cached.counters.queries).toBe(0)
   })
 })
 
