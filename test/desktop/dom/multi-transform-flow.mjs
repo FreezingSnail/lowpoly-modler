@@ -142,7 +142,7 @@ async function addBoxes(count) {
       let item = null
       for (let attempt = 0; attempt < 40 && item === null; attempt += 1) {
         await sleep(10)
-        item = document.querySelector('.add-menu button')
+        item = document.querySelector('.add-menu button[role="menuitem"]')
       }
       if (!(item instanceof HTMLElement)) return { ok: false, at: index }
       item.click()
@@ -211,7 +211,23 @@ async function appState() {
       targetPartIds: (host?.dataset.transformTargetPartIds ?? '')
         .split(',').filter(Boolean),
       transformPivot: host?.dataset.transformPivot ?? '',
+      documentSync: Number(host?.dataset.documentSyncCount ?? 0),
+      poseSync: Number(host?.dataset.poseSyncCount ?? 0),
+      selectionOutlinePartIds: host?.dataset.selectionOutlinePartIds ?? '',
       status: document.querySelector('.panel-status:not(.panel-status--error)')?.textContent?.trim() ?? '',
+    }
+  })()`)
+}
+
+async function syncSnapshot() {
+  return evaluate(`(() => {
+    const host = document.querySelector('.viewport-host')
+    return {
+      revision: window.lowpolyEditorApi?.inspect()?.revision ?? -1,
+      documentSync: Number(host?.dataset.documentSyncCount ?? 0),
+      poseSync: Number(host?.dataset.poseSyncCount ?? 0),
+      selectionOutlinePartIds: host?.dataset.selectionOutlinePartIds ?? '',
+      transformTargetPartIds: host?.dataset.transformTargetPartIds ?? '',
     }
   })()`)
 }
@@ -246,7 +262,7 @@ async function mouseUp(x, y) {
   })
 }
 
-async function mouseDrag(from, to, steps = 16) {
+async function mouseDrag(from, to, steps = 16, onHeld) {
   await mouseDown(from.x, from.y)
   await sleep(60)
   for (let step = 1; step <= steps; step += 1) {
@@ -257,8 +273,43 @@ async function mouseDrag(from, to, steps = 16) {
     await sleep(25)
   }
   await sleep(80)
+  const held = onHeld === undefined ? null : await onHeld()
   await mouseUp(to.x, to.y)
   await sleep(250)
+  return held
+}
+
+async function mouseDragCancelWithEscape(from, to, steps = 16) {
+  const before = await syncSnapshot()
+  await mouseDown(from.x, from.y)
+  await sleep(60)
+  for (let step = 1; step <= steps; step += 1) {
+    await mouseMove(
+      from.x + ((to.x - from.x) * step) / steps,
+      from.y + ((to.y - from.y) * step) / steps,
+    )
+    await sleep(25)
+  }
+  await sleep(80)
+  const mid = await syncSnapshot()
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27,
+  })
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27,
+  })
+  await sleep(150)
+  const afterEscape = await syncSnapshot()
+  await mouseUp(to.x, to.y)
+  await sleep(250)
+  const afterRelease = await syncSnapshot()
+  return {
+    before,
+    mid,
+    afterEscape,
+    afterRelease,
+    afterState: await appState(),
+  }
 }
 
 const quatDot = (a, b) =>
@@ -292,12 +343,12 @@ async function dragRotateUntil(label, check) {
       x: from.x - direction * 64 * Math.sin(angle),
       y: from.y + direction * 64 * Math.cos(angle),
     }
-    await mouseDrag(from, to)
+    const mid = await mouseDrag(from, to, 16, () => syncSnapshot())
     const after = await appState()
     evidence.steps.dragAttempts ??= []
-    evidence.steps.dragAttempts.push({ label, ring, before, after })
+    evidence.steps.dragAttempts.push({ label, ring, before, mid, after })
     if (check(before, after)) {
-      return { ring, before, after }
+      return { ring, before, mid, after, from, to }
     }
   }
   throw new Error(`could not rotate with the gizmo for ${label}`)
@@ -325,12 +376,12 @@ async function dragResizeUntil(label, check) {
       x: centre.x + (radius + 72) * Math.cos(angle),
       y: centre.y + (radius + 72) * Math.sin(angle),
     }
-    await mouseDrag(from, to)
+    const mid = await mouseDrag(from, to, 16, () => syncSnapshot())
     const after = await appState()
     evidence.steps.dragAttempts ??= []
-    evidence.steps.dragAttempts.push({ label, ring, before, after })
+    evidence.steps.dragAttempts.push({ label, ring, before, mid, after })
     if (check(before, after)) {
-      return { ring, before, after }
+      return { ring, before, mid, after, from, to }
     }
   }
   throw new Error(`could not resize with the gizmo for ${label}`)
@@ -449,6 +500,23 @@ async function main() {
   const afterRotateUndo = await appState()
   evidence.steps.afterRotateUndo = afterRotateUndo
 
+  // Escape mid-drag on the same handle cancels the pose preview: no
+  // structural sync, no revision/history step, baseline pose restored.
+  const rotateCancel = await mouseDragCancelWithEscape(
+    rotateDrag.from,
+    rotateDrag.to,
+  )
+  evidence.steps.rotateCancel = rotateCancel
+
+  // No-op press/release on the handle with no motion records nothing.
+  const noOpBefore = await syncSnapshot()
+  await mouseDown(rotateDrag.from.x, rotateDrag.from.y)
+  await sleep(120)
+  await mouseUp(rotateDrag.from.x, rotateDrag.from.y)
+  await sleep(250)
+  const noOpAfter = await syncSnapshot()
+  evidence.steps.noOpRelease = { before: noOpBefore, after: noOpAfter }
+
   if (!(await clickText('Redo'))) throw new Error('Redo button missing')
   await sleep(350)
   const afterRotateRedo = await appState()
@@ -497,8 +565,45 @@ async function main() {
     quatDot(state.parts[second].rotation, reference.parts[second].rotation) > 0.9999 &&
     scaleMatches(state.parts[first].scale, reference.parts[first].scale) &&
     scaleMatches(state.parts[second].scale, reference.parts[second].scale)
+  const outlineHasBoth = (snapshot) => {
+    const outlined = (snapshot.selectionOutlinePartIds ?? '')
+      .split(',').filter(Boolean)
+    return outlined.includes(first) && outlined.includes(second)
+  }
+  const rotateMid = rotateDrag.mid
+  const resizeMid = resizeDrag.mid
 
   evidence.checks = {
+    rotatePosePreviewZeroStructuralSyncsDuringDrag:
+      rotateMid !== null &&
+      rotateMid.documentSync === rotateDrag.before.documentSync &&
+      rotateMid.poseSync > rotateDrag.before.poseSync &&
+      rotateMid.revision === rotateDrag.before.revision &&
+      outlineHasBoth(rotateMid),
+    rotateReleaseAppliesOneCommittedSync:
+      rotateDrag.after.revision === rotateDrag.before.revision + 1 &&
+      rotateDrag.after.documentSync === rotateDrag.before.documentSync + 1,
+    resizePosePreviewZeroStructuralSyncsDuringDrag:
+      resizeMid !== null &&
+      resizeMid.documentSync === resizeDrag.before.documentSync &&
+      resizeMid.poseSync > resizeDrag.before.poseSync &&
+      resizeMid.revision === resizeDrag.before.revision &&
+      outlineHasBoth(resizeMid),
+    resizeReleaseAppliesOneCommittedSync:
+      resizeDrag.after.revision === resizeDrag.before.revision + 1 &&
+      resizeDrag.after.documentSync === resizeDrag.before.documentSync + 1,
+    escapeCancelRestoresPoseWithoutSyncOrHistory:
+      rotateCancel.mid.documentSync === rotateCancel.before.documentSync &&
+      rotateCancel.mid.poseSync > rotateCancel.before.poseSync &&
+      rotateCancel.afterEscape.documentSync === rotateCancel.before.documentSync &&
+      rotateCancel.afterEscape.poseSync > rotateCancel.mid.poseSync &&
+      rotateCancel.afterRelease.documentSync === rotateCancel.before.documentSync &&
+      rotateCancel.afterRelease.revision === rotateCancel.before.revision &&
+      poseMatches(rotateCancel.afterState, rotateDrag.before),
+    noOpReleaseCreatesNoSyncOrHistory:
+      noOpAfter.documentSync === noOpBefore.documentSync &&
+      noOpAfter.poseSync === noOpBefore.poseSync &&
+      noOpAfter.revision === noOpBefore.revision,
     sharedRotateGizmoTargetsBothAtCombinedCenter:
       rotateReady.targetPartIds.join(',') === `${first},${second}` &&
       rotateReady.transformPivot !== '',

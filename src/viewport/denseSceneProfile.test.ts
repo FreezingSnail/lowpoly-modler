@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import {
   createGroup,
@@ -10,6 +10,8 @@ import {
   createProject,
   socketOf,
   type ProjectDocument,
+  type Quaternion,
+  type Vec3,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
 import { resolveClipTracks, sampleClipPose } from '../editor/animationPose'
@@ -22,6 +24,12 @@ import {
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { pickPart } from './meshGeometry'
+import {
+  createTransformPosePreview,
+  poseOverridesFromTransforms,
+  setNodeLocalTransforms,
+  type NodeLocalTransform,
+} from './partTransform'
 import {
   DocumentScene,
   boundsStats,
@@ -1533,6 +1541,623 @@ describe('shared ancestor memo during pose updates (l5j.4)', () => {
     )
     expect(sceneMathStats.parentLookupBuilds).toBeGreaterThanOrEqual(100)
     expect(peakCompositions).toBeLessThanOrEqual(neededGroups.size)
+    scene.dispose()
+  })
+})
+
+/**
+ * A7 baseline-relative modeling drag preview: eligible transform samples
+ * render through `DocumentScene.applyPose` against a frozen baseline with
+ * explicit nodes/pose overrides, so no structural `sync` runs during the
+ * gesture. The committed document then syncs once and updates rest-space
+ * lighting uniforms. These tests compare the fast pose path with the
+ * structural sync path on nested groups, repeated/linked parts, mirrored
+ * scales, socket guides, outlines, picking, bounds and point lights.
+ */
+class SyncCountingScene extends DocumentScene {
+  syncCalls = 0
+
+  override sync(
+    document: ProjectDocument,
+    poseOverrides?: PoseOverrideMap,
+  ): void {
+    this.syncCalls += 1
+    super.sync(document, poseOverrides)
+  }
+}
+
+function a7Transform(
+  overrides: Partial<ReturnType<typeof createIdentityTransform>>,
+): ReturnType<typeof createIdentityTransform> {
+  return { ...createIdentityTransform(), ...overrides }
+}
+
+function a7ModelingDocument(): ProjectDocument {
+  const root = createGroup({
+    id: 'a7-root',
+    name: 'A7 Root',
+    transform: a7Transform({
+      position: { x: -1, y: 0.5, z: 0.25 },
+      rotation: { x: 0, y: 0.3826834323650898, z: 0, w: 0.9238795325112867 },
+      pivot: { x: 0.1, y: 0.2, z: -0.05 },
+    }),
+  })
+  const mid = createGroup({
+    id: 'a7-mid',
+    name: 'A7 Mid',
+    parentGroupId: root.id,
+    transform: a7Transform({
+      position: { x: 2, y: 1, z: -1 },
+      scale: { x: 1.2, y: 0.8, z: 1 },
+    }),
+  })
+  const leaf = createGroup({
+    id: 'a7-leaf',
+    name: 'A7 Leaf',
+    parentGroupId: mid.id,
+    transform: a7Transform({
+      position: { x: -0.5, y: 0.5, z: 1.5 },
+      rotation: { x: 0, y: 0.25881904510252074, z: 0, w: 0.9659258262890683 },
+    }),
+  })
+  const socket = createGroup({
+    id: 'a7-socket',
+    name: 'A7 Mount',
+    parentGroupId: leaf.id,
+    transform: a7Transform({ position: { x: 1, y: 0, z: 0 } }),
+    extras: {
+      socket: {
+        version: 1,
+        name: 'A7 Mount',
+        role: 'mount',
+        spanM: 0.75,
+      } as never,
+    },
+  })
+  const parts = [
+    createPart({
+      id: 'a7-leaf-a',
+      name: 'A7 Leaf A',
+      parentGroupId: leaf.id,
+      transform: a7Transform({
+        position: { x: 0.5, y: 0.25, z: 0 },
+        rotation: { x: 0, y: 0.3826834323650898, z: 0, w: 0.9238795325112867 },
+        scale: { x: 1.5, y: 1, z: 1 },
+        pivot: { x: 0.2, y: -0.1, z: 0.3 },
+      }),
+      mesh: createBoxMesh({ idPrefix: 'a7-leaf-a' }),
+    }),
+    createPart({
+      id: 'a7-leaf-b',
+      name: 'A7 Leaf B',
+      parentGroupId: leaf.id,
+      transform: a7Transform({
+        position: { x: -0.75, y: 0.5, z: 0.4 },
+        scale: { x: 1, y: 2, z: 0.5 },
+        pivot: { x: -0.1, y: 0.2, z: 0 },
+      }),
+      mesh: createBoxMesh({ idPrefix: 'a7-leaf-b' }),
+    }),
+    createPart({
+      id: 'a7-leaf-mirror',
+      name: 'A7 Mirrored Leaf',
+      parentGroupId: leaf.id,
+      transform: a7Transform({
+        position: { x: 0.25, y: 0, z: 0 },
+        rotation: { x: 0.13052619222005157, y: 0, z: 0, w: 0.9914448613738104 },
+        scale: { x: -1, y: 1.5, z: 1 },
+        pivot: { x: 0.1, y: 0.1, z: 0.1 },
+      }),
+      mesh: createBoxMesh({ idPrefix: 'a7-leaf-mirror' }),
+    }),
+    createPart({
+      id: 'a7-mid-part',
+      name: 'A7 Mid Part',
+      parentGroupId: mid.id,
+      transform: a7Transform({
+        position: { x: 1.25, y: -0.5, z: 0.75 },
+        scale: { x: 0.75, y: 0.75, z: 0.75 },
+      }),
+      mesh: createBoxMesh({ idPrefix: 'a7-mid-part' }),
+    }),
+    createPart({
+      id: 'a7-root-part',
+      name: 'A7 Root Part',
+      parentGroupId: root.id,
+      transform: a7Transform({
+        position: { x: -0.25, y: 1.25, z: -0.5 },
+        rotation: { x: 0, y: 0, z: 0.3826834323650898, w: 0.9238795325112867 },
+        scale: { x: 1, y: 1.5, z: 1 },
+      }),
+      mesh: createBoxMesh({ idPrefix: 'a7-root-part' }),
+    }),
+  ]
+  return createProject({
+    id: 'a7-preview-fixture',
+    name: 'A7 preview fixture',
+    groups: [root, mid, leaf, socket],
+    parts,
+    presentation: {
+      ditheredLighting: true,
+      pointLights: [
+        {
+          id: 'a7-lamp',
+          color: [255, 220, 160],
+          position: { x: 2, y: 3, z: 4 },
+          intensity: 1.25,
+          range: 12,
+        },
+      ],
+    },
+  })
+}
+
+function a7Transforms(
+  baseline: ProjectDocument,
+  edits: ReadonlyArray<{
+    nodeId: string
+    position?: Vec3
+    rotation?: Quaternion
+    scale?: Vec3
+  }>,
+): Map<string, NodeLocalTransform> {
+  const transforms = new Map<string, NodeLocalTransform>()
+  for (const edit of edits) {
+    const node =
+      baseline.parts.find((part) => part.id === edit.nodeId) ??
+      baseline.groups.find((group) => group.id === edit.nodeId)
+    if (node === undefined) {
+      throw new Error(`unknown fixture node ${edit.nodeId}`)
+    }
+    transforms.set(edit.nodeId, {
+      position: { ...(edit.position ?? node.position) },
+      rotation: { ...(edit.rotation ?? node.rotation) },
+      scale: { ...(edit.scale ?? node.scale) },
+    })
+  }
+  return transforms
+}
+
+function a7BoxEqual(actual: THREE.Box3 | null, expected: THREE.Box3 | null): void {
+  if (expected === null) {
+    expect(actual).toBeNull()
+    return
+  }
+  expect(actual).not.toBeNull()
+  for (const key of ['min', 'max'] as const) {
+    expect(actual![key].x).toBeCloseTo(expected[key].x, 8)
+    expect(actual![key].y).toBeCloseTo(expected[key].y, 8)
+    expect(actual![key].z).toBeCloseTo(expected[key].z, 8)
+  }
+}
+
+function a7GuideTransforms(
+  scene: DocumentScene,
+): Array<{ position: number[]; quaternion: number[] }> {
+  const holders: Array<{ position: number[]; quaternion: number[] }> = []
+  for (const wrapper of scene.guidesRoot.children) {
+    for (const holder of wrapper.children) {
+      if (holder.userData.socketGroupId === undefined) {
+        continue
+      }
+      holders.push({
+        position: [
+          holder.position.x,
+          holder.position.y,
+          holder.position.z,
+        ],
+        quaternion: [
+          holder.quaternion.x,
+          holder.quaternion.y,
+          holder.quaternion.z,
+          holder.quaternion.w,
+        ],
+      })
+    }
+  }
+  return holders
+}
+
+function a7InstanceMatrices(scene: DocumentScene): Map<string, number[]> {
+  const matrices = new Map<string, number[]>()
+  const scratch = new THREE.Matrix4()
+  for (const batch of scene.instanceBatchViews()) {
+    for (let slot = 0; slot < batch.partIds.length; slot += 1) {
+      batch.object.getMatrixAt(slot, scratch)
+      matrices.set(batch.partIds[slot]!, scratch.elements.slice())
+    }
+  }
+  return matrices
+}
+
+describe('A7 modeling drag pose preview', () => {
+  beforeEach(() => {
+    // Socket guides build a 2D canvas label sprite; keep this suite in the
+    // node environment with a minimal canvas surface.
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 1,
+        height: 1,
+        getContext: () => ({
+          fillStyle: '',
+          font: '',
+          fillRect: () => {},
+          fillText: () => {},
+        }),
+      }),
+    })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('renders baseline + absolute overrides with zero structural sync and matches committed sync', () => {
+    const baseline = a7ModelingDocument()
+    const scene = new SyncCountingScene({ outlines: true })
+    scene.sync(baseline)
+    expect(scene.syncCalls).toBe(1)
+
+    // Rest-space lighting anchors captured at the committed baseline.
+    const restBefore = new Map<
+      string,
+      {
+        matrix: number[]
+        uniformMatrix: number[]
+        uniformValue: THREE.Matrix4
+      }
+    >()
+    const baselineMatrices = new Map<string, number[]>()
+    for (const part of baseline.parts) {
+      const partObject = scene.getPartObject(part.id)!
+      baselineMatrices.set(part.id, partObject.object.matrix.elements.slice())
+      restBefore.set(part.id, {
+        matrix: partObject.restMatrix.elements.slice(),
+        uniformMatrix:
+          partObject.restTransform.uRestMatrix.value.elements.slice(),
+        uniformValue: partObject.restTransform.uRestMatrix.value,
+      })
+    }
+    expect(restBefore.size).toBe(baseline.parts.length)
+
+    const samples = [
+      {
+        label: 'nested group move/rotate/scale',
+        transforms: a7Transforms(baseline, [
+          {
+            nodeId: 'a7-leaf',
+            position: { x: -0.25, y: 1.25, z: 1.75 },
+            rotation: {
+              x: 0.13052619222005157,
+              y: 0.25881904510252074,
+              z: 0,
+              w: 0.9576621970837786,
+            },
+            scale: { x: 1.2, y: 0.9, z: 1.1 },
+          },
+        ]),
+      },
+      {
+        label: 'nested ancestor group move',
+        transforms: a7Transforms(baseline, [
+          { nodeId: 'a7-mid', position: { x: 3.5, y: 0.25, z: -2 } },
+        ]),
+      },
+      {
+        label: 'mirrored part resize',
+        transforms: a7Transforms(baseline, [
+          {
+            nodeId: 'a7-leaf-mirror',
+            position: { x: 0.75, y: 0.25, z: 0.5 },
+            scale: { x: -1.75, y: 1.25, z: 1.5 },
+          },
+        ]),
+      },
+      {
+        label: 'shared multi-selection parts',
+        transforms: a7Transforms(baseline, [
+          {
+            nodeId: 'a7-leaf-a',
+            position: { x: 1.25, y: 0.5, z: 0.25 },
+            scale: { x: 2, y: 1.25, z: 1.5 },
+          },
+          {
+            nodeId: 'a7-leaf-b',
+            position: { x: -1.5, y: 0.25, z: 0.75 },
+            scale: { x: 1.25, y: 2.5, z: 0.75 },
+          },
+        ]),
+      },
+    ]
+
+    for (const sample of samples) {
+      const preview = createTransformPosePreview(
+        baseline,
+        sample.transforms,
+      )
+      expect(preview.baseline).toBe(baseline)
+      expect(preview.nodeIds).toEqual([...sample.transforms.keys()])
+      scene.applyPose(preview.baseline, preview.poseOverrides)
+      // Eligible drag sample: zero structural syncs after gesture setup.
+      expect(scene.syncCalls, sample.label).toBe(1)
+
+      // Rest-space uniforms stay anchored to the baseline during the drag.
+      for (const part of baseline.parts) {
+        const partObject = scene.getPartObject(part.id)!
+        const before = restBefore.get(part.id)!
+        expect(partObject.restMatrix.elements, `${sample.label} ${part.id}`).toEqual(
+          before.matrix,
+        )
+        expect(
+          partObject.restTransform.uRestMatrix.value.elements,
+          `${sample.label} ${part.id}`,
+        ).toEqual(before.uniformMatrix)
+        expect(
+          partObject.restTransform.uRestMatrix.value,
+          `${sample.label} ${part.id}`,
+        ).toBe(before.uniformValue)
+      }
+
+      const committed = setNodeLocalTransforms(baseline, sample.transforms)
+      const reference = new DocumentScene({ outlines: true })
+      reference.sync(committed)
+
+      // World matrices (parts and instanced slots) match structural sync.
+      for (const part of baseline.parts) {
+        const posed = scene.getPartObject(part.id)!
+        const synced = reference.getPartObject(part.id)!
+        for (let i = 0; i < 16; i += 1) {
+          expect(
+            posed.object.matrix.elements[i],
+            `${sample.label} ${part.id} matrix[${i}]`,
+          ).toBeCloseTo(synced.object.matrix.elements[i]!, 8)
+          expect(
+            posed.object.matrixWorld.elements[i],
+            `${sample.label} ${part.id} matrixWorld[${i}]`,
+          ).toBeCloseTo(synced.object.matrixWorld.elements[i]!, 8)
+        }
+        expect(posed.part.id).toBe(synced.part.id)
+      }
+
+      const posedInstances = a7InstanceMatrices(scene)
+      const syncedInstances = a7InstanceMatrices(reference)
+      expect(posedInstances.size).toBeGreaterThanOrEqual(2)
+      expect([...posedInstances.keys()].sort()).toEqual(
+        [...syncedInstances.keys()].sort(),
+      )
+      for (const [partId, matrix] of posedInstances) {
+        expectMatrixElementsClose(matrix, syncedInstances.get(partId)!, 8)
+      }
+
+      // Bounds, outlines, socket guides and picks follow the pose update.
+      a7BoxEqual(scene.visibleBounds(), reference.visibleBounds())
+      for (const part of baseline.parts) {
+        a7BoxEqual(
+          scene.getPartWorldBounds(part.id),
+          reference.getPartWorldBounds(part.id),
+        )
+        const posedPick = pickSignature(scene, part.id)
+        const syncedPick = pickSignature(reference, part.id)
+        expect(posedPick, `${sample.label} ${part.id} pick presence`).toEqual(
+          syncedPick === null ? null : expect.any(Object),
+        )
+        if (posedPick !== null && syncedPick !== null) {
+          expect(posedPick.partId).toBe(syncedPick.partId)
+          expect(posedPick.faceId).toBe(syncedPick.faceId)
+          expect(posedPick.point.x).toBeCloseTo(syncedPick.point.x, 6)
+          expect(posedPick.point.y).toBeCloseTo(syncedPick.point.y, 6)
+          expect(posedPick.point.z).toBeCloseTo(syncedPick.point.z, 6)
+        }
+      }
+      const posedOutline = outlinePositions(scene)
+      const syncedOutline = outlinePositions(reference)
+      expect(posedOutline.length).toBe(syncedOutline.length)
+      expect(posedOutline.length).toBeGreaterThan(0)
+      posedOutline.forEach((value, index) =>
+        expect(value, `${sample.label} outline[${index}]`).toBeCloseTo(
+          syncedOutline[index]!,
+          5,
+        ),
+      )
+      const posedGuides = a7GuideTransforms(scene)
+      const syncedGuides = a7GuideTransforms(reference)
+      expect(posedGuides.length).toBe(1)
+      expect(syncedGuides.length).toBe(1)
+      posedGuides.forEach((guide, index) => {
+        for (let axis = 0; axis < 3; axis += 1) {
+          expect(guide.position[axis], `${sample.label} guide`).toBeCloseTo(
+            syncedGuides[index]!.position[axis]!,
+            8,
+          )
+        }
+        for (let axis = 0; axis < 4; axis += 1) {
+          expect(guide.quaternion[axis], `${sample.label} guide quat`).toBeCloseTo(
+            syncedGuides[index]!.quaternion[axis]!,
+            8,
+          )
+        }
+      })
+
+      // Committed rest matrices of the structural path are what the preview
+      // will adopt when the gesture commits below.
+      for (const part of baseline.parts) {
+        const posed = scene.getPartObject(part.id)!
+        const synced = reference.getPartObject(part.id)!
+        // Preview rest stays at baseline, not the drag pose.
+        expect(posed.restMatrix.elements).toEqual(
+          restBefore.get(part.id)!.matrix,
+        )
+        // Structural committed rest is the new authored transform.
+        expect(synced.restMatrix.elements.length).toBe(16)
+      }
+      reference.dispose()
+    }
+
+    // Cancellation applies the baseline poses again without a structural sync.
+    const lastPreview = createTransformPosePreview(
+      baseline,
+      samples[samples.length - 1]!.transforms,
+    )
+    scene.applyPose(lastPreview.baseline, lastPreview.poseOverrides)
+    scene.applyPose(baseline, new Map())
+    expect(scene.syncCalls).toBe(1)
+    for (const part of baseline.parts) {
+      expectMatrixElementsClose(
+        scene.getPartObject(part.id)!.object.matrix.elements,
+        baselineMatrices.get(part.id)!,
+        8,
+      )
+      expect(scene.getPartObject(part.id)!.restMatrix.elements).toEqual(
+        restBefore.get(part.id)!.matrix,
+      )
+    }
+
+    // Commit: one structural sync for the final sample, and rest-space
+    // lighting re-anchors exactly like the structural path.
+    const finalSample = samples[samples.length - 1]!
+    const committed = setNodeLocalTransforms(baseline, finalSample.transforms)
+    scene.sync(committed)
+    expect(scene.syncCalls).toBe(2)
+    const reference = new DocumentScene({ outlines: true })
+    reference.sync(committed)
+    let restChangedParts = 0
+    for (const part of baseline.parts) {
+      const committedObject = scene.getPartObject(part.id)!
+      const syncedObject = reference.getPartObject(part.id)!
+      expect(
+        committedObject.restMatrix.elements,
+        `${part.id} committed rest`,
+      ).toEqual(syncedObject.restMatrix.elements)
+      expect(
+        committedObject.restTransform.uRestMatrix.value.elements,
+        `${part.id} committed rest uniform`,
+      ).toEqual(syncedObject.restTransform.uRestMatrix.value.elements)
+      expect(
+        committedObject.restTransform.uRestMatrix.value,
+        `${part.id} rest uniform identity`,
+      ).toBe(restBefore.get(part.id)!.uniformValue)
+      if (
+        committedObject.restMatrix.elements.some(
+          (value, index) => value !== restBefore.get(part.id)!.matrix[index],
+        )
+      ) {
+        restChangedParts += 1
+      }
+    }
+    expect(restChangedParts).toBeGreaterThan(0)
+    a7BoxEqual(scene.visibleBounds(), reference.visibleBounds())
+    reference.dispose()
+    scene.dispose()
+  })
+
+  it('logs matched drag latency against the structural sync path and checks matrix parity', () => {
+    const COLONY_PATH = fileURLToPath(
+      new URL(
+        '../../docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+        import.meta.url,
+      ),
+    )
+    const COLONY_SHA256 =
+      '729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028'
+    const bytes = new Uint8Array(readFileSync(COLONY_PATH))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(COLONY_SHA256)
+    const document = decodeProjectArchive(bytes)
+    const target =
+      document.parts.find((part) => part.name === 'Underrim Walkway Light copy') ??
+      document.parts[0]!
+    const scene = new SyncCountingScene()
+    scene.sync(document)
+    const structuralScene = new DocumentScene()
+    structuralScene.sync(document)
+    expect(scene.syncCalls).toBe(1)
+
+    const frameCount = 18
+    const transformsPerFrame = Array.from({ length: frameCount }, (_, index) =>
+      a7Transforms(document, [
+        {
+          nodeId: target.id,
+          position: {
+            x: target.position.x + 0.05 * (index + 1),
+            y: target.position.y + 0.025 * (index % 3),
+            z: target.position.z,
+          },
+          rotation:
+            index % 2 === 0
+              ? {
+                  x: target.rotation.x,
+                  y: target.rotation.y + 0.002 * (index + 1),
+                  z: target.rotation.z,
+                  w: target.rotation.w,
+                }
+              : target.rotation,
+          scale: {
+            x: target.scale.x * (1 + 0.01 * (index % 4)),
+            y: target.scale.y,
+            z: target.scale.z,
+          },
+        },
+      ]),
+    )
+    const overridesPerFrame = transformsPerFrame.map((transforms) =>
+      poseOverridesFromTransforms(transforms),
+    )
+    const committedPerFrame = transformsPerFrame.map((transforms) =>
+      setNodeLocalTransforms(document, transforms),
+    )
+
+    // Warm both paths on the same samples before timing.
+    for (let warm = 0; warm < 8; warm += 1) {
+      scene.applyPose(document, overridesPerFrame[warm % frameCount]!)
+      structuralScene.sync(committedPerFrame[warm % frameCount]!)
+    }
+    expect(scene.syncCalls).toBe(1)
+
+    const poseSamples: number[] = []
+    const syncSamples: number[] = []
+    for (let run = 0; run < frameCount; run += 1) {
+      let started = performance.now()
+      scene.applyPose(document, overridesPerFrame[run]!)
+      poseSamples.push(performance.now() - started)
+      started = performance.now()
+      structuralScene.sync(committedPerFrame[run]!)
+      syncSamples.push(performance.now() - started)
+    }
+    // Zero structural syncs during all eligible drag samples.
+    expect(scene.syncCalls).toBe(1)
+
+    // Final sample matrix parity across the whole fixture.
+    const finalTransforms = transformsPerFrame[frameCount - 1]!
+    scene.applyPose(document, overridesPerFrame[frameCount - 1]!)
+    structuralScene.sync(committedPerFrame[frameCount - 1]!)
+    for (const part of document.parts) {
+      const posed = scene.getPartObject(part.id)
+      const synced = structuralScene.getPartObject(part.id)
+      expect(posed === undefined).toBe(synced === undefined)
+      if (posed === undefined || synced === undefined) {
+        continue
+      }
+      for (let i = 0; i < 16; i += 1) {
+        expect(posed.object.matrix.elements[i], `${part.id}[${i}]`).toBeCloseTo(
+          synced.object.matrix.elements[i]!,
+          8,
+        )
+      }
+    }
+    expectMatrixElementsClose(
+      scene.getPartObject(target.id)!.object.matrix.elements,
+      createPartWorldMatrix(
+        setNodeLocalTransforms(document, finalTransforms).parts.find(
+          (part) => part.id === target.id,
+        )!,
+        setNodeLocalTransforms(document, finalTransforms),
+      ).elements,
+      8,
+    )
+    a7BoxEqual(scene.visibleBounds(), structuralScene.visibleBounds())
+
+    console.log(
+      `A7 matched drag preview (${process.platform}/${process.arch}, ${process.versions.node}, colony sha256 ${COLONY_SHA256.slice(0, 12)}… ${document.parts.length} parts, target "${target.name}"): pose median ${median(poseSamples).toFixed(3)}ms p95 ${p95(poseSamples).toFixed(3)}ms [${poseSamples.map((value) => value.toFixed(3)).join(', ')}]; structural sync median ${median(syncSamples).toFixed(3)}ms p95 ${p95(syncSamples).toFixed(3)}ms [${syncSamples.map((value) => value.toFixed(3)).join(', ')}]; structural syncs during drag 0; final matrix parity exact within 8 decimals`,
+    )
+    structuralScene.dispose()
     scene.dispose()
   })
 })

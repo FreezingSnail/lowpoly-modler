@@ -54,6 +54,62 @@ function paintPixel(
 }
 
 describe('EditorSession', () => {
+  it('keeps baseline-relative previews guarded only at release and records one undo step', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const baseline = session.committedDocument
+    const startX = start.parts[1]!.position.x
+    let guardCalls = 0
+    let publishHookCalls = 0
+    session.setEditGuard(() => {
+      guardCalls += 1
+      return null
+    })
+    session.setBeforePublishHook((_before, after) => {
+      publishHookCalls += 1
+      return after
+    })
+
+    session.begin()
+    // A7 pose-preview samples stay outside the document; the exact absolute
+    // final sample is flushed through session.preview before release.
+    expect(session.committedDocument).toBe(baseline)
+    expect(session.revision).toBe(0)
+    session.preview((current) => translatePartX(current, 'part-sign', 2.5))
+    expect(session.document.parts[1]!.position.x).toBeCloseTo(startX + 2.5)
+    expect(session.committedDocument).toBe(baseline)
+    expect(guardCalls).toBe(0)
+    expect(publishHookCalls).toBe(0)
+
+    expect(session.commit()).toBe(true)
+    expect(guardCalls).toBe(1)
+    expect(publishHookCalls).toBe(1)
+    expect(session.revision).toBe(1)
+    expect(session.document.parts[1]!.position.x).toBeCloseTo(startX + 2.5)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(guardCalls).toBe(1)
+
+    // Cancel restores the baseline with no guard, history or publish hook.
+    session.begin()
+    session.preview((current) => translatePartX(current, 'part-sign', 4))
+    expect(session.cancel()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+    expect(guardCalls).toBe(1)
+    expect(publishHookCalls).toBe(1)
+
+    // A no-op release (fresh snapshot with baseline values) commits nothing
+    // and never reaches the commit guard.
+    session.begin()
+    session.preview((current) => translatePartX(current, 'part-sign', 0))
+    expect(session.commit()).toBe(false)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+    expect(guardCalls).toBe(1)
+  })
+
   it('commits a three-preview drag as one undo step', () => {
     const start = createSampleDocument()
     const session = new EditorSession(start)

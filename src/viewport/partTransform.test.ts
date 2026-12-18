@@ -11,12 +11,16 @@ import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import { createNodeWorldMatrix, createPartWorldMatrix } from './meshGeometry'
 import {
+  canUseTransformPosePreview,
   captureMultiPartMove,
   captureMultiPartTransform,
+  createTransformPosePreview,
+  mergePoseOverrides,
   multiPartTransformDelta,
   planMultiPartMove,
   planMultiPartTransform,
   multiPartMoveBlockReason,
+  poseOverridesFromTransforms,
   setNodeLocalTransform,
   setNodeLocalTransforms,
   setNodeLocalTransformsEdit,
@@ -290,6 +294,184 @@ describe('one completed handle gesture', () => {
 
     expect(session.commit()).toBe(false)
     expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('transform pose preview samples (A7)', () => {
+  it('freezes explicit baseline, named nodes and absolute pose overrides', () => {
+    const document = documentWithIndependentParents()
+    const transforms = new Map<
+      string,
+      ReturnType<typeof worldMatrixToLocalTransform>
+    >([
+      [
+        'part-a',
+        {
+          position: { x: 3, y: -0.25, z: 1.5 },
+          rotation: quaternionAroundY(Math.PI / 3),
+          scale: { x: 1.25, y: 2, z: 0.5 },
+        },
+      ],
+      [
+        'part-b',
+        {
+          position: { x: -2, y: 4, z: -0.5 },
+          rotation: quaternionAroundY(-Math.PI / 4),
+          scale: { x: -1.5, y: 1, z: 2 },
+        },
+      ],
+    ])
+    const preview = createTransformPosePreview(document, transforms)
+    expect(preview.baseline).toBe(document)
+    expect(preview.nodeIds).toEqual(['part-a', 'part-b'])
+    expect([...preview.poseOverrides.keys()]).toEqual(['part-a', 'part-b'])
+    expect(preview.poseOverrides.get('part-a')).toEqual({
+      position: { x: 3, y: -0.25, z: 1.5 },
+      rotation: quaternionAroundY(Math.PI / 3),
+      scale: { x: 1.25, y: 2, z: 0.5 },
+    })
+    // Mirrored scale survives verbatim and stays independent of later edits.
+    const mirrored = preview.poseOverrides.get('part-b')!
+    expect(mirrored.scale).toEqual({ x: -1.5, y: 1, z: 2 })
+    transforms.get('part-b')!.position.x = 99
+    expect(mirrored.position.x).toBe(-2)
+
+    // The document itself is never mutated; a committed edit built from the
+    // same absolute transforms matches applying those transforms once.
+    expect(document.parts[0]!.position).toEqual({ x: 1, y: 0.5, z: 0 })
+    const committed = setNodeLocalTransforms(document, transforms)
+    expect(committed.parts[0]!.position).toEqual({ x: 3, y: -0.25, z: 1.5 })
+    expect(committed.parts[1]!.scale).toEqual({ x: -1.5, y: 1, z: 2 })
+  })
+
+  it('limits the pose fast path to eligible modeling transform targets', () => {
+    const document = documentWithIndependentParents()
+    const base = {
+      baseline: document,
+      nodeIds: ['part-a'],
+      viewState: createPartViewState(),
+      editorMode: 'object',
+      timelinePoseMode: false,
+      pivotMode: false,
+      animationActive: false,
+      animationPlaying: false,
+      animationPoseCount: 0,
+    }
+    expect(canUseTransformPosePreview(base)).toBe(true)
+    // Groups and shared multi-selections are supported when editable.
+    expect(
+      canUseTransformPosePreview({ ...base, nodeIds: ['group-b'] }),
+    ).toBe(true)
+    expect(
+      canUseTransformPosePreview({
+        ...base,
+        nodeIds: ['part-a', 'part-b'],
+      }),
+    ).toBe(true)
+
+    // Non-modeling modes, pivots, timeline/Auto Key and animation fall back.
+    expect(
+      canUseTransformPosePreview({ ...base, editorMode: 'paint' }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({ ...base, editorMode: 'shape' }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({ ...base, editorMode: 'animate' }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({ ...base, timelinePoseMode: true }),
+    ).toBe(false)
+    expect(canUseTransformPosePreview({ ...base, pivotMode: true })).toBe(false)
+    expect(
+      canUseTransformPosePreview({ ...base, animationActive: true }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({ ...base, animationPlaying: true }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({ ...base, animationPoseCount: 1 }),
+    ).toBe(false)
+    expect(canUseTransformPosePreview({ ...base, nodeIds: [] })).toBe(false)
+
+    // Locked, hidden or missing targets and locked descendants fall back.
+    expect(
+      canUseTransformPosePreview({
+        ...base,
+        viewState: createPartViewState({ lockedPartIds: ['part-a'] }),
+      }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({
+        ...base,
+        viewState: createPartViewState({ hiddenPartIds: ['part-a'] }),
+      }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({ ...base, nodeIds: ['part-gone'] }),
+    ).toBe(false)
+    expect(
+      canUseTransformPosePreview({
+        ...base,
+        nodeIds: ['part-a', 'part-b'],
+        viewState: createPartViewState({ lockedPartIds: ['part-b'] }),
+      }),
+    ).toBe(false)
+    const grouped = documentWithGroupedPart()
+    expect(
+      canUseTransformPosePreview({
+        ...base,
+        baseline: grouped,
+        nodeIds: ['group-rig'],
+        viewState: createPartViewState({ lockedPartIds: ['part-button'] }),
+      }),
+    ).toBe(false)
+  })
+
+  it('overlays preview overrides on sampled animation poses without mutating either', () => {
+    const animation = new Map([
+      [
+        'group-rig',
+        {
+          position: { x: 4, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+      ],
+      [
+        'part-a',
+        {
+          position: { x: 1, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 2, y: 2, z: 2 },
+        },
+      ],
+    ])
+    const transforms = new Map([
+      [
+        'part-a',
+        {
+          position: { x: -5, y: 1, z: 2 },
+          rotation: quaternionAroundY(0.2),
+          scale: { x: 0.5, y: 1, z: -3 },
+        },
+      ],
+    ])
+    const previewOverrides = poseOverridesFromTransforms(transforms)
+    const merged = mergePoseOverrides(animation, previewOverrides)
+    expect(merged).not.toBe(animation)
+    expect(merged).not.toBe(previewOverrides)
+    // Unrelated sampled tracks stay; the previewed node uses absolute values.
+    expect(merged.get('group-rig')).toEqual(animation.get('group-rig'))
+    expect(merged.get('part-a')).toEqual({
+      position: { x: -5, y: 1, z: 2 },
+      rotation: quaternionAroundY(0.2),
+      scale: { x: 0.5, y: 1, z: -3 },
+    })
+    expect(animation.get('part-a')!.position).toEqual({ x: 1, y: 0, z: 0 })
+    expect(mergePoseOverrides(animation, new Map())).toBe(animation)
+    expect(mergePoseOverrides(new Map(), previewOverrides)).toBe(
+      previewOverrides,
+    )
   })
 })
 

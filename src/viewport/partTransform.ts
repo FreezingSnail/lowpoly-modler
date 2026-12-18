@@ -19,6 +19,7 @@ import type {
 } from '../editor/document'
 import type { DocumentEdit } from '../editor/session'
 import {
+  canTransformNode,
   editableBlockReason,
   type PartViewState,
 } from '../editor/editability'
@@ -27,6 +28,8 @@ import {
   createParentWorldMatrix,
   createPartWorldMatrix,
   type NodeLocalTransform,
+  type NodePoseOverride,
+  type PoseOverrideMap,
 } from '../scene/sceneMath'
 
 /**
@@ -147,6 +150,114 @@ export function setNodeLocalTransformsEdit(
   transforms: ReadonlyMap<string, NodeLocalTransform>,
 ): DocumentEdit {
   return (document) => setNodeLocalTransforms(document, transforms)
+}
+
+/** Absolute pose override for one local document transform. */
+export function poseOverrideFromLocalTransform(
+  transform: NodeLocalTransform,
+): NodePoseOverride {
+  return {
+    position: { ...transform.position },
+    rotation: { ...transform.rotation },
+    scale: { ...transform.scale },
+  }
+}
+
+/** Absolute baseline-relative pose overrides keyed by part or group id. */
+export function poseOverridesFromTransforms(
+  transforms: ReadonlyMap<string, NodeLocalTransform>,
+): PoseOverrideMap {
+  const overrides = new Map<string, NodePoseOverride>()
+  for (const [nodeId, transform] of transforms) {
+    overrides.set(nodeId, poseOverrideFromLocalTransform(transform))
+  }
+  return overrides
+}
+
+/**
+ * Overlay absolute pose overrides on a sampled pose map without mutating
+ * either input. An empty overlay reuses the base map so callers keep stable
+ * identities when no transform preview is active.
+ */
+export function mergePoseOverrides(
+  base: PoseOverrideMap | undefined,
+  overlay: PoseOverrideMap | undefined,
+): PoseOverrideMap {
+  const hasBase = base !== undefined && base.size > 0
+  const hasOverlay = overlay !== undefined && overlay.size > 0
+  if (!hasOverlay) {
+    return base ?? new Map<string, NodePoseOverride>()
+  }
+  if (!hasBase) {
+    return overlay!
+  }
+  const merged = new Map<string, NodePoseOverride>(base)
+  for (const [nodeId, override] of overlay!) {
+    merged.set(nodeId, override)
+  }
+  return merged
+}
+
+/**
+ * Explicit modeling-drag preview: absolute local transforms relative to a
+ * frozen session baseline, named by node id, precomputed as DocumentScene
+ * pose overrides. The viewport renders `baseline` plus these overrides via
+ * `DocumentScene.applyPose` with no structural scene sync while dragging.
+ */
+export interface TransformPosePreview {
+  readonly baseline: ProjectDocument
+  readonly nodeIds: readonly string[]
+  readonly poseOverrides: PoseOverrideMap
+}
+
+/** Freeze one baseline-relative transform sample for the pose preview path. */
+export function createTransformPosePreview(
+  baseline: ProjectDocument,
+  transforms: ReadonlyMap<string, NodeLocalTransform>,
+): TransformPosePreview {
+  return {
+    baseline,
+    nodeIds: [...transforms.keys()],
+    poseOverrides: poseOverridesFromTransforms(transforms),
+  }
+}
+
+/**
+ * Whether a transform gesture may use the baseline-relative pose-preview fast
+ * path. Only modeling (object) transforms of existing editable parts or
+ * groups qualify. Pivot edits, paint/shape modes, timeline/Auto Key and any
+ * active animation sampling stay on the structural document-preview path.
+ */
+export function canUseTransformPosePreview(options: {
+  readonly baseline: ProjectDocument
+  readonly nodeIds: readonly string[]
+  readonly viewState: PartViewState
+  readonly editorMode: string
+  readonly timelinePoseMode: boolean
+  readonly pivotMode: boolean
+  readonly animationActive: boolean
+  readonly animationPlaying: boolean
+  readonly animationPoseCount: number
+}): boolean {
+  if (options.editorMode !== 'object') {
+    return false
+  }
+  if (
+    options.timelinePoseMode ||
+    options.pivotMode ||
+    options.animationActive ||
+    options.animationPlaying ||
+    options.animationPoseCount > 0
+  ) {
+    return false
+  }
+  const uniqueNodeIds = [...new Set(options.nodeIds)]
+  if (uniqueNodeIds.length === 0) {
+    return false
+  }
+  return uniqueNodeIds.every((nodeId) =>
+    canTransformNode(options.baseline, nodeId, options.viewState),
+  )
 }
 
 /** One selected part frozen at the start of a shared move gesture. */

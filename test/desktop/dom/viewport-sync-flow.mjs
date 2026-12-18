@@ -138,6 +138,30 @@ async function syncCounts() {
   })()`)
 }
 
+async function partDragSnapshot(partId) {
+  return evaluate(`(() => {
+    const host = document.querySelector('.viewport-host')
+    const inspection = window.lowpolyEditorApi?.inspect()
+    const part = inspection?.parts?.find((candidate) => candidate.id === ${JSON.stringify(partId)})
+    const row = document.querySelector('[data-part-id=' + JSON.stringify(${JSON.stringify(partId)}) + ']')
+    const rawPosition = (row?.getAttribute('data-position') ?? '').split(',')
+    const previewPosition = rawPosition.length === 3 && rawPosition.every((value) => Number.isFinite(Number(value)))
+      ? { x: Number(rawPosition[0]), y: Number(rawPosition[1]), z: Number(rawPosition[2]) }
+      : null
+    return {
+      revision: inspection?.revision ?? -1,
+      selection: inspection?.selection?.partIds ?? [],
+      position: part?.position ?? null,
+      previewPosition,
+      documentSync: Number(host?.dataset.documentSyncCount ?? 0),
+      poseSync: Number(host?.dataset.poseSyncCount ?? 0),
+      selectionOutlinePartIds: host?.dataset.selectionOutlinePartIds ?? '',
+      transformPivot: host?.dataset.transformPivot ?? '',
+      status: document.querySelector('.panel-status:not(.panel-status--error)')?.textContent?.trim() ?? '',
+    }
+  })()`)
+}
+
 async function waitForSettledCounts(label) {
   let previous = await syncCounts()
   const deadline = Date.now() + 10000
@@ -232,6 +256,135 @@ const canvasRect = () =>
     const rect = document.querySelector('.viewport-host canvas')?.getBoundingClientRect()
     return rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null
   })()`)
+
+async function leftPointerDown(point) {
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  })
+}
+
+async function leftPointerMove(point) {
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 1,
+  })
+}
+
+async function leftPointerUp(point) {
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  })
+}
+
+async function leftDragSnapshot(partId, from, to, steps = 12, escapeAtEnd = false) {
+  const before = await partDragSnapshot(partId)
+  await leftPointerDown(from)
+  await sleep(60)
+  for (let step = 1; step <= steps; step += 1) {
+    await leftPointerMove({
+      x: from.x + ((to.x - from.x) * step) / steps,
+      y: from.y + ((to.y - from.y) * step) / steps,
+    })
+    await sleep(25)
+  }
+  await sleep(100)
+  const mid = await partDragSnapshot(partId)
+  if (escapeAtEnd) {
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27,
+    })
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27,
+    })
+    await sleep(150)
+  }
+  const heldState = escapeAtEnd ? await partDragSnapshot(partId) : null
+  await leftPointerUp(to)
+  await sleep(250)
+  const after = await partDragSnapshot(partId)
+  return { before, mid, after, heldState, from, to }
+}
+
+async function gizmoDragPoint(offsetX, offsetY) {
+  return evaluate(`(() => {
+    const host = document.querySelector('.viewport-host')
+    const raw = host?.dataset.transformPivot ?? ''
+    const canvas = document.querySelector('.viewport-host canvas')
+    const [x, y] = raw.split(',').map(Number)
+    if (!Number.isFinite(x) || !Number.isFinite(y) || canvas === null) return null
+    const rect = canvas.getBoundingClientRect()
+    return { x: rect.left + x + ${offsetX}, y: rect.top + y + ${offsetY} }
+  })()`)
+}
+
+const dragPositionsClose = (a, b, tolerance = 0.0002) =>
+  a !== null &&
+  b !== null &&
+  ['x', 'y', 'z'].every((axis) => Math.abs(a[axis] - b[axis]) <= tolerance)
+const dragPositionsMoved = (a, b) =>
+  a !== null &&
+  b !== null &&
+  Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > 0.002
+
+const GIZMO_GRAB_OFFSETS = [
+  [0, 0], [10, 0], [-10, 0], [0, 10], [0, -10],
+  [26, 0], [-26, 0], [0, 26], [0, -26], [44, 0],
+]
+
+async function dragSinglePoseUntil(partId, check) {
+  const attempts = []
+  for (const [offsetX, offsetY] of GIZMO_GRAB_OFFSETS) {
+    const from = await gizmoDragPoint(offsetX, offsetY)
+    if (from === null) {
+      await sleep(150)
+      continue
+    }
+    const to = { x: from.x + 72, y: from.y + 18 }
+    const result = await leftDragSnapshot(partId, from, to)
+    attempts.push({
+      offset: [offsetX, offsetY],
+      beforeRevision: result.before.revision,
+      afterRevision: result.after.revision,
+      beforeDocumentSync: result.before.documentSync,
+      midDocumentSync: result.mid.documentSync,
+      midPoseSync: result.mid.poseSync,
+      afterDocumentSync: result.after.documentSync,
+    })
+    if (check(result)) {
+      return { ...result, offset: [offsetX, offsetY], attempts }
+    }
+  }
+  throw new Error(`could not drag single part ${partId} with pose preview`)
+}
+
+async function beginHeldLeftDrag(partId, from, to, steps = 12) {
+  const before = await partDragSnapshot(partId)
+  await leftPointerDown(from)
+  await sleep(60)
+  for (let step = 1; step <= steps; step += 1) {
+    await leftPointerMove({
+      x: from.x + ((to.x - from.x) * step) / steps,
+      y: from.y + ((to.y - from.y) * step) / steps,
+    })
+    await sleep(25)
+  }
+  await sleep(100)
+  const mid = await partDragSnapshot(partId)
+  return { before, mid }
+}
 
 async function mouseDrag(start, end, button = 'middle', buttons = 4) {
   await cdp.send('Input.dispatchMouseEvent', {
@@ -1202,6 +1355,222 @@ async function main() {
       before: beforeAntialias.visibleTargets,
       after: afterAntialias.visibleTargets,
     },
+  )
+
+  // ------------------------------------------------------------------
+  // A7: single-part modeling drag uses baseline + pose overrides. Structural
+  // syncs stay at zero during motion, release commits one sync/undo step,
+  // Escape restores the baseline pose without a structural sync, and a no-op
+  // release creates neither history nor sync work.
+  // ------------------------------------------------------------------
+  if (!(await click('[data-tool="object"]'))) {
+    throw new Error('Object tool missing for A7 drag')
+  }
+  await waitFor(
+    `document.querySelector('.app')?.dataset.editorMode === 'object'`,
+    'object mode for A7 drag',
+  )
+  if (!(await click(`[data-part-id="${targetId}"]`))) {
+    throw new Error(`target part row missing for A7 drag: ${targetId}`)
+  }
+  await waitForOutline(targetId, 'A7 target selection')
+  if (!(await clickText('Move'))) throw new Error('Move tool missing for A7 drag')
+  await waitFrames(4)
+  await waitFor(
+    `(document.querySelector('.viewport-host')?.dataset.transformPivot ?? '') !== ''`,
+    'A7 transform gizmo attached',
+  )
+  await sleep(120)
+
+  const a7Drag = await dragSinglePoseUntil(
+    targetId,
+    (result) =>
+      result.after.revision === result.before.revision + 1 &&
+      dragPositionsMoved(result.after.position, result.before.position),
+  )
+  evidence.phases.a7 = { drag: a7Drag }
+  check(
+    'a7EligibleDragZeroStructuralSyncs',
+    a7Drag.mid.documentSync === a7Drag.before.documentSync &&
+      a7Drag.mid.poseSync > a7Drag.before.poseSync &&
+      a7Drag.mid.revision === a7Drag.before.revision &&
+      dragPositionsMoved(a7Drag.mid.previewPosition, a7Drag.before.position) &&
+      (a7Drag.mid.selectionOutlinePartIds ?? '')
+        .split(',').includes(targetId),
+    a7Drag,
+  )
+  check(
+    'a7ReleaseAppliesFinalSampleAndOneCommittedSync',
+    a7Drag.after.revision === a7Drag.before.revision + 1 &&
+      a7Drag.after.documentSync === a7Drag.before.documentSync + 1 &&
+      dragPositionsMoved(a7Drag.after.position, a7Drag.before.position) &&
+      dragPositionsClose(a7Drag.after.position, a7Drag.mid.previewPosition),
+    {
+      before: a7Drag.before,
+      mid: a7Drag.mid,
+      after: a7Drag.after,
+    },
+  )
+
+  if (!(await clickText('Undo'))) throw new Error('Undo button missing for A7')
+  await sleep(350)
+  const a7Undo = await partDragSnapshot(targetId)
+  check(
+    'a7OneUndoRestoresBaseline',
+    dragPositionsClose(a7Undo.position, a7Drag.before.position) &&
+      a7Undo.revision === a7Drag.before.revision + 2,
+    { undo: a7Undo, before: a7Drag.before },
+  )
+
+  const a7Cancel = await leftDragSnapshot(
+    targetId,
+    a7Drag.from,
+    a7Drag.to,
+    12,
+    true,
+  )
+  evidence.phases.a7.cancel = a7Cancel
+  check(
+    'a7EscapeCancelRestoresPoseWithoutSyncOrHistory',
+    a7Cancel.mid.documentSync === a7Cancel.before.documentSync &&
+      a7Cancel.mid.poseSync > a7Cancel.before.poseSync &&
+      dragPositionsMoved(a7Cancel.mid.previewPosition, a7Cancel.before.position) &&
+      a7Cancel.heldState.documentSync === a7Cancel.before.documentSync &&
+      a7Cancel.heldState.poseSync > a7Cancel.mid.poseSync &&
+      a7Cancel.heldState.revision === a7Cancel.before.revision &&
+      dragPositionsClose(a7Cancel.heldState.previewPosition, a7Cancel.before.position) &&
+      a7Cancel.after.documentSync === a7Cancel.before.documentSync &&
+      a7Cancel.after.revision === a7Cancel.before.revision &&
+      dragPositionsClose(a7Cancel.after.position, a7Cancel.before.position),
+    {
+      before: a7Cancel.before,
+      mid: a7Cancel.mid,
+      held: a7Cancel.heldState,
+      after: a7Cancel.after,
+    },
+  )
+
+  const noOpBefore = await partDragSnapshot(targetId)
+  await leftPointerDown(a7Drag.from)
+  await sleep(120)
+  await leftPointerUp(a7Drag.from)
+  await sleep(250)
+  const noOpAfter = await partDragSnapshot(targetId)
+  evidence.phases.a7.noOp = { before: noOpBefore, after: noOpAfter }
+  check(
+    'a7NoOpReleaseCreatesNoSyncOrHistory',
+    noOpAfter.revision === noOpBefore.revision &&
+      noOpAfter.documentSync === noOpBefore.documentSync &&
+      noOpAfter.poseSync === noOpBefore.poseSync &&
+      dragPositionsClose(noOpAfter.position, noOpBefore.position),
+    { before: noOpBefore, after: noOpAfter },
+  )
+
+  // Locking the dragged part mid-drag discards the pose preview and restores
+  // the baseline with no structural sync or history entry.
+  const lockHeldStart = await beginHeldLeftDrag(targetId, a7Drag.from, a7Drag.to)
+  await evaluate(
+    `document.querySelector('[data-part-toggle-lock="${targetId}"]')?.click()`,
+  )
+  await sleep(220)
+  const lockHeld = await partDragSnapshot(targetId)
+  await leftPointerUp(a7Drag.to)
+  await sleep(250)
+  const lockReleased = await partDragSnapshot(targetId)
+  await evaluate(
+    `document.querySelector('[data-part-toggle-lock="${targetId}"]')?.click()`,
+  )
+  await sleep(220)
+  evidence.phases.a7.lockChange = {
+    before: lockHeldStart.before,
+    mid: lockHeldStart.mid,
+    held: lockHeld,
+    released: lockReleased,
+  }
+  check(
+    'a7LockChangeMidDragDiscardsPreviewWithoutSync',
+    lockHeldStart.mid.documentSync === lockHeldStart.before.documentSync &&
+      lockHeldStart.mid.poseSync > lockHeldStart.before.poseSync &&
+      dragPositionsMoved(
+        lockHeldStart.mid.previewPosition,
+        lockHeldStart.before.position,
+      ) &&
+      lockHeld.documentSync === lockHeldStart.before.documentSync &&
+      lockHeld.poseSync > lockHeldStart.mid.poseSync &&
+      lockHeld.revision === lockHeldStart.before.revision &&
+      dragPositionsClose(
+        lockHeld.previewPosition,
+        lockHeldStart.before.position,
+      ) &&
+      lockReleased.documentSync === lockHeldStart.before.documentSync &&
+      lockReleased.revision === lockHeldStart.before.revision &&
+      dragPositionsClose(
+        lockReleased.position,
+        lockHeldStart.before.position,
+      ),
+    evidence.phases.a7.lockChange,
+  )
+
+  // Selecting another part mid-drag discards the old target's pose preview.
+  if (!(await click(`[data-part-id="${targetId}"]`))) {
+    throw new Error(`target row missing before selection-change drag: ${targetId}`)
+  }
+  await waitForOutline(targetId, 'target reselected for selection-change drag')
+  await waitFor(
+    `(document.querySelector('.viewport-host')?.dataset.transformPivot ?? '') !== ''`,
+    'transform gizmo reattached after unlock',
+  )
+  await waitFrames(3)
+  await sleep(120)
+  // ids[1] was hidden by the occluder phase above; pick a visible part.
+  const otherId = ids.find((id, index) => index > 1 && id !== targetId)
+  if (otherId === undefined) throw new Error('second visible part id missing')
+  const selectionChangeStart = await beginHeldLeftDrag(
+    targetId,
+    a7Drag.from,
+    a7Drag.to,
+  )
+  await click(`[data-part-id="${otherId}"]`)
+  await sleep(220)
+  const selectionChanged = await partDragSnapshot(targetId)
+  const newSelectionState = await evaluate(
+    `document.querySelector('.viewport-host')?.dataset.selectionOutlinePartIds ?? ''`,
+  )
+  await leftPointerUp(a7Drag.to)
+  await sleep(250)
+  const selectionReleased = await partDragSnapshot(targetId)
+  evidence.phases.a7.selectionChange = {
+    before: selectionChangeStart.before,
+    mid: selectionChangeStart.mid,
+    changed: selectionChanged,
+    released: selectionReleased,
+    selectionOutlinePartIds: newSelectionState,
+  }
+  check(
+    'a7SelectionChangeMidDragDiscardsPreviewWithoutSync',
+    selectionChangeStart.mid.documentSync ===
+      selectionChangeStart.before.documentSync &&
+      selectionChangeStart.mid.poseSync > selectionChangeStart.before.poseSync &&
+      dragPositionsMoved(
+        selectionChangeStart.mid.previewPosition,
+        selectionChangeStart.before.position,
+      ) &&
+      selectionChanged.documentSync === selectionChangeStart.before.documentSync &&
+      selectionChanged.poseSync > selectionChangeStart.mid.poseSync &&
+      selectionChanged.revision === selectionChangeStart.before.revision &&
+      dragPositionsClose(
+        selectionChanged.previewPosition,
+        selectionChangeStart.before.position,
+      ) &&
+      selectionReleased.documentSync === selectionChangeStart.before.documentSync &&
+      selectionReleased.revision === selectionChangeStart.before.revision &&
+      dragPositionsClose(
+        selectionReleased.position,
+        selectionChangeStart.before.position,
+      ) &&
+      selectionChanged.selection.join(',') === otherId &&
+      newSelectionState.split(',').includes(otherId),
+    evidence.phases.a7.selectionChange,
   )
 
   evidence.finishedAt = new Date().toISOString()

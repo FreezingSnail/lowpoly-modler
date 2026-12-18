@@ -262,10 +262,13 @@ import {
   type StrokeTransaction,
 } from './paint/stroke'
 import {
+  canUseTransformPosePreview,
+  createTransformPosePreview,
   multiPartTransformBlockReason,
   setNodeLocalTransform,
   setNodeLocalTransformsEdit,
   type NodeLocalTransform,
+  type TransformPosePreview,
 } from './viewport/partTransform'
 import { dropNodesToGround } from './viewport/dropToGround'
 import { togglePartSelection } from './viewport/partSelection'
@@ -609,6 +612,27 @@ interface PendingDirtyReplacement {
   confirmation: DirtyReplacementConfirmation
 }
 
+/**
+ * In-flight modeling transform gesture on the A7 pose-preview fast path:
+ * absolute local transforms sampled from a frozen session baseline are
+ * coalesced to one animation frame, flushed through `session.preview` for
+ * UI readback, and mirrored into `TransformPosePreview` so the viewport
+ * keeps rendering the baseline plus pose overrides without structural sync.
+ */
+interface ActiveTransformPoseGesture {
+  readonly baseline: ProjectDocument
+  readonly revision: number
+  readonly generation: number
+  readonly nodeIds: string[]
+  readonly tool: TransformTool
+  readonly kind: 'single' | 'multi'
+  readonly selectionGroupId: string | null
+  readonly selectionPartIds: string[]
+  readonly primaryPartId: string | null
+  pendingTransforms: Map<string, NodeLocalTransform> | null
+  frameHandle: number | null
+}
+
 /** Shortcuts must never steal number keys from a typed field or select. */
 function isShortcutTarget(target: EventTarget | null): boolean {
   return (
@@ -680,6 +704,8 @@ export default function App() {
   const [sessionCommitRevision, setSessionCommitRevision] = useState(
     () => session.revision,
   )
+  const [transformPosePreview, setTransformPosePreview] =
+    useState<TransformPosePreview | null>(null)
   const [recoveryBaselineTick, setRecoveryBaselineTick] = useState(0)
   const recoveredSelection =
     recoveredProject === null
@@ -1121,6 +1147,8 @@ export default function App() {
     partIds: string[]
     tool: TransformTool
   } | null>(null)
+  const fastTransformPoseGestureRef =
+    useRef<ActiveTransformPoseGesture | null>(null)
   /**
    * Captured Animate transform gesture for Auto Key, with the animate tool
    * frozen at drag start. The workspace owns the commit decision; this ref
@@ -2861,6 +2889,133 @@ export default function App() {
   const sharedGesturePastVerb = (tool: TransformTool): string =>
     tool === 'move' ? 'Moved' : tool === 'rotate' ? 'Rotated' : 'Resized'
 
+  const cancelFastPoseFrame = (gesture: ActiveTransformPoseGesture): void => {
+    if (gesture.frameHandle !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(gesture.frameHandle)
+    }
+    gesture.frameHandle = null
+  }
+
+  const cancelFastTransformPoseGesture = (): void => {
+    const gesture = fastTransformPoseGestureRef.current
+    if (gesture !== null) {
+      cancelFastPoseFrame(gesture)
+      gesture.pendingTransforms = null
+    }
+    fastTransformPoseGestureRef.current = null
+    setTransformPosePreview(null)
+  }
+
+  /**
+   * Flush one coalesced absolute sample: the session preview carries the
+   * baseline-relative edit for UI readback, while the viewport receives the
+   * same sample as explicit baseline + pose overrides so DocumentScene keeps
+   * its baseline and applies only pose matrices (no structural sync).
+   */
+  const applyFastPosePreviewSample = (
+    gesture: ActiveTransformPoseGesture,
+  ): void => {
+    const transforms = gesture.pendingTransforms
+    if (transforms === null) {
+      return
+    }
+    gesture.pendingTransforms = null
+    if (fastTransformPoseGestureRef.current !== gesture || !session.isEditing) {
+      return
+    }
+    try {
+      session.preview(setNodeLocalTransformsEdit(transforms))
+    } catch (error) {
+      if (gesture.kind === 'multi') {
+        multiMoveGestureRef.current = null
+      }
+      cancelFastTransformPoseGesture()
+      if (session.isEditing) {
+        session.cancel()
+      }
+      setStatus(
+        error instanceof Error
+          ? error.message
+          : 'Transform rejected · nothing changed',
+      )
+      return
+    }
+    setTransformPosePreview(
+      createTransformPosePreview(gesture.baseline, transforms),
+    )
+  }
+
+  const scheduleFastPosePreviewFlush = (
+    gesture: ActiveTransformPoseGesture,
+  ): void => {
+    if (gesture.frameHandle !== null) {
+      return
+    }
+    if (
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function'
+    ) {
+      applyFastPosePreviewSample(gesture)
+      return
+    }
+    gesture.frameHandle = window.requestAnimationFrame(() => {
+      gesture.frameHandle = null
+      if (fastTransformPoseGestureRef.current !== gesture) {
+        return
+      }
+      applyFastPosePreviewSample(gesture)
+    })
+  }
+
+  const queueFastTransformPoseSample = (
+    gesture: ActiveTransformPoseGesture,
+    transforms: ReadonlyMap<string, NodeLocalTransform>,
+  ): void => {
+    gesture.pendingTransforms = new Map(transforms)
+    scheduleFastPosePreviewFlush(gesture)
+  }
+
+  const startFastTransformPoseGesture = (
+    kind: 'single' | 'multi',
+    nodeIds: readonly string[],
+  ): void => {
+    const prior = fastTransformPoseGestureRef.current
+    if (prior !== null) {
+      cancelFastPoseFrame(prior)
+    }
+    fastTransformPoseGestureRef.current = null
+    setTransformPosePreview(null)
+
+    const baseline = session.committedDocument
+    const eligible = canUseTransformPosePreview({
+      baseline,
+      nodeIds,
+      viewState: partViewState,
+      editorMode,
+      timelinePoseMode,
+      pivotMode: setPivotEnabled,
+      animationActive: animation.active,
+      animationPlaying: animation.playing,
+      animationPoseCount: animation.poseOverrides.size,
+    })
+    if (!eligible) {
+      return
+    }
+    fastTransformPoseGestureRef.current = {
+      baseline,
+      revision: session.revision,
+      generation: projectLifecycle.generation,
+      nodeIds: [...nodeIds],
+      tool: transformTool,
+      kind,
+      selectionGroupId: selectedGroupId,
+      selectionPartIds: [...selectedPartIds],
+      primaryPartId,
+      pendingTransforms: null,
+      frameHandle: null,
+    }
+  }
+
   const handleTransformStart = (): void => {
     if (timelinePoseMode) {
       if (!selectedNodeTransformable) {
@@ -2900,6 +3055,7 @@ export default function App() {
         return
       }
       session.begin()
+      startFastTransformPoseGesture('multi', sharedMovePartIds)
       multiMoveGestureRef.current = {
         partIds: [...sharedMovePartIds],
         tool: transformTool,
@@ -2922,6 +3078,10 @@ export default function App() {
       return
     }
     session.begin()
+    startFastTransformPoseGesture(
+      'single',
+      selectedNodeId === null ? [] : [selectedNodeId],
+    )
     setStatus('Transform in progress')
   }
 
@@ -2945,6 +3105,26 @@ export default function App() {
     if (!canTransformNode(session.document, nodeId, partViewState)) {
       return
     }
+    const fastGesture = fastTransformPoseGestureRef.current
+    if (fastGesture !== null) {
+      if (
+        fastGesture.kind !== 'single' ||
+        fastGesture.nodeIds.length !== 1 ||
+        fastGesture.nodeIds[0] !== nodeId
+      ) {
+        cancelFastTransformPoseGesture()
+        if (session.isEditing) {
+          session.cancel()
+        }
+        setStatus('Transform cancelled · selection restored')
+        return
+      }
+      queueFastTransformPoseSample(
+        fastGesture,
+        new Map([[nodeId, transform]]),
+      )
+      return
+    }
     session.preview((current) =>
       setNodeLocalTransform(current, nodeId, transform),
     )
@@ -2965,6 +3145,7 @@ export default function App() {
     if (gesture === null || !session.isEditing) {
       return
     }
+    const fastGesture = fastTransformPoseGestureRef.current
     const idsMatch =
       transforms.size === gesture.partIds.length &&
       gesture.partIds.every(
@@ -2975,15 +3156,36 @@ export default function App() {
     if (!idsMatch) {
       const verb = sharedGestureVerb(gesture.tool)
       multiMoveGestureRef.current = null
+      cancelFastTransformPoseGesture()
       session.cancel()
       setStatus(`${verb} cancelled · selection changed`)
       return
     }
     try {
+      if (fastGesture !== null) {
+        if (
+          fastGesture.kind !== 'multi' ||
+          fastGesture.nodeIds.length !== gesture.partIds.length ||
+          !gesture.partIds.every(
+            (partId, index) => fastGesture.nodeIds[index] === partId,
+          )
+        ) {
+          cancelFastTransformPoseGesture()
+          multiMoveGestureRef.current = null
+          if (session.isEditing) {
+            session.cancel()
+          }
+          setStatus('Transform cancelled · selection restored')
+          return
+        }
+        queueFastTransformPoseSample(fastGesture, transforms)
+        return
+      }
       session.preview(setNodeLocalTransformsEdit(transforms))
     } catch (error) {
       const verb = sharedGestureVerb(gesture.tool)
       multiMoveGestureRef.current = null
+      cancelFastTransformPoseGesture()
       if (session.isEditing) {
         session.cancel()
       }
@@ -2996,6 +3198,7 @@ export default function App() {
   }
 
   const handleTransformCancel = (reason?: string): void => {
+    cancelFastTransformPoseGesture()
     if (animationWorkspace.cancelAutoKeyGesture()) {
       autoKeyGestureRef.current = null
       setStatus(reason ?? 'Transform cancelled · staged pose discarded')
@@ -3082,7 +3285,32 @@ export default function App() {
     }
     const sharedGesture = multiMoveGestureRef.current
     multiMoveGestureRef.current = null
-    if (!session.isEditing) {
+    const fastGesture = fastTransformPoseGestureRef.current
+    if (fastGesture !== null) {
+      cancelFastPoseFrame(fastGesture)
+      const pendingTransforms = fastGesture.pendingTransforms
+      fastGesture.pendingTransforms = null
+      fastTransformPoseGestureRef.current = null
+      setTransformPosePreview(null)
+      if (!session.isEditing) {
+        return
+      }
+      if (pendingTransforms !== null) {
+        try {
+          session.preview(setNodeLocalTransformsEdit(pendingTransforms))
+        } catch (error) {
+          if (session.isEditing) {
+            session.cancel()
+          }
+          setStatus(
+            error instanceof Error
+              ? error.message
+              : 'Transform rejected · nothing changed',
+          )
+          return
+        }
+      }
+    } else if (!session.isEditing) {
       return
     }
     const recorded = session.commit()
@@ -3117,6 +3345,7 @@ export default function App() {
       return
     }
     multiMoveGestureRef.current = null
+    cancelFastTransformPoseGesture()
     if (session.isEditing) {
       session.cancel()
     }
@@ -3130,6 +3359,92 @@ export default function App() {
     partViewState,
     transformTool,
   ])
+
+  // A7 fast transform gestures follow the same discard rule as the shared
+  // structural gesture: selection or membership changes, lock/hidden state,
+  // tool/mode switches, animation activation, baseline replacement or a
+  // revision change abandon the pose preview and restore the baseline.
+  useEffect(() => {
+    const gesture = fastTransformPoseGestureRef.current
+    if (gesture === null) {
+      return
+    }
+    const selectionMatches =
+      gesture.selectionGroupId === selectedGroupId &&
+      gesture.primaryPartId === primaryPartId &&
+      gesture.selectionPartIds.length === selectedPartIds.length &&
+      gesture.selectionPartIds.every(
+        (partId, index) => selectedPartIds[index] === partId,
+      )
+    const stillEligible =
+      editorMode === 'object' &&
+      !timelinePoseMode &&
+      transformTool === gesture.tool &&
+      projectLifecycle.generation === gesture.generation &&
+      session.revision === gesture.revision &&
+      session.committedDocument === gesture.baseline &&
+      selectionMatches &&
+      !animation.active &&
+      !animation.playing &&
+      animation.poseOverrides.size === 0 &&
+      gesture.nodeIds.every((nodeId) =>
+        canTransformNode(gesture.baseline, nodeId, partViewState),
+      )
+    if (stillEligible) {
+      return
+    }
+    cancelFastTransformPoseGesture()
+    if (gesture.kind === 'multi') {
+      multiMoveGestureRef.current = null
+      if (session.isEditing) {
+        session.cancel()
+      }
+      setStatus(
+        `${sharedGestureVerb(gesture.tool)} cancelled · selection restored`,
+      )
+    } else {
+      if (session.isEditing) {
+        session.cancel()
+      }
+      setStatus('Transform cancelled · selection restored')
+    }
+  }, [
+    animation.active,
+    animation.playing,
+    animation.poseOverrides,
+    document,
+    editorMode,
+    partViewState,
+    primaryPartId,
+    projectLifecycle.generation,
+    selectedGroupId,
+    selectedPartIds,
+    session,
+    timelinePoseMode,
+    transformTool,
+  ])
+
+  // Safety net: a pose preview never outlives its gesture (for example a
+  // commit/cancel path outside the transform handlers).
+  useEffect(() => {
+    if (
+      fastTransformPoseGestureRef.current === null &&
+      transformPosePreview !== null
+    ) {
+      setTransformPosePreview(null)
+    }
+  }, [transformPosePreview])
+
+  useEffect(
+    () => () => {
+      const gesture = fastTransformPoseGestureRef.current
+      if (gesture !== null) {
+        cancelFastPoseFrame(gesture)
+      }
+      fastTransformPoseGestureRef.current = null
+    },
+    [],
+  )
 
   // Animate Auto Key gestures freeze their clip, frame, target, tool and
   // revision at drag start. A selection, tool, lock, pivot-mode, frame,
@@ -9104,7 +9419,7 @@ export default function App() {
         <section className="viewport" id="workspace-viewport" aria-label="3D viewport">
           <Viewport
             ref={viewportRef}
-            document={document}
+            document={transformPosePreview?.baseline ?? document}
             hiddenPartIds={hiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
@@ -9120,6 +9435,7 @@ export default function App() {
                 : null
             }
             poseOverrides={animation.poseOverrides}
+            transformPosePreview={transformPosePreview}
             snapEnabled={snapEnabled}
             snapSettings={snapSettings}
             vertexSnap={vertexSnapActive}

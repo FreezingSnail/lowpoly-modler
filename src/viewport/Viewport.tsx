@@ -18,6 +18,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   type ReactNode,
 } from 'react'
@@ -75,10 +76,12 @@ import { paintSampleFromHit } from './paintInteraction'
 import {
   captureMultiPartMove,
   captureMultiPartTransform,
+  mergePoseOverrides,
   multiPartTransformDelta,
   planMultiPartMove,
   planMultiPartTransform,
   type MultiPartMoveBaseline,
+  type TransformPosePreview,
 } from './partTransform'
 import type { NodeLocalTransform } from '../scene/sceneMath'
 import { DocumentScene } from './sceneObjects'
@@ -243,6 +246,13 @@ export interface ViewportProps {
   animateTool?: AnimateTool | null
   /** Sampled clip poses merged with staging; never written to the document. */
   poseOverrides?: PoseOverrideMap
+  /**
+   * Baseline-relative modeling transform preview (A7): absolute local
+   * transforms from the gesture baseline + explicit node ids. While its
+   * baseline matches `document`, the viewport renders it through
+   * `DocumentScene.applyPose` instead of structurally syncing the document.
+   */
+  transformPosePreview?: TransformPosePreview | null
   snapEnabled: boolean
   /** Session-only Snap increments shared by every snapping gesture. */
   snapSettings: SnapSettings
@@ -623,18 +633,43 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   // above so the desktop DOM harness can prove previews stay off the
   // document-sync path.
   const lightingPreviewCountRef = useRef(0)
-  // Last (document, pose, antialias) triple the structural effect pushed
-  // through DocumentScene.sync. The pose effect below uses it to skip a
-  // duplicate applyPose when a document edit and a pose change (or an
-  // antialias renderer recreation) land in the same commit: the
-  // structural sync already applied that exact pose, and the
-  // selection/widget/shape/overlay effects re-run on their document and
-  // antialias deps to refresh their slices of the new poses.
+  // Last (document, pose, antialias) triple applied to DocumentScene,
+  // whether by the structural sync or a pose-only applyPose. The pose effect
+  // uses it to skip a duplicate applyPose when a document edit and a pose
+  // change (or an antialias renderer recreation) land in the same commit,
+  // while still reapplying when a modeling preview returns to the baseline
+  // pose (cancel/no-op) whose override map matches the last structural sync.
   const structuralPoseRef = useRef<{
     document: ProjectDocument
     poseOverrides: PoseOverrideMap
     antialiasKey: boolean
   } | null>(null)
+  // A7 modeling-drag preview: explicit baseline + named nodes + absolute pose
+  // overrides. Only active while the baseline still identities `props.document`
+  // so a stale sample (e.g. release already committed) falls back to the
+  // committed document path instead of re-posing a mismatched baseline.
+  const requestedTransformPreview = props.transformPosePreview ?? null
+  const activeTransformPreview =
+    requestedTransformPreview !== null &&
+    requestedTransformPreview.baseline === props.document &&
+    requestedTransformPreview.nodeIds.length > 0 &&
+    requestedTransformPreview.poseOverrides.size ===
+      requestedTransformPreview.nodeIds.length &&
+    requestedTransformPreview.nodeIds.every((nodeId) =>
+      requestedTransformPreview.poseOverrides.has(nodeId),
+    )
+      ? requestedTransformPreview
+      : null
+  const effectivePoseOverrides = useMemo(() => {
+    const animationOverrides = props.poseOverrides ?? EMPTY_POSE_OVERRIDES
+    if (activeTransformPreview === null) {
+      return animationOverrides
+    }
+    return mergePoseOverrides(
+      animationOverrides,
+      activeTransformPreview.poseOverrides,
+    )
+  }, [props.poseOverrides, activeTransformPreview])
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -681,9 +716,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.animateTool])
 
   useEffect(() => {
-    poseOverridesRef.current =
-      props.poseOverrides ?? EMPTY_POSE_OVERRIDES
-  }, [props.poseOverrides])
+    poseOverridesRef.current = effectivePoseOverrides
+  }, [effectivePoseOverrides])
 
   useEffect(() => {
     snapEnabledRef.current = props.snapEnabled
@@ -3981,16 +4015,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return
     }
 
-    const poseOverrides = props.poseOverrides ?? EMPTY_POSE_OVERRIDES
     runtime.documentScene.setHiddenPartIds(props.hiddenPartIds)
     runtime.documentScene.setOutlinesEnabled(props.outlines ?? false)
     runtime.documentScene.setPreviewOverrides(
       props.previewOverrides ?? new Map(),
     )
-    runtime.documentScene.sync(props.document, poseOverrides)
+    runtime.documentScene.sync(props.document, effectivePoseOverrides)
     structuralPoseRef.current = {
       document: props.document,
-      poseOverrides,
+      poseOverrides: effectivePoseOverrides,
       antialiasKey,
     }
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
@@ -4028,18 +4061,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return
     }
 
-    const poseOverrides = props.poseOverrides ?? EMPTY_POSE_OVERRIDES
     const structural = structuralPoseRef.current
     if (
       structural !== null &&
       structural.document === props.document &&
-      structural.poseOverrides === poseOverrides &&
+      structural.poseOverrides === effectivePoseOverrides &&
       structural.antialiasKey === antialiasKey
     ) {
       return
     }
 
-    runtime.documentScene.applyPose(props.document, poseOverrides)
+    runtime.documentScene.applyPose(props.document, effectivePoseOverrides)
+    structuralPoseRef.current = {
+      document: props.document,
+      poseOverrides: effectivePoseOverrides,
+      antialiasKey,
+    }
     poseSyncCountRef.current += 1
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
     runtime.invalidateOccluders()
@@ -4058,7 +4095,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.syncTransform()
     runtime.requestRender()
     // antialiasKey: re-apply poses to a freshly recreated editor surface.
-  }, [props.poseOverrides, antialiasKey])
+  }, [effectivePoseOverrides, antialiasKey])
 
   // Selection helpers only: rebuild the outline boxes and let the
   // transform gizmo follow the (possibly new) primary/multi-selection.
