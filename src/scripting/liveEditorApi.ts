@@ -121,8 +121,20 @@ import type {
   SurfaceAnalysisColorRow,
   SurfaceAnalysisInspectionResult,
   SurfaceAnalysisMaterialBindingRow,
+  SurfaceAnalysisNormalEvidence,
+  SurfaceAnalysisSheetEvidence,
   SurfaceAnalysisSheetRow,
+  SurfaceAnalysisTexelStats,
 } from './editDsl'
+import {
+  SheetEvidenceCache,
+  cloneTexelStatistics,
+  expectedSheetDecodedBytes,
+  measureColorSheetEvidence,
+  measureNormalSheetEvidence,
+  type ColorSheetEvidenceData,
+  type NormalSheetEvidenceData,
+} from './sheetEvidence'
 import {
   EDIT_DSL_VERSION,
   FACE_INSPECTION_FIELDS,
@@ -160,6 +172,7 @@ import {
   MAX_MOTION_ANALYSIS_VERTEX_SAMPLES,
   MAX_SURFACE_ANALYSIS_TOP_ROWS,
   MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES,
+  MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   MAX_PREVIEW_BATCH_PARTS,
@@ -3348,19 +3361,29 @@ function compareSurfaceColor(left: Rgba, right: Rgba): number {
 }
 
 /**
- * Scoped surface summary (4m0.4): rest-pose world-area accounting shares
- * {@link measureWorldSurface} with render/review baselines. Base RGBA,
- * resolved solid colors, named bindings, appearance flags, mapped and
- * enabled-normal coverage, and deduplicated sheet dimensions are reported
+ * Scoped surface summary (4m0.4, extended by 4m0.5): rest-pose world-area
+ * accounting shares {@link measureWorldSurface} with render/review baselines.
+ * Base RGBA, resolved solid colors, named bindings, appearance flags, mapped
+ * and enabled-normal coverage, and deduplicated sheet dimensions are reported
  * separately; top lists are bounded and omitted counts stay exact. `sheets`
  * pages unique referenced textures by id with a revision-pinned cursor;
- * shared sheets count once. No texel bytes, PNG payloads or base64 are read
- * or returned. Read-only: never mutates session/document/selection/history.
+ * shared sheets count once. Opt-in `includeSheetEvidence` measures bounded
+ * color/normal digests and stored texel statistics for page rows (cache-only
+ * against immutable content + project generation; cleared on edits, undo,
+ * replacement and grant loss) with explicit partial/reason reporting. No
+ * texel bytes, PNG payloads or base64 are returned. Read-only: never mutates
+ * session/document/selection/history.
  */
 function inspectSurfaceAnalysis(
+  session: EditorSession,
   document: ProjectDocument,
   revision: number,
+  generationToken: string,
   query: Extract<SceneInspectionQuery, { kind: 'surface-analysis' }>,
+  execution: LiveEditorExecutionContext | undefined,
+  now: () => number,
+  getProjectGeneration: (() => number) | undefined,
+  evidenceCache: SheetEvidenceCache,
 ): SurfaceAnalysisInspectionResult {
   requireCursorRevision(query.cursor, revision)
   const scoped = resolveScopedParts(document, query)
@@ -3597,65 +3620,335 @@ function inspectSurfaceAnalysis(
   const topBindings = bindingRows.slice(0, MAX_SURFACE_ANALYSIS_TOP_ROWS)
   const omittedBindings = bindingRows.slice(MAX_SURFACE_ANALYSIS_TOP_ROWS)
 
-  const sheetRows: SurfaceAnalysisSheetRow[] = [...sheetMap.values()]
-    .sort((left, right) =>
+  interface SheetAccumulator {
+    texture: TextureRecord
+    faceCount: number
+    mappedFaceCount: number
+    mappedArea: number
+    normalMappedFaceCount: number
+    normalMappedArea: number
+  }
+  const sortedSheets: SheetAccumulator[] = [...sheetMap.values()].sort(
+    (left, right) =>
       left.texture.id < right.texture.id
         ? -1
         : left.texture.id > right.texture.id
           ? 1
           : 0,
-    )
-    .map((sheet) => {
-      const texture = sheet.texture
-      const layer = texture.normalMap
-      return {
-        textureId: texture.id,
-        ownerPartId: texture.ownerPartId,
-        width: texture.width,
-        height: texture.height,
-        kind: isImportedTexture(texture)
-          ? 'imported'
-          : isProjectAtlasTexture(texture)
-            ? 'atlas'
-            : 'legacy-slot',
-        faceCount: sheet.faceCount,
-        mappedFaceCount: sheet.mappedFaceCount,
-        mappedArea: roundSurfaceValue(sheet.mappedArea),
-        normalMappedFaceCount: sheet.normalMappedFaceCount,
-        normalMappedArea: roundSurfaceValue(sheet.normalMappedArea),
-        normalMap: layer === undefined
-          ? null
-          : {
-              kind: layer.kind,
-              enabled: layer.enabled,
-              strength: layer.strength,
-              width: layer.width,
-              height: layer.height,
-              effective: effectiveTextureNormalMap(texture) !== null,
-            },
-      }
-    })
+  )
+  const buildBaseRow = (sheet: SheetAccumulator): SurfaceAnalysisSheetRow => {
+    const texture = sheet.texture
+    const layer = texture.normalMap
+    return {
+      textureId: texture.id,
+      ownerPartId: texture.ownerPartId,
+      width: texture.width,
+      height: texture.height,
+      kind: isImportedTexture(texture)
+        ? 'imported'
+        : isProjectAtlasTexture(texture)
+          ? 'atlas'
+          : 'legacy-slot',
+      faceCount: sheet.faceCount,
+      mappedFaceCount: sheet.mappedFaceCount,
+      mappedArea: roundSurfaceValue(sheet.mappedArea),
+      normalMappedFaceCount: sheet.normalMappedFaceCount,
+      normalMappedArea: roundSurfaceValue(sheet.normalMappedArea),
+      normalMap: layer === undefined
+        ? null
+        : {
+            kind: layer.kind,
+            enabled: layer.enabled,
+            strength: layer.strength,
+            width: layer.width,
+            height: layer.height,
+            effective: effectiveTextureNormalMap(texture) !== null,
+          },
+    }
+  }
 
-  const offset = pageOffset(query.cursor, sheetRows.length)
+  const offset = pageOffset(query.cursor, sortedSheets.length)
   const sheets: SurfaceAnalysisSheetRow[] = []
   // Include the JSON array brackets and one comma per extra row so the
   // whole serialized `sheets` array stays within the byte budget.
   let pageBytes = 2
-  for (let index = offset; index < sheetRows.length; index += 1) {
-    if (sheets.length >= MAX_INSPECTION_PAGE_ROWS) break
-    const row = sheetRows[index]
-    const rowBytes =
-      utf8ByteLength(JSON.stringify(row)) + (sheets.length > 0 ? 1 : 0)
-    if (
-      sheets.length > 0
-      && pageBytes + rowBytes > MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES
-    ) {
-      break
+  let nextOffset = offset
+  let evidenceSummary: SurfaceAnalysisInspectionResult['sheetEvidence'] | null =
+    null
+
+  if (query.includeSheetEvidence !== true) {
+    for (let index = offset; index < sortedSheets.length; index += 1) {
+      if (sheets.length >= MAX_INSPECTION_PAGE_ROWS) break
+      const row = buildBaseRow(sortedSheets[index]!)
+      const rowBytes =
+        utf8ByteLength(JSON.stringify(row)) + (sheets.length > 0 ? 1 : 0)
+      if (
+        sheets.length > 0
+        && pageBytes + rowBytes > MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES
+      ) {
+        break
+      }
+      sheets.push(row)
+      pageBytes += rowBytes
+      nextOffset = index + 1
     }
-    sheets.push(row)
-    pageBytes += rowBytes
+  } else {
+    evidenceCache.prepare(generationToken, revision, document)
+    const capturedSessionGeneration = session.generation
+    const capturedProjectGeneration = getProjectGeneration?.()
+    const stale = (): boolean => {
+      if (
+        session.revision !== revision
+        || session.committedDocument !== document
+        || session.generation !== capturedSessionGeneration
+      ) {
+        return true
+      }
+      if (
+        capturedProjectGeneration !== undefined
+        && getProjectGeneration?.() !== capturedProjectGeneration
+      ) {
+        return true
+      }
+      return false
+    }
+    const failStale = (): never => {
+      evidenceCache.clear()
+      return failInspection(
+        'stale-revision',
+        'surface-analysis project revision, document or generation changed during sheet evidence measurement',
+      )
+    }
+    const cancelled = (): boolean => {
+      if (execution === undefined) return false
+      if (execution.signal?.aborted === true) return true
+      if (execution.isCurrent !== undefined && !execution.isCurrent()) return true
+      if (
+        execution.deadlineAt !== undefined
+        && now() >= execution.deadlineAt
+      ) {
+        return true
+      }
+      return false
+    }
+    const normalEvidenceOf = (
+      texture: TextureRecord,
+      data: NormalSheetEvidenceData | null,
+    ): SurfaceAnalysisNormalEvidence => {
+      const layer = texture.normalMap
+      return {
+        stored: layer !== undefined,
+        kind: layer?.kind ?? null,
+        enabled: layer?.enabled ?? false,
+        effective: effectiveTextureNormalMap(texture) !== null,
+        digest: data?.digest ?? null,
+        width: data?.width ?? null,
+        height: data?.height ?? null,
+        texels: data === null
+          ? null
+          : (cloneTexelStatistics(data.texels) as SurfaceAnalysisTexelStats),
+      }
+    }
+    const unmeasuredEvidence = (
+      texture: TextureRecord,
+      reason: NonNullable<SurfaceAnalysisSheetEvidence['reason']>,
+    ): SurfaceAnalysisSheetEvidence => ({
+      status: 'unmeasured',
+      reason,
+      cached: false,
+      color: null,
+      normal: normalEvidenceOf(texture, null),
+    })
+    let partialReason: NonNullable<
+      SurfaceAnalysisInspectionResult['sheetEvidence']
+    >['reason'] = null
+    const markPartial = (
+      reason: NonNullable<
+        SurfaceAnalysisInspectionResult['sheetEvidence']
+      >['reason'],
+    ): void => {
+      if (partialReason === null || reason === 'cancelled') {
+        partialReason = reason
+      }
+    }
+    let decodedBytes = 0
+    let decodedColorBytes = 0
+    let decodedNormalBytes = 0
+    let decodedSheetCount = 0
+    let cachedSheetCount = 0
+    let unmeasuredSheetCount = 0
+    let cancelledFlag = false
+    let budgetExhausted = false
+
+    for (let index = offset; index < sortedSheets.length; index += 1) {
+      if (sheets.length >= MAX_INSPECTION_PAGE_ROWS) break
+      const sheet = sortedSheets[index]!
+      const texture = sheet.texture
+      const layer = texture.normalMap
+      const baseRow = buildBaseRow(sheet)
+      if (stale()) failStale()
+      const pageBefore = {
+        decodedSheetCount,
+        cachedSheetCount,
+        unmeasuredSheetCount,
+        partialReason,
+        cancelledFlag,
+        budgetExhausted,
+      }
+      let evidence: SurfaceAnalysisSheetEvidence
+      if (cancelledFlag || budgetExhausted) {
+        evidence = unmeasuredEvidence(
+          texture,
+          cancelledFlag ? 'cancelled' : 'decode-budget',
+        )
+        unmeasuredSheetCount += 1
+      } else if (cancelled()) {
+        cancelledFlag = true
+        evidenceCache.clear()
+        markPartial('cancelled')
+        evidence = unmeasuredEvidence(texture, 'cancelled')
+        unmeasuredSheetCount += 1
+      } else {
+        if (stale()) failStale()
+        const colorKey = `color:${generationToken}:${evidenceCache.contentIdentity(texture.pixels)}:${texture.pixels.length}:${texture.width}x${texture.height}`
+        let colorData: ColorSheetEvidenceData | undefined =
+          evidenceCache.getColor(colorKey)
+        let normalData: NormalSheetEvidenceData | undefined
+        let normalKey: string | null = null
+        if (layer !== undefined) {
+          normalKey = `normal:${generationToken}:${evidenceCache.contentIdentity(layer.sourceBytes)}:${layer.sourceBytes.length}:${layer.kind}:${texture.width}x${texture.height}:${layer.width}x${layer.height}`
+          normalData = evidenceCache.getNormal(normalKey)
+        }
+        const colorHit = colorData !== undefined
+        const normalHit = layer === undefined || normalData !== undefined
+        const { colorBytes, normalBytes } = expectedSheetDecodedBytes(texture)
+        if (texture.pixels.length !== colorBytes) {
+          markPartial('decode-failed')
+          evidence = unmeasuredEvidence(texture, 'invalid-color-bytes')
+          unmeasuredSheetCount += 1
+        } else {
+          const neededBytes =
+            (colorHit ? 0 : colorBytes)
+            + (layer === undefined || normalHit ? 0 : normalBytes)
+          if (
+            decodedBytes + neededBytes
+            > MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES
+          ) {
+            budgetExhausted = true
+            markPartial('decode-budget')
+            evidence = unmeasuredEvidence(texture, 'decode-budget')
+            unmeasuredSheetCount += 1
+          } else {
+            let failure: SurfaceAnalysisSheetEvidence['reason'] = null
+            if (!colorHit) {
+              try {
+                colorData = measureColorSheetEvidence(
+                  texture.width,
+                  texture.height,
+                  texture.pixels,
+                )
+                evidenceCache.setColor(colorKey, colorData)
+              } catch {
+                failure = 'invalid-color-bytes'
+              }
+              decodedBytes += colorBytes
+              decodedColorBytes += colorBytes
+            }
+            if (failure === null && layer !== undefined && !normalHit) {
+              try {
+                normalData = measureNormalSheetEvidence(
+                  layer,
+                  texture.width,
+                  texture.height,
+                )
+                if (normalKey !== null) {
+                  evidenceCache.setNormal(normalKey, normalData)
+                }
+              } catch {
+                failure = 'normal-decode-failed'
+              }
+              decodedBytes += normalBytes
+              decodedNormalBytes += normalBytes
+            }
+            if (
+              failure !== null
+              || colorData === undefined
+              || (layer !== undefined && normalData === undefined)
+            ) {
+              const reason = failure ?? 'normal-decode-failed'
+              markPartial('decode-failed')
+              evidence = unmeasuredEvidence(texture, reason)
+              unmeasuredSheetCount += 1
+            } else {
+              evidence = {
+                status: 'measured',
+                reason: null,
+                cached: colorHit && normalHit,
+                color: {
+                  digest: colorData.digest,
+                  width: colorData.width,
+                  height: colorData.height,
+                  texels: cloneTexelStatistics(colorData.texels),
+                },
+                normal: normalEvidenceOf(texture, normalData ?? null),
+              }
+              if (colorHit && normalHit) cachedSheetCount += 1
+              else decodedSheetCount += 1
+            }
+          }
+        }
+      }
+      let row: SurfaceAnalysisSheetRow = { ...baseRow, evidence }
+      let rowBytes =
+        utf8ByteLength(JSON.stringify(row)) + (sheets.length > 0 ? 1 : 0)
+      if (
+        sheets.length > 0
+        && pageBytes + rowBytes > MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES
+      ) {
+        decodedSheetCount = pageBefore.decodedSheetCount
+        cachedSheetCount = pageBefore.cachedSheetCount
+        unmeasuredSheetCount = pageBefore.unmeasuredSheetCount
+        partialReason = pageBefore.partialReason
+        cancelledFlag = pageBefore.cancelledFlag
+        budgetExhausted = pageBefore.budgetExhausted
+        break
+      }
+      if (
+        sheets.length === 0
+        && pageBytes + rowBytes > MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES
+      ) {
+        markPartial('result-budget')
+        evidence = unmeasuredEvidence(texture, 'result-budget')
+        unmeasuredSheetCount += 1
+        row = { ...baseRow, evidence }
+        rowBytes =
+          utf8ByteLength(JSON.stringify(row)) + (sheets.length > 0 ? 1 : 0)
+      }
+      sheets.push(row)
+      pageBytes += rowBytes
+      nextOffset = index + 1
+    }
+    if (stale()) failStale()
+    evidenceSummary = {
+      status: partialReason === null ? 'complete' : 'partial',
+      partial: partialReason !== null,
+      reason: partialReason,
+      caps: {
+        decodedBytes: MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
+        pageBytes: MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES,
+        pageRows: MAX_INSPECTION_PAGE_ROWS,
+      },
+      work: {
+        decodedBytes,
+        colorBytes: decodedColorBytes,
+        normalBytes: decodedNormalBytes,
+        decodedSheetCount,
+        cachedSheetCount,
+        unmeasuredSheetCount,
+        cacheEntries: evidenceCache.size,
+      },
+    }
   }
-  const nextOffset = offset + sheets.length
 
   const denominator = roundSurfaceValue(totals.measuredArea)
   const mappedArea = roundSurfaceValue(totals.mappedArea)
@@ -3679,7 +3972,7 @@ function inspectSurfaceAnalysis(
     },
     partCount: scoped.length,
     faceCount: totals.faceCount,
-    sheetCount: sheetRows.length,
+    sheetCount: sortedSheets.length,
     baseColors: buildColorRanking(baseColorMap),
     solidColors: buildColorRanking(solidColorMap),
     materials: {
@@ -3736,7 +4029,8 @@ function inspectSurfaceAnalysis(
       },
     },
     sheets,
-    nextCursor: nextOffset < sheetRows.length
+    ...(evidenceSummary === null ? {} : { sheetEvidence: evidenceSummary }),
+    nextCursor: nextOffset < sortedSheets.length
       ? { revision, offset: nextOffset }
       : null,
   }
@@ -28794,6 +29088,11 @@ export function createLiveEditorApi(
     replacementCount: 0,
   }
 
+  // 4m0.5 sheet-evidence cache: digests/statistics only, keyed on project
+  // generation plus immutable buffer identity. Cleared on any published
+  // session change (edit, undo/redo, replacement) and on grant loss.
+  const sheetEvidenceCache = new SheetEvidenceCache()
+
   const resetJournalAt = (revision: number, document: ProjectDocument): void => {
     journal.entries = []
     journal.bytes = 0
@@ -28869,6 +29168,7 @@ export function createLiveEditorApi(
   if (typeof session.subscribe === 'function') {
     session.subscribe(() => {
       recordCommittedChange()
+      sheetEvidenceCache.clear()
     })
   }
 
@@ -29537,7 +29837,17 @@ export function createLiveEditorApi(
             options.getProjectGeneration,
           )
         case 'surface-analysis':
-          return inspectSurfaceAnalysis(document, revision, query)
+          return inspectSurfaceAnalysis(
+            session,
+            document,
+            revision,
+            currentGenerationToken(document),
+            query,
+            execution,
+            options.now ?? Date.now,
+            options.getProjectGeneration,
+            sheetEvidenceCache,
+          )
         case 'screen-layout':
           return inspectScreenLayout(document, revision, query)
         case 'materials':

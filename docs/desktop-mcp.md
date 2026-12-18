@@ -442,10 +442,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 373,265 | baseline |
-| compact | 57,435 | −315,830 bytes (−84.61%) |
+| full | 373,988 | baseline |
+| compact | 57,435 | −316,553 bytes (−84.64%) |
 
-The compact catalog artifact itself is 104,617 bytes vs 555,486 bytes for the
+The compact catalog artifact itself is 104,617 bytes vs 556,276 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2330,11 +2330,21 @@ denominators, unmapped solid/missing-texture/unmapped-paintable splits,
 degenerate/unmeasured face counts, and one bounded page of unique referenced
 sheet rows sorted by `textureId` (shared sheets count once; at most 64 rows /
 4000 UTF-8 bytes with a revision-pinned cursor). `sheetCount` and all
-aggregates cover the full scope on every page. No pixel arrays, PNG payloads
-or base64 are returned; sheet digests and texel statistics stay deferred to
-`lowpoly-modler-4m0.5`. Reads are committed and read-only, leaving revision,
-selection, history and dirty state unchanged. See
-[live-editor-api.md](./live-editor-api.md#surface-analysis).
+aggregates cover the full scope on every page.
+
+Setting `"includeSheetEvidence": true` opts into bounded per-sheet evidence:
+each paged row adds separate color and normal SHA-256 digests over canonical
+dimensions plus decoded bytes (normal PNG canonicalizes RGB/RGBA to opaque
+RGBA; height hashes decoded grayscale), stored vs effective normal
+enablement, and stored full-sheet texel counts/ranges/means; a top-level
+`sheetEvidence` reports caps/work/status/partial reason. Decoded work is
+capped at 4194304 bytes per request (partial results list per-row reasons),
+the immutable-content+generation cache is cleared after edits, undo,
+replacement and grant loss, and stale revision/generation or cancellation is
+explicit. Omitting the flag (or false) keeps the legacy response unchanged.
+No pixel arrays, PNG payloads or base64 are returned. Reads are committed and
+read-only, leaving revision, selection, history and dirty state unchanged.
+See [live-editor-api.md](./live-editor-api.md#surface-analysis).
 
 ```json
 { "query": { "kind": "keys", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e", "nodeId": "nereid" } }

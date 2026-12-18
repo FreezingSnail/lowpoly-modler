@@ -946,7 +946,8 @@
     "surface-analysis": {
       "query": {
         "kind": "surface-analysis",
-        "partId": "part-sign"
+        "partId": "part-sign",
+        "includeSheetEvidence": true
       },
       "result": {
         "kind": "surface-analysis",
@@ -1050,9 +1051,58 @@
             "mappedArea": 1,
             "normalMappedFaceCount": 0,
             "normalMappedArea": 0,
-            "normalMap": null
+            "normalMap": null,
+            "evidence": {
+              "status": "measured",
+              "reason": null,
+              "cached": false,
+              "color": {
+                "digest": "4503a8b6af7a6ca1a3cb562a591dd9a31021d60713707c90007073a5dae27333",
+                "width": 8,
+                "height": 8,
+                "texels": {
+                  "texelCount": 64,
+                  "channelCount": 4,
+                  "channelMin": [200, 200, 200, 200],
+                  "channelMax": [200, 200, 200, 200],
+                  "channelMean": [200, 200, 200, 200],
+                  "nonzeroTexelCount": 64,
+                  "fullAlphaTexelCount": 0,
+                  "transparentAlphaTexelCount": 0
+                }
+              },
+              "normal": {
+                "stored": false,
+                "kind": null,
+                "enabled": false,
+                "effective": false,
+                "digest": null,
+                "width": null,
+                "height": null,
+                "texels": null
+              }
+            }
           }
         ],
+        "sheetEvidence": {
+          "status": "complete",
+          "partial": false,
+          "reason": null,
+          "caps": {
+            "decodedBytes": 4194304,
+            "pageBytes": 4000,
+            "pageRows": 64
+          },
+          "work": {
+            "decodedBytes": 256,
+            "colorBytes": 256,
+            "normalBytes": 0,
+            "decodedSheetCount": 1,
+            "cachedSheetCount": 0,
+            "unmeasuredSheetCount": 0,
+            "cacheEntries": 1
+          }
+        },
         "nextCursor": null
       }
     },

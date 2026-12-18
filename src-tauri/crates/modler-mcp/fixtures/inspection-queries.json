@@ -960,7 +960,8 @@
       "name": "recipe-surface-analysis-example",
       "query": {
         "kind": "surface-analysis",
-        "partId": "part-sign"
+        "partId": "part-sign",
+        "includeSheetEvidence": true
       }
     },
     {
@@ -968,6 +969,7 @@
       "query": {
         "kind": "surface-analysis",
         "partId": "part-sign",
+        "includeSheetEvidence": true,
         "cursor": {
           "revision": 3,
           "offset": 64
@@ -2026,6 +2028,14 @@
       "query": {
         "kind": "surface-analysis",
         "cursor": { "revision": 3, "offset": 0 }
+      }
+    },
+    {
+      "name": "surface-analysis-sheet-evidence-not-boolean",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "surface-analysis",
+        "includeSheetEvidence": "yes"
       }
     }
   ]

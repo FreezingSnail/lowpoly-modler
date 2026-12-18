@@ -616,7 +616,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["kind"],
-            "description": "Scoped surface summary for one part, a group's direct-child parts (includeDescendants:true folds descendant subgroups) or the whole scene, using the same scope rules as parts/faces. Reports rest-pose world-space face areas, deterministic top base RGBA and resolved solid colors (max 32 rows each, exact omitted counts), named/dangling material bindings, resolved appearance flags (unlit, emissive, transparency, alphaMode counts, two-sided), mapped and enabled-normal-map area fractions with explicit measured-area denominators, unmapped solid/missing/unmapped-paintable splits, and unique referenced sheet rows sorted by textureId (shared sheets count once). `sheets` pages at most 64 rows and 4000 UTF-8 bytes with a revision-pinned cursor; no texel bytes, PNG payloads or base64 are read or returned. Read-only: never changes revision, selection, history or dirty state. Sheet digests/texel statistics are deferred to lowpoly-modler-4m0.5.",
+            "description": "Scoped surface summary for one part, a group's direct-child parts (includeDescendants:true folds descendant subgroups) or the whole scene, using the same scope rules as parts/faces. Reports rest-pose world-space face areas, deterministic top base RGBA and resolved solid colors (max 32 rows each, exact omitted counts), named/dangling material bindings, resolved appearance flags (unlit, emissive, transparency, alphaMode counts, two-sided), mapped and enabled-normal-map area fractions with explicit measured-area denominators, unmapped solid/missing/unmapped-paintable splits, and unique referenced sheet rows sorted by textureId (shared sheets count once). `sheets` pages at most 64 rows and 4000 UTF-8 bytes with a revision-pinned cursor. Optional includeSheetEvidence:true (4m0.5) adds bounded per-sheet color digest (canonical dimensions + decoded RGBA), normal digest (canonical dimensions + decoded normal/height bytes), stored vs effective normal enablement, stored full-sheet texel counts/ranges, and a top-level sheetEvidence caps/work/partial summary; decoded pixel work is capped at 4194304 bytes per request, cached only against immutable content + project generation and cleared on edits/undo/replacement/grant loss; results contain no texel bytes, PNG payloads or base64, and omitted keeps the legacy response unchanged. Read-only: never changes revision, selection, history or dirty state.",
             "properties": {
               "kind": { "const": "surface-analysis" },
               "groupId": { "$ref": "#/$defs/referenceId" },
@@ -624,6 +624,10 @@
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
+              },
+              "includeSheetEvidence": {
+                "type": "boolean",
+                "description": "Opt into bounded per-sheet color/normal digests, enablement and stored texel statistics on paged sheets rows plus sheetEvidence caps/work/partial; omitted or false keeps the legacy response unchanged."
               },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }

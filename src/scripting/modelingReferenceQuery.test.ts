@@ -320,6 +320,7 @@ describe('published inspection query recipes', () => {
     expect(examples['surface-analysis'].query).toMatchObject({
       kind: 'surface-analysis',
       partId: 'part-sign',
+      includeSheetEvidence: true,
     })
     expect(examples['surface-analysis'].result).toMatchObject({
       kind: 'surface-analysis',
@@ -330,6 +331,13 @@ describe('published inspection query recipes', () => {
         unit: 'square-meters',
         measuredArea: 1,
         mapped: { faceCount: 1, area: 1, fraction: 1, denominator: 1 },
+      },
+      sheetEvidence: {
+        status: 'complete',
+        partial: false,
+        reason: null,
+        caps: { decodedBytes: 4194304, pageBytes: 4000, pageRows: 64 },
+        work: { decodedBytes: 256, colorBytes: 256, normalBytes: 0 },
       },
     })
   })
@@ -447,7 +455,22 @@ describe('published inspection query recipes', () => {
         measuredArea: number
         mapped: { faceCount: number; area: number; fraction: number; denominator: number }
       }
-      sheets: Array<{ textureId: string; normalMap: unknown }>
+      sheets: Array<{
+        textureId: string
+        normalMap: unknown
+        evidence?: {
+          status: string
+          color: { digest: string; texels: { texelCount: number } }
+          normal: { stored: boolean; digest: string | null }
+        }
+      }>
+      sheetEvidence: {
+        status: string
+        partial: boolean
+        reason: string | null
+        caps: { decodedBytes: number; pageBytes: number; pageRows: number }
+        work: { decodedBytes: number; colorBytes: number; normalBytes: number }
+      }
       nextCursor: unknown
     }
     expect(surface.kind).toBe('surface-analysis')
@@ -467,8 +490,31 @@ describe('published inspection query recipes', () => {
       mapped: { faceCount: 1, area: 1, fraction: 1, denominator: 1 },
     })
     expect(surface.sheets).toEqual([
-      expect.objectContaining({ textureId: 'texture-main', normalMap: null }),
+      expect.objectContaining({
+        textureId: 'texture-main',
+        normalMap: null,
+        evidence: expect.objectContaining({
+          status: 'measured',
+          color: expect.objectContaining({
+            digest:
+              '4503a8b6af7a6ca1a3cb562a591dd9a31021d60713707c90007073a5dae27333',
+            texels: expect.objectContaining({ texelCount: 64 }),
+          }),
+          normal: expect.objectContaining({
+            stored: false,
+            enabled: false,
+            effective: false,
+            digest: null,
+          }),
+        }),
+      }),
     ])
+    expect(surface.sheetEvidence).toMatchObject({
+      status: 'complete',
+      partial: false,
+      reason: null,
+      caps: { decodedBytes: 4194304, pageBytes: 4000, pageRows: 64 },
+    })
     expect(surface.nextCursor).toBeNull()
   })
 

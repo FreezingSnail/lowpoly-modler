@@ -735,6 +735,16 @@ export const MAX_SURFACE_ANALYSIS_TOP_ROWS = 32
 export const MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES = 4000
 
 /**
+ * Decoded-pixel work budget for opt-in `includeSheetEvidence` measurement in
+ * one `surface-analysis` request (4m0.5). Color RGBA bytes and decoded normal
+ * layer bytes (PNG canonical RGBA or height grayscale) are summed across
+ * sheets actually measured on the requested page; a sheet that would exceed
+ * the remaining budget is left unmeasured with explicit partial reason rather
+ * than silently skipped. Cached evidence requires no new decode work.
+ */
+export const MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES = 4 * 1024 * 1024
+
+/**
  * UTF-8 byte budget for the `groups` array of one summary page. The page
  * also carries totals and a cursor, so this stays below 5,000 bytes of
  * structured JSON for any page whose rows are each within budget.
@@ -5584,17 +5594,18 @@ export interface ScreenLayoutInspectionQuery {
 }
 
 /**
- * Scoped surface summary (4m0.4): one part, one group's direct-child parts
- * (or descendant subtree) or the whole scene, using the same scope rules as
- * `parts`/`faces`. Measures rest-pose world-space face areas, base RGBA and
- * resolved solid color rankings, material identity bindings, appearance
- * flags, mapped and enabled-normal-map coverage, and deduplicated referenced
- * sheet dimensions. Top color/binding lists are capped at 32 rows with
- * omitted counts; `sheets` pages unique referenced sheets by id (shared
- * sheets count once) with a revision-pinned cursor. Does not read texels or
- * return any pixel/PNG/base64 payload; sheet digests and texel evidence are
- * deferred to 4m0.5. Read-only: never changes revision, selection, history
- * or dirty state.
+ * Scoped surface summary (4m0.4, extended by 4m0.5): one part, one group's
+ * direct-child parts (or descendant subtree) or the whole scene, using the
+ * same scope rules as `parts`/`faces`. Measures rest-pose world-space face
+ * areas, base RGBA and resolved solid color rankings, material identity
+ * bindings, appearance flags, mapped and enabled-normal-map coverage, and
+ * deduplicated referenced sheet dimensions. Top color/binding lists are
+ * capped at 32 rows with omitted counts; `sheets` pages unique referenced
+ * sheets by id (shared sheets count once) with a revision-pinned cursor.
+ * Opt-in `includeSheetEvidence` adds bounded per-sheet color/normal digests,
+ * enablement and stored texel statistics; omitted keeps the 4m0.4 response
+ * byte-identical. No pixel/PNG/base64 payloads are ever returned. Read-only:
+ * never changes revision, selection, history or dirty state.
  */
 export interface SurfaceAnalysisInspectionQuery {
   kind: 'surface-analysis'
@@ -5604,6 +5615,12 @@ export interface SurfaceAnalysisInspectionQuery {
   partId?: string
   /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
   includeDescendants?: boolean
+  /**
+   * Opt into bounded per-sheet evidence on paged `sheets` rows plus the
+   * top-level `sheetEvidence` summary (4m0.5). Omitted or false keeps the
+   * legacy 4m0.4 response unchanged.
+   */
+  includeSheetEvidence?: boolean
   /** Pages unique referenced sheet rows; pinned to revision. */
   cursor?: SceneInspectionCursor
 }
@@ -7823,6 +7840,94 @@ export interface SurfaceAnalysisNormalLayer {
   effective: boolean
 }
 
+/** Exact counts and byte ranges over one decoded sheet (no raw texels). */
+export interface SurfaceAnalysisTexelStats {
+  texelCount: number
+  channelCount: number
+  channelMin: number[]
+  channelMax: number[]
+  /// Per-channel arithmetic mean of stored byte values, rounded to 1e-6.
+  channelMean: number[]
+  /** Texels with at least one nonzero channel. */
+  nonzeroTexelCount: number
+  /** Alpha == 255 texel count for 4-channel data; null otherwise. */
+  fullAlphaTexelCount: number | null
+  /** Alpha == 0 texel count for 4-channel data; null otherwise. */
+  transparentAlphaTexelCount: number | null
+}
+
+/** Decoded color fingerprint (canonical dimensions + RGBA bytes). */
+export interface SurfaceAnalysisColorEvidence {
+  /** Lowercase hex SHA-256 over canonical dimensions and decoded RGBA bytes. */
+  digest: string
+  width: number
+  height: number
+  texels: SurfaceAnalysisTexelStats
+}
+
+/** Stored normal-layer enablement and decoded fingerprint; no raw payload. */
+export interface SurfaceAnalysisNormalEvidence {
+  /** True when the texture stores a normal/height layer. */
+  stored: boolean
+  kind: 'png' | 'height' | null
+  /** Stored enabled flag (before strength evaluation). */
+  enabled: boolean
+  /** True only when stored, enabled and strength > 0. */
+  effective: boolean
+  /** Lowercase hex SHA-256 over canonical dimensions and decoded normal bytes; null when unmeasured/absent. */
+  digest: string | null
+  width: number | null
+  height: number | null
+  texels: SurfaceAnalysisTexelStats | null
+}
+
+/** One row's opt-in sheet evidence; digests/statistics cover stored full-sheet data. */
+export interface SurfaceAnalysisSheetEvidence {
+  status: 'measured' | 'unmeasured'
+  reason:
+    | null
+    | 'decode-budget'
+    | 'cancelled'
+    | 'result-budget'
+    | 'normal-decode-failed'
+    | 'invalid-color-bytes'
+  /** True when both color and normal evidence were served from the content cache. */
+  cached: boolean
+  color: SurfaceAnalysisColorEvidence | null
+  normal: SurfaceAnalysisNormalEvidence
+}
+
+/** Bounded work/caps summary for one opt-in sheet-evidence page. */
+export interface SurfaceAnalysisSheetEvidenceSummary {
+  status: 'complete' | 'partial'
+  partial: boolean
+  reason:
+    | null
+    | 'decode-budget'
+    | 'decode-failed'
+    | 'result-budget'
+    | 'cancelled'
+  caps: {
+    decodedBytes: number
+    pageBytes: number
+    pageRows: number
+  }
+  work: {
+    /** Decoded color + normal bytes measured during this request (cache misses). */
+    decodedBytes: number
+    colorBytes: number
+    normalBytes: number
+    /** Rows where at least one component required a new decode. */
+    decodedSheetCount: number
+    /** Rows fully satisfied from the immutable-content cache. */
+    cachedSheetCount: number
+    /** Page rows whose evidence could not be measured (budget/cancel/error). */
+    unmeasuredSheetCount: number
+    /** Current bounded cache component entry count after this request. */
+    cacheEntries: number
+  }
+}
+
 /** One unique referenced sheet row (deduplicated by texture id). */
 export interface SurfaceAnalysisSheetRow {
   textureId: string
@@ -7840,6 +7945,8 @@ export interface SurfaceAnalysisSheetRow {
   normalMappedArea: number
   /** Stored normal-layer metadata without bytes/PNG payloads; null when absent. */
   normalMap: SurfaceAnalysisNormalLayer | null
+  /** Present only when the query sets includeSheetEvidence:true. */
+  evidence?: SurfaceAnalysisSheetEvidence
 }
 
 /** World-space coverage totals and mapped-area denominators. */
@@ -7883,7 +7990,7 @@ export interface SurfaceAnalysisCoverage {
   }
 }
 
-/** Result of a surface-analysis inspection query (4m0.4). */
+/** Result of a surface-analysis inspection query (4m0.4, extended by 4m0.5). */
 export interface SurfaceAnalysisInspectionResult {
   kind: 'surface-analysis'
   revision: ProjectRevision
@@ -7905,6 +8012,8 @@ export interface SurfaceAnalysisInspectionResult {
   coverage: SurfaceAnalysisCoverage
   /** One page of unique referenced sheet rows sorted by textureId ascending. */
   sheets: SurfaceAnalysisSheetRow[]
+  /** Present only when the query sets includeSheetEvidence:true. */
+  sheetEvidence?: SurfaceAnalysisSheetEvidenceSummary
   nextCursor: SceneInspectionCursor | null
 }
 
@@ -24776,7 +24885,19 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'surface-analysis': {
-      validateScopedInspectionQuery(value, null, issues)
+      validateScopedInspectionQuery(value, null, issues, ['includeSheetEvidence'])
+      if (
+        'includeSheetEvidence' in value
+        && typeof value.includeSheetEvidence !== 'boolean'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'includeSheetEvidence',
+            'includeSheetEvidence',
+            'expected a boolean',
+          ),
+        )
+      }
       return issues
     }
     case 'motion-analysis': {
@@ -26251,7 +26372,14 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   'part-topology': ['kind', 'partId', 'element', 'cursor'],
   parts: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
   faces: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
-  'surface-analysis': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
+  'surface-analysis': [
+    'kind',
+    'groupId',
+    'partId',
+    'includeDescendants',
+    'includeSheetEvidence',
+    'cursor',
+  ],
   changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
   geometry: [
     'kind',

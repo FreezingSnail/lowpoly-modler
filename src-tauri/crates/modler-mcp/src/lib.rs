@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 373_265;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 373_988;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3314,8 +3314,8 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "surface-analysis",
-        phrases: &["surface analysis", "paint coverage", "material bindings", "normal map coverage", "color palette summary", "unmapped solids", "shared sheets"],
-        keywords: &["surface", "analysis", "paint", "color", "material", "normal", "map", "coverage", "sheet", "unmapped", "degenerate", "appearance"],
+        phrases: &["surface analysis", "paint coverage", "material bindings", "normal map coverage", "color palette summary", "unmapped solids", "shared sheets", "sheet digest", "texel statistics", "texture fingerprint"],
+        keywords: &["surface", "analysis", "paint", "color", "material", "normal", "map", "coverage", "sheet", "unmapped", "degenerate", "appearance", "digest", "texel", "fingerprint", "stats"],
     },
     ReferenceQueryIntent {
         kind: "cameras",
@@ -5230,6 +5230,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "appearance",
             "coverage",
             "sheets",
+            "sheetEvidence",
             "nextCursor",
         ],
         "cameras" => vec!["kind", "revision", "items", "nextCursor"],
@@ -5644,12 +5645,14 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         },
         "surface-analysis" => ReferenceQueryMeta {
             title: "Summarize scoped paint, materials and normal-map coverage",
-            units: "Area values and denominators are square meters; colors are sRGB RGBA bytes 0..255; counts are integers; sheet width/height are pixels.",
-            scope: "Scoped like parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts (includeDescendants:true folds descendant subgroups). Measures rest-pose world-space face areas with the shared render/review surface accounting. Separates stored face baseColor rankings (baseColors), resolved solid-color rankings over stored-solid faces after named-material override (solidColors), named/dangling material bindings (materials), resolved appearance flags (appearance: unlit, emissive, transparency, alphaMode counts, two-sided), mapped and enabled-normal-map coverage with explicit measured-area denominators, unmapped solid/missing-texture/unmapped-paintable splits, and unique referenced sheets sorted by textureId (shared sheets count once). Top color and binding lists return at most 32 rows with exact omitted counts; `sheets` pages at most 64 rows and 4000 UTF-8 bytes. No texel bytes, PNG payloads or base64 are read or returned; sheet digests and texel statistics are deferred to 4m0.5.",
-            continuation: "Reuse nextCursor verbatim as cursor with the same scope until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 sheet rows and 4000 UTF-8 bytes; partCount, faceCount, sheetCount, rankings, bindings, appearance and coverage cover the full scope on every page.",
+            units: "Area values and denominators are square meters; colors are sRGB RGBA bytes 0..255; counts are integers; sheet width/height are pixels. Opt-in evidence digests are lowercase hex SHA-256 over canonical dimensions plus decoded bytes (color: decoded RGBA; normal PNG: canonical opaque RGBA; normal height: decoded grayscale); texel statistics report exact counts and per-channel byte min/max/mean 0..255.",
+            scope: "Scoped like parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts (includeDescendants:true folds descendant subgroups). Measures rest-pose world-space face areas with the shared render/review surface accounting. Separates stored face baseColor rankings (baseColors), resolved solid-color rankings over stored-solid faces after named-material override (solidColors), named/dangling material bindings (materials), resolved appearance flags (appearance: unlit, emissive, transparency, alphaMode counts, two-sided), mapped and enabled-normal-map coverage with explicit measured-area denominators, unmapped solid/missing-texture/unmapped-paintable splits, and unique referenced sheets sorted by textureId (shared sheets count once). Top color and binding lists return at most 32 rows with exact omitted counts; `sheets` pages at most 64 rows and 4000 UTF-8 bytes. Optional includeSheetEvidence:true adds paged per-row color/normal digests, stored vs effective normal enablement and stored full-sheet texel statistics plus top-level sheetEvidence caps/work/status/partial reason; visible mapped coverage stays distinct from stored sheet contents. Omitted or false keeps the legacy response unchanged. No raw texel bytes, PNG payloads or base64 are read into results; the cache holds digests/statistics only.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 sheet rows and 4000 UTF-8 bytes; partCount, faceCount, sheetCount, rankings, bindings, appearance and coverage cover the full scope on every page. Opt-in evidence measures page rows only within a 4194304 decoded-byte budget (color RGBA + decoded normal bytes); budget, decode failure, result-size or cancellation stops deterministically with status partial, partial:true, reason (decode-budget, decode-failed, result-budget or cancelled) and per-row unmeasured reason. Stale revision/document/generation rejects stale-revision. Evidence cache is keyed on immutable content + project generation, bounded, and cleared after edits, undo, project replacement and grant loss.",
             notes: &[
                 "Read-only; never changes revision, selection, history or dirty state. Degenerate measured faces (zero world area) count in degenerateFaceCount; unmeasured faces (missing vertices or fewer than three corners) are excluded from area denominators and counted in unmeasuredFaceCount.",
                 "Transparent faces use resolved alphaMode MASK/BLEND or unspecified legacy alpha below 255; explicit OPAQUE stays opaque. Emissive counts resolve a non-black triple; two-sided uses material doubleSided when explicit, else the face/legacy rule. Mapped texture alpha pixels are never read.",
+                "Color and normal digests are independent: a one-pixel color repaint changes only the color digest; a normal-only edit changes only the normal digest; enablement/strength changes keep the stored-data digest stable while reporting stored enabled and effective flags. Equal decoded images with different source encodings/hashes yield equal digests. Height-layer digests cover decoded grayscale bytes, not derived tangent normals.",
+                "Evidence never returns pixels, PNG bytes, base64 or binary values; digests and statistics cover the full stored sheet, not only mapped UV regions. Duplicate consumers and shared sheets count once; unmeasured rows never imply unchanged contents.",
             ],
             paginated: true,
             projection: None,

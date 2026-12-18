@@ -70,7 +70,7 @@ objects are:
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'motion-analysis', clipId: string, targetIds: string[], relativeTo?: string, frameRange: { start: number, end: number, step: number } }
-{ kind: 'surface-analysis', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
+{ kind: 'surface-analysis', groupId?: string, partId?: string, includeDescendants?: boolean, includeSheetEvidence?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
@@ -996,7 +996,9 @@ reject (`invalid-arguments`, `unknown-part`, `unknown-group`,
 The result is
 `{ kind: 'surface-analysis', revision, scope, units, partCount, faceCount,
 sheetCount, baseColors, solidColors, materials, appearance, coverage, sheets,
-nextCursor }`.
+sheetEvidence?, nextCursor }`. `sheetEvidence` and each row's optional
+`evidence` appear only when `includeSheetEvidence: true`; omitted or false
+keeps the 4m0.4 response unchanged.
 
 World-space area accounting is shared with render/review baselines
 (`src/scripting/worldSurfaceArea.ts`, factored from `sceneRender.ts`):
@@ -1054,16 +1056,60 @@ separate responsibility.
   effective }`. Shared sheets referenced by multiple scoped parts count once
   (one row with summed face/area coverage). Reuse `nextCursor` verbatim with
   the same scope; cursors are revision-pinned.
+- `includeSheetEvidence: true` (4m0.5) adds `evidence` to each returned sheet
+  row and a top-level `sheetEvidence` summary. Each row `evidence` is
+  `{ status: 'measured' | 'unmeasured', reason, cached, color, normal }`:
+  - `color` is `{ digest, width, height, texels }` over canonical
+    `surface-sheet-color:v1\0<width>x<height>\0` bytes followed by the decoded
+    stored RGBA bytes (`texture.pixels`). The digest is lowercase hex SHA-256;
+    raw bytes never leave the measurement.
+  - `normal` reports enablement as `{ stored, kind, enabled, effective }`
+    (`enabled` is the stored flag; `effective` requires stored, enabled and
+    `strength > 0`) plus `digest`, `width`, `height` and `texels` over
+    canonical `surface-sheet-normal:v1\0<width>x<height>\0` bytes followed by
+    decoded stored normal bytes. PNG normal layers decode through the shared
+    normal-map decoder (RGB/RGBA canonicalized to opaque RGBA), so equal
+    decoded images with different source encodings/hashes yield equal
+    digests; height layers hash decoded single-channel grayscale bytes (not
+    derived normals). Enablement/strength changes keep the stored-data digest
+    and statistics stable. Color-only edits change only the color digest;
+    normal-only edits change only the normal digest.
+  - `texels` reports exact stored full-sheet statistics:
+    `{ texelCount, channelCount, channelMin, channelMax, channelMean,
+    nonzeroTexelCount, fullAlphaTexelCount, transparentAlphaTexelCount }`.
+    Min/max/mean are per-channel byte ranges 0..255 (mean rounded to 1e-6);
+    alpha counts are present for 4-channel data and `null` otherwise. These
+    statistics cover the whole stored sheet and stay distinct from mapped
+    face coverage and UV regions.
+  - `unmeasured` rows carry `reason` (`decode-budget`, `cancelled`,
+    `result-budget`, `normal-decode-failed` or `invalid-color-bytes`) and
+    null digest/texel fields; they never imply unchanged contents.
+- `sheetEvidence` is `{ status: 'complete' | 'partial', partial, reason,
+  caps: { decodedBytes, pageBytes, pageRows }, work: { decodedBytes,
+  colorBytes, normalBytes, decodedSheetCount, cachedSheetCount,
+  unmeasuredSheetCount, cacheEntries } }`. Decoded color + normal work on one
+  request is capped at `MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES = 4194304`
+  bytes; pages still hold at most 64 rows / 4000 UTF-8 bytes. A budget,
+  decode failure, result-size fallback or cancellation stops deterministically
+  with `status: 'partial'`, `partial: true` and `reason` (`decode-budget`,
+  `decode-failed`, `result-budget` or `cancelled`). Values are measured only
+  for the returned page; rows already decoded in the same project generation
+  are reused from a bounded cache keyed on immutable content identity +
+  generation, storing only digests/statistics. The cache is cleared after
+  edits, undo/redo, project replacement and grant loss, and cooperative
+  execution cancellation/grant loss/stale revision/document/generation follow
+  the shared `inspectDetails` execution binding (`stale-revision` rejects).
 
 No pixel arrays, PNG bytes, base64 or texture contents are read into or
-returned by the result; sheet digests and stored texel statistics are
-deferred to `lowpoly-modler-4m0.5` and can extend paged sheet rows without
-changing this contract. The query is read-only: it never mutates the
+returned by the result. The query is read-only: it never mutates the
 committed document, revision, selection, playhead, undo/redo history or dirty
 state. Limits: rest-pose world areas only (no animation-scaled sampling),
 transparency/emissive flags reflect stored attributes rather than sampled
-texels, and unbounded distinct colors or materials are summarized by exact
-omitted counts rather than full lists.
+texels, unbounded distinct colors or materials are summarized by exact
+omitted counts rather than full lists, and evidence statistics cover stored
+sheets rather than only visible UV-mapped regions. Digest inputs are
+documented canonical byte layouts (not loaded PNG file bytes), and height
+digests cover stored grayscale heights rather than derived tangent normals.
 
 ### face-paint
 

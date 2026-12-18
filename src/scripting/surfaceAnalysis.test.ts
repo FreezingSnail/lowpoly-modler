@@ -4,6 +4,8 @@
  * enabled-normal coverage, unique shared sheets, bounds/paging and read-only
  * validation. Also compares coverage totals with render/review baselines.
  */
+import { createHash } from 'node:crypto'
+import { encode as encodePng } from 'fast-png'
 import { describe, expect, it, vi } from 'vitest'
 import {
   PNG_SIGNATURE,
@@ -27,6 +29,7 @@ import { EditorSession } from '../editor/session'
 import { collectBaselineMetrics } from './sceneRender'
 import {
   InspectionError,
+  MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
   MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES,
   MAX_SURFACE_ANALYSIS_TOP_ROWS,
   validateInspectionQuery,
@@ -151,6 +154,7 @@ function makeTexture(
     height?: number
     normalMap?: TextureNormalMap
     fill?: number
+    pixels?: Uint8Array
   } = {},
 ): TextureRecord {
   const width = options.width ?? 4
@@ -160,10 +164,81 @@ function makeTexture(
     ownerPartId: options.ownerPartId ?? 'p1',
     width,
     height,
-    pixels: new Uint8Array(width * height * 4).fill(options.fill ?? 7),
+    pixels:
+      options.pixels
+      ?? new Uint8Array(width * height * 4).fill(options.fill ?? 7),
     ...(options.normalMap === undefined ? {} : { normalMap: options.normalMap }),
   }
 }
+
+function uniformPixels(
+  width: number,
+  height: number,
+  rgba: readonly [number, number, number, number],
+): Uint8Array {
+  const pixels = new Uint8Array(width * height * 4)
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    pixels[offset] = rgba[0]
+    pixels[offset + 1] = rgba[1]
+    pixels[offset + 2] = rgba[2]
+    pixels[offset + 3] = rgba[3]
+  }
+  return pixels
+}
+
+function normalPngBytes(
+  width: number,
+  height: number,
+  rgba: ReadonlyArray<readonly number[]>,
+  channels: 3 | 4 = 3,
+): Uint8Array {
+  const data = new Uint8Array(width * height * channels)
+  for (let texel = 0; texel < width * height; texel += 1) {
+    const pixel = rgba[texel]!
+    for (let channel = 0; channel < channels; channel += 1) {
+      data[texel * channels + channel] = pixel[channel]!
+    }
+  }
+  return encodePng({ width, height, data, channels, depth: 8 })
+}
+
+function pngNormalLayer(
+  bytes: Uint8Array,
+  width: number,
+  height: number,
+  options: Partial<Pick<TextureNormalMap, 'kind' | 'enabled' | 'strength'>> = {},
+): TextureNormalMap {
+  return {
+    kind: options.kind ?? 'png',
+    enabled: options.enabled ?? true,
+    strength: options.strength ?? 1,
+    sourceBytes: bytes,
+    width,
+    height,
+  }
+}
+
+function expectedSheetDigest(
+  domain: 'color' | 'normal',
+  width: number,
+  height: number,
+  bytes: Uint8Array,
+): string {
+  return createHash('sha256')
+    .update(Buffer.from(`surface-sheet-${domain}:v1\0${width}x${height}\0`, 'utf8'))
+    .update(Buffer.from(bytes))
+    .digest('hex')
+}
+
+function rgbaTexels(rgba: readonly [number, number, number, number][]): Uint8Array {
+  const bytes = new Uint8Array(rgba.length * 4)
+  rgba.forEach((pixel, index) => {
+    bytes.set(pixel, index * 4)
+  })
+  return bytes
+}
+
+
 
 function material(
   id: string,
@@ -174,11 +249,20 @@ function material(
   return { id, name, color: [...color] as Rgba, ...extra }
 }
 
-function setup(document: ProjectDocument) {
+function setup(
+  document: ProjectDocument,
+  options: { getProjectGeneration?: () => number } = {},
+) {
   const session = new EditorSession(document)
   const selection = { partIds: ['p1'], groupIds: [], faceIds: [] }
   const getSelection = vi.fn(() => selection)
-  const api = createLiveEditorApi({ session, getSelection })
+  const api = createLiveEditorApi({
+    session,
+    getSelection,
+    ...(options.getProjectGeneration === undefined
+      ? {}
+      : { getProjectGeneration: options.getProjectGeneration }),
+  })
   return { session, api, getSelection, selection }
 }
 
@@ -188,13 +272,15 @@ function analyze(
     groupId?: string
     partId?: string
     includeDescendants?: boolean
+    includeSheetEvidence?: boolean
     cursor?: { revision: number; offset: number }
   } = {},
+  execution?: Parameters<LiveEditorApi['inspectDetails']>[1],
 ): SurfaceAnalysisInspectionResult {
   return api.inspectDetails({
     kind: 'surface-analysis',
     ...scope,
-  }) as SurfaceAnalysisInspectionResult
+  }, execution) as SurfaceAnalysisInspectionResult
 }
 
 function collectForbiddenKeys(
@@ -941,5 +1027,899 @@ describe('surface-analysis bounds and paging', () => {
         }),
       ),
     ).toBe('invalid-arguments')
+  })
+})
+
+describe('surface-analysis sheet evidence (4m0.5)', () => {
+  it('accepts opt-in validation and keeps omitted/false responses legacy-identical', () => {
+    const document = createProject({
+      id: 'p-evidence-legacy',
+      name: 'Evidence legacy',
+      parts: [
+        makePart('p1', [mappedFace('p1', 'f1', 'sheet', [1, 2, 3, 255])]),
+      ],
+      textures: [makeTexture('sheet', { ownerPartId: 'p1' })],
+    })
+    const { api, session } = setup(document)
+    const legacy = analyze(api)
+    expect(Object.keys(legacy)).not.toContain('sheetEvidence')
+    expect(legacy.sheets).toHaveLength(1)
+    expect(legacy.sheets[0]).not.toHaveProperty('evidence')
+    const explicitFalse = analyze(api, { includeSheetEvidence: false })
+    expect(explicitFalse).toEqual(legacy)
+    expect(JSON.stringify(explicitFalse)).toBe(JSON.stringify(legacy))
+
+    expect(validateInspectionQuery({
+      kind: 'surface-analysis',
+      includeSheetEvidence: true,
+    })).toEqual([])
+    expect(validateInspectionQuery({
+      kind: 'surface-analysis',
+      includeSheetEvidence: 'yes',
+    })).not.toEqual([])
+    expect(errorCode(() =>
+      analyze(api, { includeSheetEvidence: 'yes' as unknown as boolean }),
+    )).toBe('invalid-arguments')
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('measures uniform and partially filled UV sheets with canonical digests and stored full-sheet statistics', () => {
+    const uniformSheetPixels = uniformPixels(4, 4, [12, 34, 56, 255])
+    const partialPixels = new Uint8Array(4 * 4 * 4)
+    for (let y = 0; y < 4; y += 1) {
+      for (let x = 0; x < 4; x += 1) {
+        const offset = (y * 4 + x) * 4
+        if (x < 2) {
+          partialPixels.set([255, 0, 0, 255], offset)
+        } else {
+          partialPixels.set([0, 0, 255, 0], offset)
+        }
+      }
+    }
+    const uniformNormalPixels: Array<[number, number, number, number]> =
+      Array.from({ length: 16 }, () => [128, 128, 255, 255])
+    const uniformNormalBytes = normalPngBytes(
+      4,
+      4,
+      Array.from({ length: 16 }, () => [128, 128, 255, 255]),
+      3,
+    )
+    const document = createProject({
+      id: 'p-evidence-stats',
+      name: 'Evidence stats',
+      parts: [
+        makePart('p1', [
+          mappedFace('p1', 'f-uniform', 'uniform-sheet', [1, 2, 3, 255]),
+          mappedFace('p1', 'f-partial', 'partial-sheet', [1, 2, 3, 255], {
+            uvs: [
+              { u: 0, v: 0 },
+              { u: 0.5, v: 0 },
+              { u: 0.5, v: 1 },
+              { u: 0, v: 1 },
+            ],
+          }),
+        ]),
+      ],
+      textures: [
+        makeTexture('uniform-sheet', {
+          ownerPartId: 'p1',
+          width: 4,
+          height: 4,
+          pixels: uniformSheetPixels,
+          normalMap: pngNormalLayer(uniformNormalBytes, 4, 4),
+        }),
+        makeTexture('partial-sheet', {
+          ownerPartId: 'p1',
+          width: 4,
+          height: 4,
+          pixels: partialPixels,
+        }),
+      ],
+    })
+    const { api, session } = setup(document)
+    const result = analyze(api, { includeSheetEvidence: true })
+    expect(result.sheetEvidence).toMatchObject({
+      status: 'complete',
+      partial: false,
+      reason: null,
+      caps: {
+        decodedBytes: MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
+        pageBytes: MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES,
+        pageRows: 64,
+      },
+      work: {
+        decodedBytes: 4 * 4 * 4 + 4 * 4 * 4 + 4 * 4 * 4,
+        colorBytes: 4 * 4 * 4 + 4 * 4 * 4,
+        normalBytes: 4 * 4 * 4,
+        decodedSheetCount: 2,
+        cachedSheetCount: 0,
+        unmeasuredSheetCount: 0,
+      },
+    })
+    expect(result.sheets.map((sheet) => sheet.textureId)).toEqual([
+      'partial-sheet',
+      'uniform-sheet',
+    ])
+    const uniform = result.sheets.find((sheet) => sheet.textureId === 'uniform-sheet')!
+    expect(uniform.mappedFaceCount).toBe(1)
+    expect(uniform.mappedArea).toBe(1)
+    expect(uniform.evidence).toMatchObject({
+      status: 'measured',
+      reason: null,
+      cached: false,
+    })
+    expect(uniform.evidence!.color).toEqual({
+      digest: expectedSheetDigest('color', 4, 4, uniformSheetPixels),
+      width: 4,
+      height: 4,
+      texels: {
+        texelCount: 16,
+        channelCount: 4,
+        channelMin: [12, 34, 56, 255],
+        channelMax: [12, 34, 56, 255],
+        channelMean: [12, 34, 56, 255],
+        nonzeroTexelCount: 16,
+        fullAlphaTexelCount: 16,
+        transparentAlphaTexelCount: 0,
+      },
+    })
+    expect(uniform.evidence!.normal).toEqual({
+      stored: true,
+      kind: 'png',
+      enabled: true,
+      effective: true,
+      digest: expectedSheetDigest(
+        'normal',
+        4,
+        4,
+        rgbaTexels(uniformNormalPixels),
+      ),
+      width: 4,
+      height: 4,
+      texels: {
+        texelCount: 16,
+        channelCount: 4,
+        channelMin: [128, 128, 255, 255],
+        channelMax: [128, 128, 255, 255],
+        channelMean: [128, 128, 255, 255],
+        nonzeroTexelCount: 16,
+        fullAlphaTexelCount: 16,
+        transparentAlphaTexelCount: 0,
+      },
+    })
+
+    const partial = result.sheets.find((sheet) => sheet.textureId === 'partial-sheet')!
+    // UVs cover half the sheet, but stored statistics cover every stored texel.
+    expect(partial.mappedFaceCount).toBe(1)
+    expect(partial.mappedArea).toBe(1)
+    expect(partial.evidence!.color).toEqual({
+      digest: expectedSheetDigest('color', 4, 4, partialPixels),
+      width: 4,
+      height: 4,
+      texels: {
+        texelCount: 16,
+        channelCount: 4,
+        channelMin: [0, 0, 0, 0],
+        channelMax: [255, 0, 255, 255],
+        channelMean: [127.5, 0, 127.5, 127.5],
+        nonzeroTexelCount: 16,
+        fullAlphaTexelCount: 8,
+        transparentAlphaTexelCount: 8,
+      },
+    })
+    expect(partial.evidence!.normal).toEqual({
+      stored: false,
+      kind: null,
+      enabled: false,
+      effective: false,
+      digest: null,
+      width: null,
+      height: null,
+      texels: null,
+    })
+    expect(collectForbiddenKeys(result)).toEqual([])
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('dedupes duplicate consumers and shares cached evidence for immutable content', () => {
+    const pixels = uniformPixels(4, 4, [15, 25, 35, 255])
+    const document = createProject({
+      id: 'p-evidence-shared',
+      name: 'Evidence shared',
+      parts: [
+        makePart('p1', [
+          mappedFace('p1', 'f1', 'shared', [1, 2, 3, 255]),
+          mappedFace('p1', 'f2', 'shared', [1, 2, 3, 255]),
+        ]),
+        makePart('p2', [mappedFace('p2', 'f3', 'shared', [4, 5, 6, 255])]),
+      ],
+      textures: [makeTexture('shared', {
+        ownerPartId: 'p1',
+        width: 4,
+        height: 4,
+        pixels,
+      })],
+    })
+    const { api, session } = setup(document)
+    const first = analyze(api, { includeSheetEvidence: true })
+    expect(first.sheetCount).toBe(1)
+    expect(first.sheets).toHaveLength(1)
+    const firstRow = first.sheets[0]
+    expect(firstRow.faceCount).toBe(3)
+    expect(firstRow.mappedFaceCount).toBe(3)
+    expect(firstRow.mappedArea).toBe(3)
+    expect(firstRow.evidence).toMatchObject({
+      status: 'measured',
+      cached: false,
+      color: {
+        digest: expectedSheetDigest('color', 4, 4, pixels),
+        texels: { texelCount: 16 },
+      },
+    })
+    expect(first.sheetEvidence!.work).toMatchObject({
+      decodedBytes: 64,
+      colorBytes: 64,
+      normalBytes: 0,
+      decodedSheetCount: 1,
+      cachedSheetCount: 0,
+      unmeasuredSheetCount: 0,
+    })
+
+    const second = analyze(api, { includeSheetEvidence: true })
+    expect(second.sheets).toHaveLength(1)
+    expect(second.sheets[0].evidence).toMatchObject({
+      status: 'measured',
+      cached: true,
+      color: {
+        digest: expectedSheetDigest('color', 4, 4, pixels),
+      },
+    })
+    expect(second.sheetEvidence!.work).toMatchObject({
+      decodedBytes: 0,
+      colorBytes: 0,
+      normalBytes: 0,
+      decodedSheetCount: 0,
+      cachedSheetCount: 1,
+      unmeasuredSheetCount: 0,
+    })
+    expect(collectForbiddenKeys(second)).toEqual([])
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('hashes equal decoded normal images equally across different encodings, and supports height layers', () => {
+    const normalPixels: Array<[number, number, number, number]> = [
+      [128, 128, 255, 255],
+      [130, 126, 255, 255],
+      [129, 127, 255, 255],
+      [131, 125, 255, 255],
+    ]
+    const rgbBytes = normalPngBytes(2, 2, normalPixels, 3)
+    const rgbaBytes = normalPngBytes(
+      2,
+      2,
+      normalPixels.map((pixel, index) => [
+        pixel[0],
+        pixel[1],
+        pixel[2],
+        index % 2 === 0 ? 0 : 19,
+      ] as [number, number, number, number]),
+      4,
+    )
+    expect(Array.from(rgbBytes)).not.toEqual(Array.from(rgbaBytes))
+    const heightPixels = Uint8Array.from([128, 130, 129, 127])
+    const heightBytes = encodePng({
+      width: 2,
+      height: 2,
+      data: heightPixels,
+      channels: 1,
+      depth: 8,
+    })
+    const colorPixels = uniformPixels(2, 2, [50, 60, 70, 255])
+    const document = createProject({
+      id: 'p-evidence-encodings',
+      name: 'Evidence encodings',
+      parts: [
+        makePart('p1', [
+          mappedFace('p1', 'f-rgb', 'normal-rgb', [1, 2, 3, 255]),
+          mappedFace('p1', 'f-rgba', 'normal-rgba', [1, 2, 3, 255]),
+          mappedFace('p1', 'f-height', 'height-sheet', [1, 2, 3, 255]),
+        ]),
+      ],
+      textures: [
+        makeTexture('normal-rgb', {
+          ownerPartId: 'p1',
+          width: 2,
+          height: 2,
+          pixels: colorPixels,
+          normalMap: pngNormalLayer(rgbBytes, 2, 2),
+        }),
+        makeTexture('normal-rgba', {
+          ownerPartId: 'p1',
+          width: 2,
+          height: 2,
+          pixels: new Uint8Array(colorPixels),
+          normalMap: pngNormalLayer(rgbaBytes, 2, 2),
+        }),
+        makeTexture('height-sheet', {
+          ownerPartId: 'p1',
+          width: 2,
+          height: 2,
+          pixels: colorPixels,
+          normalMap: pngNormalLayer(heightBytes, 2, 2, {
+            kind: 'height',
+            strength: 2,
+          }),
+        }),
+      ],
+    })
+    const { api } = setup(document)
+    const result = analyze(api, { includeSheetEvidence: true })
+    const rgb = result.sheets.find((sheet) => sheet.textureId === 'normal-rgb')!
+    const rgba = result.sheets.find((sheet) => sheet.textureId === 'normal-rgba')!
+    const height = result.sheets.find((sheet) => sheet.textureId === 'height-sheet')!
+    expect(rgb.evidence!.color!.digest).toBe(rgba.evidence!.color!.digest)
+    expect(rgb.evidence!.normal.digest).toBe(rgba.evidence!.normal.digest)
+    expect(rgb.evidence!.normal.digest).toBe(
+      expectedSheetDigest('normal', 2, 2, rgbaTexels(normalPixels)),
+    )
+    expect(rgb.evidence!.normal.texels).toEqual(rgba.evidence!.normal.texels)
+    expect(rgb.evidence!.normal.texels).toMatchObject({
+      texelCount: 4,
+      channelCount: 4,
+      channelMin: [128, 125, 255, 255],
+      channelMax: [131, 128, 255, 255],
+      fullAlphaTexelCount: 4,
+      transparentAlphaTexelCount: 0,
+    })
+    expect(height.evidence!.normal).toEqual({
+      stored: true,
+      kind: 'height',
+      enabled: true,
+      effective: true,
+      digest: expectedSheetDigest('normal', 2, 2, heightPixels),
+      width: 2,
+      height: 2,
+      texels: {
+        texelCount: 4,
+        channelCount: 1,
+        channelMin: [127],
+        channelMax: [130],
+        channelMean: [128.5],
+        nonzeroTexelCount: 4,
+        fullAlphaTexelCount: null,
+        transparentAlphaTexelCount: null,
+      },
+    })
+  })
+
+  it('separates color-only, normal-only, enablement and undo behavior with cache invalidation', () => {
+    const initialPixels = uniformPixels(2, 2, [10, 20, 30, 255])
+    const initialNormal = normalPngBytes(
+      2,
+      2,
+      Array.from({ length: 4 }, () => [128, 128, 255]),
+      3,
+    )
+    const editedNormal = normalPngBytes(
+      2,
+      2,
+      [
+        [129, 128, 255],
+        [128, 128, 255],
+        [128, 128, 255],
+        [128, 128, 255],
+      ],
+      3,
+    )
+    const document = createProject({
+      id: 'p-evidence-changes',
+      name: 'Evidence changes',
+      parts: [
+        makePart('p1', [mappedFace('p1', 'f1', 'sheet', [1, 2, 3, 255])]),
+      ],
+      textures: [makeTexture('sheet', {
+        ownerPartId: 'p1',
+        width: 2,
+        height: 2,
+        pixels: initialPixels,
+        normalMap: pngNormalLayer(initialNormal, 2, 2),
+      })],
+    })
+    const { api, session } = setup(document)
+    const query = { partId: 'p1', includeSheetEvidence: true }
+    const baseline = analyze(api, query)
+    const baselineRow = baseline.sheets[0]
+    const colorDigest = baselineRow.evidence!.color!.digest
+    const normalDigest = baselineRow.evidence!.normal.digest
+    expect(colorDigest).toBe(expectedSheetDigest('color', 2, 2, initialPixels))
+    expect(normalDigest).toBe(
+      expectedSheetDigest(
+        'normal',
+        2,
+        2,
+        rgbaTexels(Array.from({ length: 4 }, () => [128, 128, 255, 255])),
+      ),
+    )
+    expect(baselineRow.evidence).toMatchObject({
+      status: 'measured',
+      cached: false,
+      normal: { stored: true, enabled: true, effective: true },
+    })
+    expect(baseline.sheetEvidence!.work).toMatchObject({
+      decodedBytes: 32,
+      colorBytes: 16,
+      normalBytes: 16,
+      decodedSheetCount: 1,
+      cacheEntries: 2,
+    })
+
+    const cached = analyze(api, query)
+    expect(cached.sheets[0].evidence!.cached).toBe(true)
+    expect(cached.sheetEvidence!.work).toMatchObject({
+      decodedBytes: 0,
+      cachedSheetCount: 1,
+      decodedSheetCount: 0,
+    })
+
+    // Stored-enablement changes do not alter stored-data digests or statistics.
+    session.apply((current) => ({
+      ...current,
+      textures: current.textures.map((texture) =>
+        texture.id === 'sheet'
+          ? {
+              ...texture,
+              normalMap: { ...texture.normalMap!, strength: 0 },
+            }
+          : texture,
+      ),
+    }))
+    const zeroStrength = analyze(api, query)
+    expect(zeroStrength.sheets[0].evidence).toMatchObject({
+      cached: false,
+      color: { digest: colorDigest },
+      normal: { enabled: true, effective: false, digest: normalDigest },
+    })
+
+    session.apply((current) => ({
+      ...current,
+      textures: current.textures.map((texture) =>
+        texture.id === 'sheet'
+          ? {
+              ...texture,
+              normalMap: { ...texture.normalMap!, enabled: false, strength: 1 },
+            }
+          : texture,
+      ),
+    }))
+    const disabled = analyze(api, query)
+    expect(disabled.sheets[0].evidence).toMatchObject({
+      color: { digest: colorDigest },
+      normal: { stored: true, enabled: false, effective: false, digest: normalDigest },
+    })
+
+    session.apply((current) => ({
+      ...current,
+      textures: current.textures.map((texture) =>
+        texture.id === 'sheet'
+          ? {
+              ...texture,
+              normalMap: { ...texture.normalMap!, enabled: true, strength: 1 },
+            }
+          : texture,
+      ),
+    }))
+
+    // One-pixel color repaint changes only the color digest.
+    const repaintedPixels = new Uint8Array(initialPixels)
+    repaintedPixels[0] = 200
+    session.apply((current) => ({
+      ...current,
+      textures: current.textures.map((texture) =>
+        texture.id === 'sheet' ? { ...texture, pixels: repaintedPixels } : texture,
+      ),
+    }))
+    const repainted = analyze(api, query)
+    expect(repainted.sheets[0].evidence).toMatchObject({
+      status: 'measured',
+      cached: false,
+      normal: { digest: normalDigest },
+    })
+    expect(repainted.sheets[0].evidence!.color!.digest).not.toBe(colorDigest)
+    expect(repainted.sheets[0].evidence!.color!.digest).toBe(
+      expectedSheetDigest('color', 2, 2, repaintedPixels),
+    )
+    expect(repainted.sheets[0].evidence!.color!.texels).toMatchObject({
+      channelMin: [10, 20, 30, 255],
+      channelMax: [200, 20, 30, 255],
+    })
+    expect(repainted.sheetEvidence!.work).toMatchObject({
+      decodedBytes: 32,
+      colorBytes: 16,
+      normalBytes: 16,
+    })
+
+    // Undo restores the old content and clears cached evidence (fresh decode).
+    expect(session.undo()).toBe(true)
+    const undone = analyze(api, query)
+    expect(undone.sheets[0].evidence!.cached).toBe(false)
+    expect(undone.sheets[0].evidence!.color!.digest).toBe(colorDigest)
+    expect(undone.sheets[0].evidence!.normal.digest).toBe(normalDigest)
+    expect(undone.sheetEvidence!.work).toMatchObject({
+      decodedBytes: 32,
+      decodedSheetCount: 1,
+      cachedSheetCount: 0,
+    })
+
+    // Normal-only edit changes only the normal digest.
+    session.apply((current) => ({
+      ...current,
+      textures: current.textures.map((texture) =>
+        texture.id === 'sheet'
+          ? {
+              ...texture,
+              normalMap: pngNormalLayer(editedNormal, 2, 2),
+            }
+          : texture,
+      ),
+    }))
+    const normalEdited = analyze(api, query)
+    expect(normalEdited.sheets[0].evidence!.color!.digest).toBe(colorDigest)
+    expect(normalEdited.sheets[0].evidence!.normal.digest).not.toBe(normalDigest)
+    expect(normalEdited.sheets[0].evidence!.normal.digest).toBe(
+      expectedSheetDigest(
+        'normal',
+        2,
+        2,
+        rgbaTexels([
+          [129, 128, 255, 255],
+          [128, 128, 255, 255],
+          [128, 128, 255, 255],
+          [128, 128, 255, 255],
+        ]),
+      ),
+    )
+    expect(normalEdited.sheets[0].evidence!.normal.texels).toMatchObject({
+      channelMin: [128, 128, 255, 255],
+      channelMax: [129, 128, 255, 255],
+    })
+    expect(collectForbiddenKeys(normalEdited)).toEqual([])
+  })
+
+  it('bounds decoded-byte work with explicit partial status and reason', () => {
+    const smallPixels = uniformPixels(4, 4, [1, 2, 3, 255])
+    const largeWidth = 1025
+    const largeHeight = 1024
+    const largePixels = new Uint8Array(largeWidth * largeHeight * 4)
+    largePixels.fill(9)
+    expect(largePixels.length).toBeGreaterThan(
+      MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
+    )
+    const document = createProject({
+      id: 'p-evidence-budget',
+      name: 'Evidence budget',
+      parts: [
+        makePart('p1', [
+          mappedFace('p1', 'f-small', 'a-small', [1, 2, 3, 255]),
+          mappedFace('p1', 'f-large', 'b-large', [1, 2, 3, 255]),
+        ]),
+      ],
+      textures: [
+        makeTexture('a-small', {
+          ownerPartId: 'p1',
+          width: 4,
+          height: 4,
+          pixels: smallPixels,
+        }),
+        makeTexture('b-large', {
+          ownerPartId: 'p1',
+          width: largeWidth,
+          height: largeHeight,
+          pixels: largePixels,
+        }),
+      ],
+    })
+    const { api, session } = setup(document)
+    const result = analyze(api, { includeSheetEvidence: true, partId: 'p1' })
+    expect(result.sheets.map((sheet) => sheet.textureId)).toEqual([
+      'a-small',
+      'b-large',
+    ])
+    const small = result.sheets[0]
+    const large = result.sheets[1]
+    expect(small.evidence).toMatchObject({
+      status: 'measured',
+      cached: false,
+      color: { digest: expectedSheetDigest('color', 4, 4, smallPixels) },
+    })
+    expect(large.evidence).toEqual({
+      status: 'unmeasured',
+      reason: 'decode-budget',
+      cached: false,
+      color: null,
+      normal: {
+        stored: false,
+        kind: null,
+        enabled: false,
+        effective: false,
+        digest: null,
+        width: null,
+        height: null,
+        texels: null,
+      },
+    })
+    expect(result.sheetEvidence).toMatchObject({
+      status: 'partial',
+      partial: true,
+      reason: 'decode-budget',
+      work: {
+        decodedBytes: 64,
+        colorBytes: 64,
+        normalBytes: 0,
+        decodedSheetCount: 1,
+        cachedSheetCount: 0,
+        unmeasuredSheetCount: 1,
+      },
+    })
+    expect(result.sheetEvidence!.caps.decodedBytes).toBe(
+      MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
+    )
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('respects cancellation, stale generation/replacement and clears cache on grant loss', () => {
+    const pixels = uniformPixels(4, 4, [7, 8, 9, 255])
+    const document = createProject({
+      id: 'p-evidence-cancel',
+      name: 'Evidence cancel',
+      parts: [
+        makePart('p1', [
+          mappedFace('p1', 'f-a', 'a-sheet', [1, 2, 3, 255]),
+          mappedFace('p1', 'f-b', 'b-sheet', [1, 2, 3, 255]),
+        ]),
+      ],
+      textures: [
+        makeTexture('a-sheet', { ownerPartId: 'p1', pixels }),
+        makeTexture('b-sheet', { ownerPartId: 'p1', pixels: new Uint8Array(pixels) }),
+      ],
+    })
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const { api, session } = setup(document)
+    const preAbortedResult = analyze(
+      api,
+      { partId: 'p1', includeSheetEvidence: true },
+      { signal: preAborted.signal },
+    )
+    expect(preAbortedResult.sheets).toHaveLength(2)
+    expect(preAbortedResult.sheets.every((sheet) =>
+      sheet.evidence!.status === 'unmeasured'
+      && sheet.evidence!.reason === 'cancelled'
+      && sheet.evidence!.color === null
+      && sheet.evidence!.normal.digest === null,
+    )).toBe(true)
+    expect(preAbortedResult.sheetEvidence).toMatchObject({
+      status: 'partial',
+      partial: true,
+      reason: 'cancelled',
+      work: {
+        decodedBytes: 0,
+        decodedSheetCount: 0,
+        cachedSheetCount: 0,
+        unmeasuredSheetCount: 2,
+      },
+    })
+
+    let checks = 0
+    const partial = analyze(
+      api,
+      { partId: 'p1', includeSheetEvidence: true },
+      {
+        isCurrent: () => {
+          checks += 1
+          return checks <= 1
+        },
+      },
+    )
+    expect(partial.sheets[0].evidence!.status).toBe('measured')
+    expect(partial.sheets[0].evidence!.color!.digest).toBe(
+      expectedSheetDigest('color', 4, 4, pixels),
+    )
+    expect(partial.sheets[1].evidence).toMatchObject({
+      status: 'unmeasured',
+      reason: 'cancelled',
+      color: null,
+    })
+    expect(partial.sheetEvidence).toMatchObject({
+      status: 'partial',
+      partial: true,
+      reason: 'cancelled',
+      work: {
+        decodedBytes: 64,
+        decodedSheetCount: 1,
+        unmeasuredSheetCount: 1,
+        cacheEntries: 0,
+      },
+    })
+
+    // Grant loss during a call clears previously cached entries.
+    const warmed = analyze(api, { partId: 'p1', includeSheetEvidence: true })
+    expect(warmed.sheets.every((sheet) => sheet.evidence!.cached === false)).toBe(true)
+    const cachedBeforeLoss = analyze(api, { partId: 'p1', includeSheetEvidence: true })
+    expect(cachedBeforeLoss.sheets.every((sheet) => sheet.evidence!.cached)).toBe(true)
+    const grantLost = analyze(
+      api,
+      { partId: 'p1', includeSheetEvidence: true },
+      { isCurrent: () => false },
+    )
+    expect(grantLost.sheetEvidence).toMatchObject({
+      status: 'partial',
+      reason: 'cancelled',
+      work: { cacheEntries: 0, decodedBytes: 0 },
+    })
+    const afterGrantLoss = analyze(api, { partId: 'p1', includeSheetEvidence: true })
+    expect(afterGrantLoss.sheets.every((sheet) => sheet.evidence!.cached === false)).toBe(true)
+    expect(afterGrantLoss.sheetEvidence!.work.decodedBytes).toBe(2 * 64)
+
+    // Stale host project generation rejects during measurement.
+    let generation = 7
+    const generationApi = setup(document, {
+      getProjectGeneration: () => generation,
+    }).api
+    let generationChecks = 0
+    expect(errorCode(() =>
+      analyze(
+        generationApi,
+        { partId: 'p1', includeSheetEvidence: true },
+        {
+          isCurrent: () => {
+            generationChecks += 1
+            generation = 8
+            return true
+          },
+        },
+      ),
+    )).toBe('stale-revision')
+    expect(generationChecks).toBeGreaterThanOrEqual(1)
+
+    // Ordinary revision/document change during measurement rejects stale-revision.
+    const edited = setup(document)
+    let editedOnce = false
+    expect(errorCode(() =>
+      analyze(
+        edited.api,
+        { partId: 'p1', includeSheetEvidence: true },
+        {
+          isCurrent: () => {
+            if (!editedOnce) {
+              editedOnce = true
+              edited.session.apply((current) => ({
+                ...current,
+                parts: current.parts.map((part) => ({
+                  ...part,
+                  name: `${part.name}-edited`,
+                })),
+              }))
+            }
+            return true
+          },
+        },
+      ),
+    )).toBe('stale-revision')
+    expect(edited.session.revision).toBe(1)
+
+    // Replacement during measurement rejects stale-revision.
+    const replacement = setup(document)
+    let replaced = false
+    expect(errorCode(() =>
+      analyze(
+        replacement.api,
+        { partId: 'p1', includeSheetEvidence: true },
+        {
+          isCurrent: () => {
+            if (!replaced) {
+              replaced = true
+              replacement.session.replaceDocument(document)
+            }
+            return true
+          },
+        },
+      ),
+    )).toBe('stale-revision')
+    expect(replacement.session.generation).toBe(1)
+    expect(replacement.session.revision).toBe(1)
+
+    // Replacement clears cached evidence for the new project incarnation.
+    const replacementCached = analyze(
+      replacement.api,
+      { partId: 'p1', includeSheetEvidence: true },
+    )
+    expect(replacementCached.sheets.every((sheet) => sheet.evidence!.cached === false)).toBe(true)
+    const replacementAgain = analyze(
+      replacement.api,
+      { partId: 'p1', includeSheetEvidence: true },
+    )
+    expect(replacementAgain.sheets.every((sheet) => sheet.evidence!.cached === true)).toBe(true)
+    replacement.session.replaceDocument(document)
+    const afterReplacement = analyze(
+      replacement.api,
+      { partId: 'p1', includeSheetEvidence: true },
+    )
+    expect(afterReplacement.sheets.every((sheet) => sheet.evidence!.cached === false)).toBe(true)
+    expect(afterReplacement.sheetEvidence!.work.decodedBytes).toBe(2 * 64)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('pages evidence rows within byte/row caps with revision-pinned cursors', () => {
+    const textures: TextureRecord[] = []
+    const faces: Face[] = []
+    for (let index = 0; index < 70; index += 1) {
+      const id = `sheet-${String(index).padStart(3, '0')}`
+      textures.push(makeTexture(id, {
+        ownerPartId: 'p1',
+        width: 2,
+        height: 2,
+        pixels: uniformPixels(2, 2, [index, 0, 0, 255]),
+      }))
+      faces.push(mappedFace('p1', `f-sheet-${index}`, id, [index, 0, 0, 255]))
+    }
+    const document = createProject({
+      id: 'p-evidence-paging',
+      name: 'Evidence paging',
+      parts: [makePart('p1', faces)],
+      textures,
+    })
+    const { api } = setup(document)
+    const seen: string[] = []
+    let cursor: { revision: number; offset: number } | undefined
+    let pages = 0
+    for (;;) {
+      pages += 1
+      expect(pages).toBeLessThan(200)
+      const page = analyze(
+        api,
+        cursor === undefined
+          ? { includeSheetEvidence: true }
+          : { includeSheetEvidence: true, cursor },
+      )
+      expect(page.sheetCount).toBe(70)
+      expect(page.sheets.length).toBeGreaterThan(0)
+      expect(page.sheets.length).toBeLessThanOrEqual(64)
+      expect(page.sheetEvidence).toBeDefined()
+      expect(page.sheetEvidence!.caps).toEqual({
+        decodedBytes: MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
+        pageBytes: MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES,
+        pageRows: 64,
+      })
+      expect(page.sheetEvidence!.work.unmeasuredSheetCount).toBe(0)
+      expect(page.sheets.every((sheet) => sheet.evidence?.status === 'measured')).toBe(true)
+      const bytes = new TextEncoder().encode(JSON.stringify(page.sheets)).length
+      expect(bytes).toBeLessThanOrEqual(MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES)
+      seen.push(...page.sheets.map((sheet) => sheet.textureId))
+      if (page.nextCursor === null) break
+      expect(page.nextCursor.revision).toBe(0)
+      expect(page.nextCursor.offset).toBeGreaterThan(0)
+      cursor = page.nextCursor
+    }
+    expect(seen).toEqual(textures.map((texture) => texture.id))
+    expect(new Set(seen).size).toBe(70)
+    expect(pages).toBeGreaterThan(1)
+
+    const first = analyze(api, { includeSheetEvidence: true })
+    expect(first.nextCursor).not.toBeNull()
+    expect(errorCode(() =>
+      analyze(api, {
+        includeSheetEvidence: true,
+        cursor: {
+          revision: first.nextCursor!.revision + 5,
+          offset: first.nextCursor!.offset,
+        },
+      }),
+    )).toBe('stale-revision')
   })
 })

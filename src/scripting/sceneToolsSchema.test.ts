@@ -1208,12 +1208,18 @@ describe('MCP scene tool schema', () => {
     expect(object(surfaceProperties.includeDescendants)).toMatchObject({
       type: 'boolean',
     })
+    expect(object(surfaceProperties.includeSheetEvidence)).toMatchObject({
+      type: 'boolean',
+    })
+    expect(String(object(surfaceProperties.includeSheetEvidence).description))
+      .toContain('legacy response unchanged')
     expect(object(surfaceProperties.cursor).$ref).toBe('#/$defs/inspectionCursor')
     expect(Object.keys(surfaceProperties)).toEqual([
       'kind',
       'groupId',
       'partId',
       'includeDescendants',
+      'includeSheetEvidence',
       'cursor',
     ])
     expect(inspect.description).toContain('surface-analysis')
