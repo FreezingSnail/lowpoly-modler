@@ -87,6 +87,40 @@ const project = createProject({
   name: 'Crate project',
 })
 
+const DISPLAY_NAME_HEADER = 'x-lowpoly-display-name'
+const DESTINATION_TOKEN_HEADER = 'x-lowpoly-destination-token'
+
+function displayHeaders(encodedName: string): {
+  headers: Record<string, string>
+} {
+  return { headers: { [DISPLAY_NAME_HEADER]: encodedName } }
+}
+
+function tokenHeaders(token: string): { headers: Record<string, string> } {
+  return { headers: { [DESTINATION_TOKEN_HEADER]: token } }
+}
+
+function fnv1a(bytes: Uint8Array): number {
+  let hash = 0x811c9dc5
+  for (const byte of bytes) {
+    hash ^= byte
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash >>> 0
+}
+
+function mockInvokeCommands(
+  handlers: Record<string, (...args: unknown[]) => unknown>,
+): void {
+  invokeMock.mockImplementation((command: string, ...args: unknown[]) => {
+    const handler = handlers[command]
+    if (handler === undefined) {
+      return Promise.reject(`unexpected command: ${command}`)
+    }
+    return Promise.resolve(handler(...args))
+  })
+}
+
 beforeEach(() => {
   invokeMock.mockReset()
   exportMock.mockReset()
@@ -314,7 +348,8 @@ describe('saveProjectFileDesktop', () => {
     await expect(saveProjectFileDesktop(project)).resolves.toBeNull()
     expect(invokeMock).toHaveBeenCalledWith(
       'save_project_file',
-      expect.objectContaining({ suggestedName: 'Crate project.lowpoly' }),
+      expect.any(Uint8Array),
+      displayHeaders('Crate%20project.lowpoly'),
     )
   })
 
@@ -370,10 +405,13 @@ describe('saveProjectFileDesktop', () => {
     )
     expect(originalPixels.byteLength).toBe(pixelsSnapshot.length)
     expect(originalPixels).toEqual(pixelsSnapshot)
-    expect(invokeMock).toHaveBeenCalledWith('save_project_file', {
-      suggestedName: 'Crate project.lowpoly',
-      bytes: Array.from(expected),
-    })
+    const [command, payload, options] = invokeMock.mock.calls[0]!
+    expect(command).toBe('save_project_file')
+    expect(payload).toBeInstanceOf(Uint8Array)
+    expect(payload).toBe(saved?.bytes)
+    expect(payload).not.toBeInstanceOf(Array)
+    expect(Array.from(payload as Uint8Array)).toEqual(Array.from(expected))
+    expect(options).toEqual(displayHeaders('Crate%20project.lowpoly'))
   })
 
   it('returns null when the native dialog is cancelled after worker encoding', async () => {
@@ -389,11 +427,12 @@ describe('saveProjectFileDesktop', () => {
     expect(saved).toBeNull()
     expect(invokeMock).toHaveBeenCalledWith(
       'save_project_file',
-      expect.objectContaining({
-        suggestedName: 'Crate project.lowpoly',
-        bytes: Array.from(expected),
-      }),
+      expect.any(Uint8Array),
+      displayHeaders('Crate%20project.lowpoly'),
     )
+    const payload = invokeMock.mock.calls[0]![1] as Uint8Array
+    expect(payload).toBeInstanceOf(Uint8Array)
+    expect(Array.from(payload)).toEqual(Array.from(expected))
     expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
   })
 
@@ -429,25 +468,35 @@ describe('saveProjectFileDesktop', () => {
 
 describe('active project destination', () => {
   it('writes to the active destination without a dialog command', async () => {
-    invokeMock.mockResolvedValue('Crate project.lowpoly')
+    mockInvokeCommands({
+      active_project_file_token: () => '7',
+      save_active_project_file: () => 'Crate project.lowpoly',
+    })
 
     const saved = await saveActiveProjectFileDesktop(project)
 
     expect(saved?.filename).toBe('Crate project.lowpoly')
     expect(saved?.bytes.byteLength).toBeGreaterThan(0)
-    expect(invokeMock).toHaveBeenCalledWith(
-      'save_active_project_file',
-      expect.objectContaining({
-        bytes: expect.any(Array),
-      }),
+    expect(invokeMock).toHaveBeenCalledWith('active_project_file_token')
+    const saveCall = invokeMock.mock.calls.find(
+      (call) => call[0] === 'save_active_project_file',
     )
+    expect(saveCall).toBeDefined()
+    expect(saveCall![1]).toBeInstanceOf(Uint8Array)
+    expect(saveCall![2]).toEqual(tokenHeaders('7'))
     expect(invokeMock.mock.calls.some((call) => call[0] === 'save_project_file')).toBe(false)
   })
 
   it('reports no destination as null', async () => {
-    invokeMock.mockResolvedValue(null)
+    mockInvokeCommands({
+      active_project_file_token: () => null,
+      save_active_project_file: () => 'should-not-write.lowpoly',
+    })
 
     await expect(saveActiveProjectFileDesktop(project)).resolves.toBeNull()
+    expect(
+      invokeMock.mock.calls.some((call) => call[0] === 'save_active_project_file'),
+    ).toBe(false)
   })
 
   it('writes active-destination bytes from the archive worker with zero main-thread encodes', async () => {
@@ -461,7 +510,10 @@ describe('active project destination', () => {
     instrumentedCalls.zip = 0
     DesktopFakeWorker.mode = 'precompute'
     DesktopFakeWorker.encodeBytes = expected
-    invokeMock.mockResolvedValue('Crate project.lowpoly')
+    mockInvokeCommands({
+      active_project_file_token: () => '7',
+      save_active_project_file: () => 'Crate project.lowpoly',
+    })
 
     const saved = await saveActiveProjectFileDesktop(textured)
 
@@ -471,9 +523,13 @@ describe('active project destination', () => {
     expect(DesktopFakeWorker.instances[0]!.terminated).toBe(1)
     expect(originalPixels.byteLength).toBe(pixelsSnapshot.length)
     expect(originalPixels).toEqual(pixelsSnapshot)
-    expect(invokeMock).toHaveBeenCalledWith('save_active_project_file', {
-      bytes: Array.from(expected),
-    })
+    const saveCall = invokeMock.mock.calls.find(
+      (call) => call[0] === 'save_active_project_file',
+    )!
+    expect(saveCall[1]).toBeInstanceOf(Uint8Array)
+    expect(saveCall[1]).toBe(saved?.bytes)
+    expect(Array.from(saveCall[1] as Uint8Array)).toEqual(Array.from(expected))
+    expect(saveCall[2]).toEqual(tokenHeaders('7'))
     expect(invokeMock.mock.calls.some((call) => call[0] === 'save_project_file')).toBe(false)
   })
 
@@ -546,7 +602,12 @@ describe('active project destination', () => {
   })
 
   it('propagates a native active-write failure', async () => {
-    invokeMock.mockRejectedValue('Could not write the selected file: denied')
+    mockInvokeCommands({
+      active_project_file_token: () => '7',
+      save_active_project_file: () => {
+        throw 'Could not write the selected file: denied'
+      },
+    })
 
     await expect(saveActiveProjectFileDesktop(project)).rejects.toThrow(
       'Could not write the selected file: denied',
@@ -561,7 +622,8 @@ describe('exportProjectGlbFileDesktop', () => {
     await expect(exportProjectGlbFileDesktop(project)).resolves.toBeNull()
     expect(invokeMock).toHaveBeenCalledWith(
       'save_glb_file',
-      expect.objectContaining({ suggestedName: 'Crate project.glb' }),
+      expect.any(ArrayBuffer),
+      displayHeaders('Crate%20project.glb'),
     )
   })
 
@@ -600,7 +662,8 @@ describe('exportProjectGlbFileDesktop', () => {
     expect(exportMock).toHaveBeenCalledWith(project, { mode: 'model-only' })
     expect(invokeMock).toHaveBeenCalledWith(
       'save_glb_file',
-      expect.objectContaining({ suggestedName: 'Crate project-model.glb' }),
+      expect.any(ArrayBuffer),
+      displayHeaders('Crate%20project-model.glb'),
     )
     expect(exported?.filename).toBe('Crate project-model.glb')
     expect(exported?.bytes.byteLength).toBe(8)
@@ -620,9 +683,8 @@ describe('exportProjectGlbFileDesktop', () => {
     })
     expect(invokeMock).toHaveBeenCalledWith(
       'save_glb_file',
-      expect.objectContaining({
-        suggestedName: 'Crate project-animations.glb',
-      }),
+      expect.any(ArrayBuffer),
+      displayHeaders('Crate%20project-animations.glb'),
     )
     expect(exported?.filename).toBe('Crate project-animations.glb')
   })
@@ -638,9 +700,8 @@ describe('exportProjectGlbFileDesktop', () => {
     ).resolves.toBeNull()
     expect(invokeMock).toHaveBeenCalledWith(
       'save_glb_file',
-      expect.objectContaining({
-        suggestedName: 'Crate project-animations.glb',
-      }),
+      expect.any(ArrayBuffer),
+      displayHeaders('Crate%20project-animations.glb'),
     )
   })
 
@@ -666,10 +727,11 @@ describe('saveSpriteSheetPngDesktop', () => {
 
     const saved = await saveSpriteSheetPngDesktop(project.name, png)
 
-    expect(invokeMock).toHaveBeenCalledWith('save_sprites_file', {
-      suggestedName: 'Crate project-sprites.png',
-      bytes: Array.from(png),
-    })
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_sprites_file',
+      png,
+      displayHeaders('Crate%20project-sprites.png'),
+    )
     expect(saved?.filename).toBe('Crate project-sprites.png')
     expect(saved?.bytes).toBe(png)
   })
@@ -682,9 +744,8 @@ describe('saveSpriteSheetPngDesktop', () => {
     ).resolves.toBeNull()
     expect(invokeMock).toHaveBeenCalledWith(
       'save_sprites_file',
-      expect.objectContaining({
-        suggestedName: 'Crate project-sprites.png',
-      }),
+      png,
+      displayHeaders('Crate%20project-sprites.png'),
     )
   })
 
@@ -715,10 +776,11 @@ describe('saveGifFileDesktop', () => {
 
     const saved = await saveGifFileDesktop('Crate project-Walk.gif', gif)
 
-    expect(invokeMock).toHaveBeenCalledWith('save_gif_file', {
-      suggestedName: 'Crate project-Walk.gif',
-      bytes: Array.from(gif),
-    })
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_gif_file',
+      gif,
+      displayHeaders('Crate%20project-Walk.gif'),
+    )
     expect(saved?.filename).toBe('Crate project-Walk.gif')
     expect(saved?.bytes).toBe(gif)
   })
@@ -729,6 +791,11 @@ describe('saveGifFileDesktop', () => {
     await expect(
       saveGifFileDesktop('Crate project-Walk.gif', gif),
     ).resolves.toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_gif_file',
+      gif,
+      displayHeaders('Crate%20project-Walk.gif'),
+    )
   })
 
   it('propagates a native write failure intact without false success', async () => {
@@ -756,10 +823,11 @@ describe('saveGlbFileDesktop', () => {
 
     const saved = await saveGlbFileDesktop('Colony.glb', bytes)
 
-    expect(invokeMock).toHaveBeenCalledWith('save_glb_file', {
-      suggestedName: 'Colony.glb',
-      bytes: [1, 2, 3, 4],
-    })
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_glb_file',
+      bytes,
+      displayHeaders('Colony.glb'),
+    )
     expect(saved).toEqual({ filename: 'Colony.glb', bytes })
   })
 
@@ -773,5 +841,215 @@ describe('saveGlbFileDesktop', () => {
     await expect(saveGlbFileDesktop('Colony.glb', bytes)).rejects.toThrow(
       'Could not write the selected file: denied',
     )
+  })
+})
+
+describe('binary write metadata and payloads', () => {
+  it('percent-encodes Unicode and reserved display-name characters in headers', async () => {
+    mockInvokeCommands({
+      save_gif_file: () => '探検 % + #.gif',
+      save_project_file: () => '探検 project.lowpoly',
+    })
+
+    const gif = new Uint8Array([1, 2, 3])
+    await expect(
+      saveGifFileDesktop('探検 % + #.gif', gif),
+    ).resolves.toEqual({ filename: '探検 % + #.gif', bytes: gif })
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_gif_file',
+      gif,
+      displayHeaders('%E6%8E%A2%E6%A4%9C%20%25%20%2B%20%23.gif'),
+    )
+
+    const unicodeProject = createProject({
+      id: 'project-unicode',
+      name: '探検 project',
+    })
+    const saved = await saveProjectFileDesktop(unicodeProject)
+    expect(saved?.filename).toBe('探検 project.lowpoly')
+    const saveCall = invokeMock.mock.calls.find(
+      (call) => call[0] === 'save_project_file',
+    )!
+    expect(saveCall[2]).toEqual(
+      displayHeaders('%E6%8E%A2%E6%A4%9C%20project.lowpoly'),
+    )
+  })
+
+  it('rejects invalid display-name metadata before any native dispatch', async () => {
+    const bytes = new Uint8Array([1])
+    const invalidNames = [
+      '',
+      '   ',
+      '.',
+      '..',
+      '../evil.gif',
+      'dir/evil.gif',
+      'dir\\evil.gif',
+      'bad\u0000name.gif',
+      'bad\nname.gif',
+      'bad:name.gif',
+      'bad*name.gif',
+      `${'a'.repeat(1025)}.gif`,
+      `bad\ud800.gif`,
+    ]
+    for (const name of invalidNames) {
+      await expect(saveGifFileDesktop(name, bytes)).rejects.toThrow(
+        'Could not use the suggested file name:',
+      )
+      await expect(saveGlbFileDesktop(name, bytes)).rejects.toThrow(
+        'Could not use the suggested file name:',
+      )
+    }
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+
+  it('sends empty and large payloads as one identity raw buffer without expansion', async () => {
+    invokeMock.mockResolvedValue('payload.gif')
+    const empty = new Uint8Array(0)
+    await expect(saveGifFileDesktop('empty.gif', empty)).resolves.toEqual({
+      filename: 'payload.gif',
+      bytes: empty,
+    })
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_gif_file',
+      empty,
+      displayHeaders('empty.gif'),
+    )
+
+    const large = new Uint8Array(1024 * 1024)
+    for (let index = 0; index < large.length; index += 1) {
+      large[index] = (index * 31 + 7) % 251
+    }
+    const expectedDigest = fnv1a(large)
+    invokeMock.mockReset()
+    invokeMock.mockResolvedValue('large.glb')
+    const saved = await saveGlbFileDesktop('large.glb', large)
+    expect(saved?.bytes).toBe(large)
+    expect(fnv1a(saved!.bytes)).toBe(expectedDigest)
+    const payload = invokeMock.mock.calls[0]![1]
+    expect(payload).toBe(large)
+    expect(payload).toBeInstanceOf(Uint8Array)
+    expect((payload as Uint8Array).byteLength).toBe(1024 * 1024)
+    expect(fnv1a(payload as Uint8Array)).toBe(expectedDigest)
+    expect(invokeMock.mock.calls[0]![2]).toEqual(displayHeaders('large.glb'))
+  })
+
+  it('sends the archive worker bytes unchanged as one raw buffer', async () => {
+    vi.stubGlobal('Worker', DesktopFakeWorker)
+    const textured = texturedProject()
+    const expected = encodeProjectArchive(textured)
+    DesktopFakeWorker.mode = 'precompute'
+    DesktopFakeWorker.encodeBytes = expected
+    invokeMock.mockResolvedValue('Crate project.lowpoly')
+
+    const saved = await saveProjectFileDesktop(textured)
+
+    const payload = invokeMock.mock.calls[0]![1]
+    expect(payload).toBe(saved?.bytes)
+    expect(payload).toBeInstanceOf(Uint8Array)
+    expect(fnv1a(payload as Uint8Array)).toBe(fnv1a(expected))
+    expect(ArrayBuffer.isView(payload)).toBe(true)
+  })
+
+  it('sends exported GLB ArrayBuffer directly without wrapping or copying', async () => {
+    const exported = new ArrayBuffer(32)
+    new Uint8Array(exported).set(
+      Array.from({ length: 32 }, (_, index) => index),
+    )
+    exportMock.mockResolvedValueOnce(exported)
+    invokeMock.mockResolvedValue('Crate project.glb')
+
+    const saved = await exportProjectGlbFileDesktop(project)
+
+    const payload = invokeMock.mock.calls[0]![1]
+    expect(payload).toBe(exported)
+    expect(payload).toBeInstanceOf(ArrayBuffer)
+    expect(saved?.bytes).toBe(exported)
+    expect(invokeMock.mock.calls[0]![2]).toEqual(
+      displayHeaders('Crate%20project.glb'),
+    )
+  })
+
+  it('rejects invalid destination tokens before dispatching the active write', async () => {
+    for (const token of ['0', '01', 'abc', '123456789012345678901', 7, true]) {
+      mockInvokeCommands({
+        active_project_file_token: () => token,
+        save_active_project_file: () => 'should-not-write.lowpoly',
+      })
+      await expect(saveActiveProjectFileDesktop(project)).rejects.toThrow(
+        'invalid destination token metadata',
+      )
+      expect(
+        invokeMock.mock.calls.some(
+          (call) => call[0] === 'save_active_project_file',
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('suppresses a stalled active save whose destination is replaced', async () => {
+    // Rust returns null when the token no longer matches the replaced
+    // destination; the old bytes must not be reported saved or written.
+    mockInvokeCommands({
+      active_project_file_token: () => '9',
+      save_active_project_file: (..._args: unknown[]) => null,
+    })
+
+    await expect(saveActiveProjectFileDesktop(project)).resolves.toBeNull()
+    const saveCall = invokeMock.mock.calls.find(
+      (call) => call[0] === 'save_active_project_file',
+    )!
+    expect(saveCall[1]).toBeInstanceOf(Uint8Array)
+    expect(saveCall[2]).toEqual(tokenHeaders('9'))
+  })
+
+  it('rechecks dispatch after the token read and skips the stalled write', async () => {
+    let resolveToken: (token: string | null) => void = () => {}
+    const tokenPromise = new Promise<string | null>((resolve) => {
+      resolveToken = resolve
+    })
+    let current = true
+    invokeMock.mockImplementation((command: string) => {
+      if (command === 'active_project_file_token') return tokenPromise
+      if (command === 'save_active_project_file') {
+        return Promise.resolve('should-not-write.lowpoly')
+      }
+      return Promise.reject(`unexpected command: ${command}`)
+    })
+
+    const pending = saveActiveProjectFileDesktop(project, {
+      canDispatch: () => current,
+    })
+    // Wait for encoding + dispatch guard + token request to start.
+    await vi.waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('active_project_file_token'),
+    )
+    current = false
+    resolveToken('11')
+
+    await expect(pending).resolves.toBeNull()
+    expect(
+      invokeMock.mock.calls.some(
+        (call) => call[0] === 'save_active_project_file',
+      ),
+    ).toBe(false)
+  })
+
+  it('propagates token read failures and preserves failure state', async () => {
+    mockInvokeCommands({
+      active_project_file_token: () => {
+        throw 'Could not check the active project file: denied'
+      },
+      save_active_project_file: () => 'should-not-write.lowpoly',
+    })
+
+    await expect(saveActiveProjectFileDesktop(project)).rejects.toThrow(
+      'Could not check the active project file: denied',
+    )
+    expect(
+      invokeMock.mock.calls.some(
+        (call) => call[0] === 'save_active_project_file',
+      ),
+    ).toBe(false)
   })
 })

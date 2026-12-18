@@ -2,16 +2,183 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use tauri::http::HeaderMap;
+use tauri::ipc::{InvokeBody, Request};
 use tauri_plugin_dialog::DialogExt;
 
 const PROJECT_EXTENSION: &str = "lowpoly";
 const GLB_EXTENSION: &str = "glb";
 const SPRITE_SHEET_EXTENSION: &str = "png";
 const GIF_EXTENSION: &str = "gif";
+
+/// Bounded, ASCII-safe metadata headers for raw binary write requests.
+const DISPLAY_NAME_HEADER: &str = "x-lowpoly-display-name";
+const DESTINATION_TOKEN_HEADER: &str = "x-lowpoly-destination-token";
+const MAX_DISPLAY_NAME_BYTES: usize = 1024;
+/// Worst-case percent-encoding of `MAX_DISPLAY_NAME_BYTES` UTF-8 bytes.
+const MAX_ENCODED_DISPLAY_NAME_LEN: usize = MAX_DISPLAY_NAME_BYTES * 3;
+const MAX_DESTINATION_TOKEN_LEN: usize = 20;
+
+fn raw_request_bytes(body: &InvokeBody) -> Result<&[u8], String> {
+    match body {
+        InvokeBody::Raw(bytes) => Ok(bytes.as_slice()),
+        InvokeBody::Json(_) => Err(
+            "Could not read the write payload: expected a raw binary request body".to_string(),
+        ),
+    }
+}
+
+fn request_bytes<'a>(request: &'a Request<'_>) -> Result<&'a [u8], String> {
+    raw_request_bytes(request.body())
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_display_name(raw: &str) -> Result<Vec<u8>, String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err(
+                        "Could not use the suggested file name: invalid display name escaping"
+                            .to_string(),
+                    );
+                }
+                let high = hex_value(bytes[index + 1]).ok_or_else(|| {
+                    "Could not use the suggested file name: invalid display name escaping"
+                        .to_string()
+                })?;
+                let low = hex_value(bytes[index + 2]).ok_or_else(|| {
+                    "Could not use the suggested file name: invalid display name escaping"
+                        .to_string()
+                })?;
+                decoded.push((high << 4) | low);
+                index += 3;
+            }
+            byte if !(0x21..=0x7e).contains(&byte) => {
+                return Err(
+                    "Could not use the suggested file name: invalid display name metadata encoding"
+                        .to_string(),
+                );
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Ok(decoded)
+}
+
+fn validate_display_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("Could not use the suggested file name: display name is empty".to_string());
+    }
+    if name == "." || name == ".." {
+        return Err(
+            "Could not use the suggested file name: display name is not a file name".to_string(),
+        );
+    }
+    if name.chars().any(|character| {
+        character.is_control()
+            || matches!(
+                character,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            )
+    }) {
+        return Err(
+            "Could not use the suggested file name: display name contains control or path characters"
+                .to_string(),
+        );
+    }
+    if name.len() > MAX_DISPLAY_NAME_BYTES {
+        return Err(
+            "Could not use the suggested file name: display name is too long".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn decode_display_name(raw: &str) -> Result<String, String> {
+    if raw.len() > MAX_ENCODED_DISPLAY_NAME_LEN {
+        return Err(
+            "Could not use the suggested file name: display name is too long".to_string(),
+        );
+    }
+    let decoded = percent_decode_display_name(raw)?;
+    if decoded.len() > MAX_DISPLAY_NAME_BYTES {
+        return Err(
+            "Could not use the suggested file name: display name is too long".to_string(),
+        );
+    }
+    let name = String::from_utf8(decoded).map_err(|_| {
+        "Could not use the suggested file name: display name is not valid UTF-8".to_string()
+    })?;
+    validate_display_name(&name)?;
+    Ok(name)
+}
+
+fn display_name_from_headers(headers: &HeaderMap) -> Result<String, String> {
+    let value = headers.get(DISPLAY_NAME_HEADER).ok_or_else(|| {
+        "Could not use the suggested file name: missing display name metadata".to_string()
+    })?;
+    let raw = value.to_str().map_err(|_| {
+        "Could not use the suggested file name: invalid display name metadata encoding"
+            .to_string()
+    })?;
+    decode_display_name(raw)
+}
+
+fn request_display_name(request: &Request<'_>) -> Result<String, String> {
+    display_name_from_headers(request.headers())
+}
+
+fn parse_destination_token(raw: &str) -> Result<u64, String> {
+    if raw.is_empty()
+        || raw.len() > MAX_DESTINATION_TOKEN_LEN
+        || !raw.bytes().all(|byte| byte.is_ascii_digit())
+        || raw.starts_with('0')
+    {
+        return Err(
+            "Could not use the active project destination: invalid destination token metadata"
+                .to_string(),
+        );
+    }
+    raw.parse::<u64>().map_err(|_| {
+        "Could not use the active project destination: invalid destination token metadata"
+            .to_string()
+    })
+}
+
+fn destination_token_from_headers(headers: &HeaderMap) -> Result<u64, String> {
+    let value = headers.get(DESTINATION_TOKEN_HEADER).ok_or_else(|| {
+        "Could not use the active project destination: missing destination token metadata"
+            .to_string()
+    })?;
+    let raw = value.to_str().map_err(|_| {
+        "Could not use the active project destination: invalid destination token metadata"
+            .to_string()
+    })?;
+    parse_destination_token(raw)
+}
+
+fn request_destination_token(request: &Request<'_>) -> Result<u64, String> {
+    destination_token_from_headers(request.headers())
+}
 
 #[derive(Serialize)]
 pub struct PickedProjectFile {
@@ -35,65 +202,110 @@ fn keep_extension(mut path: PathBuf, extension: &str) -> PathBuf {
 /// The active authorized MCP save destination: the project file the user
 /// opened or last saved through a native dialog in this app process. The
 /// path never leaves Rust — the webview and MCP callers only learn whether
-/// one exists and whether a write to it succeeded. A fresh New project
-/// clears it (see `clear_active_project_file`) so an MCP save can never
-/// overwrite the previously opened file.
-static ACTIVE_PROJECT_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
-
-/// Depth-1 stack of the destination replaced by the most recent
-/// `remember_active_project_path`: `None` is an empty stack, `Some(prev)`
-/// restores `prev` (which may itself be `None` — no destination before).
-/// The MCP `open_project` flow reads a picked file (remembering it as the
+/// one exists, a bounded destination token and whether a write to it
+/// succeeded. A fresh New project clears it (see `clear_active_project_file`)
+/// so an MCP save can never overwrite the previously opened file.
+///
+/// `previous` is a depth-1 stack of the destination replaced by the most
+/// recent `remember_active_project_path`: `None` is an empty stack,
+/// `Some(prev)` restores `prev` (which may itself be `None`). The MCP
+/// `open_project` flow reads a picked file (remembering it as the
 /// destination) before the editor decodes it; when those bytes are
 /// discarded (corrupt, stale, or superseded by newer edits) the previous
 /// destination is restored instead of stranding saves on the picked file.
 /// UI opens push too, which is harmless: the next remember overwrites.
-static PREVIOUS_PROJECT_PATH: OnceLock<Mutex<Option<Option<PathBuf>>>> = OnceLock::new();
+///
+/// `token` advances on every destination change. Active saves carry the
+/// token they captured; a stalled save whose destination was replaced,
+/// restored or cleared before the command runs is suppressed instead of
+/// writing into the new destination.
+#[derive(Default)]
+struct ActiveProjectState {
+    path: Option<PathBuf>,
+    previous: Option<Option<PathBuf>>,
+    token: u64,
+}
 
-fn active_project_path() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
-    ACTIVE_PROJECT_PATH
-        .get_or_init(|| Mutex::new(None))
+static ACTIVE_PROJECT_STATE: OnceLock<Mutex<ActiveProjectState>> = OnceLock::new();
+
+fn active_project_state() -> MutexGuard<'static, ActiveProjectState> {
+    ACTIVE_PROJECT_STATE
+        .get_or_init(|| Mutex::new(ActiveProjectState::default()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn previous_project_path() -> std::sync::MutexGuard<'static, Option<Option<PathBuf>>> {
-    PREVIOUS_PROJECT_PATH
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn next_destination_token(state: &mut ActiveProjectState) -> u64 {
+    state.token = state.token.wrapping_add(1);
+    if state.token == 0 {
+        state.token = 1;
+    }
+    state.token
 }
 
 fn remember_active_project_path(path: PathBuf) {
-    let mut current = active_project_path();
-    *previous_project_path() = Some(current.clone());
-    *current = Some(path);
+    let mut state = active_project_state();
+    state.previous = Some(state.path.clone());
+    state.path = Some(path);
+    next_destination_token(&mut state);
 }
 
 fn restore_active_project_path() {
-    let previous = previous_project_path().take();
+    let mut state = active_project_state();
+    let previous = state.previous.take();
     if let Some(previous) = previous {
-        *active_project_path() = previous;
+        state.path = previous;
+        next_destination_token(&mut state);
     }
 }
 
 fn clear_active_project_path() {
-    *active_project_path() = None;
-    *previous_project_path() = None;
+    let mut state = active_project_state();
+    state.path = None;
+    state.previous = None;
+    next_destination_token(&mut state);
 }
 
 fn current_active_project_path() -> Option<PathBuf> {
-    active_project_path().clone()
+    active_project_state().path.clone()
+}
+
+fn current_active_project_token() -> Option<String> {
+    let state = active_project_state();
+    state
+        .path
+        .as_ref()
+        .map(|_| state.token.to_string())
 }
 
 /// Write `bytes` to the active authorized destination, if any. `Ok(None)`
 /// means no destination was ever authorized (or it was cleared by New);
 /// the atomic staged write otherwise replaces the destination.
+#[cfg(test)]
 fn save_active_project(bytes: &[u8]) -> Result<Option<String>, String> {
     match current_active_project_path() {
         None => Ok(None),
         Some(path) => write_project_atomically(&path, bytes).map(Some),
     }
+}
+
+/// Write `bytes` to the active destination only when `expected_token` still
+/// identifies the current destination. A mismatch is a suppressed stale
+/// write (`Ok(None)`), leaving the replaced/cleared destination untouched.
+fn save_active_project_with_token(
+    bytes: &[u8],
+    expected_token: u64,
+) -> Result<Option<String>, String> {
+    let state = active_project_state();
+    let Some(path) = state.path.clone() else {
+        return Ok(None);
+    };
+    let current_token = state.token;
+    drop(state);
+    if current_token != expected_token {
+        return Ok(None);
+    }
+    write_project_atomically(&path, bytes).map(Some)
 }
 
 fn read_project(path: &Path) -> Result<PickedProjectFile, String> {
@@ -284,7 +496,7 @@ async fn save_file(
     filter_name: &str,
     extension: &str,
     suggested_name: &str,
-    bytes: Vec<u8>,
+    bytes: &[u8],
 ) -> Result<Option<String>, String> {
     #[cfg(feature = "wdio-webdriver")]
     match wdio_mode().as_str() {
@@ -298,7 +510,7 @@ async fn save_file(
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
             let path = wdio_path(variable)?;
-            let saved = write_saved_file(extension, &path, &bytes);
+            let saved = write_saved_file(extension, &path, bytes);
             if saved.is_ok() && extension == PROJECT_EXTENSION {
                 remember_active_project_path(path);
             }
@@ -322,7 +534,7 @@ async fn save_file(
         .into_path()
         .map_err(|error| format!("Could not use the selected save path: {error}"))?;
     let path = keep_extension(path, extension);
-    let saved = write_saved_file(extension, &path, &bytes);
+    let saved = write_saved_file(extension, &path, bytes);
     if saved.is_ok() && extension == PROJECT_EXTENSION {
         remember_active_project_path(path);
     }
@@ -332,9 +544,10 @@ async fn save_file(
 #[tauri::command]
 pub async fn save_project_file(
     app: tauri::AppHandle,
-    suggested_name: String,
-    bytes: Vec<u8>,
+    request: Request<'_>,
 ) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let suggested_name = request_display_name(&request)?;
     save_file(
         app,
         "Save Project",
@@ -351,6 +564,13 @@ pub async fn save_project_file(
 #[tauri::command]
 pub fn has_active_project_file() -> bool {
     current_active_project_path().is_some()
+}
+
+/// Bounded path-free token identifying the current active destination
+/// incarnation. Returns `None` when no destination exists.
+#[tauri::command]
+pub fn active_project_file_token() -> Option<String> {
+    current_active_project_token()
 }
 
 /// Forget the active project destination (a fresh New project). Later
@@ -372,29 +592,35 @@ pub fn restore_active_project_file() {
 }
 
 /// Write project bytes to the active authorized destination without a
-/// dialog. `Ok(None)` reports that no destination exists; the caller maps
-/// that to the `unsaved` outcome and must not fall back to a dialog.
+/// dialog. `Ok(None)` reports that no destination exists or that the
+/// destination token no longer matches (the caller maps that to `unsaved`
+/// or a suppressed stale write and must not fall back to a dialog).
 #[tauri::command]
-pub async fn save_active_project_file(bytes: Vec<u8>) -> Result<Option<String>, String> {
+pub async fn save_active_project_file(
+    request: Request<'_>,
+) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let token = request_destination_token(&request)?;
     #[cfg(feature = "wdio-webdriver")]
     if wdio_mode() == "success" {
         if let Ok(path) = wdio_path("LOWPOLY_WDIO_SAVE_PATH") {
-            let saved = write_saved_file(PROJECT_EXTENSION, &path, &bytes);
+            let saved = write_saved_file(PROJECT_EXTENSION, &path, bytes);
             if saved.is_ok() {
                 remember_active_project_path(path);
             }
             return saved.map(Some);
         }
     }
-    save_active_project(&bytes)
+    save_active_project_with_token(bytes, token)
 }
 
 #[tauri::command]
 pub async fn save_glb_file(
     app: tauri::AppHandle,
-    suggested_name: String,
-    bytes: Vec<u8>,
+    request: Request<'_>,
 ) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let suggested_name = request_display_name(&request)?;
     save_file(
         app,
         "Export GLB",
@@ -409,9 +635,10 @@ pub async fn save_glb_file(
 #[tauri::command]
 pub async fn save_sprites_file(
     app: tauri::AppHandle,
-    suggested_name: String,
-    bytes: Vec<u8>,
+    request: Request<'_>,
 ) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let suggested_name = request_display_name(&request)?;
     save_file(
         app,
         "Export Sprite Sheet",
@@ -426,9 +653,10 @@ pub async fn save_sprites_file(
 #[tauri::command]
 pub async fn save_gif_file(
     app: tauri::AppHandle,
-    suggested_name: String,
-    bytes: Vec<u8>,
+    request: Request<'_>,
 ) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let suggested_name = request_display_name(&request)?;
     save_file(
         app,
         "Export GIF",
@@ -739,5 +967,282 @@ mod tests {
         clear_active_project_path();
         restore_active_project_path();
         assert_eq!(current_active_project_path(), None);
+    }
+
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
+
+    fn header_map(name: &'static str, value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            tauri::http::HeaderName::from_static(name),
+            tauri::http::HeaderValue::from_str(value).unwrap(),
+        );
+        headers
+    }
+
+    fn display_headers(value: &str) -> HeaderMap {
+        header_map(DISPLAY_NAME_HEADER, value)
+    }
+
+    fn token_headers(value: &str) -> HeaderMap {
+        header_map(DESTINATION_TOKEN_HEADER, value)
+    }
+
+    #[test]
+    fn raw_request_body_extracts_exact_bytes_and_rejects_json() {
+        let raw = InvokeBody::Raw(vec![0, 1, 127, 128, 255]);
+        assert_eq!(raw_request_bytes(&raw).unwrap(), &[0, 1, 127, 128, 255]);
+        let empty = InvokeBody::Raw(Vec::new());
+        assert_eq!(raw_request_bytes(&empty).unwrap(), &[] as &[u8]);
+        let error = raw_request_bytes(&InvokeBody::Json(serde_json::json!({ "bytes": [1] })))
+            .unwrap_err();
+        assert!(
+            error.contains("raw binary request body"),
+            "unexpected message: {error}"
+        );
+    }
+
+    #[test]
+    fn display_name_metadata_decodes_unicode_and_preserves_extensions() {
+        let headers = display_headers("%E6%8E%A2%E6%A4%9C%20project.lowpoly");
+        assert_eq!(
+            display_name_from_headers(&headers).unwrap(),
+            "探検 project.lowpoly"
+        );
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/探検 project"), PROJECT_EXTENSION),
+            PathBuf::from("/tmp/探検 project.lowpoly")
+        );
+        assert_eq!(
+            keep_extension(
+                PathBuf::from("/tmp/探検 project.lowpoly"),
+                PROJECT_EXTENSION
+            ),
+            PathBuf::from("/tmp/探検 project.lowpoly")
+        );
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/探検-sprites"), SPRITE_SHEET_EXTENSION),
+            PathBuf::from("/tmp/探検-sprites.png")
+        );
+
+        let dir = TestDir::new("unicode name");
+        let path = dir.0.join("探検 project.lowpoly");
+        let bytes = b"unicode archive bytes";
+        assert_eq!(
+            write_saved_file(PROJECT_EXTENSION, &path, bytes).unwrap(),
+            "探検 project.lowpoly"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn display_name_metadata_rejects_missing_and_invalid_values() {
+        let missing = display_name_from_headers(&HeaderMap::new()).unwrap_err();
+        assert!(missing.contains("missing display name metadata"), "{missing}");
+
+        let invalid = [
+            "",
+            "%20%20",
+            "%2F",
+            "%5C",
+            "%3A",
+            "%00",
+            "%1F",
+            "%7F",
+            "%C2%85",
+            "..",
+            ".",
+            "%2E%2E",
+            "%2E",
+            "../evil.lowpoly",
+            "dir%2Fevil.lowpoly",
+            "Crate project.lowpoly",
+            "%",
+            "%2",
+            "%ZZ",
+            "%FF",
+            "%E6%8E",
+        ];
+        for raw in invalid {
+            let result = display_name_from_headers(&display_headers(raw));
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|message| message.starts_with("Could not use the suggested file name:")),
+                "expected rejection for {raw:?}, got {result:?}"
+            );
+        }
+
+        let too_long = "a".repeat(MAX_DISPLAY_NAME_BYTES + 1);
+        let result = display_name_from_headers(&display_headers(&too_long));
+        assert!(
+            result.as_ref().is_err_and(|message| message.contains("too long")),
+            "expected length rejection, got {result:?}"
+        );
+        let too_long_encoded = "%41".repeat(MAX_DISPLAY_NAME_BYTES + 1);
+        let result = display_name_from_headers(&display_headers(&too_long_encoded));
+        assert!(
+            result.as_ref().is_err_and(|message| message.contains("too long")),
+            "expected encoded length rejection, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn destination_token_metadata_validates_format_and_bounds() {
+        assert_eq!(
+            destination_token_from_headers(&token_headers("42")).unwrap(),
+            42
+        );
+        assert_eq!(
+            destination_token_from_headers(&token_headers("18446744073709551615")).unwrap(),
+            u64::MAX
+        );
+
+        let missing = destination_token_from_headers(&HeaderMap::new()).unwrap_err();
+        assert!(missing.contains("missing destination token metadata"), "{missing}");
+
+        for raw in [
+            "",
+            "0",
+            "01",
+            "-1",
+            "+1",
+            "abc",
+            "1 ",
+            " 1",
+            "123456789012345678901",
+            "18446744073709551616",
+        ] {
+            let result = destination_token_from_headers(&token_headers(raw));
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|message| message.contains("invalid destination token metadata")),
+                "expected token rejection for {raw:?}, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_payload_writes_zero_bytes_atomically() {
+        let dir = TestDir::new("empty payload");
+        let path = dir.0.join("empty.glb");
+
+        assert_eq!(
+            write_saved_file(GLB_EXTENSION, &path, &[]).unwrap(),
+            "empty.glb"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert_eq!(dir.entries(), vec!["empty.glb".to_string()]);
+    }
+
+    #[test]
+    fn large_payload_round_trips_with_matching_digest() {
+        let dir = TestDir::new("large payload");
+        let path = dir.0.join("large.lowpoly");
+        let bytes: Vec<u8> = (0..1024 * 1024)
+            .map(|index| ((index * 31 + 7) % 251) as u8)
+            .collect();
+        let expected_digest = fnv1a(&bytes);
+
+        assert_eq!(
+            write_saved_file(PROJECT_EXTENSION, &path, &bytes).unwrap(),
+            "large.lowpoly"
+        );
+        let written = std::fs::read(&path).unwrap();
+        assert_eq!(written, bytes);
+        assert_eq!(fnv1a(&written), expected_digest);
+        assert_eq!(dir.entries(), vec!["large.lowpoly".to_string()]);
+    }
+
+    #[test]
+    fn destination_token_advances_on_every_change_and_clears() {
+        let _guard = ACTIVE_PATH_TEST_LOCK.lock().unwrap();
+        let dir = TestDir::new("destination token");
+        let first = dir.0.join("first.lowpoly");
+        let second = dir.0.join("second.lowpoly");
+
+        clear_active_project_path();
+        assert_eq!(current_active_project_token(), None);
+        remember_active_project_path(first.clone());
+        let first_token = current_active_project_token().unwrap();
+        let first_value = parse_destination_token(&first_token).unwrap();
+        assert!(first_value > 0);
+
+        remember_active_project_path(second.clone());
+        let second_token = current_active_project_token().unwrap();
+        assert_ne!(first_token, second_token);
+        let second_value = parse_destination_token(&second_token).unwrap();
+        assert!(second_value > first_value);
+
+        restore_active_project_path();
+        let restored_token = current_active_project_token().unwrap();
+        assert_ne!(restored_token, second_token);
+        assert_eq!(current_active_project_path(), Some(first));
+        // Empty restore stack is a no-op and keeps the same token.
+        restore_active_project_path();
+        assert_eq!(current_active_project_token(), Some(restored_token));
+
+        clear_active_project_path();
+        assert_eq!(current_active_project_token(), None);
+    }
+
+    #[test]
+    fn stalled_active_save_across_replacement_is_suppressed() {
+        let _guard = ACTIVE_PATH_TEST_LOCK.lock().unwrap();
+        let dir = TestDir::new("stalled active save");
+        let old_path = dir.0.join("old.lowpoly");
+        let replacement = dir.0.join("replacement.lowpoly");
+        std::fs::write(&old_path, b"old destination bytes").unwrap();
+        std::fs::write(&replacement, b"new destination bytes").unwrap();
+
+        clear_active_project_path();
+        remember_active_project_path(old_path.clone());
+        let old_token = parse_destination_token(&current_active_project_token().unwrap()).unwrap();
+        remember_active_project_path(replacement.clone());
+        let new_token =
+            parse_destination_token(&current_active_project_token().unwrap()).unwrap();
+
+        // Project replacement happened after the old save captured its token:
+        // neither destination is touched.
+        assert_eq!(
+            save_active_project_with_token(b"stale old project", old_token).unwrap(),
+            None
+        );
+        assert_eq!(std::fs::read(&old_path).unwrap(), b"old destination bytes");
+        assert_eq!(
+            std::fs::read(&replacement).unwrap(),
+            b"new destination bytes"
+        );
+
+        // The replacement's own token writes atomically to its destination.
+        assert_eq!(
+            save_active_project_with_token(b"new project bytes", new_token).unwrap(),
+            Some("replacement.lowpoly".to_string())
+        );
+        assert_eq!(
+            std::fs::read(&replacement).unwrap(),
+            b"new project bytes"
+        );
+        assert_eq!(std::fs::read(&old_path).unwrap(), b"old destination bytes");
+
+        // A cleared destination suppresses a stalled save with the old token.
+        clear_active_project_path();
+        assert_eq!(
+            save_active_project_with_token(b"late bytes", new_token).unwrap(),
+            None
+        );
+        assert_eq!(
+            std::fs::read(&replacement).unwrap(),
+            b"new project bytes"
+        );
+        assert_eq!(dir.entries(), vec!["old.lowpoly", "replacement.lowpoly"]);
     }
 }

@@ -21,10 +21,19 @@ import {
 import { glbFileName, type ExportedGlbFile } from '../ui/exportFile'
 import { spriteSheetFileName } from '../ui/spriteSheetFile'
 
+// Read responses stay on this JSON shape for A9: profiling measured archive
+// decode as dominant on open (see evidence/lowpoly-modler-a8h.9/output.md);
+// writes use raw request bodies and bounded headers below.
 interface PickedProjectFile {
   filename: string
   bytes: number[]
 }
+
+const DISPLAY_NAME_HEADER = 'x-lowpoly-display-name'
+const DESTINATION_TOKEN_HEADER = 'x-lowpoly-destination-token'
+const MAX_DISPLAY_NAME_BYTES = 1024
+const INVALID_DISPLAY_NAME_CHARACTERS = /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/
+const DESTINATION_TOKEN_PATTERN = /^[1-9][0-9]{0,19}$/
 
 function invokeError(cause: unknown, fallback: string): Error {
   if (typeof cause === 'string' && cause.trim().length > 0) {
@@ -34,6 +43,75 @@ function invokeError(cause: unknown, fallback: string): Error {
     return cause
   }
   return new Error(fallback)
+}
+
+/**
+ * Validate and percent-encode a bounded display-name header. Tauri request
+ * headers are ASCII: percent-encoded UTF-8 keeps Unicode names intact while
+ * Rust decodes and rejects escapes, controls, path characters and excess
+ * length independently.
+ */
+function displayNameHeaderMetadata(name: string): Record<string, string> {
+  if (typeof name !== 'string' || name.trim().length === 0) {
+    throw new Error(
+      'Could not use the suggested file name: the display name is empty',
+    )
+  }
+  if (name === '.' || name === '..') {
+    throw new Error(
+      'Could not use the suggested file name: the display name is not a file name',
+    )
+  }
+  if (INVALID_DISPLAY_NAME_CHARACTERS.test(name)) {
+    throw new Error(
+      'Could not use the suggested file name: the display name contains control or path characters',
+    )
+  }
+  if (new TextEncoder().encode(name).byteLength > MAX_DISPLAY_NAME_BYTES) {
+    throw new Error(
+      'Could not use the suggested file name: the display name is too long',
+    )
+  }
+  let encoded: string
+  try {
+    encoded = encodeURIComponent(name)
+  } catch {
+    throw new Error(
+      'Could not use the suggested file name: the display name is not valid Unicode',
+    )
+  }
+  return { [DISPLAY_NAME_HEADER]: encoded }
+}
+
+/**
+ * Send one already-encoded buffer as the raw Tauri request body. Tauri sends
+ * Uint8Array/ArrayBuffer payloads as application/octet-stream without turning
+ * them into a JSON number array; bounded metadata travels in request headers.
+ */
+function invokeRawWrite<T>(
+  command: string,
+  bytes: Uint8Array | ArrayBuffer,
+  headers: Record<string, string>,
+): Promise<T> {
+  return invoke<T>(command, bytes, { headers })
+}
+
+async function activeProjectDestinationToken(): Promise<string | null> {
+  let token: string | null
+  try {
+    token = await invoke<string | null>('active_project_file_token')
+  } catch (cause) {
+    throw invokeError(cause, 'Could not check the active project file')
+  }
+  if (token === null) {
+    return null
+  }
+  if (typeof token !== 'string' || !DESTINATION_TOKEN_PATTERN.test(token)) {
+    throw new Error(
+      'Could not check the active project file: invalid destination token metadata',
+    )
+  }
+  return token
 }
 
 /** Show the native open dialog and decode the selected project. */
@@ -102,12 +180,14 @@ export async function saveProjectFileDesktop(
   if (canDispatch !== undefined && !canDispatch()) {
     return null
   }
+  const headers = displayNameHeaderMetadata(encoded.filename)
   let savedName: string | null
   try {
-    savedName = await invoke<string | null>('save_project_file', {
-      suggestedName: encoded.filename,
-      bytes: Array.from(encoded.bytes),
-    })
+    savedName = await invokeRawWrite<string | null>(
+      'save_project_file',
+      encoded.bytes,
+      headers,
+    )
   } catch (cause) {
     throw invokeError(cause, 'Could not save project file')
   }
@@ -131,11 +211,23 @@ export async function saveActiveProjectFileDesktop(
   if (canDispatch !== undefined && !canDispatch()) {
     return null
   }
+  // Capture the Rust-side destination token after encoding. The write command
+  // rechecks it atomically, so a stalled save cannot target a replaced
+  // project's destination (which never crosses to the webview).
+  const token = await activeProjectDestinationToken()
+  if (token === null) {
+    return null
+  }
+  if (canDispatch !== undefined && !canDispatch()) {
+    return null
+  }
   let savedName: string | null
   try {
-    savedName = await invoke<string | null>('save_active_project_file', {
-      bytes: Array.from(encoded.bytes),
-    })
+    savedName = await invokeRawWrite<string | null>(
+      'save_active_project_file',
+      encoded.bytes,
+      { [DESTINATION_TOKEN_HEADER]: token },
+    )
   } catch (cause) {
     throw invokeError(cause, 'Could not save project file')
   }
@@ -214,13 +306,15 @@ export async function exportProjectGlbFileDesktop(
 ): Promise<ExportedGlbFile | null> {
   const bytes = await exportProjectGlb(project, options)
   const filename = glbFileName(project.name, options.mode)
+  const headers = displayNameHeaderMetadata(filename)
 
   let savedName: string | null
   try {
-    savedName = await invoke<string | null>('save_glb_file', {
-      suggestedName: filename,
-      bytes: Array.from(new Uint8Array(bytes)),
-    })
+    savedName = await invokeRawWrite<string | null>(
+      'save_glb_file',
+      bytes,
+      headers,
+    )
   } catch (cause) {
     throw invokeError(cause, 'Could not export GLB')
   }
@@ -247,12 +341,14 @@ export async function saveGlbFileDesktop(
   filename: string,
   bytes: Uint8Array,
 ): Promise<SavedGlbFile | null> {
+  const headers = displayNameHeaderMetadata(filename)
   let savedName: string | null
   try {
-    savedName = await invoke<string | null>('save_glb_file', {
-      suggestedName: filename,
-      bytes: Array.from(bytes),
-    })
+    savedName = await invokeRawWrite<string | null>(
+      'save_glb_file',
+      bytes,
+      headers,
+    )
   } catch (cause) {
     throw invokeError(cause, 'Could not export GLB')
   }
@@ -286,12 +382,14 @@ export async function saveGifFileDesktop(
   filename: string,
   bytes: Uint8Array,
 ): Promise<SavedGifFile | null> {
+  const headers = displayNameHeaderMetadata(filename)
   let savedName: string | null
   try {
-    savedName = await invoke<string | null>('save_gif_file', {
-      suggestedName: filename,
-      bytes: Array.from(bytes),
-    })
+    savedName = await invokeRawWrite<string | null>(
+      'save_gif_file',
+      bytes,
+      headers,
+    )
   } catch (cause) {
     throw invokeError(cause, 'Could not save GIF')
   }
@@ -304,13 +402,15 @@ export async function saveSpriteSheetPngDesktop(
   bytes: Uint8Array,
 ): Promise<SavedSpriteSheetPngFile | null> {
   const filename = spriteSheetFileName(projectName)
+  const headers = displayNameHeaderMetadata(filename)
 
   let savedName: string | null
   try {
-    savedName = await invoke<string | null>('save_sprites_file', {
-      suggestedName: filename,
-      bytes: Array.from(bytes),
-    })
+    savedName = await invokeRawWrite<string | null>(
+      'save_sprites_file',
+      bytes,
+      headers,
+    )
   } catch (cause) {
     throw invokeError(cause, 'Could not export sprite sheet')
   }

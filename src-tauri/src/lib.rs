@@ -65,6 +65,7 @@ pub fn run() {
             files::open_png_file,
             files::save_project_file,
             files::save_active_project_file,
+            files::active_project_file_token,
             files::has_active_project_file,
             files::clear_active_project_file,
             files::restore_active_project_file,
