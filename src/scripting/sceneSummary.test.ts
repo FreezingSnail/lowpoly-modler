@@ -210,6 +210,8 @@ describe('scene summary inspection', () => {
     expect(result).toEqual({
       kind: 'summary',
       revision: 0,
+      projectName: 'Empty',
+      generation: 'p-empty#1.0.session.0',
       selection: { partCount: 0, groupCount: 0, faceCount: 0 },
       totals: {
         partCount: 0,
@@ -473,8 +475,8 @@ describe('scene summary inspection', () => {
  * measured against this implementation. Update only with the implementation.
  */
 const MEASURED = {
-  empty: { structured: 227, envelope: 596 },
-  nested: { structured: 556, envelope: 1298 },
-  '4k': { structured: 560, envelope: 1308 },
-  '12k': { structured: 567, envelope: 1322 },
+  empty: { structured: 286, envelope: 722 },
+  nested: { structured: 617, envelope: 1428 },
+  '4k': { structured: 626, envelope: 1448 },
+  '12k': { structured: 634, envelope: 1464 },
 } as const
