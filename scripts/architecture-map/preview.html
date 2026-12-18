@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Architecture and code structure — Lowpoly Modler Manual (preview)</title>
+<meta name="description" content="Interactive Three.js map of Lowpoly Modler's layers, components and code structure." />
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-brand"><span class="logo-mark" aria-hidden="true"></span> Lowpoly Modler Manual</div>
+    <div class="topbar-meta">
+      <span>Architecture</span>
+      <span class="topbar-pill">Preview · not yet integrated</span>
+    </div>
+  </div>
+</header>
+<main class="page" id="main">
+  <div class="intro">
+    <h1>Architecture and code structure</h1>
+    <p class="totals">__LAYER_COUNT__ layers <span>·</span> __COMPONENT_COUNT__ components <span>·</span> __RELATION_COUNT__ connections</p>
+  </div>
+  <p class="lede">The editor stores project data in <code>ProjectDocument</code>. Every edit, from a viewport gesture to an agent command, goes through <code>EditorSession</code>.</p>
+
+  <figure class="arch-figure" aria-label="Interactive architecture map" hidden>
+    <div class="arch-toolbar">
+      <div class="segmented" role="group" aria-label="Map layout">
+        <button type="button" data-view="layers" aria-pressed="true">Layers</button>
+        <button type="button" data-view="stack" aria-pressed="false">3D stack</button>
+        <button type="button" data-view="radial" aria-pressed="false">3D radial</button>
+      </div>
+      <label class="arch-search">
+        <span class="visually-hidden">Search components or files</span>
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input id="arch-search" type="search" placeholder="Search components or files…" autocomplete="off" spellcheck="false" />
+      </label>
+      <select id="language" aria-label="Filter by language">
+        <option value="">All languages</option>
+      </select>
+      <details class="filters">
+        <summary>Filter layers <span id="layer-count"></span></summary>
+        <div class="filter-panel">
+          <div id="arch-layer-toggles"></div>
+          <button type="button" id="show-all">Show all layers</button>
+        </div>
+      </details>
+      <span id="result-count" role="status"></span>
+    </div>
+    <p id="arch-fallback" role="status" hidden>3D requires WebGL. You can still explore every component and connection in Layers.</p>
+    <div class="arch-grid">
+      <div class="map-area">
+        <div id="layer-map"></div>
+        <div id="scene-view" hidden>
+          <div class="scene-controls">
+            <button type="button" id="arch-rotate" aria-pressed="false">Auto-rotate</button>
+            <button type="button" id="arch-reset">Reset view</button>
+            <span>Drag to orbit · Scroll to zoom · Right-drag to pan · Double-click to focus</span>
+          </div>
+          <div class="arch-stage" id="arch-stage">
+            <div class="arch-tooltip" id="arch-tooltip" role="status" hidden></div>
+          </div>
+          <div class="arch-legend">
+            <span><i class="legend-swatch import"></i>Import / dependency</span>
+            <span><i class="legend-swatch runtime"></i>Runtime flow (invoke, socket, worker)</span>
+            <span><i class="legend-swatch external"></i>External process</span>
+            <span>Box size reflects non-test lines of code. Each slab or ring is a layer.</span>
+            <span><kbd>Space</kbd> rotate · <kbd>R</kbd> reset · <kbd>Esc</kbd> clear</span>
+          </div>
+        </div>
+        <div id="empty-map" hidden>
+          <p>No components match the current filters.</p>
+          <button type="button" id="reset-filters">Clear all filters</button>
+        </div>
+      </div>
+      <aside class="arch-info" id="arch-info" aria-label="Component details" tabindex="-1"></aside>
+    </div>
+    <figcaption class="arch-figcaption">
+      <span id="map-key"></span>
+      <span>Offline preview · No network requests</span>
+    </figcaption>
+  </figure>
+
+  <details class="text-map" open>
+    <summary>Full reference by layer</summary>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th scope="col">Layer</th><th scope="col">Components</th><th scope="col">Lines</th></tr>
+        </thead>
+        <tbody>
+<!--__STATIC_ROWS__-->
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <section class="reading-grid" aria-label="Reading the architecture">
+    <article class="reading-card">
+      <h2>Document at the centre</h2>
+      <p><code>ProjectDocument</code> is plain TypeScript: parts, groups, meshes, materials, textures and clips with stable IDs. Three.js, React, import/export and agent code all project to or from that one model.</p>
+    </article>
+    <article class="reading-card">
+      <h2>One commit boundary</h2>
+      <p><code>EditorSession</code> owns immutable snapshots, undo/redo and revision/generation counters. UI gestures, viewport edits and agent edit batches all pass through the same session commit path.</p>
+    </article>
+    <article class="reading-card">
+      <h2>Adapters at the edge</h2>
+      <p>The same Vite bundle runs in a browser and a Tauri WebView. TypeScript adapters connect the editor to Rust hosts for scenes, textures and ACP. Agents use the shared edit DSL through the Rust <code>modler-mcp</code> sidecar.</p>
+    </article>
+  </section>
+
+  <p class="data-note">
+    This snapshot covers <strong>__SOURCE_FILES__</strong> TS/TSX source files (~<strong>__SOURCE_LOC__</strong> non-test LOC) · <strong>__TEST_FILES__</strong> test files (~<strong>__TEST_LOC__</strong> LOC) · <strong>Rust ~__RUST_LOC__</strong> LOC. Component labels and totals reflect counted source files; TS includes TSX. Mixed-language components appear in each matching language filter. Component sizes come from the counted non-test files for each component. Tests and benchmark scripts are excluded from block sizing. Existing <code>docs/codebase-map.html</code> is an older snapshot; this map is rebuilt from the current repository.
+  </p>
+</main>
+<!--__SCRIPT__-->
+</body>
+</html>

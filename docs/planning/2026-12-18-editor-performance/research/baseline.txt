@@ -1,0 +1,213 @@
+{"node":"v26.0.0","platform":"darwin","arch":"arm64","cpu":"Apple M3 Pro"}
+d80e7db2c2436314333e413914baec4c0525ee0f0a7db1d6186c3810b316292f  example/meridian/Meridian.lowpoly
+6417e164b265f63a87e7a6dc382782596a9d749222b5656adb0569390d4d2ffc  example/hadal-garden/Hadal-Garden-Optimized.lowpoly
+a9f271f9a14165740c70d841a8a472972c4bf75b2b83fe95d506dfb6f5001b0f  example/hadal-garden/Hadal-Garden-Titanium.lowpoly
+ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d  example/hadal-garden/Hadal-Garden.lowpoly
+628a36411d4ae4842b29255598e1d2bd87ed140396b9b18ebcdd5587eac60b5e  example/nereid-abyss/Abyss.lowpoly
+729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028  docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly
+
+groups (times in milliseconds)
+{
+  path: 'example/meridian/Meridian.lowpoly',
+  parts: 435,
+  currentGroups: 120,
+  oneGroupPerOpaqueMaterial: 117,
+  nonOpaque: 0,
+  top: [
+    { obj: 'Armour belt', n: 3, uniq: 2, opaque: true },
+    { obj: 'Armour belt', n: 3, uniq: 2, opaque: true }
+  ]
+}
+{
+  path: 'example/hadal-garden/Hadal-Garden.lowpoly',
+  parts: 240,
+  currentGroups: 15510,
+  oneGroupPerOpaqueMaterial: 4012,
+  nonOpaque: 0,
+  top: [
+    { obj: '03  /  Split shale', n: 2464, uniq: 259, opaque: true },
+    {
+      obj: '01   /   Sunken caldera',
+      n: 1159,
+      uniq: 224,
+      opaque: true
+    }
+  ]
+}
+{
+  path: 'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+  parts: 1592,
+  currentGroups: 559,
+  oneGroupPerOpaqueMaterial: 442,
+  nonOpaque: 0,
+  top: [
+    {
+      obj: 'Painted Panoramic Window Band',
+      n: 3,
+      uniq: 2,
+      opaque: true
+    },
+    {
+      obj: 'Painted Panoramic Window Band copy',
+      n: 3,
+      uniq: 2,
+      opaque: true
+    }
+  ]
+}
+{
+  path: 'example/hadal-garden/Hadal-Garden-Optimized.lowpoly',
+  parts: 236,
+  currentGroups: 12394,
+  oneGroupPerOpaqueMaterial: 1492,
+  nonOpaque: 0,
+  top: [
+    { obj: '03  /  Split shale', n: 1900, uniq: 16, opaque: true },
+    {
+      obj: '09   /   Inner lock • annular blast doors',
+      n: 854,
+      uniq: 27,
+      opaque: true
+    }
+  ]
+}
+{
+  path: 'example/hadal-garden/Hadal-Garden-Titanium.lowpoly',
+  parts: 236,
+  currentGroups: 12419,
+  oneGroupPerOpaqueMaterial: 1479,
+  nonOpaque: 0,
+  top: [
+    { obj: '03  /  Split shale', n: 1900, uniq: 16, opaque: true },
+    {
+      obj: '09   /   Inner lock • annular blast doors',
+      n: 854,
+      uniq: 27,
+      opaque: true
+    }
+  ]
+}
+{
+  path: 'example/nereid-abyss/Abyss.lowpoly',
+  parts: 104,
+  currentGroups: 7942,
+  oneGroupPerOpaqueMaterial: 946,
+  nonOpaque: 0,
+  top: [
+    {
+      obj: 'Lava scree • tidal gravel',
+      n: 1160,
+      uniq: 9,
+      opaque: true
+    },
+    {
+      obj: 'Effervescence • rising air',
+      n: 992,
+      uniq: 16,
+      opaque: true
+    }
+  ]
+}
+
+scene (times in milliseconds)
+{
+  path: 'example/hadal-garden/Hadal-Garden.lowpoly',
+  t: 138.4,
+  transform: { med: 0.4, p95: 0.6 },
+  pose: { med: 0.1, p95: 0.1 },
+  name: 'Amber observation glass',
+  vertices: 24,
+  submissions: 15510
+}
+{ hidden: 24, occlusion: { med: 40, p95: 41.9 } }
+{
+  clip: 'Abyss • Silent running',
+  tracks: 114,
+  anim: { med: 0.2, p95: 0.2 }
+}
+{
+  path: 'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+  t: 158.1,
+  transform: { med: 4.5, p95: 4.9 },
+  pose: { med: 0.2, p95: 0.3 },
+  name: 'Underrim Walkway Light copy',
+  vertices: 8,
+  submissions: 559
+}
+{ hidden: 8, occlusion: { med: 11.7, p95: 11.9 } }
+{
+  clip: 'Meridian · Habitat Ring Revolution',
+  tracks: 1,
+  anim: { med: 1.3, p95: 2.7 }
+}
+
+recovery (times in milliseconds)
+{
+  path: 'example/meridian/Meridian.lowpoly',
+  parts: 435,
+  faces: 4992,
+  textures: 1,
+  cold: 150.6,
+  chars: 435115,
+  times: [ 106.2, 119.9, 102, 109, 103.3 ],
+  median: 106.2,
+  singleEncode: 47.3
+}
+{
+  path: 'example/hadal-garden/Hadal-Garden.lowpoly',
+  parts: 240,
+  faces: 37805,
+  textures: 22,
+  cold: 758.7,
+  chars: 3164307,
+  times: [ 735.5, 717.8, 717.6, 702.3, 714.4 ],
+  median: 717.6,
+  singleEncode: 301.2
+}
+{
+  path: 'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+  parts: 1592,
+  faces: 34814,
+  textures: 118,
+  cold: 1063.3,
+  chars: 3281707,
+  times: [ 1012.8, 1087.7, 1067.1, 987.8, 1036.7 ],
+  median: 1036.7,
+  singleEncode: 442.2
+}
+
+cachedRecovery (times in milliseconds)
+{
+  path: 'example/hadal-garden/Hadal-Garden.lowpoly',
+  changed: [ 349.8, 349.9, 369.4, 343.5, 346 ],
+  selection: [ 6.2, 6.3, 28, 6.3, 6.3 ],
+  clone: [ 53.6, 54.1, 52.8, 56.7, 53.2 ],
+  changedMedian: 349.8,
+  selectionMedian: 6.3,
+  cloneMedian: 53.6
+}
+{
+  path: 'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+  changed: [ 514, 500, 532, 481.4, 484.3 ],
+  selection: [ 6.5, 6.5, 6.5, 6.4, 6.4 ],
+  clone: [ 70.3, 70.8, 69.7, 69.9, 69.8 ],
+  changedMedian: 500,
+  selectionMedian: 6.5,
+  cloneMedian: 69.9
+}
+
+bakeComparison (times in milliseconds)
+{
+  size: 256,
+  x: [ 616.8, 605.9, 628.6, 603.1, 607.6 ],
+  y: [ 176.6, 171.1, 219.9, 177.2, 169.8 ],
+  original: 607.6,
+  cached: 176.6
+}
+{
+  size: 512,
+  x: [ 2472.3, 2442.2, 2432.9, 2423.1, 2419.3 ],
+  y: [ 685.2, 687.1, 682.2, 695.6, 688.8 ],
+  original: 2432.9,
+  cached: 687.1
+}
