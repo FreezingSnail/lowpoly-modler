@@ -30,6 +30,38 @@ import type { AnimationClip } from '../editor/animationTypes'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import { resolveClipTracks } from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
+import type { GifAlphaPolicy } from './gifEncoder'
+
+export type { GifAlphaPolicy } from './gifEncoder'
+
+/** Global GIF palette budget presets: low and high color counts. */
+export const GIF_PALETTE_BUDGETS = [
+  { id: 'low', label: 'Low · 32 colors', colors: 32 },
+  { id: 'high', label: 'High · 256 colors', colors: 256 },
+] as const
+export type GifPaletteBudget = (typeof GIF_PALETTE_BUDGETS)[number]['id']
+export const DEFAULT_GIF_PALETTE_BUDGET: GifPaletteBudget = 'high'
+
+/** Explicit alpha policy options: binary threshold or solid composition. */
+export const GIF_ALPHA_POLICIES: readonly {
+  readonly id: GifAlphaPolicy
+  readonly label: string
+}[] = [
+  { id: 'binary', label: 'Binary transparency (alpha < 128)' },
+  { id: 'composite', label: 'Composite onto solid color' },
+]
+export const DEFAULT_GIF_ALPHA_POLICY: GifAlphaPolicy = 'binary'
+
+/** Resolve the palette color budget (including transparency slot) for a preset. */
+export function gifPaletteColorCount(budget: GifPaletteBudget): number {
+  const preset = GIF_PALETTE_BUDGETS.find((candidate) => candidate.id === budget)
+  if (preset === undefined) {
+    throw new Error(
+      `GIF palette budget must be one of ${GIF_PALETTE_BUDGETS.map((candidate) => candidate.id).join(', ')}; received ${String(budget)}.`,
+    )
+  }
+  return preset.colors
+}
 
 /** Square output sizes offered by the export dialog, in pixels. */
 export const GIF_EXPORT_SIZES = [256, 512, 1024] as const
@@ -149,6 +181,15 @@ export interface GifExportSettingsInput {
   readonly speed?: number
   /** Forward, reverse or ping-pong traversal. Defaults to forward. */
   readonly direction?: GifDirection
+  /** Global palette budget preset (low 32 / high 256). Defaults to high. */
+  readonly paletteBudget?: GifPaletteBudget
+  /** Deterministic image-space ordered color dithering. Defaults false. */
+  readonly dither?: boolean
+  /**
+   * Explicit alpha policy. Defaults to `binary` for a transparent background
+   * and `composite` for a solid background; conflicting combinations fail.
+   */
+  readonly alphaPolicy?: GifAlphaPolicy
 }
 
 /** One format-neutral scheduled sample on a monotone presentation clock. */
@@ -215,6 +256,13 @@ export interface GifExportPlan {
   readonly width: number
   readonly height: number
   readonly background: GifBackground
+  /** Global palette budget preset and resolved color count. */
+  readonly paletteBudget: GifPaletteBudget
+  readonly paletteColors: number
+  /** Deterministic ordered image-space dithering enabled. */
+  readonly dither: boolean
+  /** Explicit alpha policy (binary threshold or solid composition). */
+  readonly alphaPolicy: GifAlphaPolicy
   /** Sampling step; sampled frames are held for this many frame intervals. */
   readonly frameStep: number
   /** Sampling cadence before speed scaling (`24 / frameStep`). */
@@ -299,6 +347,54 @@ function normalizeBackground(
   return {
     kind: 'solid',
     color: [color[0], color[1], color[2]] as const,
+  }
+}
+
+function normalizeAlphaPolicy(
+  input: GifAlphaPolicy | undefined,
+  background: GifBackground,
+  explicitBackground: GifBackgroundInput | undefined,
+): { background: GifBackground; alphaPolicy: GifAlphaPolicy } {
+  if (input !== undefined && input !== 'binary' && input !== 'composite') {
+    throw new Error(
+      `GIF alpha policy must be binary or composite; received ${String(input)}.`,
+    )
+  }
+  if (input === undefined) {
+    return {
+      background,
+      alphaPolicy: background.kind === 'transparent' ? 'binary' : 'composite',
+    }
+  }
+  if (input === 'binary') {
+    if (background.kind === 'solid') {
+      throw new Error(
+        'GIF alpha policy "binary" conflicts with a solid background color.',
+      )
+    }
+    return { background: { kind: 'transparent' }, alphaPolicy: 'binary' }
+  }
+  if (background.kind !== 'solid') {
+    if (explicitBackground?.kind === 'transparent') {
+      throw new Error(
+        'GIF alpha policy "composite" conflicts with a transparent background.',
+      )
+    }
+    throw new Error(
+      'GIF alpha policy "composite" requires a solid background color.',
+    )
+  }
+  return { background, alphaPolicy: 'composite' }
+}
+
+function normalizePaletteBudget(input: GifPaletteBudget | undefined): {
+  paletteBudget: GifPaletteBudget
+  paletteColors: number
+} {
+  const paletteBudget = input ?? DEFAULT_GIF_PALETTE_BUDGET
+  return {
+    paletteBudget,
+    paletteColors: gifPaletteColorCount(paletteBudget),
   }
 }
 
@@ -961,7 +1057,21 @@ export function planGifExport(
   hiddenPartIds: ReadonlySet<string> = new Set<string>(),
 ): GifExportPlan {
   const { width, height } = normalizeGifDimensions(settings)
-  const background = normalizeBackground(settings.background)
+  const normalizedBackground = normalizeBackground(settings.background)
+  const { background, alphaPolicy } = normalizeAlphaPolicy(
+    settings.alphaPolicy,
+    normalizedBackground,
+    settings.background,
+  )
+  const { paletteBudget, paletteColors } = normalizePaletteBudget(
+    settings.paletteBudget,
+  )
+  const dither = settings.dither ?? false
+  if (typeof dither !== 'boolean') {
+    throw new Error(
+      `GIF dithering must be a boolean; received ${String(settings.dither)}.`,
+    )
+  }
 
   const clip = document.clips.find((candidate) => candidate.id === clipId)
   if (clip === undefined) {
@@ -1015,6 +1125,10 @@ export function planGifExport(
     width,
     height,
     background,
+    paletteBudget,
+    paletteColors,
+    dither,
+    alphaPolicy,
     frameStep: schedule.frameStep,
     fps: schedule.sampledFps,
     effectiveFps: schedule.effectiveFps,

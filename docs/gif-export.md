@@ -138,6 +138,52 @@ settings key; changing any capture setting, cancelling or superseding an
 encode clears it, and draft scrub pixels can never be saved as the final GIF.
 The displayed encoded preview URL and the saved file are the same bytes.
 
+## Palette, dithering, alpha policy and size estimate
+
+The dialog exposes three capture-quality controls alongside the view, size
+and timing settings:
+
+- **Palette budget** selects the global palette color budget including the
+  reserved transparency slot. `Low · 32 colors` and `High · 256 colors` are
+  offered; `High` stays the default. The GIF global color table size reflects
+  the resulting palette (padded to the next power of two), and the encoder
+  still samples at most 64 frames within the 16M-pixel palette-sample budget.
+- **Ordered dithering** optionally applies a deterministic 4×4 Bayer
+  threshold in image space when the global palette is quantized. It is
+  separate from authored lighting grain and is never applied to an exact
+  palette that already contains every sampled color. Omitted/false keeps
+  the existing palette mapping and byte parity.
+- **Alpha policy** states the composition rule explicitly: `binary` treats
+  alpha below 128 as transparent (index 0) and 128 or above as opaque;
+  `composite` blends every pixel onto the selected solid background. The
+  legacy `transparent` encoder option still derives the same policy when the
+  new field is omitted, and conflicting combinations are rejected.
+
+The encoder still reserves palette index 0 when transparent, writes disposal
+method 2 (restore to background) on every full-size frame, and supports
+combining consecutive identical frames only when `combineIdenticalFrames` is
+explicitly enabled (legacy default remains one encoded frame per captured
+frame). Loop metadata (`NETSCAPE2.0` infinite repeat) is emitted only for
+repeating output.
+
+### Approximate size estimate
+
+A bounded estimate is computed for the current plan before encoding: the
+palette sample pass runs as usual, then at most 8 evenly spaced compressed
+sample frames are encoded and their average is extrapolated across all
+planned frames, adding the actual header/global table/loop-extension bytes
+plus the trailer. The dialog labels this value **Approximate GIF size** and
+includes how many compressed frames were sampled and the header/overhead
+bytes. It is kept distinct from the raw working RGBA byte count
+(`frameCount × width × height × 4`, a throughput/memory figure) and from the
+exact encoded byte count.
+
+When a fresh encode completes, its exact `Exact encoded GIF size` replaces
+any estimate; the displayed encoded preview and the saved bytes are the same
+payload. Changing any setting, cancelling, closing or replacing the project
+aborts the estimate and clears stale values; late estimates whose settings key
+or request token no longer match are discarded and never displayed.
+
 ## Current limits
 
 - Normalized framing offsets and cropping/revealed-area labels follow in
@@ -147,6 +193,11 @@ The displayed encoded preview URL and the saved file are the same bytes.
 - The scrub preview shows one planned source frame per request; smooth
   playback caps and larger interactive monitors are not part of this
   increment.
+- The size estimate is approximate by construction: it extrapolates the
+  average compressed bytes of at most 8 evenly spaced frames from the same
+  palette and adds exact container overhead, so frame-dependent LZW changes
+  can make it differ from the eventual encode. Exact byte counts are shown
+  only after a fresh encode, and the estimate is never used for saving.
 - Range, rate, speed and direction affect GIF output timing only; they never
   rewrite authored clip keys or the live playhead. Trimmed/reversed/ping-pong
   schedules capture each scheduled sample (including repeated source poses

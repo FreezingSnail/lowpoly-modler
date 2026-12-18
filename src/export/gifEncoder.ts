@@ -36,6 +36,13 @@ export interface GifRgbaFrame {
   readonly delayCs: number
 }
 
+/** Explicit alpha policy: binary transparency or opaque composition. */
+export type GifAlphaPolicy = 'binary' | 'composite'
+
+/** Global palette budget bounds (including the transparency slot). */
+export const GIF_PALETTE_MIN_COLORS = 2
+export const GIF_PALETTE_MAX_COLORS = 256
+
 export interface GifEncodeOptions {
   /** Emit NETSCAPE2.0 infinite-loop metadata. */
   readonly repeat?: boolean
@@ -43,6 +50,29 @@ export interface GifEncodeOptions {
   readonly transparent?: boolean
   /** Solid background RGB for opaque compositing (required when opaque). */
   readonly background?: readonly [number, number, number]
+  /**
+   * Global palette color budget, 2..256 including the transparency slot.
+   * Defaults to 256 (the legacy full palette).
+   */
+  readonly paletteColors?: number
+  /**
+   * Apply deterministic image-space ordered dithering when the global palette
+   * is quantized (not when every sampled color fits exactly). Defaults false.
+   * Separate from authored lighting grain.
+   */
+  readonly dither?: boolean
+  /**
+   * Explicit alpha policy. `binary` becomes transparent at alpha < 128 and
+   * opaque otherwise; `composite` blends every pixel onto `background`.
+   * Omitted derives from the legacy `transparent` option.
+   */
+  readonly alphaPolicy?: GifAlphaPolicy
+  /**
+   * Combine consecutive visually identical frames by adding their delays
+   * (up to the 16-bit GIF delay field). Defaults false (legacy one frame per
+   * captured frame).
+   */
+  readonly combineIdenticalFrames?: boolean
   readonly signal?: AbortSignal
   readonly onFrameEncoded?: (completedFrames: number, totalFrames: number) => void
 }
@@ -53,8 +83,77 @@ export const GIF_ALPHA_THRESHOLD = 128
 /** Disposal method used by every frame: restore to background. */
 export const GIF_DISPOSAL_METHOD = 2
 
-const MAX_PALETTE_COLORS = 256
+/** Deterministic 4×4 Bayer thresholds for image-space ordered dithering. */
+export const GIF_ORDERED_DITHER_BAYER: readonly (readonly number[])[] = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+]
+
 const LZW_TABLE_LIMIT = 4096
+
+function resolveAlphaPolicy(options: GifEncodeOptions): boolean {
+  const policy = options.alphaPolicy
+  if (policy !== undefined) {
+    if (policy !== 'binary' && policy !== 'composite') {
+      throw new Error(
+        `GIF alpha policy must be binary or composite; received ${String(policy)}.`,
+      )
+    }
+    const expectedTransparent = policy === 'binary'
+    if (
+      options.transparent !== undefined &&
+      options.transparent !== expectedTransparent
+    ) {
+      throw new Error(
+        `GIF alpha policy "${policy}" conflicts with transparent=${String(options.transparent)}.`,
+      )
+    }
+    return expectedTransparent
+  }
+  return options.transparent ?? false
+}
+
+function resolvePaletteBudget(options: GifEncodeOptions): number {
+  const value = options.paletteColors ?? GIF_PALETTE_MAX_COLORS
+  if (
+    !Number.isSafeInteger(value) ||
+    value < GIF_PALETTE_MIN_COLORS ||
+    value > GIF_PALETTE_MAX_COLORS
+  ) {
+    throw new RangeError(
+      `GIF palette budget must be an integer from ${GIF_PALETTE_MIN_COLORS} to ${GIF_PALETTE_MAX_COLORS} colors; received ${value}.`,
+    )
+  }
+  return value
+}
+
+/** Strength of ordered dithering per palette budget (deterministic). */
+function orderedDitherStrength(paletteColors: number): number {
+  return Math.max(8, Math.min(48, Math.round(2048 / paletteColors)))
+}
+
+/**
+ * Perturb one RGB key by the Bayer threshold at image-space (x, y). Applied
+ * only on the quantized palette path; exact palettes keep authored colors.
+ */
+function orderedDitherKey(
+  key: number,
+  x: number,
+  y: number,
+  paletteColors: number,
+): number {
+  const threshold =
+    (GIF_ORDERED_DITHER_BAYER[y & 3][x & 3] + 0.5) / 16 - 0.5
+  const delta = threshold * orderedDitherStrength(paletteColors)
+  const clamp = (value: number): number =>
+    Math.max(0, Math.min(255, Math.round(value)))
+  const r = clamp(((key >> 16) & 0xff) + delta)
+  const g = clamp(((key >> 8) & 0xff) + delta)
+  const b = clamp((key & 0xff) + delta)
+  return (r << 16) | (g << 8) | b
+}
 
 function abortError(): Error {
   const error = new Error('GIF encoding cancelled.')
@@ -248,6 +347,10 @@ interface BuiltPalette {
   readonly nearestCache: Map<number, number>
   readonly transparent: boolean
   readonly background?: readonly [number, number, number]
+  /** Requested global palette color budget (including transparency slot). */
+  readonly paletteColors: number
+  /** Ordered image-space dithering applies on the quantized path only. */
+  readonly dither: boolean
 }
 
 function buildPalette(
@@ -256,12 +359,16 @@ function buildPalette(
   height: number,
   options: GifEncodeOptions,
 ): BuiltPalette {
-  const transparent = options.transparent ?? false
+  const transparent = resolveAlphaPolicy(options)
+  const paletteColors = resolvePaletteBudget(options)
+  const dither = options.dither === true
   const background = options.background
   if (!transparent && background === undefined) {
     throw new Error('Opaque GIF encoding requires a solid background color.')
   }
-  const maxColors = transparent ? MAX_PALETTE_COLORS - 1 : MAX_PALETTE_COLORS
+  const maxColors = transparent
+    ? Math.max(1, paletteColors - 1)
+    : paletteColors
   const pixelsPerFrame = width * height
   const totalPixels = pixelsPerFrame * frames.length
   // Deterministic aggregate sample of at most ~64k pixels across all frames.
@@ -313,6 +420,8 @@ function buildPalette(
     nearestCache: new Map(),
     transparent,
     ...(background === undefined ? {} : { background }),
+    paletteColors,
+    dither,
   }
 }
 
@@ -351,6 +460,7 @@ function mapFrameToIndices(
   const pixelCount = frame.width * frame.height
   const indices = new Uint8Array(pixelCount)
   const exact = palette.exactIndexByKey.size > 0
+  const applyDither = palette.dither && !exact
   for (let pixel = 0; pixel < pixelCount; pixel += 1) {
     const key = colorKeyAt(frame.rgba, pixel, palette.transparent, palette.background)
     if (key < 0) {
@@ -358,6 +468,11 @@ function mapFrameToIndices(
     } else if (exact) {
       const index = palette.exactIndexByKey.get(key)
       indices[pixel] = index === undefined ? nearestIndex(palette, key) : index
+    } else if (applyDither) {
+      const x = pixel % frame.width
+      const y = (pixel - x) / frame.width
+      const perturbed = orderedDitherKey(key, x, y, palette.paletteColors)
+      indices[pixel] = nearestIndex(palette, perturbed)
     } else {
       indices[pixel] = nearestIndex(palette, key)
     }
@@ -560,14 +675,28 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   return out
 }
 
+function sameIndices(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) {
+    return false
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * Streaming GIF encoder for long exports.
  *
  * The palette is built once from caller-supplied sample frames (typically an
  * evenly spaced subset of the clip), then each captured frame is encoded to a
- * single chunk and its RGBA buffer can be released immediately. With the same
- * palette sample, the bytes produced by `encodeFrame`/`finish` are identical
- * to `encodeGifSync` over the same frames.
+ * single chunk and its RGBA buffer can be released immediately. Consecutive
+ * visually identical frames are combined by extending the previous chunk's
+ * delay (up to the 16-bit delay limit), in which case `encodeFrame` returns an
+ * empty chunk. With the same palette sample, the bytes produced by
+ * `encodeFrame`/`finish` are identical to `encodeGifSync` over the same frames.
  */
 export class StreamingGifEncoder {
   private readonly width: number
@@ -575,6 +704,12 @@ export class StreamingGifEncoder {
   private readonly palette: BuiltPalette
   private readonly chunks: Uint8Array[]
   private readonly signal: AbortSignal | undefined
+  private readonly combineIdenticalFrames: boolean
+  private readonly headerChunk: Uint8Array
+  private lastIndices: Uint8Array | null = null
+  private lastChunk: Uint8Array | null = null
+  private lastDelayCs = 0
+  private frameChunkBytes = 0
   private finished = false
 
   constructor(
@@ -586,23 +721,54 @@ export class StreamingGifEncoder {
     this.width = width
     this.height = height
     this.signal = options.signal
+    this.combineIdenticalFrames = options.combineIdenticalFrames === true
     this.palette = buildPalette(paletteSampleFrames, width, height, options)
-    this.chunks = [headerBytes(width, height, this.palette, options)]
+    this.headerChunk = headerBytes(width, height, this.palette, options)
+    this.chunks = [this.headerChunk]
   }
 
-  /** Encode one captured frame and return its GIF chunk. */
+  /** Header + global color table + optional loop extension byte length. */
+  get headerByteLength(): number {
+    return this.headerChunk.length
+  }
+
+  /** Compressed frame bytes emitted so far (excludes header and trailer). */
+  get encodedFrameByteLength(): number {
+    return this.frameChunkBytes
+  }
+
+  /**
+   * Encode one captured frame and return its GIF chunk. Consecutive identical
+   * frames extend the previous chunk's delay and return an empty chunk, or a
+   * new chunk once the 16-bit delay limit would overflow.
+   */
   encodeFrame(frame: GifRgbaFrame): Uint8Array {
     throwIfAborted(this.signal)
     if (this.finished) {
       throw new Error('GIF encoding has already finished.')
     }
     validateFrameDimensions(frame, this.width, this.height)
-    const chunk = frameBytes(
-      mapFrameToIndices(frame, this.palette),
-      frame,
-      this.palette,
-    )
+    const indices = mapFrameToIndices(frame, this.palette)
+    if (
+      this.combineIdenticalFrames &&
+      this.lastIndices !== null &&
+      this.lastChunk !== null &&
+      this.lastDelayCs + frame.delayCs <= 65535 &&
+      sameIndices(indices, this.lastIndices)
+    ) {
+      this.lastDelayCs += frame.delayCs
+      this.lastChunk[4] = this.lastDelayCs & 0xff
+      this.lastChunk[5] = (this.lastDelayCs >> 8) & 0xff
+      return new Uint8Array(0)
+    }
+    const chunk = frameBytes(indices, frame, this.palette)
     this.chunks.push(chunk)
+    this.frameChunkBytes += chunk.length
+    if (this.combineIdenticalFrames) {
+      this.lastIndices = indices
+      this.lastChunk = chunk
+      this.lastDelayCs = frame.delayCs
+    }
     return chunk
   }
 
@@ -626,20 +792,15 @@ export function encodeGifSync(
   frames: readonly GifRgbaFrame[],
   options: GifEncodeOptions = {},
 ): Uint8Array {
-  const { width, height } = validateFrames(frames)
-  throwIfAborted(options.signal)
-  const palette = buildPalette(frames, width, height, options)
-  const chunks: Uint8Array[] = [headerBytes(width, height, palette, options)]
+  validateFrames(frames)
+  const encoder = new StreamingGifEncoder(frames, options)
   for (let index = 0; index < frames.length; index += 1) {
     throwIfAborted(options.signal)
-    chunks.push(
-      frameBytes(mapFrameToIndices(frames[index], palette), frames[index], palette),
-    )
+    encoder.encodeFrame(frames[index])
     options.onFrameEncoded?.(index + 1, frames.length)
   }
   throwIfAborted(options.signal)
-  chunks.push(Uint8Array.from([0x3b]))
-  return concatBytes(chunks)
+  return encoder.finish()
 }
 
 /**
@@ -651,19 +812,14 @@ export async function encodeGif(
   frames: readonly GifRgbaFrame[],
   options: GifEncodeOptions = {},
 ): Promise<Uint8Array> {
-  const { width, height } = validateFrames(frames)
-  throwIfAborted(options.signal)
-  const palette = buildPalette(frames, width, height, options)
-  const chunks: Uint8Array[] = [headerBytes(width, height, palette, options)]
+  validateFrames(frames)
+  const encoder = new StreamingGifEncoder(frames, options)
   for (let index = 0; index < frames.length; index += 1) {
     throwIfAborted(options.signal)
-    chunks.push(
-      frameBytes(mapFrameToIndices(frames[index], palette), frames[index], palette),
-    )
+    encoder.encodeFrame(frames[index])
     options.onFrameEncoded?.(index + 1, frames.length)
     await nextTask()
   }
   throwIfAborted(options.signal)
-  chunks.push(Uint8Array.from([0x3b]))
-  return concatBytes(chunks)
+  return encoder.finish()
 }

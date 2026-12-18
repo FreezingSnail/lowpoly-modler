@@ -18,13 +18,18 @@ import {
   canSaveGifEncodedPreview,
   clampGifPreviewSample,
   describeGifCaptureError,
+  formatGifByteCount,
   formatGifNumber,
   formatGifSpeed,
   gifDimensionsForAspect,
+  gifDisplayedSizeInfo,
   gifDurationText,
   gifEffectiveCadenceText,
   gifEncodeCanPublish,
   gifEncodedPreviewIsCurrent,
+  gifEstimateCanPublish,
+  gifEstimateSizeText,
+  gifExactSizeText,
   gifGuideGeometry,
   gifPlanSummary,
   gifPresetSelectionValue,
@@ -49,13 +54,18 @@ import {
 } from './gifDialogModel'
 import type { ShotCameraPose } from '../export/shotResolution'
 import {
+  DEFAULT_GIF_ALPHA_POLICY,
+  DEFAULT_GIF_PALETTE_BUDGET,
+  GIF_ALPHA_POLICIES,
   GIF_FPS_PRESETS,
+  GIF_PALETTE_BUDGETS,
   GIF_SPEED_PRESETS,
   gifEffectiveFps,
   gifFrameStepForFps,
   gifFpsForFrameStep,
   planGifExport,
 } from '../export/gifPlan'
+import type { GifSizeEstimate } from '../export/gifRenderer'
 
 function loopingClip(): AnimationClip {
   return {
@@ -363,6 +373,198 @@ describe('gif dialog model', () => {
   })
 })
 
+describe('gif palette, dither, alpha policy and size estimate model', () => {
+  it('includes palette budget, dithering and alpha policy in settings identity only when provided', () => {
+    const base = {
+      clipId: 'clip-walk',
+      width: 512,
+      height: 512,
+      background: { kind: 'transparent' as const },
+      repeat: true,
+      frameStep: 1,
+    }
+    expect(gifSettingsKey(base)).toBe('clip-walk|512|transparent|repeat|1')
+    expect(
+      gifSettingsKey({
+        ...base,
+        paletteBudget: 'low',
+        dither: true,
+        alphaPolicy: 'binary',
+      }),
+    ).toBe(
+      'clip-walk|512|transparent|repeat|1|palette:low|dither:ordered|alpha:binary',
+    )
+    expect(
+      gifSettingsKey({
+        ...base,
+        paletteBudget: 'high',
+        dither: false,
+        alphaPolicy: 'composite',
+      }),
+    ).toBe(
+      'clip-walk|512|transparent|repeat|1|palette:high|dither:off|alpha:composite',
+    )
+    expect(
+      gifSettingsKey({
+        ...base,
+        paletteBudget: 'low',
+        dither: true,
+        alphaPolicy: 'binary',
+      }),
+    ).not.toBe(gifSettingsKey(base))
+  })
+
+  it('summarizes non-default palette, dithering and alpha policy while preserving legacy default copy', () => {
+    const document = documentWith([loopingClip()])
+    const legacy = planGifExport(document, 'clip-walk')
+    expect(gifPlanSummary(legacy)).toBe(
+      '512 × 512 px · 24 frames · 1.00 s (24 frames at 24 fps) · loops',
+    )
+    expect(GIF_PALETTE_BUDGETS.map((budget) => [budget.id, budget.colors])).toEqual([
+      ['low', 32],
+      ['high', 256],
+    ])
+    expect(DEFAULT_GIF_PALETTE_BUDGET).toBe('high')
+    expect(DEFAULT_GIF_ALPHA_POLICY).toBe('binary')
+    expect(GIF_ALPHA_POLICIES.map((policy) => policy.id)).toEqual([
+      'binary',
+      'composite',
+    ])
+
+    const tuned = planGifExport(document, 'clip-walk', {
+      paletteBudget: 'low',
+      dither: true,
+      background: { kind: 'solid', color: [10, 20, 30] },
+    })
+    const summary = gifPlanSummary(tuned)
+    expect(summary).toContain('palette low (32 colors)')
+    expect(summary).toContain('ordered dither')
+    expect(summary).toContain('composite alpha')
+  })
+
+  it('labels approximate estimates honestly, distinguishes raw working bytes and replaces with exact bytes', () => {
+    expect(formatGifByteCount(0)).toBe('0 bytes')
+    expect(formatGifByteCount(1)).toBe('1 byte')
+    expect(formatGifByteCount(1234567)).toBe('1,234,567 bytes')
+
+    const document = documentWith([loopingClip()])
+    const plan = planGifExport(document, 'clip-walk', { width: 16, height: 16 })
+    const estimate: GifSizeEstimate = {
+      bytes: 4321,
+      headerBytes: 100,
+      trailerBytes: 1,
+      sampledFrameBytes: 80,
+      sampledFrames: 8,
+      totalFrames: 24,
+      approximate: true,
+    }
+    const approximateText = gifEstimateSizeText(estimate, plan)
+    expect(approximateText).toContain('Approximate GIF size: ~4,321 bytes')
+    expect(approximateText).toContain('estimated from 8 of 24 compressed frames')
+    expect(approximateText).toContain('101 bytes header/overhead')
+    expect(approximateText).toContain(
+      `raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`,
+    )
+
+    const exactText = gifExactSizeText(4096, plan)
+    expect(exactText).toContain('Exact encoded GIF size: 4,096 bytes')
+    expect(exactText).not.toContain('Approximate')
+
+    const key = 'clip-walk|16|transparent|repeat|1'
+    const rawOnly = gifDisplayedSizeInfo({
+      plan,
+      settingsKey: key,
+      preview: null,
+      estimate: null,
+    })
+    expect(rawOnly.kind).toBe('raw-only')
+    expect(rawOnly.text).toContain('Approximate GIF size pending')
+    expect(rawOnly.text).toContain('raw working RGBA')
+
+    const approx = gifDisplayedSizeInfo({
+      plan,
+      settingsKey: key,
+      preview: null,
+      estimate: { key, estimate },
+    })
+    expect(approx.kind).toBe('estimate')
+    expect(approx.bytes).toBe(4321)
+
+    const staleEstimate = gifDisplayedSizeInfo({
+      plan,
+      settingsKey: key,
+      preview: null,
+      estimate: { key: 'old-key', estimate },
+    })
+    expect(staleEstimate.kind).toBe('raw-only')
+
+    const exact = gifDisplayedSizeInfo({
+      plan,
+      settingsKey: key,
+      preview: { key, bytes: new Uint8Array(4096) },
+      estimate: { key, estimate },
+    })
+    expect(exact.kind).toBe('exact')
+    expect(exact.bytes).toBe(4096)
+    expect(exact.text).toContain('Exact encoded GIF size: 4,096 bytes')
+    expect(exact.text).not.toContain('Approximate')
+
+    const stalePreview = gifDisplayedSizeInfo({
+      plan,
+      settingsKey: key,
+      preview: { key: 'old-key', bytes: new Uint8Array(10) },
+      estimate: { key, estimate },
+    })
+    expect(stalePreview.kind).toBe('estimate')
+
+    expect(
+      gifEstimateCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        estimateKey: key,
+        settingsKey: key,
+        hasFreshEncodedPreview: false,
+      }),
+    ).toBe(true)
+    expect(
+      gifEstimateCanPublish({
+        aborted: true,
+        tokenCurrent: true,
+        estimateKey: key,
+        settingsKey: key,
+        hasFreshEncodedPreview: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEstimateCanPublish({
+        aborted: false,
+        tokenCurrent: false,
+        estimateKey: key,
+        settingsKey: key,
+        hasFreshEncodedPreview: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEstimateCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        estimateKey: 'old-key',
+        settingsKey: key,
+        hasFreshEncodedPreview: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEstimateCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        estimateKey: key,
+        settingsKey: key,
+        hasFreshEncodedPreview: true,
+      }),
+    ).toBe(false)
+  })
+})
+
 describe('gif dialog source model', () => {
   const baseKey = {
     clipId: 'clip-walk',
@@ -664,6 +866,29 @@ describe('GifExportDialog markup', () => {
     expect(markup).not.toContain('data-gif-preview=""')
     expect(markup).not.toContain('data-gif-draft-preview=""')
     expect(markup).not.toContain('data-gif-guide-overlay=""')
+  })
+
+  it('offers palette budget, ordered dithering, alpha policy and a labeled size estimate area', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document))
+    expect(markup).toContain('data-gif-palette=""')
+    expect(markup).toMatch(/value="high"[^>]*selected[^>]*>High · 256 colors/)
+    expect(markup).toContain('Low · 32 colors')
+    expect(markup).toContain('data-gif-dither=""')
+    expect(markup).not.toMatch(/data-gif-dither=""[^>]*checked/)
+    expect(markup).toContain('Ordered dithering')
+    expect(markup).toContain('separate from authored lighting grain')
+    expect(markup).toContain('data-gif-alpha-policy=""')
+    expect(markup).toMatch(
+      /data-gif-alpha-policy=""[^>]*>[\s\S]*?value="binary"[^>]*selected/,
+    )
+    expect(markup).toContain('Composite onto solid color')
+    expect(markup).toContain('data-gif-size=""')
+    expect(markup).toContain('data-gif-size-kind="raw-only"')
+    expect(markup).toContain('Approximate GIF size pending')
+    expect(markup).toContain('raw working RGBA')
+    // Estimate is absent on initial SSR: no exact encoded preview yet.
+    expect(markup).not.toContain('data-gif-preview=""')
   })
 })
 

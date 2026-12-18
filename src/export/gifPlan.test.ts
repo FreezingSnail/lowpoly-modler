@@ -13,7 +13,9 @@ import {
   GIF_EXPORT_SIZES,
   GIF_FPS_PRESETS,
   GIF_FRAME_STEPS,
+  GIF_PALETTE_BUDGETS,
   GIF_SPEED_PRESETS,
+  gifPaletteColorCount,
   MAX_GIF_DIMENSION,
   MAX_GIF_PIXELS_PER_FRAME,
   gifDelaySchedule,
@@ -790,5 +792,87 @@ describe('gif cadence, range, speed and direction schedule', () => {
         schedule.samples[index - 1].startTicks,
       )
     }
+  })
+})
+
+describe('palette budget, ordered dither and alpha policy plan settings', () => {
+  it('defaults to the legacy high palette, no dither and binary alpha', () => {
+    const plan = planGifExport(documentWith([clip()]), 'clip-walk')
+    expect(plan.paletteBudget).toBe('high')
+    expect(plan.paletteColors).toBe(256)
+    expect(plan.dither).toBe(false)
+    expect(plan.alphaPolicy).toBe('binary')
+    expect(plan.background).toEqual({ kind: 'transparent' })
+    expect(GIF_PALETTE_BUDGETS.map((budget) => [budget.id, budget.colors])).toEqual([
+      ['low', 32],
+      ['high', 256],
+    ])
+    expect(gifPaletteColorCount('low')).toBe(32)
+    expect(gifPaletteColorCount('high')).toBe(256)
+  })
+
+  it('carries low/high palette budgets and dithering through the plan', () => {
+    const document = documentWith([clip()])
+    const low = planGifExport(document, 'clip-walk', {
+      paletteBudget: 'low',
+      dither: true,
+    })
+    expect(low.paletteBudget).toBe('low')
+    expect(low.paletteColors).toBe(32)
+    expect(low.dither).toBe(true)
+    const high = planGifExport(document, 'clip-walk', {
+      paletteBudget: 'high',
+      dither: false,
+    })
+    expect(high.paletteColors).toBe(256)
+    expect(high.dither).toBe(false)
+    expect(() =>
+      planGifExport(document, 'clip-walk', {
+        paletteBudget: 'medium' as 'low',
+      }),
+    ).toThrow(/palette budget/)
+  })
+
+  it('validates explicit alpha policy against the chosen background', () => {
+    const document = documentWith([clip()])
+    const solid = {
+      kind: 'solid' as const,
+      color: [1, 2, 3] as const,
+    }
+    const composite = planGifExport(document, 'clip-walk', {
+      background: solid,
+    })
+    expect(composite.alphaPolicy).toBe('composite')
+    const explicitComposite = planGifExport(document, 'clip-walk', {
+      background: solid,
+      alphaPolicy: 'composite',
+    })
+    expect(explicitComposite.alphaPolicy).toBe('composite')
+    const explicitBinary = planGifExport(document, 'clip-walk', {
+      alphaPolicy: 'binary',
+    })
+    expect(explicitBinary.alphaPolicy).toBe('binary')
+    expect(explicitBinary.background).toEqual({ kind: 'transparent' })
+
+    expect(() =>
+      planGifExport(document, 'clip-walk', {
+        background: solid,
+        alphaPolicy: 'binary',
+      }),
+    ).toThrow(/conflicts/)
+    expect(() =>
+      planGifExport(document, 'clip-walk', {
+        background: { kind: 'transparent' },
+        alphaPolicy: 'composite',
+      }),
+    ).toThrow(/conflicts/)
+    expect(() =>
+      planGifExport(document, 'clip-walk', { alphaPolicy: 'composite' }),
+    ).toThrow(/solid background/)
+    expect(() =>
+      planGifExport(document, 'clip-walk', {
+        alphaPolicy: 'other' as 'binary',
+      }),
+    ).toThrow(/alpha policy/)
   })
 })

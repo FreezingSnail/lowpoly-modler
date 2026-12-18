@@ -21,29 +21,37 @@ import {
 import { encode as encodePng } from 'fast-png'
 import type { ProjectDocument } from '../editor/document'
 import {
+  DEFAULT_GIF_ALPHA_POLICY,
   DEFAULT_GIF_DIRECTION,
   DEFAULT_GIF_EXPORT_SIZE,
   DEFAULT_GIF_FRAME_STEP,
+  DEFAULT_GIF_PALETTE_BUDGET,
   DEFAULT_GIF_SPEED,
+  GIF_ALPHA_POLICIES,
   GIF_EXPORT_PRESETS,
   GIF_FPS_PRESETS,
+  GIF_PALETTE_BUDGETS,
   GIF_SPEED_PRESETS,
   MAX_GIF_DIMENSION,
   MIN_GIF_DIMENSION,
   gifFrameStepForFps,
   gifFpsForFrameStep,
   planGifExport,
+  type GifAlphaPolicy,
   type GifBackground,
   type GifDirection,
   type GifExportPlan,
+  type GifPaletteBudget,
 } from '../export/gifPlan'
 import {
+  estimateAnimationGifBytes,
   exportAnimationGif,
   openGifCaptureSession,
   type GifCaptureSession,
   type GifCaptureSnapshot,
   type GifExportProgress,
   type GifRenderOptions,
+  type GifSizeEstimate,
 } from '../export/gifRenderer'
 import type { ShotCameraPose } from '../export/shotResolution'
 import {
@@ -56,8 +64,10 @@ import {
   describeGifCaptureError,
   formatGifSpeed,
   gifDimensionsForAspect,
+  gifDisplayedSizeInfo,
   gifEffectiveCadenceText,
   gifEncodeCanPublish,
+  gifEstimateCanPublish,
   gifGuideGeometry,
   gifPlanSummary,
   gifPresetSelectionValue,
@@ -110,6 +120,11 @@ export interface GifExportDialogProps {
     snapshot: GifCaptureSnapshot,
     options?: GifRenderOptions,
   ) => Promise<Uint8Array>
+  /** Test seam for the bounded approximate size estimator. */
+  estimateGif?: (
+    snapshot: GifCaptureSnapshot,
+    options?: GifRenderOptions,
+  ) => Promise<GifSizeEstimate>
   /** Test seam for the private draft-preview capture session. */
   openPreviewSession?: (
     snapshot: GifCaptureSnapshot,
@@ -241,6 +256,7 @@ export default function GifExportDialog({
   onStatus,
   saveGif,
   renderGif = exportAnimationGif,
+  estimateGif = estimateAnimationGifBytes,
   openPreviewSession = openGifCaptureSession,
 }: GifExportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -249,6 +265,8 @@ export default function GifExportDialog({
   const abortRef = useRef<AbortController | null>(null)
   const previewRef = useRef<EncodedPreview | null>(null)
   const previewControllerRef = useRef<GifDraftPreviewController | null>(null)
+  const estimateAbortRef = useRef<AbortController | null>(null)
+  const estimateRequestRef = useRef(new LatestGifRequest())
 
   const cameras = snapshot.document.cameras ?? []
   const viewport = snapshot.viewport ?? null
@@ -270,6 +288,10 @@ export default function GifExportDialog({
     'transparent',
   )
   const [backgroundColor, setBackgroundColor] = useState('#ffffff')
+  const [paletteBudget, setPaletteBudget] = useState<GifPaletteBudget>(
+    DEFAULT_GIF_PALETTE_BUDGET,
+  )
+  const [dither, setDither] = useState(false)
   const [repeat, setRepeat] = useState(() =>
     initialRepeat(snapshot, initialClipId(snapshot)),
   )
@@ -277,6 +299,11 @@ export default function GifExportDialog({
   const [progress, setProgress] = useState<GifExportProgress | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
   const [preview, setPreview] = useState<EncodedPreview | null>(null)
+  const [sizeEstimate, setSizeEstimate] = useState<{
+    readonly key: string
+    readonly estimate: GifSizeEstimate
+  } | null>(null)
+  const [estimateRunning, setEstimateRunning] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<string | null>(null)
@@ -302,6 +329,8 @@ export default function GifExportDialog({
     }
     return { kind: 'solid', color: hexToRgbTuple(backgroundColor) ?? [255, 255, 255] }
   }, [backgroundKind, backgroundColor])
+  const alphaPolicy: GifAlphaPolicy =
+    backgroundKind === 'transparent' ? DEFAULT_GIF_ALPHA_POLICY : 'composite'
 
   const sourceOptions = useMemo(
     () =>
@@ -347,6 +376,9 @@ export default function GifExportDialog({
     speed,
     direction,
     source: sourceResolution.identity,
+    paletteBudget,
+    dither,
+    alphaPolicy,
   })
 
   const plan = useMemo<{
@@ -378,6 +410,9 @@ export default function GifExportDialog({
             endFrame,
             speed,
             direction,
+            paletteBudget,
+            dither,
+            alphaPolicy,
           },
           snapshot.hiddenPartIds,
         ),
@@ -404,6 +439,9 @@ export default function GifExportDialog({
     endFrame,
     speed,
     direction,
+    paletteBudget,
+    dither,
+    alphaPolicy,
   ])
 
   const captureSnapshot = useMemo<GifCaptureSnapshot | null>(() => {
@@ -434,6 +472,15 @@ export default function GifExportDialog({
   const currentPreview = gifEncodedPreviewIsCurrent(preview, settingsKey)
     ? preview
     : null
+  const sizeInfo =
+    plan.plan === null
+      ? null
+      : gifDisplayedSizeInfo({
+          plan: plan.plan,
+          settingsKey,
+          preview: currentPreview,
+          estimate: sizeEstimate,
+        })
   const sampleFrames = plan.plan?.schedule.sourceFrames ?? []
   const frameCount = sampleFrames.length
   const clampedSampleIndex = clampGifPreviewSample(
@@ -464,6 +511,14 @@ export default function GifExportDialog({
     setPreview(null)
   }
 
+  const cancelSizeEstimate = (): void => {
+    estimateRequestRef.current.invalidate()
+    estimateAbortRef.current?.abort()
+    estimateAbortRef.current = null
+    setSizeEstimate(null)
+    setEstimateRunning(false)
+  }
+
   // Supersede in-flight work whenever settings change; a stale run can never
   // publish bytes for settings the user has already moved away from.
   const invalidateRun = (): void => {
@@ -474,6 +529,7 @@ export default function GifExportDialog({
     setProgress(null)
     setRunError(null)
     clearPreview()
+    cancelSizeEstimate()
     setSaveError(null)
     setSaveStatus(null)
     setPlaying(false)
@@ -558,6 +614,9 @@ export default function GifExportDialog({
     return () => {
       requestRef.current.invalidate()
       abortRef.current?.abort()
+      estimateRequestRef.current.invalidate()
+      estimateAbortRef.current?.abort()
+      estimateAbortRef.current = null
       revokePreviewUrl(previewRef.current?.url ?? null)
       previewRef.current = null
       previewControllerRef.current?.reset()
@@ -599,6 +658,77 @@ export default function GifExportDialog({
       controller.reset()
     }
   }, [captureSnapshot, plan.plan, settingsKey, openPreviewSession])
+
+  // Bounded approximate size estimate for the current plan; cleared or
+  // superseded on settings changes, cancellation, and fresh encoded bytes.
+  useEffect(() => {
+    const activePlan = plan.plan
+    if (
+      captureSnapshot === null ||
+      activePlan === null ||
+      running ||
+      saving ||
+      currentPreview !== null
+    ) {
+      estimateRequestRef.current.invalidate()
+      estimateAbortRef.current?.abort()
+      estimateAbortRef.current = null
+      setSizeEstimate(null)
+      setEstimateRunning(false)
+      return
+    }
+    const activeSnapshot = captureSnapshot
+    const runKey = settingsKey
+    const token = estimateRequestRef.current.begin()
+    estimateAbortRef.current?.abort()
+    const controller = new AbortController()
+    estimateAbortRef.current = controller
+    setSizeEstimate(null)
+    setEstimateRunning(true)
+    void (async () => {
+      try {
+        const estimate = await estimateGif(activeSnapshot, {
+          signal: controller.signal,
+        })
+        if (
+          !gifEstimateCanPublish({
+            aborted: controller.signal.aborted,
+            tokenCurrent: estimateRequestRef.current.isCurrent(token),
+            estimateKey: runKey,
+            settingsKey: runKey,
+            hasFreshEncodedPreview:
+              previewRef.current !== null && previewRef.current.key === runKey,
+          })
+        ) {
+          return
+        }
+        setSizeEstimate({ key: runKey, estimate })
+      } catch {
+        // Estimates are advisory: cancellation and errors leave raw-only copy.
+      } finally {
+        if (estimateAbortRef.current === controller) {
+          estimateAbortRef.current = null
+        }
+        if (estimateRequestRef.current.isCurrent(token)) {
+          setEstimateRunning(false)
+        }
+      }
+    })()
+    return () => {
+      controller.abort()
+      if (estimateAbortRef.current === controller) {
+        estimateAbortRef.current = null
+      }
+    }
+  }, [
+    captureSnapshot,
+    plan.plan,
+    settingsKey,
+    running,
+    saving,
+    currentPreview,
+    estimateGif,
+  ])
 
   // Request the selected sample; the controller coalesces rapid drags and
   // keeps one active capture plus one latest pending request.
@@ -680,6 +810,7 @@ export default function GifExportDialog({
     // Release draft-preview GPU resources/URLs; encode opens its own private
     // session from the same frozen snapshot/plan (sharing the Fit union cache).
     previewControllerRef.current?.reset()
+    cancelSizeEstimate()
     clearPreview()
     setRunning(true)
     setProgress(null)
@@ -962,6 +1093,21 @@ export default function GifExportDialog({
                 ? gifPlanSummary(plan.plan)
                 : 'Adjust the settings until the export is valid.'}
             </div>
+            {sizeInfo !== null && (
+              <div
+                className="turntable-summary"
+                data-gif-size=""
+                data-gif-size-kind={sizeInfo.kind}
+                data-gif-estimating={estimateRunning ? 'true' : 'false'}
+                role="status"
+                aria-live="polite"
+              >
+                {sizeInfo.text}
+                {estimateRunning && sizeInfo.kind === 'raw-only'
+                  ? ' · estimating approximate size…'
+                  : ''}
+              </div>
+            )}
             {snapshot.hasStagedPoses && (
               <p className="turntable-message" data-gif-staged-warning="" role="status">
                 Exports committed clip keys only — unkeyed staged poses are not
@@ -1217,6 +1363,73 @@ export default function GifExportDialog({
               <small>
                 Reverse reverses held samples; ping-pong turns once at the far
                 endpoint without a duplicated turn frame.
+              </small>
+            </label>
+
+            <label className="turntable-field">
+              <span>Palette budget</span>
+              <select
+                data-gif-palette=""
+                value={paletteBudget}
+                disabled={running || saving}
+                onChange={(event) => {
+                  invalidateRun()
+                  setPaletteBudget(event.target.value as GifPaletteBudget)
+                }}
+              >
+                {GIF_PALETTE_BUDGETS.map((budget) => (
+                  <option key={budget.id} value={budget.id}>
+                    {budget.label}
+                    {budget.id === DEFAULT_GIF_PALETTE_BUDGET ? ' (default)' : ''}
+                  </option>
+                ))}
+              </select>
+              <small>
+                Global palette colors including the transparency slot · default
+                High
+              </small>
+            </label>
+
+            <label className="turntable-field turntable-field--inline">
+              <input
+                type="checkbox"
+                data-gif-dither=""
+                checked={dither}
+                disabled={running || saving}
+                onChange={(event) => {
+                  invalidateRun()
+                  setDither(event.target.checked)
+                }}
+              />
+              <span>Ordered dithering</span>
+              <small>
+                Image-space Bayer dithering for quantized palettes — separate
+                from authored lighting grain
+              </small>
+            </label>
+
+            <label className="turntable-field">
+              <span>Alpha policy</span>
+              <select
+                data-gif-alpha-policy=""
+                value={alphaPolicy}
+                disabled={running || saving}
+                onChange={(event) => {
+                  invalidateRun()
+                  setBackgroundKind(
+                    event.target.value === 'binary' ? 'transparent' : 'solid',
+                  )
+                }}
+              >
+                {GIF_ALPHA_POLICIES.map((policy) => (
+                  <option key={policy.id} value={policy.id}>
+                    {policy.label}
+                  </option>
+                ))}
+              </select>
+              <small>
+                Binary transparency uses alpha &lt; 128; composite blends onto
+                the solid background color.
               </small>
             </label>
 

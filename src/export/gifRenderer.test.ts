@@ -17,8 +17,10 @@ import {
 import { createPartWorldMatrix } from '../viewport/meshGeometry'
 import { planGifExport } from './gifPlan'
 import {
+  MAX_GIF_ESTIMATE_SAMPLE_FRAMES,
   captureAnimationGifFrames,
   captureGifPreviewFrame,
+  estimateAnimationGifBytes,
   exportAnimationGif,
   openGifCaptureSession,
   type GifCaptureSnapshot,
@@ -1477,8 +1479,7 @@ describe('reusable GIF capture sessions and draft preview', () => {
     expect(reverseFake.disposeCalls).toBe(1)
   })
 
-  it('caches the legacy Fit union per plan across preview and encode sessions', async () => {
-    stubCanvas()
+  it('caches the legacy Fit union per plan across preview and encode sessions', async () => {    stubCanvas()
     const { document, clip } = animatedFixture()
     const hidden = new Set(['part-hidden'])
     let partsReads = 0
@@ -1545,5 +1546,206 @@ describe('reusable GIF capture sessions and draft preview', () => {
     visible.dispose()
     expect(visibleReads).toBe(firstReads)
     expect(visible.framing.focus.y).not.toBeCloseTo(first.framing.focus.y, 6)
+  })
+})
+
+function useGlowGradientPixels(fake: FakeRenderer): void {
+  fake.readRenderTargetPixels = (
+    _target: unknown,
+    _x: number,
+    _y: number,
+    width: number,
+    height: number,
+    buffer: Uint8Array,
+  ): void => {
+    for (let row = 0; row < height; row += 1) {
+      for (let column = 0; column < width; column += 1) {
+        const fx = column / Math.max(1, width - 1)
+        const fy = row / Math.max(1, height - 1)
+        const glow = Math.max(0, 1 - Math.hypot(fx - 0.5, fy - 0.5) * 1.4)
+        const offset = (row * width + column) * 4
+        buffer[offset] = Math.round(18 + 225 * glow)
+        buffer[offset + 1] = Math.round(12 + 140 * glow * (0.4 + 0.6 * fy))
+        buffer[offset + 2] = Math.round(28 + 210 * glow * fx)
+        buffer[offset + 3] = 255
+      }
+    }
+  }
+}
+
+function gifGlobalTableSize(bytes: Uint8Array): number {
+  const packed = bytes[10]
+  expect(packed & 0x80).not.toBe(0)
+  return 2 << (packed & 0x07)
+}
+
+describe('GIF palette budget, dithering and bounded size estimate', () => {
+  it('reflects low/high palette settings on a glow gradient and keeps deterministic dither', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const render = async (
+      overrides: {
+        paletteBudget?: 'low' | 'high'
+        dither?: boolean
+        alphaPolicy?: 'binary' | 'composite'
+        background?: { kind: 'transparent' } | { kind: 'solid'; color: readonly [number, number, number] }
+      },
+    ): Promise<Uint8Array> => {
+      const plan = planGifExport(
+        document,
+        clip.id,
+        { width: 48, height: 32, ...overrides },
+        hidden,
+      )
+      const fake = new FakeRenderer()
+      useGlowGradientPixels(fake)
+      return exportAnimationGif(
+        { ...snapshotFor(document, clip, hidden), plan },
+        { rendererFactory: () => fake as unknown as THREE.WebGLRenderer },
+      )
+    }
+
+    const defaults = await render({})
+    expect(gifGlobalTableSize(defaults)).toBe(256)
+
+    const low = await render({ paletteBudget: 'low', dither: false })
+    const high = await render({ paletteBudget: 'high', dither: false })
+    expect(gifGlobalTableSize(low)).toBe(32)
+    expect(gifGlobalTableSize(high)).toBe(256)
+    expect(low).not.toEqual(high)
+
+    const lowDitheredFirst = await render({
+      paletteBudget: 'low',
+      dither: true,
+    })
+    const lowDitheredSecond = await render({
+      paletteBudget: 'low',
+      dither: true,
+    })
+    expect(lowDitheredFirst).toEqual(lowDitheredSecond)
+    expect(lowDitheredFirst).not.toEqual(low)
+    expect(gifGlobalTableSize(lowDitheredFirst)).toBe(32)
+
+    const explicitDefaults = await render({
+      paletteBudget: 'high',
+      dither: false,
+      alphaPolicy: 'binary',
+    })
+    expect(explicitDefaults).toEqual(defaults)
+  })
+
+  it('estimates size from bounded compressed frames plus GIF overhead and replaces with exact bytes', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const longClip: AnimationClip = {
+      ...clip,
+      id: 'clip-long',
+      name: 'Long',
+      endFrame: 200,
+      loop: true,
+    }
+    const longDocument = createProject({
+      name: document.name,
+      groups: document.groups,
+      parts: document.parts,
+      clips: [longClip],
+    })
+    const plan = planGifExport(
+      longDocument,
+      longClip.id,
+      { width: 16, height: 16 },
+      hidden,
+    )
+    const snapshot: GifCaptureSnapshot = {
+      ...snapshotFor(longDocument, longClip, hidden),
+      plan,
+    }
+    const estimateFake = new FakeRenderer()
+    const estimate = await estimateAnimationGifBytes(snapshot, {
+      rendererFactory: () => estimateFake as unknown as THREE.WebGLRenderer,
+    })
+    expect(estimate.approximate).toBe(true)
+    expect(estimate.sampledFrames).toBe(MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
+    expect(estimate.totalFrames).toBe(200)
+    expect(estimate.headerBytes).toBeGreaterThan(0)
+    expect(estimate.trailerBytes).toBe(1)
+    expect(estimate.sampledFrameBytes).toBeGreaterThan(0)
+    expect(estimate.bytes).toBeGreaterThan(
+      estimate.headerBytes + estimate.trailerBytes,
+    )
+    // Palette sampling (64) plus bounded compressed estimate frames (8).
+    expect(estimateFake.partIdsByFrame).toHaveLength(64 + 8)
+    expect(estimateFake.disposed).toBe(true)
+    expect(estimateFake.contextLost).toBe(true)
+
+    // The actual encode of the same static frames matches the extrapolation
+    // closely, while the estimate remains explicitly labeled approximate.
+    const encodeFake = new FakeRenderer()
+    const actual = await exportAnimationGif(snapshot, {
+      rendererFactory: () => encodeFake as unknown as THREE.WebGLRenderer,
+    })
+    expect(estimate.bytes).toBe(actual.length)
+
+    // A fresh exact encode byte count is distinguishable from the estimate
+    // and from raw working RGBA bytes.
+    expect(plan.estimatedRgbaBytes).toBe(200 * 16 * 16 * 4)
+    expect(actual.length).toBeLessThan(plan.estimatedRgbaBytes)
+  })
+
+  it('cancels the bounded estimate, releases resources and bounds long clips', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const longClip: AnimationClip = {
+      ...clip,
+      id: 'clip-very-long',
+      name: 'Very Long',
+      endFrame: 1000,
+      loop: true,
+    }
+    const longDocument = createProject({
+      name: document.name,
+      groups: document.groups,
+      parts: document.parts,
+      clips: [longClip],
+    })
+    const snapshot: GifCaptureSnapshot = {
+      ...snapshotFor(longDocument, longClip, hidden),
+      plan: planGifExport(
+        longDocument,
+        longClip.id,
+        { width: 16, height: 16 },
+        hidden,
+      ),
+    }
+    const boundedFake = new FakeRenderer()
+    const bounded = await estimateAnimationGifBytes(snapshot, {
+      rendererFactory: () => boundedFake as unknown as THREE.WebGLRenderer,
+    })
+    expect(bounded.sampledFrames).toBe(MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
+    expect(bounded.totalFrames).toBe(1000)
+    expect(boundedFake.partIdsByFrame.length).toBe(64 + 8)
+
+    const controller = new AbortController()
+    const cancelled = new FakeRenderer()
+    let renders = 0
+    cancelled.onRender = () => {
+      renders += 1
+      // Cancel after palette sampling, during the bounded estimate pass.
+      if (renders === 65) {
+        controller.abort()
+      }
+    }
+    await expect(
+      estimateAnimationGifBytes(snapshot, {
+        signal: controller.signal,
+        rendererFactory: () => cancelled as unknown as THREE.WebGLRenderer,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(cancelled.partIdsByFrame.length).toBeLessThan(64 + 8)
+    expect(cancelled.disposed).toBe(true)
+    expect(cancelled.contextLost).toBe(true)
   })
 })

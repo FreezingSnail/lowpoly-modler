@@ -35,7 +35,9 @@ import {
   type TurntableFraming,
 } from './turntableFraming'
 import { flipRgbaRowsTopLeft } from './turntableRenderer'
-import type { GifExportPlan } from './gifPlan'
+import type {
+  GifExportPlan,
+} from './gifPlan'
 import { StreamingGifEncoder, type GifRgbaFrame } from './gifEncoder'
 import {
   resolveShotSourceCamera,
@@ -133,6 +135,27 @@ function addFixedLights(scene: THREE.Scene): void {
 const MAX_PALETTE_SAMPLE_FRAMES = 64
 const PALETTE_SAMPLE_PIXEL_BUDGET = 16_000_000
 
+/** Bound on compressed frames sampled for the approximate size estimate. */
+export const MAX_GIF_ESTIMATE_SAMPLE_FRAMES = 8
+
+/** Approximate encoded size from bounded compressed frames + container overhead. */
+export interface GifSizeEstimate {
+  /** Extrapolated total GIF bytes (approximate, excludes exact encode verification). */
+  readonly bytes: number
+  /** Header + global color table + optional loop extension bytes. */
+  readonly headerBytes: number
+  /** Trailer byte included in the estimate. */
+  readonly trailerBytes: number
+  /** Compressed bytes actually emitted by the sampled frames. */
+  readonly sampledFrameBytes: number
+  /** Number of compressed frames sampled (bounded). */
+  readonly sampledFrames: number
+  /** Total planned frames the average scales to. */
+  readonly totalFrames: number
+  /** Always approximate until an exact encode replaces it. */
+  readonly approximate: true
+}
+
 /**
  * Evenly spaced sample-frame indices used to build the global palette. The
  * total sampled RGBA stays near the ~16M pixel budget (about 64 MiB), so the
@@ -159,6 +182,66 @@ function paletteSampleIndices(plan: GifExportPlan): number[] {
     indices.push(Math.round((sample * last) / (count - 1)))
   }
   return indices
+}
+
+/** Bounded, evenly spaced sample indices for the compressed-memory size estimate. */
+function estimateSampleIndices(plan: GifExportPlan): number[] {
+  const total = plan.schedule.samples.length
+  if (total <= 1) {
+    return [0]
+  }
+  const count = Math.min(total, MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
+  const last = total - 1
+  const indices: number[] = []
+  for (let sample = 0; sample < count; sample += 1) {
+    indices.push(Math.round((sample * last) / (count - 1)))
+  }
+  return indices
+}
+
+function planEncodeOptions(
+  plan: GifExportPlan,
+  signal: AbortSignal | undefined,
+): {
+  repeat: boolean
+  transparent: boolean
+  background?: readonly [number, number, number]
+  paletteColors: number
+  dither: boolean
+  alphaPolicy: GifExportPlan['alphaPolicy']
+  signal?: AbortSignal
+} {
+  return {
+    repeat: plan.repeat,
+    transparent: plan.background.kind === 'transparent',
+    ...(plan.background.kind === 'solid'
+      ? { background: plan.background.color }
+      : {}),
+    paletteColors: plan.paletteColors,
+    dither: plan.dither,
+    alphaPolicy: plan.alphaPolicy,
+    ...(signal === undefined ? {} : { signal }),
+  }
+}
+
+async function capturePaletteSamples(
+  session: GifCaptureSession,
+  plan: GifExportPlan,
+  signal: AbortSignal | undefined,
+): Promise<GifRgbaFrame[]> {
+  const paletteSamples: GifRgbaFrame[] = []
+  for (const sampleIndex of paletteSampleIndices(plan)) {
+    throwIfAborted(signal)
+    paletteSamples.push({
+      rgba: session.captureFrame(scheduleSourceFrame(plan, sampleIndex)),
+      width: plan.width,
+      height: plan.height,
+      delayCs: plan.delaysCs[sampleIndex],
+    })
+    await nextTask()
+  }
+  throwIfAborted(signal)
+  return paletteSamples
 }
 
 /** Source frame of one schedule sample shared by palette and encode passes. */
@@ -631,27 +714,15 @@ export async function exportAnimationGif(
     const { plan } = snapshot
     const total = plan.schedule.samples.length
 
-    const paletteSamples: GifRgbaFrame[] = []
-    for (const sampleIndex of paletteSampleIndices(plan)) {
-      throwIfAborted(options.signal)
-      paletteSamples.push({
-        rgba: session.captureFrame(scheduleSourceFrame(plan, sampleIndex)),
-        width: plan.width,
-        height: plan.height,
-        delayCs: plan.delaysCs[sampleIndex],
-      })
-      await nextTask()
-    }
-    throwIfAborted(options.signal)
-
-    const encoder = new StreamingGifEncoder(paletteSamples, {
-      repeat: plan.repeat,
-      transparent: plan.background.kind === 'transparent',
-      ...(plan.background.kind === 'solid'
-        ? { background: plan.background.color }
-        : {}),
-      signal: options.signal,
-    })
+    const paletteSamples = await capturePaletteSamples(
+      session,
+      plan,
+      options.signal,
+    )
+    const encoder = new StreamingGifEncoder(
+      paletteSamples,
+      planEncodeOptions(plan, options.signal),
+    )
     // The palette is built; release the sampled RGBA frames before the full
     // capture pass so only one live frame is held at a time.
     paletteSamples.length = 0
@@ -677,5 +748,71 @@ export async function exportAnimationGif(
 
     throwIfAborted(options.signal)
     return encoder.finish()
+  })
+}
+
+/**
+ * Honest bounded size estimate: sample the palette and at most
+ * `MAX_GIF_ESTIMATE_SAMPLE_FRAMES` evenly spaced compressed-frame encodings,
+ * then extrapolate the average frame size across every planned frame and add
+ * the actual GIF header/global table/loop extension plus trailer. The result
+ * is always labeled approximate and is never a substitute for exact encoded
+ * bytes; cancellation releases the private session and rejects AbortError.
+ */
+export async function estimateAnimationGifBytes(
+  snapshot: GifCaptureSnapshot,
+  options: GifRenderOptions = {},
+): Promise<GifSizeEstimate> {
+  return withGifCaptureSession(snapshot, options, async (session) => {
+    const { plan } = snapshot
+    const totalFrames = plan.schedule.samples.length
+    const paletteSamples = await capturePaletteSamples(
+      session,
+      plan,
+      options.signal,
+    )
+    const encoder = new StreamingGifEncoder(
+      paletteSamples,
+      planEncodeOptions(plan, options.signal),
+    )
+    paletteSamples.length = 0
+
+    const sampleIndices = estimateSampleIndices(plan)
+    for (let position = 0; position < sampleIndices.length; position += 1) {
+      throwIfAborted(options.signal)
+      const frameIndex = sampleIndices[position]
+      const rgba = session.captureFrame(scheduleSourceFrame(plan, frameIndex))
+      options.onProgress?.({
+        stage: 'capture',
+        completed: position + 1,
+        total: sampleIndices.length,
+      })
+      throwIfAborted(options.signal)
+      encoder.encodeFrame({
+        rgba,
+        width: plan.width,
+        height: plan.height,
+        delayCs: plan.delaysCs[frameIndex],
+      })
+      await nextTask()
+    }
+    throwIfAborted(options.signal)
+
+    const sampledFrames = sampleIndices.length
+    const sampledFrameBytes = encoder.encodedFrameByteLength
+    const headerBytes = encoder.headerByteLength
+    const trailerBytes = 1
+    const estimatedFrameBytes = Math.round(
+      (sampledFrameBytes / sampledFrames) * totalFrames,
+    )
+    return {
+      bytes: headerBytes + trailerBytes + estimatedFrameBytes,
+      headerBytes,
+      trailerBytes,
+      sampledFrameBytes,
+      sampledFrames,
+      totalFrames,
+      approximate: true,
+    }
   })
 }

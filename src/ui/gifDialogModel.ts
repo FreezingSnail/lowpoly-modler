@@ -13,10 +13,13 @@ import {
   GIF_EXPORT_PRESETS,
   gifEffectiveFps,
   gifFpsForFrameStep,
+  type GifAlphaPolicy,
   type GifBackground,
   type GifDirection,
   type GifExportPlan,
+  type GifPaletteBudget,
 } from '../export/gifPlan'
+import type { GifSizeEstimate } from '../export/gifRenderer'
 import {
   shotSourceKey,
   type ShotCameraPose,
@@ -338,6 +341,12 @@ export function gifSettingsKey(input: {
   direction?: GifDirection
   /** Selected shot source; omitted keeps the legacy fit-era key. */
   source?: ShotSource | string
+  /** Global palette budget; omitted keeps the legacy key. */
+  paletteBudget?: GifPaletteBudget
+  /** Ordered image-space dithering; omitted keeps the legacy key. */
+  dither?: boolean
+  /** Explicit alpha policy; omitted keeps the legacy key. */
+  alphaPolicy?: GifAlphaPolicy
 }): string {
   const background =
     input.background.kind === 'transparent'
@@ -366,6 +375,15 @@ export function gifSettingsKey(input: {
   }
   if (input.source !== undefined) {
     parts.push(`source:${gifSourceIdentity(input.source)}`)
+  }
+  if (input.paletteBudget !== undefined) {
+    parts.push(`palette:${input.paletteBudget}`)
+  }
+  if (input.dither !== undefined) {
+    parts.push(`dither:${input.dither ? 'ordered' : 'off'}`)
+  }
+  if (input.alphaPolicy !== undefined) {
+    parts.push(`alpha:${input.alphaPolicy}`)
   }
   return parts.join('|')
 }
@@ -419,8 +437,123 @@ export function gifPlanSummary(plan: GifExportPlan): string {
   if (trimmed || plan.direction !== 'forward' || plan.speed !== 1) {
     extras.push(`${formatGifNumber(plan.effectiveFps)} fps effective`)
   }
+  if (plan.paletteBudget !== 'high') {
+    extras.push(`palette ${plan.paletteBudget} (${plan.paletteColors} colors)`)
+  }
+  if (plan.dither) {
+    extras.push('ordered dither')
+  }
+  if (plan.alphaPolicy !== 'binary') {
+    extras.push(`${plan.alphaPolicy} alpha`)
+  }
   const extraText = extras.length > 0 ? ` · ${extras.join(' · ')}` : ''
   return `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}${stepText}${extraText}`
+}
+
+/** Deterministic integer byte count with comma grouping. */
+export function formatGifByteCount(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return '0 bytes'
+  }
+  const rounded = Math.round(bytes)
+  const digits = String(rounded)
+  const withCommas = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${withCommas} ${rounded === 1 ? 'byte' : 'bytes'}`
+}
+
+/** Approximate size text from bounded compressed samples plus GIF overhead. */
+export function gifEstimateSizeText(
+  estimate: GifSizeEstimate,
+  plan: Pick<GifExportPlan, 'estimatedRgbaBytes'>,
+): string {
+  return `Approximate GIF size: ~${formatGifByteCount(estimate.bytes)} (estimated from ${estimate.sampledFrames} of ${estimate.totalFrames} compressed frames + ${formatGifByteCount(estimate.headerBytes + estimate.trailerBytes)} header/overhead) · raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`
+}
+
+/** Exact encoded byte count; always preferred over an estimate when fresh. */
+export function gifExactSizeText(
+  bytes: number,
+  plan: Pick<GifExportPlan, 'estimatedRgbaBytes'>,
+): string {
+  return `Exact encoded GIF size: ${formatGifByteCount(bytes)} · raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`
+}
+
+export type GifDisplayedSizeInfo =
+  | {
+      readonly kind: 'exact'
+      readonly bytes: number
+      readonly text: string
+      readonly rawWorkingBytes: number
+    }
+  | {
+      readonly kind: 'estimate'
+      readonly bytes: number
+      readonly text: string
+      readonly rawWorkingBytes: number
+      readonly sampledFrames: number
+      readonly totalFrames: number
+    }
+  | {
+      readonly kind: 'raw-only'
+      readonly bytes: null
+      readonly text: string
+      readonly rawWorkingBytes: number
+    }
+
+/**
+ * Choose the displayed size label: fresh exact encoded bytes replace any
+ * estimate; a current-key approximate estimate replaces raw-only; stale or
+ * cleared estimates never display as current.
+ */
+export function gifDisplayedSizeInfo(input: {
+  readonly plan: Pick<GifExportPlan, 'estimatedRgbaBytes'>
+  readonly settingsKey: string
+  readonly preview: { readonly key: string; readonly bytes: Uint8Array } | null
+  readonly estimate: {
+    readonly key: string
+    readonly estimate: GifSizeEstimate
+  } | null
+}): GifDisplayedSizeInfo {
+  const rawWorkingBytes = input.plan.estimatedRgbaBytes
+  if (input.preview !== null && input.preview.key === input.settingsKey) {
+    return {
+      kind: 'exact',
+      bytes: input.preview.bytes.byteLength,
+      text: gifExactSizeText(input.preview.bytes.byteLength, input.plan),
+      rawWorkingBytes,
+    }
+  }
+  if (input.estimate !== null && input.estimate.key === input.settingsKey) {
+    return {
+      kind: 'estimate',
+      bytes: input.estimate.estimate.bytes,
+      text: gifEstimateSizeText(input.estimate.estimate, input.plan),
+      rawWorkingBytes,
+      sampledFrames: input.estimate.estimate.sampledFrames,
+      totalFrames: input.estimate.estimate.totalFrames,
+    }
+  }
+  return {
+    kind: 'raw-only',
+    bytes: null,
+    text: `Approximate GIF size pending · raw working RGBA: ${formatGifByteCount(rawWorkingBytes)}`,
+    rawWorkingBytes,
+  }
+}
+
+/** Publish gate for bounded size estimates: aborted/superseded work ignored. */
+export function gifEstimateCanPublish(input: {
+  readonly aborted: boolean
+  readonly tokenCurrent: boolean
+  readonly estimateKey: string
+  readonly settingsKey: string
+  readonly hasFreshEncodedPreview: boolean
+}): boolean {
+  return (
+    !input.aborted &&
+    input.tokenCurrent &&
+    input.estimateKey === input.settingsKey &&
+    !input.hasFreshEncodedPreview
+  )
 }
 
 /**

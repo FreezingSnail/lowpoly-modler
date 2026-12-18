@@ -32,6 +32,9 @@ interface DecodedFrame {
 interface DecodedGif {
   width: number
   height: number
+  globalTableSize: number
+  backgroundIndex: number
+  globalTable: readonly (readonly [number, number, number])[]
   hasLoopExtension: boolean
   loopCount: number | null
   frames: DecodedFrame[]
@@ -135,9 +138,10 @@ function decodeGif(bytes: Uint8Array): DecodedGif {
   offset += 7
 
   const globalTable: Array<readonly [number, number, number]> = []
+  let globalTableSize = 0
   if ((packed & 0x80) !== 0) {
-    const size = 2 << (packed & 0x07)
-    for (let index = 0; index < size; index += 1) {
+    globalTableSize = 2 << (packed & 0x07)
+    for (let index = 0; index < globalTableSize; index += 1) {
       globalTable.push([bytes[offset], bytes[offset + 1], bytes[offset + 2]])
       offset += 3
     }
@@ -275,7 +279,16 @@ function decodeGif(bytes: Uint8Array): DecodedGif {
     throw new Error(`Unexpected GIF block marker 0x${marker.toString(16)}`)
   }
 
-  return { width, height, hasLoopExtension, loopCount, frames }
+  return {
+    width,
+    height,
+    globalTableSize,
+    backgroundIndex,
+    globalTable,
+    hasLoopExtension,
+    loopCount,
+    frames,
+  }
 }
 
 function solidFrame(
@@ -698,5 +711,222 @@ describe('StreamingGifEncoder', () => {
     expect(() =>
       encoder.encodeFrame(solidFrame(2, 2, [255, 0, 0, 255], 5)),
     ).toThrow(/same dimensions/)
+  })
+})
+
+/** Smooth multi-channel gradient with well over 256 distinct colors. */
+function glowGradientFrame(
+  width: number,
+  height: number,
+  delayCs = 10,
+): GifRgbaFrame {
+  return solidFrame(width, height, [0, 0, 0, 255], delayCs, (x, y) => {
+    const fx = x / Math.max(1, width - 1)
+    const fy = y / Math.max(1, height - 1)
+    const glow = Math.max(0, 1 - Math.hypot(fx - 0.5, fy - 0.5) * 1.4)
+    return [
+      Math.round(18 + 225 * glow),
+      Math.round(12 + 140 * glow * (0.4 + 0.6 * fy)),
+      Math.round(28 + 210 * glow * fx),
+      255,
+    ]
+  })
+}
+
+function countDistinctColors(frame: GifRgbaFrame): number {
+  const keys = new Set<number>()
+  for (let pixel = 0; pixel < frame.width * frame.height; pixel += 1) {
+    const offset = pixel * 4
+    keys.add(
+      (frame.rgba[offset] << 16) |
+        (frame.rgba[offset + 1] << 8) |
+        frame.rgba[offset + 2],
+    )
+  }
+  return keys.size
+}
+
+describe('global palette budget, dithering, alpha policy and frame combining', () => {
+  it('reflects low and high palette budgets in the global color table', () => {
+    const frame = glowGradientFrame(48, 32)
+    expect(countDistinctColors(frame)).toBeGreaterThan(256)
+
+    const low = decodeGif(
+      encodeGifSync([frame], {
+        transparent: true,
+        paletteColors: 32,
+      }),
+    )
+    const high = decodeGif(
+      encodeGifSync([frame], {
+        transparent: true,
+        paletteColors: 256,
+      }),
+    )
+    expect(low.globalTableSize).toBe(32)
+    expect(high.globalTableSize).toBe(256)
+    expect(low.frames[0].transparentIndex).toBe(0)
+    expect(high.frames[0].transparentIndex).toBe(0)
+    expect(low.frames[0].disposal).toBe(GIF_DISPOSAL_METHOD)
+    expect(high.frames[0].disposal).toBe(GIF_DISPOSAL_METHOD)
+
+    const opaqueLow = decodeGif(
+      encodeGifSync([frame], {
+        transparent: false,
+        background: [0, 0, 0],
+        paletteColors: 32,
+      }),
+    )
+    expect(opaqueLow.globalTableSize).toBe(32)
+    expect(opaqueLow.frames[0].transparentIndex).toBeNull()
+    expect(() =>
+      encodeGifSync([frame], { transparent: true, paletteColors: 1 }),
+    ).toThrow(/palette budget/)
+    expect(() =>
+      encodeGifSync([frame], { transparent: true, paletteColors: 257 }),
+    ).toThrow(/palette budget/)
+  })
+
+  it('keeps default encode output byte-identical when new options are omitted', () => {
+    const frames = [glowGradientFrame(17, 9), glowGradientFrame(17, 9, 4)]
+    const legacy = encodeGifSync(frames, { repeat: true, transparent: true })
+    const explicitDefaults = encodeGifSync(frames, {
+      repeat: true,
+      transparent: true,
+      paletteColors: 256,
+      dither: false,
+      alphaPolicy: 'binary',
+      combineIdenticalFrames: false,
+    })
+    expect(explicitDefaults).toEqual(legacy)
+    expect(decodeGif(legacy).globalTableSize).toBe(256)
+  })
+
+  it('applies deterministic ordered image-space dithering only when quantizing', () => {
+    const frame = glowGradientFrame(32, 32)
+    const options = { transparent: true, paletteColors: 32 } as const
+    const plain = encodeGifSync([frame], { ...options, dither: false })
+    const ditheredFirst = encodeGifSync([frame], { ...options, dither: true })
+    const ditheredSecond = encodeGifSync([frame], { ...options, dither: true })
+    expect(ditheredSecond).toEqual(ditheredFirst)
+    expect(ditheredFirst).not.toEqual(plain)
+
+    const decodedPlain = decodeGif(plain)
+    const decodedDither = decodeGif(ditheredFirst)
+    expect(decodedDither.globalTableSize).toBe(32)
+    expect(decodedDither.frames[0].rgba).not.toEqual(
+      decodedPlain.frames[0].rgba,
+    )
+    // Ordered dithering is deterministic across pixel positions (Bayer 4×4).
+    expect(ditheredFirst).toEqual(encodeGifSync([frame], { ...options, dither: true }))
+
+    // Exact palettes are never perturbed: all colors fit, so dithering is a no-op.
+    const tiny = solidFrame(2, 2, [0, 0, 0, 255], 5, (x) =>
+      x === 0 ? [200, 10, 20, 255] : [3, 40, 250, 255],
+    )
+    expect(
+      encodeGifSync([tiny], { transparent: true, paletteColors: 256, dither: true }),
+    ).toEqual(
+      encodeGifSync([tiny], { transparent: true, paletteColors: 256, dither: false }),
+    )
+  })
+
+  it('resolves explicit binary/composite alpha policies and conflicts at 127/128', () => {
+    const frame = solidFrame(4, 1, [0, 0, 0, 0], 10, (x) =>
+      x === 0
+        ? [200, 0, 0, GIF_ALPHA_THRESHOLD - 1]
+        : x === 1
+          ? [0, 200, 0, GIF_ALPHA_THRESHOLD]
+          : x === 2
+            ? [0, 0, 200, 127]
+            : [0, 0, 200, 128],
+    )
+    const binary = decodeGif(
+      encodeGifSync([frame], { alphaPolicy: 'binary', paletteColors: 128 }),
+    )
+    expect(binary.frames[0].transparentIndex).toBe(0)
+    expect(pixelAt(binary.frames[0], 0, 0, 4)[3]).toBe(0)
+    expect(pixelAt(binary.frames[0], 1, 0, 4)).toEqual([0, 200, 0, 255])
+    expect(pixelAt(binary.frames[0], 2, 0, 4)[3]).toBe(0)
+    expect(pixelAt(binary.frames[0], 3, 0, 4)).toEqual([0, 0, 200, 255])
+
+    const composite = decodeGif(
+      encodeGifSync([frame], {
+        alphaPolicy: 'composite',
+        background: [0, 0, 255],
+      }),
+    )
+    expect(composite.frames[0].transparentIndex).toBeNull()
+    expect(composite.frames[0].disposal).toBe(GIF_DISPOSAL_METHOD)
+    // 127/128 alpha now blend continuously instead of thresholding.
+    expect(pixelAt(composite.frames[0], 0, 0, 4)).toEqual([100, 0, 128, 255])
+    expect(pixelAt(composite.frames[0], 3, 0, 4)).toEqual([0, 0, 227, 255])
+    expect(composite.backgroundIndex).toBeLessThan(composite.globalTableSize)
+
+    expect(() =>
+      encodeGifSync([frame], { alphaPolicy: 'binary', transparent: false }),
+    ).toThrow(/conflict/)
+    expect(() =>
+      encodeGifSync([frame], { alphaPolicy: 'composite', transparent: true }),
+    ).toThrow(/conflict/)
+    expect(() =>
+      encodeGifSync([frame], { alphaPolicy: 'composite' }),
+    ).toThrow(/background/)
+    expect(() =>
+      encodeGifSync([frame], { alphaPolicy: 'bogus' as 'binary' }),
+    ).toThrow(/alpha policy/)
+  })
+
+  it('combines consecutive identical frames when explicitly enabled, honoring 16-bit delays', () => {
+    const red = solidFrame(4, 4, [200, 10, 20, 255], 3)
+    const sameRed = solidFrame(4, 4, [200, 10, 20, 255], 4)
+    const blue = solidFrame(4, 4, [10, 20, 200, 255], 5)
+    const frames = [red, sameRed, blue, sameRed]
+
+    // Default keeps one frame per captured frame (legacy parity).
+    const separate = decodeGif(
+      encodeGifSync(frames, { transparent: true, repeat: true }),
+    )
+    expect(separate.frames.map((item) => item.delayCs)).toEqual([3, 4, 5, 4])
+    expect(separate.frames).toHaveLength(4)
+
+    const combinedBytes = encodeGifSync(frames, {
+      transparent: true,
+      repeat: true,
+      combineIdenticalFrames: true,
+    })
+    const combined = decodeGif(combinedBytes)
+    expect(combined.frames.map((item) => item.delayCs)).toEqual([7, 5, 4])
+    expect(combined.frames).toHaveLength(3)
+    expect(pixelAt(combined.frames[0], 0, 0, 4)).toEqual([200, 10, 20, 255])
+    expect(pixelAt(combined.frames[1], 0, 0, 4)).toEqual([10, 20, 200, 255])
+    expect(combined.frames.every((item) => item.disposal === 2)).toBe(true)
+    expect(combined.hasLoopExtension).toBe(true)
+
+    // Overflowing the 16-bit delay field keeps a separate frame.
+    const longA = solidFrame(4, 4, [5, 5, 5, 255], 40000)
+    const longB = solidFrame(4, 4, [5, 5, 5, 255], 40000)
+    const overflow = decodeGif(
+      encodeGifSync([longA, longB], {
+        transparent: true,
+        combineIdenticalFrames: true,
+      }),
+    )
+    expect(overflow.frames.map((item) => item.delayCs)).toEqual([40000, 40000])
+
+    // Streaming uses the same combining rule and stays byte-identical.
+    const encoder = new StreamingGifEncoder(frames, {
+      transparent: true,
+      repeat: true,
+      combineIdenticalFrames: true,
+    })
+    const chunks = frames.map((frame) => encoder.encodeFrame(frame))
+    expect(chunks.map((chunk) => chunk.length === 0)).toEqual([
+      false,
+      true,
+      false,
+      false,
+    ])
+    expect(encoder.finish()).toEqual(combinedBytes)
   })
 })
