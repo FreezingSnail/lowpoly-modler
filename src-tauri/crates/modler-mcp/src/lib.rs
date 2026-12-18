@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 368_072;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 370_165;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3308,6 +3308,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["spatial", "bounds", "world", "transforms", "position"],
     },
     ReferenceQueryIntent {
+        kind: "motion-analysis",
+        phrases: &["motion analysis", "sampled motion bounds", "animation travel", "range bounds relative to a node"],
+        keywords: &["motion", "analysis", "sampled", "range", "travel", "closure", "relative", "animation"],
+    },
+    ReferenceQueryIntent {
         kind: "cameras",
         phrases: &["named cameras", "saved cameras", "camera list"],
         keywords: &["cameras", "saved", "named", "list", "view"],
@@ -5180,6 +5185,28 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "items",
             "nextCursor",
         ],
+        "motion-analysis" => vec![
+            "kind",
+            "revision",
+            "clipId",
+            "relativeTo",
+            "frameRange",
+            "boundsFrame",
+            "units",
+            "status",
+            "measured",
+            "requestedFrameCount",
+            "evaluatedFrameCount",
+            "evaluatedFrames",
+            "unmeasuredFrames",
+            "truncation",
+            "targets",
+            "targetCount",
+            "returnedTargetCount",
+            "unmeasuredTargetIds",
+            "pairs",
+            "work",
+        ],
         "cameras" => vec!["kind", "revision", "items", "nextCursor"],
         "screen-layout" => vec![
             "kind",
@@ -5574,6 +5601,19 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "bounds is null when the measured node set has no vertices; a bare group with includeDescendants false has null bounds.",
             ],
             paginated: true,
+            projection: None,
+        },
+        "motion-analysis" => ReferenceQueryMeta {
+            title: "Measure sampled motion bounds in a chosen reference frame",
+            units: "Bounds and extrema coordinates are in the requested reference frame (world when relativeTo is omitted); distances travelM, positionDeltaM and maxCornerDeltaM are world metres; counts and frames are integers. With a scaled reference frame, coordinate extents are reference-frame coordinates while distance fields remain world metres.",
+            scope: "Required clipId (exact stored clip), targetIds (1-16 distinct stored part/group ids; group targets measure descendant parts) and frameRange {start,end,step} of nonnegative integer bounds inside the clip with a positive integer step, including the endpoint exactly once including a final short step. Optional relativeTo names one stored part/group whose world matrix is inverted per sampled pose to convert target mesh vertices into its frame; unknown ids reject unknown-node/unknown-clip and singular reference transforms reject invalid-arguments. Each pose evaluates clip transforms once; parent/pivot transforms compose via sceneMath. Explicit clearance pairs and tolerance are not accepted yet (4m0.3).",
+            continuation: "Not paginated; no cursor. One bounded request evaluates at most 256 poses, 250000 vertex samples and 12288 bytes of result target rows; pose/vertex/result caps and cancellation return status partial with measured:false, unmeasuredFrames or unmeasuredTargetIds and work counts. Rerun with a narrower range or fewer targets instead of assuming the remainder passed.",
+            notes: &[
+                "Read-only: never changes document, revision, selection, playhead, undo history or dirty state; returned bounds are measured at sampled integer frames only and never prove between-sample motion or continuous collision absence.",
+                "targets rows report sampled union bounds, per-axis min/max extrema with the first attaining frame, first/last endpoint closure bounds/positions and deltas, travelM, per-target measured frame/vertex counts and measured flags; work reports poseBudget 256, vertexSampleBudget 250000, resultByteBudget 12288, pairBudget 16 and transformEvaluations.",
+                "truncation.reason is pose-budget, vertex-budget, result-budget or cancelled; unmeasuredFrames describes remaining requested frames and unmeasuredTargetIds lists target rows omitted by the result-byte cap. pairs is reserved empty until 4m0.3.",
+            ],
+            paginated: false,
             projection: None,
         },
         "cameras" => ReferenceQueryMeta {
@@ -8850,6 +8890,7 @@ mod tests {
                 "#/$defs/materialsQuery",
                 "#/$defs/reliefPagesQuery",
                 "#/$defs/spatialQuery",
+                "#/$defs/motionAnalysisQuery",
                 "#/$defs/camerasQuery",
                 "#/$defs/screenLayoutQuery",
                 "#/$defs/instancesQuery",
@@ -13256,7 +13297,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 34, "every advertised query kind is covered");
+        assert_eq!(available.len(), 35, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -14980,7 +15021,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 34);
+        assert_eq!(query_rows.len(), 35);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

@@ -69,6 +69,7 @@ objects are:
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
+{ kind: 'motion-analysis', clipId: string, targetIds: string[], relativeTo?: string, frameRange: { start: number, end: number, step: number } }
 { kind: 'face-paint', faceId: string }
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
@@ -881,6 +882,66 @@ preserves the legacy unfiltered response and row shape exactly (no
 `authoredScale` property on rows). Filtering and paging are revision-pinned;
 a missing filter node rejects `unknown-node`, an unknown clip rejects
 `unknown-clip`, and a cursor from another revision rejects `stale-revision`.
+
+### motion-analysis
+
+```json
+{
+  "kind": "motion-analysis",
+  "clipId": "clip-rig",
+  "targetIds": ["part-target"],
+  "relativeTo": "g-reference",
+  "frameRange": { "start": 0, "end": 15, "step": 4 }
+}
+```
+
+Samples one committed clip over an inclusive integer `frameRange` for 1–16
+distinct stored `targetIds` (part or group; group targets measure descendant
+parts), optionally relative to one stored `relativeTo` node. `start`, `end`
+and `step` must be safe integers with `start <= end`, `step > 0` and bounds
+inside the clip; the endpoint is sampled exactly once, including a final short
+step (for example `start: 0, end: 15, step: 4` samples `0, 4, 8, 12, 15`).
+Unknown clips reject `unknown-clip`, unknown/ambiguous targets or reference
+ids reject `unknown-node`, invalid ranges reject `invalid-arguments` and a
+singular reference world transform rejects `invalid-arguments`.
+
+Each sampled pose resolves the clip's tracks once through the shared
+`src/editor/animationPose.ts` evaluation and `spatialPoseOverrides` sampling
+rules, composes parent and pivot transforms through `sceneMath`, and converts
+target mesh vertices into the requested frame per sample using
+`inverse(referenceWorld) * targetWorld`. Target transforms are evaluated once
+per pose and reused for every vertex. Bounds, axis extrema and closure
+coordinates report reference-frame coordinates (`boundsFrame.space` is
+`world` when `relativeTo` is omitted); `travelM`, `positionDeltaM` and
+`maxCornerDeltaM` are world metres. `bounds` is the sampled union box;
+`extrema` carries per-axis min/max values with the first attaining `frame`;
+`endpointClosure` reports first/last sampled frames, bounds and positions plus
+per-axis bounds/position deltas; `travelM` is the maximum world-metre
+displacement of the relative target pivot from the first evaluated pose.
+Per-target rows carry `vertexCount`, `measuredFrameCount`,
+`unmeasuredFrameCount`, `vertexSamples` and `measured`.
+
+Work is bounded across the request: `MAX_MOTION_ANALYSIS_TARGETS = 16`,
+`MAX_MOTION_ANALYSIS_POSES = 256`, `MAX_MOTION_ANALYSIS_VERTEX_SAMPLES =
+250000` (sum of target vertices per evaluated pose) and
+`MAX_MOTION_ANALYSIS_RESULT_BYTES = 12288` serialized target-row bytes.
+`work` reports `poseBudget`, `posesRequested`, `posesEvaluated`,
+`vertexSampleBudget`, `vertexSamples`, `resultByteBudget`, `resultRowBytes`,
+`pairBudget` (16, reserved independently for 4m0.3), `targetCount` and
+`transformEvaluations`. Hitting any cap or cooperative cancellation (the
+optional `inspectDetails(query, { signal, deadlineAt, isCurrent })` execution
+binding, also honored by `inspectDetailsAsync`) stops deterministically and
+returns `status: 'partial'`, `measured: false`, `truncation.reason`
+(`pose-budget`, `vertex-budget`, `result-budget` or `cancelled`) with the
+applicable `budget` for caps, `unmeasuredFrames: { firstFrame, lastFrame,
+count }` for unevaluated frames and/or `unmeasuredTargetIds` for rows omitted
+by the result-byte cap. Partial measurements never imply the remainder
+passed. `pairs` is reserved as an empty array until 4m0.3; explicit clearance
+pair fields are not accepted yet. Sampling is finite-frame evidence only:
+never infer continuity between samples or absence of collision.
+
+The query is read-only: it never mutates the committed document, revision,
+selection, playhead, undo/redo history or dirty state.
 
 ### face-paint
 

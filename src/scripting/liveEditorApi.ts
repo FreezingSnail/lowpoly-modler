@@ -57,6 +57,11 @@ import type {
   SpatialInspectionResult,
   SpatialNodeRow,
   SpatialRowsInspectionResult,
+  SpatialBoundsBox,
+  MotionAnalysisInspectionResult,
+  MotionEndpointClosure,
+  MotionTargetExtrema,
+  MotionTargetRow,
   FaceRef,
   GeometryInspectionResult,
   GeometryInspectionTotals,
@@ -137,6 +142,10 @@ import {
   MAX_GEOMETRY_CANDIDATES,
   MAX_GEOMETRY_PAGE_BYTES,
   MAX_GEOMETRY_PAIR_CHECKS,
+  MAX_MOTION_ANALYSIS_PAIRS,
+  MAX_MOTION_ANALYSIS_POSES,
+  MAX_MOTION_ANALYSIS_RESULT_BYTES,
+  MAX_MOTION_ANALYSIS_VERTEX_SAMPLES,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   MAX_PREVIEW_BATCH_PARTS,
@@ -553,6 +562,7 @@ import {
   normalizeQuaternion as normalizePoseQuaternion,
   resolveClipTracks,
   sampleClipPose,
+  type ResolvedClipTrack,
 } from '../editor/animationPose'
 import {
   allocateUv,
@@ -1215,9 +1225,14 @@ export interface LiveEditorApi {
    * the committed revision. Invalid arguments and stale cursors throw a typed
    * `InspectionError`. The `weld-preview` query needs the asynchronous desktop
    * worker path (`inspectDetailsAsync`); this synchronous method rejects it
-   * with `worker-unavailable`.
+   * with `worker-unavailable`. `motion-analysis` respects an optional
+   * execution binding for cooperative mid-request cancellation and reports
+   * the unmeasured remainder instead of throwing.
    */
-  inspectDetails(value: unknown): SceneInspectionQueryResult
+  inspectDetails(
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): SceneInspectionQueryResult
   /**
    * Asynchronous inspection form: identical to `inspectDetails` for every
    * synchronous query kind, and runs `weld-preview` through the shared
@@ -3657,11 +3672,29 @@ function computeSpatialRow(
   }
 }
 
+/** Shared clip lookup for spatial/motion sampling; unknown ids reject unknown-clip. */
+function resolveSpatialClip(document: ProjectDocument, clipId: string) {
+  const clip = document.clips.find((candidate) => candidate.id === clipId)
+  if (clip === undefined) {
+    failInspection('unknown-clip', 'unknown clip')
+  }
+  return clip!
+}
+
+/** Shared sampled-pose override map over resolved spatial/motion clip tracks. */
+function spatialPoseOverridesForTracks(
+  tracks: readonly ResolvedClipTrack[],
+  frame: number,
+): PoseOverrideMap {
+  return sampleClipPose(tracks, frame)
+}
+
 /**
  * Sampled pose overrides for a spatial query (N06), mirroring render
  * sampling: a named clip requires its frame, and a bare frame samples
  * every committed clip with per-clip clamping. No frame/clip returns
- * undefined (rest pose).
+ * undefined (rest pose). Motion analysis shares the same clip lookup and
+ * animationPose evaluation path per sampled pose.
  */
 function spatialPoseOverrides(
   document: ProjectDocument,
@@ -3673,27 +3706,562 @@ function spatialPoseOverrides(
   const frame = query.frame
   const poses = new Map<string, { position: { x: number; y: number; z: number }; rotation: { x: number; y: number; z: number; w: number }; scale?: { x: number; y: number; z: number } }>()
   if (query.clipId !== undefined) {
-    const clip = document.clips.find((candidate) => candidate.id === query.clipId)
-    if (clip === undefined) {
-      failInspection('unknown-clip', 'unknown clip')
-    }
-    if (frame > clip!.endFrame) {
+    const clip = resolveSpatialClip(document, query.clipId)
+    if (frame > clip.endFrame) {
       failInspection(
         'invalid-arguments',
-        `frame must be within the clip end frame ${clip!.endFrame}`,
+        `frame must be within the clip end frame ${clip.endFrame}`,
       )
     }
-    for (const [nodeId, pose] of sampleClipPose(resolveClipTracks(document, clip!), frame)) {
+    for (const [nodeId, pose] of spatialPoseOverridesForTracks(resolveClipTracks(document, clip), frame)) {
       poses.set(nodeId, pose)
     }
     return poses
   }
   for (const clip of document.clips) {
-    for (const [nodeId, pose] of sampleClipPose(resolveClipTracks(document, clip), frame)) {
+    for (const [nodeId, pose] of spatialPoseOverridesForTracks(resolveClipTracks(document, clip), frame)) {
       poses.set(nodeId, pose)
     }
   }
   return poses
+}
+
+function plainVec3(value: THREE.Vector3): Vec3 {
+  return { x: value.x, y: value.y, z: value.z }
+}
+
+function boundsBoxFromVectors(
+  min: THREE.Vector3,
+  max: THREE.Vector3,
+): SpatialBoundsBox {
+  return {
+    min: plainVec3(min),
+    max: plainVec3(max),
+    size: { x: max.x - min.x, y: max.y - min.y, z: max.z - min.z },
+  }
+}
+
+/** Apply a world matrix's linear part to a relative-coordinate delta and return its world-metre length. */
+function worldLinearLength(
+  matrix: THREE.Matrix4,
+  delta: THREE.Vector3,
+): number {
+  const elements = matrix.elements
+  const x = elements[0] * delta.x + elements[4] * delta.y + elements[8] * delta.z
+  const y = elements[1] * delta.x + elements[5] * delta.y + elements[9] * delta.z
+  const z = elements[2] * delta.x + elements[6] * delta.y + elements[10] * delta.z
+  return Math.hypot(x, y, z)
+}
+
+interface MotionTargetDescriptor {
+  targetId: string
+  node: PartRecord | GroupRecord
+  nodeKind: 'part' | 'group'
+  measuredParts: PartRecord[]
+  vertexCount: number
+}
+
+interface MotionAxisAccumulator {
+  value: number
+  frame: number
+}
+
+interface MotionTargetAccumulator {
+  descriptor: MotionTargetDescriptor
+  unionMin: THREE.Vector3 | null
+  unionMax: THREE.Vector3 | null
+  extremaMin: [MotionAxisAccumulator, MotionAxisAccumulator, MotionAxisAccumulator]
+  extremaMax: [MotionAxisAccumulator, MotionAxisAccumulator, MotionAxisAccumulator]
+  firstFrame: number | null
+  lastFrame: number | null
+  firstPosition: THREE.Vector3 | null
+  lastPosition: THREE.Vector3 | null
+  firstBoundsMin: THREE.Vector3 | null
+  firstBoundsMax: THREE.Vector3 | null
+  lastBoundsMin: THREE.Vector3 | null
+  lastBoundsMax: THREE.Vector3 | null
+  travelM: number
+}
+
+function motionRequestedFrameCount(
+  start: number,
+  end: number,
+  step: number,
+): number {
+  const span = end - start
+  const gridCount = Math.floor(span / step) + 1
+  return gridCount + (span % step === 0 ? 0 : 1)
+}
+
+function motionFrameAt(
+  start: number,
+  end: number,
+  step: number,
+  gridCount: number,
+  index: number,
+): number {
+  return index < gridCount ? start + index * step : end
+}
+
+function motionClosure(
+  accumulator: MotionTargetAccumulator,
+  lastReferenceWorld: THREE.Matrix4 | null,
+): MotionEndpointClosure {
+  if (accumulator.firstPosition === null) {
+    return {
+      firstFrame: null,
+      lastFrame: null,
+      firstPosition: null,
+      lastPosition: null,
+      positionDelta: null,
+      positionDeltaM: null,
+      firstBounds: null,
+      lastBounds: null,
+      boundsMinDelta: null,
+      boundsMaxDelta: null,
+      maxCornerDeltaM: null,
+    }
+  }
+  const firstPosition = accumulator.firstPosition
+  const lastPosition = accumulator.lastPosition!
+  const positionDelta = lastPosition.clone().sub(firstPosition)
+  const positionDeltaM = lastReferenceWorld === null
+    ? null
+    : worldLinearLength(lastReferenceWorld, positionDelta)
+  const firstBounds = accumulator.firstBoundsMin !== null && accumulator.firstBoundsMax !== null
+    ? boundsBoxFromVectors(accumulator.firstBoundsMin, accumulator.firstBoundsMax)
+    : null
+  const lastBounds = accumulator.lastBoundsMin !== null && accumulator.lastBoundsMax !== null
+    ? boundsBoxFromVectors(accumulator.lastBoundsMin, accumulator.lastBoundsMax)
+    : null
+  let boundsMinDelta: Vec3 | null = null
+  let boundsMaxDelta: Vec3 | null = null
+  let maxCornerDeltaM: number | null = null
+  if (
+    accumulator.firstBoundsMin !== null
+    && accumulator.firstBoundsMax !== null
+    && accumulator.lastBoundsMin !== null
+    && accumulator.lastBoundsMax !== null
+  ) {
+    const minDelta = accumulator.lastBoundsMin.clone().sub(accumulator.firstBoundsMin)
+    const maxDelta = accumulator.lastBoundsMax.clone().sub(accumulator.firstBoundsMax)
+    boundsMinDelta = plainVec3(minDelta)
+    boundsMaxDelta = plainVec3(maxDelta)
+    if (lastReferenceWorld !== null) {
+      let worst = 0
+      for (let corner = 0; corner < 8; corner += 1) {
+        const pickMaxX = (corner & 1) !== 0
+        const pickMaxY = (corner & 2) !== 0
+        const pickMaxZ = (corner & 4) !== 0
+        const firstCorner = new THREE.Vector3(
+          pickMaxX ? accumulator.firstBoundsMax.x : accumulator.firstBoundsMin.x,
+          pickMaxY ? accumulator.firstBoundsMax.y : accumulator.firstBoundsMin.y,
+          pickMaxZ ? accumulator.firstBoundsMax.z : accumulator.firstBoundsMin.z,
+        )
+        const lastCorner = new THREE.Vector3(
+          pickMaxX ? accumulator.lastBoundsMax.x : accumulator.lastBoundsMin.x,
+          pickMaxY ? accumulator.lastBoundsMax.y : accumulator.lastBoundsMin.y,
+          pickMaxZ ? accumulator.lastBoundsMax.z : accumulator.lastBoundsMin.z,
+        )
+        worst = Math.max(
+          worst,
+          worldLinearLength(
+            lastReferenceWorld,
+            lastCorner.sub(firstCorner),
+          ),
+        )
+      }
+      maxCornerDeltaM = worst
+    }
+  }
+  return {
+    firstFrame: accumulator.firstFrame,
+    lastFrame: accumulator.lastFrame,
+    firstPosition: plainVec3(firstPosition),
+    lastPosition: plainVec3(lastPosition),
+    positionDelta: plainVec3(positionDelta),
+    positionDeltaM,
+    firstBounds,
+    lastBounds,
+    boundsMinDelta,
+    boundsMaxDelta,
+    maxCornerDeltaM,
+  }
+}
+
+/**
+ * Bounded ranged motion analysis (4m0.2). Samples one committed clip over an
+ * explicit integer frame range with resolved animation tracks evaluated once
+ * per pose. Targets are projected into the optional reference node's frame
+ * using inverse(referenceWorld) * targetWorld; bounds/extrema stay in that
+ * reference frame while travel and closure distances are reported in world
+ * metres. Pose, vertex-sample and result-row caps plus cooperative execution
+ * cancellation stop deterministically and report explicit partial results
+ * with unmeasured frames/targets. Read-only: never touches session output.
+ */
+function inspectMotionAnalysis(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'motion-analysis' }>,
+  execution: LiveEditorExecutionContext | undefined,
+  now: () => number,
+): MotionAnalysisInspectionResult {
+  const clip = resolveSpatialClip(document, query.clipId)
+  const range = query.frameRange
+  if (
+    !Number.isSafeInteger(range.start)
+    || !Number.isSafeInteger(range.end)
+    || !Number.isSafeInteger(range.step)
+    || range.start < 0
+    || range.end < range.start
+    || range.step <= 0
+    || range.end > clip.endFrame
+  ) {
+    failInspection(
+      'invalid-arguments',
+      `frameRange must be integer bounds within 0..${clip.endFrame} with a positive integer step`,
+    )
+  }
+  const requestedFrameCount = motionRequestedFrameCount(
+    range.start,
+    range.end,
+    range.step,
+  )
+  if (!Number.isSafeInteger(requestedFrameCount)) {
+    failInspection('invalid-arguments', 'sampled frame count exceeds the safe integer range')
+  }
+  const gridCount = Math.floor((range.end - range.start) / range.step) + 1
+  const relativeNode = query.relativeTo === undefined
+    ? undefined
+    : resolveSpatialNode(document, query.relativeTo)
+  const targetDescriptors: MotionTargetDescriptor[] = query.targetIds.map((targetId) => {
+    const node = resolveSpatialNode(document, targetId)
+    const nodeKind: 'part' | 'group' = 'mesh' in node ? 'part' : 'group'
+    const measuredParts: PartRecord[] = nodeKind === 'part'
+      ? [node as PartRecord]
+      : collectGroupPartIds(document, node.id)
+          .map((partId) => document.parts.find((candidate) => candidate.id === partId))
+          .filter((candidate): candidate is PartRecord => candidate !== undefined)
+    return {
+      targetId: node.id,
+      node,
+      nodeKind,
+      measuredParts,
+      vertexCount: measuredParts.reduce(
+        (total, part) => total + part.mesh.vertices.length,
+        0,
+      ),
+    }
+  })
+  const verticesPerPose = targetDescriptors.reduce(
+    (total, descriptor) => total + descriptor.vertexCount,
+    0,
+  )
+  const resolvedTracks = resolveClipTracks(document, clip)
+  const groupsById = buildGroupLookup(document)
+  const accumulators: MotionTargetAccumulator[] = targetDescriptors.map((descriptor) => ({
+    descriptor,
+    unionMin: null,
+    unionMax: null,
+    extremaMin: [
+      { value: Infinity, frame: -1 },
+      { value: Infinity, frame: -1 },
+      { value: Infinity, frame: -1 },
+    ],
+    extremaMax: [
+      { value: -Infinity, frame: -1 },
+      { value: -Infinity, frame: -1 },
+      { value: -Infinity, frame: -1 },
+    ],
+    firstFrame: null,
+    lastFrame: null,
+    firstPosition: null,
+    lastPosition: null,
+    firstBoundsMin: null,
+    firstBoundsMax: null,
+    lastBoundsMin: null,
+    lastBoundsMax: null,
+    travelM: 0,
+  }))
+
+  const evaluatedFrames: number[] = []
+  let truncation: MotionAnalysisInspectionResult['truncation'] = null
+  let vertexSamples = 0
+  let transformEvaluations = 0
+  let lastReferenceWorld: THREE.Matrix4 | null = null
+  const cancelled = (): boolean => {
+    if (execution === undefined) return false
+    if (execution.signal?.aborted === true) return true
+    if (execution.isCurrent !== undefined && !execution.isCurrent()) return true
+    if (execution.deadlineAt !== undefined && now() >= execution.deadlineAt) return true
+    return false
+  }
+
+  for (let index = 0; index < requestedFrameCount; index += 1) {
+    if (cancelled()) {
+      truncation = { reason: 'cancelled' }
+      break
+    }
+    if (evaluatedFrames.length >= MAX_MOTION_ANALYSIS_POSES) {
+      truncation = {
+        reason: 'pose-budget',
+        budget: MAX_MOTION_ANALYSIS_POSES,
+      }
+      break
+    }
+    if (vertexSamples + verticesPerPose > MAX_MOTION_ANALYSIS_VERTEX_SAMPLES) {
+      truncation = {
+        reason: 'vertex-budget',
+        budget: MAX_MOTION_ANALYSIS_VERTEX_SAMPLES,
+      }
+      break
+    }
+    const frame = motionFrameAt(
+      range.start,
+      range.end,
+      range.step,
+      gridCount,
+      index,
+    )
+    const poseOverrides = spatialPoseOverridesForTracks(resolvedTracks, frame)
+    const matrixCache = new Map<string, THREE.Matrix4>()
+    const worldMatrixFor = (node: PartRecord | GroupRecord): THREE.Matrix4 => {
+      const cached = matrixCache.get(node.id)
+      if (cached !== undefined) {
+        return cached
+      }
+      const matrix = createNodeWorldMatrix(
+        node,
+        document,
+        poseOverrides,
+        groupsById,
+      )
+      matrixCache.set(node.id, matrix)
+      transformEvaluations += 1
+      return matrix
+    }
+    const referenceWorld = relativeNode === undefined
+      ? new THREE.Matrix4()
+      : worldMatrixFor(relativeNode)
+    if (relativeNode !== undefined) {
+      const determinant = referenceWorld.determinant()
+      if (!Number.isFinite(determinant) || Math.abs(determinant) <= 1e-12) {
+        failInspection(
+          'invalid-arguments',
+          'motion-analysis reference transform is singular',
+        )
+      }
+    }
+    const inverseReference = relativeNode === undefined
+      ? new THREE.Matrix4()
+      : referenceWorld.clone().invert()
+    lastReferenceWorld = referenceWorld.clone()
+
+    for (const accumulator of accumulators) {
+      const { descriptor } = accumulator
+      const targetWorld = worldMatrixFor(descriptor.node)
+      const relativeTarget = inverseReference.clone().multiply(targetWorld)
+      const relativePosition = new THREE.Vector3(
+        descriptor.node.pivot.x,
+        descriptor.node.pivot.y,
+        descriptor.node.pivot.z,
+      ).applyMatrix4(relativeTarget)
+      const firstPosition = accumulator.firstPosition
+      if (firstPosition === null) {
+        accumulator.firstPosition = relativePosition.clone()
+        accumulator.firstFrame = frame
+      } else {
+        accumulator.travelM = Math.max(
+          accumulator.travelM,
+          worldLinearLength(
+            referenceWorld,
+            relativePosition.clone().sub(firstPosition),
+          ),
+        )
+      }
+      accumulator.lastFrame = frame
+      accumulator.lastPosition = relativePosition.clone()
+
+      let sampleMin: THREE.Vector3 | null = null
+      let sampleMax: THREE.Vector3 | null = null
+      for (const part of descriptor.measuredParts) {
+        const relativeMatrix =
+          descriptor.nodeKind === 'part' && part.id === descriptor.node.id
+            ? relativeTarget
+            : inverseReference.clone().multiply(worldMatrixFor(part))
+        for (const vertex of part.mesh.vertices) {
+          const point = new THREE.Vector3(
+            vertex.position.x,
+            vertex.position.y,
+            vertex.position.z,
+          ).applyMatrix4(relativeMatrix)
+          if (sampleMin === null || sampleMax === null) {
+            sampleMin = point.clone()
+            sampleMax = point.clone()
+          } else {
+            sampleMin.min(point)
+            sampleMax.max(point)
+          }
+        }
+      }
+      if (sampleMin !== null && sampleMax !== null) {
+        if (accumulator.unionMin === null || accumulator.unionMax === null) {
+          accumulator.unionMin = sampleMin.clone()
+          accumulator.unionMax = sampleMax.clone()
+        } else {
+          accumulator.unionMin.min(sampleMin)
+          accumulator.unionMax.max(sampleMax)
+        }
+        const axes = ['x', 'y', 'z'] as const
+        axes.forEach((axis, axisIndex) => {
+          const low = sampleMin![axis]
+          const high = sampleMax![axis]
+          if (low < accumulator.extremaMin[axisIndex].value) {
+            accumulator.extremaMin[axisIndex] = { value: low, frame }
+          }
+          if (high > accumulator.extremaMax[axisIndex].value) {
+            accumulator.extremaMax[axisIndex] = { value: high, frame }
+          }
+        })
+        if (accumulator.firstBoundsMin === null || accumulator.firstBoundsMax === null) {
+          accumulator.firstBoundsMin = sampleMin.clone()
+          accumulator.firstBoundsMax = sampleMax.clone()
+        }
+        accumulator.lastBoundsMin = sampleMin.clone()
+        accumulator.lastBoundsMax = sampleMax.clone()
+      }
+    }
+    if (verticesPerPose > 0) {
+      vertexSamples += verticesPerPose
+    }
+    evaluatedFrames.push(frame)
+  }
+
+  const evaluatedFrameCount = evaluatedFrames.length
+  const totalBytes = new TextEncoder()
+  let resultRowBytes = 0
+  const targetRows: MotionTargetRow[] = []
+  const returnedIds = new Set<string>()
+  for (const accumulator of accumulators) {
+    const { descriptor } = accumulator
+    const bounds = accumulator.unionMin !== null && accumulator.unionMax !== null
+      ? boundsBoxFromVectors(accumulator.unionMin, accumulator.unionMax)
+      : null
+    const extrema: MotionTargetExtrema | null = bounds === null
+      ? null
+      : {
+          x: {
+            min: { ...accumulator.extremaMin[0] },
+            max: { ...accumulator.extremaMax[0] },
+          },
+          y: {
+            min: { ...accumulator.extremaMin[1] },
+            max: { ...accumulator.extremaMax[1] },
+          },
+          z: {
+            min: { ...accumulator.extremaMin[2] },
+            max: { ...accumulator.extremaMax[2] },
+          },
+        }
+    const row: MotionTargetRow = {
+      targetId: descriptor.targetId,
+      nodeKind: descriptor.nodeKind,
+      name: descriptor.node.name,
+      vertexCount: descriptor.vertexCount,
+      measuredFrameCount: evaluatedFrameCount,
+      unmeasuredFrameCount: requestedFrameCount - evaluatedFrameCount,
+      vertexSamples: descriptor.vertexCount * evaluatedFrameCount,
+      bounds,
+      extrema,
+      endpointClosure: motionClosure(accumulator, lastReferenceWorld),
+      travelM: evaluatedFrameCount > 0 ? accumulator.travelM : null,
+      measured: evaluatedFrameCount === requestedFrameCount,
+    }
+    const rowBytes = totalBytes.encode(JSON.stringify(row)).length
+    if (
+      targetRows.length > 0
+      && resultRowBytes + rowBytes > MAX_MOTION_ANALYSIS_RESULT_BYTES
+    ) {
+      break
+    }
+    targetRows.push(row)
+    returnedIds.add(descriptor.targetId)
+    resultRowBytes += rowBytes
+  }
+  const unmeasuredTargetIds = query.targetIds.filter(
+    (targetId) => !returnedIds.has(targetId),
+  )
+  if (
+    unmeasuredTargetIds.length > 0
+    && truncation === null
+  ) {
+    truncation = {
+      reason: 'result-budget',
+      budget: MAX_MOTION_ANALYSIS_RESULT_BYTES,
+    }
+  }
+  const framesComplete = evaluatedFrameCount === requestedFrameCount
+  const complete =
+    truncation === null
+    && framesComplete
+    && unmeasuredTargetIds.length === 0
+    && targetRows.length === accumulators.length
+  const unmeasuredFrames = framesComplete
+    ? null
+    : {
+        firstFrame: motionFrameAt(
+          range.start,
+          range.end,
+          range.step,
+          gridCount,
+          evaluatedFrameCount,
+        ),
+        lastFrame: range.end,
+        count: requestedFrameCount - evaluatedFrameCount,
+      }
+  return {
+    kind: 'motion-analysis',
+    revision,
+    clipId: query.clipId,
+    relativeTo: query.relativeTo ?? null,
+    frameRange: {
+      start: range.start,
+      end: range.end,
+      step: range.step,
+    },
+    boundsFrame: {
+      relativeTo: query.relativeTo ?? null,
+      space: query.relativeTo === undefined ? 'world' : 'reference',
+    },
+    units: {
+      bounds: 'reference-frame-coordinates',
+      distances: 'world-metres',
+    },
+    status: complete ? 'complete' : 'partial',
+    measured: complete,
+    requestedFrameCount,
+    evaluatedFrameCount,
+    evaluatedFrames,
+    unmeasuredFrames,
+    truncation,
+    targets: targetRows,
+    targetCount: targetDescriptors.length,
+    returnedTargetCount: targetRows.length,
+    unmeasuredTargetIds,
+    pairs: [],
+    work: {
+      poseBudget: MAX_MOTION_ANALYSIS_POSES,
+      posesRequested: requestedFrameCount,
+      posesEvaluated: evaluatedFrameCount,
+      vertexSampleBudget: MAX_MOTION_ANALYSIS_VERTEX_SAMPLES,
+      vertexSamples,
+      resultByteBudget: MAX_MOTION_ANALYSIS_RESULT_BYTES,
+      resultRowBytes,
+      pairBudget: MAX_MOTION_ANALYSIS_PAIRS,
+      targetCount: targetDescriptors.length,
+      transformEvaluations,
+    },
+  }
 }
 
 /** Resolve one spatial node by exact stored id (ambiguous ids reject). */
@@ -28005,7 +28573,10 @@ export function createLiveEditorApi(
       }
     },
 
-    inspectDetails(value: unknown): SceneInspectionQueryResult {
+    inspectDetails(
+      value: unknown,
+      execution?: LiveEditorExecutionContext,
+    ): SceneInspectionQueryResult {
       // Validate unknown input before touching the document. The direct API
       // message stays generic so an echoed field name cannot be forwarded.
       if (validateInspectionQuery(value).length > 0) {
@@ -28058,6 +28629,14 @@ export function createLiveEditorApi(
           return inspectNodeMetadata(document, revision, query)
         case 'spatial':
           return inspectSpatial(document, revision, query)
+        case 'motion-analysis':
+          return inspectMotionAnalysis(
+            document,
+            revision,
+            query,
+            execution,
+            options.now ?? Date.now,
+          )
         case 'screen-layout':
           return inspectScreenLayout(document, revision, query)
         case 'materials':
@@ -28186,7 +28765,7 @@ export function createLiveEditorApi(
         || Array.isArray(value)
         || (value as { kind?: unknown }).kind !== 'weld-preview'
       ) {
-        return api.inspectDetails(value)
+        return api.inspectDetails(value, execution)
       }
       if (validateInspectionQuery(value).length > 0) {
         failInspection('invalid-arguments', 'invalid inspection query')

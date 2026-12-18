@@ -265,7 +265,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(34)
+    expect(kinds.length).toBe(35)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]
@@ -304,6 +304,18 @@ describe('published inspection query recipes', () => {
         authoredScale: false,
       }),
     ])
+    expect(examples['motion-analysis'].query).toMatchObject({
+      kind: 'motion-analysis',
+      clipId: 'clip-idle',
+      targetIds: ['part-sign'],
+      relativeTo: 'part-wall',
+      frameRange: { start: 0, end: 24, step: 10 },
+    })
+    expect(examples['motion-analysis'].result).toMatchObject({
+      kind: 'motion-analysis',
+      requestedFrameCount: 4,
+      evaluatedFrames: [0, 10, 20, 24],
+    })
   })
 
   it('executes every example read-only against a seeded fixture', () => {
@@ -384,6 +396,18 @@ describe('published inspection query recipes', () => {
     expect(facePaint.faceId).toBe('part-sign-face-front')
     expect(facePaint.partId).toBe('part-sign')
     expect(facePaint.texture?.textureId).toBe('texture-main')
+    const motion = api.inspectDetails(examples['motion-analysis'].query) as {
+      kind: string
+      status: string
+      evaluatedFrames: number[]
+      evaluatedFrameCount: number
+      requestedFrameCount: number
+    }
+    expect(motion.kind).toBe('motion-analysis')
+    expect(motion.status).toBe('complete')
+    expect(motion.evaluatedFrames).toEqual([0, 10, 20, 24])
+    expect(motion.evaluatedFrameCount).toBe(4)
+    expect(motion.requestedFrameCount).toBe(4)
   })
 
   it('demonstrates edit-batch-preflight then apply with unchanged commands and revision and no write during preflight', () => {

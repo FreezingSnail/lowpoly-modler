@@ -722,6 +722,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/materialsQuery',
       '#/$defs/reliefPagesQuery',
       '#/$defs/spatialQuery',
+      '#/$defs/motionAnalysisQuery',
       '#/$defs/camerasQuery',
       '#/$defs/screenLayoutQuery',
       '#/$defs/instancesQuery',
@@ -1090,6 +1091,63 @@ describe('MCP scene tool schema', () => {
     ])
     expect(spatialQuery.description).toContain('bounds')
     expect(spatialQuery.description).toContain('stale-revision')
+    const motionAnalysisQuery = object(definitions.motionAnalysisQuery)
+    expect(motionAnalysisQuery.required).toEqual([
+      'kind',
+      'clipId',
+      'targetIds',
+      'frameRange',
+    ])
+    expect(motionAnalysisQuery.additionalProperties).toBe(false)
+    expect(typeof motionAnalysisQuery.description).toBe('string')
+    expect(String(motionAnalysisQuery.description)).toContain('reference')
+    expect(String(motionAnalysisQuery.description)).toContain('partial')
+    expect(object(object(motionAnalysisQuery.properties).kind).const).toBe(
+      'motion-analysis',
+    )
+    const motionProperties = object(motionAnalysisQuery.properties)
+    expect(object(motionProperties.clipId).$ref).toBe('#/$defs/referenceId')
+    expect(object(motionProperties.relativeTo).$ref).toBe('#/$defs/referenceId')
+    expect(object(motionProperties.targetIds)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 16,
+    })
+    expect(
+      object(object(object(motionProperties.targetIds).items)).$ref,
+    ).toBe('#/$defs/referenceId')
+    const frameRange = object(motionProperties.frameRange)
+    expect(frameRange.required).toEqual(['start', 'end', 'step'])
+    expect(frameRange.additionalProperties).toBe(false)
+    expect(Object.keys(object(frameRange.properties))).toEqual([
+      'start',
+      'end',
+      'step',
+    ])
+    expect(object(object(frameRange.properties).start)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(object(frameRange.properties).end)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(object(object(frameRange.properties).step)).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: Number.MAX_SAFE_INTEGER,
+    })
+    expect(Object.keys(motionProperties)).toEqual([
+      'kind',
+      'clipId',
+      'targetIds',
+      'relativeTo',
+      'frameRange',
+    ])
+    expect(motionProperties).not.toHaveProperty('cursor')
+    expect(inspect.description).toContain('motion-analysis')
     const spatialPageCursor = object(definitions.spatialPageCursor)
     expect(spatialPageCursor.required).toEqual(['revision', 'offset'])
     expect(spatialPageCursor.additionalProperties).toBe(false)

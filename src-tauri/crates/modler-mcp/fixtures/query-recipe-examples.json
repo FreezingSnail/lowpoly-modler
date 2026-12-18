@@ -833,6 +833,103 @@
         "nextCursor": null
       }
     },
+    "motion-analysis": {
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": ["part-sign"],
+        "relativeTo": "part-wall",
+        "frameRange": { "start": 0, "end": 24, "step": 10 }
+      },
+      "result": {
+        "kind": "motion-analysis",
+        "revision": 3,
+        "clipId": "clip-idle",
+        "relativeTo": "part-wall",
+        "frameRange": { "start": 0, "end": 24, "step": 10 },
+        "boundsFrame": { "relativeTo": "part-wall", "space": "reference" },
+        "units": {
+          "bounds": "reference-frame-coordinates",
+          "distances": "world-metres"
+        },
+        "status": "complete",
+        "measured": true,
+        "requestedFrameCount": 4,
+        "evaluatedFrameCount": 4,
+        "evaluatedFrames": [0, 10, 20, 24],
+        "unmeasuredFrames": null,
+        "truncation": null,
+        "targets": [
+          {
+            "targetId": "part-sign",
+            "nodeKind": "part",
+            "name": "Sign",
+            "vertexCount": 4,
+            "measuredFrameCount": 4,
+            "unmeasuredFrameCount": 0,
+            "vertexSamples": 16,
+            "bounds": {
+              "min": { "x": -0.5, "y": -2, "z": -2.5 },
+              "max": { "x": 0.5, "y": -1, "z": -1.5 },
+              "size": { "x": 1, "y": 1, "z": 1 }
+            },
+            "extrema": {
+              "x": {
+                "min": { "value": -0.5, "frame": 0 },
+                "max": { "value": 0.5, "frame": 0 }
+              },
+              "y": {
+                "min": { "value": -2, "frame": 0 },
+                "max": { "value": -1, "frame": 0 }
+              },
+              "z": {
+                "min": { "value": -2.5, "frame": 0 },
+                "max": { "value": -1.5, "frame": 0 }
+              }
+            },
+            "endpointClosure": {
+              "firstFrame": 0,
+              "lastFrame": 24,
+              "firstPosition": { "x": 0, "y": -2, "z": -2 },
+              "lastPosition": { "x": 0, "y": -2, "z": -2 },
+              "positionDelta": { "x": 0, "y": 0, "z": 0 },
+              "positionDeltaM": 0,
+              "firstBounds": {
+                "min": { "x": -0.5, "y": -2, "z": -2.5 },
+                "max": { "x": 0.5, "y": -1, "z": -1.5 },
+                "size": { "x": 1, "y": 1, "z": 1 }
+              },
+              "lastBounds": {
+                "min": { "x": -0.5, "y": -2, "z": -2.5 },
+                "max": { "x": 0.5, "y": -1, "z": -1.5 },
+                "size": { "x": 1, "y": 1, "z": 1 }
+              },
+              "boundsMinDelta": { "x": 0, "y": 0, "z": 0 },
+              "boundsMaxDelta": { "x": 0, "y": 0, "z": 0 },
+              "maxCornerDeltaM": 0
+            },
+            "travelM": 0,
+            "measured": true
+          }
+        ],
+        "targetCount": 1,
+        "returnedTargetCount": 1,
+        "unmeasuredTargetIds": [],
+        "pairs": [],
+        "work": {
+          "poseBudget": 256,
+          "posesRequested": 4,
+          "posesEvaluated": 4,
+          "vertexSampleBudget": 250000,
+          "vertexSamples": 16,
+          "resultByteBudget": 12288,
+          "resultRowBytes": 812,
+          "pairBudget": 16,
+          "targetCount": 1,
+          "transformEvaluations": 8
+        }
+      }
+    },
     "cameras": {
       "query": { "kind": "cameras" },
       "result": {

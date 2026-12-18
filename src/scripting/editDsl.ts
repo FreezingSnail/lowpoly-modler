@@ -685,6 +685,32 @@ export const DEFAULT_CLIP_LOOP = false
 /** Maximum number of rows in one clip or key inspection page. */
 export const MAX_INSPECTION_PAGE_ROWS = 64
 
+/** Maximum target nodes one `motion-analysis` request may sample. */
+export const MAX_MOTION_ANALYSIS_TARGETS = 16
+
+/** Maximum sampled poses (frames) one `motion-analysis` request may evaluate. */
+export const MAX_MOTION_ANALYSIS_POSES = 256
+
+/**
+ * Reserved independent bound for explicit clearance pairs (4m0.3). The
+ * 4m0.2 query does not accept pairs yet; `work.pairBudget` reports the cap.
+ */
+export const MAX_MOTION_ANALYSIS_PAIRS = 16
+
+/**
+ * Maximum transformed mesh-vertex samples across one `motion-analysis`
+ * request (target vertices per evaluated pose summed over every pose). Work
+ * stops before a pose that would exceed the cap and reports the remainder.
+ */
+export const MAX_MOTION_ANALYSIS_VERTEX_SAMPLES = 250_000
+
+/**
+ * Maximum serialized UTF-8 bytes of returned `motion-analysis` target rows.
+ * When the next target row would exceed the cap it is omitted and reported in
+ * `unmeasuredTargetIds` with `truncation.reason: "result-budget"`.
+ */
+export const MAX_MOTION_ANALYSIS_RESULT_BYTES = 12 * 1024
+
 /**
  * UTF-8 byte budget for the `groups` array of one summary page. The page
  * also carries totals and a cursor, so this stays below 5,000 bytes of
@@ -5444,6 +5470,39 @@ export interface SpatialInspectionQuery {
   cursor?: SpatialPageCursor
 }
 
+/** Inclusive sampled frame range for `motion-analysis`: start..end by step, endpoint once. */
+export interface MotionFrameRange {
+  /** First sampled frame, a nonnegative safe integer within the clip. */
+  start: number
+  /** Last sampled frame, a nonnegative safe integer within the clip. */
+  end: number
+  /** Positive safe integer frame stride; the endpoint is sampled exactly once. */
+  step: number
+}
+
+/**
+ * Bounded animated range query (4m0.2): sample one committed clip over
+ * `frameRange` for up to 16 target nodes relative to optional `relativeTo`.
+ * Target mesh vertices are transformed into the reference frame per sample;
+ * bounds/extrema are reference-frame coordinates while `travelM` and closure
+ * distances are world metres. At most 256 poses, 250000 vertex samples and
+ * 12288 result row bytes are evaluated per request; pose/vertex/result caps
+ * and cancellation return an explicit partial result with unmeasured frames
+ * or targets. Read-only: never changes revision, document, selection,
+ * playhead or history. Explicit pairs/tolerance are deferred to 4m0.3.
+ */
+export interface MotionAnalysisInspectionQuery {
+  kind: 'motion-analysis'
+  /** Exact stored clip id to sample. */
+  clipId: string
+  /** 1-16 distinct stored part or group ids to measure. */
+  targetIds: string[]
+  /** Optional stored part/group id whose world frame bounds are measured in; omitted uses world. */
+  relativeTo?: string
+  /** Required integer frame bounds inside the clip and positive integer step. */
+  frameRange: MotionFrameRange
+}
+
 /**
  * Screen-layout query (V01): normalized top-left screen rectangles for
  * explicit node ids under one fixed physical camera (saved `cameraId`
@@ -6954,6 +7013,7 @@ export type SceneInspectionQuery =
   | ViewportStatsInspectionQuery
   | NodeMetadataInspectionQuery
   | SpatialInspectionQuery
+  | MotionAnalysisInspectionQuery
   | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
   | InstancesInspectionQuery
@@ -7374,6 +7434,128 @@ export interface ContactGraphInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/** One axis extreme value and the first sampled frame that attained it. */
+export interface MotionAxisExtreme {
+  value: number
+  frame: number
+}
+
+/** Per-axis min/max extremes in the requested reference frame. */
+export interface MotionAxisExtrema {
+  min: MotionAxisExtreme
+  max: MotionAxisExtreme
+}
+
+/** Axis min/max extrema for one target across evaluated frames. */
+export interface MotionTargetExtrema {
+  x: MotionAxisExtrema
+  y: MotionAxisExtrema
+  z: MotionAxisExtrema
+}
+
+/**
+ * First/last sampled closure for one target. Bounds and positions are in the
+ * requested reference frame; delta distances (`positionDeltaM`,
+ * `maxCornerDeltaM`) are world metres at the last sampled reference pose.
+ */
+export interface MotionEndpointClosure {
+  firstFrame: number | null
+  lastFrame: number | null
+  firstPosition: Vec3 | null
+  lastPosition: Vec3 | null
+  positionDelta: Vec3 | null
+  positionDeltaM: number | null
+  firstBounds: SpatialBoundsBox | null
+  lastBounds: SpatialBoundsBox | null
+  boundsMinDelta: Vec3 | null
+  boundsMaxDelta: Vec3 | null
+  maxCornerDeltaM: number | null
+}
+
+/** One measured motion-analysis target row. */
+export interface MotionTargetRow {
+  targetId: string
+  nodeKind: 'part' | 'group'
+  name: string
+  /** Transformed mesh vertex count per pose (group targets sum descendant parts). */
+  vertexCount: number
+  measuredFrameCount: number
+  unmeasuredFrameCount: number
+  /** Vertex transforms performed for this target across evaluated frames. */
+  vertexSamples: number
+  /** Union of sampled bounds in the requested reference frame; null when no vertices/frames. */
+  bounds: SpatialBoundsBox | null
+  /** Per-axis extrema with first attaining frame; null when no bounds were measured. */
+  extrema: MotionTargetExtrema | null
+  endpointClosure: MotionEndpointClosure
+  /** Maximum world-metre displacement of the relative target pivot from the first pose; null with no frames. */
+  travelM: number | null
+  /** True only when every requested frame was evaluated for this target. */
+  measured: boolean
+}
+
+/** Why a motion-analysis result is partial. */
+export interface MotionAnalysisTruncation {
+  reason: 'pose-budget' | 'vertex-budget' | 'result-budget' | 'cancelled'
+  /** Applicable cap value, omitted for cancellation. */
+  budget?: number
+}
+
+/** Bounded description of requested frames that were not evaluated. */
+export interface MotionAnalysisUnmeasuredFrames {
+  firstFrame: number
+  lastFrame: number
+  count: number
+}
+
+/** Measured and budgeted work counts for one motion-analysis request. */
+export interface MotionAnalysisWork {
+  poseBudget: number
+  posesRequested: number
+  posesEvaluated: number
+  vertexSampleBudget: number
+  vertexSamples: number
+  resultByteBudget: number
+  /** Serialized UTF-8 bytes of returned target rows, bounded by resultByteBudget. */
+  resultRowBytes: number
+  pairBudget: number
+  targetCount: number
+  /** Distinct node world-matrix evaluations (targets, descendants and reference). */
+  transformEvaluations: number
+}
+
+/** Result of a motion-analysis inspection query (4m0.2). */
+export interface MotionAnalysisInspectionResult {
+  kind: 'motion-analysis'
+  revision: ProjectRevision
+  clipId: string
+  relativeTo: string | null
+  frameRange: MotionFrameRange
+  boundsFrame: {
+    relativeTo: string | null
+    space: 'reference' | 'world'
+  }
+  units: {
+    bounds: 'reference-frame-coordinates'
+    distances: 'world-metres'
+  }
+  status: 'complete' | 'partial'
+  measured: boolean
+  requestedFrameCount: number
+  evaluatedFrameCount: number
+  /** Evaluated integer frames in sampling order (at most MAX_MOTION_ANALYSIS_POSES). */
+  evaluatedFrames: number[]
+  unmeasuredFrames: MotionAnalysisUnmeasuredFrames | null
+  truncation: MotionAnalysisTruncation | null
+  targets: MotionTargetRow[]
+  targetCount: number
+  returnedTargetCount: number
+  unmeasuredTargetIds: string[]
+  /** Reserved independent pair-analysis rows; always empty until 4m0.3. */
+  pairs: never[]
+  work: MotionAnalysisWork
+}
+
 /** One vertex row: stable vertex id and part-local position, in mesh order. */
 export interface SceneInspectionVertex {
   vertexId: string
@@ -7648,6 +7830,7 @@ export type SceneInspectionQueryResult =
   | NodeMetadataInspectionResult
   | SpatialInspectionResult
   | SpatialRowsInspectionResult
+  | MotionAnalysisInspectionResult
   | MaterialsInspectionResult
   | InstancesInspectionResult
   | SimplifyPreviewResult
@@ -24239,6 +24422,191 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'motion-analysis': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'clipId', 'targetIds', 'relativeTo', 'frameRange'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('clipId' in value)) {
+        issues.push(
+          inspectionQueryIssue('clipId', 'clipId', 'missing clipId'),
+        )
+      } else {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if (!('targetIds' in value)) {
+        issues.push(
+          inspectionQueryIssue('targetIds', 'targetIds', 'missing targetIds'),
+        )
+      } else if (!Array.isArray(value.targetIds)) {
+        issues.push(
+          inspectionQueryIssue(
+            'targetIds',
+            'targetIds',
+            'expected an array of stored part or group id strings',
+          ),
+        )
+      } else if (
+        value.targetIds.length < 1
+        || value.targetIds.length > MAX_MOTION_ANALYSIS_TARGETS
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'targetIds',
+            'targetIds',
+            `expected 1 to ${MAX_MOTION_ANALYSIS_TARGETS} distinct target ids`,
+          ),
+        )
+      } else {
+        const seen = new Set<string>()
+        value.targetIds.forEach((targetId, index) => {
+          validateInspectionReference(
+            targetId,
+            `targetIds[${index}]`,
+            'targetIds',
+            issues,
+          )
+          if (typeof targetId === 'string') {
+            if (seen.has(targetId)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `targetIds[${index}]`,
+                  'targetIds',
+                  `duplicate target id "${targetId}"`,
+                ),
+              )
+            }
+            seen.add(targetId)
+          }
+        })
+      }
+      if ('relativeTo' in value) {
+        validateInspectionReference(
+          value.relativeTo,
+          'relativeTo',
+          'relativeTo',
+          issues,
+        )
+      }
+      if (!('frameRange' in value)) {
+        issues.push(
+          inspectionQueryIssue('frameRange', 'frameRange', 'missing frameRange'),
+        )
+      } else if (!isRecord(value.frameRange)) {
+        issues.push(
+          inspectionQueryIssue(
+            'frameRange',
+            'frameRange',
+            'expected a { start, end, step } frame range object',
+          ),
+        )
+      } else {
+        const range = value.frameRange
+        for (const field of Object.keys(range)) {
+          if (!['start', 'end', 'step'].includes(field)) {
+            issues.push(
+              inspectionQueryIssue(
+                `frameRange.${field}`,
+                'frameRange',
+                `unknown frame range field "${field}"`,
+              ),
+            )
+          }
+        }
+        let validBounds = true
+        for (const field of ['start', 'end'] as const) {
+          if (!(field in range)) {
+            issues.push(
+              inspectionQueryIssue(
+                `frameRange.${field}`,
+                'frameRange',
+                `missing ${field}`,
+              ),
+            )
+            validBounds = false
+          } else if (
+            typeof range[field] !== 'number'
+            || !Number.isSafeInteger(range[field])
+            || range[field] < 0
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                `frameRange.${field}`,
+                'frameRange',
+                'expected a nonnegative safe integer frame',
+              ),
+            )
+            validBounds = false
+          }
+        }
+        let validStep = true
+        if (!('step' in range)) {
+          issues.push(
+            inspectionQueryIssue(
+              'frameRange.step',
+              'frameRange',
+              'missing step',
+            ),
+          )
+          validStep = false
+        } else if (
+          typeof range.step !== 'number'
+          || !Number.isSafeInteger(range.step)
+          || range.step <= 0
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'frameRange.step',
+              'frameRange',
+              'expected a positive safe integer frame step',
+            ),
+          )
+          validStep = false
+        }
+        if (
+          validBounds
+          && typeof range.start === 'number'
+          && typeof range.end === 'number'
+          && range.start > range.end
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'frameRange.start',
+              'frameRange',
+              'frameRange.start must be less than or equal to frameRange.end',
+            ),
+          )
+        } else if (
+          validBounds
+          && validStep
+          && typeof range.start === 'number'
+          && typeof range.end === 'number'
+          && typeof range.step === 'number'
+          && range.start <= range.end
+        ) {
+          const count =
+            Math.floor((range.end - range.start) / range.step) + 1
+            + ((range.end - range.start) % range.step === 0 ? 0 : 1)
+          if (!Number.isSafeInteger(count)) {
+            issues.push(
+              inspectionQueryIssue(
+                'frameRange',
+                'frameRange',
+                'sampled frame count exceeds the safe integer range',
+              ),
+            )
+          }
+        }
+      }
+      return issues
+    }
     case 'delete-group-preview': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'groupId', 'subtree'].includes(field)) {
@@ -25433,6 +25801,13 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   'viewport-stats': ['kind'],
   'node-metadata': ['kind', 'nodeId'],
   spatial: ['kind', 'nodeId', 'includeDescendants'],
+  'motion-analysis': [
+    'kind',
+    'clipId',
+    'targetIds',
+    'relativeTo',
+    'frameRange',
+  ],
   'asset-check': ['kind', 'rootGroupId', 'limits'],
   materials: ['kind', 'cursor'],
   instances: ['kind', 'cursor'],
@@ -25446,6 +25821,9 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   'revision',
   'offset',
   'token',
+  'start',
+  'end',
+  'step',
   'name',
   'maxSpanM',
   'maxMeshes',
@@ -25538,7 +25916,7 @@ export function explainInspectionQueryRejection(
     allowedValues = Object.keys(INSPECTION_QUERY_ALLOWED_FIELDS)
     example = JSON.stringify({ kind: 'summary' })
     reference = modelingReferenceCall({ topic: 'query' })
-    baseGuidance = 'Listed kind.'
+    baseGuidance = 'Kind.'
   } else if (first.field === 'rankBy') {
     allowedValues = [...GEOMETRY_RANK_BY_VALUES]
     example = JSON.stringify({ kind: 'geometry', rankBy: 'triangles' })
@@ -25576,10 +25954,10 @@ export function explainInspectionQueryRejection(
 
   let guidance = baseGuidance
   if (allowedValues !== undefined) {
-    guidance += ` Allowed values: ${allowedValues.join(', ')}.`
+    guidance += ` Allowed: ${allowedValues.join(', ')}.`
   }
   if (reference !== undefined) {
-    guidance += ` Reference: ${reference}.`
+    guidance += ` Ref: ${reference}.`
   }
   if (
     example !== undefined &&
