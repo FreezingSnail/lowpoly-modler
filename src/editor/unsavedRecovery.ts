@@ -176,6 +176,150 @@ export function base64ToBytes(text: string): Uint8Array | null {
   return bytes
 }
 
+interface RecoveryArchiveRequest {
+  document: ProjectDocument
+  generation: number
+  lifecycleGeneration: number
+}
+
+interface CachedRecoveryArchive extends RecoveryArchiveRequest {
+  base64: string
+}
+
+/**
+ * Bounded (at most two entries) archive-encoding cache for the debounced
+ * recovery path. Entries are keyed by immutable document identity plus the
+ * session/lifecycle project generation; the cache keeps only the saved and
+ * latest committed encodings and reuses an existing entry when a save moves
+ * that document from current to saved. Metadata, selection, checksum, size
+ * check and serialization are always rebuilt by the snapshot writer.
+ */
+export class UnsavedRecoveryArchiveCache {
+  private entries: CachedRecoveryArchive[] = []
+  private encodeCountValue = 0
+  private reuseCountValue = 0
+  private readonly encode: (document: ProjectDocument) => Uint8Array
+
+  constructor(
+    options: {
+      encode?: (document: ProjectDocument) => Uint8Array
+    } = {},
+  ) {
+    this.encode = options.encode ?? encodeProjectArchive
+  }
+
+  /** Number of archive encodes performed by this cache instance. */
+  get encodeCount(): number {
+    return this.encodeCountValue
+  }
+
+  /** Number of document archive lookups served from retained entries. */
+  get reuseCount(): number {
+    return this.reuseCountValue
+  }
+
+  /** Number of retained archive encodings (always 0, 1 or 2). */
+  get size(): number {
+    return this.entries.length
+  }
+
+  /** Drop retained encodings while keeping cumulative diagnostics. */
+  invalidate(): void {
+    this.entries = []
+  }
+
+  /**
+   * Resolve base64 archives for the current and saved documents, encoding
+   * only identities absent from the cache. The retained set becomes exactly
+   * the distinct documents requested here (at most two).
+   */
+  archivesFor(
+    current: RecoveryArchiveRequest,
+    saved: RecoveryArchiveRequest,
+  ): { currentBase64: string; savedBase64: string } {
+    const nextEntries: CachedRecoveryArchive[] = []
+    const resolve = (request: RecoveryArchiveRequest): string => {
+      const hit =
+        this.entries.find((entry) => matchesArchiveRequest(entry, request)) ??
+        nextEntries.find((entry) => matchesArchiveRequest(entry, request))
+      if (hit !== undefined) {
+        this.reuseCountValue += 1
+        if (!nextEntries.includes(hit)) nextEntries.push(hit)
+        return hit.base64
+      }
+      this.encodeCountValue += 1
+      const base64 = bytesToBase64(this.encode(request.document))
+      const entry: CachedRecoveryArchive = { ...request, base64 }
+      nextEntries.push(entry)
+      return base64
+    }
+    const currentBase64 = resolve(current)
+    const savedBase64 = resolve(saved)
+    this.entries = nextEntries
+    return { currentBase64, savedBase64 }
+  }
+}
+
+function matchesArchiveRequest(
+  entry: RecoveryArchiveRequest,
+  request: RecoveryArchiveRequest,
+): boolean {
+  return (
+    entry.document === request.document &&
+    entry.generation === request.generation &&
+    entry.lifecycleGeneration === request.lifecycleGeneration
+  )
+}
+
+export interface UnsavedRecoverySessionView {
+  readonly isEditing: boolean
+  readonly committedDocument: ProjectDocument
+  readonly revision: number
+  readonly generation: number
+}
+
+export interface UnsavedRecoveryLifecycleView {
+  readonly isDirty: boolean
+  readonly savedDocument: ProjectDocument
+  readonly savedRevision: number
+  readonly generation: number
+}
+
+export type UnsavedRecoveryCapture =
+  | { status: 'editing' }
+  | { status: 'clean' }
+  | { status: 'dirty'; input: UnsavedRecoveryInput }
+
+/**
+ * Decide whether the current session/lifecycle state is recoverable. Active
+ * gesture previews are never captured (the committed snapshot is their
+ * baseline), and clean states report `clean` so callers remove any snapshot.
+ */
+export function captureUnsavedRecoveryState(
+  session: UnsavedRecoverySessionView,
+  lifecycle: UnsavedRecoveryLifecycleView,
+  selection: UnsavedRecoverySelection,
+): UnsavedRecoveryCapture {
+  if (session.isEditing) return { status: 'editing' }
+  if (!lifecycle.isDirty) return { status: 'clean' }
+  return {
+    status: 'dirty',
+    input: {
+      document: session.committedDocument,
+      savedDocument: lifecycle.savedDocument,
+      revision: session.revision,
+      generation: session.generation,
+      lifecycleGeneration: lifecycle.generation,
+      savedRevision: lifecycle.savedRevision,
+      selection: {
+        partIds: [...selection.partIds],
+        groupIds: [...selection.groupIds],
+        faceIds: [...selection.faceIds],
+      },
+    },
+  }
+}
+
 /**
  * Serialize a dirty state, or null when the payload would exceed the bound.
  * The saved baseline is always stored separately (even when its bytes equal
@@ -187,14 +331,27 @@ export function createUnsavedRecoverySnapshot(
   options: {
     savedAt?: number
     maxPayloadChars?: number
+    cache?: UnsavedRecoveryArchiveCache
   } = {},
 ): string | null {
   const maxPayloadChars =
     options.maxPayloadChars ?? MAX_UNsavedRecoveryPayloadChars
-  const documentB64 = bytesToBase64(encodeProjectArchive(input.document))
-  const savedDocumentB64 = bytesToBase64(
-    encodeProjectArchive(input.savedDocument),
+  const archives = (
+    options.cache ?? new UnsavedRecoveryArchiveCache()
+  ).archivesFor(
+    {
+      document: input.document,
+      generation: input.generation,
+      lifecycleGeneration: input.lifecycleGeneration,
+    },
+    {
+      document: input.savedDocument,
+      generation: input.generation,
+      lifecycleGeneration: input.lifecycleGeneration,
+    },
   )
+  const documentB64 = archives.currentBase64
+  const savedDocumentB64 = archives.savedBase64
   const draft = {
     version: RECOVERY_SNAPSHOT_VERSION,
     savedAt: options.savedAt ?? Date.now(),
@@ -243,6 +400,7 @@ export function writeUnsavedRecovery(
   options: {
     savedAt?: number
     maxPayloadChars?: number
+    cache?: UnsavedRecoveryArchiveCache
   } = {},
 ): boolean {
   if (storage === null) return false
@@ -263,7 +421,9 @@ export function writeUnsavedRecovery(
 
 export function clearUnsavedRecovery(
   storage: UnsavedRecoveryStorage | null,
+  cache: UnsavedRecoveryArchiveCache | null = null,
 ): void {
+  cache?.invalidate()
   if (storage === null) return
   try {
     storage.removeItem(UNSAVED_RECOVERY_STORAGE_KEY)
@@ -279,7 +439,11 @@ export function clearUnsavedRecovery(
  */
 export function loadUnsavedRecovery(
   storage: UnsavedRecoveryStorage | null,
-  options: { now?: number; maxAgeMs?: number } = {},
+  options: {
+    now?: number
+    maxAgeMs?: number
+    cache?: UnsavedRecoveryArchiveCache
+  } = {},
 ): LoadedUnsavedRecovery | null {
   if (storage === null) return null
   let raw: string | null
@@ -291,7 +455,7 @@ export function loadUnsavedRecovery(
   if (raw === null) return null
   const loaded = parseUnsavedRecoverySnapshot(raw, options)
   if (loaded === null) {
-    clearUnsavedRecovery(storage)
+    clearUnsavedRecovery(storage, options.cache ?? null)
   }
   return loaded
 }

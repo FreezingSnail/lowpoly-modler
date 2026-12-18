@@ -14,13 +14,27 @@
  *   node test/desktop/dom/unsaved-recovery-flow.mjs
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-fpi')
+const DEMO_OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.1')
+const GARDEN_FIXTURE = path.join(
+  ROOT,
+  'example/hadal-garden/Hadal-Garden-Optimized.lowpoly',
+)
+const GARDEN_PART_COUNT = 236
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -132,12 +146,292 @@ const state = () =>
       recoveredAttr: app?.dataset.unsavedRecovered ?? null,
       banner: document.querySelector('[data-unsaved-recovery]') !== null,
       snapshot: localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) !== null,
+      recoveryEncodes: Number(app?.dataset.recoveryEncodes ?? NaN),
+      recoveryReuses: Number(app?.dataset.recoveryReuses ?? NaN),
+      recoveryCachedArchives: Number(
+        app?.dataset.recoveryCachedArchives ?? NaN,
+      ),
     }
   })()`)
 
 async function waitApp(label) {
   await waitFor(`document.querySelector('.app') !== null`, `${label} app`)
   await waitFor(`typeof window.lowpolyEditorApi?.execute === 'function'`, `${label} api`)
+}
+
+async function clickButtonText(text) {
+  const clicked = await evaluate(`(() => {
+    const button = [...document.querySelectorAll('button')].find(
+      (node) => node.textContent?.trim() === ${JSON.stringify(text)} && !node.disabled,
+    )
+    if (!(button instanceof HTMLElement)) return false
+    button.click()
+    return true
+  })()`)
+  if (!clicked) throw new Error(`button "${text}" not found or disabled`)
+}
+
+async function openGardenFixture() {
+  const documentNode = await send('DOM.getDocument', { depth: -1 })
+  const input = await send('DOM.querySelector', {
+    nodeId: documentNode.root.nodeId,
+    selector: '[data-project-file-input]',
+  })
+  if (input.nodeId === 0) throw new Error('project file input not found')
+  await send('DOM.setFileInputFiles', {
+    files: [GARDEN_FIXTURE],
+    nodeId: input.nodeId,
+  })
+  await waitFor(
+    `document.querySelector('.app')?.dataset.partCount === '${GARDEN_PART_COUNT}'`,
+    'Garden archive opened',
+    120000,
+  )
+  await waitFor(
+    `document.querySelector('[data-project-save]')?.dataset.projectDirty === 'false'`,
+    'Garden clean baseline',
+    120000,
+  )
+  await sleep(600)
+}
+
+async function renameFirstGardenPart(newName) {
+  const before = await evaluate(`(() => {
+    const row = document.querySelector('[data-part-id]')
+    if (!(row instanceof HTMLElement)) return null
+    row.click()
+    return {
+      id: row.getAttribute('data-part-id'),
+      name: row.querySelector('.part-name')?.textContent ?? '',
+    }
+  })()`)
+  if (before === null) throw new Error('no Garden part row to rename')
+  await waitFor(
+    `[...document.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Rename' && !button.disabled)`,
+    'Rename enabled',
+  )
+  await clickButtonText('Rename')
+  await waitFor(
+    `document.querySelector('.part-name-input') instanceof HTMLInputElement`,
+    'rename input',
+  )
+  const renamed = await evaluate(`(async () => {
+    const input = document.querySelector('.part-name-input')
+    if (!(input instanceof HTMLInputElement)) return false
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    ).set
+    setter.call(input, ${JSON.stringify(newName)})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    }))
+    return true
+  })()`)
+  if (!renamed) throw new Error('rename input did not accept value')
+  await waitFor(
+    `[...document.querySelectorAll('.part-name')].some((node) => node.textContent === ${JSON.stringify(newName)})`,
+    'renamed Garden part row',
+  )
+  return { ...before, newName }
+}
+
+async function runGardenDemo() {
+  mkdirSync(DEMO_OUT, { recursive: true })
+  const checks = {}
+  const steps = {}
+  const check = (name, condition, detail) => {
+    checks[name] = condition
+      ? { pass: true }
+      : { pass: false, detail: detail ?? null }
+    if (!condition) throw new Error(`${name} failed: ${JSON.stringify(detail ?? null)}`)
+  }
+  const demo = {
+    issue: 'lowpoly-modler-a8h.1',
+    fixture: {
+      path: path.relative(ROOT, GARDEN_FIXTURE),
+      byteLength: statSync(GARDEN_FIXTURE).size,
+      sha256: createHash('sha256')
+        .update(readFileSync(GARDEN_FIXTURE))
+        .digest('hex'),
+      expectedPartCount: GARDEN_PART_COUNT,
+    },
+    host: {
+      platform: process.platform,
+      arch: process.arch,
+      node: process.version,
+      chrome: CHROME,
+    },
+    counts: {},
+    checks,
+    steps,
+    result: 'fail',
+  }
+  try {
+    await openGardenFixture()
+    const opened = await state()
+    steps.opened = opened
+    check('garden-opened-clean', opened.dirty === 'false' && opened.partCount === '236' && opened.snapshot === false, opened)
+
+    const rename = await renameFirstGardenPart('Recovery Demo Renamed Part')
+    steps.rename = rename
+    await waitFor(
+      `localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) !== null`,
+      'Garden recovery snapshot persisted',
+      120000,
+    )
+    await waitFor(
+      `Number(document.querySelector('.app')?.dataset.recoveryEncodes ?? -1) >= 2`,
+      'Garden recovery archive encodes',
+      120000,
+    )
+    const afterRename = await state()
+    steps.afterRename = afterRename
+    check('garden-rename-dirty', afterRename.dirty === 'true' && afterRename.partCount === '236' && afterRename.snapshot === true, afterRename)
+    check(
+      'garden-dirty-encodes-two',
+      afterRename.recoveryEncodes === 2 &&
+        afterRename.recoveryCachedArchives === 2,
+      afterRename,
+    )
+    demo.counts.twoDirtySlots = {
+      encodes: afterRename.recoveryEncodes,
+      reuses: afterRename.recoveryReuses,
+      cachedArchives: afterRename.recoveryCachedArchives,
+    }
+
+    const secondPartId = await evaluate(`(() => {
+      const rows = [...document.querySelectorAll('[data-part-id]')]
+      const target = rows.find(
+        (row) => row.getAttribute('data-part-id') !== ${JSON.stringify(rename.id)},
+      )
+      if (!(target instanceof HTMLElement)) return null
+      target.click()
+      return target.getAttribute('data-part-id')
+    })()`)
+    if (secondPartId === null) throw new Error('no second Garden part row')
+    await waitFor(
+      `(() => {
+        const raw = localStorage.getItem(${JSON.stringify(STORAGE_KEY)})
+        if (raw === null) return false
+        try {
+          return JSON.parse(raw).selection.partIds.includes(${JSON.stringify(secondPartId)})
+        } catch {
+          return false
+        }
+      })()`,
+      'Garden selection-only snapshot persisted',
+      120000,
+    )
+    const afterSelection = await state()
+    steps.afterSelectionOnly = afterSelection
+    check('garden-selection-updated', afterSelection.selection.includes(secondPartId), afterSelection)
+    check(
+      'garden-selection-zero-new-encodes',
+      afterSelection.recoveryEncodes === afterRename.recoveryEncodes &&
+        afterSelection.recoveryReuses > afterRename.recoveryReuses,
+      { afterRename, afterSelection },
+    )
+    demo.counts.selectionOnly = {
+      encodesDelta: afterSelection.recoveryEncodes - afterRename.recoveryEncodes,
+      encodes: afterSelection.recoveryEncodes,
+      reusesDelta: afterSelection.recoveryReuses - afterRename.recoveryReuses,
+    }
+    const revisionBeforeReload = afterSelection.revision
+
+    await send('Page.reload')
+    await waitApp('garden-forced-reload')
+    await waitFor(
+      `document.querySelector('[data-unsaved-recovery]') !== null`,
+      'Garden recovery banner',
+      120000,
+    )
+    await waitFor(
+      `Number(document.querySelector('.app')?.dataset.recoveryEncodes ?? -1) >= 2`,
+      'Garden recovered cache warmed',
+      120000,
+    )
+    await sleep(300)
+    const recovered = await state()
+    const recoveredDom = await evaluate(`(() => ({
+      renamedVisible: [...document.querySelectorAll('.part-name')].some(
+        (node) => node.textContent === ${JSON.stringify('Recovery Demo Renamed Part')},
+      ),
+      selectedRowPressed:
+        [...document.querySelectorAll('[data-part-id]')].some(
+          (row) =>
+            row.getAttribute('data-part-id') === ${JSON.stringify(secondPartId)} &&
+            row.getAttribute('aria-pressed') === 'true',
+        ),
+    }))()`)
+    steps.afterForcedReload = { ...recovered, ...recoveredDom }
+    check('garden-recovered-revision', recovered.revision === revisionBeforeReload, { recovered, revisionBeforeReload })
+    check('garden-recovered-dirty-part', recovered.dirty === 'true' && recovered.partCount === '236', recovered)
+    check('garden-recovered-selection', recovered.selection.includes(secondPartId) && recoveredDom.selectedRowPressed, { recovered, recoveredDom })
+    check('garden-recovered-rename', recoveredDom.renamedVisible, recoveredDom)
+    check('garden-recovered-banner', recovered.banner === true && recovered.recoveredAttr === 'true', recovered)
+    check(
+      'garden-recovered-warm-encodes-two',
+      recovered.recoveryEncodes === 2 &&
+        recovered.recoveryCachedArchives === 2,
+      recovered,
+    )
+    demo.counts.afterReload = {
+      encodes: recovered.recoveryEncodes,
+      reuses: recovered.recoveryReuses,
+      cachedArchives: recovered.recoveryCachedArchives,
+    }
+    const shot = await send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(path.join(DEMO_OUT, 'garden-recovered.png'), Buffer.from(shot.data, 'base64'))
+
+    await evaluate(`document.querySelector('[data-project-save]').click()`)
+    await waitFor(
+      `localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) === null`,
+      'Garden snapshot cleared on save',
+      120000,
+    )
+    const afterSave = await state()
+    steps.afterSave = afterSave
+    check('garden-save-cleans', afterSave.dirty === 'false' && afterSave.banner === false, afterSave)
+    check(
+      'garden-save-clears-cache',
+      afterSave.snapshot === false && afterSave.recoveryCachedArchives === 0,
+      afterSave,
+    )
+    demo.counts.afterSave = {
+      encodes: afterSave.recoveryEncodes,
+      cachedArchives: afterSave.recoveryCachedArchives,
+    }
+
+    await send('Page.reload')
+    await waitApp('garden-clean-reload')
+    await sleep(800)
+    const cleanReload = await state()
+    steps.cleanReload = cleanReload
+    check(
+      'garden-clean-reload',
+      cleanReload.dirty === 'false' &&
+        cleanReload.banner === false &&
+        cleanReload.snapshot === false &&
+        cleanReload.recoveredAttr === 'false',
+      cleanReload,
+    )
+    demo.counts.cleanReload = {
+      encodes: cleanReload.recoveryEncodes,
+      cachedArchives: cleanReload.recoveryCachedArchives,
+    }
+    demo.result = 'pass'
+    writeFileSync(path.join(DEMO_OUT, 'garden-demo.json'), `${JSON.stringify(demo, null, 2)}\n`)
+    return demo
+  } catch (error) {
+    demo.error = error instanceof Error ? error.message : String(error)
+    writeFileSync(path.join(DEMO_OUT, 'garden-demo.json'), `${JSON.stringify(demo, null, 2)}\n`)
+    throw error
+  }
 }
 
 const report = { issue: 'lowpoly-modler-fpi', checks, steps: {} }
@@ -156,19 +450,45 @@ try {
   check('clean-reload-no-banner', s.banner === false && s.recoveredAttr === 'false', s)
   check('clean-reload-clean', s.dirty === 'false' && s.revision === 0 && s.snapshot === false, s)
 
-  // 2. Dirty edit + selection, then forced reload must recover.
+  // 2. Dirty edit, warm both slots, selection-only change, forced reload.
   const added = await evaluate(`window.lowpolyEditorApi.execute({
     dslVersion: 1,
     baseRevision: window.lowpolyEditorApi.inspect().revision,
     commands: [{ type: 'add-part', partId: ${JSON.stringify(PART_ID)}, primitive: 'box', name: 'Recovery Box', position: { x: 0, y: 0, z: 0 }, scale: { x: 1.6, y: 1.6, z: 1.6 }, baseColor: [110, 150, 210, 255] }],
   })`)
   check('dirty-edit-applied', added?.ok === true, added)
+  await waitFor(`localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) !== null`, 'initial snapshot persisted')
+  const warmed = await state()
+  report.steps.warmedDirty = warmed
+  check(
+    'warm-cache-encodes-two',
+    warmed.recoveryEncodes === 2 && warmed.recoveryCachedArchives === 2,
+    warmed,
+  )
   await evaluate(`document.querySelector('[data-part-id="${PART_ID}"]')?.click()`)
-  await sleep(200)
+  await waitFor(
+    `(() => {
+      const raw = localStorage.getItem(${JSON.stringify(STORAGE_KEY)})
+      if (raw === null) return false
+      try {
+        return JSON.parse(raw).selection.partIds.includes(${JSON.stringify(PART_ID)})
+      } catch {
+        return false
+      }
+    })()`,
+    'selection-only snapshot persisted',
+  )
+  const afterSelection = await state()
+  report.steps.selectionOnly = afterSelection
+  check(
+    'selection-only-zero-encodes',
+    afterSelection.recoveryEncodes === warmed.recoveryEncodes &&
+      afterSelection.selection.includes(PART_ID),
+    { afterSelection, warmed },
+  )
   const preReload = await state()
   report.steps.preReload = preReload
   check('pre-reload-dirty', preReload.dirty === 'true' && preReload.partCount === '1', preReload)
-  await waitFor(`localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) !== null`, 'snapshot persisted')
 
   await send('Page.reload')
   await waitApp('forced-reload')
@@ -183,12 +503,53 @@ try {
   const shot = await send('Page.captureScreenshot', { format: 'png' })
   writeFileSync(path.join(OUT, 'recovered-after-reload.png'), Buffer.from(shot.data, 'base64'))
 
+  // Fresh page cache warms both slots (2 encodes); selection-only change then
+  // updates stored selection metadata with zero additional encodes.
+  await waitFor(
+    `document.querySelector('.app')?.dataset.recoveryEncodes === '2'`,
+    'post-reload recovery warmed',
+  )
+  const recoveredWarm = await state()
+  report.steps.afterForcedReloadWarm = recoveredWarm
+  check(
+    'recovered-warm-encodes-two',
+    recoveredWarm.recoveryEncodes === 2 &&
+      recoveredWarm.recoveryCachedArchives === 2,
+    recoveredWarm,
+  )
+  await evaluate(`document.querySelector('[data-part-id="${PART_ID}"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))`)
+  await waitFor(
+    `(() => {
+      const raw = localStorage.getItem(${JSON.stringify(STORAGE_KEY)})
+      if (raw === null) return false
+      try {
+        return JSON.parse(raw).selection.partIds.length === 0
+      } catch {
+        return false
+      }
+    })()`,
+    'post-reload selection-only snapshot',
+  )
+  const recoveredSelectionOnly = await state()
+  report.steps.recoveredSelectionOnly = recoveredSelectionOnly
+  check(
+    'recovered-selection-only-zero-encodes',
+    recoveredSelectionOnly.recoveryEncodes === recoveredWarm.recoveryEncodes &&
+      recoveredSelectionOnly.selection.length === 0,
+    { recoveredWarm, recoveredSelectionOnly },
+  )
+
   // 3. Save clears recovery: snapshot gone now and after another reload.
   await evaluate(`document.querySelector('[data-project-save]').click()`)
   await waitFor(`localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) === null`, 'snapshot cleared on save')
   s = await state()
   report.steps.afterSave = s
   check('save-cleans', s.dirty === 'false' && s.banner === false, s)
+  check(
+    'save-clears-recovery-cache',
+    s.snapshot === false && s.recoveryCachedArchives === 0,
+    s,
+  )
 
   await send('Page.reload')
   await waitApp('post-save-reload')
@@ -196,6 +557,11 @@ try {
   s = await state()
   report.steps.postSaveReload = s
   check('post-save-reload-clean', s.dirty === 'false' && s.banner === false && s.snapshot === false, s)
+  check(
+    'clean-reload-zero-encodes',
+    s.recoveryEncodes === 0 && s.recoveryCachedArchives === 0,
+    s,
+  )
 
   // 4. Dirty again + forced reload + explicit discard.
   const added2 = await evaluate(`window.lowpolyEditorApi.execute({
@@ -205,6 +571,13 @@ try {
   })`)
   check('second-dirty-edit', added2?.ok === true, added2)
   await waitFor(`localStorage.getItem(${JSON.stringify(STORAGE_KEY)}) !== null`, 'snapshot persisted again')
+  const secondDirty = await state()
+  report.steps.secondDirtyWarm = secondDirty
+  check(
+    'second-dirty-warm-encodes-two',
+    secondDirty.recoveryEncodes === 2 && secondDirty.recoveryCachedArchives === 2,
+    secondDirty,
+  )
   await send('Page.reload')
   await waitApp('second-reload')
   await waitFor(`document.querySelector('[data-unsaved-recovery]') !== null`, 'recovery banner again')
@@ -213,7 +586,16 @@ try {
   s = await state()
   report.steps.afterDiscard = s
   check('discard-clears', s.dirty === 'false' && s.partCount === '0' && s.banner === false && s.snapshot === false, s)
+  check(
+    'discard-clears-recovery-cache',
+    s.recoveryCachedArchives === 0,
+    s,
+  )
 
+  if (process.env.LOWPOLY_RECOVERY_GARDEN_DEMO === '1') {
+    const gardenDemo = await runGardenDemo()
+    report.gardenDemo = { result: gardenDemo.result, counts: gardenDemo.counts }
+  }
   report.result = 'pass'
   writeFileSync(path.join(OUT, 'result.json'), `${JSON.stringify(report, null, 2)}\n`)
   console.log(JSON.stringify(report, null, 2))

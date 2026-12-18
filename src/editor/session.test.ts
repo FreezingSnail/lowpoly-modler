@@ -306,6 +306,49 @@ describe('EditorSession', () => {
     expect(session.document).toBe(edited)
     expect(session.canUndo).toBe(true)
   })
+
+  it('publishes commit and replacement transitions independently of document identity', () => {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    const seen: Array<{
+      document: ProjectDocument
+      revision: number
+      generation: number
+      editing: boolean
+    }> = []
+    session.subscribe((document) => {
+      seen.push({
+        document,
+        revision: session.revision,
+        generation: session.generation,
+        editing: session.isEditing,
+      })
+    })
+
+    session.begin()
+    session.preview((document) => translatePartX(document, 'part-sign', 0.5))
+    const previewed = session.document
+    expect(session.commit()).toBe(true)
+    // The commit republishes the preview object under a newer revision and
+    // with editing finished; observers must use revision/state, not identity.
+    expect(seen[0].document).toBe(previewed)
+    expect(seen[0].revision).toBe(0)
+    expect(seen[0].editing).toBe(true)
+    expect(seen[1].document).toBe(previewed)
+    expect(seen[1].revision).toBe(1)
+    expect(seen[1].editing).toBe(false)
+
+    expect(session.undo()).toBe(true)
+    expect(seen[2].document).toBe(start)
+    expect(seen[2].revision).toBe(2)
+    expect(seen[2].generation).toBe(0)
+
+    const replacement = createProject({ id: 'replacement', name: 'Replacement' })
+    session.replaceDocument(replacement)
+    expect(seen[3].document).toBe(replacement)
+    expect(seen[3].revision).toBe(3)
+    expect(seen[3].generation).toBe(1)
+  })
 })
 
 describe('Balanced default for new projects (P05)', () => {
