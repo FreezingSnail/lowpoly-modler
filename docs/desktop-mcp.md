@@ -442,10 +442,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 371,685 | baseline |
-| compact | 57,435 | −314,250 bytes (−84.55%) |
+| full | 373,265 | baseline |
+| compact | 57,435 | −315,830 bytes (−84.61%) |
 
-The compact catalog artifact itself is 104,617 bytes vs 553,639 bytes for the
+The compact catalog artifact itself is 104,617 bytes vs 555,486 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2312,6 +2312,29 @@ collision at an off-key frame is only seen when that frame is sampled. Invalid
 ranges, unknown ids and singular references reject; reads are committed and
 read-only, leaving revision, selection, playhead, history and dirty state
 unchanged. See [live-editor-api.md](./live-editor-api.md#motion-analysis).
+
+A `surface-analysis` query summarizes scoped rest-pose paint, material
+bindings and normal-map coverage without returning texture files:
+
+```json
+{ "query": { "kind": "surface-analysis", "groupId": "nereid", "includeDescendants": true } }
+```
+
+Its scope follows `parts`/`faces` (whole scene, one `partId`, or one `groupId`
+with optional `includeDescendants`). It returns deterministic top stored base
+RGBA and resolved solid colors (at most 32 rows each plus exact omitted
+counts), named/dangling material bindings, resolved appearance flags (`unlit`,
+`emissive`, transparency, `alphaMode` counts, two-sided), mapped and
+enabled-normal-map world areas/fractions with explicit measured-area
+denominators, unmapped solid/missing-texture/unmapped-paintable splits,
+degenerate/unmeasured face counts, and one bounded page of unique referenced
+sheet rows sorted by `textureId` (shared sheets count once; at most 64 rows /
+4000 UTF-8 bytes with a revision-pinned cursor). `sheetCount` and all
+aggregates cover the full scope on every page. No pixel arrays, PNG payloads
+or base64 are returned; sheet digests and texel statistics stay deferred to
+`lowpoly-modler-4m0.5`. Reads are committed and read-only, leaving revision,
+selection, history and dirty state unchanged. See
+[live-editor-api.md](./live-editor-api.md#surface-analysis).
 
 ```json
 { "query": { "kind": "keys", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e", "nodeId": "nereid" } }

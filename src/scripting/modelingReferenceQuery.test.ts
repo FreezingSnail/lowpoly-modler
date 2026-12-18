@@ -48,6 +48,7 @@ const PAGINATED = new Set([
   'materials',
   'relief-pages',
   'spatial',
+  'surface-analysis',
   'cameras',
   'instances',
 ])
@@ -265,7 +266,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(35)
+    expect(kinds.length).toBe(36)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]
@@ -315,6 +316,21 @@ describe('published inspection query recipes', () => {
       kind: 'motion-analysis',
       requestedFrameCount: 4,
       evaluatedFrames: [0, 10, 20, 24],
+    })
+    expect(examples['surface-analysis'].query).toMatchObject({
+      kind: 'surface-analysis',
+      partId: 'part-sign',
+    })
+    expect(examples['surface-analysis'].result).toMatchObject({
+      kind: 'surface-analysis',
+      partCount: 1,
+      faceCount: 1,
+      sheetCount: 1,
+      coverage: {
+        unit: 'square-meters',
+        measuredArea: 1,
+        mapped: { faceCount: 1, area: 1, fraction: 1, denominator: 1 },
+      },
     })
   })
 
@@ -420,6 +436,40 @@ describe('published inspection query recipes', () => {
       betweenSamplesMeasured: false,
       volumeContainmentMeasured: false,
     })
+    const surface = api.inspectDetails(examples['surface-analysis'].query) as unknown as {
+      kind: string
+      scope: { groupId: string | null; partId: string | null; includeDescendants: boolean }
+      faceCount: number
+      sheetCount: number
+      baseColors: { top: Array<{ color: number[]; faceCount: number }> }
+      solidColors: { top: unknown[] }
+      coverage: {
+        measuredArea: number
+        mapped: { faceCount: number; area: number; fraction: number; denominator: number }
+      }
+      sheets: Array<{ textureId: string; normalMap: unknown }>
+      nextCursor: unknown
+    }
+    expect(surface.kind).toBe('surface-analysis')
+    expect(surface.scope).toEqual({
+      groupId: null,
+      partId: 'part-sign',
+      includeDescendants: false,
+    })
+    expect(surface.faceCount).toBe(1)
+    expect(surface.sheetCount).toBe(1)
+    expect(surface.baseColors.top).toEqual([
+      { color: [235, 180, 60, 255], faceCount: 1, area: 1, partCount: 1 },
+    ])
+    expect(surface.solidColors.top).toEqual([])
+    expect(surface.coverage).toMatchObject({
+      measuredArea: 1,
+      mapped: { faceCount: 1, area: 1, fraction: 1, denominator: 1 },
+    })
+    expect(surface.sheets).toEqual([
+      expect.objectContaining({ textureId: 'texture-main', normalMap: null }),
+    ])
+    expect(surface.nextCursor).toBeNull()
   })
 
   it('demonstrates edit-batch-preflight then apply with unchanged commands and revision and no write during preflight', () => {

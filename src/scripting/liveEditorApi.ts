@@ -117,6 +117,11 @@ import type {
   DrawFaceShapeKind,
   InstanceInspectionRow,
   InstancesInspectionResult,
+  SurfaceAnalysisColorRanking,
+  SurfaceAnalysisColorRow,
+  SurfaceAnalysisInspectionResult,
+  SurfaceAnalysisMaterialBindingRow,
+  SurfaceAnalysisSheetRow,
 } from './editDsl'
 import {
   EDIT_DSL_VERSION,
@@ -153,6 +158,8 @@ import {
   MAX_MOTION_ANALYSIS_RESULT_BYTES,
   MAX_MOTION_ANALYSIS_SURFACE_CHECKS,
   MAX_MOTION_ANALYSIS_VERTEX_SAMPLES,
+  MAX_SURFACE_ANALYSIS_TOP_ROWS,
+  MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   MAX_PREVIEW_BATCH_PARTS,
@@ -197,6 +204,7 @@ import type {
   Transform,
   Vec3,
   InstanceLinkRecord,
+  TextureRecord,
 } from '../editor/document'
 import {
   MAX_POINT_LIGHTS,
@@ -206,6 +214,12 @@ import {
   resolveEmissiveStrength,
   resolveMetallic,
   resolveRoughness,
+  resolveAlphaMode,
+  resolveEmissive,
+  resolveFaceAppearanceColor,
+  resolveMaterialDoubleSided,
+  resolveUnlit,
+  effectiveTextureNormalMap,
   createGroup,
   validateAssetProfile,
   socketOf,
@@ -476,6 +490,7 @@ import { insetFaceWithPaint } from '../editor/insetFacePaint'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 import { measureSurfaceEvidence } from './surfaceEvidence'
+import { measureWorldSurface, roundSurfaceValue } from './worldSurfaceArea'
 import { cutFace } from '../editor/cutFace'
 import { bevelEdge } from '../editor/bevelEdge'
 import {
@@ -3321,6 +3336,409 @@ function inspectFaces(
     scope: scopedEcho(query),
     items,
     nextCursor: nextOffset < total ? { revision, offset: nextOffset } : null,
+  }
+}
+
+function compareSurfaceColor(left: Rgba, right: Rgba): number {
+  for (let index = 0; index < 4; index += 1) {
+    const delta = left[index] - right[index]
+    if (delta !== 0) return delta
+  }
+  return 0
+}
+
+/**
+ * Scoped surface summary (4m0.4): rest-pose world-area accounting shares
+ * {@link measureWorldSurface} with render/review baselines. Base RGBA,
+ * resolved solid colors, named bindings, appearance flags, mapped and
+ * enabled-normal coverage, and deduplicated sheet dimensions are reported
+ * separately; top lists are bounded and omitted counts stay exact. `sheets`
+ * pages unique referenced textures by id with a revision-pinned cursor;
+ * shared sheets count once. No texel bytes, PNG payloads or base64 are read
+ * or returned. Read-only: never mutates session/document/selection/history.
+ */
+function inspectSurfaceAnalysis(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'surface-analysis' }>,
+): SurfaceAnalysisInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const scoped = resolveScopedParts(document, query)
+
+  const materialById = new Map(
+    (document.materials ?? []).map((material) => [material.id, material] as const),
+  )
+  const materialDocumentById = new Map<string, Pick<ProjectDocument, 'materials'>>()
+  for (const material of document.materials ?? []) {
+    materialDocumentById.set(material.id, { materials: [material] })
+  }
+  const emptyMaterialDocument: Pick<ProjectDocument, 'materials'> = { materials: [] }
+  const materialDocumentFor = (
+    materialId: string | null,
+  ): Pick<ProjectDocument, 'materials'> => {
+    if (materialId === null) return emptyMaterialDocument
+    return materialDocumentById.get(materialId) ?? emptyMaterialDocument
+  }
+
+  const baseColorMap = new Map<
+    string,
+    { color: Rgba; faceCount: number; area: number; partIds: Set<string> }
+  >()
+  const solidColorMap = new Map<
+    string,
+    { color: Rgba; faceCount: number; area: number; partIds: Set<string> }
+  >()
+  const addColor = (
+    map: typeof baseColorMap,
+    color: Rgba,
+    area: number,
+    partId: string,
+  ): void => {
+    const key = color.join(',')
+    let entry = map.get(key)
+    if (entry === undefined) {
+      entry = { color: [color[0], color[1], color[2], color[3]], faceCount: 0, area: 0, partIds: new Set() }
+      map.set(key, entry)
+    }
+    entry.faceCount += 1
+    entry.area += area
+    entry.partIds.add(partId)
+  }
+
+  const bindingMap = new Map<
+    string,
+    {
+      materialId: string
+      name: string | null
+      resolved: boolean
+      color: Rgba | null
+      faceCount: number
+      solidFaceCount: number
+      mappedFaceCount: number
+      partIds: Set<string>
+    }
+  >()
+  let assignedFaceCount = 0
+  let unassignedFaceCount = 0
+  let danglingBindingFaceCount = 0
+  let unlitFaceCount = 0
+  let emissiveFaceCount = 0
+  let transparentFaceCount = 0
+  let twoSidedFaceCount = 0
+  const alphaModeFaceCounts = {
+    unspecified: 0,
+    opaque: 0,
+    mask: 0,
+    blend: 0,
+  }
+
+  let solidFaceCount = 0
+  let missingTextureFaceCount = 0
+  let unmappedPaintableFaceCount = 0
+  let solidArea = 0
+  let missingTextureArea = 0
+  let unmappedPaintableArea = 0
+
+  const sheetMap = new Map<
+    string,
+    {
+      texture: TextureRecord
+      faceCount: number
+      mappedFaceCount: number
+      mappedArea: number
+      normalMappedFaceCount: number
+      normalMappedArea: number
+    }
+  >()
+
+  const totals = measureWorldSurface(document, scoped, undefined, (sample) => {
+    const face = sample.face
+    const partId = sample.part.id
+    const area = sample.measured ? sample.area : 0
+    const materialId = face.materialId ?? null
+    const boundMaterial = materialId === null
+      ? undefined
+      : materialById.get(materialId)
+    const materialDocument = materialDocumentFor(materialId)
+    const resolvedColor = resolveFaceAppearanceColor(materialDocument, face)
+
+    addColor(baseColorMap, face.baseColor, area, partId)
+    if (face.textureId === null) {
+      addColor(solidColorMap, resolvedColor, area, partId)
+    }
+
+    if (materialId === null) {
+      unassignedFaceCount += 1
+    } else {
+      assignedFaceCount += 1
+      if (boundMaterial === undefined) danglingBindingFaceCount += 1
+      let binding = bindingMap.get(materialId)
+      if (binding === undefined) {
+        binding = {
+          materialId,
+          name: boundMaterial?.name ?? null,
+          resolved: boundMaterial !== undefined,
+          color: boundMaterial === undefined ? null : cloneRgba(boundMaterial.color),
+          faceCount: 0,
+          solidFaceCount: 0,
+          mappedFaceCount: 0,
+          partIds: new Set(),
+        }
+        bindingMap.set(materialId, binding)
+      }
+      binding.faceCount += 1
+      if (face.textureId === null) binding.solidFaceCount += 1
+      if (sample.mapped) binding.mappedFaceCount += 1
+      binding.partIds.add(partId)
+    }
+
+    if (resolveUnlit(materialDocument, face)) unlitFaceCount += 1
+    if (resolveEmissive(materialDocument, face) !== null) emissiveFaceCount += 1
+    const alphaMode = resolveAlphaMode(materialDocument, face)
+    if (alphaMode === 'OPAQUE') alphaModeFaceCounts.opaque += 1
+    else if (alphaMode === 'MASK') alphaModeFaceCounts.mask += 1
+    else if (alphaMode === 'BLEND') alphaModeFaceCounts.blend += 1
+    else alphaModeFaceCounts.unspecified += 1
+    if (
+      alphaMode === 'MASK'
+      || alphaMode === 'BLEND'
+      || (alphaMode === null && resolvedColor[3] < 255)
+    ) {
+      transparentFaceCount += 1
+    }
+    const twoSided =
+      resolveMaterialDoubleSided(boundMaterial)
+      ?? isEffectivelyTwoSided(face, sample.part.mesh)
+    if (twoSided) twoSidedFaceCount += 1
+
+    if (sample.texture === undefined) {
+      if (face.textureId === null) {
+        solidFaceCount += 1
+        solidArea += area
+      } else {
+        missingTextureFaceCount += 1
+        missingTextureArea += area
+      }
+    } else if (!sample.mapped) {
+      unmappedPaintableFaceCount += 1
+      unmappedPaintableArea += area
+    }
+
+    if (sample.texture !== undefined) {
+      const texture = sample.texture
+      let sheet = sheetMap.get(texture.id)
+      if (sheet === undefined) {
+        sheet = {
+          texture,
+          faceCount: 0,
+          mappedFaceCount: 0,
+          mappedArea: 0,
+          normalMappedFaceCount: 0,
+          normalMappedArea: 0,
+        }
+        sheetMap.set(texture.id, sheet)
+      }
+      sheet.faceCount += 1
+      if (sample.mapped) {
+        sheet.mappedFaceCount += 1
+        sheet.mappedArea += area
+      }
+      if (sample.normalMapped) {
+        sheet.normalMappedFaceCount += 1
+        sheet.normalMappedArea += area
+      }
+    }
+  })
+
+  const buildColorRanking = (
+    map: typeof baseColorMap,
+  ): SurfaceAnalysisColorRanking => {
+    const rows: SurfaceAnalysisColorRow[] = [...map.values()]
+      .sort((left, right) =>
+        right.faceCount - left.faceCount
+        || compareSurfaceColor(left.color, right.color),
+      )
+      .map((entry) => ({
+        color: entry.color,
+        faceCount: entry.faceCount,
+        area: roundSurfaceValue(entry.area),
+        partCount: entry.partIds.size,
+      }))
+    const top = rows.slice(0, MAX_SURFACE_ANALYSIS_TOP_ROWS)
+    const omitted = rows.slice(MAX_SURFACE_ANALYSIS_TOP_ROWS)
+    return {
+      distinctCount: rows.length,
+      returnedCount: top.length,
+      omittedCount: omitted.length,
+      omittedFaceCount: omitted.reduce((sum, row) => sum + row.faceCount, 0),
+      top,
+    }
+  }
+
+  const bindingRows: SurfaceAnalysisMaterialBindingRow[] = [...bindingMap.values()]
+    .sort((left, right) =>
+      right.faceCount - left.faceCount
+      || (left.materialId < right.materialId
+        ? -1
+        : left.materialId > right.materialId
+          ? 1
+          : 0),
+    )
+    .map((binding) => ({
+      materialId: binding.materialId,
+      name: binding.name,
+      resolved: binding.resolved,
+      faceCount: binding.faceCount,
+      solidFaceCount: binding.solidFaceCount,
+      mappedFaceCount: binding.mappedFaceCount,
+      partCount: binding.partIds.size,
+      color: binding.color,
+    }))
+  const topBindings = bindingRows.slice(0, MAX_SURFACE_ANALYSIS_TOP_ROWS)
+  const omittedBindings = bindingRows.slice(MAX_SURFACE_ANALYSIS_TOP_ROWS)
+
+  const sheetRows: SurfaceAnalysisSheetRow[] = [...sheetMap.values()]
+    .sort((left, right) =>
+      left.texture.id < right.texture.id
+        ? -1
+        : left.texture.id > right.texture.id
+          ? 1
+          : 0,
+    )
+    .map((sheet) => {
+      const texture = sheet.texture
+      const layer = texture.normalMap
+      return {
+        textureId: texture.id,
+        ownerPartId: texture.ownerPartId,
+        width: texture.width,
+        height: texture.height,
+        kind: isImportedTexture(texture)
+          ? 'imported'
+          : isProjectAtlasTexture(texture)
+            ? 'atlas'
+            : 'legacy-slot',
+        faceCount: sheet.faceCount,
+        mappedFaceCount: sheet.mappedFaceCount,
+        mappedArea: roundSurfaceValue(sheet.mappedArea),
+        normalMappedFaceCount: sheet.normalMappedFaceCount,
+        normalMappedArea: roundSurfaceValue(sheet.normalMappedArea),
+        normalMap: layer === undefined
+          ? null
+          : {
+              kind: layer.kind,
+              enabled: layer.enabled,
+              strength: layer.strength,
+              width: layer.width,
+              height: layer.height,
+              effective: effectiveTextureNormalMap(texture) !== null,
+            },
+      }
+    })
+
+  const offset = pageOffset(query.cursor, sheetRows.length)
+  const sheets: SurfaceAnalysisSheetRow[] = []
+  // Include the JSON array brackets and one comma per extra row so the
+  // whole serialized `sheets` array stays within the byte budget.
+  let pageBytes = 2
+  for (let index = offset; index < sheetRows.length; index += 1) {
+    if (sheets.length >= MAX_INSPECTION_PAGE_ROWS) break
+    const row = sheetRows[index]
+    const rowBytes =
+      utf8ByteLength(JSON.stringify(row)) + (sheets.length > 0 ? 1 : 0)
+    if (
+      sheets.length > 0
+      && pageBytes + rowBytes > MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES
+    ) {
+      break
+    }
+    sheets.push(row)
+    pageBytes += rowBytes
+  }
+  const nextOffset = offset + sheets.length
+
+  const denominator = roundSurfaceValue(totals.measuredArea)
+  const mappedArea = roundSurfaceValue(totals.mappedArea)
+  const normalMappedArea = roundSurfaceValue(totals.normalMappedArea)
+  const unmeasuredReason =
+    totals.faceCount === 0
+      ? scoped.length === 0
+        ? 'no-member-parts'
+        : 'no-faces'
+      : totals.measuredArea <= 0
+        ? 'zero-surface-area'
+        : null
+
+  return {
+    kind: 'surface-analysis',
+    revision,
+    scope: scopedEcho(query),
+    units: {
+      area: 'square-meters',
+      color: 'sRGB-bytes',
+    },
+    partCount: scoped.length,
+    faceCount: totals.faceCount,
+    sheetCount: sheetRows.length,
+    baseColors: buildColorRanking(baseColorMap),
+    solidColors: buildColorRanking(solidColorMap),
+    materials: {
+      assignedFaceCount,
+      unassignedFaceCount,
+      danglingBindingFaceCount,
+      distinctBindingCount: bindingRows.length,
+      returnedCount: topBindings.length,
+      omittedCount: omittedBindings.length,
+      omittedFaceCount: omittedBindings.reduce((sum, row) => sum + row.faceCount, 0),
+      top: topBindings,
+    },
+    appearance: {
+      unlitFaceCount,
+      emissiveFaceCount,
+      transparentFaceCount,
+      twoSidedFaceCount,
+      alphaModeFaceCounts,
+    },
+    coverage: {
+      unit: 'square-meters',
+      measuredArea: denominator,
+      faceCount: totals.faceCount,
+      measuredFaceCount: totals.measuredFaceCount,
+      unmeasuredFaceCount: totals.unmeasuredFaceCount,
+      degenerateFaceCount: totals.degenerateFaceCount,
+      unmeasuredReason,
+      mapped: {
+        faceCount: totals.mappedFaceCount,
+        paintableFaceCount: totals.paintableFaceCount,
+        area: mappedArea,
+        fraction: totals.measuredArea > 0
+          ? roundSurfaceValue(totals.mappedArea / totals.measuredArea)
+          : null,
+        denominator,
+      },
+      normalMapped: {
+        faceCount: totals.normalMappedFaceCount,
+        area: normalMappedArea,
+        fraction: totals.measuredArea > 0
+          ? roundSurfaceValue(totals.normalMappedArea / totals.measuredArea)
+          : null,
+        denominator,
+      },
+      unmapped: {
+        faceCount: totals.faceCount - totals.mappedFaceCount,
+        area: roundSurfaceValue(totals.measuredArea - totals.mappedArea),
+        solidFaceCount,
+        solidArea: roundSurfaceValue(solidArea),
+        missingTextureFaceCount,
+        missingTextureArea: roundSurfaceValue(missingTextureArea),
+        unmappedPaintableFaceCount,
+        unmappedPaintableArea: roundSurfaceValue(unmappedPaintableArea),
+      },
+    },
+    sheets,
+    nextCursor: nextOffset < sheetRows.length
+      ? { revision, offset: nextOffset }
+      : null,
   }
 }
 
@@ -29118,6 +29536,8 @@ export function createLiveEditorApi(
             options.now ?? Date.now,
             options.getProjectGeneration,
           )
+        case 'surface-analysis':
+          return inspectSurfaceAnalysis(document, revision, query)
         case 'screen-layout':
           return inspectScreenLayout(document, revision, query)
         case 'materials':

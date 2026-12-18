@@ -721,6 +721,20 @@ export const MAX_MOTION_ANALYSIS_SURFACE_CHECKS = 250_000
 export const MAX_MOTION_ANALYSIS_RESULT_BYTES = 12 * 1024
 
 /**
+ * Maximum rows returned in each surface-analysis ranked list (base colors,
+ * solid colors and material bindings). Additional distinct rows are counted
+ * by the omitted totals instead of truncated silently.
+ */
+export const MAX_SURFACE_ANALYSIS_TOP_ROWS = 32
+
+/**
+ * UTF-8 byte budget for the `sheets` array of one surface-analysis page.
+ * Sheets also share the 64-row inspection page cap, so a page is bounded by
+ * whichever limit binds first and always holds at least one row.
+ */
+export const MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES = 4000
+
+/**
  * UTF-8 byte budget for the `groups` array of one summary page. The page
  * also carries totals and a cursor, so this stays below 5,000 bytes of
  * structured JSON for any page whose rows are each within budget.
@@ -5569,6 +5583,31 @@ export interface ScreenLayoutInspectionQuery {
   frame?: number
 }
 
+/**
+ * Scoped surface summary (4m0.4): one part, one group's direct-child parts
+ * (or descendant subtree) or the whole scene, using the same scope rules as
+ * `parts`/`faces`. Measures rest-pose world-space face areas, base RGBA and
+ * resolved solid color rankings, material identity bindings, appearance
+ * flags, mapped and enabled-normal-map coverage, and deduplicated referenced
+ * sheet dimensions. Top color/binding lists are capped at 32 rows with
+ * omitted counts; `sheets` pages unique referenced sheets by id (shared
+ * sheets count once) with a revision-pinned cursor. Does not read texels or
+ * return any pixel/PNG/base64 payload; sheet digests and texel evidence are
+ * deferred to 4m0.5. Read-only: never changes revision, selection, history
+ * or dirty state.
+ */
+export interface SurfaceAnalysisInspectionQuery {
+  kind: 'surface-analysis'
+  /** Exact stored group id scope; direct children unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+  /** Pages unique referenced sheet rows; pinned to revision. */
+  cursor?: SceneInspectionCursor
+}
+
 /** Page cursor for spatial rows, bound to the sampled frame/clip (N06). */
 export interface SpatialPageCursor {
   revision: number
@@ -7048,6 +7087,7 @@ export type SceneInspectionQuery =
   | NodeMetadataInspectionQuery
   | SpatialInspectionQuery
   | MotionAnalysisInspectionQuery
+  | SurfaceAnalysisInspectionQuery
   | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
   | InstancesInspectionQuery
@@ -7684,6 +7724,190 @@ export interface MotionAnalysisInspectionResult {
   work: MotionAnalysisWork
 }
 
+/** One ranked surface color row: deterministic count-first, color-tie-break. */
+export interface SurfaceAnalysisColorRow {
+  /** sRGB RGBA bytes: stored face baseColor (baseColors) or resolved solid color (solidColors). */
+  color: Rgba
+  /** Scoped face count carrying this color. */
+  faceCount: number
+  /** Measured world-space area of those faces in square meters (0 for unmeasured/degenerate). */
+  area: number
+  /** Distinct scoped parts carrying at least one face with this color. */
+  partCount: number
+}
+
+/** Bounded deterministic top-color ranking with exact omitted totals. */
+export interface SurfaceAnalysisColorRanking {
+  /** Exact number of distinct RGBA values in scope. */
+  distinctCount: number
+  /** Number of rows in `top` (at most MAX_SURFACE_ANALYSIS_TOP_ROWS). */
+  returnedCount: number
+  /** Exact number of distinct values omitted from `top`. */
+  omittedCount: number
+  /** Exact scoped face count across omitted values. */
+  omittedFaceCount: number
+  /** Rows ranked by faceCount descending, then RGBA ascending; capped at 32. */
+  top: SurfaceAnalysisColorRow[]
+}
+
+/** One ranked named-material binding row. */
+export interface SurfaceAnalysisMaterialBindingRow {
+  materialId: string
+  /** Resolved material display name, or null for a dangling assignment. */
+  name: string | null
+  /** True when the stored material record exists (dangling bindings are false). */
+  resolved: boolean
+  /** All scoped faces carrying this assignment (mapped or solid). */
+  faceCount: number
+  /** Bound faces stored solid (textureId null) whose visible color the material overrides. */
+  solidFaceCount: number
+  /** Bound faces mapped to a resolvable texture. */
+  mappedFaceCount: number
+  /** Distinct scoped parts carrying at least one bound face. */
+  partCount: number
+  /** Resolved material sRGB RGBA color, or null for a dangling binding. */
+  color: Rgba | null
+}
+
+/** Named material bindings separated from stored base colors and appearance flags. */
+export interface SurfaceAnalysisMaterialBindings {
+  /** Faces carrying a non-null materialId (resolved or dangling). */
+  assignedFaceCount: number
+  /** Faces with no materialId. */
+  unassignedFaceCount: number
+  /** Faces whose materialId does not resolve to a stored material record. */
+  danglingBindingFaceCount: number
+  /** Exact distinct materialId values in scope (including dangling). */
+  distinctBindingCount: number
+  returnedCount: number
+  omittedCount: number
+  /** Exact scoped face count across omitted bindings. */
+  omittedFaceCount: number
+  /** Rows ranked by faceCount descending, then materialId ascending; capped at 32. */
+  top: SurfaceAnalysisMaterialBindingRow[]
+}
+
+/**
+ * Resolved per-face appearance flags over the scoped faces. Boolean flags use
+ * the shared document resolvers (material record wins over face flag, legacy
+ * fallbacks apply); mapped texture alpha is never read from pixels.
+ */
+export interface SurfaceAnalysisAppearanceFlags {
+  unlitFaceCount: number
+  /** Non-black resolved emissive triple (strength not evaluated). */
+  emissiveFaceCount: number
+  /**
+   * Faces with resolved alphaMode MASK/BLEND, or unspecified legacy alpha
+   * where the resolved solid/base color alpha is below 255. Explicit OPAQUE
+   * is opaque regardless of stored alpha.
+   */
+  transparentFaceCount: number
+  /** Effective two-sided faces: material doubleSided when explicit, else face/legacy rule. */
+  twoSidedFaceCount: number
+  alphaModeFaceCounts: {
+    unspecified: number
+    opaque: number
+    mask: number
+    blend: number
+  }
+}
+
+export interface SurfaceAnalysisNormalLayer {
+  kind: 'png' | 'height'
+  /** Stored enabled flag (before strength evaluation). */
+  enabled: boolean
+  strength: number
+  width: number
+  height: number
+  /** True only when enabled and strength > 0 (effective normal coverage). */
+  effective: boolean
+}
+
+/** One unique referenced sheet row (deduplicated by texture id). */
+export interface SurfaceAnalysisSheetRow {
+  textureId: string
+  ownerPartId: string
+  width: number
+  height: number
+  kind: SceneInspectionTextureKind
+  /** Scoped faces referencing this texture id (mapped or not). */
+  faceCount: number
+  mappedFaceCount: number
+  /** World-space area of mapped scoped faces in square meters. */
+  mappedArea: number
+  normalMappedFaceCount: number
+  /** World-space area of mapped faces with an enabled normal layer. */
+  normalMappedArea: number
+  /** Stored normal-layer metadata without bytes/PNG payloads; null when absent. */
+  normalMap: SurfaceAnalysisNormalLayer | null
+}
+
+/** World-space coverage totals and mapped-area denominators. */
+export interface SurfaceAnalysisCoverage {
+  unit: 'square-meters'
+  /** Total measured world area in square meters (the area-fraction denominator). */
+  measuredArea: number
+  faceCount: number
+  /** Faces with all vertices resolved and at least three corners. */
+  measuredFaceCount: number
+  /** Faces with missing vertex references or fewer than three corners (area excluded). */
+  unmeasuredFaceCount: number
+  /** Measured faces whose world area is not positive. */
+  degenerateFaceCount: number
+  unmeasuredReason: string | null
+  mapped: {
+    faceCount: number
+    paintableFaceCount: number
+    area: number
+    /** area / denominator when denominator > 0, else null. */
+    fraction: number | null
+    /** Measured world area in square meters used as the fraction denominator. */
+    denominator: number
+  }
+  normalMapped: {
+    faceCount: number
+    area: number
+    fraction: number | null
+    denominator: number
+  }
+  /** All non-mapped faces split by stored texture state; area sums measured area. */
+  unmapped: {
+    faceCount: number
+    area: number
+    solidFaceCount: number
+    solidArea: number
+    missingTextureFaceCount: number
+    missingTextureArea: number
+    unmappedPaintableFaceCount: number
+    unmappedPaintableArea: number
+  }
+}
+
+/** Result of a surface-analysis inspection query (4m0.4). */
+export interface SurfaceAnalysisInspectionResult {
+  kind: 'surface-analysis'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  units: {
+    area: 'square-meters'
+    color: 'sRGB-bytes'
+  }
+  partCount: number
+  faceCount: number
+  /** Exact unique referenced sheet count in scope on every page. */
+  sheetCount: number
+  /** Stored face.baseColor ranking over every scoped face. */
+  baseColors: SurfaceAnalysisColorRanking
+  /** Visible solid-color ranking over stored-solid faces after material override. */
+  solidColors: SurfaceAnalysisColorRanking
+  materials: SurfaceAnalysisMaterialBindings
+  appearance: SurfaceAnalysisAppearanceFlags
+  coverage: SurfaceAnalysisCoverage
+  /** One page of unique referenced sheet rows sorted by textureId ascending. */
+  sheets: SurfaceAnalysisSheetRow[]
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** One vertex row: stable vertex id and part-local position, in mesh order. */
 export interface SceneInspectionVertex {
   vertexId: string
@@ -7959,6 +8183,7 @@ export type SceneInspectionQueryResult =
   | SpatialInspectionResult
   | SpatialRowsInspectionResult
   | MotionAnalysisInspectionResult
+  | SurfaceAnalysisInspectionResult
   | MaterialsInspectionResult
   | InstancesInspectionResult
   | SimplifyPreviewResult
@@ -24550,6 +24775,10 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'surface-analysis': {
+      validateScopedInspectionQuery(value, null, issues)
+      return issues
+    }
     case 'motion-analysis': {
       for (const field of Object.keys(value)) {
         if (
@@ -26022,6 +26251,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   'part-topology': ['kind', 'partId', 'element', 'cursor'],
   parts: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
   faces: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
+  'surface-analysis': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
   changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
   geometry: [
     'kind',

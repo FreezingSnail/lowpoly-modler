@@ -723,6 +723,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/reliefPagesQuery',
       '#/$defs/spatialQuery',
       '#/$defs/motionAnalysisQuery',
+      '#/$defs/surfaceAnalysisQuery',
       '#/$defs/camerasQuery',
       '#/$defs/screenLayoutQuery',
       '#/$defs/instancesQuery',
@@ -740,8 +741,8 @@ describe('MCP scene tool schema', () => {
     expect(inspect.description).toContain('Shared Rig')
     expect(inspect.description).toContain('part-topology')
     expect(inspect.inputSchema.description).toContain('part-topology')
-    expect(inspect.description.length).toBeLessThan(2900)
-    expect(String(inspect.inputSchema.description).length).toBeLessThan(2600)
+    expect(inspect.description.length).toBeLessThan(3000)
+    expect(String(inspect.inputSchema.description).length).toBeLessThan(2700)
     expect(inspect.description).toContain('topic=query')
 
     const definitions = object(inspect.inputSchema.$defs)
@@ -1191,6 +1192,32 @@ describe('MCP scene tool schema', () => {
     ])
     expect(motionProperties).not.toHaveProperty('cursor')
     expect(inspect.description).toContain('motion-analysis')
+    const surfaceAnalysisQuery = object(definitions.surfaceAnalysisQuery)
+    expect(surfaceAnalysisQuery.required).toEqual(['kind'])
+    expect(surfaceAnalysisQuery.additionalProperties).toBe(false)
+    expect(typeof surfaceAnalysisQuery.description).toBe('string')
+    expect(String(surfaceAnalysisQuery.description)).toContain('shared sheets')
+    expect(String(surfaceAnalysisQuery.description)).toContain('no texel bytes')
+    expect(String(surfaceAnalysisQuery.description)).toContain('4m0.5')
+    expect(object(object(surfaceAnalysisQuery.properties).kind).const).toBe(
+      'surface-analysis',
+    )
+    const surfaceProperties = object(surfaceAnalysisQuery.properties)
+    expect(object(surfaceProperties.groupId).$ref).toBe('#/$defs/referenceId')
+    expect(object(surfaceProperties.partId).$ref).toBe('#/$defs/referenceId')
+    expect(object(surfaceProperties.includeDescendants)).toMatchObject({
+      type: 'boolean',
+    })
+    expect(object(surfaceProperties.cursor).$ref).toBe('#/$defs/inspectionCursor')
+    expect(Object.keys(surfaceProperties)).toEqual([
+      'kind',
+      'groupId',
+      'partId',
+      'includeDescendants',
+      'cursor',
+    ])
+    expect(inspect.description).toContain('surface-analysis')
+    expect(inspect.inputSchema.description).toContain('surface-analysis')
     const spatialPageCursor = object(definitions.spatialPageCursor)
     expect(spatialPageCursor.required).toEqual(['revision', 'offset'])
     expect(spatialPageCursor.additionalProperties).toBe(false)

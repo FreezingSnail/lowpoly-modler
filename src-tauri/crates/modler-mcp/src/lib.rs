@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 371_685;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 373_265;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3313,6 +3313,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["motion", "analysis", "sampled", "range", "travel", "closure", "relative", "animation", "pair", "clearance", "gap", "contact", "penetration"],
     },
     ReferenceQueryIntent {
+        kind: "surface-analysis",
+        phrases: &["surface analysis", "paint coverage", "material bindings", "normal map coverage", "color palette summary", "unmapped solids", "shared sheets"],
+        keywords: &["surface", "analysis", "paint", "color", "material", "normal", "map", "coverage", "sheet", "unmapped", "degenerate", "appearance"],
+    },
+    ReferenceQueryIntent {
         kind: "cameras",
         phrases: &["named cameras", "saved cameras", "camera list"],
         keywords: &["cameras", "saved", "named", "list", "view"],
@@ -5211,6 +5216,22 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "unmeasuredPairIds",
             "work",
         ],
+        "surface-analysis" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "units",
+            "partCount",
+            "faceCount",
+            "sheetCount",
+            "baseColors",
+            "solidColors",
+            "materials",
+            "appearance",
+            "coverage",
+            "sheets",
+            "nextCursor",
+        ],
         "cameras" => vec!["kind", "revision", "items", "nextCursor"],
         "screen-layout" => vec![
             "kind",
@@ -5619,6 +5640,18 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "work reports poseBudget 256, vertexSampleBudget 250000, resultByteBudget 12288, pairBudget 16, pairCount, surfaceCheckBudget 250000, surfaceChecks, pairFramesEvaluated, pairFramesPruned and transformEvaluations. truncation.reason is pose-budget, vertex-budget, work-budget, result-budget, no-surface or cancelled; unmeasuredFrames describes remaining requested frames and unmeasuredTargetIds/unmeasuredPairIds list rows omitted by the result-byte cap.",
             ],
             paginated: false,
+            projection: None,
+        },
+        "surface-analysis" => ReferenceQueryMeta {
+            title: "Summarize scoped paint, materials and normal-map coverage",
+            units: "Area values and denominators are square meters; colors are sRGB RGBA bytes 0..255; counts are integers; sheet width/height are pixels.",
+            scope: "Scoped like parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts (includeDescendants:true folds descendant subgroups). Measures rest-pose world-space face areas with the shared render/review surface accounting. Separates stored face baseColor rankings (baseColors), resolved solid-color rankings over stored-solid faces after named-material override (solidColors), named/dangling material bindings (materials), resolved appearance flags (appearance: unlit, emissive, transparency, alphaMode counts, two-sided), mapped and enabled-normal-map coverage with explicit measured-area denominators, unmapped solid/missing-texture/unmapped-paintable splits, and unique referenced sheets sorted by textureId (shared sheets count once). Top color and binding lists return at most 32 rows with exact omitted counts; `sheets` pages at most 64 rows and 4000 UTF-8 bytes. No texel bytes, PNG payloads or base64 are read or returned; sheet digests and texel statistics are deferred to 4m0.5.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 sheet rows and 4000 UTF-8 bytes; partCount, faceCount, sheetCount, rankings, bindings, appearance and coverage cover the full scope on every page.",
+            notes: &[
+                "Read-only; never changes revision, selection, history or dirty state. Degenerate measured faces (zero world area) count in degenerateFaceCount; unmeasured faces (missing vertices or fewer than three corners) are excluded from area denominators and counted in unmeasuredFaceCount.",
+                "Transparent faces use resolved alphaMode MASK/BLEND or unspecified legacy alpha below 255; explicit OPAQUE stays opaque. Emissive counts resolve a non-black triple; two-sided uses material doubleSided when explicit, else the face/legacy rule. Mapped texture alpha pixels are never read.",
+            ],
+            paginated: true,
             projection: None,
         },
         "cameras" => ReferenceQueryMeta {
@@ -8896,6 +8929,7 @@ mod tests {
                 "#/$defs/reliefPagesQuery",
                 "#/$defs/spatialQuery",
                 "#/$defs/motionAnalysisQuery",
+                "#/$defs/surfaceAnalysisQuery",
                 "#/$defs/camerasQuery",
                 "#/$defs/screenLayoutQuery",
                 "#/$defs/instancesQuery",
@@ -13302,7 +13336,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 35, "every advertised query kind is covered");
+        assert_eq!(available.len(), 36, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -15026,7 +15060,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 35);
+        assert_eq!(query_rows.len(), 36);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

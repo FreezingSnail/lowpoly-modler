@@ -12,7 +12,7 @@
  */
 
 import { decode as decodePng, encode as encodePng } from 'fast-png'
-import { effectiveTextureNormalMap, namedCameras } from '../editor/document'
+import { namedCameras } from '../editor/document'
 import type { ProjectDocument, Vec3 } from '../editor/document'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import {
@@ -37,6 +37,7 @@ import { createNodeWorldMatrix } from '../viewport/meshGeometry'
 import { Box3, Vector3 } from 'three'
 import type * as THREE from 'three'
 import { fitPerspectiveDistance, orbitCameraPosition } from '../scene/sceneMath'
+import { measureWorldSurface, roundSurfaceValue } from './worldSurfaceArea'
 
 /** Smallest accepted output dimension in pixels. */
 export const MIN_SCENE_RENDER_DIMENSION = 16
@@ -3461,11 +3462,6 @@ function resolveVisiblePixelTargets(
   return targetParts
 }
 
-function roundBaseline(value: number): number {
-  const rounded = Math.round(value * 1_000_000_000) / 1_000_000_000
-  return rounded === 0 ? 0 : rounded
-}
-
 function emptyBaselineCounts(): SceneBaselineCounts {
   return {
     partCount: 0,
@@ -3510,9 +3506,6 @@ export function collectBaselineMetrics(
   poseOverrides: PoseOverrideMap | undefined,
   targetIds: readonly string[],
 ): SceneBaselineMetrics {
-  const textureById = new Map(
-    document.textures.map((texture) => [texture.id, texture] as const),
-  )
   const measureParts = (
     parts: readonly ProjectDocument['parts'][number][],
     options: { scene: boolean },
@@ -3532,85 +3525,18 @@ export function collectBaselineMetrics(
       }
       counts.materialCount = materialIds.size
     }
-    let measuredArea = 0
-    let mappedArea = 0
-    let normalMappedArea = 0
-    let mappedFaceCount = 0
-    let paintableFaceCount = 0
-    let normalMappedFaceCount = 0
-    let faceCount = 0
-    for (const part of parts) {
-      counts.partCount += 1
-      counts.vertexCount += part.mesh.vertices.length
-      const vertexById = new Map(
-        part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
-      )
-      const matrix = createNodeWorldMatrix(part, document, poseOverrides)
-      const e = matrix.elements
-      const worldOf = (vertexId: string): Vec3 | null => {
-        const p = vertexById.get(vertexId)
-        if (p === undefined) return null
-        return {
-          x: e[0] * p.x + e[4] * p.y + e[8] * p.z + e[12],
-          y: e[1] * p.x + e[5] * p.y + e[9] * p.z + e[13],
-          z: e[2] * p.x + e[6] * p.y + e[10] * p.z + e[14],
-        }
-      }
-      for (const face of part.mesh.faces) {
-        faceCount += 1
-        counts.faceCount += 1
-        counts.triangleCount += Math.max(0, face.vertexIds.length - 2)
-        const texture = face.textureId === null
-          ? undefined
-          : textureById.get(face.textureId)
-        const paintable = texture !== undefined
-        if (paintable) {
-          paintableFaceCount += 1
-          counts.paintableFaceCount += 1
-        }
-        const mapped = paintable && face.uvs !== null
-        if (mapped) {
-          mappedFaceCount += 1
-          counts.mappedFaceCount += 1
-        }
-        const normalMapped =
-          mapped && texture !== undefined && effectiveTextureNormalMap(texture) !== null
-        if (normalMapped) {
-          normalMappedFaceCount += 1
-          counts.normalMappedFaceCount += 1
-        }
-        const points: Vec3[] = []
-        let complete = true
-        for (const vertexId of face.vertexIds) {
-          const world = worldOf(vertexId)
-          if (world === null) {
-            complete = false
-            break
-          }
-          points.push(world)
-        }
-        if (!complete || points.length < 3) continue
-        let faceArea = 0
-        for (let index = 1; index + 1 < points.length; index += 1) {
-          const a = points[0]
-          const b = points[index]
-          const c = points[index + 1]
-          const abx = b.x - a.x
-          const aby = b.y - a.y
-          const abz = b.z - a.z
-          const acx = c.x - a.x
-          const acy = c.y - a.y
-          const acz = c.z - a.z
-          const cx = aby * acz - abz * acy
-          const cy = abz * acx - abx * acz
-          const cz = abx * acy - aby * acx
-          faceArea += Math.hypot(cx, cy, cz) / 2
-        }
-        measuredArea += faceArea
-        if (mapped) mappedArea += faceArea
-        if (normalMapped) normalMappedArea += faceArea
-      }
-    }
+    const totals = measureWorldSurface(document, parts, poseOverrides)
+    counts.partCount = totals.partCount
+    counts.vertexCount = totals.vertexCount
+    counts.faceCount = totals.faceCount
+    counts.triangleCount = totals.triangleCount
+    counts.paintableFaceCount = totals.paintableFaceCount
+    counts.mappedFaceCount = totals.mappedFaceCount
+    counts.normalMappedFaceCount = totals.normalMappedFaceCount
+    const measuredArea = totals.measuredArea
+    const mappedArea = totals.mappedArea
+    const normalMappedArea = totals.normalMappedArea
+    const faceCount = totals.faceCount
     const unmeasuredReason =
       faceCount === 0
         ? parts.length === 0
@@ -3621,17 +3547,17 @@ export function collectBaselineMetrics(
           : null
     const surface: SceneBaselineSurface = {
       unit: 'square-meters',
-      measuredArea: roundBaseline(measuredArea),
-      mappedArea: roundBaseline(mappedArea),
+      measuredArea: roundSurfaceValue(measuredArea),
+      mappedArea: roundSurfaceValue(mappedArea),
       mappedAreaFraction:
-        measuredArea > 0 ? roundBaseline(mappedArea / measuredArea) : null,
-      normalMappedArea: roundBaseline(normalMappedArea),
+        measuredArea > 0 ? roundSurfaceValue(mappedArea / measuredArea) : null,
+      normalMappedArea: roundSurfaceValue(normalMappedArea),
       normalMappedAreaFraction:
-        measuredArea > 0 ? roundBaseline(normalMappedArea / measuredArea) : null,
+        measuredArea > 0 ? roundSurfaceValue(normalMappedArea / measuredArea) : null,
       faceCount,
-      mappedFaceCount,
-      paintableFaceCount,
-      normalMappedFaceCount,
+      mappedFaceCount: totals.mappedFaceCount,
+      paintableFaceCount: totals.paintableFaceCount,
+      normalMappedFaceCount: totals.normalMappedFaceCount,
       unmeasuredReason,
     }
     return { counts, surface }

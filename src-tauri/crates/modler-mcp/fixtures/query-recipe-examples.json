@@ -943,6 +943,119 @@
         }
       }
     },
+    "surface-analysis": {
+      "query": {
+        "kind": "surface-analysis",
+        "partId": "part-sign"
+      },
+      "result": {
+        "kind": "surface-analysis",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": "part-sign",
+          "includeDescendants": false
+        },
+        "units": {
+          "area": "square-meters",
+          "color": "sRGB-bytes"
+        },
+        "partCount": 1,
+        "faceCount": 1,
+        "sheetCount": 1,
+        "baseColors": {
+          "distinctCount": 1,
+          "returnedCount": 1,
+          "omittedCount": 0,
+          "omittedFaceCount": 0,
+          "top": [
+            {
+              "color": [235, 180, 60, 255],
+              "faceCount": 1,
+              "area": 1,
+              "partCount": 1
+            }
+          ]
+        },
+        "solidColors": {
+          "distinctCount": 0,
+          "returnedCount": 0,
+          "omittedCount": 0,
+          "omittedFaceCount": 0,
+          "top": []
+        },
+        "materials": {
+          "assignedFaceCount": 0,
+          "unassignedFaceCount": 1,
+          "danglingBindingFaceCount": 0,
+          "distinctBindingCount": 0,
+          "returnedCount": 0,
+          "omittedCount": 0,
+          "omittedFaceCount": 0,
+          "top": []
+        },
+        "appearance": {
+          "unlitFaceCount": 0,
+          "emissiveFaceCount": 0,
+          "transparentFaceCount": 0,
+          "twoSidedFaceCount": 1,
+          "alphaModeFaceCounts": {
+            "unspecified": 1,
+            "opaque": 0,
+            "mask": 0,
+            "blend": 0
+          }
+        },
+        "coverage": {
+          "unit": "square-meters",
+          "measuredArea": 1,
+          "faceCount": 1,
+          "measuredFaceCount": 1,
+          "unmeasuredFaceCount": 0,
+          "degenerateFaceCount": 0,
+          "unmeasuredReason": null,
+          "mapped": {
+            "faceCount": 1,
+            "paintableFaceCount": 1,
+            "area": 1,
+            "fraction": 1,
+            "denominator": 1
+          },
+          "normalMapped": {
+            "faceCount": 0,
+            "area": 0,
+            "fraction": 0,
+            "denominator": 1
+          },
+          "unmapped": {
+            "faceCount": 0,
+            "area": 0,
+            "solidFaceCount": 0,
+            "solidArea": 0,
+            "missingTextureFaceCount": 0,
+            "missingTextureArea": 0,
+            "unmappedPaintableFaceCount": 0,
+            "unmappedPaintableArea": 0
+          }
+        },
+        "sheets": [
+          {
+            "textureId": "texture-main",
+            "ownerPartId": "part-sign",
+            "width": 8,
+            "height": 8,
+            "kind": "legacy-slot",
+            "faceCount": 1,
+            "mappedFaceCount": 1,
+            "mappedArea": 1,
+            "normalMappedFaceCount": 0,
+            "normalMappedArea": 0,
+            "normalMap": null
+          }
+        ],
+        "nextCursor": null
+      }
+    },
     "cameras": {
       "query": { "kind": "cameras" },
       "result": {

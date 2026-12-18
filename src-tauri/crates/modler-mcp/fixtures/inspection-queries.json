@@ -957,6 +957,38 @@
       }
     },
     {
+      "name": "recipe-surface-analysis-example",
+      "query": {
+        "kind": "surface-analysis",
+        "partId": "part-sign"
+      }
+    },
+    {
+      "name": "recipe-surface-analysis-next-page",
+      "query": {
+        "kind": "surface-analysis",
+        "partId": "part-sign",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "surface-analysis-whole-scene",
+      "query": {
+        "kind": "surface-analysis"
+      }
+    },
+    {
+      "name": "surface-analysis-group-descendants",
+      "query": {
+        "kind": "surface-analysis",
+        "groupId": "group-building",
+        "includeDescendants": true
+      }
+    },
+    {
       "name": "motion-analysis-world-all-frames",
       "query": {
         "kind": "motion-analysis",
@@ -1960,6 +1992,40 @@
         "targetIds": ["part-sign"],
         "frameRange": { "start": 0, "end": 24, "step": 1 },
         "pairs": [{ "partIds": ["part-sign", "part-wall"], "nearGap": 0.1 }]
+      }
+    },
+    {
+      "name": "surface-analysis-both-scopes",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "surface-analysis",
+        "groupId": "group-building",
+        "partId": "part-sign"
+      }
+    },
+    {
+      "name": "surface-analysis-descendants-without-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "surface-analysis",
+        "includeDescendants": true
+      }
+    },
+    {
+      "name": "surface-analysis-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "surface-analysis",
+        "partId": "part-sign",
+        "fields": ["id"]
+      }
+    },
+    {
+      "name": "surface-analysis-cursor-offset-zero",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "surface-analysis",
+        "cursor": { "revision": 3, "offset": 0 }
       }
     }
   ]

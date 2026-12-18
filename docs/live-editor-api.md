@@ -70,6 +70,7 @@ objects are:
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'motion-analysis', clipId: string, targetIds: string[], relativeTo?: string, frameRange: { start: number, end: number, step: number } }
+{ kind: 'surface-analysis', groupId?: string, partId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
@@ -977,6 +978,92 @@ the measured prefix. Partial measurements never imply the remainder passed.
 
 The query is read-only: it never mutates the committed document, revision,
 selection, playhead, undo/redo history or dirty state.
+
+### surface-analysis
+
+```json
+{ "query": { "kind": "surface-analysis", "groupId": "nereid", "includeDescendants": true } }
+```
+
+Summarizes scoped paint, materials and normal-map coverage without extracting
+texture files. Scope uses the exact `parts`/`faces` conventions: omit
+`groupId` and `partId` for the whole scene, set `partId` for one part, or set
+`groupId` for direct-child parts (`"includeDescendants": true` folds in
+descendant subgroups and requires `groupId`). Both scope ids together,
+`includeDescendants` without `groupId`, unknown/blank ids and invalid cursors
+reject (`invalid-arguments`, `unknown-part`, `unknown-group`,
+`stale-revision`); out-of-range cursor offsets reject `invalid-arguments`.
+The result is
+`{ kind: 'surface-analysis', revision, scope, units, partCount, faceCount,
+sheetCount, baseColors, solidColors, materials, appearance, coverage, sheets,
+nextCursor }`.
+
+World-space area accounting is shared with render/review baselines
+(`src/scripting/worldSurfaceArea.ts`, factored from `sceneRender.ts`):
+faces are transformed through their composed node world matrix at the rest
+pose and summed as fan triangles. Mapped, normal-mapped and unmapped states
+keep distinct meanings: `paintable` requires a face `textureId` that resolves
+to a stored texture; mapped requires a paintable face with UVs; normal-mapped
+requires a mapped face whose texture has an effective normal layer (`enabled`
+and `strength > 0`). Geometry coplanarity in `surfaceEvidence.ts` stays a
+separate responsibility.
+
+- `baseColors` ranks stored `face.baseColor` RGBA values over every scoped
+  face by face count descending, then RGBA ascending, returning at most
+  `MAX_SURFACE_ANALYSIS_TOP_ROWS = 32` rows of `{ color, faceCount, area,
+  partCount }` with exact `distinctCount`, `returnedCount`, `omittedCount`
+  and `omittedFaceCount`.
+- `solidColors` uses the same bounded ranking over stored-solid faces
+  (`textureId === null`) with their resolved visible color after a named
+  material override, keeping stored base appearance distinct from visible
+  solid appearance.
+- `materials` separates assignment identity from color: `assignedFaceCount`,
+  `unassignedFaceCount`, `danglingBindingFaceCount`, `distinctBindingCount`
+  and a count-ranked, id-tie-broken top list of `{ materialId, name,
+  resolved, faceCount, solidFaceCount, mappedFaceCount, partCount, color }`
+  (same 32-row cap and omitted counts; dangling ids resolve `resolved: false`
+  with `name`/`color` null).
+- `appearance` reports resolved flags using the shared document resolvers:
+  `unlitFaceCount`, `emissiveFaceCount` (non-black resolved triple; strength
+  is not evaluated), `transparentFaceCount` (resolved `alphaMode` `MASK` or
+  `BLEND`, or unspecified legacy alpha below 255; explicit `OPAQUE` stays
+  opaque), `twoSidedFaceCount` (material `doubleSided` when explicit, else
+  face/legacy one-face rule) and `alphaModeFaceCounts` (`unspecified`,
+  `opaque`, `mask`, `blend`). Mapped texture alpha pixels are never read, so
+  transparency is a stored-attribute summary, not an image inspection.
+- `coverage` reports `unit: 'square-meters'`, `measuredArea`, `faceCount`,
+  `measuredFaceCount`, `unmeasuredFaceCount`, `degenerateFaceCount`,
+  `unmeasuredReason`, nested `mapped` (`faceCount`, `paintableFaceCount`,
+  `area`, `fraction`, `denominator`), nested `normalMapped` (`faceCount`,
+  `area`, `fraction`, `denominator`) and nested `unmapped` (`faceCount`,
+  `area`, plus `solidFaceCount`/`solidArea`, `missingTextureFaceCount`/
+  `missingTextureArea`, and `unmappedPaintableFaceCount`/
+  `unmappedPaintableArea`). `denominator` is the measured world area used for
+  the fraction; measured faces with non-positive world area count as
+  degenerate, while incomplete faces (missing vertices or fewer than three
+  corners) are excluded from the area denominator and counted as unmeasured.
+  Area fractions are `null` when no measurable area exists.
+- `sheets` pages unique referenced sheet rows sorted by `textureId`
+  ascending, at most 64 rows and `MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES =
+  4000` serialized UTF-8 bytes including array punctuation, always at least
+  one row. `sheetCount`, totals, rankings, bindings, appearance and coverage
+  are global across the scope on every page. Each row is `{ textureId,
+  ownerPartId, width, height, kind, faceCount, mappedFaceCount, mappedArea,
+  normalMappedFaceCount, normalMappedArea, normalMap }` where `normalMap` is
+  `null` or stored layer metadata `{ kind, enabled, strength, width, height,
+  effective }`. Shared sheets referenced by multiple scoped parts count once
+  (one row with summed face/area coverage). Reuse `nextCursor` verbatim with
+  the same scope; cursors are revision-pinned.
+
+No pixel arrays, PNG bytes, base64 or texture contents are read into or
+returned by the result; sheet digests and stored texel statistics are
+deferred to `lowpoly-modler-4m0.5` and can extend paged sheet rows without
+changing this contract. The query is read-only: it never mutates the
+committed document, revision, selection, playhead, undo/redo history or dirty
+state. Limits: rest-pose world areas only (no animation-scaled sampling),
+transparency/emissive flags reflect stored attributes rather than sampled
+texels, and unbounded distinct colors or materials are summarized by exact
+omitted counts rather than full lists.
 
 ### face-paint
 
