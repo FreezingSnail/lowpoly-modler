@@ -379,6 +379,29 @@ fn assert_session_new_forwarding(dir: &TestDir, specialist_path: &Path) {
     assert!(params.get("systemPrompt").is_none());
 }
 
+fn assert_assistant_guidance_on_every_prompt(dir: &TestDir) {
+    let guidance = include_str!("../src/acp/scene-instructions.md");
+    let lines = logged_lines(dir);
+    let prompts: Vec<_> = lines
+        .iter()
+        .filter(|entry| entry["event"] == "request" && entry["method"] == "session/prompt")
+        .collect();
+    assert!(!prompts.is_empty(), "session prompts were logged");
+    for prompt in prompts {
+        let content = prompt["params"]["prompt"]
+            .as_array()
+            .expect("prompt content array");
+        assert!(
+            content.iter().any(|block| {
+                block["type"] == "text"
+                    && block["text"] == guidance
+                    && block["annotations"]["audience"] == json!(["assistant"])
+            }),
+            "every specialist turn carries assistant-only scene guidance: {content:?}"
+        );
+    }
+}
+
 #[test]
 fn guided_motion_session_surfaces_bounded_status_and_never_grants_role_from_metadata() {
     let dir = TestDir::new("guided");
@@ -570,6 +593,7 @@ fn guided_motion_session_surfaces_bounded_status_and_never_grants_role_from_meta
         ))
     }));
     assert_eq!(harness.scene.agent_ticket_count(), 0);
+    assert_assistant_guidance_on_every_prompt(&dir);
     harness.manager.shutdown();
     harness.scene.shutdown();
 }
@@ -770,6 +794,7 @@ fn role_animation_session_applies_motion_fixture_and_rejects_permission_without_
         .expect("resume scene log");
     assert_eq!(resume_log["params"]["freshSummary"], true);
     assert_eq!(resume_log["params"]["revision"], 11);
+    assert_assistant_guidance_on_every_prompt(&dir);
 
     harness
         .manager
