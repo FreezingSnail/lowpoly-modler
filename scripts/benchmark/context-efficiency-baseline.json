@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "runnerVersion": "context-efficiency-c1-v1",
+  "protocolVersion": "2025-11-25",
+  "catalogProfile": "compact",
+  "sources": {
+    "garden": {
+      "label": "Garden",
+      "path": "example/hadal-garden/Hadal-Garden.lowpoly",
+      "bytes": 1186517,
+      "sha256": "ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d"
+    },
+    "colony": {
+      "label": "Colony",
+      "path": "docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly",
+      "bytes": 1230542,
+      "sha256": "729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028"
+    },
+    "abyss": {
+      "label": "Abyss",
+      "path": "example/nereid-abyss/Abyss.lowpoly",
+      "bytes": 716489,
+      "sha256": "628a36411d4ae4842b29255598e1d2bd87ed140396b9b18ebcdd5587eac60b5e"
+    },
+    "control": {
+      "label": "Small control",
+      "path": "test/desktop/fixtures/example-project.lowpoly",
+      "bytes": 4657,
+      "sha256": "e88e196c38428623b3f2380468c3bc8e21173e93fb39f1f9b6c5abb3941b1192"
+    }
+  },
+  "corpusProjectIds": ["garden", "colony", "abyss"],
+  "controlProjectId": "control",
+  "helper": {
+    "relativePath": "src-tauri/target/debug/modler-mcp",
+    "bytes": 22302248,
+    "sha256": "08d6dcd7bac4adb81c5a2eed19910acd277d6617a11e0becb1f831868b9a1bce",
+    "identity": {
+      "buildId": "a64b13163f3d4116",
+      "catalogFingerprint": "01c49a8bbb3301d2",
+      "catalogProfile": "compact",
+      "profile": "debug"
+    },
+    "server": {
+      "name": "lowpoly-modler",
+      "version": "0.1.0"
+    },
+    "toolList": {
+      "toolCount": 21,
+      "canonicalToolsBytes": 57391,
+      "canonicalToolsSha256": "8e46e9c2dff5f52f260eff15b53021ea43ee3c12463676d9ab257cc89dad860e",
+      "inspectSceneSchemaSha256": "cfb7ee20bc7a8b2807268e0c6e20622c668e8a9b19d15f9cef6eb12c4e7cc4d4"
+    }
+  },
+  "tokenizer": {
+    "name": "o200k_base",
+    "version": "o200k-bpe-v1",
+    "supportedVocabSha256": "d4f3aed4bede01e9379bb52edb9b4b54d13315eb8ff60fad510ece42c4c0038d",
+    "historicalScratchVocabSha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+  },
+  "historical": {
+    "reference": "docs/planning/2026-12-18-mcp-context-efficiency/research/replay.md",
+    "pages": 60,
+    "rows": 2445,
+    "jsonTokens": 70425,
+    "byQuery": {
+      "summary": { "pages": 5, "rows": 91, "jsonTokens": 4349 },
+      "parts": { "pages": 9, "rows": 366, "jsonTokens": 9871 },
+      "ids": { "pages": 8, "rows": 488, "jsonTokens": 5627 },
+      "names": { "pages": 8, "rows": 453, "jsonTokens": 8633 },
+      "transforms": { "pages": 9, "rows": 181, "jsonTokens": 15630 },
+      "faces": { "pages": 9, "rows": 366, "jsonTokens": 12036 },
+      "colors": { "pages": 9, "rows": 497, "jsonTokens": 14094 },
+      "single": { "pages": 3, "rows": 3, "jsonTokens": 185 }
+    },
+    "byProject": {
+      "garden": { "pages": 20, "rows": 953, "jsonTokens": 23246 },
+      "colony": { "pages": 22, "rows": 789, "jsonTokens": 27582 },
+      "abyss": { "pages": 18, "rows": 703, "jsonTokens": 19597 }
+    }
+  },
+  "repairs": [
+    {
+      "id": "lowpoly-modler-j0q",
+      "description": "Working-tree summary now emits projectName and generation and refreshed measured byte baselines. The historical 70,425-token table predates this repair, so summary token drift is expected and tracked separately from replay mechanics."
+    },
+    {
+      "id": "lowpoly-modler-xzvi.1",
+      "description": "4m0.12 added viewport-stats query metadata and rebuilt the debug helper. The debug binary changed bytes/sha256 (22317096/e2a5613621ae82fd41396a83fa87ae5554866588217832266e38f77218da2f79 -> 22302248/08d6dcd7bac4adb81c5a2eed19910acd277d6617a11e0becb1f831868b9a1bce) while buildId a64b13163f3d4116, catalogFingerprint 01c49a8bbb3301d2 and the 21-tool list stayed identical."
+    }
+  ],
+  "replayLimits": {
+    "maxPagesPerQuery": 3,
+    "queries": ["summary", "parts", "ids", "names", "transforms", "faces", "colors", "single"]
+  }
+}
