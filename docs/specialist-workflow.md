@@ -1339,7 +1339,13 @@ cargo test --manifest-path src-tauri/crates/modler-mcp/Cargo.toml
 npm run mcp:schema:check
 npm test -- src/scripting/sceneToolsSchema.test.ts src/scripting/editBatchSchemaGeneration.test.ts src/scripting/compactWorkflow.test.ts src/scripting/specialistGeometryKiosk.test.ts src/scripting/specialistSurfaceKiosk.test.ts src/scripting/specialistAnimationKiosk.test.ts src/scripting/specialistModeC.test.ts
 node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
+node scripts/benchmark/specialist-benchmark.mjs --validate-report scripts/benchmark/specialist-benchmark-live-report.json
 ```
+
+The matched live DeepSeek A/B/C evaluation and its recommendation live in
+[specialist-benchmark.md](specialist-benchmark.md#matched-live-deepseek-abc-evaluation-lowpoly-modler-ej214);
+its capture/orchestration script is
+`scripts/benchmark/specialist-benchmark-live.mjs`.
 
 Durable tests live in `src-tauri/crates/modler-mcp/src/specialist.rs`,
 `src-tauri/crates/modler-mcp/src/orchestrator.rs`,

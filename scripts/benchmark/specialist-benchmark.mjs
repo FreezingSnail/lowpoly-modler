@@ -674,6 +674,13 @@ function normalizeVisualFindings(rawFindings, { brief, stageIds, armDefinition: 
     }
     const independent = booleanField(finding.independent, 'finding independent')
     const summary = safeText(finding.summary, 'finding summary', { max: 300 })
+    let source = null
+    if (finding.source !== undefined && finding.source !== null) {
+      if (!['model', 'evaluator', 'host'].includes(finding.source)) {
+        fail('invalid finding source')
+      }
+      source = finding.source
+    }
     return {
       findingId,
       stageId,
@@ -686,6 +693,7 @@ function normalizeVisualFindings(rawFindings, { brief, stageIds, armDefinition: 
       status: finding.status,
       independent,
       summary,
+      ...(source === null ? {} : { source }),
     }
   })
   const occlusionCode = brief.deliberateOcclusion.code
@@ -818,6 +826,262 @@ function finalizeRenders(brief, rawRenders, finishRevision) {
     views: byView,
     items: normalized,
   }
+}
+
+const LIVE_CAPTURE_METHODS = [
+  'live-opencode-session',
+  'live-opencode-guided-session',
+  'live-opencode-isolated-contexts',
+]
+const LIVE_RUN_STATUSES = [
+  'completed',
+  'budget-exceeded',
+  'timeout',
+  'failed',
+  'partial',
+]
+const LIVE_UNSAFE_TEXT =
+  /(?:\/(?:Users|home|private|tmp|var)\/|\bBearer\s|(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9])/
+
+function assertNoUnsafeStrings(value, label) {
+  if (typeof value === 'string') {
+    if (LIVE_UNSAFE_TEXT.test(value)) fail(`invalid ${label}`)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) assertNoUnsafeStrings(entry, label)
+    return
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value)) {
+      assertNoUnsafeStrings(entry, `${label} ${key}`)
+    }
+  }
+}
+
+function normalizeLiveCapture(raw, { fixture, armId, sessionIds }) {
+  if (raw === undefined || raw === null) return null
+  if (fixture) fail('fixture cannot claim live capture')
+  const capture = assertObject(raw, 'live capture')
+  const provenance = safeText(capture.provenance, 'live capture provenance', { max: 80 })
+  if (provenance !== 'live-model-run') fail('invalid live capture provenance')
+  const method = safeText(capture.method, 'live capture method', { max: 80 })
+  if (!LIVE_CAPTURE_METHODS.includes(method)) fail('invalid live capture method')
+  if (armId === 'C' && method !== 'live-opencode-isolated-contexts') {
+    fail('isolated arm requires isolated live capture method')
+  }
+  if (armId !== 'C' && method === 'live-opencode-isolated-contexts') {
+    fail('single-context arm cannot claim isolated live capture')
+  }
+  if (!Array.isArray(capture.sessionIds) || capture.sessionIds.length === 0) {
+    fail('invalid live capture session ids')
+  }
+  const captureSessionIds = capture.sessionIds.map((entry) =>
+    stableId(entry, 'live capture session id'),
+  )
+  if (new Set(captureSessionIds).size !== captureSessionIds.length) {
+    fail('duplicate live capture session id')
+  }
+  const expected = new Set(sessionIds)
+  if (
+    captureSessionIds.length !== sessionIds.length ||
+    captureSessionIds.some((entry) => !expected.has(entry))
+  ) {
+    fail('live capture session mismatch')
+  }
+  const normalized = {
+    provenance,
+    method,
+    sessionIds: captureSessionIds,
+  }
+  if (capture.runIds !== undefined && capture.runIds !== null) {
+    if (!Array.isArray(capture.runIds) || capture.runIds.length === 0) {
+      fail('invalid live capture run ids')
+    }
+    normalized.runIds = capture.runIds.map((entry) => stableId(entry, 'live capture run id'))
+  }
+  if (capture.reportedRunIds !== undefined && capture.reportedRunIds !== null) {
+    if (!Array.isArray(capture.reportedRunIds)) fail('invalid reported run ids')
+    normalized.reportedRunIds = capture.reportedRunIds.map((entry) =>
+      stableId(entry, 'reported run id'),
+    )
+  }
+  if (capture.checkpointSessionIds !== undefined && capture.checkpointSessionIds !== null) {
+    if (!Array.isArray(capture.checkpointSessionIds)) fail('invalid checkpoint session ids')
+    normalized.checkpointSessionIds = capture.checkpointSessionIds.map((entry) =>
+      stableId(entry, 'checkpoint session id'),
+    )
+  }
+  if (capture.opencodeMode !== undefined && capture.opencodeMode !== null) {
+    normalized.opencodeMode = safeText(capture.opencodeMode, 'opencode mode', { max: 40 })
+  }
+  if (capture.realSessionCount !== undefined && capture.realSessionCount !== null) {
+    const count = requiredCount(capture.realSessionCount, 'real session count', { min: 1 })
+    if (count !== sessionIds.length) fail('real session count mismatch')
+    normalized.realSessionCount = count
+  }
+  if (capture.sequentialWriter !== undefined && capture.sequentialWriter !== null) {
+    normalized.sequentialWriter = booleanField(capture.sequentialWriter, 'sequential writer')
+  }
+  if (capture.capturedAt !== undefined && capture.capturedAt !== null) {
+    normalized.capturedAt = safeText(capture.capturedAt, 'live capture timestamp', { max: 80 })
+  }
+  assertNoUnsafeStrings(normalized, 'live capture')
+  return normalized
+}
+
+function normalizeCheckpointSessionIds(rawArm, liveCapture, { armId, normalizedSessions }) {
+  const raw = rawArm.checkpointSessionIds ?? liveCapture?.checkpointSessionIds ?? null
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) fail('invalid checkpoint session ids')
+  if (raw.length === 0) return []
+  if (armId !== 'C') fail('checkpoint sessions require isolated arm')
+  const ids = raw.map((entry) => stableId(entry, 'checkpoint session id'))
+  if (new Set(ids).size !== ids.length) fail('duplicate checkpoint session id')
+  const byId = new Map(normalizedSessions.map((session) => [session.sessionId, session]))
+  for (const id of ids) {
+    const session = byId.get(id)
+    if (!session) fail('unknown checkpoint session')
+    if (session.role !== 'reviewer' || !session.independent || !session.capabilities.readOnly) {
+      fail('checkpoint session must be an independent read-only reviewer')
+    }
+    if (session.contextKind !== 'fresh') fail('checkpoint session must be fresh')
+  }
+  return ids
+}
+
+function validateLiveEvaluationReport(live, report, brief) {
+  assertObject(live, 'live evaluation')
+  if (live.kind !== 'specialist-benchmark-live-evaluation') {
+    fail('invalid live evaluation kind')
+  }
+  if (live.schemaVersion !== 1) fail('invalid live evaluation schema')
+  if (live.evidenceProvenance !== 'live-model-run') {
+    fail('invalid live evaluation provenance')
+  }
+  if (live.synthetic === true || live.simulated === true) {
+    fail('live evaluation cannot be synthetic')
+  }
+  assertNoUnsafeStrings(live, 'live evaluation')
+  if (!Array.isArray(live.runs) || live.runs.length === 0) {
+    fail('invalid live evaluation runs')
+  }
+  if (!assertObject(live.sampleSize, 'live evaluation sample size')) {
+    fail('invalid live evaluation sample size')
+  }
+  const sample = live.sampleSize
+  if (!Array.isArray(sample.sequence) || sample.sequence.some((arm) => !ARM_BY_ID.has(arm))) {
+    fail('invalid live evaluation sequence')
+  }
+  requiredCount(sample.trials, 'live evaluation trials', { min: 1 })
+  requiredCount(sample.totalRuns, 'live evaluation total runs', { min: 1 })
+  if (sample.totalRuns !== live.runs.length) fail('live evaluation sample size mismatch')
+  const armsById = new Map(report.arms.map((arm) => [arm.armId, arm]))
+  const runIds = new Set()
+  const runsByArm = new Map()
+  for (const [index, rawRun] of live.runs.entries()) {
+    const run = assertObject(rawRun, `live run ${index}`)
+    const runId = stableId(run.runId, 'live run id')
+    if (runIds.has(runId)) fail('duplicate live run id')
+    runIds.add(runId)
+    const armId = armDefinition(run.armId).armId
+    const arm = armsById.get(armId)
+    if (!arm || arm.status !== 'available') fail('live run missing available arm')
+    runsByArm.set(armId, (runsByArm.get(armId) ?? 0) + 1)
+    requiredCount(run.replicate, 'live run replicate', { min: 1 })
+    if (!LIVE_RUN_STATUSES.includes(run.status)) fail('invalid live run status')
+    if (!liveRunsHasRun(arm, runId)) fail('live run missing from arm capture')
+    if (!Array.isArray(run.stageRequests)) fail('invalid live stage requests')
+    if (!Array.isArray(run.correctionRequests)) fail('invalid live correction requests')
+    const writes = assertObject(run.writes, 'live writes')
+    requiredCount(writes.attempted, 'live writes attempted')
+    requiredCount(writes.successful, 'live writes successful')
+    requiredCount(writes.failed, 'live writes failed')
+    requiredCount(writes.retries, 'live writes retries')
+    const visibility = assertObject(run.targetVisibility, 'live visibility')
+    if (!Array.isArray(visibility.checks)) fail('invalid live visibility checks')
+    if (!['measured', 'unavailable'].includes(visibility.status)) {
+      fail('invalid live visibility status')
+    }
+    const markings = assertObject(run.retainedMarkings, 'live retained markings')
+    booleanField(markings.preserved, 'live retained markings preserved')
+    const clip = assertObject(run.clipIntegrity, 'live clip integrity')
+    booleanField(clip.preserved, 'live clip integrity preserved')
+    const renders = assertObject(run.renders, 'live renders')
+    for (const target of brief.viewTargets) {
+      const ref = assertObject(renders[target.id], 'live render ref')
+      hexField(ref.sha256, 'live render sha', 64)
+    }
+    const latency = assertObject(run.latency, 'live latency')
+    requiredNumber(latency.wallMs, 'live latency wall ms')
+    const tokens = assertObject(run.tokens, 'live tokens')
+    if (!['measured', 'unavailable'].includes(tokens.status)) fail('invalid live token status')
+    if (run.costUsd !== null && run.costUsd !== undefined) {
+      requiredNumber(run.costUsd, 'live cost usd')
+    }
+    if (run.blindedScore !== null && run.blindedScore !== undefined) {
+      requiredNumber(run.blindedScore, 'live blinded score', { min: 0 })
+    }
+    assertNoUnsafeStrings(run, 'live run')
+  }
+  for (const arm of report.arms) {
+    if (arm.status === 'available' && (runsByArm.get(arm.armId) ?? 0) === 0) {
+      fail('live evaluation missing arm run')
+    }
+  }
+  const missing = []
+  if (live.missingTelemetry !== undefined) {
+    if (!Array.isArray(live.missingTelemetry)) fail('invalid live missing telemetry')
+    for (const entry of live.missingTelemetry) {
+      missing.push(safeText(entry, 'live missing telemetry', { max: 160 }))
+    }
+  }
+  for (const entry of missing) {
+    if (!report.missingTelemetry.includes(entry)) fail('live missing telemetry mismatch')
+  }
+  if (live.blindedEvaluation !== undefined && live.blindedEvaluation !== null) {
+    const blinded = assertObject(live.blindedEvaluation, 'live blinded evaluation')
+    if (blinded.schemaVersion !== undefined && blinded.schemaVersion !== 1) {
+      fail('invalid live blinded schema')
+    }
+    if (blinded.blinded !== true) fail('live blinded evaluation not blinded')
+    if (blinded.sawRunIdentity === true || blinded.sawBuildIdentity === true) {
+      fail('live blinded evaluation saw identity')
+    }
+    if (!['scored', 'partial', 'unavailable'].includes(blinded.status)) {
+      fail('invalid live blinded status')
+    }
+    const units = assertObject(blinded.units ?? {}, 'live blinded units')
+    for (const [unitId, unit] of Object.entries(units)) {
+      stableId(unitId, 'live blinded unit id')
+      assertObject(unit, 'live blinded unit')
+    }
+    if (live.unitMapping !== undefined && live.unitMapping !== null) {
+      const mapping = assertObject(live.unitMapping, 'live unit mapping')
+      for (const [runId, unitId] of Object.entries(mapping)) {
+        stableId(runId, 'live unit mapping run')
+        stableId(unitId, 'live unit mapping unit')
+      }
+    }
+    for (const run of live.runs) {
+      if (run.blindedUnitId) {
+        stableId(run.blindedUnitId, 'live run blinded unit')
+        const unit = units[run.blindedUnitId]
+        if (!unit) fail('live run blinded unit missing')
+        if (run.blindedScore !== null && run.blindedScore !== unit.score) {
+          fail('live blinded score mismatch')
+        }
+      }
+    }
+    assertNoUnsafeStrings(blinded, 'live blinded evaluation')
+  }
+  return live
+}
+
+function liveRunsHasRun(arm, runId) {
+  if (!arm.liveCapture) return false
+  const runIds = arm.liveCapture.reportedRunIds ?? arm.liveCapture.runIds ?? []
+  return runIds.includes(runId)
 }
 
 function armFromInput(rawArm, { fixture, brief, briefById: _unused, armIndex }) {
@@ -1050,6 +1314,16 @@ function armFromInput(rawArm, { fixture, brief, briefById: _unused, armIndex }) 
     }
   }
 
+  const liveCapture = normalizeLiveCapture(arm.liveCapture, {
+    fixture,
+    armId,
+    sessionIds: [...sessionIds],
+  })
+  const checkpointSessionIds = normalizeCheckpointSessionIds(arm, liveCapture, {
+    armId,
+    normalizedSessions,
+  })
+
   // Arm structural invariants for A/B/C.
   if (definition.armId === 'B' && normalizedSessions.length !== 1) {
     fail('staged single-context arm requires one session')
@@ -1123,6 +1397,7 @@ function armFromInput(rawArm, { fixture, brief, briefById: _unused, armIndex }) 
     }
   })
   const usedSessions = new Set(stages.map((stage) => stage.sessionId))
+  for (const id of checkpointSessionIds) usedSessions.add(id)
   for (const session of normalizedSessions) {
     if (!usedSessions.has(session.sessionId)) fail('session has no stage')
   }
@@ -1494,6 +1769,8 @@ function armFromInput(rawArm, { fixture, brief, briefById: _unused, armIndex }) 
     renders,
     finish,
     missingTelemetry: [...new Set(missingTelemetry)],
+    ...(liveCapture === null ? {} : { liveCapture }),
+    ...(checkpointSessionIds.length === 0 ? {} : { checkpointSessionIds }),
   }
 }
 
@@ -1601,8 +1878,27 @@ export function validateSpecialistReport(report, briefDoc) {
     if (!arm.usageAggregation?.duplicateEventsRejected) {
       fail('invalid event aggregation')
     }
+    if (!report.synthetic) {
+      if (!arm.liveCapture) fail('model run arm missing live capture provenance')
+      if (arm.liveCapture.provenance !== 'live-model-run') {
+        fail('invalid live capture provenance')
+      }
+    } else if (arm.liveCapture) {
+      fail('fixture cannot claim live capture')
+    }
     const sessionIds = new Set(arm.sessions.map((session) => session.sessionId))
     if (sessionIds.size !== arm.sessions.length) fail('duplicate report session')
+    if (Array.isArray(arm.checkpointSessionIds)) {
+      for (const id of arm.checkpointSessionIds) {
+        if (!sessionIds.has(id)) fail('checkpoint session missing')
+        const session = arm.sessions.find((entry) => entry.sessionId === id)
+        if (session.role !== 'reviewer' || !session.independent || !session.capabilities.readOnly) {
+          fail('checkpoint session must be an independent read-only reviewer')
+        }
+      }
+    } else if (arm.checkpointSessionIds !== undefined) {
+      fail('invalid checkpoint session ids')
+    }
     if (arm.usageAggregation.ownSessionsCounted !== arm.sessions.length) {
       fail('session aggregation mismatch')
     }
@@ -1652,6 +1948,16 @@ export function validateSpecialistReport(report, briefDoc) {
   if (new Set(report.missingTelemetry).size !== report.missingTelemetry.length) {
     fail('missing telemetry mismatch')
   }
+  if (report.liveEvaluation !== undefined && report.liveEvaluation !== null) {
+    if (report.synthetic) fail('fixture cannot include live evaluation')
+    validateLiveEvaluationReport(report.liveEvaluation, report, brief)
+  } else if (!report.synthetic) {
+    let hasAvailable = false
+    for (const arm of report.arms) {
+      if (arm.status === 'available') hasAvailable = true
+    }
+    if (hasAvailable) fail('model run missing live evaluation')
+  }
   return report
 }
 
@@ -1677,9 +1983,13 @@ export function buildSpecialistReport(input, { briefDoc } = {}) {
   }
   let fixtureId = null
   if (input.fixtureId !== undefined && input.fixtureId !== null) {
+    if (modelRun) fail('model run cannot include fixture id')
     fixtureId = safeText(input.fixtureId, 'fixture id', { max: 120 })
   } else if (fixture) {
     fail('missing fixture id')
+  }
+  if (fixture && input.liveEvaluation !== undefined && input.liveEvaluation !== null) {
+    fail('fixture cannot include live evaluation')
   }
   const note = optionalSafeText(input.note, 'specialist note', { max: 800 })
   const briefRef = input.brief
@@ -1727,6 +2037,11 @@ export function buildSpecialistReport(input, { briefDoc } = {}) {
   )
   const availableArms = arms.filter((arm) => arm.status === 'available')
   const unavailableArms = arms.filter((arm) => arm.status === 'unavailable')
+  if (modelRun) {
+    for (const arm of availableArms) {
+      if (!arm.liveCapture) fail('model run arm missing live capture provenance')
+    }
+  }
   const missingData = []
   if (fixture) missingData.push('real-model-runs:not-captured')
   else if (availableArms.length === 0) missingData.push('real-model-runs:not-captured')
@@ -1738,6 +2053,29 @@ export function buildSpecialistReport(input, { briefDoc } = {}) {
   }
   for (const arm of availableArms) {
     for (const entry of arm.missingTelemetry) missingData.push(entry)
+  }
+  let liveEvaluation = null
+  if (input.liveEvaluation !== undefined && input.liveEvaluation !== null) {
+    if (!modelRun) fail('live evaluation requires model run')
+    const live = assertObject(input.liveEvaluation, 'live evaluation input')
+    if (live.kind !== 'specialist-benchmark-live-evaluation') {
+      fail('invalid live evaluation kind')
+    }
+    if (live.schemaVersion !== 1) fail('invalid live evaluation schema')
+    if (live.evidenceProvenance !== 'live-model-run') {
+      fail('invalid live evaluation provenance')
+    }
+    if (live.synthetic === true || live.simulated === true) {
+      fail('live evaluation cannot be synthetic')
+    }
+    if (live.missingTelemetry !== undefined) {
+      if (!Array.isArray(live.missingTelemetry)) fail('invalid live missing telemetry')
+      for (const entry of live.missingTelemetry) {
+        const clean = safeText(entry, 'live missing telemetry', { max: 160 })
+        if (!missingData.includes(clean)) missingData.push(clean)
+      }
+    }
+    liveEvaluation = structuredClone(live)
   }
   const uniqueMissing = [...new Set(missingData)].sort((a, b) => a.localeCompare(b))
   let attemptedRealCalls
@@ -1846,6 +2184,7 @@ export function buildSpecialistReport(input, { briefDoc } = {}) {
         'Simulated fixture evidence is labelled and never presented as a live model result; no winner is claimed by recording alone.',
     },
     missingTelemetry: uniqueMissing,
+    ...(liveEvaluation === null ? {} : { liveEvaluation }),
   }
   return validateSpecialistReport(report, brief)
 }
@@ -2975,6 +3314,7 @@ export function parseArgs(argv) {
     modeC: null,
     run: null,
     dryRun: null,
+    validateReport: null,
     checkFixtures: false,
     out: null,
     help: false,
@@ -2997,7 +3337,13 @@ export function parseArgs(argv) {
       options.checkFixtures = true
       continue
     }
-    if (arg === '--run' || arg === '--dry-run' || arg === '--out' || arg === '--mode-c') {
+    if (
+      arg === '--run' ||
+      arg === '--dry-run' ||
+      arg === '--validate-report' ||
+      arg === '--out' ||
+      arg === '--mode-c'
+    ) {
       const value = argv[index + 1]
       index += 1
       if (typeof value !== 'string' || value.length === 0) {
@@ -3005,6 +3351,7 @@ export function parseArgs(argv) {
       }
       if (arg === '--run') options.run = value
       if (arg === '--dry-run') options.dryRun = value
+      if (arg === '--validate-report') options.validateReport = value
       if (arg === '--out') options.out = value
       if (arg === '--mode-c') options.modeC = value
       continue
@@ -3017,7 +3364,8 @@ export function parseArgs(argv) {
 const USAGE =
   'Usage: node scripts/benchmark/specialist-benchmark.mjs ' +
   '(--example | --example-mode-c | --run <input.json> | --mode-c <input.json> | ' +
-  '--dry-run <input.json> | --check-fixtures) [--out <report.json>]'
+  '--dry-run <input.json> | --validate-report <report.json> | --check-fixtures) ' +
+  '[--out <report.json>]'
 
 async function readJsonFile(path, failureMessage) {
   let text
@@ -3049,11 +3397,12 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
     options.run !== null,
     options.modeC !== null,
     options.dryRun !== null,
+    options.validateReport !== null,
     options.checkFixtures,
   ].filter(Boolean)
   if (modes.length !== 1) {
     throw new Error(
-      'choose exactly one of --example, --example-mode-c, --run, --mode-c, --dry-run or --check-fixtures',
+      'choose exactly one of --example, --example-mode-c, --run, --mode-c, --dry-run, --validate-report or --check-fixtures',
     )
   }
   const brief = loadSpecialistBrief()
@@ -3107,6 +3456,29 @@ export async function runMain(argv, io = { stdout: process.stdout }) {
       ].join('\n') + '\n',
     )
     if (!fixtureMatches || !unavailableMatches || !modeCMatches) return 1
+    return 0
+  }
+  if (options.validateReport !== null) {
+    const report = await readJsonFile(
+      options.validateReport,
+      'could not read specialist report file',
+    )
+    validateSpecialistReport(report, brief)
+    const lines = [
+      'validation: ok',
+      `report-kind: ${report.reportKind}`,
+      `synthetic: ${report.synthetic}`,
+      `simulated: ${report.simulated}`,
+      `evidence-status: ${report.evidenceStatus}`,
+      `arms-available: ${report.summary.armsAvailable}/${report.summary.armsTotal}`,
+    ]
+    if (report.liveEvaluation) {
+      lines.push(`live-runs: ${report.liveEvaluation.runs.length}`)
+      lines.push(
+        `live-sequence: ${report.liveEvaluation.sampleSize.sequence.join(',')}`,
+      )
+    }
+    io.stdout.write(`${lines.join('\n')}\n`)
     return 0
   }
   if (options.exampleModeC || options.modeC !== null) {

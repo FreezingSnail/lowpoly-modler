@@ -97,5 +97,56 @@
     "maxTokens": null,
     "maxRequestBytes": null,
     "note": "One disposable project per arm run with fixed views and bounded public calls; unknown token caps stay null."
+  },
+  "blindedRubric": {
+    "id": "deepseek-compact-blinded-rubric-v1",
+    "note": "Deterministic pixel rubric applied to unlabeled randomized render folders without model, build or run identity.",
+    "verdictScores": {
+      "pass": 1,
+      "partial": 0.5,
+      "fail": 0
+    },
+    "requiredViews": [
+      "front",
+      "three-quarter",
+      "side"
+    ],
+    "criteria": [
+      {
+        "id": "silhouette-framing",
+        "label": "Framing and non-empty silhouette",
+        "description": "Every fixed view has non-background subject coverage between the minimum and maximum fractions without touching the frame edge.",
+        "thresholds": {
+          "minCoverageFraction": 0.02,
+          "maxCoverageFraction": 0.75,
+          "edgeMarginPx": 1
+        }
+      },
+      {
+        "id": "paint-and-markings",
+        "label": "Panel paint and mapped markings visible",
+        "description": "Front and three-quarter renders show dark blue-grey panel pixels and lighter blue/contrast marking pixels.",
+        "thresholds": {
+          "minPanelPixelsPerView": 80,
+          "minMarkingPixelsPerView": 20
+        }
+      },
+      {
+        "id": "window-unoccluded",
+        "label": "Cyan window visible in fixed views",
+        "description": "Front and three-quarter renders show cyan window pixels after correction.",
+        "thresholds": {
+          "minCyanPixelsPerView": 30
+        }
+      },
+      {
+        "id": "feature-completeness",
+        "label": "Required color features present across views",
+        "description": "Across the three fixed renders, pixels classify into at least the required number of distinct feature families (cyan window, amber indicator, blue-grey panel, light marking, neutral structure).",
+        "thresholds": {
+          "minFeatureFamilies": 4
+        }
+      }
+    ]
   }
 }

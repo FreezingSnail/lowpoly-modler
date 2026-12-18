@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
@@ -796,6 +796,141 @@ describe('mode C isolated specialist orchestration fixture and report', () => {
     expect(() => validateModeCReport(fakeReal, BRIEF)).toThrowError(
       'mode C fixture cannot claim real calls',
     )
+  })
+})
+
+describe('specialist live model-run provenance and published live report', () => {
+  it('rejects fixtures relabelled as model runs and forged live provenance', () => {
+    const relabelled = structuredClone(FIXTURE)
+    relabelled.kind = SPECIALIST_BENCHMARK_KINDS.modelRun
+    relabelled.synthetic = false
+    delete relabelled.fixtureId
+    delete relabelled.source
+    expect(() => buildSpecialistReport(relabelled, { briefDoc: BRIEF })).toThrowError(
+      'model run arm missing live capture provenance',
+    )
+
+    const withFixtureId = structuredClone(relabelled)
+    withFixtureId.fixtureId = 'relabelled-fixture'
+    expect(() => buildSpecialistReport(withFixtureId, { briefDoc: BRIEF })).toThrowError(
+      'model run cannot include fixture id',
+    )
+
+    const forgedProvenance = structuredClone(relabelled)
+    forgedProvenance.arms[0].liveCapture = {
+      provenance: 'simulated-fixture',
+      method: 'live-opencode-session',
+      sessionIds: ['A-compact'],
+    }
+    expect(() => buildSpecialistReport(forgedProvenance, { briefDoc: BRIEF })).toThrowError(
+      'invalid live capture provenance',
+    )
+
+    const forgedMethod = structuredClone(relabelled)
+    forgedMethod.arms[0].liveCapture = {
+      provenance: 'live-model-run',
+      method: 'live-opencode-isolated-contexts',
+      sessionIds: ['A-compact'],
+    }
+    expect(() => buildSpecialistReport(forgedMethod, { briefDoc: BRIEF })).toThrowError(
+      'single-context arm cannot claim isolated live capture',
+    )
+
+    const fixtureCapture = structuredClone(FIXTURE)
+    fixtureCapture.arms[0].liveCapture = {
+      provenance: 'live-model-run',
+      method: 'live-opencode-session',
+      sessionIds: ['A-compact'],
+    }
+    expect(() => buildSpecialistReport(fixtureCapture, { briefDoc: BRIEF })).toThrowError(
+      'fixture cannot claim live capture',
+    )
+
+    const fixtureLive = structuredClone(FIXTURE)
+    fixtureLive.liveEvaluation = { kind: 'specialist-benchmark-live-evaluation' }
+    expect(() => buildSpecialistReport(fixtureLive, { briefDoc: BRIEF })).toThrowError(
+      'fixture cannot include live evaluation',
+    )
+
+    const syntheticLive = structuredClone(relabelled)
+    for (const arm of syntheticLive.arms) {
+      arm.liveCapture = {
+        provenance: 'live-model-run',
+        method:
+          arm.armId === 'C'
+            ? 'live-opencode-isolated-contexts'
+            : 'live-opencode-session',
+        sessionIds: arm.sessions.map((session) => session.sessionId),
+      }
+    }
+    syntheticLive.liveEvaluation = {
+      kind: 'specialist-benchmark-live-evaluation',
+      schemaVersion: 1,
+      evidenceProvenance: 'live-model-run',
+      synthetic: true,
+    }
+    expect(() => buildSpecialistReport(syntheticLive, { briefDoc: BRIEF })).toThrowError(
+      'live evaluation cannot be synthetic',
+    )
+  })
+
+  it('validates the published live A/B/C report against the model-run schema', () => {
+    const liveReportPath = fileURLToPath(
+      new URL('./specialist-benchmark-live-report.json', import.meta.url),
+    )
+    expect(existsSync(liveReportPath)).toBe(true)
+    const liveReport = JSON.parse(readFileSync(liveReportPath, 'utf8'))
+    expect(validateSpecialistReport(liveReport, BRIEF)).toEqual(liveReport)
+    expect(liveReport.reportKind).toBe('model-run')
+    expect(liveReport.synthetic).toBe(false)
+    expect(liveReport.simulated).toBe(false)
+    expect(liveReport.evidenceStatus).toBe('real-evidence')
+    expect(liveReport.evidence.provenance).toBe('live-model-run')
+    expect(liveReport.realModelCalls.attemptedRealCalls).toBeGreaterThanOrEqual(3)
+    expect(liveReport.liveEvaluation).toMatchObject({
+      kind: 'specialist-benchmark-live-evaluation',
+      evidenceProvenance: 'live-model-run',
+    })
+    expect(liveReport.liveEvaluation.sampleSize.totalRuns).toBe(
+      liveReport.liveEvaluation.runs.length,
+    )
+    expect(liveReport.liveEvaluation.sampleSize.runsPerArm).toBeGreaterThanOrEqual(1)
+    for (const arm of liveReport.arms) {
+      expect(arm.status).toBe('available')
+      expect(arm.liveCapture.provenance).toBe('live-model-run')
+      expect(arm.liveCapture.sessionIds.length).toBeGreaterThan(0)
+    }
+    expect(
+      liveReport.liveEvaluation.runs.filter((run) => run.armId === 'A'),
+    ).toHaveLength(liveReport.liveEvaluation.sampleSize.runsPerArm)
+    expect(
+      liveReport.liveEvaluation.runs.filter((run) => run.armId === 'B'),
+    ).toHaveLength(liveReport.liveEvaluation.sampleSize.runsPerArm)
+    expect(
+      liveReport.liveEvaluation.runs.filter((run) => run.armId === 'C'),
+    ).toHaveLength(liveReport.liveEvaluation.sampleSize.runsPerArm)
+    expect(liveReport.liveEvaluation.blindedEvaluation.blinded).toBe(true)
+    expect(liveReport.liveEvaluation.blindedEvaluation.sawRunIdentity).toBe(false)
+    expect(JSON.stringify(liveReport)).not.toMatch(
+      /\/(Users|home|private|tmp|var)\//,
+    )
+  })
+
+  it('validates a report via the CLI validator command', () => {
+    const reportPath = fileURLToPath(
+      new URL('./specialist-benchmark-live-report.json', import.meta.url),
+    )
+    if (!existsSync(reportPath)) return
+    const result = spawnSync(
+      process.execPath,
+      [SCRIPT, '--validate-report', reportPath],
+      { encoding: 'utf8' },
+    )
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(result.stdout).toContain('validation: ok')
+    expect(result.stdout).toContain('evidence-status: real-evidence')
+    expect(result.stdout).toContain('live-runs:')
   })
 })
 
