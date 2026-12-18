@@ -102,10 +102,24 @@ import {
 import type { ShapeFaceHit } from './shapePicking'
 import {
   canHoverShapeFace,
+  CoalescedFrameScheduler,
+  HoverPointerQueue,
+  pivotDisplayCacheKey,
   selectedCornersMovable,
   shapeOverlayVisibility,
+  type ViewportOverlayFlag,
 } from './shapeSelection'
-import { isPointOccluded } from './shapeVisibility'
+import {
+  CornerOcclusionCache,
+  cornerVisibilityCacheKey,
+  queryCornerOcclusion,
+  type PointOcclusionCounters,
+} from './shapeVisibility'
+import {
+  createViewportFrameReceipt,
+  type ViewportFrameReceipt,
+  type ViewportStatsObservation,
+} from './viewportFrameReceipt'
 import {
   animateControlsMode,
   animateControlsSpace,
@@ -188,6 +202,12 @@ export interface ViewportHandle {
    * effect remains the only document path (F05 split intact).
    */
   previewLighting: (presentation: ProjectPresentation | undefined) => void
+  /**
+   * Read-only live viewport observation for `viewport-stats`: the last
+   * completed render receipt (or null), renderer availability and WebGL
+   * context-loss state. Never forces a redraw or mutates scene state.
+   */
+  getViewportStats: () => ViewportStatsObservation | null
 }
 
 export interface ViewportProps {
@@ -405,6 +425,25 @@ export interface ViewportProps {
   onLightingPatch?: (patch: ProjectPresentationPatch) => void
   /** Session editing lock: hides/freezes the point gizmo when true. */
   pointLightGizmoDisabled?: boolean
+  /** Committed session revision recorded into completed-frame receipts. */
+  documentRevision?: number
+  /** Host project lifecycle generation recorded into receipts. */
+  projectGeneration?: number
+  /** Active animation clip sample shown by the viewport, or null. */
+  animationSample?: { clipId: string; frame: number } | null
+}
+
+interface PaintTraceEntry {
+  kind: 'start' | 'sample' | 'end' | 'cancel'
+  sequence: number
+  gestureId?: number
+  pointerId: number
+  clientX: number
+  clientY: number
+  sampled?: boolean
+  faceId?: string
+  x?: number
+  y?: number
 }
 
 interface DragState {
@@ -432,6 +471,8 @@ interface ViewportRuntime {
   cameraRig: ViewportCamera
   documentScene: DocumentScene
   requestRender: () => void
+  invalidateCamera: () => void
+  invalidateOccluders: () => void
   setSelection: (
     partIds: readonly string[],
     primaryPartId: string | null,
@@ -546,6 +587,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onLightingPatchRef = useRef(props.onLightingPatch)
   const pointLightGizmoDisabledRef = useRef(
     props.pointLightGizmoDisabled ?? false,
+  )
+  const documentRevisionRef = useRef(props.documentRevision ?? 0)
+  const projectGenerationRef = useRef(props.projectGeneration ?? 0)
+  const animationSampleRef = useRef<{
+    clipId: string
+    frame: number
+  } | null>(
+    props.animationSample === null || props.animationSample === undefined
+      ? null
+      : {
+          clipId: props.animationSample.clipId,
+          frame: props.animationSample.frame,
+        },
+  )
+  // Live renderer observation getter; set by the mount effect and cleared
+  // on dispose so the host reports unavailable when headless/unmounted.
+  const viewportStatsRef = useRef<(() => ViewportStatsObservation) | null>(
+    null,
   )
   const ditheredLightingRef = useRef(props.ditheredLighting)
   const continuousLightingRef = useRef(props.continuousLighting ?? false)
@@ -810,6 +869,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.pointLightGizmoDisabled])
 
   useEffect(() => {
+    documentRevisionRef.current = props.documentRevision ?? 0
+  }, [props.documentRevision])
+
+  useEffect(() => {
+    projectGenerationRef.current = props.projectGeneration ?? 0
+  }, [props.projectGeneration])
+
+  useEffect(() => {
+    const sample = props.animationSample ?? null
+    animationSampleRef.current =
+      sample === null
+        ? null
+        : { clipId: sample.clipId, frame: sample.frame }
+  }, [props.animationSample?.clipId, props.animationSample?.frame])
+
+  useEffect(() => {
     ditheredLightingRef.current = props.ditheredLighting
     runtimeRef.current?.setDitheredLighting(props.ditheredLighting)
   }, [props.ditheredLighting])
@@ -858,6 +933,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       editorRendererCreationOptions(props.antialias),
     )
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    // The frame receipt aggregates every pass submitted by the live viewport
+    // flush and resets explicitly once per rendered frame.
+    renderer.info.autoReset = false
     renderer.outputColorSpace = THREE.SRGBColorSpace
     applyClearColor(renderer, props.background)
     renderer.domElement.setAttribute('aria-label', '3D viewport')
@@ -913,21 +991,124 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const cameraRig = cameraRigRef.current
     cameraRig.setViewportSize(host.clientWidth, host.clientHeight)
 
+    const overlayStats = {
+      frameCount: 0,
+      scheduledFrames: 0,
+      cornerVisibilityEvaluations: 0,
+      cornerVisibilityCacheHits: 0,
+      cornerVisibilityRays: 0,
+      cornerVisibilityIntersections: 0,
+      pivotComputations: 0,
+      pivotCacheHits: 0,
+      pivotWrites: 0,
+      hoverPointersProcessed: 0,
+      hoverPointersDropped: 0,
+      shapeSceneRebuilds: 0,
+      overlayLayouts: 0,
+    }
+    let paintTrace: PaintTraceEntry[] = []
+    let paintTraceSeq = 0
+    const resetOverlayStats = (): void => {
+      for (const key of Object.keys(overlayStats) as Array<
+        keyof typeof overlayStats
+      >) {
+        overlayStats[key] = 0
+      }
+    }
+
+    let flushFrame: (flags: ReadonlySet<ViewportOverlayFlag>) => void = () =>
+      {}
+    const frameClock = {
+      request(callback: () => void): number {
+        overlayStats.scheduledFrames += 1
+        return window.requestAnimationFrame(() => callback())
+      },
+      cancel(handle: number): void {
+        window.cancelAnimationFrame(handle)
+      },
+    }
+    let disposed = false
+    const scheduler = new CoalescedFrameScheduler<ViewportOverlayFlag>(
+      frameClock,
+      (flags) => {
+        flushFrame(flags)
+      },
+    )
+    const requestRender = (): void => {
+      scheduler.invalidate('render')
+    }
+    const invalidateCamera = (): void => {
+      scheduler.invalidate('render', 'pivot', 'overlay')
+    }
+    const invalidatePivot = (): void => {
+      scheduler.invalidate('pivot')
+    }
+    let occluderVersion = 0
+    const invalidateOccluders = (): void => {
+      occluderVersion += 1
+      scheduler.invalidate('shapeScene', 'overlay')
+    }
+    const occlusionCache = new CornerOcclusionCache()
+    const hoverQueue = new HoverPointerQueue()
+
+    // Live frame receipt state (lowpoly-modler-4m0.12): immutable snapshots
+    // captured only after a completed renderer.render; query reads never
+    // force redraws or consult test globals.
+    let completedFrameCount = 0
+    let lastFrameReceipt: ViewportFrameReceipt | null = null
+    let webglContextLost = false
+    let webglContextRestoredCount = 0
+    const glContext = renderer.getContext()
+    const isWebglContextLost = (): boolean =>
+      webglContextLost
+      || (typeof glContext.isContextLost === 'function'
+        && glContext.isContextLost())
+    const onWebglContextLost = (event: Event): void => {
+      if (typeof event.preventDefault === 'function') {
+        event.preventDefault()
+      }
+      webglContextLost = true
+    }
+    const onWebglContextRestored = (): void => {
+      webglContextLost = false
+      webglContextRestoredCount += 1
+      // A restored context needs a fresh frame to publish real counts.
+      scheduler.invalidate('render', 'pivot', 'overlay', 'shapeScene')
+    }
+    renderer.domElement.addEventListener(
+      'webglcontextlost',
+      onWebglContextLost,
+    )
+    renderer.domElement.addEventListener(
+      'webglcontextrestored',
+      onWebglContextRestored,
+    )
+    viewportStatsRef.current = (): ViewportStatsObservation => ({
+      rendererAvailable: true,
+      receipt: lastFrameReceipt,
+      contextLost: isWebglContextLost(),
+      contextRestoredCount: webglContextRestoredCount,
+    })
+
     // l5j.1 evidence hook: read-only WebGL submission counts and camera pose
     // for the headless viewport-performance flow. Harmless in production.
-    ;(
-      window as typeof window & {
-        __lowpolyL5j1ViewportDebug?: {
-          rendererInfo: () => {
-            calls: number
-            triangles: number
-            lines: number
-            points: number
-          }
-          camera: () => ViewportCameraState | null
+    const debugTarget = window as typeof window & {
+      __lowpolyL5j1ViewportDebug?: {
+        rendererInfo: () => {
+          calls: number
+          triangles: number
+          lines: number
+          points: number
         }
+        camera: () => ViewportCameraState | null
+        overlayStats: () => typeof overlayStats
+        resetOverlayStats: () => void
+        paintTrace: () => PaintTraceEntry[]
+        resetPaintTrace: () => void
+        renderBatching: () => ReturnType<DocumentScene['renderBatchingReport']>
       }
-    ).__lowpolyL5j1ViewportDebug = {
+    }
+    const debugHook = {
       rendererInfo: () => ({
         calls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,
@@ -935,15 +1116,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         points: renderer.info.render.points,
       }),
       camera: () => cameraRig.getCameraState(),
+      overlayStats: () => ({ ...overlayStats }),
+      resetOverlayStats,
+      paintTrace: () => paintTrace.map((entry) => ({ ...entry })),
+      resetPaintTrace: () => {
+        paintTrace = []
+        paintTraceSeq = 0
+      },
+      renderBatching: () => documentScene.renderBatchingReport(),
     }
+    debugTarget.__lowpolyL5j1ViewportDebug = debugHook
 
     const notifyCameraView = (): void => {
       onCameraViewChangeRef.current?.(cameraRig.view)
-    }
-
-    let dirty = true
-    const requestRender = (): void => {
-      dirty = true
     }
 
     let selection: THREE.Group | null = null
@@ -1280,6 +1465,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const onPointDraggingChanged = (event: { value: unknown }): void => {
       if (Boolean(event.value)) {
+        clearShapeHover()
         // Freeze model actions: the point drag owns the canvas now.
         transformControls.detach()
         const selectedId = resolveSelectedPointLightId(
@@ -1518,6 +1704,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const syncTransform = (): void => {
+      invalidatePivot()
       syncPivotMarker()
 
       // L04: a selected point owns translation (separately from model
@@ -1755,6 +1942,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       transformProxy.updateMatrixWorld(true)
+      invalidatePivot()
 
       if (pivotEditActive && pivotDragBaseline !== null) {
         const target = new THREE.Vector3().setFromMatrixPosition(
@@ -1836,7 +2024,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const onTransformDraggingChanged = (event: {
       value: unknown
     }): void => {
+      invalidatePivot()
       if (Boolean(event.value)) {
+        clearShapeHover()
         if (pivotEditActive && attachedNodeId !== null) {
           const node = findNode(documentRef.current, attachedNodeId)
           pivotDragBaseline =
@@ -1944,41 +2134,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       cameraRig.setViewportSize(width, height)
       documentScene.setVertexSnapAspect(width / height)
       syncLightingFrame()
-      requestRender()
+      invalidateCamera()
     }
 
     const resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(host)
     resize()
 
-    let rafHandle = 0
-    let syncShapeOverlay: () => void = () => {}
-    const animate = (): void => {
-      if (dirty) {
-        syncLightingFrame()
-        renderer.render(scene, cameraRig.camera)
-        dirty = false
+    // DPR changes can keep CSS dimensions fixed; watch both the host box and
+    // the media query so pixel ratio changes recreate the drawing buffer and
+    // refresh overlay layout/occlusion on the next frame.
+    let dprQuery: MediaQueryList | null = null
+    const onDprChange = (): void => {
+      dprQuery?.removeEventListener('change', onDprChange)
+      if (typeof window.matchMedia === 'function') {
+        dprQuery = window.matchMedia(
+          `(resolution: ${window.devicePixelRatio}dppx)`,
+        )
+        dprQuery.addEventListener('change', onDprChange)
       }
-      if (attachedNodeId !== null) {
-        const projected = transformProxy.position
-          .clone()
-          .project(cameraRig.camera)
-        host.dataset.transformPivot = `${(
-          (projected.x * 0.5 + 0.5) *
-          host.clientWidth
-        ).toFixed(1)},${(
-          (-projected.y * 0.5 + 0.5) *
-          host.clientHeight
-        ).toFixed(1)}`
-      } else if (host.dataset.transformPivot !== '') {
-        host.dataset.transformPivot = ''
-      }
-      if (modeRef.current === 'shape') {
-        syncShapeOverlay()
-      }
-      rafHandle = window.requestAnimationFrame(animate)
+      resize()
     }
-    rafHandle = window.requestAnimationFrame(animate)
+    if (typeof window.matchMedia === 'function') {
+      dprQuery = window.matchMedia(
+        `(resolution: ${window.devicePixelRatio}dppx)`,
+      )
+      dprQuery.addEventListener('change', onDprChange)
+    }
+    window.addEventListener('resize', resize)
 
     const raycaster = new THREE.Raycaster()
     const pickPartAt = (clientX: number, clientY: number): string | null => {
@@ -2179,6 +2362,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const cornerElements = new Map<string, HTMLButtonElement>()
     const handleElements = new Map<string, HTMLElement>()
+    const activeHandleCleanups = new Set<() => void>()
 
     const clearElementMap = (
       elements: Map<string, HTMLElement>,
@@ -2231,6 +2415,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     ): void => {
       event.preventDefault()
       event.stopPropagation()
+      clearShapeHover()
 
       const pointerId = event.pointerId
       const startX = event.clientX
@@ -2251,6 +2436,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         finished = true
+        activeHandleCleanups.delete(cleanup)
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
         window.removeEventListener('pointercancel', onCancel)
@@ -2318,6 +2504,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         onShapeDragCancelRef.current?.(gestureId)
       }
 
+      activeHandleCleanups.add(cleanup)
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
       window.addEventListener('pointercancel', onCancel)
@@ -2515,7 +2702,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
     }
 
-    const syncShapeScene = (): void => {
+    const applyShapeSceneNow = (): boolean => {
       const partId = selectedPartIdRef.current
       const faceIds = selectedFaceIdsRef.current
       const mode = modeRef.current
@@ -2532,17 +2719,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const bevelPreviewKey = bevelPreview === null
         ? ''
         : `${bevelPreview.partId}|${bevelPreview.rails.flat().map((position) => `${position.x},${position.y},${position.z}`).join('|')}|${bevelPreview.arcs.flat().map((position) => `${position.x},${position.y},${position.z}`).join('|')}`
-      const key = `${mode}|${pointEditingRef.current}|${partId ?? ''}|${faceIds.join(',')}|${highlightedFace?.partId ?? ''}|${highlightedFace?.faceId ?? ''}|${cutPreviewKey}|${bevelPreviewKey}`
+      const key = `${mode}|${pointEditingRef.current}|${partId ?? ''}|${faceIds.join(',')}|${highlightedFace?.partId ?? ''}|${highlightedFace?.faceId ?? ''}|${cutPreviewKey}|${bevelPreviewKey}|w${occluderVersion}`
       if (key === shapeSceneKey && documentRef.current === shapeSceneDocument) {
-        return
+        return false
       }
       shapeSceneKey = key
       shapeSceneDocument = documentRef.current
       clearShapeScene()
 
       if (mode !== 'shape' && mode !== 'paint') {
-        requestRender()
-        return
+        return true
       }
 
       const selected = new Set(faceIds)
@@ -2643,10 +2829,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         )
       }
 
-      requestRender()
+      return true
     }
 
-    syncShapeOverlay = (): void => {
+    const syncShapeScene = (): void => {
+      scheduler.invalidate('shapeScene')
+    }
+    const syncShapeOverlay = (): void => {
+      scheduler.invalidate('overlay')
+    }
+
+    const applyShapeOverlayNow = (): void => {
+      overlayStats.overlayLayouts += 1
       const selectedPartId = selectedPartIdRef.current
       const selectedEditable =
         selectedPartId !== null &&
@@ -2666,6 +2860,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         (candidate) => candidate.id === partId,
       )
       if (part === undefined) {
+        clearElementMap(cornerElements, new Set())
+        clearElementMap(handleElements, new Set())
         return
       }
 
@@ -2673,6 +2869,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       const partObject = documentScene.getPartObject(partId)
       if (partObject === undefined) {
+        clearElementMap(cornerElements, new Set())
+        clearElementMap(handleElements, new Set())
         return
       }
       partObject.object.updateMatrixWorld(true)
@@ -2694,27 +2892,60 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       if (visibility.cornerTargets) {
         const rect = renderer.domElement.getBoundingClientRect()
-        const occlusionViewport = {
+        const camera = cameraRig.camera
+        // Every visual input that can change corner occlusion is in the key:
+        // selected part, occluder/document/pose generation, mode, CSS size +
+        // DPR, and camera view/projection matrices. Selection styling is not.
+        const cacheKey = cornerVisibilityCacheKey({
+          partId,
+          occluderVersion,
+          pointEditing: pointEditingRef.current,
           viewportWidth: rect.width,
           viewportHeight: rect.height,
+          pixelRatio: renderer.getPixelRatio(),
+          cameraViewMatrix: camera.matrixWorldInverse.elements,
+          cameraProjectionMatrix: camera.projectionMatrix.elements,
+        })
+        const cached = occlusionCache.get(cacheKey)
+        let occlusionResults: ReadonlyMap<string, boolean>
+        if (cached !== null) {
+          overlayStats.cornerVisibilityCacheHits += 1
+          occlusionResults = cached
+        } else {
+          overlayStats.cornerVisibilityEvaluations += 1
+          // Keep every part's world matrix current before the occlusion rays run.
+          documentScene.root.updateMatrixWorld(true)
+          const counters: PointOcclusionCounters = {
+            samples: 0,
+            intersections: 0,
+          }
+          occlusionResults = queryCornerOcclusion({
+            vertexIds: part.mesh.vertices.map((vertex) => vertex.id),
+            worldOf: (vertexId) => {
+              const position = positions.get(vertexId)
+              return position === undefined
+                ? new THREE.Vector3()
+                : toWorld(position)
+            },
+            isVisible: (_vertexId, world) => projectWorld(world).visible,
+            camera,
+            raycaster,
+            objects: documentScene.root.children,
+            viewportWidth: rect.width,
+            viewportHeight: rect.height,
+            counters,
+          })
+          overlayStats.cornerVisibilityRays += counters.samples
+          overlayStats.cornerVisibilityIntersections += counters.intersections
+          occlusionCache.set(cacheKey, occlusionResults)
         }
-        // Keep every part's world matrix current before the occlusion rays run.
-        documentScene.root.updateMatrixWorld(true)
 
         for (const vertex of part.mesh.vertices) {
           cornerKeys.add(vertex.id)
           const element = ensureCornerElement(vertex.id)
           const world = toWorld(vertex.position)
           const screen = projectWorld(world)
-          const occluded =
-            screen.visible &&
-            isPointOccluded(
-              world,
-              cameraRig.camera,
-              raycaster,
-              documentScene.root.children,
-              occlusionViewport,
-            )
+          const occluded = occlusionResults.get(vertex.id) ?? false
           if (occluded) {
             occludedCornerIds.add(vertex.id)
           }
@@ -2977,7 +3208,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (step.panDeltaX !== 0 || step.panDeltaY !== 0) {
         cameraRig.pan(step.panDeltaX, step.panDeltaY)
       }
-      requestRender()
+      invalidateCamera()
     }
 
     const onPinchEnd = (event: PointerEvent): void => {
@@ -2992,22 +3223,28 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const setHoveredShapeFace = (
       next: { partId: string; faceId: string } | null,
-    ): void => {
+    ): boolean => {
       if (
         hoveredShapeFace?.partId === next?.partId &&
         hoveredShapeFace?.faceId === next?.faceId
       ) {
-        return
+        return false
       }
       hoveredShapeFace = next
       host.dataset.hoveredPartId = next?.partId ?? ''
       host.dataset.hoveredFaceId = next?.faceId ?? ''
       onHoverFaceRef.current?.(next)
-      syncShapeScene()
+      return true
     }
 
     const clearShapeHover = (): void => {
-      setHoveredShapeFace(null)
+      if (hoverQueue.hasPending) {
+        overlayStats.hoverPointersDropped += 1
+      }
+      hoverQueue.clear()
+      if (setHoveredShapeFace(null)) {
+        scheduler.invalidate('shapeScene')
+      }
     }
 
     const pickMappedFaceAt = (
@@ -3027,6 +3264,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return face !== undefined && face.textureId !== null ? hit : null
     }
 
+    const queueHoverPointer = (clientX: number, clientY: number): void => {
+      if (hoverQueue.queue({ clientX, clientY })) {
+        overlayStats.hoverPointersDropped += 1
+      }
+      scheduler.invalidate('hover')
+    }
+
     const onHoverPointerMove = (event: PointerEvent): void => {
       if (pointControls.dragging) {
         clearShapeHover()
@@ -3035,9 +3279,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (modeRef.current === 'paint') {
         const blocked =
           drag !== null || transformControls.dragging || pointControls.dragging
-        setHoveredShapeFace(
-          blocked ? null : pickMappedFaceAt(event.clientX, event.clientY),
-        )
+        if (blocked) {
+          clearShapeHover()
+          return
+        }
+        queueHoverPointer(event.clientX, event.clientY)
         return
       }
 
@@ -3055,7 +3301,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
-      setHoveredShapeFace(pickShapeFaceAt(event.clientX, event.clientY))
+      queueHoverPointer(event.clientX, event.clientY)
     }
 
     const onHoverPointerLeave = (): void => {
@@ -3075,6 +3321,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (drag.mode === 'paint') {
         event.preventDefault()
         const sample = paintSampleAt(event.clientX, event.clientY)
+        paintTrace.push({
+          kind: 'sample',
+          sequence: paintTraceSeq++,
+          gestureId: drag.gestureId,
+          pointerId: event.pointerId,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          sampled: sample !== null,
+          ...(sample === null
+            ? {}
+            : { faceId: sample.faceId, x: sample.x, y: sample.y }),
+        })
         if (sample !== null) {
           onPaintSampleRef.current?.(sample, drag.gestureId)
         }
@@ -3104,10 +3362,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (drag.mode === 'orbit') {
         cameraRig.orbit(deltaX, deltaY)
         notifyCameraView()
-        requestRender()
+        invalidateCamera()
       } else if (drag.mode === 'pan') {
         cameraRig.pan(deltaX, deltaY)
-        requestRender()
+        invalidateCamera()
       }
     }
 
@@ -3120,6 +3378,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       endDrag()
 
       if (finished.mode === 'paint') {
+        paintTrace.push({
+          kind: 'end',
+          sequence: paintTraceSeq++,
+          gestureId: finished.gestureId,
+          pointerId: event.pointerId,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        })
         onPaintEndRef.current?.(finished.gestureId)
         return
       }
@@ -3186,6 +3452,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const finished = drag
       endDrag()
       if (finished.mode === 'paint') {
+        paintTrace.push({
+          kind: 'cancel',
+          sequence: paintTraceSeq++,
+          gestureId: finished.gestureId,
+          pointerId: event.pointerId,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        })
         onPaintCancelRef.current?.(finished.gestureId)
       }
     }
@@ -3351,7 +3625,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
         renderer.domElement.style.cursor = 'crosshair'
-        drag.gestureId = onPaintStartRef.current?.(paintSample) ?? undefined
+        const gestureId = onPaintStartRef.current?.(paintSample) ?? undefined
+        drag.gestureId = gestureId
+        paintTrace.push({
+          kind: 'start',
+          sequence: paintTraceSeq++,
+          gestureId,
+          pointerId: event.pointerId,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          faceId: paintSample.faceId,
+          x: paintSample.x,
+          y: paintSample.y,
+        })
       } else if (mode === 'orbit' || mode === 'pan') {
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
@@ -3382,7 +3668,152 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const scale =
         event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
       cameraRig.zoom(event.deltaY * scale)
-      requestRender()
+      invalidateCamera()
+    }
+
+    let lastPivotKey: string | null = null
+    const updateTransformPivotNow = (): void => {
+      if (attachedNodeId === null) {
+        if (lastPivotKey === null) {
+          return
+        }
+        lastPivotKey = null
+        if (host.dataset.transformPivot !== '') {
+          host.dataset.transformPivot = ''
+          overlayStats.pivotWrites += 1
+        }
+        return
+      }
+      const camera = cameraRig.camera
+      const key = pivotDisplayCacheKey({
+        nodeId: attachedNodeId,
+        viewportWidth: host.clientWidth,
+        viewportHeight: host.clientHeight,
+        proxyWorldPosition: {
+          x: transformProxy.position.x,
+          y: transformProxy.position.y,
+          z: transformProxy.position.z,
+        },
+        cameraViewMatrix: camera.matrixWorldInverse.elements,
+        cameraProjectionMatrix: camera.projectionMatrix.elements,
+      })
+      if (key === lastPivotKey) {
+        overlayStats.pivotCacheHits += 1
+        return
+      }
+      lastPivotKey = key
+      overlayStats.pivotComputations += 1
+      const projected = transformProxy.position
+        .clone()
+        .project(camera)
+      const next = `${(
+        (projected.x * 0.5 + 0.5) *
+        host.clientWidth
+      ).toFixed(1)},${(
+        (-projected.y * 0.5 + 0.5) *
+        host.clientHeight
+      ).toFixed(1)}`
+      if (host.dataset.transformPivot !== next) {
+        host.dataset.transformPivot = next
+        overlayStats.pivotWrites += 1
+      }
+    }
+
+    flushFrame = (flags): void => {
+      if (disposed) {
+        return
+      }
+      overlayStats.frameCount += 1
+      let renderDirty = flags.has('render')
+      let shapeSceneDirty = flags.has('shapeScene')
+      if (flags.has('hover')) {
+        const pending = hoverQueue.take()
+        if (pending !== null) {
+          overlayStats.hoverPointersProcessed += 1
+          const blocked =
+            drag !== null ||
+            transformControls.dragging ||
+            pointControls.dragging
+          let next: ShapeFaceHit | null = null
+          if (modeRef.current === 'paint') {
+            if (!blocked) {
+              next = pickMappedFaceAt(pending.clientX, pending.clientY)
+            }
+          } else if (
+            canHoverShapeFace({
+              shapeMode: modeRef.current === 'shape',
+              pointEditing: pointEditingRef.current,
+              dragging: blocked,
+            })
+          ) {
+            next = pickShapeFaceAt(pending.clientX, pending.clientY)
+          }
+          if (setHoveredShapeFace(next)) {
+            shapeSceneDirty = true
+          }
+        }
+      }
+      if (disposed) {
+        return
+      }
+      if (shapeSceneDirty) {
+        if (applyShapeSceneNow()) {
+          renderDirty = true
+          overlayStats.shapeSceneRebuilds += 1
+        }
+      }
+      if (flags.has('overlay')) {
+        applyShapeOverlayNow()
+      }
+      if (flags.has('pivot')) {
+        updateTransformPivotNow()
+      }
+      if (renderDirty && !disposed) {
+        syncLightingFrame()
+        if (!isWebglContextLost()) {
+          renderer.info.reset()
+          renderer.render(scene, cameraRig.camera)
+          const renderedPasses = 1
+          completedFrameCount += 1
+          try {
+            const animationSample = animationSampleRef.current
+            lastFrameReceipt = createViewportFrameReceipt({
+              frame: completedFrameCount,
+              timestamp: Date.now(),
+              revision: documentRevisionRef.current,
+              generation: projectGenerationRef.current,
+              viewport: {
+                cssWidth: host.clientWidth,
+                cssHeight: host.clientHeight,
+                pixelRatio: renderer.getPixelRatio(),
+                bufferWidth: renderer.domElement.width,
+                bufferHeight: renderer.domElement.height,
+              },
+              camera: {
+                view: cameraRig.view,
+                pose: cameraRig.getCameraState(),
+              },
+              animation:
+                animationSample === null
+                  ? null
+                  : {
+                      clipId: animationSample.clipId,
+                      frame: animationSample.frame,
+                    },
+              pass: { passes: renderedPasses },
+              counters: {
+                calls: renderer.info.render.calls,
+                triangles: renderer.info.render.triangles,
+                lines: renderer.info.render.lines,
+                points: renderer.info.render.points,
+              },
+            })
+          } catch {
+            // Keep the previous immutable receipt when capture fails; the
+            // query reports stale/transient instead of invented numbers.
+          }
+        }
+      }
     }
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
@@ -3398,6 +3829,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       cameraRig,
       documentScene,
       requestRender,
+      invalidateCamera,
+      invalidateOccluders,
       setSelection,
       setIntersectionHighlight,
       syncTransform,
@@ -3428,11 +3861,37 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
     }
 
+    // Initial frame is intentionally lazy too: mount effects mark the exact
+    // slices they need, and any invalidation raised from here coalesces into
+    // one scheduled frame.
+    scheduler.invalidate('render', 'pivot', 'overlay', 'shapeScene')
+
     return () => {
+      disposed = true
       endPinch()
       endDrag()
+      for (const cleanup of [...activeHandleCleanups]) cleanup()
+      activeHandleCleanups.clear()
       resizeObserver.disconnect()
-      window.cancelAnimationFrame(rafHandle)
+      window.removeEventListener('resize', resize)
+      dprQuery?.removeEventListener('change', onDprChange)
+      dprQuery = null
+      scheduler.dispose()
+      flushFrame = () => {}
+      viewportStatsRef.current = null
+      renderer.domElement.removeEventListener(
+        'webglcontextlost',
+        onWebglContextLost,
+      )
+      renderer.domElement.removeEventListener(
+        'webglcontextrestored',
+        onWebglContextRestored,
+      )
+      occlusionCache.clear()
+      hoverQueue.clear()
+      if (debugTarget.__lowpolyL5j1ViewportDebug === debugHook) {
+        delete debugTarget.__lowpolyL5j1ViewportDebug
+      }
 
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
       renderer.domElement.removeEventListener(
@@ -3535,6 +3994,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       antialiasKey,
     }
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
+    runtime.invalidateOccluders()
+    runtime.invalidateCamera()
     documentSyncCountRef.current += 1
     if (hostRef.current !== null) {
       hostRef.current.dataset.renderedPartCount = String(
@@ -3581,6 +4042,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.documentScene.applyPose(props.document, poseOverrides)
     poseSyncCountRef.current += 1
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
+    runtime.invalidateOccluders()
+    runtime.invalidateCamera()
     if (hostRef.current !== null) {
       hostRef.current.dataset.poseSyncCount = String(
         poseSyncCountRef.current,
@@ -3688,6 +4151,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [
     props.document,
     props.hiddenPartIds,
+    props.lockedPartIds,
     props.mode,
     props.pointEditing,
     props.selectedPartId,
@@ -3725,7 +4189,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         runtime.cameraRig.setNamedView(view)
         onCameraViewChangeRef.current?.(runtime.cameraRig.view)
-        runtime.requestRender()
+        runtime.invalidateCamera()
       },
       setPerspectiveView(): void {
         const runtime = runtimeRef.current
@@ -3734,7 +4198,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         runtime.cameraRig.setPerspective()
         onCameraViewChangeRef.current?.(runtime.cameraRig.view)
-        runtime.requestRender()
+        runtime.invalidateCamera()
       },
       frameSelection(): void {
         const runtime = runtimeRef.current
@@ -3767,7 +4231,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
 
         runtime.cameraRig.frame(box)
-        runtime.requestRender()
+        runtime.invalidateCamera()
       },
       framePartIds(partIds: readonly string[]): void {
         const runtime = runtimeRef.current
@@ -3784,7 +4248,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
 
         runtime.cameraRig.frame(box)
-        runtime.requestRender()
+        runtime.invalidateCamera()
       },
       frameScene(): void {
         const runtime = runtimeRef.current
@@ -3796,7 +4260,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         runtime.cameraRig.frame(box)
-        runtime.requestRender()
+        runtime.invalidateCamera()
       },
       getCaptureCamera(): {
         headingDegrees: number
@@ -3864,7 +4328,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         runtime.cameraRig.setCameraState(state)
         onCameraViewChangeRef.current?.(runtime.cameraRig.view)
-        runtime.requestRender()
+        runtime.invalidateCamera()
       },
       previewLighting(
         presentation: ProjectPresentation | undefined,
@@ -3884,6 +4348,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           )
         }
         runtime.requestRender()
+      },
+      getViewportStats(): ViewportStatsObservation | null {
+        return viewportStatsRef.current?.() ?? null
       },
     }),
     [],

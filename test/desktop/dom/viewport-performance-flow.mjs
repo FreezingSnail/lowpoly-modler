@@ -20,24 +20,43 @@
  * light, and brightness-slider input after warmup, with completed-drag and
  * Escape-cancel commit checks. The fixture archive is never saved.
  *
+ * Viewport-stats mode (`LOWPOLY_FLOW_MODE=viewport-stats`, 4m0.12): opens a
+ * known archived scene, records the `viewport-stats` inspection receipt and
+ * compares its same-frame counters against independent draw interception;
+ * covers changed camera, unrendered revision (stale), WebGL context loss and
+ * restore, multi-pass/draw-list coverage, and records `export-budget` side by
+ * side. Environment overrides choose the archive, recorded named camera and
+ * evidence directory without altering the legacy Colony flow.
+ *
+ * Batching mode (`LOWPOLY_FLOW_MODE=batching`, lowpoly-modler-a8h.3): opens
+ * an archived scene (default Optimized Garden, env override for Colony),
+ * compares root children/groups/calls/triangles/lines against a baseline JSON
+ * (`LOWPOLY_FLOW_BASELINE`), checks canvas screenshot parity, fallback counts
+ * and Split shale pick/paint/undo parity. Additive to the modes above.
+ *
  * Env:
- * - LOWPOLY_FLOW_MODE       `l5j1` (default) or `lighting`
+ * - LOWPOLY_FLOW_MODE       `l5j1` (default), `lighting`, `viewport-stats` or `batching`
  * - LOWPOLY_FLOW_ROOT       app root to serve (default: this repo)
  * - LOWPOLY_FLOW_OUT        evidence directory (default: <root>/evidence/...)
  * - LOWPOLY_FLOW_VARIANT    label written into the JSON (default: after/kx5)
  * - LOWPOLY_FLOW_PORT       Vite port (default 4199)
  * - LOWPOLY_FLOW_DEBUG_PORT Chrome CDP port (default 9361)
  * - LOWPOLY_COLONY_PATH     archive path (default: repo research fixture)
+ * - LOWPOLY_FLOW_ARCHIVE    viewport-stats/batching archive override
+ * - LOWPOLY_FLOW_CAMERA     viewport-stats/batching saved camera id override
+ * - LOWPOLY_FLOW_BASELINE   batching baseline JSON path (before metrics + screenshot)
  * - LOWPOLY_FLOW_HARDWARE   `1` omits SwiftShader flags (default: software)
  * - CHROME_PATH             Chrome binary
  *
  * Counts are deterministic per build; frame timings depend on the host.
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { decode as decodePng } from 'fast-png'
 import { createServer } from 'vite'
 
 const MAIN_ROOT = path.resolve(
@@ -48,23 +67,51 @@ const MAIN_ROOT = path.resolve(
 )
 const ROOT = path.resolve(process.env.LOWPOLY_FLOW_ROOT ?? MAIN_ROOT)
 const MODE = process.env.LOWPOLY_FLOW_MODE ?? 'l5j1'
-if (MODE !== 'l5j1' && MODE !== 'lighting') {
+if (
+  MODE !== 'l5j1' &&
+  MODE !== 'lighting' &&
+  MODE !== 'viewport-stats' &&
+  MODE !== 'batching'
+) {
   throw new Error(`unknown LOWPOLY_FLOW_MODE ${MODE}`)
 }
-const VARIANT = process.env.LOWPOLY_FLOW_VARIANT ?? (MODE === 'lighting' ? 'kx5' : 'after')
+const VARIANT =
+  process.env.LOWPOLY_FLOW_VARIANT ??
+  (MODE === 'lighting'
+    ? 'kx5'
+    : MODE === 'viewport-stats'
+      ? 'viewport-stats'
+      : MODE === 'batching'
+        ? 'batching'
+        : 'after')
 const OUT = path.resolve(
   process.env.LOWPOLY_FLOW_OUT ??
     (MODE === 'lighting'
       ? path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-kx5')
-      : path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-l5j.1', VARIANT)),
+      : MODE === 'viewport-stats'
+        ? path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-4m0.12', VARIANT)
+        : MODE === 'batching'
+          ? path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-a8h.3', VARIANT)
+          : path.join(MAIN_ROOT, 'evidence', 'lowpoly-modler-l5j.1', VARIANT)),
 )
 const ARCHIVE = path.resolve(
-  process.env.LOWPOLY_COLONY_PATH ??
-    path.join(
-      MAIN_ROOT,
-      'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
-    ),
+  (MODE === 'viewport-stats' || MODE === 'batching'
+    ? process.env.LOWPOLY_FLOW_ARCHIVE ?? process.env.LOWPOLY_COLONY_PATH
+    : process.env.LOWPOLY_COLONY_PATH) ??
+    (MODE === 'batching'
+      ? path.join(
+          MAIN_ROOT,
+          'example/hadal-garden/Hadal-Garden-Optimized.lowpoly',
+        )
+      : path.join(
+          MAIN_ROOT,
+          'docs/planning/2026-12-13-meridian-viewport-performance/research/meridian-colony.lowpoly',
+        )),
 )
+const BASELINE_PATH =
+  process.env.LOWPOLY_FLOW_BASELINE === undefined
+    ? null
+    : path.resolve(process.env.LOWPOLY_FLOW_BASELINE)
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -204,6 +251,102 @@ async function screenshot(name) {
   const shot = await send('Page.captureScreenshot', { format: 'png' })
   writeFileSync(path.join(OUT, `${VARIANT}-${name}`), Buffer.from(shot.data, 'base64'))
 }
+function canvasCropHashFromBuffer(buffer, rect) {
+  if (rect === null) return null
+  const decoded = decodePng(buffer)
+  const channels = decoded.channels
+  const x = Math.max(0, Math.round(rect.left))
+  const y = Math.max(0, Math.round(rect.top))
+  const width = Math.max(0, Math.min(Math.round(rect.width), decoded.width - x))
+  const height = Math.max(0, Math.min(Math.round(rect.height), decoded.height - y))
+  const crop = Buffer.alloc(width * height * 4)
+  for (let row = 0; row < height; row += 1) {
+    for (let column = 0; column < width; column += 1) {
+      const source = ((y + row) * decoded.width + (x + column)) * channels
+      const target = (row * width + column) * 4
+      crop[target] = decoded.data[source] ?? 0
+      crop[target + 1] = decoded.data[source + 1] ?? 0
+      crop[target + 2] = decoded.data[source + 2] ?? 0
+      crop[target + 3] = channels >= 4 ? decoded.data[source + 3] ?? 255 : 255
+    }
+  }
+  return {
+    width,
+    height,
+    sha256: createHash('sha256').update(crop).digest('hex'),
+  }
+}
+async function captureScreenshotHash(name, rect = null) {
+  const shot = await send('Page.captureScreenshot', { format: 'png' })
+  const buffer = Buffer.from(shot.data, 'base64')
+  const file = `${VARIANT}-${name}`
+  writeFileSync(path.join(OUT, file), buffer)
+  return {
+    file,
+    byteLength: buffer.length,
+    sha256: createHash('sha256').update(buffer).digest('hex'),
+    canvasCrop: canvasCropHashFromBuffer(buffer, rect),
+  }
+}
+function baselineScreenshotEvidence(filePath, rect) {
+  const buffer = readFileSync(filePath)
+  return {
+    path: filePath,
+    sha256: createHash('sha256').update(buffer).digest('hex'),
+    canvasCrop: canvasCropHashFromBuffer(buffer, rect),
+  }
+}
+async function clickText(text) {
+  const clicked = await evaluate(`(() => {
+    const button = [...document.querySelectorAll('button')].find(
+      (candidate) => candidate.textContent?.trim() === ${JSON.stringify(text)},
+    )
+    if (button === undefined || button.disabled) return false
+    button.click()
+    return true
+  })()`)
+  if (!clicked) throw new Error(`missing enabled button ${text}`)
+}
+async function canvasRect() {
+  return evaluate(`(() => {
+    const canvas = document.querySelector('canvas')
+    if (canvas === null) return null
+    const rect = canvas.getBoundingClientRect()
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    }
+  })()`)
+}
+async function clickCanvasAt(x, y) {
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x,
+    y,
+  })
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x,
+    y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  })
+  await sleep(30)
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x,
+    y,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  })
+}
+function fileSha256(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
 
 /**
  * Count real WebGL draw submissions before the app boots. This is the metric
@@ -213,8 +356,8 @@ async function screenshot(name) {
  * multiply instanced draws by the instance count.
  */
 const INSTRUMENT_SOURCE = `(() => {
-  const state = { calls: 0, triangles: 0 }
-  window.__webglFrameStats = { calls: 0, triangles: 0 }
+  const state = { calls: 0, triangles: 0, lines: 0, points: 0 }
+  window.__webglFrameStats = { calls: 0, triangles: 0, lines: 0, points: 0 }
   window.__webglFrameSerial = 0
   window.__kx5FrameLog = []
   const gpuStats = {
@@ -368,20 +511,21 @@ const INSTRUMENT_SOURCE = `(() => {
       gpuStats.disabled = true
     }
   }
-  const add = (gl, calls, triangles) => {
+  const add = (gl, mode, count, instances = 1) => {
     startCaptureTimer(gl)
-    state.calls += calls
-    state.triangles += triangles
-  }
-  const TRIANGLES = 0x0004
-  const TRIANGLE_STRIP = 0x0005
-  const TRIANGLE_FAN = 0x0006
-  const trianglesFor = (mode, count) => {
-    if (mode === TRIANGLES) return Number(count) / 3
-    if (mode === TRIANGLE_STRIP || mode === TRIANGLE_FAN) {
-      return Math.max(0, Number(count) - 2)
+    state.calls += 1
+    const instanceCount = Number(instances)
+    if (mode === 0x0004) {
+      state.triangles += instanceCount * (Number(count) / 3)
+    } else if (mode === 0x0001) {
+      state.lines += instanceCount * (Number(count) / 2)
+    } else if (mode === 0x0002) {
+      state.lines += instanceCount * Number(count)
+    } else if (mode === 0x0003) {
+      state.lines += instanceCount * (Number(count) - 1)
+    } else if (mode === 0x0000) {
+      state.points += instanceCount * Number(count)
     }
-    return 0
   }
   const patch = (Ctor) => {
     if (typeof Ctor !== 'function' || Ctor.prototype.__l5j1Patched === true) return
@@ -389,25 +533,25 @@ const INSTRUMENT_SOURCE = `(() => {
     const proto = Ctor.prototype
     const elements = proto.drawElements
     proto.drawElements = function (mode, count) {
-      add(this, 1, trianglesFor(mode, count))
+      add(this, mode, count, 1)
       return elements.apply(this, arguments)
     }
     const arrays = proto.drawArrays
     proto.drawArrays = function (mode, first, count) {
-      add(this, 1, trianglesFor(mode, count))
+      add(this, mode, count, 1)
       return arrays.apply(this, arguments)
     }
     const elementsInstanced = proto.drawElementsInstanced
     if (typeof elementsInstanced === 'function') {
       proto.drawElementsInstanced = function (mode, count, type, offset, instances) {
-        add(this, 1, trianglesFor(mode, count) * Number(instances))
+        add(this, mode, count, instances)
         return elementsInstanced.apply(this, arguments)
       }
     }
     const arraysInstanced = proto.drawArraysInstanced
     if (typeof arraysInstanced === 'function') {
       proto.drawArraysInstanced = function (mode, first, count, instances) {
-        add(this, 1, trianglesFor(mode, count) * Number(instances))
+        add(this, mode, count, instances)
         return arraysInstanced.apply(this, arguments)
       }
     }
@@ -420,6 +564,8 @@ const INSTRUMENT_SOURCE = `(() => {
       window.__webglFrameStats = {
         calls: state.calls,
         triangles: state.triangles,
+        lines: state.lines,
+        points: state.points,
       }
       window.__webglFrameSerial += 1
       window.__kx5FrameLog.push({
@@ -427,12 +573,16 @@ const INSTRUMENT_SOURCE = `(() => {
         serial: window.__webglFrameSerial,
         calls: state.calls,
         triangles: state.triangles,
+        lines: state.lines,
+        points: state.points,
       })
       if (window.__kx5FrameLog.length > 4000) {
         window.__kx5FrameLog.splice(0, window.__kx5FrameLog.length - 4000)
       }
       state.calls = 0
       state.triangles = 0
+      state.lines = 0
+      state.points = 0
     }
   }
   window.requestAnimationFrame = (callback) =>
@@ -2306,6 +2456,894 @@ async function runLightingMode(context) {
   }
 }
 
+function archiveManifest(archivePath) {
+  try {
+    const text = execFileSync('unzip', ['-p', archivePath, 'project.json'], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    })
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function archiveSha256(archivePath) {
+  return execFileSync('shasum', ['-a', '256', archivePath], {
+    encoding: 'utf8',
+  })
+    .trim()
+    .split(/\s+/)[0]
+}
+
+function cameraPositionDistance(a, b) {
+  if (a === null || a === undefined || b === null || b === undefined) return 0
+  return Math.hypot(
+    Number(a.position?.x ?? 0) - Number(b.position?.x ?? 0),
+    Number(a.position?.y ?? 0) - Number(b.position?.y ?? 0),
+    Number(a.position?.z ?? 0) - Number(b.position?.z ?? 0),
+  )
+}
+
+async function waitForViewportStats(predicate, label, timeout = 60000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await evaluate(
+      `window.lowpolyEditorApi.inspectDetails({ kind: 'viewport-stats' })`,
+    )
+    if (predicate(last)) return last
+    await sleep(80)
+  }
+  throw new Error(
+    `timeout waiting for viewport-stats ${label} (last status ${last?.status ?? 'null'})`,
+  )
+}
+
+async function captureSameFrameComparison(label) {
+  const combined = await evaluate(`(() => {
+    const stats = window.lowpolyEditorApi.inspectDetails({ kind: 'viewport-stats' })
+    const injected = window.__webglFrameStats ?? null
+    const frameSerial = window.__webglFrameSerial ?? 0
+    const canvas = document.querySelector('canvas')
+    return {
+      stats,
+      injected,
+      frameSerial,
+      canvas: canvas === null
+        ? null
+        : {
+            width: canvas.width,
+            height: canvas.height,
+            clientWidth: canvas.clientWidth,
+            clientHeight: canvas.clientHeight,
+          },
+    }
+  })()`)
+  const receipt = combined.stats?.receipt ?? null
+  const injected = combined.injected
+  const closeEnough = (left, right) =>
+    typeof left === 'number' &&
+    typeof right === 'number' &&
+    Math.abs(left - right) <= 1e-6
+  const checks = {
+    observed: combined.stats?.status === 'observed' && receipt !== null,
+    callsMatch:
+      receipt !== null && injected !== null
+        ? closeEnough(receipt.calls, injected.calls)
+        : false,
+    trianglesMatch:
+      receipt !== null && injected !== null
+        ? closeEnough(receipt.triangles, injected.triangles)
+        : false,
+    linesMatch:
+      receipt !== null && injected !== null
+        ? closeEnough(receipt.lines, injected.lines)
+        : false,
+    pointsMatch:
+      receipt !== null && injected !== null
+        ? closeEnough(receipt.points, injected.points)
+        : false,
+  }
+  return { label, ...combined, checks }
+}
+
+/**
+ * Viewport-stats mode (lowpoly-modler-4m0.12): known archived scene,
+ * same-completed-frame comparison against independent WebGL draw interception,
+ * changed camera, stale/unrendered revision, WebGL context loss/restore,
+ * multi-pass/draw-list scope, and export-budget side-by-side evidence.
+ */
+async function runViewportStatsMode(context) {
+  const {
+    environment,
+    inspection,
+    revisionBefore,
+    archivedCamera,
+    archiveSha,
+    manifest,
+  } = context
+
+  // 1. Baseline recorded view: observed receipt and same-frame interception.
+  await waitForViewportStats(
+    (stats) =>
+      stats.status === 'observed' &&
+      stats.receipt !== null &&
+      stats.revision === inspection.revision,
+    'baseline observed',
+  )
+  const baseline = await captureSameFrameComparison('baseline')
+  await screenshot('viewport-stats-recorded-view.png')
+
+  const exportBudget = await evaluate(
+    `window.lowpolyEditorApi.inspectDetails({ kind: 'export-budget' })`,
+  )
+  const receiptBaseline = baseline.stats.receipt
+  await screenshot('viewport-stats-recorded-view-with-export-budget.png')
+
+  // 2. Changed camera: orbit, wait for a new completed receipt, compare again.
+  const beforeOrbit = baseline.stats.receipt
+  const origin = orbitOrigin(environment)
+  await orbitSweep(origin.x, origin.y, 220)
+  const afterOrbitStats = await waitForViewportStats(
+    (stats) =>
+      stats.status === 'observed' &&
+      stats.receipt !== null &&
+      stats.receipt.frame > beforeOrbit.frame &&
+      cameraPositionDistance(stats.receipt.camera.pose, beforeOrbit.camera.pose) > 0.005,
+    'changed camera receipt',
+  )
+  const changedCamera = await captureSameFrameComparison('changed-camera')
+  await screenshot('viewport-stats-orbit.png')
+  if (archivedCamera !== null) {
+    await setSelect('[data-named-camera-select]', archivedCamera)
+    await waitForViewportStats(
+      (stats) =>
+        stats.status === 'observed' &&
+        stats.receipt !== null &&
+        stats.receipt.frame > afterOrbitStats.receipt.frame,
+      'restored recorded camera',
+    )
+  }
+
+  // 3. Unrendered revision: commit an edit and read in the same task before
+  // the coalesced animation-frame render can complete -> stale, not invented.
+  const liveBeforeEdit = await waitForViewportStats(
+    (stats) => stats.status === 'observed' && stats.receipt !== null,
+    'live before edit',
+  )
+  const staleProbe = await evaluate(`(() => {
+    const api = window.lowpolyEditorApi
+    const revisionBefore = api.inspect().revision
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: revisionBefore,
+      commands: [
+        {
+          type: 'create-group',
+          groupId: 'viewport-stats-probe-group',
+          name: 'Viewport stats probe',
+        },
+      ],
+    })
+    const stats = api.inspectDetails({ kind: 'viewport-stats' })
+    return { revisionBefore, result, stats }
+  })()`)
+  const afterEditRevision = staleProbe.stats?.revision ?? null
+  const afterEditObserved = await waitForViewportStats(
+    (stats) =>
+      stats.status === 'observed' &&
+      stats.receipt !== null &&
+      stats.revision === staleProbe.result?.revision &&
+      stats.receipt.revision === stats.revision &&
+      stats.receipt.frame > liveBeforeEdit.receipt.frame,
+    'observed after edit',
+  )
+  const afterEditCompare = await captureSameFrameComparison('after-edit')
+
+  // 4. WebGL loss and restore: new Event listeners mark context-lost; a
+  // restore schedules a fresh frame and clears the lost state.
+  const lossProbe = await evaluate(`(() => {
+    const canvas = document.querySelector('canvas')
+    if (canvas === null) return { canvasFound: false }
+    canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+    const lost = window.lowpolyEditorApi.inspectDetails({ kind: 'viewport-stats' })
+    canvas.dispatchEvent(new Event('webglcontextrestored'))
+    const restoredImmediate = window.lowpolyEditorApi.inspectDetails({ kind: 'viewport-stats' })
+    return { canvasFound: true, lost, restoredImmediate }
+  })()`)
+  const afterRestore = await waitForViewportStats(
+    (stats) =>
+      stats.status === 'observed' &&
+      stats.receipt !== null &&
+      stats.context.lost === false &&
+      stats.context.restoredCount >= 1 &&
+      stats.receipt.frame > afterEditObserved.receipt.frame,
+    'observed after context restore',
+  )
+  const afterRestoreCompare = await captureSameFrameComparison('after-context-restore')
+  await screenshot('viewport-stats-after-restore.png')
+
+  // 5. Multi-pass / draw-list scope: the single completed viewport frame
+  // includes opaque parts, transparent grid lines and helpers; assertions
+  // confirm pass metadata and draw counts rather than model-only estimates.
+  const multiPass = {
+    pass: receiptBaseline.pass,
+    calls: receiptBaseline.calls,
+    triangles: receiptBaseline.triangles,
+    lines: receiptBaseline.lines,
+    points: receiptBaseline.points,
+    injected: baseline.injected,
+  }
+
+  const archiveShaAfter = archiveSha256(ARCHIVE)
+  const checks = {
+    fixtureUnchanged: archiveShaAfter === archiveSha,
+    baselineObserved: baseline.checks.observed && baseline.stats.status === 'observed',
+    baselineSameFrameCounters:
+      baseline.checks.callsMatch &&
+      baseline.checks.trianglesMatch &&
+      baseline.checks.linesMatch &&
+      baseline.checks.pointsMatch,
+    receiptHasProvenance:
+      receiptBaseline.frame >= 1 &&
+      typeof receiptBaseline.timestamp === 'number' &&
+      receiptBaseline.revision === baseline.stats.revision &&
+      receiptBaseline.viewport.cssWidth > 0 &&
+      receiptBaseline.viewport.cssHeight > 0 &&
+      receiptBaseline.viewport.pixelRatio > 0 &&
+      (receiptBaseline.camera.pose.projection === 'perspective' ||
+        receiptBaseline.camera.pose.projection === 'orthographic'),
+    passScopeReported:
+      receiptBaseline.pass.scope === 'viewport-scene' &&
+      receiptBaseline.pass.coverage === 'full-viewport' &&
+      receiptBaseline.pass.passes >= 1 &&
+      receiptBaseline.pass.includes.includes('document parts') &&
+      receiptBaseline.pass.excludes.includes('shadow maps'),
+    liveDrawDifferentFromExportBudget:
+      exportBudget.kind === 'export-budget' &&
+      exportBudget.mode === 'model-only' &&
+      (exportBudget.triangles !== receiptBaseline.triangles ||
+        exportBudget.primitives !== receiptBaseline.calls ||
+        receiptBaseline.lines > 0 ||
+        receiptBaseline.points > 0),
+    changedCamera:
+      afterOrbitStats.receipt.frame > receiptBaseline.frame &&
+      cameraPositionDistance(afterOrbitStats.receipt.camera.pose, receiptBaseline.camera.pose) > 0.005 &&
+      changedCamera.checks.callsMatch &&
+      changedCamera.checks.trianglesMatch,
+    staleUnrenderedRevision:
+      staleProbe.result?.ok === true &&
+      staleProbe.stats?.status === 'stale' &&
+      staleProbe.stats?.reason === 'revision-changed' &&
+      staleProbe.stats?.revision === staleProbe.result?.revision &&
+      staleProbe.stats?.stale?.receiptRevision === liveBeforeEdit.receipt.revision &&
+      staleProbe.stats?.stale?.revisionMismatch === true &&
+      staleProbe.stats?.receipt?.revision === liveBeforeEdit.receipt.revision,
+    staleThenFresh:
+      afterEditObserved.receipt.revision === afterEditObserved.revision &&
+      afterEditCompare.checks.observed &&
+      afterEditCompare.checks.callsMatch &&
+      afterEditCompare.checks.trianglesMatch,
+    webglLossExplicit:
+      lossProbe.canvasFound === true &&
+      lossProbe.lost?.status === 'context-lost' &&
+      lossProbe.lost?.reason === 'webgl-context-lost' &&
+      lossProbe.lost?.context?.lost === true &&
+      lossProbe.lost?.receipt?.frame === afterEditObserved.receipt.frame,
+    webglRestored:
+      afterRestore.context.lost === false &&
+      afterRestore.context.restoredCount >= 1 &&
+      afterRestore.receipt.frame > afterEditObserved.receipt.frame &&
+      afterRestoreCompare.checks.observed &&
+      afterRestoreCompare.checks.callsMatch &&
+      afterRestoreCompare.checks.trianglesMatch,
+    multiDrawListCoverage:
+      multiPass.calls >= 2 &&
+      multiPass.triangles > 0 &&
+      multiPass.lines > 0 &&
+      multiPass.pass.passes >= 1 &&
+      multiPass.injected?.lines === multiPass.lines,
+  }
+
+  const result = {
+    issue: 'lowpoly-modler-4m0.12',
+    generatedAt: new Date().toISOString(),
+    mode: MODE,
+    appRoot: ROOT,
+    appCommit: appCommitAt(ROOT),
+    fixture: {
+      path: ARCHIVE,
+      sha256: archiveSha,
+      sha256After: archiveShaAfter,
+      unchanged: checks.fixtureUnchanged,
+      projectName: manifest?.project?.name ?? manifest?.name ?? null,
+      partCount: inspection.parts,
+    },
+    host: {
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      cpu: os.cpus()[0]?.model ?? null,
+      chrome: chromeVersion,
+      chromeFlags: CHROME_FLAGS,
+      webglRenderer: environment.webglRenderer,
+      webglVendor: environment.webglVendor,
+    },
+    view: {
+      requested: { width: WIDTH, height: HEIGHT, dpr: DPR },
+      canvas: environment.canvas,
+      recordedCameraId: archivedCamera,
+      camera: receiptBaseline.camera,
+    },
+    project: {
+      revisionBefore,
+      revisionAfterProbe: afterEditRevision,
+      inspection,
+    },
+    viewportStats: {
+      baseline: baseline.stats,
+      changedCamera: changedCamera.stats,
+      staleUnrendered: staleProbe.stats,
+      afterEditObserved,
+      contextLost: lossProbe.lost,
+      restoredImmediately: lossProbe.restoredImmediate,
+      afterRestore,
+    },
+    exportBudget,
+    sameFrameComparisons: {
+      baseline: { checks: baseline.checks, injected: baseline.injected, frameSerial: baseline.frameSerial, receiptFrame: receiptBaseline.frame },
+      changedCamera: { checks: changedCamera.checks, injected: changedCamera.injected, frameSerial: changedCamera.frameSerial, receiptFrame: changedCamera.stats?.receipt?.frame ?? null },
+      afterEdit: { checks: afterEditCompare.checks, injected: afterEditCompare.injected, frameSerial: afterEditCompare.frameSerial, receiptFrame: afterEditCompare.stats?.receipt?.frame ?? null },
+      afterRestore: { checks: afterRestoreCompare.checks, injected: afterRestoreCompare.injected, frameSerial: afterRestoreCompare.frameSerial, receiptFrame: afterRestoreCompare.stats?.receipt?.frame ?? null },
+    },
+    multiPass,
+    scope: {
+      observationLayer: 'live-webgl-viewport renderer.info.render after completed renderer.render',
+      excludes: 'offscreen render_scene/export, shadow maps, post-processing, FPS inference',
+      unavailableHeadlessCoverage:
+        'Vitest src/scripting/viewportStats.test.ts and src/viewport/viewportFrameReceipt.test.ts cover host-hook-omitted, viewport-unavailable, renderer-unavailable and transient states.',
+    },
+    checks,
+    screenshots: [
+      'viewport-stats-recorded-view.png',
+      'viewport-stats-recorded-view-with-export-budget.png',
+      'viewport-stats-orbit.png',
+      'viewport-stats-after-restore.png',
+    ],
+  }
+
+  writeFileSync(
+    path.join(OUT, 'viewport-stats.json'),
+    `${JSON.stringify(result, null, 2)}\n`,
+  )
+  console.log(
+    JSON.stringify(
+      {
+        ok: Object.values(checks).every((value) => value === true),
+        mode: MODE,
+        fixture: result.fixture,
+        baseline: {
+          status: baseline.stats.status,
+          receipt: receiptBaseline,
+          injected: baseline.injected,
+          comparison: baseline.checks,
+        },
+        exportBudget: {
+          mode: exportBudget.mode,
+          meshes: exportBudget.meshes,
+          primitives: exportBudget.primitives,
+          triangles: exportBudget.triangles,
+          materials: exportBudget.materials,
+          textures: exportBudget.textures,
+          textureBytes: exportBudget.textureBytes,
+        },
+        changedCamera: changedCamera.checks,
+        staleUnrendered: {
+          status: staleProbe.stats?.status,
+          reason: staleProbe.stats?.reason,
+          stale: staleProbe.stats?.stale,
+        },
+        contextLost: {
+          status: lossProbe.lost?.status,
+          reason: lossProbe.lost?.reason,
+          restoredStatus: afterRestore.status,
+          restoredCount: afterRestore.context?.restoredCount,
+        },
+        checks,
+      },
+      null,
+      2,
+    ),
+  )
+  const failed = Object.entries(checks).filter(([, value]) => value !== true)
+  if (failed.length > 0) {
+    throw new Error(
+      `viewport-stats check failures: ${failed.map(([key]) => key).join(', ')}`,
+    )
+  }
+}
+
+/**
+ * A3 batching mode (lowpoly-modler-a8h.3): matched archive capture with
+ * root children/groups/calls/triangles/lines, fallback counts, baseline
+ * comparison, screenshot parity and Split shale pick/paint/undo parity.
+ */
+async function runBatchingMode(context) {
+  const {
+    environment,
+    inspection,
+    archivedCamera,
+    archiveSha,
+    manifest,
+  } = context
+  await waitForViewportStats(
+    (stats) =>
+      stats.status === 'observed' &&
+      stats.receipt !== null &&
+      stats.revision === inspection.revision,
+    'batching baseline observed',
+  )
+  const baselineCompare = await captureSameFrameComparison('batching-baseline')
+  const receipt = baselineCompare.stats.receipt
+  const batching = await evaluate(
+    `window.__lowpolyL5j1ViewportDebug?.renderBatching?.() ?? null`,
+  )
+  const canvas = environment.canvas
+  const overview = await captureScreenshotHash('batching-overview.png', canvas)
+
+  const baselineRaw =
+    BASELINE_PATH === null
+      ? null
+      : JSON.parse(readFileSync(BASELINE_PATH, 'utf8'))
+  const baselineMetrics = baselineRaw?.metrics ?? null
+  const baselineShot =
+    typeof baselineRaw?.screenshotPath === 'string'
+      ? baselineScreenshotEvidence(
+          path.resolve(MAIN_ROOT, baselineRaw.screenshotPath),
+          canvas,
+        )
+      : null
+  const afterMetrics = {
+    rootChildren: batching?.rootChildren ?? null,
+    rootGroups: batching?.rootGroups ?? null,
+    submissions: batching?.submissions ?? null,
+    calls: receipt?.calls ?? null,
+    triangles: receipt?.triangles ?? null,
+    lines: receipt?.lines ?? null,
+    points: receipt?.points ?? null,
+    instanceBatches: batching?.instanceBatches ?? null,
+    groupedParts: batching?.groupedParts ?? null,
+    identityParts: batching?.identityParts ?? null,
+    fallbackParts: batching?.fallbackParts ?? null,
+    fallbackReasons: batching?.fallbackReasons ?? null,
+    canonicalTriangles: batching?.canonicalTriangles ?? null,
+    groupedTriangles: batching?.groupedTriangles ?? null,
+    uint16IndexBuffers: batching?.uint16IndexBuffers ?? null,
+    uint32IndexBuffers: batching?.uint32IndexBuffers ?? null,
+  }
+
+  const splitInfo = await evaluate(`(() => {
+    const api = window.lowpolyEditorApi
+    const inspection = api.inspect()
+    const part = inspection.parts.find((candidate) =>
+      candidate.name.includes('Split shale'),
+    )
+    if (part === undefined) {
+      return { found: false, revision: inspection.revision }
+    }
+    const faces = inspection.faces
+      .filter((face) => face.partId === part.id)
+      .slice(0, 24)
+      .map((face) => ({
+        id: face.id,
+        paintable: face.paintable,
+        textureId: face.textureId,
+      }))
+    return {
+      found: true,
+      revision: inspection.revision,
+      partId: part.id,
+      partName: part.name,
+      faces,
+    }
+  })()`)
+
+  let pickPaint = {
+    applicable: false,
+    reason: 'no Split shale part in archive',
+  }
+  if (splitInfo.found === true) {
+    const mappedFaces = splitInfo.faces.filter(
+      (face) => face.paintable && face.textureId !== null,
+    )
+    const pool = mappedFaces.length >= 4 ? mappedFaces : splitInfo.faces
+    const targets = pool
+      .filter((_, index) => index % 2 === 0)
+      .slice(0, 4)
+      .map((face) => face.id)
+    const beforePaint = await evaluate(`(() => {
+      const api = window.lowpolyEditorApi
+      const faceIds = ${JSON.stringify(targets)}
+      const inspection = api.inspect()
+      return {
+        revision: inspection.revision,
+        paints: faceIds.map((faceId) =>
+          api.inspectDetails({ kind: 'face-paint', faceId }),
+        ),
+        faces: inspection.faces
+          .filter((face) => faceIds.includes(face.id))
+          .map((face) => ({
+            id: face.id,
+            baseColor: face.baseColor,
+            textureId: face.textureId,
+          })),
+      }
+    })()`)
+    const paintResult = await evaluate(`(() => {
+      const api = window.lowpolyEditorApi
+      const revision = api.inspect().revision
+      return api.execute({
+        dslVersion: 1,
+        baseRevision: revision,
+        commands: [
+          {
+            type: 'recolor-faces',
+            selector: { faceIds: ${JSON.stringify(targets)} },
+            color: [230, 40, 40, 255],
+          },
+        ],
+      })
+    })()`)
+    const paintedRevision = paintResult?.revision ?? null
+    const paintedObserved = await waitForViewportStats(
+      (stats) =>
+        stats.status === 'observed' &&
+        stats.receipt !== null &&
+        stats.revision === paintedRevision &&
+        stats.receipt.frame > receipt.frame,
+      'batching painted render',
+    )
+    const paintedShot = await captureScreenshotHash(
+      'batching-painted.png',
+      canvas,
+    )
+    const afterPaint = await evaluate(`(() => {
+      const api = window.lowpolyEditorApi
+      const faceIds = ${JSON.stringify(targets)}
+      const inspection = api.inspect()
+      return {
+        revision: inspection.revision,
+        paints: faceIds.map((faceId) =>
+          api.inspectDetails({ kind: 'face-paint', faceId }),
+        ),
+        faces: inspection.faces
+          .filter((face) => faceIds.includes(face.id))
+          .map((face) => ({
+            id: face.id,
+            baseColor: face.baseColor,
+            textureId: face.textureId,
+          })),
+      }
+    })()`)
+    await clickText('Undo')
+    const undoneObserved = await waitForViewportStats(
+      (stats) =>
+        stats.status === 'observed' &&
+        stats.receipt !== null &&
+        stats.revision !== paintedRevision &&
+        stats.receipt.revision === stats.revision &&
+        stats.receipt.frame > paintedObserved.receipt.frame,
+      'batching paint undo render',
+    )
+    const undoneShot = await captureScreenshotHash(
+      'batching-undone.png',
+      canvas,
+    )
+    const afterUndo = await evaluate(`(() => {
+      const api = window.lowpolyEditorApi
+      const faceIds = ${JSON.stringify(targets)}
+      const inspection = api.inspect()
+      return {
+        revision: inspection.revision,
+        paints: faceIds.map((faceId) =>
+          api.inspectDetails({ kind: 'face-paint', faceId }),
+        ),
+        faces: inspection.faces
+          .filter((face) => faceIds.includes(face.id))
+          .map((face) => ({
+            id: face.id,
+            baseColor: face.baseColor,
+            textureId: face.textureId,
+          })),
+      }
+    })()`)
+    const paintTargetsStable = afterPaint.paints.every((paint, index) => {
+      const before = beforePaint.paints[index]
+      return (
+        paint?.faceId === before?.faceId &&
+        paint?.partId === splitInfo.partId &&
+        paint?.partId === before?.partId &&
+        JSON.stringify(paint?.texture ?? null) ===
+          JSON.stringify(before?.texture ?? null) &&
+        JSON.stringify(paint?.paintBounds ?? null) ===
+          JSON.stringify(before?.paintBounds ?? null)
+      )
+    })
+    const undoTargetsStable = afterUndo.paints.every((paint, index) => {
+      const before = beforePaint.paints[index]
+      return (
+        paint?.faceId === before?.faceId &&
+        paint?.partId === before?.partId &&
+        JSON.stringify(paint?.texture ?? null) ===
+          JSON.stringify(before?.texture ?? null) &&
+        JSON.stringify(paint?.paintBounds ?? null) ===
+          JSON.stringify(before?.paintBounds ?? null)
+      )
+    })
+    const paintColorsChanged =
+      afterPaint.faces.length === targets.length &&
+      afterPaint.faces.every((face, index) => {
+        const before = beforePaint.faces[index]
+        return (
+          face?.id === before?.id &&
+          JSON.stringify(face?.baseColor) !== JSON.stringify(before?.baseColor)
+        )
+      })
+    const undoColorsRestored =
+      afterUndo.faces.length === targets.length &&
+      afterUndo.faces.every((face, index) => {
+        const before = beforePaint.faces[index]
+        return (
+          face?.id === before?.id &&
+          JSON.stringify(face?.baseColor) ===
+            JSON.stringify(before?.baseColor) &&
+          JSON.stringify(face?.textureId ?? null) ===
+            JSON.stringify(before?.textureId ?? null)
+        )
+      })
+
+    // Live pick/paint: frame Split shale, select it through the canvas,
+    // then paint a pencil sample and verify the hit face/UV target.
+    const frameResult = await evaluate(
+      `window.lowpolyEditorApi.frameNodes({ targetPartIds: [${JSON.stringify(splitInfo.partId)}] })`,
+    )
+    await waitForViewportStats(
+      (stats) =>
+        stats.status === 'observed' &&
+        stats.receipt !== null &&
+        stats.receipt.frame > undoneObserved.receipt.frame &&
+        cameraPositionDistance(
+          stats.receipt.camera.pose,
+          undoneObserved.receipt.camera.pose,
+        ) > 0.0005,
+      'batching framed Split shale',
+    )
+    await click('[data-tool="object"]')
+    await waitFor(
+      `document.querySelector('.app')?.dataset.editorMode === 'object'`,
+      'object mode for pick parity',
+    )
+    const rect = await canvasRect()
+    const candidates = []
+    for (const fy of [0.5, 0.44, 0.56, 0.38, 0.62]) {
+      for (const fx of [0.5, 0.44, 0.56, 0.38, 0.62]) {
+        candidates.push({
+          x: Math.round(rect.left + rect.width * fx),
+          y: Math.round(rect.top + rect.height * fy),
+        })
+      }
+    }
+    let pickedAt = null
+    for (const candidate of candidates) {
+      await clickCanvasAt(candidate.x, candidate.y)
+      await sleep(120)
+      const selected = await evaluate(`(() => {
+        const selection = window.lowpolyEditorApi.inspect().selection
+        return selection.partIds
+      })()`)
+      if (selected.includes(splitInfo.partId)) {
+        pickedAt = candidate
+        break
+      }
+    }
+    const pickedSelection = await evaluate(
+      `window.lowpolyEditorApi.inspect().selection.partIds`,
+    )
+
+    pickPaint = {
+      applicable: true,
+      partId: splitInfo.partId,
+      partName: splitInfo.partName,
+      targets,
+      paintCommand: {
+        ok: paintResult?.ok === true,
+        revisionBefore: beforePaint.revision,
+        revisionAfter: paintedRevision,
+        affected: paintResult?.faceIds ?? paintResult?.affected ?? null,
+      },
+      paintTargetsStable,
+      paintColorsChanged,
+      undo: {
+        revisionBefore: beforePaint.revision,
+        revisionAfterUndo: afterUndo.revision,
+        targetsStable: undoTargetsStable,
+        colorsRestored: undoColorsRestored,
+      },
+      targetFaces: {
+        before: beforePaint.faces,
+        afterPaint: afterPaint.faces,
+        afterUndo: afterUndo.faces,
+      },
+      screenshots: {
+        overview,
+        painted: paintedShot,
+        undone: undoneShot,
+      },
+      screenshotParity: {
+        paintChangedCanvas:
+          paintedShot.canvasCrop?.sha256 !== overview.canvasCrop?.sha256,
+        undoMatchesOverview:
+          undoneShot.canvasCrop?.sha256 === overview.canvasCrop?.sha256,
+      },
+      live: {
+        frameResult,
+        pickedAt,
+        pickSelectedPart: pickedAt !== null,
+        selectionPartIds: pickedSelection,
+        note:
+          'Split shale faces are solid/unmapped (no UVs); live canvas object pick verified selection, paint/undo parity exercised through the deterministic recolor-faces API flow with canonical face ids and screenshots. Textured seam UV hit parity is covered by meshGeometry.test.ts and sceneObjects.test.ts.',
+      },
+    }
+  }
+
+  const archiveShaAfter = archiveSha256(ARCHIVE)
+  const metricsMatch =
+    baselineMetrics === null
+      ? true
+      : afterMetrics.rootChildren === baselineMetrics.rootChildren &&
+        afterMetrics.rootGroups <= baselineMetrics.rootGroups &&
+        afterMetrics.calls <= baselineMetrics.calls &&
+        afterMetrics.triangles === baselineMetrics.triangles &&
+        afterMetrics.lines === baselineMetrics.lines &&
+        afterMetrics.points === baselineMetrics.points
+  const screenshotParity =
+    baselineShot === null
+      ? true
+      : baselineShot.canvasCrop?.sha256 === overview.canvasCrop?.sha256
+  const checks = {
+    fixtureUnchanged: archiveShaAfter === archiveSha,
+    baselineObserved:
+      baselineCompare.stats.status === 'observed' &&
+      baselineCompare.checks.observed,
+    baselineSameFrameCounters:
+      baselineCompare.checks.callsMatch &&
+      baselineCompare.checks.trianglesMatch &&
+      baselineCompare.checks.linesMatch &&
+      baselineCompare.checks.pointsMatch,
+    baselineMetricsMatch: metricsMatch,
+    baselineScreenshotParity: screenshotParity,
+    renderBatchingReported:
+      batching !== null &&
+      typeof batching.rootChildren === 'number' &&
+      typeof batching.rootGroups === 'number',
+    equalVisibleTriangles:
+      baselineMetrics === null
+        ? true
+        : receipt.triangles === baselineMetrics.triangles,
+    fewerOrEqualSubmissions:
+      baselineMetrics === null
+        ? true
+        : receipt.calls <= baselineMetrics.calls &&
+          batching.rootGroups <= baselineMetrics.rootGroups,
+    pickPaintParity:
+      pickPaint.applicable === false
+        ? true
+        : pickPaint.paintCommand.ok &&
+          pickPaint.paintTargetsStable &&
+          pickPaint.paintColorsChanged &&
+          pickPaint.undo.targetsStable &&
+          pickPaint.undo.colorsRestored &&
+          pickPaint.undo.revisionAfterUndo !==
+            pickPaint.paintCommand.revisionAfter &&
+          pickPaint.screenshotParity.paintChangedCanvas &&
+          pickPaint.screenshotParity.undoMatchesOverview &&
+          pickPaint.live.pickSelectedPart,
+  }
+
+  const result = {
+    issue: 'lowpoly-modler-a8h.3',
+    generatedAt: new Date().toISOString(),
+    mode: MODE,
+    variant: VARIANT,
+    appRoot: ROOT,
+    appCommit: appCommitAt(ROOT),
+    fixture: {
+      path: ARCHIVE,
+      sha256: archiveSha,
+      sha256After: archiveShaAfter,
+      unchanged: checks.fixtureUnchanged,
+      projectName: manifest?.project?.name ?? manifest?.name ?? null,
+      partCount: inspection.parts,
+    },
+    host: {
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      cpu: os.cpus()[0]?.model ?? null,
+      chrome: chromeVersion,
+      chromeFlags: CHROME_FLAGS,
+      webglRenderer: environment.webglRenderer,
+      webglVendor: environment.webglVendor,
+    },
+    view: {
+      requested: { width: WIDTH, height: HEIGHT, dpr: DPR },
+      canvas: environment.canvas,
+      recordedCameraId: archivedCamera,
+      camera: receipt.camera,
+    },
+    baseline: {
+      path: BASELINE_PATH,
+      metrics: baselineMetrics,
+      screenshot: baselineShot,
+    },
+    after: afterMetrics,
+    receipt,
+    injected: baselineCompare.injected,
+    sameFrameChecks: baselineCompare.checks,
+    batching,
+    overviewScreenshot: overview,
+    pickPaint,
+    checks,
+    screenshots: [
+      'batching-overview.png',
+      ...(pickPaint.applicable
+        ? ['batching-painted.png', 'batching-undone.png']
+        : []),
+    ],
+  }
+
+  writeFileSync(
+    path.join(OUT, `batching-${VARIANT}.json`),
+    `${JSON.stringify(result, null, 2)}\n`,
+  )
+  console.log(
+    JSON.stringify(
+      {
+        ok: Object.values(checks).every((value) => value === true),
+        mode: MODE,
+        variant: VARIANT,
+        fixture: result.fixture,
+        before: baselineMetrics,
+        after: afterMetrics,
+        receipt,
+        pickPaint: pickPaint.applicable
+          ? {
+              targets: pickPaint.targets,
+              paintTargetsStable: pickPaint.paintTargetsStable,
+              paintColorsChanged: pickPaint.paintColorsChanged,
+              undo: pickPaint.undo,
+              screenshotParity: pickPaint.screenshotParity,
+              live: {
+                pickSelectedPart: pickPaint.live.pickSelectedPart,
+                selectionPartIds: pickPaint.live.selectionPartIds,
+              },
+            }
+          : pickPaint,
+        checks,
+      },
+      null,
+      2,
+    ),
+  )
+  const failed = Object.entries(checks).filter(([, value]) => value !== true)
+  if (failed.length > 0) {
+    throw new Error(
+      `batching check failures: ${failed.map(([key]) => key).join(', ')}`,
+    )
+  }
+}
+
 function appCommitAt(root) {
   try {
     return execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], {
@@ -2363,9 +3401,32 @@ async function main() {
   )
   if (dialog) await click('[data-dirty-project-discard]')
 
+  const manifest =
+    MODE === 'viewport-stats' || MODE === 'batching'
+      ? archiveManifest(ARCHIVE)
+      : null
+  const expectedParts =
+    MODE === 'viewport-stats' || MODE === 'batching'
+      ? Number(manifest?.parts?.length ?? 0)
+      : 1592
+  if (
+    (MODE === 'viewport-stats' || MODE === 'batching') &&
+    expectedParts <= 0
+  ) {
+    throw new Error(`could not read expected part count from ${ARCHIVE}`)
+  }
+  const archivedCamera =
+    MODE === 'viewport-stats' || MODE === 'batching'
+      ? process.env.LOWPOLY_FLOW_CAMERA ??
+        manifest?.presentation?.defaultCameraId ??
+        null
+      : 'meridian-camera-hero'
+
   await waitFor(
-    `document.querySelector('.app')?.dataset.partCount === '1592'`,
-    'Meridian Colony parts',
+    `document.querySelector('.app')?.dataset.partCount === '${expectedParts}'`,
+    MODE === 'viewport-stats' || MODE === 'batching'
+      ? 'archive parts'
+      : 'Meridian Colony parts',
   )
   const inspection = await evaluate(`(() => {
     const value = window.lowpolyEditorApi.inspect()
@@ -2376,12 +3437,14 @@ async function main() {
       faces: value.faces.length,
     }
   })()`)
-  if (inspection.parts !== 1592) {
-    throw new Error(`expected 1592 parts, got ${inspection.parts}`)
+  if (inspection.parts !== expectedParts) {
+    throw new Error(`expected ${expectedParts} parts, got ${inspection.parts}`)
   }
 
   // Recall the saved overview camera through the normal named-camera picker.
-  await setSelect('[data-named-camera-select]', 'meridian-camera-hero')
+  if (archivedCamera !== null) {
+    await setSelect('[data-named-camera-select]', archivedCamera)
+  }
   await sleep(800)
 
   const environment = await evaluate(`(() => {
@@ -2425,6 +3488,30 @@ async function main() {
     `document.querySelector('[data-animation-active-clip-id]') !== null`,
     'animation status attributes',
   )
+
+  if (MODE === 'viewport-stats') {
+    await runViewportStatsMode({
+      environment,
+      inspection,
+      revisionBefore,
+      archivedCamera,
+      archiveSha: archiveSha256(ARCHIVE),
+      manifest,
+    })
+    return
+  }
+
+  if (MODE === 'batching') {
+    await runBatchingMode({
+      environment,
+      inspection,
+      revisionBefore,
+      archivedCamera,
+      archiveSha: archiveSha256(ARCHIVE),
+      manifest,
+    })
+    return
+  }
 
   const origin = orbitOrigin(environment)
 

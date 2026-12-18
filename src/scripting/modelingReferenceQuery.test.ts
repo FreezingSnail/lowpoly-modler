@@ -264,7 +264,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(32)
+    expect(kinds.length).toBe(33)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]

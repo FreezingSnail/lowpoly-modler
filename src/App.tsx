@@ -147,7 +147,9 @@ import {
   type ProjectSaveOutcome,
 } from './editor/projectLifecycle'
 import {
+  UnsavedRecoveryArchiveCache,
   browserUnsavedRecoveryStorage,
+  captureUnsavedRecoveryState,
   clearUnsavedRecovery,
   loadUnsavedRecovery,
   sanitizeUnsavedRecoverySelection,
@@ -616,11 +618,14 @@ function isShortcutTarget(target: EventTarget | null): boolean {
 
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
+  const [recoveryCache] = useState(() => new UnsavedRecoveryArchiveCache())
   // fpi: a dirty snapshot persisted before an unexpected renderer reload
   // (dev full-reload, manual reload, WKWebView crash) folds back into the
   // fresh session below; absent/corrupt snapshots start empty as before.
   const [recoveredProject] = useState(() =>
-    loadUnsavedRecovery(browserUnsavedRecoveryStorage()),
+    loadUnsavedRecovery(browserUnsavedRecoveryStorage(), {
+      cache: recoveryCache,
+    }),
   )
   const [session] = useState(() => {
     if (recoveredProject === null) {
@@ -668,6 +673,10 @@ export default function App() {
     animationWorkspace.getSnapshot,
   )
   const [document, setDocument] = useState(() => session.document)
+  const [sessionCommitRevision, setSessionCommitRevision] = useState(
+    () => session.revision,
+  )
+  const [recoveryBaselineTick, setRecoveryBaselineTick] = useState(0)
   const recoveredSelection =
     recoveredProject === null
       ? null
@@ -805,6 +814,8 @@ export default function App() {
   // session publishes and save outcomes both re-render, and the lifecycle
   // reads the committed snapshot directly, so previews never count.
   const projectIsDirty = projectLifecycle.isDirty
+  const projectBaselineRevision = projectLifecycle.savedRevision
+  const projectGeneration = projectLifecycle.generation
   const [savingProject, setSavingProject] = useState(false)
   const [dirtyReplacement, setDirtyReplacement] =
     useState<PendingDirtyReplacement | null>(null)
@@ -818,6 +829,14 @@ export default function App() {
   )
   const recoveryPersistedRef = useRef(recoveredProject !== null)
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const appRootRef = useRef<HTMLDivElement | null>(null)
+  const syncRecoveryDiagnostics = useCallback((): void => {
+    const root = appRootRef.current
+    if (root === null) return
+    root.dataset.recoveryEncodes = String(recoveryCache.encodeCount)
+    root.dataset.recoveryReuses = String(recoveryCache.reuseCount)
+    root.dataset.recoveryCachedArchives = String(recoveryCache.size)
+  }, [recoveryCache])
   const [addOpen, setAddOpen] = useState(false)
   const [addSegments, setAddSegments] =
     useState<RoundPrimitiveSegments>(DEFAULT_ROUND_PRIMITIVE_SEGMENTS)
@@ -1107,6 +1126,10 @@ export default function App() {
         // component owns the camera rig behind this ref.
         getCameraState: () => viewportRef.current?.getCameraState() ?? null,
         setCameraState: (state) => viewportRef.current?.setCameraState(state),
+        // Live viewport frame receipt for the read-only viewport-stats query;
+        // null while the viewport host/runtime is unavailable (headless).
+        getViewportStats: () =>
+          viewportRef.current?.getViewportStats() ?? null,
         // MCP save_project: write the pinned snapshot to the active
         // authorized destination (opened or last dialog-saved file, owned
         // Rust-side) with no dialog, through the lifecycle's one pending
@@ -1127,11 +1150,22 @@ export default function App() {
             { document: pinned.document, revision: pinned.revision },
           )
           // fpi: MCP save-to-active-file ends recovery when it cleans the
-          // project (the UI save path clears in runProjectSave).
-          if (outcome.status === 'saved' && !outcome.isDirty) {
-            clearUnsavedRecovery(browserUnsavedRecoveryStorage())
-            recoveryPersistedRef.current = false
-            setRecoveredBanner(null)
+          // project (the UI save path clears in runProjectSave). A save with
+          // an intervening edit advances only the baseline: schedule a new
+          // recovery pass from that transition even though the document
+          // identity may not change.
+          if (outcome.status === 'saved') {
+            if (!outcome.isDirty) {
+              clearUnsavedRecovery(
+                browserUnsavedRecoveryStorage(),
+                recoveryCache,
+              )
+              recoveryPersistedRef.current = false
+              setRecoveredBanner(null)
+              syncRecoveryDiagnostics()
+            } else {
+              setRecoveryBaselineTick((tick) => tick + 1)
+            }
           }
           switch (outcome.status) {
             case 'saved':
@@ -1167,8 +1201,12 @@ export default function App() {
             case 'replaced':
               // fpi: the replacement project is clean; any snapshot of the
               // replaced project must not resurrect on the next reload.
-              clearUnsavedRecovery(browserUnsavedRecoveryStorage())
+              clearUnsavedRecovery(
+                browserUnsavedRecoveryStorage(),
+                recoveryCache,
+              )
               recoveryPersistedRef.current = false
+              syncRecoveryDiagnostics()
               if (desktopRuntime) {
                 void clearActiveProjectFileDesktop().catch(() => undefined)
               }
@@ -1268,6 +1306,9 @@ export default function App() {
         setDocument(next)
         setCanUndo(session.canUndo)
         setCanRedo(session.canRedo)
+        // A gesture commit can publish the same snapshot object as its last
+        // preview; the revision transition still schedules recovery.
+        setSessionCommitRevision(session.revision)
       }),
     [session],
   )
@@ -1372,37 +1413,45 @@ export default function App() {
   // undo-to-baseline, replacement). Gesture previews never snapshot: the
   // commit publish re-runs this effect with editing finished.
   const flushUnsavedRecovery = useCallback((): boolean => {
-    if (session.isEditing) {
+    const capture = captureUnsavedRecoveryState(
+      session,
+      projectLifecycle,
+      liveSelectionRef.current,
+    )
+    if (capture.status === 'editing') {
       return recoveryPersistedRef.current
     }
     const storage = browserUnsavedRecoveryStorage()
     if (storage === null) {
       recoveryPersistedRef.current = false
+      syncRecoveryDiagnostics()
       return false
     }
-    if (!projectLifecycle.isDirty) {
-      clearUnsavedRecovery(storage)
+    if (capture.status === 'clean') {
+      clearUnsavedRecovery(storage, recoveryCache)
       recoveryPersistedRef.current = false
+      syncRecoveryDiagnostics()
       return true
     }
-    const persisted = writeUnsavedRecovery(storage, {
-      document: session.committedDocument,
-      savedDocument: projectLifecycle.savedDocument,
-      revision: session.revision,
-      generation: session.generation,
-      lifecycleGeneration: projectLifecycle.generation,
-      savedRevision: projectLifecycle.savedRevision,
-      selection: liveSelectionRef.current,
+    const persisted = writeUnsavedRecovery(storage, capture.input, {
+      cache: recoveryCache,
     })
     recoveryPersistedRef.current = persisted
+    syncRecoveryDiagnostics()
     return persisted
-  }, [session, projectLifecycle])
+  }, [
+    session,
+    projectLifecycle,
+    recoveryCache,
+    syncRecoveryDiagnostics,
+  ])
 
   useEffect(() => {
     if (session.isEditing) return
     if (!projectLifecycle.isDirty) {
-      clearUnsavedRecovery(browserUnsavedRecoveryStorage())
+      clearUnsavedRecovery(browserUnsavedRecoveryStorage(), recoveryCache)
       recoveryPersistedRef.current = false
+      syncRecoveryDiagnostics()
       return
     }
     recoveryTimerRef.current = setTimeout(() => {
@@ -1418,13 +1467,32 @@ export default function App() {
   }, [
     document,
     projectIsDirty,
+    projectBaselineRevision,
+    projectGeneration,
+    sessionCommitRevision,
+    recoveryBaselineTick,
     selectedPartIds,
     selectedGroupId,
     selectedFaceIds,
     session,
     projectLifecycle,
+    recoveryCache,
     flushUnsavedRecovery,
+    syncRecoveryDiagnostics,
   ])
+
+  // Invalidate retained archive encodings on teardown; the stored snapshot
+  // itself stays for reload recovery and is owned by the flush effects.
+  useEffect(() => {
+    syncRecoveryDiagnostics()
+    return () => {
+      if (recoveryTimerRef.current !== null) {
+        clearTimeout(recoveryTimerRef.current)
+        recoveryTimerRef.current = null
+      }
+      recoveryCache.invalidate()
+    }
+  }, [recoveryCache, syncRecoveryDiagnostics])
 
   // Flush synchronously on unload; block the unload with a confirmation
   // only when dirty work could not be persisted (oversized project or
@@ -4764,10 +4832,18 @@ export default function App() {
       const outcome = await projectLifecycle.saveProject(writeProjectFile)
       // fpi: a save that leaves the project clean ends recovery; newer
       // edits committed during the write stay dirty and keep their snapshot.
-      if (outcome.status === 'saved' && !outcome.isDirty) {
-        clearUnsavedRecovery(browserUnsavedRecoveryStorage())
-        recoveryPersistedRef.current = false
-        setRecoveredBanner(null)
+      if (outcome.status === 'saved') {
+        if (!outcome.isDirty) {
+          clearUnsavedRecovery(
+            browserUnsavedRecoveryStorage(),
+            recoveryCache,
+          )
+          recoveryPersistedRef.current = false
+          setRecoveredBanner(null)
+          syncRecoveryDiagnostics()
+        } else {
+          setRecoveryBaselineTick((tick) => tick + 1)
+        }
       }
       return outcome
     } finally {
@@ -4795,9 +4871,10 @@ export default function App() {
    * desktop active destination is forgotten like UI New).
    */
   const handleDiscardRecoveredProject = (): void => {
-    clearUnsavedRecovery(browserUnsavedRecoveryStorage())
+    clearUnsavedRecovery(browserUnsavedRecoveryStorage(), recoveryCache)
     recoveryPersistedRef.current = false
     setRecoveredBanner(null)
+    syncRecoveryDiagnostics()
     try {
       projectLifecycle.newProject()
       if (desktopRuntime) {
@@ -5146,9 +5223,17 @@ export default function App() {
     setDirtyReplacement(null)
     setDirtySaveBusy(false)
     setDirtySaveMessage(null)
-    // fpi: a replacement ends any recovered-project banner; the writer
-    // effect clears the stored snapshot for the clean replacement.
+    // fpi: a replacement ends any recovered-project banner and all cached
+    // archive encodings from the replaced project; the writer effect also
+    // clears the stored snapshot for the clean replacement.
+    if (recoveryTimerRef.current !== null) {
+      clearTimeout(recoveryTimerRef.current)
+      recoveryTimerRef.current = null
+    }
+    clearUnsavedRecovery(browserUnsavedRecoveryStorage(), recoveryCache)
+    recoveryPersistedRef.current = false
     setRecoveredBanner(null)
+    syncRecoveryDiagnostics()
     setSimplifyOverflow(null)
     setSimplifyPreview(null)
     // Parts disclosure and search belong to the open project; a new document
@@ -7771,6 +7856,7 @@ export default function App() {
 
   return (
     <div
+      ref={appRootRef}
       className="app"
       data-app-id={APP_ID}
       data-texture-count={document.textures.length}
@@ -8946,6 +9032,16 @@ export default function App() {
             background={presentationBackground}
             antialias={presentationAntialias}
             outlines={presentationOutlines}
+            documentRevision={session.revision}
+            projectGeneration={projectLifecycle.generation}
+            animationSample={
+              animation.active && animation.activeClipId !== null
+                ? {
+                    clipId: animation.activeClipId,
+                    frame: animation.frame,
+                  }
+                : null
+            }
             pointLights={lightingValues.pointLights}
             selectedPointLightId={selectedPointLightId}
             onSelectPointLight={setSelectedPointLightId}

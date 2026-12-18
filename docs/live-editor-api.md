@@ -51,7 +51,7 @@ live UI hint and is not part of the committed snapshot.
 
 ## Detail inspection
 
-`inspectDetails(query)` returns one committed page. The fifteen strict query
+`inspectDetails(query)` returns one committed page. The strict query
 objects are:
 
 ```ts
@@ -60,6 +60,7 @@ objects are:
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
 { kind: 'export-budget' }
+{ kind: 'viewport-stats' }
 { kind: 'node-metadata', nodeId: string }
 { kind: 'materials', cursor?: { revision: number, offset: number } }
 { kind: 'simplify-preview', groupId?: string, partId?: string, includeDescendants?: boolean, batched?: boolean, cursor?: { revision: number, offset: number, token?: string } }
@@ -282,6 +283,61 @@ export. `primitives` is a surface/cost proxy, not a measured draw-call
 count. Semantics are pinned by `exportBudget.test.ts` against decoded
 model-only GLBs. Read-only: revision, document, selection and undo
 history are unchanged, and no face rows are returned.
+
+### viewport-stats
+
+```json
+{ "query": { "kind": "viewport-stats" } }
+```
+
+Reports the **last completed live viewport frame** as a bounded immutable
+receipt, or an explicit non-observed state — never a fabricated count.
+The exact query `{ kind: 'viewport-stats' }` is accepted (any other field
+including `cursor` is `invalid-arguments`). Read-only: it never changes
+revision, selection, playhead, history or dirty state, never forces a
+redraw and never reads a test global. The desktop host supplies the
+last receipt only after a real `renderer.render` completes; a headless
+API (or a host without the hook) reports `unavailable`.
+
+Result:
+`{ kind: 'viewport-stats', revision, generation, status, reason, receipt, stale, context, scope }`
+where `revision`/`generation` are the current committed session revision
+and host lifecycle generation at read time. `status` is one of:
+
+- `observed` — `receipt` matches the current revision and generation.
+- `stale` — the committed revision or project generation advanced after
+  the last completed render; `receipt` is the previous immutable frame
+  and `stale` records `receiptRevision`, `receiptGeneration`,
+  `currentRevision`, `currentGeneration`, `revisionMismatch` and
+  `generationMismatch`; `reason` is `revision-changed`,
+  `generation-changed` or `revision-and-generation-changed`.
+- `transient` — no completed frame has been observed yet
+  (`reason: 'no-completed-render'`, `receipt: null`).
+- `context-lost` — the WebGL context is lost (`reason:
+  'webgl-context-lost'`); `context.lost` is true and `receipt` is the
+  last completed frame before loss (or null). A context restore increments
+  `context.restoredCount` and the next completed render publishes a fresh
+  receipt.
+- `unavailable` — no live renderer or host hook (`host-hook-omitted`,
+  `viewport-unavailable`, `renderer-unavailable`); `receipt: null`.
+
+A completed `receipt` contains: `frame` (completed live render sequence),
+`timestamp` (epoch milliseconds), `revision`, `generation`, `viewport`
+(`cssWidth`, `cssHeight`, `pixelRatio`, `bufferWidth`, `bufferHeight`),
+`camera` (`identity`, `view`, and `pose` with `position`, `target`,
+`aspect`, `fovDegrees`, `projection`, `orthoHeight`), `animation`
+(`clipId` + sampled `frame`, or `null` when no clip sample was shown),
+`pass` (`scope: 'viewport-scene'`, `coverage: 'full-viewport'`, `passes`,
+`includes`, `excludes`) and actual `renderer.info.render` counts:
+`calls`, `triangles`, `lines`, `points`.
+
+`scope` documents the observation layer (`live-viewport-webgl`,
+`renderer.info.render after completed renderer.render`, units, included
+and excluded passes, `queryReadOnly: true`, `forcedRedraw: false` and
+fixed limitations). These are live WebGL draw submissions for one
+viewport scene pass — not FPS, and distinct from `export-budget`: the
+export estimate counts decoded model-only GLB meshes/primitives/triangles
+without live viewport submissions, overlays, helpers or culling.
 
 ### Scoped static-group export
 

@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 365_479;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 366_240;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3273,6 +3273,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["export", "budget", "glb", "bytes", "model"],
     },
     ReferenceQueryIntent {
+        kind: "viewport-stats",
+        phrases: &["viewport stats", "live viewport frame", "webgl submission counts", "frame receipt"],
+        keywords: &["viewport", "stats", "frame", "webgl", "submissions", "draw", "receipt"],
+    },
+    ReferenceQueryIntent {
         kind: "node-metadata",
         phrases: &["node metadata", "node extras", "cloned extras"],
         keywords: &["node", "metadata", "extras", "cloned"],
@@ -5104,6 +5109,17 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "textures",
             "textureBytes",
         ],
+        "viewport-stats" => vec![
+            "kind",
+            "revision",
+            "generation",
+            "status",
+            "reason",
+            "receipt",
+            "stale",
+            "context",
+            "scope",
+        ],
         "node-metadata" => vec![
             "kind",
             "revision",
@@ -5467,6 +5483,18 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             continuation: "Not paginated; no cursor.",
             notes: &[
                 "Counts equal the decoded model-only GLB; unreferenced textures are excluded. Read-only.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "viewport-stats" => ReferenceQueryMeta {
+            title: "Read the last completed live viewport frame receipt",
+            units: "calls counts WebGL draw submissions (not FPS and not export-budget primitives); triangles/lines/points follow renderer.info.render semantics; viewport dimensions are CSS pixels plus device pixel ratio and drawing-buffer pixels; camera pose positions/targets are world meters; timestamp is epoch milliseconds; revision/generation are host integers.",
+            scope: "Whole live viewport; exact query {kind:\"viewport-stats\"} only with no scope, cursor or extra fields. status is observed, stale, transient, context-lost or unavailable; reason names the cause (revision-changed, generation-changed, revision-and-generation-changed, no-completed-render, webgl-context-lost, host-hook-omitted, viewport-unavailable or renderer-unavailable). receipt is the immutable last completed frame (frame number, timestamp, revision, generation, viewport CSS/pixel dimensions, camera identity and pose, animation clipId/frame or null, pass scope/coverage, calls, triangles, lines, points) and is null when none completed. stale carries receipt/current revision and generation mismatch flags.",
+            continuation: "Not paginated; no cursor. One-shot read-only observation of the last completed live frame; it never forces a redraw.",
+            notes: &[
+                "Read-only: never changes revision, selection, playhead, history, dirty state or renderer state. Use export-budget for decoded model-only GLB counts; live submissions differ.",
+                "Transient, context-lost and unavailable states fabricate no counters. WebGL context loss is explicit and restored renders publish a new receipt; stale means the committed session or lifecycle advanced before a new frame completed.",
             ],
             paginated: false,
             projection: None,
@@ -8788,6 +8816,7 @@ mod tests {
                 "#/$defs/socketFitQuery",
                 "#/$defs/primitiveSegmentsPreviewQuery",
                 "#/$defs/exportBudgetQuery",
+                "#/$defs/viewportStatsQuery",
                 "#/$defs/nodeMetadataQuery",
                 "#/$defs/assetCheckQuery",
                 "#/$defs/materialsQuery",
@@ -9016,6 +9045,28 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("export-budget query"));
+        let viewport_stats = &defs["viewportStatsQuery"];
+        assert_eq!(
+            viewport_stats["properties"]["kind"]["const"],
+            "viewport-stats"
+        );
+        assert_eq!(viewport_stats["additionalProperties"], false);
+        assert_eq!(
+            viewport_stats["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            viewport_stats["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["kind"]
+        );
+        assert!(inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("viewport-stats query"));
         let node_metadata = &defs["nodeMetadataQuery"];
         assert_eq!(
             node_metadata["properties"]["kind"]["const"],
@@ -13133,7 +13184,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 32, "every advertised query kind is covered");
+        assert_eq!(available.len(), 33, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -14857,7 +14908,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 32);
+        assert_eq!(query_rows.len(), 33);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

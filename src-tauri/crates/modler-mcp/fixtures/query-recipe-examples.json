@@ -621,6 +621,71 @@
         "textureBytes": 262144
       }
     },
+    "viewport-stats": {
+      "query": { "kind": "viewport-stats" },
+      "result": {
+        "kind": "viewport-stats",
+        "revision": 3,
+        "generation": 7,
+        "status": "observed",
+        "reason": null,
+        "receipt": {
+          "frame": 12,
+          "timestamp": 1766000000000,
+          "revision": 3,
+          "generation": 7,
+          "viewport": {
+            "cssWidth": 512,
+            "cssHeight": 512,
+            "pixelRatio": 1,
+            "bufferWidth": 512,
+            "bufferHeight": 512
+          },
+          "camera": {
+            "identity": "orbited",
+            "view": null,
+            "pose": {
+              "position": { "x": 0.5, "y": 1, "z": 2 },
+              "target": { "x": 0, "y": 0, "z": 0 },
+              "aspect": 1,
+              "fovDegrees": 45,
+              "projection": "perspective",
+              "orthoHeight": null
+            }
+          },
+          "animation": null,
+          "pass": {
+            "scope": "viewport-scene",
+            "coverage": "full-viewport",
+            "passes": 1,
+            "includes": "document parts, instanced groups, selection/transform helpers, shape overlays, socket guides, outlines, grid and point-light helpers",
+            "excludes": "shadow maps, post-processing, offscreen render_scene and GLB export"
+          },
+          "calls": 42,
+          "triangles": 1200,
+          "lines": 20,
+          "points": 0
+        },
+        "stale": null,
+        "context": { "lost": false, "restoredCount": 0 },
+        "scope": {
+          "layer": "live-viewport-webgl",
+          "measurement": "renderer.info.render after completed renderer.render",
+          "units": "WebGL draw submissions (calls) and primitive counts from the live renderer; never an FPS estimate and never export-budget primitives",
+          "includes": "all render lists submitted by the viewport scene within the captured render pass(es)",
+          "excludes": "offscreen render_scene, GLB export, shadow maps and post-processing",
+          "queryReadOnly": true,
+          "forcedRedraw": false,
+          "limitations": [
+            "Reports only the last completed live viewport frame; the query never forces a redraw and never reads a test global.",
+            "calls counts WebGL draw submissions across viewport render lists; triangles, lines and points follow renderer.info.render semantics.",
+            "Revision and generation are stamped when the render completes; stale means the committed session or lifecycle advanced before a new frame completed.",
+            "Transient, context-lost and unavailable results carry no invented counters; the receipt is null before any live frame completes.",
+            "Distinct from export-budget, which counts decoded model-only GLB meshes, primitives and triangles without live viewport submissions."
+          ]
+        }
+      }
+    },
     "node-metadata": {
       "query": { "kind": "node-metadata", "nodeId": "part-wall" },
       "result": {

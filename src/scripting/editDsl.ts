@@ -200,6 +200,10 @@ import {
   type Vec3,
 } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
+import type { ViewportStatsInspectionResult } from '../viewport/viewportFrameReceipt'
+
+export type { ViewportStatsInspectionResult } from '../viewport/viewportFrameReceipt'
+
 import type {
   BulkPartScope,
 } from '../editor/bulkEditPlanner'
@@ -5380,6 +5384,16 @@ export interface ExportBudgetInspectionQuery {
   kind: 'export-budget'
 }
 
+/**
+ * Live viewport frame receipt query: reports the last completed live
+ * render's actual WebGL submissions and provenance, or an explicit
+ * stale/transient/context-lost/unavailable status. Exact record:
+ * `{ kind: 'viewport-stats' }` only. Read-only; never forces a redraw.
+ */
+export interface ViewportStatsInspectionQuery {
+  kind: 'viewport-stats'
+}
+
 /** Read one node's semantic extras by stable id (B5). Exact record. */
 export interface NodeMetadataInspectionQuery {
   kind: 'node-metadata'
@@ -6867,6 +6881,7 @@ export type SceneInspectionQuery =
   | FacesInspectionQuery
   | GeometryInspectionQuery
   | ExportBudgetInspectionQuery
+  | ViewportStatsInspectionQuery
   | NodeMetadataInspectionQuery
   | SpatialInspectionQuery
   | ScreenLayoutInspectionQuery
@@ -7558,6 +7573,7 @@ export type SceneInspectionQueryResult =
   | FacesInspectionResult
   | GeometryInspectionResult
   | ExportBudgetInspectionResult
+  | ViewportStatsInspectionResult
   | NodeMetadataInspectionResult
   | SpatialInspectionResult
   | SpatialRowsInspectionResult
@@ -23871,7 +23887,8 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
-    case 'export-budget': {
+    case 'export-budget':
+    case 'viewport-stats': {
       for (const field of Object.keys(value)) {
         if (field !== 'kind') {
           issues.push(
@@ -25275,6 +25292,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'cursor',
   ],
   'export-budget': ['kind'],
+  'viewport-stats': ['kind'],
   'node-metadata': ['kind', 'nodeId'],
   spatial: ['kind', 'nodeId', 'includeDescendants'],
   'asset-check': ['kind', 'rootGroupId', 'limits'],
@@ -25382,7 +25400,7 @@ export function explainInspectionQueryRejection(
     allowedValues = Object.keys(INSPECTION_QUERY_ALLOWED_FIELDS)
     example = JSON.stringify({ kind: 'summary' })
     reference = modelingReferenceCall({ topic: 'query' })
-    baseGuidance = 'Use a known allowed query kind.'
+    baseGuidance = 'Use an allowed kind.'
   } else if (first.field === 'rankBy') {
     allowedValues = [...GEOMETRY_RANK_BY_VALUES]
     example = JSON.stringify({ kind: 'geometry', rankBy: 'triangles' })

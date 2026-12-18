@@ -715,6 +715,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/socketFitQuery',
       '#/$defs/primitiveSegmentsPreviewQuery',
       '#/$defs/exportBudgetQuery',
+      '#/$defs/viewportStatsQuery',
       '#/$defs/nodeMetadataQuery',
       '#/$defs/assetCheckQuery',
       '#/$defs/materialsQuery',
@@ -965,6 +966,15 @@ describe('MCP scene tool schema', () => {
     expect(Object.keys(object(exportBudgetQuery.properties))).toEqual(['kind'])
     expect(inspect.description).toContain('export-budget query')
     expect(inspect.inputSchema.description).toContain('export-budget query')
+    const viewportStatsQuery = object(definitions.viewportStatsQuery)
+    expect(viewportStatsQuery.required).toEqual(['kind'])
+    expect(viewportStatsQuery.additionalProperties).toBe(false)
+    expect(object(object(viewportStatsQuery.properties).kind).const).toBe(
+      'viewport-stats',
+    )
+    expect(Object.keys(object(viewportStatsQuery.properties))).toEqual(['kind'])
+    expect(inspect.description).toContain('viewport-stats query')
+    expect(inspect.inputSchema.description).toContain('viewport-stats query')
     const nodeMetadataQuery = object(definitions.nodeMetadataQuery)
     expect(nodeMetadataQuery.required).toEqual(['kind', 'nodeId'])
     expect(nodeMetadataQuery.additionalProperties).toBe(false)

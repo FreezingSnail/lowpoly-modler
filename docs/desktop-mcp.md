@@ -1946,6 +1946,22 @@ Primitives are a surface/cost proxy, not measured draw calls. The
 query is read-only: document, revision, selection and undo history are
 unchanged, and the result carries no face rows.
 
+To inspect what the open viewport actually submitted on its last
+completed live frame, use `{ "query": { "kind": "viewport-stats" } }`.
+It returns
+`{ kind: 'viewport-stats', revision, generation, status, reason, receipt, stale, context, scope }`
+— distinct from `export-budget`, which counts the decoded model-only GLB
+without live viewport submissions. `status` is `observed`, `stale`
+(receipt revision or generation behind the current session/lifecycle),
+`transient` (nothing completed yet), `context-lost` (WebGL loss) or
+`unavailable` (no renderer or host hook omitted); non-observed states
+never invent counters. `receipt` carries frame, timestamp, viewport
+CSS/pixel dimensions, camera identity and pose, animation clip/frame
+sample or null, pass scope/coverage, and `calls`/`triangles`/`lines`/
+`points` from the completed render. The query is read-only and never
+forces a redraw (no FPS estimate); blocked/missing observations are
+explicit.
+
 When the geometry budgets show waste worth removing, forecast the seam
 merge before applying it with a read-only `simplify-preview` query, then
 apply it in a second call pinned to the preview revision:

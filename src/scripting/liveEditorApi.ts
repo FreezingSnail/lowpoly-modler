@@ -160,6 +160,10 @@ import {
   validateInspectionQuery,
 } from './editDsl'
 import * as THREE from 'three'
+import {
+  classifyViewportStats,
+  type ViewportStatsObservation,
+} from '../viewport/viewportFrameReceipt'
 import type {
   AnnularRecipeRecord,
   Face,
@@ -1066,6 +1070,13 @@ export interface LiveEditorApiOptions {
   getCameraState?: () => ViewportCameraState | null
   /** Host camera apply hook for `frameNodes`/`restoreView` (lens optional, R05). */
   setCameraState?: (state: ViewportCameraPoseInput) => void
+  /**
+   * Host live-viewport observation for `viewport-stats`: last completed
+   * frame receipt, renderer availability and WebGL context loss state.
+   * Omitted reports `unavailable` honestly; the hook is read-only and
+   * never forces a redraw.
+   */
+  getViewportStats?: () => ViewportStatsObservation | null
   /**
    * Host save hook for `saveProject`: writes the pinned committed snapshot
    * to the host's active authorized destination (no dialog) and advances
@@ -27876,6 +27887,15 @@ export function createLiveEditorApi(
           )
         case 'export-budget':
           return inspectExportBudget(document, revision)
+        case 'viewport-stats':
+          return classifyViewportStats({
+            currentRevision: revision,
+            currentGeneration: options.getProjectGeneration?.() ?? null,
+            observation:
+              options.getViewportStats === undefined
+                ? undefined
+                : options.getViewportStats(),
+          })
         case 'node-metadata':
           return inspectNodeMetadata(document, revision, query)
         case 'spatial':
