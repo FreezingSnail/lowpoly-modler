@@ -9,17 +9,22 @@ import GifExportDialog, {
 } from './GifExportDialog'
 import {
   LatestGifRequest,
+  GIF_VIEWPORT_ASPECT_LONG_SIDE,
   describeGifCaptureError,
+  gifDimensionsForAspect,
   gifDurationText,
   gifPlanSummary,
+  gifPresetSelectionValue,
   gifSettingsKey,
   gifSourceOptions,
   gifSourceValue,
   hexToRgbTuple,
   initialGifSourceValue,
+  parseGifPresetSelection,
   parseGifSourceValue,
   resolveGifSourceSelection,
   rgbTupleToHex,
+  swapGifDimensions,
 } from './gifDialogModel'
 import type { ShotCameraPose } from '../export/shotResolution'
 import { planGifExport } from '../export/gifPlan'
@@ -134,6 +139,71 @@ describe('gif dialog model', () => {
         frameStep: 8,
       }),
     ).toBe('clip-walk|256|solid:1,2,3|once|8')
+  })
+
+  it('includes landscape and portrait dimensions in settings keys and summaries', () => {
+    const base = {
+      clipId: 'clip-walk',
+      background: { kind: 'transparent' as const },
+      repeat: true,
+      frameStep: 1,
+    }
+    const landscape = gifSettingsKey({ ...base, width: 960, height: 540 })
+    const portrait = gifSettingsKey({ ...base, width: 540, height: 960 })
+    expect(landscape).toBe('clip-walk|960x540|transparent|repeat|1')
+    expect(portrait).toBe('clip-walk|540x960|transparent|repeat|1')
+    expect(landscape).not.toBe(portrait)
+    // Square compatibility: explicit 512×512 keeps the legacy key.
+    expect(gifSettingsKey({ ...base, width: 512, height: 512 })).toBe(
+      'clip-walk|512|transparent|repeat|1',
+    )
+
+    const document = documentWith([loopingClip()])
+    const landscapePlan = planGifExport(document, 'clip-walk', {
+      width: 960,
+      height: 540,
+    })
+    const portraitPlan = planGifExport(document, 'clip-walk', {
+      width: 540,
+      height: 960,
+    })
+    expect(gifPlanSummary(landscapePlan)).toContain('960 × 540 px')
+    expect(gifPlanSummary(portraitPlan)).toContain('540 × 960 px')
+  })
+
+  it('derives rounded viewport-aspect dimensions, swaps orientation and matches presets', () => {
+    expect(GIF_VIEWPORT_ASPECT_LONG_SIDE).toBe(960)
+    expect(gifDimensionsForAspect(16 / 9)).toEqual({ width: 960, height: 540 })
+    expect(gifDimensionsForAspect(9 / 16)).toEqual({ width: 540, height: 960 })
+    expect(gifDimensionsForAspect(1)).toEqual({ width: 960, height: 960 })
+    // Irregular aspect rounds to integer pixel dimensions inside the limits.
+    expect(gifDimensionsForAspect(1000 / 700)).toEqual({
+      width: 960,
+      height: 672,
+    })
+    expect(gifDimensionsForAspect(1000)).toEqual({ width: 960, height: 1 })
+    expect(gifDimensionsForAspect(1 / 1000)).toEqual({ width: 1, height: 960 })
+    expect(() => gifDimensionsForAspect(0)).toThrow(/finite and positive/)
+    expect(() => gifDimensionsForAspect(Number.NaN)).toThrow(/finite and positive/)
+
+    expect(swapGifDimensions({ width: 960, height: 540 })).toEqual({
+      width: 540,
+      height: 960,
+    })
+    expect(gifPresetSelectionValue({ width: 960, height: 540 })).toBe(
+      '960x540',
+    )
+    expect(gifPresetSelectionValue({ width: 540, height: 960 })).toBe(
+      '540x960',
+    )
+    expect(gifPresetSelectionValue({ width: 512, height: 512 })).toBe('512')
+    expect(gifPresetSelectionValue({ width: 320, height: 180 })).toBe('custom')
+    expect(parseGifPresetSelection('960x540')).toEqual({
+      width: 960,
+      height: 540,
+    })
+    expect(parseGifPresetSelection('512')).toEqual({ width: 512, height: 512 })
+    expect(parseGifPresetSelection('custom')).toBeNull()
   })
 
   it('notes frame stepping in the plan summary only when sampled', () => {
@@ -356,6 +426,37 @@ describe('GifExportDialog markup', () => {
     )
     expect(hiddenMarkup).toContain('data-gif-state="invalid"')
     expect(hiddenMarkup).toContain('All parts are hidden')
+  })
+
+  it('offers landscape/portrait presets, custom sides, swap and viewport aspect controls', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document))
+    expect(markup).toContain('data-gif-size=""')
+    expect(markup).toContain('value="960x540"')
+    expect(markup).toContain('Landscape · 960 × 540')
+    expect(markup).toContain('value="540x960"')
+    expect(markup).toContain('Portrait · 540 × 960')
+    expect(markup).toContain('value="1024"')
+    expect(markup).toContain('data-gif-width=""')
+    expect(markup).toContain('data-gif-height=""')
+    expect(markup).toContain('data-gif-swap-orientation=""')
+    expect(markup).toContain('data-gif-viewport-aspect=""')
+    expect(markup).toContain('data-gif-displayed-size=""')
+    expect(markup).toContain('512 × 512 px')
+    // No frozen viewport aspect: the shortcut is unavailable.
+    expect(markup).toMatch(/data-gif-viewport-aspect=""[^>]*disabled/)
+  })
+
+  it('shows the viewport aspect shortcut result when a frozen viewport exists', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(
+      snapshotFor(document, {
+        viewport: { ...VIEWPORT_POSE, aspect: 16 / 9 },
+      }),
+    )
+    expect(markup).toContain('data-gif-viewport-aspect-hint=""')
+    expect(markup).toContain('Viewport aspect 1.78')
+    expect(markup).toContain('960 × 540 px')
   })
 
   it('preserves legacy Fit when no frozen viewport was captured', () => {

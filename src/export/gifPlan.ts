@@ -33,6 +33,33 @@ export type GifExportSize = (typeof GIF_EXPORT_SIZES)[number]
 /** Default square output size. */
 export const DEFAULT_GIF_EXPORT_SIZE: GifExportSize = 512
 
+/** Bounds shared with the private capture renderer and GIF encoder. */
+export const MIN_GIF_DIMENSION = 1
+export const MAX_GIF_DIMENSION = 1024
+
+/** One selectable output rectangle shown by the export dialog. */
+export interface GifExportPreset {
+  readonly id: string
+  readonly label: string
+  readonly width: number
+  readonly height: number
+}
+
+/**
+ * Output presets offered by the export dialog: landscape 960×540, portrait
+ * 540×960 and the existing square sizes.
+ */
+export const GIF_EXPORT_PRESETS: readonly GifExportPreset[] = [
+  { id: 'landscape', label: 'Landscape · 960 × 540', width: 960, height: 540 },
+  { id: 'portrait', label: 'Portrait · 540 × 960', width: 540, height: 960 },
+  ...GIF_EXPORT_SIZES.map((size) => ({
+    id: `square-${size}`,
+    label: `${size} × ${size}`,
+    width: size,
+    height: size,
+  })),
+]
+
 /**
  * Preset frame-step values offered by the export dialog. A step of N samples
  * every Nth authored frame; sampled frames are held for N frame intervals so
@@ -62,7 +89,12 @@ export type GifBackgroundInput =
 
 /** Caller settings; omitted fields use the documented defaults. */
 export interface GifExportSettingsInput {
+  /** Legacy square preset (`256`, `512` or `1024`). */
   readonly size?: number
+  /** Explicit output width in pixels, paired with `height`. */
+  readonly width?: number
+  /** Explicit output height in pixels, paired with `width`. */
+  readonly height?: number
   readonly background?: GifBackgroundInput
   readonly repeat?: boolean
   /**
@@ -154,14 +186,66 @@ function normalizeBackground(
   }
 }
 
-function normalizeSize(size: number | undefined): GifExportSize {
-  const value = size ?? DEFAULT_GIF_EXPORT_SIZE
-  if (!(GIF_EXPORT_SIZES as readonly number[]).includes(value)) {
+/**
+ * Resolve legacy square `size` or explicit `width`/`height` into one
+ * validated rectangle. Legacy `size` accepts only the documented square
+ * presets; explicit sides accept any integer from 1 to 1024 px whose pixel
+ * product stays within the per-frame limit. Conflicting or half-specified
+ * inputs fail with a user-readable message before any renderer allocation.
+ */
+export function normalizeGifDimensions(input: {
+  readonly size?: number
+  readonly width?: number
+  readonly height?: number
+}): { width: number; height: number } {
+  const hasWidth = input.width !== undefined
+  const hasHeight = input.height !== undefined
+  const hasSize = input.size !== undefined
+
+  if (hasWidth !== hasHeight) {
     throw new Error(
-      `GIF size must be one of ${GIF_EXPORT_SIZES.join(', ')} px; received ${value}.`,
+      'GIF width and height must be provided together as explicit dimensions.',
     )
   }
-  return value as GifExportSize
+
+  let width: number
+  let height: number
+  if (!hasWidth && !hasHeight) {
+    const value = input.size ?? DEFAULT_GIF_EXPORT_SIZE
+    if (!(GIF_EXPORT_SIZES as readonly number[]).includes(value)) {
+      throw new Error(
+        `GIF size must be one of ${GIF_EXPORT_SIZES.join(', ')} px; received ${value}.`,
+      )
+    }
+    width = value
+    height = value
+  } else {
+    width = input.width!
+    height = input.height!
+    if (hasSize && (input.size !== width || input.size !== height)) {
+      throw new Error(
+        `GIF settings conflict: size ${input.size} does not match ${width} x ${height} px.`,
+      )
+    }
+  }
+
+  for (const [axis, value] of [['width', width], ['height', height]] as const) {
+    if (
+      !Number.isSafeInteger(value)
+      || value < MIN_GIF_DIMENSION
+      || value > MAX_GIF_DIMENSION
+    ) {
+      throw new Error(
+        `GIF ${axis} must be a positive integer from ${MIN_GIF_DIMENSION} to ${MAX_GIF_DIMENSION} px; received ${value}.`,
+      )
+    }
+  }
+  if (width * height > MAX_GIF_PIXELS_PER_FRAME) {
+    throw new Error(
+      `A ${width} x ${height} GIF exceeds the ${MAX_GIF_PIXELS_PER_FRAME}-pixel per-frame limit.`,
+    )
+  }
+  return { width, height }
 }
 
 /**
@@ -289,7 +373,7 @@ export function planGifExport(
   settings: GifExportSettingsInput = {},
   hiddenPartIds: ReadonlySet<string> = new Set<string>(),
 ): GifExportPlan {
-  const size = normalizeSize(settings.size)
+  const { width, height } = normalizeGifDimensions(settings)
   const background = normalizeBackground(settings.background)
 
   const clip = document.clips.find((candidate) => candidate.id === clipId)
@@ -323,12 +407,7 @@ export function planGifExport(
   const sampleFrames = gifSampleFrames(clip, repeat, frameStep)
   const frameCount = sampleFrames.length
 
-  const pixelsPerFrame = size * size
-  if (pixelsPerFrame > MAX_GIF_PIXELS_PER_FRAME) {
-    throw new Error(
-      `A ${size} x ${size} GIF exceeds the ${MAX_GIF_PIXELS_PER_FRAME}-pixel per-frame limit.`,
-    )
-  }
+  const pixelsPerFrame = width * height
   const pixelFrames = frameCount * pixelsPerFrame
 
   const durationFrames = repeat ? clip.endFrame : clip.endFrame + 1
@@ -339,8 +418,8 @@ export function planGifExport(
     clip,
     clipId: clip.id,
     repeat,
-    width: size,
-    height: size,
+    width,
+    height,
     background,
     frameStep,
     sampleFrames,

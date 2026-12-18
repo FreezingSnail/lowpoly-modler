@@ -19,9 +19,12 @@ import {
 } from 'react'
 import type { ProjectDocument } from '../editor/document'
 import {
+  DEFAULT_GIF_EXPORT_SIZE,
   DEFAULT_GIF_FRAME_STEP,
-  GIF_EXPORT_SIZES,
+  GIF_EXPORT_PRESETS,
   GIF_FRAME_STEPS,
+  MAX_GIF_DIMENSION,
+  MIN_GIF_DIMENSION,
   planGifExport,
   type GifBackground,
   type GifExportPlan,
@@ -36,10 +39,13 @@ import type { ShotCameraPose } from '../export/shotResolution'
 import {
   LatestGifRequest,
   describeGifCaptureError,
+  gifDimensionsForAspect,
   gifPlanSummary,
+  gifPresetSelectionValue,
   gifSettingsKey,
   gifSourceOptions,
   initialGifSourceValue,
+  parseGifPresetSelection,
   resolveGifSourceSelection,
   hexToRgbTuple,
 } from './gifDialogModel'
@@ -101,6 +107,11 @@ function initialRepeat(snapshot: GifExportDialogSnapshot, clipId: string): boole
   )
 }
 
+function parseDimensionInput(value: string): number {
+  const trimmed = value.trim()
+  return trimmed.length === 0 ? Number.NaN : Number(trimmed)
+}
+
 function createPreviewUrl(bytes: Uint8Array): string | null {
   if (typeof URL.createObjectURL !== 'function') {
     return null
@@ -137,7 +148,9 @@ export default function GifExportDialog({
   const [sourceValue, setSourceValue] = useState(() =>
     initialGifSourceValue(viewport !== null),
   )
-  const [size, setSize] = useState(512)
+  const [widthText, setWidthText] = useState(String(DEFAULT_GIF_EXPORT_SIZE))
+  const [heightText, setHeightText] = useState(String(DEFAULT_GIF_EXPORT_SIZE))
+  const [customMode, setCustomMode] = useState(false)
   const [frameStep, setFrameStep] = useState<number>(DEFAULT_GIF_FRAME_STEP)
   const [backgroundKind, setBackgroundKind] = useState<'transparent' | 'solid'>(
     'transparent',
@@ -173,9 +186,26 @@ export default function GifExportDialog({
     () => resolveGifSourceSelection(sourceValue, { cameras, viewport }),
     [cameras, sourceValue, viewport],
   )
+  const width = parseDimensionInput(widthText)
+  const height = parseDimensionInput(heightText)
+  const presetSelection = gifPresetSelectionValue({ width, height })
+  const sizeSelection = customMode ? 'custom' : presetSelection
+  const viewportAspect = viewport?.aspect
+  const viewportAspectDimensions = useMemo(() => {
+    if (
+      viewportAspect === undefined ||
+      !Number.isFinite(viewportAspect) ||
+      viewportAspect <= 0
+    ) {
+      return null
+    }
+    return gifDimensionsForAspect(viewportAspect)
+  }, [viewportAspect])
+
   const settingsKey = gifSettingsKey({
     clipId,
-    size,
+    width,
+    height,
     background,
     repeat,
     frameStep,
@@ -200,7 +230,7 @@ export default function GifExportDialog({
         plan: planGifExport(
           snapshot.document,
           clipId,
-          { size, background, repeat, frameStep },
+          { width, height, background, repeat, frameStep },
           snapshot.hiddenPartIds,
         ),
         error: null,
@@ -212,7 +242,7 @@ export default function GifExportDialog({
           error instanceof Error ? error.message : 'Invalid GIF export settings.',
       }
     }
-  }, [snapshot.document, snapshot.hiddenPartIds, clipId, size, background, repeat, frameStep])
+  }, [snapshot.document, snapshot.hiddenPartIds, clipId, width, height, background, repeat, frameStep])
 
   const dialogError = plan.error ?? sourceResolution.error
   const currentPreview =
@@ -245,6 +275,60 @@ export default function GifExportDialog({
     invalidateRun()
     setClipId(nextClipId)
     setRepeat(initialRepeat(snapshot, nextClipId))
+  }
+
+  const applyDimensions = (nextWidth: number, nextHeight: number): void => {
+    invalidateRun()
+    setWidthText(String(nextWidth))
+    setHeightText(String(nextHeight))
+    setCustomMode(
+      gifPresetSelectionValue({ width: nextWidth, height: nextHeight }) ===
+        'custom',
+    )
+  }
+
+  const handlePresetChange = (value: string): void => {
+    if (value === 'custom') {
+      invalidateRun()
+      setCustomMode(true)
+      return
+    }
+    const parsed = parseGifPresetSelection(value)
+    if (parsed !== null) {
+      applyDimensions(parsed.width, parsed.height)
+    }
+  }
+
+  const handleWidthChange = (value: string): void => {
+    invalidateRun()
+    setWidthText(value)
+    setCustomMode(true)
+  }
+
+  const handleHeightChange = (value: string): void => {
+    invalidateRun()
+    setHeightText(value)
+    setCustomMode(true)
+  }
+
+  const handleSwapOrientation = (): void => {
+    const nextWidth = parseDimensionInput(heightText)
+    const nextHeight = parseDimensionInput(widthText)
+    if (Number.isNaN(nextWidth) || Number.isNaN(nextHeight)) {
+      invalidateRun()
+      setWidthText(heightText)
+      setHeightText(widthText)
+      setCustomMode(true)
+      return
+    }
+    applyDimensions(nextWidth, nextHeight)
+  }
+
+  const handleViewportAspect = (): void => {
+    if (viewportAspectDimensions === null) {
+      return
+    }
+    applyDimensions(viewportAspectDimensions.width, viewportAspectDimensions.height)
   }
 
   // Native modal dialog: Escape routes through the same close path.
@@ -519,20 +603,90 @@ export default function GifExportDialog({
               <span>Size</span>
               <select
                 data-gif-size=""
-                value={size}
+                value={sizeSelection}
                 disabled={running || saving}
-                onChange={(event) => {
-                  invalidateRun()
-                  setSize(Number(event.target.value))
-                }}
+                onChange={(event) => handlePresetChange(event.target.value)}
               >
-                {GIF_EXPORT_SIZES.map((candidate) => (
-                  <option key={candidate} value={candidate}>
-                    {candidate} × {candidate}
+                {GIF_EXPORT_PRESETS.map((preset) => (
+                  <option
+                    key={preset.id}
+                    value={
+                      preset.width === preset.height
+                        ? preset.width
+                        : `${preset.width}x${preset.height}`
+                    }
+                  >
+                    {preset.label}
                   </option>
                 ))}
+                <option value="custom">Custom dimensions</option>
               </select>
+              <small data-gif-displayed-size="">
+                {plan.plan !== null
+                  ? `${plan.plan.width} × ${plan.plan.height} px`
+                  : `Integer width and height from ${MIN_GIF_DIMENSION} to ${MAX_GIF_DIMENSION} px`}
+              </small>
             </label>
+
+            <fieldset className="turntable-presets" data-gif-dimensions="">
+              <legend>Output dimensions</legend>
+              <label className="turntable-field turntable-field--inline">
+                <span>Width</span>
+                <input
+                  type="number"
+                  data-gif-width=""
+                  min={MIN_GIF_DIMENSION}
+                  max={MAX_GIF_DIMENSION}
+                  step={1}
+                  value={widthText}
+                  disabled={running || saving}
+                  onChange={(event) => handleWidthChange(event.target.value)}
+                />
+              </label>
+              <label className="turntable-field turntable-field--inline">
+                <span>Height</span>
+                <input
+                  type="number"
+                  data-gif-height=""
+                  min={MIN_GIF_DIMENSION}
+                  max={MAX_GIF_DIMENSION}
+                  step={1}
+                  value={heightText}
+                  disabled={running || saving}
+                  onChange={(event) => handleHeightChange(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                data-gif-swap-orientation=""
+                disabled={running || saving}
+                onClick={handleSwapOrientation}
+              >
+                Swap width / height
+              </button>
+              <button
+                type="button"
+                data-gif-viewport-aspect=""
+                disabled={
+                  viewportAspectDimensions === null || running || saving
+                }
+                title={
+                  viewportAspectDimensions === null
+                    ? 'No frozen viewport aspect is available.'
+                    : `Use the viewport aspect at ${viewportAspectDimensions.width} × ${viewportAspectDimensions.height} px`
+                }
+                onClick={handleViewportAspect}
+              >
+                Match viewport aspect
+              </button>
+              {viewportAspectDimensions !== null && (
+                <small data-gif-viewport-aspect-hint="">
+                  Viewport aspect {viewportAspect!.toFixed(2)} →{' '}
+                  {viewportAspectDimensions.width} ×{' '}
+                  {viewportAspectDimensions.height} px
+                </small>
+              )}
+            </fieldset>
 
             <label className="turntable-field">
               <span>Frame step</span>

@@ -21,6 +21,8 @@ interface DecodedFrame {
   delayCs: number
   disposal: number
   transparentIndex: number | null
+  imageWidth: number
+  imageHeight: number
   /** Composited RGBA pixels (alpha 0 where the decoded index is transparent). */
   rgba: Uint8Array
 }
@@ -238,6 +240,8 @@ function decodeGif(bytes: Uint8Array): DecodedGif {
         delayCs: pendingDelay,
         disposal: pendingDisposal,
         transparentIndex: pendingTransparent,
+        imageWidth,
+        imageHeight,
         rgba: presented,
       })
 
@@ -424,6 +428,87 @@ describe('encodeGifSync decoded with an independent decoder', () => {
       }
       expect(maxError).toBeLessThanOrEqual(64)
     })
+  })
+
+  it('preserves rectangular dimensions and undistorted circle pixels for landscape and portrait', () => {
+    for (const [width, height] of [
+      [960, 540],
+      [540, 960],
+      [32, 18],
+      [18, 32],
+    ] as const) {
+      const centerX = (width - 1) / 2
+      const centerY = (height - 1) / 2
+      const radius = Math.min(width, height) >= 18 ? 4 : 2
+      const background: readonly [number, number, number, number] = [10, 20, 30, 255]
+      const circleColor: readonly [number, number, number, number] = [255, 0, 0, 255]
+      const frame = solidFrame(width, height, background, 10, (x, y) => {
+        const dx = x - centerX
+        const dy = y - centerY
+        return dx * dx + dy * dy <= radius * radius
+          ? circleColor
+          : background
+      })
+      const decoded = decodeGif(
+        encodeGifSync([frame], { transparent: true, repeat: false }),
+      )
+      expect(decoded.width).toBe(width)
+      expect(decoded.height).toBe(height)
+      expect(decoded.frames[0].imageWidth).toBe(width)
+      expect(decoded.frames[0].imageHeight).toBe(height)
+
+      const rgba = decoded.frames[0].rgba
+      let minX: number = width
+      let maxX: number = -1
+      let minY: number = height
+      let maxY: number = -1
+      let redCount = 0
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const offset = (y * width + x) * 4
+          if (rgba[offset] === 255 && rgba[offset + 1] === 0) {
+            redCount += 1
+            minX = Math.min(minX, x)
+            maxX = Math.max(maxX, x)
+            minY = Math.min(minY, y)
+            maxY = Math.max(maxY, y)
+          }
+        }
+      }
+      expect(redCount).toBeGreaterThan(0)
+      // Pixel coordinates are square on both rectangular gates: no stretch.
+      expect(maxX - minX).toBe(maxY - minY)
+      expect(minX + maxX).toBe(width - 1)
+      expect(minY + maxY).toBe(height - 1)
+    }
+  })
+
+  it('keeps odd-width rows in orientation through encode and decode', () => {
+    const width = 7
+    const height = 3
+    const frame = solidFrame(width, height, [0, 0, 0, 255], 5, (x, y) => [
+      x * 30,
+      y * 80,
+      x ^ y,
+      255,
+    ])
+    const decoded = decodeGif(
+      encodeGifSync([frame], { transparent: true }),
+    )
+    expect(decoded.width).toBe(7)
+    expect(decoded.height).toBe(3)
+    expect(decoded.frames[0].imageWidth).toBe(7)
+    expect(decoded.frames[0].imageHeight).toBe(3)
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        expect(pixelAt(decoded.frames[0], x, y, width)).toEqual([
+          x * 30,
+          y * 80,
+          x ^ y,
+          255,
+        ])
+      }
+    }
   })
 
   it('rejects mismatched frame sizes and missing solid background', () => {

@@ -957,6 +957,221 @@ describe('explicit GIF shot sources', () => {
     }
   })
 
+  it('captures landscape and portrait gates with matching pixel scales and vertical FOV', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const rig = new ViewportCamera()
+    rig.setViewportSize(960, 540)
+    rig.setNamedView('front')
+    const pose = rig.getShotCameraState()
+    const results: Array<{
+      width: number
+      height: number
+      fake: FakeRenderer
+      frameWidth: number
+      frameHeight: number
+    }> = []
+
+    for (const dimensions of [
+      { width: 960, height: 540 },
+      { width: 540, height: 960 },
+      { width: 512, height: 512 },
+    ]) {
+      const snapshot: GifCaptureSnapshot = {
+        ...snapshotFor(document, clip, hidden),
+        source: { kind: 'viewport', pose },
+        plan: planGifExport(document, clip.id, dimensions, hidden),
+      }
+      const fake = new FakeRenderer()
+      const result = await captureAnimationGifFrames(snapshot, {
+        rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+      })
+      expect(fake.sizes).toEqual([
+        [dimensions.width, dimensions.height, false],
+      ])
+      expect(result.frames.every((frame) => frame.width === dimensions.width)).toBe(true)
+      expect(result.frames.every((frame) => frame.height === dimensions.height)).toBe(true)
+      expect(result.frames[0].rgba.length).toBe(
+        dimensions.width * dimensions.height * 4,
+      )
+      for (const grainFrame of fake.grainFrames) {
+        expect(grainFrame).not.toBeNull()
+        expect(grainFrame!.logicalHeight).toBe(dimensions.height)
+        expect(grainFrame!.orthographic).toBe(1)
+      }
+      const projection = fake.projections[0]
+      // Equal pixels-per-world-unit on both axes: circles stay round.
+      expect(projection[0] * dimensions.width).toBeCloseTo(
+        projection[5] * dimensions.height,
+        9,
+      )
+      results.push({
+        ...dimensions,
+        fake,
+        frameWidth: result.frames[0].width,
+        frameHeight: result.frames[0].height,
+      })
+    }
+
+    // Vertical ortho height is held on aspect change; only horizontal extent changes.
+    const square = results[2]
+    for (const result of results) {
+      const projection = result.fake.projections[0]
+      const base = square.fake.projections[0]
+      expect(projection[5]).toBeCloseTo(base[5], 12)
+      if (result !== square) {
+        expect(Math.abs(projection[0] - base[0])).toBeGreaterThan(1e-6)
+      }
+      const center = projectToPixels(
+        result.fake.viewMatrices[0],
+        projection,
+        { x: 0, y: 0, z: 0 },
+        result.width,
+        result.height,
+      )
+      const right = projectToPixels(
+        result.fake.viewMatrices[0],
+        projection,
+        { x: pose.orthoHeight! / 2, y: 0, z: 0 },
+        result.width,
+        result.height,
+      )
+      const up = projectToPixels(
+        result.fake.viewMatrices[0],
+        projection,
+        { x: 0, y: pose.orthoHeight! / 2, z: 0 },
+        result.width,
+        result.height,
+      )
+      const horizontalRadius = Math.abs(right.x - center.x)
+      const verticalRadius = Math.abs(up.y - center.y)
+      expect(horizontalRadius).toBeGreaterThan(0)
+      expect(horizontalRadius).toBeCloseTo(verticalRadius, 9)
+    }
+  })
+
+  it('flips rows correctly for an odd-width rectangular gate', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const rig = new ViewportCamera()
+    rig.setViewportSize(7, 3)
+    const snapshot: GifCaptureSnapshot = {
+      ...snapshotFor(document, clip, hidden),
+      source: { kind: 'viewport', pose: rig.getShotCameraState() },
+      plan: planGifExport(document, clip.id, { width: 7, height: 3 }, hidden),
+    }
+    const fake = new FakeRenderer()
+    fake.readRenderTargetPixels = (
+      _target: unknown,
+      _x: number,
+      _y: number,
+      width: number,
+      height: number,
+      buffer: Uint8Array,
+    ): void => {
+      for (let row = 0; row < height; row += 1) {
+        for (let column = 0; column < width; column += 1) {
+          const offset = (row * width + column) * 4
+          buffer[offset] = column
+          buffer[offset + 1] = row
+          buffer[offset + 2] = 7
+          buffer[offset + 3] = 255
+        }
+      }
+    }
+
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+
+    expect(fake.sizes).toEqual([[7, 3, false]])
+    expect(fake.grainFrames[0]!.logicalHeight).toBe(3)
+    const frame = result.frames[0]
+    expect(frame.width).toBe(7)
+    expect(frame.height).toBe(3)
+    expect(frame.rgba.length).toBe(7 * 3 * 4)
+    for (let y = 0; y < 3; y += 1) {
+      for (let x = 0; x < 7; x += 1) {
+        const offset = (y * 7 + x) * 4
+        expect(frame.rgba[offset]).toBe(x)
+        expect(frame.rgba[offset + 1]).toBe(3 - 1 - y)
+        expect(frame.rgba[offset + 2]).toBe(7)
+        expect(frame.rgba[offset + 3]).toBe(255)
+      }
+    }
+  })
+
+  it('encodes rectangular gate metadata through the streaming GIF pipeline', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const rig = new ViewportCamera()
+    rig.setViewportSize(32, 18)
+    const snapshot: GifCaptureSnapshot = {
+      ...snapshotFor(document, clip, hidden),
+      source: { kind: 'viewport', pose: rig.getShotCameraState() },
+      plan: planGifExport(
+        document,
+        clip.id,
+        { width: 32, height: 18 },
+        hidden,
+      ),
+    }
+    const fake = new FakeRenderer()
+    const bytes = await exportAnimationGif(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    expect(String.fromCharCode(...bytes.subarray(0, 6))).toBe('GIF89a')
+    expect(bytes[6] | (bytes[7] << 8)).toBe(32)
+    expect(bytes[8] | (bytes[9] << 8)).toBe(18)
+    expect(fake.sizes).toEqual([[32, 18, false]])
+  })
+
+  it('keeps the legacy Fit path independent with rectangular cell dimensions', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const hidden = new Set(['part-hidden'])
+    const width = 96
+    const height = 54
+    const snapshot: GifCaptureSnapshot = {
+      ...snapshotFor(document, clip, hidden),
+      plan: planGifExport(document, clip.id, { width, height }, hidden),
+    }
+    const fake = new FakeRenderer()
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+
+    expect(fake.sizes).toEqual([[width, height, false]])
+    expect(result.shot).toBeNull()
+    expect(fake.names.has('GifCapturePivot')).toBe(true)
+    expect(result.framing.cellWidth).toBe(width)
+    expect(result.framing.cellHeight).toBe(height)
+    const tracks = resolveClipTracks(document, clip)
+    const union = new THREE.Box3()
+    for (const frameNumber of snapshot.plan.sampleFrames) {
+      const bounds = visiblePosedBounds(
+        document,
+        hidden,
+        sampleClipPose(tracks, frameNumber),
+      )
+      expect(bounds).not.toBeNull()
+      union.union(bounds!)
+    }
+    const expected = planTurntableFraming({
+      bounds: union,
+      tiltDegrees: snapshot.tiltDegrees,
+      anglesDegrees: [snapshot.headingDegrees],
+      cellWidth: width,
+      cellHeight: height,
+    })
+    expect(result.framing.halfWidth).toBeCloseTo(expected.halfWidth, 12)
+    expect(result.framing.halfHeight).toBeCloseTo(expected.halfHeight, 12)
+    expect(result.framing.pixelsPerUnit).toBeCloseTo(expected.pixelsPerUnit, 12)
+  })
+
   it('keeps legacy Fit identical for omitted and explicit fit sources', async () => {
     stubCanvas()
     const { document, clip } = animatedFixture()

@@ -7,12 +7,18 @@ import {
 import type { AnimationClip } from '../editor/animationTypes'
 import { createPrimitivePart } from '../editor/primitives'
 import {
+  DEFAULT_GIF_EXPORT_SIZE,
   DEFAULT_GIF_FRAME_STEP,
+  GIF_EXPORT_PRESETS,
+  GIF_EXPORT_SIZES,
   GIF_FRAME_STEPS,
+  MAX_GIF_DIMENSION,
+  MAX_GIF_PIXELS_PER_FRAME,
   gifDelaySchedule,
   gifExportFileName,
   gifSampleDelays,
   gifSampleFrames,
+  normalizeGifDimensions,
   planGifExport,
 } from './gifPlan'
 
@@ -345,6 +351,118 @@ describe('planGifExport', () => {
     expect(plan.frameCount).toBe(2881)
     expect(plan.pixelFrames).toBeGreaterThan(16_000_000)
     expect(plan.delaysCs).toHaveLength(2881)
+  })
+
+  it('offers landscape, portrait and existing square presets', () => {
+    expect(GIF_EXPORT_SIZES).toEqual([256, 512, 1024])
+    expect(DEFAULT_GIF_EXPORT_SIZE).toBe(512)
+    expect(MAX_GIF_DIMENSION).toBe(1024)
+    expect(MAX_GIF_PIXELS_PER_FRAME).toBe(1_048_576)
+    expect(
+      GIF_EXPORT_PRESETS.map((preset) => `${preset.width}x${preset.height}`),
+    ).toEqual(['960x540', '540x960', '256x256', '512x512', '1024x1024'])
+  })
+
+  it('plans landscape and portrait rectangular outputs with exact pixel totals', () => {
+    const document = documentWith([clip()])
+    const landscape = planGifExport(document, 'clip-walk', {
+      width: 960,
+      height: 540,
+    })
+    expect(landscape.width).toBe(960)
+    expect(landscape.height).toBe(540)
+    expect(landscape.pixelFrames).toBe(24 * 960 * 540)
+    expect(landscape.estimatedRgbaBytes).toBe(24 * 960 * 540 * 4)
+
+    const portrait = planGifExport(document, 'clip-walk', {
+      width: 540,
+      height: 960,
+    })
+    expect(portrait.width).toBe(540)
+    expect(portrait.height).toBe(960)
+    expect(portrait.pixelFrames).toBe(24 * 540 * 960)
+  })
+
+  it('keeps legacy square size compatibility and rejects conflicting settings', () => {
+    const document = documentWith([clip()])
+    const legacy = planGifExport(document, 'clip-walk', { size: 256 })
+    const explicit = planGifExport(document, 'clip-walk', {
+      width: 256,
+      height: 256,
+    })
+    expect(legacy.width).toBe(256)
+    expect(legacy.height).toBe(256)
+    expect(explicit.width).toBe(256)
+    expect(explicit.height).toBe(256)
+    expect(
+      planGifExport(document, 'clip-walk', {
+        size: 256,
+        width: 256,
+        height: 256,
+      }).width,
+    ).toBe(256)
+
+    expect(() =>
+      planGifExport(document, 'clip-walk', {
+        size: 512,
+        width: 960,
+        height: 540,
+      }),
+    ).toThrow(/conflict/i)
+    expect(() =>
+      planGifExport(document, 'clip-walk', { width: 512 }),
+    ).toThrow(/width and height/i)
+    expect(() =>
+      planGifExport(document, 'clip-walk', { height: 512 }),
+    ).toThrow(/width and height/i)
+  })
+
+  it('validates integer sides, positive bounds, overflow and maximum dimensions', () => {
+    const document = documentWith([clip()])
+    for (const width of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        planGifExport(document, 'clip-walk', { width, height: 512 }),
+      ).toThrow(/width must be a positive integer/i)
+    }
+    for (const height of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        planGifExport(document, 'clip-walk', { width: 512, height }),
+      ).toThrow(/height must be a positive integer/i)
+    }
+    expect(() =>
+      planGifExport(document, 'clip-walk', { width: 1025, height: 512 }),
+    ).toThrow(/width must be a positive integer/i)
+    expect(() =>
+      planGifExport(document, 'clip-walk', { width: 1024, height: 1025 }),
+    ).toThrow(/height must be a positive integer/i)
+    expect(() =>
+      planGifExport(document, 'clip-walk', { width: 2048, height: 2048 }),
+    ).toThrow(/1024|limit/i)
+
+    const maximum = planGifExport(document, 'clip-walk', {
+      width: 1024,
+      height: 1024,
+    })
+    expect(maximum.width).toBe(1024)
+    expect(maximum.height).toBe(1024)
+    expect(maximum.pixelFrames).toBe(24 * 1_048_576)
+    const minimum = planGifExport(document, 'clip-walk', {
+      width: 1,
+      height: 1,
+    })
+    expect(minimum.pixelFrames).toBe(24)
+  })
+
+  it('normalizes explicit and legacy dimensions through one helper', () => {
+    expect(normalizeGifDimensions({})).toEqual({ width: 512, height: 512 })
+    expect(normalizeGifDimensions({ size: 1024 })).toEqual({
+      width: 1024,
+      height: 1024,
+    })
+    expect(normalizeGifDimensions({ width: 960, height: 540 })).toEqual({
+      width: 960,
+      height: 540,
+    })
   })
 
   it('does not mutate the document transform of the part', () => {

@@ -27,7 +27,10 @@ import {
 import { createLiveEditorApi } from './liveEditorApi'
 import { ViewportCamera } from '../viewport/cameraControls'
 import { EditorSession } from '../editor/session'
-import { resolveShotSourceCamera } from '../export/shotResolution'
+import {
+  resolveShotSourceCamera,
+  type ShotCameraPose,
+} from '../export/shotResolution'
 import { visiblePosedBounds } from '../export/turntableFraming'
 
 const WIDE_FLAT: CameraFramingBounds = {
@@ -3494,6 +3497,72 @@ describe('shared shot camera resolution', () => {
     expect(ortho.fovDegrees).toBeNull()
     expect(ortho.projectionMatrix[11]).toBe(0)
     expect(ortho.projectionMatrix[5]).toBeCloseTo(2 / 3, 12)
+  })
+
+  it('holds vertical FOV or ortho height on landscape/portrait GIF gates', () => {
+    const doc = createProject({
+      id: 'project-rect-shot',
+      name: 'Rect shot',
+      parts: [boxPart('part-box', { x: 0, y: 0.5, z: 0 })],
+    })
+    const perspectivePose: ShotCameraPose = {
+      position: { x: 4, y: 3, z: 6 },
+      target: { x: 0, y: 0.5, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 50,
+    }
+    const orthoPose: ShotCameraPose = {
+      ...perspectivePose,
+      projection: 'orthographic',
+      orthoHeight: 2.4,
+    }
+    const wide = resolveShotSourceCamera(
+      { kind: 'viewport', pose: perspectivePose },
+      { document: doc, width: 960, height: 540 },
+    )!
+    const tall = resolveShotSourceCamera(
+      { kind: 'viewport', pose: perspectivePose },
+      { document: doc, width: 540, height: 960 },
+    )!
+    expect(wide.fovDegrees).toBe(50)
+    expect(tall.fovDegrees).toBe(50)
+    expect(wide.projectionMatrix[5]).toBeCloseTo(tall.projectionMatrix[5], 12)
+    expect(wide.projectionMatrix[0] / wide.projectionMatrix[5]).toBeCloseTo(
+      540 / 960,
+      12,
+    )
+    expect(tall.projectionMatrix[0] / tall.projectionMatrix[5]).toBeCloseTo(
+      960 / 540,
+      12,
+    )
+    // Circles stay round inside each rectangular gate.
+    expect(wide.projectionMatrix[0] * 960).toBeCloseTo(
+      wide.projectionMatrix[5] * 540,
+      9,
+    )
+    expect(tall.projectionMatrix[0] * 540).toBeCloseTo(
+      tall.projectionMatrix[5] * 960,
+      9,
+    )
+
+    const wideOrtho = resolveShotSourceCamera(
+      { kind: 'viewport', pose: orthoPose },
+      { document: doc, width: 960, height: 540 },
+    )!
+    const tallOrtho = resolveShotSourceCamera(
+      { kind: 'viewport', pose: orthoPose },
+      { document: doc, width: 540, height: 960 },
+    )!
+    expect(wideOrtho.orthoHeight).toBe(2.4)
+    expect(tallOrtho.orthoHeight).toBe(2.4)
+    expect(wideOrtho.projectionMatrix[5]).toBeCloseTo(
+      tallOrtho.projectionMatrix[5],
+      12,
+    )
+    expect(wideOrtho.projectionMatrix[0]).not.toBeCloseTo(
+      tallOrtho.projectionMatrix[0],
+      6,
+    )
   })
 
   it('rejects a missing named camera id by name', () => {

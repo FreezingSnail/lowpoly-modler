@@ -84,7 +84,7 @@ Desktop flow, packaged-app and browser regression scripts are listed in `package
 - [Project archive](docs/project-archive.md) — `.lowpoly` manifest, versioning and ZIP layout
 - [glTF import](docs/gltf-import.md) and [Godot animation workflows](docs/godot-animation.md)
 - [Normal maps and relief](docs/normal-maps.md)
-- [GIF export](docs/gif-export.md) — current view, saved camera or legacy Fit framing
+- [GIF export](docs/gif-export.md) — current view, saved camera or legacy Fit framing with landscape, portrait, square and custom output dimensions
 - [Edit DSL](docs/edit-dsl.md) and [Live editor API](docs/live-editor-api.md)
 - [Desktop MCP workflow](docs/desktop-mcp.md) and [local browser bridge](docs/local-bridge.md)
 - [Aseprite live texture link](docs/aseprite-link.md)

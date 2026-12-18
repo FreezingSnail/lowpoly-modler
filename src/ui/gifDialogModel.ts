@@ -8,12 +8,91 @@
  */
 
 import type { NamedCameraRecord } from '../editor/document'
-import type { GifBackground, GifExportPlan } from '../export/gifPlan'
+import {
+  DEFAULT_GIF_EXPORT_SIZE,
+  GIF_EXPORT_PRESETS,
+  type GifBackground,
+  type GifExportPlan,
+} from '../export/gifPlan'
 import {
   shotSourceKey,
   type ShotCameraPose,
   type ShotSource,
 } from '../export/shotResolution'
+
+/** One concrete output rectangle, in pixels. */
+export interface GifDimensions {
+  readonly width: number
+  readonly height: number
+}
+
+/**
+ * Long side used by the viewport-aspect shortcut. 960 keeps the derived gate
+ * inside the shared 1–1024 px and 1,048,576-pixel limits while lining up with
+ * the 960×540 / 540×960 presets for a 16:9 or 9:16 viewport.
+ */
+export const GIF_VIEWPORT_ASPECT_LONG_SIDE = 960
+
+/**
+ * Largest integer rectangle (within the shared GIF limits) approximating one
+ * viewport aspect. The actual rounded dimensions are previewed by the dialog's
+ * plan summary before capture.
+ */
+export function gifDimensionsForAspect(
+  aspect: number,
+  longSide: number = GIF_VIEWPORT_ASPECT_LONG_SIDE,
+): GifDimensions {
+  if (!Number.isFinite(aspect) || aspect <= 0) {
+    throw new RangeError(
+      `Viewport aspect must be finite and positive; received ${aspect}.`,
+    )
+  }
+  if (!Number.isSafeInteger(longSide) || longSide < 1 || longSide > 1024) {
+    throw new RangeError(
+      `Viewport aspect long side must be an integer from 1 to 1024; received ${longSide}.`,
+    )
+  }
+  if (aspect >= 1) {
+    const height = Math.min(1024, Math.max(1, Math.round(longSide / aspect)))
+    return { width: longSide, height }
+  }
+  const width = Math.min(1024, Math.max(1, Math.round(longSide * aspect)))
+  return { width, height: longSide }
+}
+
+/** Swap width and height (orientation flip). */
+export function swapGifDimensions(dimensions: GifDimensions): GifDimensions {
+  return { width: dimensions.height, height: dimensions.width }
+}
+
+function presetOptionValue(width: number, height: number): string {
+  return width === height ? String(width) : `${width}x${height}`
+}
+
+/** Select value for one rectangle: a preset token or `custom`. */
+export function gifPresetSelectionValue(dimensions: GifDimensions): string {
+  const preset = GIF_EXPORT_PRESETS.find(
+    (candidate) =>
+      candidate.width === dimensions.width &&
+      candidate.height === dimensions.height,
+  )
+  return preset === undefined
+    ? 'custom'
+    : presetOptionValue(preset.width, preset.height)
+}
+
+/** Parse a preset select value; `custom` and unknown tokens return null. */
+export function parseGifPresetSelection(value: string): GifDimensions | null {
+  if (value === 'custom') {
+    return null
+  }
+  const preset = GIF_EXPORT_PRESETS.find(
+    (candidate) => presetOptionValue(candidate.width, candidate.height) === value,
+  )
+  return preset === undefined
+    ? null
+    : { width: preset.width, height: preset.height }
+}
 
 /** Dialog source selector choice. */
 export type GifSourceChoice =
@@ -177,10 +256,28 @@ export function rgbTupleToHex(color: readonly [number, number, number]): string 
   return `#${part(color[0])}${part(color[1])}${part(color[2])}`
 }
 
+function gifDimensionIdentity(input: {
+  size?: number
+  width?: number
+  height?: number
+}): string {
+  if (input.width !== undefined || input.height !== undefined) {
+    if (input.width === input.height) {
+      return String(input.width)
+    }
+    return `${input.width ?? ''}x${input.height ?? ''}`
+  }
+  return String(input.size ?? DEFAULT_GIF_EXPORT_SIZE)
+}
+
 /** Stable key for the current form, used to reject stale encodings. */
 export function gifSettingsKey(input: {
   clipId: string
-  size: number
+  /** Legacy square size; older callers keep their key format. */
+  size?: number
+  /** Explicit output rectangle; overrides `size` when present. */
+  width?: number
+  height?: number
   background: GifBackground
   repeat: boolean
   frameStep: number
@@ -193,7 +290,7 @@ export function gifSettingsKey(input: {
       : `solid:${input.background.color.join(',')}`
   const parts = [
     input.clipId,
-    input.size,
+    gifDimensionIdentity(input),
     background,
     input.repeat ? 'repeat' : 'once',
     input.frameStep,
