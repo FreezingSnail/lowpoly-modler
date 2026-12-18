@@ -17,6 +17,14 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
+export {
+  HOST_VISIBILITY_REPORT_VERSION,
+  HOST_VISIBILITY_SCHEMA_VERSION,
+  buildHostVisibilityReport,
+  formatHostVisibilityReport,
+  sanitizeHostVisibilityResult,
+} from './host-visibility-schema.mjs'
+
 export const KNOWN_TOOLS = [
   'inspect_scene',
   'apply_edits',
