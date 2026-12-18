@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "reportVersion": "opencode-context-unsupported-report-v1",
+  "adapterVersion": "opencode-context-adapter-c6-v1",
+  "reproducibleCommand": "node integrations/opencode-context/cli.mjs report --version 2.5.1 --out integrations/opencode-context/opencode-2.5.1-unsupported-report.json",
+  "scope": {
+    "providerCalls": 0,
+    "userConfigChanges": false,
+    "liveProjectWrites": false,
+    "readOnly": true,
+    "deterministic": true
+  },
+  "qualification": {
+    "production": "off",
+    "enabledByDefault": false,
+    "automaticDiscovery": false,
+    "manualEnableRequired": true,
+    "qualifiedRealHosts": [],
+    "activationGate": {
+      "explicitEnabledConfig": true,
+      "verifiedV2SessionContextHook": true,
+      "requiredHookKind": "context",
+      "requiredHookVersion": "v2",
+      "requiredCapability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+      "requiresQualifiedHost": true,
+      "requiresTrustedServerIdentity": true,
+      "requiresOriginatingToolCallAttribution": true,
+      "requiresExactEligibility": true
+    },
+    "verifiedSyntheticQualification": {
+      "id": "opencode-context-synthetic-v2-host-v1",
+      "host": "synthetic-v2-hook-host",
+      "version": "1.0.0",
+      "hookVersion": "v2",
+      "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+      "isolatedRequestSupport": "supported"
+    },
+    "note": "Only the disposable synthetic V2-hook host in tests qualifies; no real host, including OpenCode v2.5.1, qualifies. Production remains disabled by default."
+  },
+  "opencode": {
+    "client": "opencode",
+    "version": "2.5.1",
+    "verifiedVersion": true,
+    "adapterVersion": null,
+    "status": "unsupported",
+    "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+    "observationLayer": "provider-unknown",
+    "evidenceSource": "read-only-local-binary-inspection",
+    "notes": [
+      "Local OpenCode v2.5.1 binary and changelog expose server plugin session hooks including context, compaction, generate, title, retry, model.request, http.request, http.response, execute.before and execute.after.",
+      "session.hook(\"context\") mutates session-wide request messages and hook options filter only by providerID; no documented per-MCP-server/tool-call isolated request copy or structuredContent provenance contract is exposed.",
+      "session.hook(\"http.request\") receives the raw provider HTTP request without MCP server or tool-call provenance.",
+      "No provider-free isolated request probe or credentials were used; outgoing channel, catalog and history visibility stay explicitly unknown and production remains canonical JSON."
+    ]
+  },
+  "capabilityRow": {
+    "schemaVersion": 1,
+    "client": "opencode",
+    "version": "2.5.1",
+    "adapterVersion": null,
+    "isolatedRequestSupport": "unknown",
+    "serverAttribution": "unknown",
+    "channelVisibility": {
+      "text": null,
+      "structured": null,
+      "classification": "unknown"
+    },
+    "copiesPerCall": {
+      "text": null,
+      "structured": null,
+      "total": null
+    },
+    "history": {
+      "firstContinuation": {
+        "status": "unknown",
+        "text": null,
+        "structured": null,
+        "total": null
+      },
+      "subsequentTurn": {
+        "status": "unknown",
+        "text": null,
+        "structured": null,
+        "total": null
+      },
+      "compaction": {
+        "status": "unknown",
+        "text": null,
+        "structured": null,
+        "total": null
+      }
+    },
+    "toolDiscovery": {
+      "mode": "unknown",
+      "catalogVisible": null,
+      "deferredDiscovery": null,
+      "toolsListed": null
+    },
+    "observationLayer": "provider-unknown",
+    "evidenceSource": "unavailable",
+    "unknown": [
+      "channel-visibility",
+      "copies-per-call",
+      "history",
+      "isolated-request-support",
+      "outgoing-model-request",
+      "server-attribution",
+      "tool-discovery"
+    ]
+  },
+  "unsupportedCapability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+  "reasons": [
+    "OpenCode v2.5.1 session.hook(\"context\") mutates session-wide request messages with providerID filtering only.",
+    "No documented per-MCP-server, per-tool-call isolated request copy or structuredContent provenance contract is exposed.",
+    "No provider-free isolated request probe or credentials were used; outgoing visibility stays explicitly unknown.",
+    "Unsupported and uncertain paths stay byte-identical pass-through with canonical JSON."
+  ],
+  "rollback": {
+    "adapterDisabledByDefault": true,
+    "manualExplicitToggleOnly": true,
+    "automaticDiscovery": false,
+    "userConfigTouched": false,
+    "removalHelper": "remove({profileDir}) / cli.mjs remove --profile <explicit-dir>"
+  }
+}

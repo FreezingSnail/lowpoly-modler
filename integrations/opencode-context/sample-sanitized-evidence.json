@@ -1,0 +1,250 @@
+{
+  "schemaVersion": 1,
+  "demoVersion": "opencode-context-c6-demo-v1",
+  "adapterVersion": "opencode-context-adapter-c6-v1",
+  "scope": {
+    "simulatedLocalRequestsOnly": true,
+    "providerCalls": 0,
+    "userConfigChanges": false,
+    "liveProjectWrites": false,
+    "automaticDiscovery": false
+  },
+  "qualification": {
+    "id": "opencode-context-synthetic-v2-host-v1",
+    "host": "synthetic-v2-hook-host",
+    "version": "1.0.0",
+    "hookVersion": "v2",
+    "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+    "isolatedRequestSupport": "supported"
+  },
+  "serverIdentity": "2416c7cb080286a047c23283b528db7120950294420fd9335a83701edfacc65a",
+  "statuses": {
+    "enabled": {
+      "schemaVersion": 1,
+      "adapterVersion": "opencode-context-adapter-c6-v1",
+      "production": "off",
+      "productionDefault": "disabled",
+      "automaticDiscovery": false,
+      "manualEnableRequired": true,
+      "stateFile": "opencode-context/state.json",
+      "installed": true,
+      "stateValid": true,
+      "enabled": true,
+      "approvedServerCount": 1,
+      "qualification": {
+        "id": "opencode-context-synthetic-v2-host-v1",
+        "host": "synthetic-v2-hook-host",
+        "version": "1.0.0",
+        "hookVersion": "v2",
+        "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+        "isolatedRequestSupport": "supported"
+      },
+      "qualifiedRealHosts": [],
+      "opencode": {
+        "client": "opencode",
+        "version": "2.5.1",
+        "status": "unsupported",
+        "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+        "observationLayer": "provider-unknown",
+        "evidenceSource": "read-only-local-binary-inspection"
+      }
+    },
+    "disabled": {
+      "schemaVersion": 1,
+      "adapterVersion": "opencode-context-adapter-c6-v1",
+      "production": "off",
+      "productionDefault": "disabled",
+      "automaticDiscovery": false,
+      "manualEnableRequired": true,
+      "stateFile": "opencode-context/state.json",
+      "installed": true,
+      "stateValid": true,
+      "enabled": false,
+      "approvedServerCount": 1,
+      "qualification": {
+        "id": "opencode-context-synthetic-v2-host-v1",
+        "host": "synthetic-v2-hook-host",
+        "version": "1.0.0",
+        "hookVersion": "v2",
+        "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+        "isolatedRequestSupport": "supported"
+      },
+      "qualifiedRealHosts": [],
+      "opencode": {
+        "client": "opencode",
+        "version": "2.5.1",
+        "status": "unsupported",
+        "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+        "observationLayer": "provider-unknown",
+        "evidenceSource": "read-only-local-binary-inspection"
+      }
+    },
+    "removed": {
+      "schemaVersion": 1,
+      "adapterVersion": "opencode-context-adapter-c6-v1",
+      "production": "off",
+      "productionDefault": "disabled",
+      "automaticDiscovery": false,
+      "manualEnableRequired": true,
+      "stateFile": "opencode-context/state.json",
+      "installed": false,
+      "stateValid": true,
+      "enabled": false,
+      "approvedServerCount": 0,
+      "qualification": {
+        "id": "opencode-context-synthetic-v2-host-v1",
+        "host": "synthetic-v2-hook-host",
+        "version": "1.0.0",
+        "hookVersion": "v2",
+        "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+        "isolatedRequestSupport": "supported"
+      },
+      "qualifiedRealHosts": [],
+      "opencode": {
+        "client": "opencode",
+        "version": "2.5.1",
+        "status": "unsupported",
+        "capability": "isolated-per-MCP-result-context-copy-with-trusted-server-and-call-provenance",
+        "observationLayer": "provider-unknown",
+        "evidenceSource": "read-only-local-binary-inspection"
+      }
+    }
+  },
+  "removal": {
+    "removed": true
+  },
+  "steps": [
+    {
+      "name": "off",
+      "changed": false,
+      "decision": {
+        "action": "keep",
+        "reason": "disabled"
+      },
+      "observation": {
+        "observed": true,
+        "requestId": "req-off",
+        "stage": "firstContinuation",
+        "matchedBlocks": 1,
+        "labelCount": 0,
+        "jsonTextCount": 1,
+        "structuredContentCount": 1,
+        "nonTextContent": 0,
+        "toolCallIdMatch": true,
+        "resultBlocks": 1,
+        "otherResultBlocks": 0,
+        "toolCallIds": [
+          "call-synthetic-face-page"
+        ],
+        "bytes": 2390
+      },
+      "canonical": {
+        "transcriptSha256": "d814dce6a42737d131c43de71c37a1ddfd7467f60acfb21df85cc9bc8dc2d5b9",
+        "transcriptUntouched": true
+      }
+    },
+    {
+      "name": "on",
+      "changed": true,
+      "decision": {
+        "action": "replace",
+        "reason": "projected",
+        "replacedBlocks": 1,
+        "kind": "faces",
+        "inputBytes": 686,
+        "outputBytes": 565
+      },
+      "observation": {
+        "observed": true,
+        "requestId": "req-on",
+        "stage": "firstContinuation",
+        "matchedBlocks": 1,
+        "labelCount": 1,
+        "jsonTextCount": 0,
+        "structuredContentCount": 0,
+        "nonTextContent": 0,
+        "toolCallIdMatch": true,
+        "resultBlocks": 1,
+        "otherResultBlocks": 0,
+        "toolCallIds": [
+          "call-synthetic-face-page"
+        ],
+        "bytes": 1493
+      },
+      "canonical": {
+        "transcriptSha256": "d814dce6a42737d131c43de71c37a1ddfd7467f60acfb21df85cc9bc8dc2d5b9",
+        "transcriptUntouched": true
+      }
+    },
+    {
+      "name": "repeated-history",
+      "changed": false,
+      "decision": {
+        "action": "already-projected",
+        "reason": "already-projected"
+      },
+      "observation": {
+        "observed": true,
+        "requestId": "req-on",
+        "stage": "firstContinuation",
+        "matchedBlocks": 1,
+        "labelCount": 1,
+        "jsonTextCount": 0,
+        "structuredContentCount": 0,
+        "nonTextContent": 0,
+        "toolCallIdMatch": true,
+        "resultBlocks": 1,
+        "otherResultBlocks": 0,
+        "toolCallIds": [
+          "call-synthetic-face-page"
+        ],
+        "bytes": 1493
+      },
+      "canonical": {
+        "transcriptSha256": "d814dce6a42737d131c43de71c37a1ddfd7467f60acfb21df85cc9bc8dc2d5b9",
+        "transcriptUntouched": true
+      }
+    },
+    {
+      "name": "disabled",
+      "changed": false,
+      "decision": {
+        "action": "keep",
+        "reason": "disabled"
+      },
+      "observation": {
+        "observed": true,
+        "requestId": "req-disabled",
+        "stage": "firstContinuation",
+        "matchedBlocks": 1,
+        "labelCount": 0,
+        "jsonTextCount": 1,
+        "structuredContentCount": 1,
+        "nonTextContent": 0,
+        "toolCallIdMatch": true,
+        "resultBlocks": 1,
+        "otherResultBlocks": 0,
+        "toolCallIds": [
+          "call-synthetic-face-page"
+        ],
+        "bytes": 2395
+      },
+      "canonical": {
+        "transcriptSha256": "d814dce6a42737d131c43de71c37a1ddfd7467f60acfb21df85cc9bc8dc2d5b9",
+        "transcriptUntouched": true
+      }
+    }
+  ],
+  "sink": {
+    "bind": "127.0.0.1",
+    "requests": 4,
+    "rejected": 0,
+    "handlerErrors": 0
+  },
+  "opencode": {
+    "version": "2.5.1",
+    "status": "unsupported",
+    "production": "off",
+    "qualifiedRealHosts": []
+  }
+}
