@@ -548,7 +548,7 @@ describe('Viewport sync effect split (F05)', () => {
 
   it('keeps selection, snap, tool and preview-selection deps off the structural sync', () => {
     const deps = depsSlice(
-      'runtime.documentScene.sync(props.document, poseOverrides)',
+      'runtime.documentScene.sync(props.document, effectivePoseOverrides)',
     )
     for (const required of [
       'props.document',
@@ -576,6 +576,7 @@ describe('Viewport sync effect split (F05)', () => {
       'pointEditing',
       'props.mode',
       'props.poseOverrides',
+      'effectivePoseOverrides',
     ]) {
       expect(deps, `structural deps must not contain ${forbidden}`).not.toContain(
         forbidden,
@@ -585,9 +586,9 @@ describe('Viewport sync effect split (F05)', () => {
 
   it('keeps the pose effect on pose + antialias deps only', () => {
     const deps = depsSlice(
-      'runtime.documentScene.applyPose(props.document, poseOverrides)',
+      'runtime.documentScene.applyPose(props.document, effectivePoseOverrides)',
     )
-    expect(deps).toContain('props.poseOverrides')
+    expect(deps).toContain('effectivePoseOverrides')
     expect(deps).toContain('antialiasKey')
     for (const forbidden of [
       'selectedPartId',
