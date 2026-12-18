@@ -186,13 +186,40 @@ The panel produces this shape:
 ```
 
 The `command` value is one argv element. Spaces and JSON escaping stay inside
-that string; do not split it into a shell command. The panel's full default
-configuration keeps `args` empty. The same panel shows the current helper
-capability summary (full 13-tool standard default, no specialist roles or
-review tools) with the capability matrix, absent roles, writer ownership and
-startup guidance for supported guided/role-filtered opt-in configs; isolated
-specialists are explained as requiring host orchestration rather than a single
-session launch. See
+that string; do not split it into a shell command. The panel's default
+configuration is the external full example and keeps `args` empty (13 tools).
+
+The panel also offers an explicit **Startup catalog example** choice between
+`full` and `compact` independently of any opt-in TOON/host plugin integration:
+
+- **Full (default):** verified helper defaults with empty args (`--profile
+  full` is also accepted by the helper); 13 tools.
+- **Compact:** explicit `--profile compact` argv after the executable; 21
+  tools.
+
+Selecting a profile updates the displayed configuration JSON, manual setup
+fields, clipboard copy and diagnostic identity together so they agree exactly.
+The selected example keeps any existing specialist flags (for example
+`--specialist-config <path>`) and role configuration/enforcement;
+`--profile` is replaced rather than duplicated. Selecting an example never
+writes a host configuration file silently. The panel shows the selected
+catalog's expected `catalogProfile`/`catalogFingerprint` identity and the
+matching `npm run mcp:verify -- --config opencode.json --catalog-profile
+<full|compact>` check. A reported `catalog-profile` or `catalog-fingerprint`
+mismatch means the running helper is stale or was launched with the other
+catalog profile: rebuild or restage the matching helper, reload the host and
+reconnect. Hosts that lazily or defer tool loading may expose a different tool
+subset after connecting; that host behavior is separate from the selected
+catalog, and catalog byte savings are not promised under lazy loading.
+
+The panel also shows the current helper capability summary (full 13-tool
+standard default, no specialist roles or review tools) with the capability
+matrix, absent roles, writer ownership and startup guidance for supported
+guided/role-filtered opt-in configs; configured role information shows the
+role and enforcement without displaying config paths or credentials, and the
+copied example preserves existing specialist flags. Isolated specialists are
+explained as requiring host orchestration rather than a single session launch.
+See
 [specialist-workflow.md](specialist-workflow.md#setup-capability-summary-and-launch-guidance).
 
 ### Catalog profiles (full and compact)
@@ -426,7 +453,9 @@ these byte totals. Regression tests pin both measured wire sizes.
 
 In-app ACP sessions launch the same bundled helper explicitly with
 `--profile compact` (see [In-app agent sessions](#in-app-agent-sessions-acp));
-the external setup panel continues to copy the full default configuration.
+the external setup panel defaults to the full configuration and offers the
+explicit compact example above. The server catalog profile selection is
+independent of any optional model-context/TOON host plugin.
 
 ### Compact modeling workflow
 
@@ -837,8 +866,14 @@ It runs `initialize` + paginated `tools/list` with bounded stdout (1 MiB /
 512 records), an eight-page cursor cap and a 10s overall deadline, reaps the
 child on every path, and reports the helper's `serverInfo`, its published
 build identity (`helperBuildIdentity`, `expectedCatalogFingerprint`,
-`expectedCatalogProfile`, `identityStatus` and `identityDiagnostic`),
-advertised tool names, any expected tools missing from the helper, the number
+`expectedCatalogProfile`, `identityStatus` and `identityDiagnostic`). The
+reported values let you distinguish a stale helper from a helper launched with
+the wrong catalog profile: both `catalog-profile` and `catalog-fingerprint`
+mismatches are reported explicitly. The advertised tool count and names are read
+from the helper's paginated `tools/list` response rather than inferred from model
+exposure; `tools/list` wire bytes are measured separately by the stdio profile
+fixture tests, not by `modler-mcp-diagnose`.
+It also reports advertised tool names, any expected tools missing from the helper, the number
 of catalog pages read, and an `apply_edits` schema fingerprint (FNV-1a 64 over
 canonical JSON of the advertised `inputSchema`). The human output surfaces the
 build id, active build profile, selected catalog profile and catalog

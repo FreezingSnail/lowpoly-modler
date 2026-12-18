@@ -21,7 +21,21 @@ import type {
 /** Stable OpenCode server key used by the copyable setup. */
 export const OPEN_CODE_SERVER_NAME = 'lowpoly_modler'
 
-export type McpSetupCapabilities = AcpCapabilitySummary
+export type McpCatalogProfile = 'full' | 'compact'
+
+/** Verified catalog identity surfaced for one external startup example. */
+export interface McpCatalogIdentity {
+  catalogProfile: McpCatalogProfile
+  baseToolCount: number
+  catalogFingerprint: string
+  profileArgs: string[]
+}
+
+export interface McpSetupCapabilities extends AcpCapabilitySummary {
+  catalogFingerprint?: string
+  catalogIdentities?: McpCatalogIdentity[]
+}
+
 export type McpRoleCapability = AcpCapabilityRole
 export type McpCapabilityError = AcpCapabilityError
 export type McpWriterOwnership = AcpWriterOwnership
@@ -69,6 +83,118 @@ const SPECIALIST_TOOL_NAMES = [
   'specialist_resume',
   'specialist_review',
 ] as const
+
+/** Explicit compact argv accepted by the helper; full keeps verified defaults. */
+export const COMPACT_PROFILE_ARGS = ['--profile', 'compact'] as const
+export const FULL_PROFILE_ARGS: readonly string[] = []
+const FULL_CATALOG_FINGERPRINT = '93c83e89d2c22cff'
+const COMPACT_CATALOG_FINGERPRINT = '01c49a8bbb3301d2'
+
+/** Static expected identities mirroring modler-mcp embedded catalog profiles. */
+export function catalogIdentities(): McpCatalogIdentity[] {
+  return [
+    {
+      catalogProfile: 'full',
+      baseToolCount: FULL_TOOL_NAMES.length,
+      catalogFingerprint: FULL_CATALOG_FINGERPRINT,
+      profileArgs: [],
+    },
+    {
+      catalogProfile: 'compact',
+      baseToolCount: COMPACT_TOOL_NAMES.length,
+      catalogFingerprint: COMPACT_CATALOG_FINGERPRINT,
+      profileArgs: [...COMPACT_PROFILE_ARGS],
+    },
+  ]
+}
+
+export function catalogIdentityFor(
+  profile: McpCatalogProfile,
+  identities: McpCatalogIdentity[] = catalogIdentities(),
+): McpCatalogIdentity {
+  const match = identities.find((row) => row.catalogProfile === profile)
+  if (match !== undefined && match.catalogFingerprint.length > 0) {
+    return { ...match, profileArgs: [...match.profileArgs] }
+  }
+  const fallback = catalogIdentities().find((row) => row.catalogProfile === profile)
+  if (fallback === undefined) {
+    throw new Error(`unknown catalog profile: ${profile}`)
+  }
+  return fallback
+}
+
+/** Infer the catalog profile the way the helper parses argv (last valid wins). */
+export function profileFromArgs(args: readonly string[]): McpCatalogProfile {
+  let profile: McpCatalogProfile = 'full'
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    if (arg === '--profile') {
+      const value = args[index + 1]
+      if (value === 'compact' || value === 'full') {
+        profile = value
+      }
+      index += 1
+      continue
+    }
+    if (arg.startsWith('--profile=')) {
+      const value = arg.slice('--profile='.length)
+      if (value === 'compact' || value === 'full') {
+        profile = value
+      }
+      continue
+    }
+    if (arg === '--specialist-config') {
+      index += 1
+    }
+  }
+  return profile
+}
+
+/**
+ * Return argv selecting the named catalog for the external example. Existing
+ * specialist flags and their values are preserved verbatim; full uses the
+ * verified helper default with no profile flag and compact appends the
+ * explicit `--profile compact` pair.
+ */
+export function argsForProfile(
+  existing: readonly string[],
+  profile: McpCatalogProfile,
+): string[] {
+  const preserved: string[] = []
+  for (let index = 0; index < existing.length; index += 1) {
+    const arg = existing[index]
+    if (arg === '--profile') {
+      index += 1
+      continue
+    }
+    if (arg.startsWith('--profile=')) {
+      continue
+    }
+    preserved.push(arg)
+    if (arg === '--specialist-config' && index + 1 < existing.length) {
+      preserved.push(existing[index + 1])
+      index += 1
+    }
+  }
+  if (profile === 'compact') {
+    preserved.push(...COMPACT_PROFILE_ARGS)
+  }
+  return preserved
+}
+
+export function commandForProfile(
+  command: McpSetupReady,
+  profile: McpCatalogProfile,
+): McpSetupReady {
+  return { ...command, args: argsForProfile(command.args, profile) }
+}
+
+export function setupForProfile(
+  command: McpSetupCommand,
+  profile: McpCatalogProfile,
+): McpSetupCommand {
+  return command.status === 'ready' ? commandForProfile(command, profile) : command
+}
 
 /** Static role matrix mirroring modler-mcp `specialist::role_capabilities`. */
 export const SPECIALIST_ROLE_MATRIX: McpRoleCapability[] = [
@@ -241,6 +367,8 @@ export function standardCapabilities(
   return {
     catalogProfile: profile,
     baseToolCount: baseTools(profile).length,
+    catalogFingerprint: catalogIdentityFor(profile).catalogFingerprint,
+    catalogIdentities: catalogIdentities(),
     advertisedTools: baseTools(profile),
     specialistTools: [],
     mode: 'standard',
@@ -263,6 +391,8 @@ export function guidedCapabilities(
   return {
     catalogProfile: profile,
     baseToolCount: baseTools(profile).length,
+    catalogFingerprint: catalogIdentityFor(profile).catalogFingerprint,
+    catalogIdentities: catalogIdentities(),
     advertisedTools: [...baseTools(profile), ...specialistTools()],
     specialistTools: specialistTools(),
     mode: 'staged-single-context',
@@ -293,6 +423,8 @@ export function roleFilteredCapabilities(
   return {
     catalogProfile: profile,
     baseToolCount: baseTools(profile).length,
+    catalogFingerprint: catalogIdentityFor(profile).catalogFingerprint,
+    catalogIdentities: catalogIdentities(),
     advertisedTools: [...base, ...specialistTools()],
     specialistTools: specialistTools(),
     mode: 'role-filtered',
@@ -316,6 +448,8 @@ export function isolatedCapabilities(
   return {
     catalogProfile: profile,
     baseToolCount: baseTools(profile).length,
+    catalogFingerprint: catalogIdentityFor(profile).catalogFingerprint,
+    catalogIdentities: catalogIdentities(),
     advertisedTools: [],
     specialistTools: specialistTools(),
     mode: 'isolated-specialists',
@@ -340,6 +474,8 @@ export function invalidCapabilities(
   return {
     catalogProfile: profile,
     baseToolCount: baseTools(profile).length,
+    catalogFingerprint: catalogIdentityFor(profile).catalogFingerprint,
+    catalogIdentities: catalogIdentities(),
     advertisedTools: [],
     specialistTools: [],
     mode: 'standard',
@@ -362,6 +498,35 @@ function stringArray(value: unknown): string[] | null {
     return null
   }
   return value as string[]
+}
+
+function normalizeCatalogIdentities(value: unknown): McpCatalogIdentity[] | null {
+  if (!Array.isArray(value)) {
+    return null
+  }
+  const rows: McpCatalogIdentity[] = []
+  for (const item of value) {
+    const record = asRecord(item)
+    if (
+      (record.catalogProfile !== 'full' && record.catalogProfile !== 'compact') ||
+      typeof record.baseToolCount !== 'number' ||
+      typeof record.catalogFingerprint !== 'string' ||
+      record.catalogFingerprint.length === 0
+    ) {
+      return null
+    }
+    const profileArgs = stringArray(record.profileArgs)
+    if (profileArgs === null) {
+      return null
+    }
+    rows.push({
+      catalogProfile: record.catalogProfile,
+      baseToolCount: record.baseToolCount,
+      catalogFingerprint: record.catalogFingerprint,
+      profileArgs,
+    })
+  }
+  return rows.length > 0 ? rows : null
 }
 
 function normalizeRoleMatrix(value: unknown): McpRoleCapability[] | null {
@@ -421,6 +586,13 @@ export function normalizeCapabilities(
   }
   const capabilityMatrix =
     normalizeRoleMatrix(record.capabilityMatrix) ?? SPECIALIST_ROLE_MATRIX
+  const catalogIdentitiesValue =
+    normalizeCatalogIdentities(record.catalogIdentities) ?? catalogIdentities()
+  const catalogFingerprint =
+    typeof record.catalogFingerprint === 'string' &&
+    record.catalogFingerprint.length > 0
+      ? record.catalogFingerprint
+      : catalogIdentityFor(profile, catalogIdentitiesValue).catalogFingerprint
   const configErrorRecord = asRecord(record.configError)
   const configError =
     typeof configErrorRecord.code === 'string' &&
@@ -433,6 +605,8 @@ export function normalizeCapabilities(
       typeof record.baseToolCount === 'number'
         ? record.baseToolCount
         : baseTools(profile).length,
+    catalogFingerprint,
+    catalogIdentities: catalogIdentitiesValue,
     advertisedTools,
     specialistTools,
     mode:
@@ -471,20 +645,78 @@ export function normalizeCapabilities(
   }
 }
 
-function profileFromSetupCommand(command: McpSetupCommand): 'full' | 'compact' {
+export function profileFromSetupCommand(
+  command: McpSetupCommand,
+): McpCatalogProfile {
   if (command.status !== 'ready') {
     return 'full'
   }
-  for (let index = 0; index < command.args.length; index += 1) {
-    const arg = command.args[index]
-    if (arg === '--profile') {
-      return command.args[index + 1] === 'compact' ? 'compact' : 'full'
-    }
-    if (arg === '--profile=compact') {
-      return 'compact'
-    }
+  return profileFromArgs(command.args)
+}
+
+/**
+ * Align the bounded capability summary with the selected external catalog
+ * profile while preserving mode, role configuration, enforcement, review and
+ * writer ownership.
+ */
+export function capabilitiesForProfile(
+  capabilities: McpSetupCapabilities,
+  profile: McpCatalogProfile,
+): McpSetupCapabilities {
+  const base = baseTools(profile)
+  const role = capabilities.role === undefined ? null : roleRow(capabilities.role)
+  const specialistMode =
+    capabilities.mode === 'staged-single-context' ||
+    capabilities.mode === 'role-filtered'
+  const specialist = specialistMode
+    ? capabilities.specialistTools.length > 0
+      ? [...capabilities.specialistTools]
+      : specialistTools()
+    : [...capabilities.specialistTools]
+  let advertisedTools: string[]
+  if (
+    capabilities.configuration === 'invalid' ||
+    capabilities.mode === 'isolated-specialists'
+  ) {
+    advertisedTools = []
+  } else if (capabilities.mode === 'role-filtered') {
+    const narrowed =
+      profile === 'compact' && role !== null
+        ? base.filter((name) => role.allowedTools.includes(name))
+        : base
+    advertisedTools = [...narrowed, ...specialist]
+  } else if (capabilities.mode === 'staged-single-context') {
+    advertisedTools = [...base, ...specialist]
+  } else {
+    advertisedTools = base
   }
-  return 'full'
+  const identities =
+    capabilities.catalogIdentities !== undefined &&
+    capabilities.catalogIdentities.length > 0
+      ? capabilities.catalogIdentities
+      : catalogIdentities()
+  const identity = catalogIdentityFor(profile, identities)
+  return {
+    ...capabilities,
+    catalogProfile: profile,
+    baseToolCount: base.length,
+    catalogFingerprint: identity.catalogFingerprint,
+    catalogIdentities: identities.map((row) => ({
+      ...row,
+      profileArgs: [...row.profileArgs],
+    })),
+    advertisedTools,
+    specialistTools: specialist,
+    absentRoles: [...capabilities.absentRoles],
+    capabilityMatrix: capabilities.capabilityMatrix.map((row) => ({
+      ...row,
+      allowedTools: [...row.allowedTools],
+      authoringPaths: [...row.authoringPaths],
+    })),
+    ...(capabilities.configError !== undefined
+      ? { configError: { ...capabilities.configError } }
+      : {}),
+  }
 }
 
 export interface McpSetupReady {
@@ -542,6 +774,7 @@ export interface AgentAccessSnapshot {
   scene: DesktopSceneClientState
   setup: AgentAccessSetup
   capabilities: McpSetupCapabilities
+  selectedProfile: McpCatalogProfile
   disconnecting: boolean
   copied: boolean
   error: string | null
@@ -551,6 +784,7 @@ export interface AgentAccessController {
   getState(): AgentAccessSnapshot
   subscribe(listener: (state: AgentAccessSnapshot) => void): () => void
   refreshSetup(): Promise<void>
+  selectProfile(profile: McpCatalogProfile): void
   disconnect(grantId: string): Promise<void>
   copySetup(): Promise<void>
   dispose(): void
@@ -647,15 +881,35 @@ export function serializeOpenCodeConfig(command: McpSetupReady): string {
 }
 
 /** Host-neutral labels for manual copying when the clipboard is unavailable. */
-export function setupFields(command: McpSetupReady): SetupField[] {
+export function setupFields(
+  command: McpSetupReady,
+  identity?: McpCatalogIdentity,
+): SetupField[] {
   const config = openCodeConfig(command)
   const server = config.mcp.servers[OPEN_CODE_SERVER_NAME]
+  const profile = profileFromArgs(server.command.slice(1))
+  const resolved = identity ?? catalogIdentityFor(profile)
   return [
     { label: 'Config root', value: 'mcp.servers' },
     { label: 'Server name', value: OPEN_CODE_SERVER_NAME },
     { label: 'Type', value: server.type },
     { label: 'Command (JSON array)', value: JSON.stringify(server.command) },
     { label: 'Codemode', value: String(server.codemode) },
+    {
+      label: 'Catalog profile',
+      value:
+        profile === 'compact'
+          ? 'compact (explicit --profile compact)'
+          : 'full (verified helper default; no --profile flag)',
+    },
+    {
+      label: 'Diagnostic catalog identity',
+      value: `catalogProfile=${profile}, baseTools=${resolved.baseToolCount}, catalogFingerprint=${resolved.catalogFingerprint}`,
+    },
+    {
+      label: 'Diagnostic check',
+      value: `npm run mcp:verify -- --config opencode.json --catalog-profile ${profile}`,
+    },
   ]
 }
 
@@ -687,6 +941,13 @@ function cloneSnapshot(snapshot: AgentAccessSnapshot): AgentAccessSnapshot {
       advertisedTools: [...snapshot.capabilities.advertisedTools],
       specialistTools: [...snapshot.capabilities.specialistTools],
       absentRoles: [...snapshot.capabilities.absentRoles],
+      ...(snapshot.capabilities.catalogIdentities !== undefined
+        ? {
+            catalogIdentities: snapshot.capabilities.catalogIdentities.map(
+              (row) => ({ ...row, profileArgs: [...row.profileArgs] }),
+            ),
+          }
+        : {}),
       capabilityMatrix: snapshot.capabilities.capabilityMatrix.map((row) => ({
         ...row,
         allowedTools: [...row.allowedTools],
@@ -724,10 +985,13 @@ export function createAgentAccessController(
 
   const listeners = new Set<(state: AgentAccessSnapshot) => void>()
   let disposed = false
+  let profileSelectedByUser = false
+  let selectedProfile: McpCatalogProfile = 'full'
   let snapshot: AgentAccessSnapshot = {
     scene: client.getState(),
     setup: { status: 'loading' },
     capabilities: standardCapabilities('full'),
+    selectedProfile,
     disconnecting: false,
     copied: false,
     error: null,
@@ -751,17 +1015,32 @@ export function createAgentAccessController(
     publish({ setup: { status: 'loading' }, error: null, copied: false })
     const capabilitiesPromise = loadCapabilities().catch(() => null)
     try {
-      const command = normalizeMcpSetup(await loadSetup())
-      const fallbackProfile = profileFromSetupCommand(command)
+      const rawCommand = normalizeMcpSetup(await loadSetup())
+      const loadedProfile = profileFromSetupCommand(rawCommand)
+      if (!profileSelectedByUser) {
+        selectedProfile = loadedProfile
+      }
+      const command = setupForProfile(rawCommand, selectedProfile)
       const rawCapabilities = await capabilitiesPromise
-      const capabilities =
+      let capabilities =
         rawCapabilities === null
-          ? standardCapabilities(fallbackProfile)
-          : normalizeCapabilities(rawCapabilities, fallbackProfile)
+          ? standardCapabilities(loadedProfile)
+          : normalizeCapabilities(rawCapabilities, loadedProfile)
+      if (profileSelectedByUser) {
+        capabilities = capabilitiesForProfile(capabilities, selectedProfile)
+      }
       if (command.status === 'ready') {
-        publish({ setup: { status: 'ready', command }, capabilities })
+        publish({
+          setup: { status: 'ready', command },
+          capabilities,
+          selectedProfile,
+        })
       } else {
-        publish({ setup: { status: 'unavailable', command }, capabilities })
+        publish({
+          setup: { status: 'unavailable', command },
+          capabilities,
+          selectedProfile,
+        })
       }
     } catch (cause) {
       publish({
@@ -771,6 +1050,25 @@ export function createAgentAccessController(
         },
       })
     }
+  }
+
+  function selectProfile(profile: McpCatalogProfile): void {
+    profileSelectedByUser = true
+    selectedProfile = profile
+    const setup: AgentAccessSetup =
+      snapshot.setup.status === 'ready'
+        ? {
+            status: 'ready',
+            command: commandForProfile(snapshot.setup.command, profile),
+          }
+        : snapshot.setup
+    publish({
+      selectedProfile: profile,
+      setup,
+      capabilities: capabilitiesForProfile(snapshot.capabilities, profile),
+      copied: false,
+      error: null,
+    })
   }
 
   async function disconnect(grantId: string): Promise<void> {
@@ -832,6 +1130,7 @@ export function createAgentAccessController(
       }
     },
     refreshSetup,
+    selectProfile,
     disconnect,
     copySetup,
     dispose() {

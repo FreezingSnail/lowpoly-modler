@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { DesktopSceneClientState } from '../scripting/desktopSceneClient'
 import {
+  argsForProfile,
+  capabilitiesForProfile,
+  catalogIdentities,
+  catalogIdentityFor,
   createAgentAccessController,
   guidedCapabilities,
   invalidCapabilities,
@@ -10,8 +14,10 @@ import {
   normalizeCapabilities,
   normalizeMcpSetup,
   openCodeConfig,
+  profileFromArgs,
   roleFilteredCapabilities,
   serializeOpenCodeConfig,
+  setupFields,
   standardCapabilities,
   type AgentAccessSnapshot,
   type SceneAccessClient,
@@ -437,5 +443,423 @@ describe('helper capabilities and specialist setup guidance', () => {
       standardCapabilities('compact'),
     )
     expect(controller.getState().setup.status).toBe('ready')
+  })
+})
+
+describe('external startup catalog full and compact examples', () => {
+  it('offers explicit full and compact examples with aligned config, manual fields, copy and identity', async () => {
+    const executable =
+      '/Applications/Modler Space "Final"/Contents/MacOS/modler-mcp'
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
+    const { controller } = setup({
+      clipboard: { writeText },
+      setupValue: {
+        status: 'ready',
+        executable,
+        args: [],
+        development: false,
+      },
+      capabilitiesValue: standardCapabilities('full'),
+    })
+    await controller.refreshSetup()
+    const initial = controller.getState()
+    expect(initial.selectedProfile).toBe('full')
+    expect(initial.setup.status).toBe('ready')
+    if (initial.setup.status !== 'ready') {
+      throw new Error('expected ready setup')
+    }
+    expect(initial.setup.command.args).toEqual([])
+    expect(initial.capabilities.catalogProfile).toBe('full')
+    expect(initial.capabilities.baseToolCount).toBe(13)
+    expect(initial.capabilities.catalogFingerprint).toBe(
+      catalogIdentityFor('full').catalogFingerprint,
+    )
+    const fullMarkup = view(initial)
+    expect(fullMarkup).toContain('data-agent-access-profile-select="full"')
+    expect(fullMarkup).toContain('data-agent-access-profile-select="compact"')
+    expect(fullMarkup).toContain('aria-pressed="true"')
+    expect(fullMarkup).toContain('data-startup-profile="full"')
+    expect(fullMarkup).toContain('data-startup-tool-count="13"')
+    expect(fullMarkup).toContain(
+      `data-startup-catalog-fingerprint="${catalogIdentityFor('full').catalogFingerprint}"`,
+    )
+    expect(fullMarkup).toContain('verified helper default')
+    expect(fullMarkup.toLowerCase()).not.toContain('toon')
+
+    controller.selectProfile('compact')
+    const compact = controller.getState()
+    expect(compact.selectedProfile).toBe('compact')
+    expect(compact.setup.status).toBe('ready')
+    if (compact.setup.status !== 'ready') {
+      throw new Error('expected ready compact setup')
+    }
+    expect(compact.setup.command.executable).toBe(executable)
+    expect(compact.setup.command.args).toEqual(['--profile', 'compact'])
+    expect(compact.capabilities.catalogProfile).toBe('compact')
+    expect(compact.capabilities.baseToolCount).toBe(21)
+    expect(compact.capabilities.advertisedTools).toHaveLength(21)
+    expect(compact.capabilities.catalogFingerprint).toBe(
+      catalogIdentityFor('compact').catalogFingerprint,
+    )
+
+    const config = serializeOpenCodeConfig(compact.setup.command)
+    const parsed = JSON.parse(config) as {
+      mcp: { servers: Record<string, { command: string[] }> }
+    }
+    expect(parsed.mcp.servers.lowpoly_modler.command).toEqual([
+      executable,
+      '--profile',
+      'compact',
+    ])
+    const fields = setupFields(compact.setup.command)
+    const commandField = fields.find(
+      (field) => field.label === 'Command (JSON array)',
+    )
+    expect(commandField?.value).toBe(
+      JSON.stringify(parsed.mcp.servers.lowpoly_modler.command),
+    )
+    const profileField = fields.find(
+      (field) => field.label === 'Catalog profile',
+    )
+    expect(profileField?.value).toContain('compact')
+    expect(
+      fields.find((field) => field.label === 'Diagnostic catalog identity')
+        ?.value,
+    ).toBe(
+      `catalogProfile=compact, baseTools=21, catalogFingerprint=${catalogIdentityFor('compact').catalogFingerprint}`,
+    )
+    expect(
+      fields.find((field) => field.label === 'Diagnostic check')?.value,
+    ).toContain('--catalog-profile compact')
+
+    const compactMarkup = view(compact)
+    expect(compactMarkup).toContain('data-startup-profile="compact"')
+    expect(compactMarkup).toContain('data-startup-tool-count="21"')
+    expect(compactMarkup).toContain('explicit --profile compact')
+    expect(compactMarkup).toContain('data-config-profile="compact"')
+    expect(compactMarkup).toContain('data-capability-profile="compact"')
+    expect(compactMarkup).toContain('data-capability-catalog-fingerprint=')
+    expect(compactMarkup).toContain(
+      'npm run mcp:verify -- --config opencode.json --catalog-profile compact',
+    )
+    expect(compactMarkup).toContain('catalog-fingerprint')
+    expect(compactMarkup).toContain('catalog-profile')
+    expect(compactMarkup).toContain('loaded lazily')
+    expect(compactMarkup).toContain('unconfigured compact catalog example')
+    expect(compactMarkup).not.toContain('unconfigured full default')
+    expect(compactMarkup.toLowerCase()).not.toContain('toon')
+
+    await controller.copySetup()
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls[0][0]).toBe(config)
+    expect(controller.getState().copied).toBe(true)
+
+    controller.selectProfile('full')
+    const backToFull = controller.getState()
+    expect(backToFull.setup.status).toBe('ready')
+    if (backToFull.setup.status !== 'ready') {
+      throw new Error('expected ready full setup')
+    }
+    expect(backToFull.setup.command.args).toEqual([])
+    expect(backToFull.capabilities.catalogProfile).toBe('full')
+    expect(backToFull.capabilities.baseToolCount).toBe(13)
+    expect(backToFull.copied).toBe(false)
+  })
+
+  it('handles paths with spaces, quotes and backslashes across compact copy and manual fields', async () => {
+    const executable = '/Users/example/Lowpoly "Modler" Space\\Final/modler-mcp'
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
+    const { controller } = setup({
+      clipboard: { writeText },
+      setupValue: {
+        status: 'ready',
+        executable,
+        args: [],
+        development: false,
+      },
+    })
+    await controller.refreshSetup()
+    controller.selectProfile('compact')
+    const state = controller.getState()
+    const ready = state.setup
+    if (ready.status !== 'ready') {
+      throw new Error('expected ready setup')
+    }
+    const json = serializeOpenCodeConfig(ready.command)
+    const parsed = JSON.parse(json) as {
+      mcp: { servers: Record<string, { command: string[] }> }
+    }
+    expect(parsed.mcp.servers.lowpoly_modler.command).toEqual([
+      executable,
+      '--profile',
+      'compact',
+    ])
+    expect(json).toContain('Space\\\\Final')
+    const manual = setupFields(ready.command).find(
+      (field) => field.label === 'Command (JSON array)',
+    )
+    expect(JSON.parse(manual?.value ?? '[]')).toEqual(
+      parsed.mcp.servers.lowpoly_modler.command,
+    )
+    await controller.copySetup()
+    expect(writeText).toHaveBeenCalledWith(json)
+  })
+
+  it('reports clipboard unavailable for the selected compact example without claiming success', async () => {
+    const { controller } = setup({ clipboard: null })
+    await controller.refreshSetup()
+    controller.selectProfile('compact')
+    await controller.copySetup()
+    const state = controller.getState()
+    expect(state.copied).toBe(false)
+    expect(state.error).toContain('Clipboard is unavailable')
+    expect(state.setup.status).toBe('ready')
+    if (state.setup.status === 'ready') {
+      expect(state.setup.command.args).toEqual(['--profile', 'compact'])
+    }
+    const markup = view(state)
+    expect(markup).not.toContain('Setup copied to the clipboard.')
+    expect(markup).toContain('data-agent-access-error="action"')
+  })
+
+  it('preserves an unavailable missing-helper state and does not invent a setup command', async () => {
+    const { controller } = setup({
+      setupValue: {
+        status: 'unavailable',
+        code: 'mcp-sidecar-missing',
+        message: 'The bundled MCP helper was not found next to the app executable.',
+        development: true,
+      },
+    })
+    await controller.refreshSetup()
+    controller.selectProfile('compact')
+    const state = controller.getState()
+    expect(state.selectedProfile).toBe('compact')
+    expect(state.setup.status).toBe('unavailable')
+    expect(state.capabilities.catalogProfile).toBe('compact')
+    expect(state.capabilities.baseToolCount).toBe(21)
+    const markup = view(state)
+    expect(markup).toContain('data-agent-access-unavailable')
+    expect(markup).toContain('development build has no staged MCP helper')
+    expect(markup).not.toContain('data-agent-access-config')
+    expect(markup).not.toContain('data-agent-access-copy')
+  })
+
+  it('shows role configuration alongside the selected catalog without leaking config paths or credentials', async () => {
+    const { controller } = setup({
+      capabilitiesValue: roleFilteredCapabilities('compact', 'animation'),
+    })
+    await controller.refreshSetup()
+    controller.selectProfile('full')
+    const fullRole = controller.getState()
+    expect(fullRole.capabilities.mode).toBe('role-filtered')
+    expect(fullRole.capabilities.role).toBe('animation')
+    expect(fullRole.capabilities.roleConfigured).toBe(true)
+    expect(fullRole.capabilities.enforcement).toBe('role-enforced')
+    expect(fullRole.capabilities.writerOwnership).toBe('one-delegated-writer')
+    expect(fullRole.capabilities.catalogProfile).toBe('full')
+    expect(fullRole.capabilities.baseToolCount).toBe(13)
+    expect(fullRole.capabilities.advertisedTools).toHaveLength(17)
+    const fullMarkup = view(fullRole)
+    expect(fullMarkup).toContain('data-agent-access-role-config')
+    expect(fullMarkup).toContain('trusted role animation is configured')
+    expect(fullMarkup).toContain('--specialist-config')
+    expect(fullMarkup).not.toContain('specialist-config.json')
+    expect(fullMarkup).not.toContain('/Users/')
+    expect(fullMarkup).not.toContain('credentials:')
+
+    controller.selectProfile('compact')
+    const compactRole = controller.getState()
+    expect(compactRole.capabilities.catalogProfile).toBe('compact')
+    expect(compactRole.capabilities.mode).toBe('role-filtered')
+    expect(compactRole.capabilities.role).toBe('animation')
+    expect(compactRole.capabilities.writerOwnership).toBe('one-delegated-writer')
+    expect(compactRole.capabilities.advertisedTools).not.toContain('style_parts')
+    expect(compactRole.capabilities.advertisedTools).toContain(
+      'specialist_review',
+    )
+    const compactMarkup = view(compactRole)
+    expect(compactMarkup).toContain('trusted role animation is configured')
+    expect(compactMarkup).not.toContain('/Users/')
+  })
+
+  it('preserves existing specialist flags when switching examples and refreshes on reconnect', async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
+    const harness = setup({
+      clipboard: { writeText },
+      setupValue: {
+        status: 'ready',
+        executable: '/Applications/First Space.app/Contents/MacOS/modler-mcp',
+        args: [
+          '--specialist-config',
+          '/trusted/My Role Config.json',
+          '--flag with space',
+        ],
+        development: false,
+      },
+      capabilitiesValue: roleFilteredCapabilities('compact', 'animation'),
+    })
+    await harness.controller.refreshSetup()
+    harness.controller.selectProfile('compact')
+    let state = harness.controller.getState()
+    if (state.setup.status !== 'ready') {
+      throw new Error('expected ready')
+    }
+    expect(state.setup.command.args).toEqual([
+      '--specialist-config',
+      '/trusted/My Role Config.json',
+      '--flag with space',
+      '--profile',
+      'compact',
+    ])
+    expect(view(state)).toContain(
+      'preserves the existing specialist configuration flags',
+    )
+    expect(view(state)).toContain('selected compact catalog example')
+    expect(view(state)).not.toContain('unconfigured full default')
+    await harness.controller.copySetup()
+    const copied = JSON.parse(writeText.mock.calls[0][0] as string) as {
+      mcp: { servers: Record<string, { command: string[] }> }
+    }
+    expect(copied.mcp.servers.lowpoly_modler.command).toEqual([
+      '/Applications/First Space.app/Contents/MacOS/modler-mcp',
+      '--specialist-config',
+      '/trusted/My Role Config.json',
+      '--flag with space',
+      '--profile',
+      'compact',
+    ])
+
+    // Refresh/reconnect reads the new helper path and keeps the user's
+    // explicit compact selection aligned across command, copy and identity.
+    harness.loadSetup.mockResolvedValueOnce({
+      status: 'ready',
+      executable: '/Applications/Moved Space.app/Contents/MacOS/modler-mcp',
+      args: [],
+      development: false,
+    })
+    await harness.controller.refreshSetup()
+    state = harness.controller.getState()
+    expect(state.selectedProfile).toBe('compact')
+    if (state.setup.status !== 'ready') {
+      throw new Error('expected ready after refresh')
+    }
+    expect(state.setup.command.executable).toBe(
+      '/Applications/Moved Space.app/Contents/MacOS/modler-mcp',
+    )
+    expect(state.setup.command.args).toEqual(['--profile', 'compact'])
+    expect(state.capabilities.catalogProfile).toBe('compact')
+    expect(state.capabilities.role).toBe('animation')
+    expect(state.capabilities.advertisedTools).not.toContain('style_parts')
+    expect(view(state)).toContain('Moved Space.app')
+
+    harness.loadSetup.mockResolvedValueOnce({
+      status: 'unavailable',
+      code: 'mcp-sidecar-missing',
+      message: 'helper disappeared',
+      development: false,
+    })
+    await harness.controller.refreshSetup()
+    state = harness.controller.getState()
+    expect(state.setup.status).toBe('unavailable')
+    expect(view(state)).not.toContain('data-agent-access-config')
+
+    harness.loadSetup.mockResolvedValueOnce({
+      status: 'ready',
+      executable: '/Applications/Returned Space.app/Contents/MacOS/modler-mcp',
+      args: [],
+      development: false,
+    })
+    await harness.controller.refreshSetup()
+    state = harness.controller.getState()
+    expect(state.selectedProfile).toBe('compact')
+    if (state.setup.status !== 'ready') {
+      throw new Error('expected ready after reconnect')
+    }
+    expect(state.setup.command.args).toEqual(['--profile', 'compact'])
+  })
+
+  it('derives profile args, preserves flags and transforms capability summaries safely', () => {
+    expect(profileFromArgs([])).toBe('full')
+    expect(profileFromArgs(['--specialist-config', '--profile'])).toBe('full')
+    expect(profileFromArgs(['--profile', 'compact'])).toBe('compact')
+    expect(profileFromArgs(['--profile=full'])).toBe('full')
+    expect(
+      argsForProfile(
+        [
+          '--profile=compact',
+          '--specialist-config',
+          'path with space/role.json',
+          '--profile',
+          'full',
+          '--flag',
+        ],
+        'full',
+      ),
+    ).toEqual([
+      '--specialist-config',
+      'path with space/role.json',
+      '--flag',
+    ])
+    expect(
+      argsForProfile(
+        ['--specialist-config=/trusted/guided config.json'],
+        'compact',
+      ),
+    ).toEqual([
+      '--specialist-config=/trusted/guided config.json',
+      '--profile',
+      'compact',
+    ])
+
+    expect(catalogIdentities()).toHaveLength(2)
+    const full = standardCapabilities('full')
+    const compact = capabilitiesForProfile(full, 'compact')
+    expect(compact.catalogProfile).toBe('compact')
+    expect(compact.baseToolCount).toBe(21)
+    expect(compact.advertisedTools).toHaveLength(21)
+    expect(compact.catalogFingerprint).toBe(
+      catalogIdentityFor('compact').catalogFingerprint,
+    )
+    expect(capabilitiesForProfile(compact, 'full')).toEqual(full)
+
+    const guidedFull = capabilitiesForProfile(
+      guidedCapabilities('compact'),
+      'full',
+    )
+    expect(guidedFull.mode).toBe('staged-single-context')
+    expect(guidedFull.enforcement).toBe('guidance-only')
+    expect(guidedFull.advertisedTools).toHaveLength(13 + 4)
+    const guidedCompact = capabilitiesForProfile(guidedFull, 'compact')
+    expect(guidedCompact.advertisedTools).toHaveLength(21 + 4)
+
+    const isolated = capabilitiesForProfile(
+      isolatedCapabilities('compact'),
+      'full',
+    )
+    expect(isolated.mode).toBe('isolated-specialists')
+    expect(isolated.requiresHostOrchestration).toBe(true)
+    expect(isolated.advertisedTools).toEqual([])
+    expect(isolated.catalogProfile).toBe('full')
+
+    const invalid = capabilitiesForProfile(
+      invalidCapabilities('compact', 'invalid_specialist_config', 'bad config'),
+      'full',
+    )
+    expect(invalid.configuration).toBe('invalid')
+    expect(invalid.advertisedTools).toEqual([])
+    expect(invalid.configError?.code).toBe('invalid_specialist_config')
+    expect(invalid.catalogProfile).toBe('full')
+
+    const normalized = normalizeCapabilities(
+      {
+        ...standardCapabilities('compact'),
+        catalogFingerprint: catalogIdentityFor('compact').catalogFingerprint,
+        catalogIdentities: catalogIdentities(),
+      },
+      'full',
+    )
+    expect(normalized.catalogProfile).toBe('compact')
+    expect(normalized.catalogIdentities).toEqual(catalogIdentities())
   })
 })

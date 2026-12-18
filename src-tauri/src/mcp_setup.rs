@@ -31,6 +31,12 @@ pub const MCP_CATALOG_PROFILE_ENV: &str = "MODLER_MCP_PROFILE";
 /// Explicit argv for the in-app ACP session's compact catalog selection.
 pub const COMPACT_PROFILE_ARGS: [&str; 2] = ["--profile", "compact"];
 
+/// Verified helper default for the external full catalog selection: empty argv.
+pub const FULL_PROFILE_DEFAULT_ARGS: [&str; 0] = [];
+
+/// Explicit argv accepted by the helper for the full catalog selection.
+pub const EXPLICIT_FULL_PROFILE_ARGS: [&str; 2] = ["--profile", "full"];
+
 /// Closed workflow mode names surfaced by the setup capability summary.
 pub const CAPABILITY_MODE_STANDARD: &str = "standard";
 pub const CAPABILITY_MODE_GUIDED: &str = "staged-single-context";
@@ -75,6 +81,46 @@ pub struct McpCapabilityError {
     pub message: String,
 }
 
+/// Verified diagnostic identity for one catalog profile and startup argv.
+/// Bounded static labels only; never contains filesystem paths or credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCatalogIdentity {
+    pub catalog_profile: String,
+    pub base_tool_count: usize,
+    pub catalog_fingerprint: String,
+    pub profile_args: Vec<String>,
+}
+
+/// Return the verified helper argv selecting one catalog profile. Full keeps
+/// the released empty default argv; compact adds explicit `--profile compact`.
+pub fn profile_args(profile: CatalogProfile) -> Vec<String> {
+    match profile {
+        CatalogProfile::Full => Vec::new(),
+        CatalogProfile::Compact => COMPACT_PROFILE_ARGS
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect(),
+    }
+}
+
+/// Static expected diagnostic identities for both catalog profiles.
+pub fn catalog_identities() -> Vec<McpCatalogIdentity> {
+    [CatalogProfile::Full, CatalogProfile::Compact]
+        .iter()
+        .map(|profile| McpCatalogIdentity {
+            catalog_profile: profile.as_str().to_owned(),
+            base_tool_count: profile.tool_names().len(),
+            catalog_fingerprint: catalog_fingerprint_for(*profile),
+            profile_args: profile_args(*profile),
+        })
+        .collect()
+}
+
+fn catalog_fingerprint_for(profile: CatalogProfile) -> String {
+    modler_mcp::expected_catalog_fingerprint_for(profile)
+}
+
 /// Read-only capability summary for one helper/session setup. This is derived
 /// from the existing specialist capability matrix and ACP trust checks; it
 /// exposes only bounded static labels, tools and roles (never config paths,
@@ -84,6 +130,8 @@ pub struct McpCapabilityError {
 pub struct McpCapabilities {
     pub catalog_profile: String,
     pub base_tool_count: usize,
+    pub catalog_fingerprint: String,
+    pub catalog_identities: Vec<McpCatalogIdentity>,
     pub advertised_tools: Vec<String>,
     pub specialist_tools: Vec<String>,
     pub mode: String,
@@ -172,6 +220,8 @@ impl McpCapabilities {
         Self {
             catalog_profile: profile.as_str().to_owned(),
             base_tool_count: profile.tool_names().len(),
+            catalog_fingerprint: catalog_fingerprint_for(profile),
+            catalog_identities: catalog_identities(),
             advertised_tools: base_tool_names(profile),
             specialist_tools: Vec::new(),
             mode: CAPABILITY_MODE_STANDARD.to_owned(),
@@ -198,6 +248,8 @@ impl McpCapabilities {
         Self {
             catalog_profile: profile.as_str().to_owned(),
             base_tool_count: profile.tool_names().len(),
+            catalog_fingerprint: catalog_fingerprint_for(profile),
+            catalog_identities: catalog_identities(),
             advertised_tools: advertised,
             specialist_tools,
             mode: CAPABILITY_MODE_GUIDED.to_owned(),
@@ -229,6 +281,8 @@ impl McpCapabilities {
         Self {
             catalog_profile: profile.as_str().to_owned(),
             base_tool_count: profile.tool_names().len(),
+            catalog_fingerprint: catalog_fingerprint_for(profile),
+            catalog_identities: catalog_identities(),
             advertised_tools: role_advertised_tools(profile, role),
             specialist_tools: specialist_tool_names(),
             mode: CAPABILITY_MODE_ROLE_FILTERED.to_owned(),
@@ -257,6 +311,8 @@ impl McpCapabilities {
         Self {
             catalog_profile: profile.as_str().to_owned(),
             base_tool_count: profile.tool_names().len(),
+            catalog_fingerprint: catalog_fingerprint_for(profile),
+            catalog_identities: catalog_identities(),
             advertised_tools: Vec::new(),
             specialist_tools: specialist_tool_names(),
             mode: CAPABILITY_MODE_ISOLATED.to_owned(),
@@ -280,6 +336,8 @@ impl McpCapabilities {
         Self {
             catalog_profile: profile.as_str().to_owned(),
             base_tool_count: profile.tool_names().len(),
+            catalog_fingerprint: catalog_fingerprint_for(profile),
+            catalog_identities: catalog_identities(),
             advertised_tools: Vec::new(),
             specialist_tools: Vec::new(),
             mode: CAPABILITY_MODE_STANDARD.to_owned(),
@@ -343,9 +401,20 @@ impl McpSetupResult {
 /// unchanged argv).
 #[tauri::command]
 pub fn mcp_setup_command() -> McpSetupResult {
+    mcp_setup_command_for_profile(CatalogProfile::Full)
+}
+
+/// Return the setup command for an explicit external full or compact catalog
+/// selection. Full preserves the released empty default argv (`--profile full`
+/// is also accepted by the helper); compact uses verified `--profile compact`.
+pub fn mcp_setup_command_for_profile(profile: CatalogProfile) -> McpSetupResult {
     let development = cfg!(debug_assertions);
     match std::env::current_exe() {
-        Ok(executable) => resolve_from_current_exe(&executable, development),
+        Ok(executable) => resolve_from_current_exe_for_profile(
+            &executable,
+            development,
+            profile,
+        ),
         Err(error) => McpSetupResult::unavailable(
             "mcp-executable-unknown",
             format!("The running app executable could not be resolved: {error}"),
@@ -356,21 +425,59 @@ pub fn mcp_setup_command() -> McpSetupResult {
 
 /// Return the setup command used by an in-app ACP session. It selects the
 /// compact catalog explicitly with `--profile compact`; the external setup
-/// panel keeps the full default (`mcp_setup_command`).
+/// panel keeps the full default (empty argv) unless the user selects compact.
 pub fn mcp_setup_compact_command() -> McpSetupResult {
-    let development = cfg!(debug_assertions);
-    match std::env::current_exe() {
-        Ok(executable) => resolve_from_current_exe_with_args(
-            &executable,
-            development,
-            COMPACT_PROFILE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
-        ),
-        Err(error) => McpSetupResult::unavailable(
-            "mcp-executable-unknown",
-            format!("The running app executable could not be resolved: {error}"),
-            development,
-        ),
+    mcp_setup_command_for_profile(CatalogProfile::Compact)
+}
+
+/// Resolve the sidecar from an app executable path with the verified argv for
+/// one catalog profile, preserving the full default empty argv.
+pub fn resolve_from_current_exe_for_profile(
+    executable: &Path,
+    development: bool,
+    profile: CatalogProfile,
+) -> McpSetupResult {
+    resolve_from_current_exe_with_args(executable, development, profile_args(profile))
+}
+
+/// Resolve the sidecar from an app executable path with explicit argv while
+/// keeping any specialist flags in place.
+pub fn resolve_from_current_exe_with_profile_args(
+    executable: &Path,
+    development: bool,
+    profile: CatalogProfile,
+    existing_args: &[String],
+) -> McpSetupResult {
+    let mut args: Vec<String> = existing_args.to_vec();
+    args = merge_profile_args(args, profile);
+    resolve_from_current_exe_with_args(executable, development, args)
+}
+
+/// Preserve every existing specialist flag/value while replacing any existing
+/// catalog profile flag with the verified argv for the selected profile.
+pub fn merge_profile_args(existing: Vec<String>, profile: CatalogProfile) -> Vec<String> {
+    let mut preserved = Vec::new();
+    let mut index = 0;
+    while index < existing.len() {
+        let arg = &existing[index];
+        if arg == "--profile" {
+            index += 2;
+            continue;
+        }
+        if arg.starts_with("--profile=") {
+            index += 1;
+            continue;
+        }
+        preserved.push(arg.clone());
+        if arg == "--specialist-config" && index + 1 < existing.len() {
+            preserved.push(existing[index + 1].clone());
+            index += 2;
+            continue;
+        }
+        index += 1;
     }
+    preserved.extend(profile_args(profile));
+    preserved
 }
 
 /// Resolve the sidecar from an app executable path with the full default argv.
@@ -378,7 +485,7 @@ pub fn mcp_setup_compact_command() -> McpSetupResult {
 /// This is split from the Tauri command so tests can exercise paths with
 /// spaces and missing helpers without changing the running process.
 pub fn resolve_from_current_exe(executable: &Path, development: bool) -> McpSetupResult {
-    resolve_from_current_exe_with_args(executable, development, Vec::new())
+    resolve_from_current_exe_for_profile(executable, development, CatalogProfile::Full)
 }
 
 fn resolve_from_current_exe_with_args(
@@ -533,6 +640,139 @@ mod tests {
     }
 
     #[test]
+    fn explicit_full_and_compact_examples_preserve_defaults_and_named_argv() {
+        let dir = TestDir::new("external profile examples");
+        let app = fixture_executable(&dir.0);
+        fs::write(&app, b"app").unwrap();
+        dir.write(MCP_EXECUTABLE_NAME, 0o755);
+
+        let full = resolve_from_current_exe_for_profile(&app, false, CatalogProfile::Full);
+        let McpSetupResult::Ready {
+            executable,
+            args,
+            development,
+        } = full
+        else {
+            panic!("expected a ready full setup command");
+        };
+        assert_eq!(
+            executable,
+            dir.0.join(MCP_EXECUTABLE_NAME).to_string_lossy()
+        );
+        assert!(executable.contains("external profile examples"));
+        assert!(args.is_empty(), "full external default keeps empty argv");
+        assert_eq!(args, profile_args(CatalogProfile::Full));
+        assert_eq!(FULL_PROFILE_DEFAULT_ARGS.len(), 0);
+        assert!(!development);
+
+        let compact =
+            resolve_from_current_exe_for_profile(&app, false, CatalogProfile::Compact);
+        let McpSetupResult::Ready {
+            executable: compact_executable,
+            args: compact_args,
+            ..
+        } = compact
+        else {
+            panic!("expected a ready compact setup command");
+        };
+        assert_eq!(compact_executable, executable);
+        assert_eq!(
+            compact_args,
+            vec!["--profile".to_owned(), "compact".to_owned()]
+        );
+        assert_eq!(compact_args, profile_args(CatalogProfile::Compact));
+        assert_eq!(EXPLICIT_FULL_PROFILE_ARGS, ["--profile", "full"]);
+    }
+
+    #[test]
+    fn profile_merging_preserves_specialist_flags_and_replaces_profile_flag() {
+        let existing = vec![
+            "--specialist-config".to_owned(),
+            "/trusted/role config with spaces.json".to_owned(),
+            "--profile=compact".to_owned(),
+            "--profile".to_owned(),
+            "full".to_owned(),
+            "--flag with space".to_owned(),
+        ];
+        let compact = merge_profile_args(existing.clone(), CatalogProfile::Compact);
+        assert_eq!(
+            compact,
+            vec![
+                "--specialist-config".to_owned(),
+                "/trusted/role config with spaces.json".to_owned(),
+                "--flag with space".to_owned(),
+                "--profile".to_owned(),
+                "compact".to_owned(),
+            ]
+        );
+        let full = merge_profile_args(existing, CatalogProfile::Full);
+        assert_eq!(
+            full,
+            vec![
+                "--specialist-config".to_owned(),
+                "/trusted/role config with spaces.json".to_owned(),
+                "--flag with space".to_owned(),
+            ]
+        );
+        assert_eq!(
+            merge_profile_args(
+                vec!["--specialist-config=/trusted/guided config.json".to_owned()],
+                CatalogProfile::Compact
+            ),
+            vec![
+                "--specialist-config=/trusted/guided config.json".to_owned(),
+                "--profile".to_owned(),
+                "compact".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_identities_match_named_profiles_tools_and_fingerprints() {
+        let identities = catalog_identities();
+        assert_eq!(identities.len(), 2);
+        let full = &identities[0];
+        let compact = &identities[1];
+        assert_eq!(full.catalog_profile, "full");
+        assert_eq!(full.base_tool_count, 13);
+        assert_eq!(
+            full.catalog_fingerprint,
+            modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Full)
+        );
+        assert!(full.profile_args.is_empty());
+        assert_eq!(compact.catalog_profile, "compact");
+        assert_eq!(compact.base_tool_count, 21);
+        assert_eq!(
+            compact.catalog_fingerprint,
+            modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Compact)
+        );
+        assert_eq!(
+            compact.profile_args,
+            vec!["--profile".to_owned(), "compact".to_owned()]
+        );
+        assert_ne!(full.catalog_fingerprint, compact.catalog_fingerprint);
+
+        let full_caps = McpCapabilities::standard(CatalogProfile::Full);
+        let compact_caps = McpCapabilities::standard(CatalogProfile::Compact);
+        assert_eq!(full_caps.catalog_fingerprint, full.catalog_fingerprint);
+        assert_eq!(compact_caps.catalog_fingerprint, compact.catalog_fingerprint);
+        assert_eq!(full_caps.catalog_identities, identities);
+        assert_eq!(compact_caps.catalog_identities, identities);
+
+        // A helper launched with the wrong profile reports a distinct
+        // catalogProfile and catalogFingerprint diagnostic identity.
+        let wrong_identity =
+            modler_mcp::embedded_build_identity_for(CatalogProfile::Full);
+        let expected_compact =
+            modler_mcp::embedded_build_identity_for(CatalogProfile::Compact);
+        assert_ne!(wrong_identity.catalog_profile, "compact");
+        assert_ne!(
+            wrong_identity.catalog_fingerprint,
+            expected_compact.catalog_fingerprint
+        );
+    }
+
+    #[test]
     fn serializes_a_ready_command_as_status_and_argv() {
         let dir = TestDir::new("serialized");
         let app = fixture_executable(&dir.0);
@@ -601,6 +841,11 @@ mod tests {
         assert_eq!(capabilities.catalog_profile, "full");
         assert_eq!(capabilities.base_tool_count, 13);
         assert_eq!(
+            capabilities.catalog_fingerprint,
+            modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Full)
+        );
+        assert_eq!(capabilities.catalog_identities.len(), 2);
+        assert_eq!(
             capabilities.advertised_tools,
             modler_mcp::CatalogProfile::Full
                 .tool_names()
@@ -634,6 +879,10 @@ mod tests {
         let capabilities = McpCapabilities::standard(CatalogProfile::Compact);
         assert_eq!(capabilities.catalog_profile, "compact");
         assert_eq!(capabilities.base_tool_count, 21);
+        assert_eq!(
+            capabilities.catalog_fingerprint,
+            modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Compact)
+        );
         assert_eq!(capabilities.advertised_tools.len(), 21);
         assert!(capabilities.advertised_tools.contains(&"review_model".to_owned()));
         assert!(capabilities.specialist_tools.is_empty());

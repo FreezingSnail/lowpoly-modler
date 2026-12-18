@@ -2973,6 +2973,127 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
 }
 
 #[test]
+fn external_setup_profile_examples_select_named_catalog_and_diagnose_mismatch() {
+    use modler_mcp::diagnose::{run_diagnostic, DiagnoseOptions};
+    use std::time::Duration;
+
+    // Copyable external examples: full keeps verified defaults (and explicit
+    // --profile full is equivalent), compact uses explicit --profile compact.
+    let cases: Vec<(Vec<&str>, modler_mcp::CatalogProfile, Vec<&str>, usize)> = vec![
+        (
+            vec![],
+            modler_mcp::CatalogProfile::Full,
+            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
+            modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
+        ),
+        (
+            vec!["--profile", "full"],
+            modler_mcp::CatalogProfile::Full,
+            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
+            modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
+        ),
+        (
+            vec!["--profile", "compact"],
+            modler_mcp::CatalogProfile::Compact,
+            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
+        ),
+    ];
+    let mut fingerprints = Vec::new();
+    for (args, profile, expected_tools, expected_bytes) in cases {
+        let mut client = McpClient::spawn_profile(None, &args, None);
+        let init = client.initialize();
+        let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+        let expected_identity = modler_mcp::embedded_build_identity_for(profile);
+        assert_eq!(meta["catalogProfile"], profile.as_str());
+        assert_eq!(meta["buildId"], expected_identity.build_id);
+        assert_eq!(
+            meta["catalogFingerprint"],
+            expected_identity.catalog_fingerprint
+        );
+        fingerprints.push(meta["catalogFingerprint"].as_str().unwrap().to_owned());
+
+        let listed = client.request("tools/list", json!({}));
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, expected_tools);
+        assert_eq!(names.len(), profile.tool_names().len());
+        let last = client.lines.last().expect("tools/list wire line");
+        assert_eq!(last.len(), expected_bytes);
+        assert_eq!(
+            client.lines.len(),
+            2,
+            "catalog verification sends only initialize and tools/list; no tool calls or model exposure"
+        );
+        client.finish();
+    }
+    assert_eq!(fingerprints[0], fingerprints[1]);
+    assert_ne!(fingerprints[0], fingerprints[2]);
+
+    // Preserve role configuration alongside the compact profile example.
+    let mut role = McpClient::spawn_profile_with_specialist(
+        None,
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-animation.json",
+    );
+    let init = role.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+    assert_eq!(meta["catalogProfile"], "compact");
+    assert_eq!(
+        meta["catalogFingerprint"],
+        modler_mcp::expected_catalog_fingerprint_for(modler_mcp::CatalogProfile::Compact)
+    );
+    let specialist = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(specialist["role"], "animation");
+    assert_eq!(specialist["roleConfigured"], true);
+    assert_eq!(specialist["catalogProfile"], "compact");
+    let listed = role.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"specialist_review"));
+    assert!(!names.contains(&"style_parts"));
+    role.finish();
+
+    // Fingerprint/profile mismatch diagnostics for the wrong selected catalog.
+    let helper = Path::new(env!("CARGO_BIN_EXE_modler-mcp"));
+    let mut options = DiagnoseOptions {
+        timeout: Duration::from_secs(10),
+        ..DiagnoseOptions::default()
+    };
+    options.catalog_profile = modler_mcp::CatalogProfile::Compact;
+    let mismatch = run_diagnostic(helper, &options).expect("full helper answers diagnostic");
+    assert_eq!(mismatch.identity_status, "drift");
+    let diagnostic = mismatch
+        .identity_diagnostic
+        .as_deref()
+        .expect("mismatch names profile and fingerprint");
+    assert!(diagnostic.contains("catalog profile"));
+    assert!(diagnostic.contains("catalog fingerprint"));
+    assert!(mismatch
+        .capability_mismatches
+        .iter()
+        .any(|row| row.kind == "catalog-profile"));
+    assert!(mismatch
+        .capability_mismatches
+        .iter()
+        .any(|row| row.kind == "catalog-fingerprint"));
+
+    options.helper_args = vec!["--profile".to_owned(), "compact".to_owned()];
+    let matched = run_diagnostic(helper, &options).expect("compact helper answers diagnostic");
+    assert_eq!(matched.identity_status, "match");
+    assert!(matched.matches_expected());
+}
+
+#[test]
 fn compact_inspect_object_post_fixture_reports_bounds_and_contact() {
     let mut client = McpClient::spawn_profile(
         Some("transport-inspect-object-post.json"),

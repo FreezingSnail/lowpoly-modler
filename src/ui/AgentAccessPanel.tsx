@@ -8,12 +8,14 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
+  catalogIdentityFor,
   createAgentAccessController,
   serializeOpenCodeConfig,
   setupFields,
   shortId,
   type AgentAccessController,
   type AgentAccessSnapshot,
+  type McpCatalogProfile,
   type McpSetupUnavailable,
   type SceneAccessClient,
 } from './agentAccess'
@@ -22,6 +24,8 @@ export interface AgentAccessPanelViewProps {
   snapshot: AgentAccessSnapshot
   onDisconnect: (grantId: string) => void
   onCopy: () => void
+  onSelectProfile?: (profile: McpCatalogProfile) => void
+  onRefresh?: () => void
 }
 
 function statusLabel(snapshot: AgentAccessSnapshot): string {
@@ -53,6 +57,18 @@ function profileLabel(snapshot: AgentAccessSnapshot): string {
   return profile === 'compact'
     ? `Compact (${count}-tool catalog; in-app ACP selects compact explicitly)`
     : `Full (${count}-tool default catalog)`
+}
+
+function startupProfileLabel(profile: McpCatalogProfile): string {
+  return profile === 'compact'
+    ? 'Compact — explicit --profile compact (21-tool catalog)'
+    : 'Full — verified helper default, no --profile flag (13-tool catalog)'
+}
+
+function startupFlagDescription(profile: McpCatalogProfile): string {
+  return profile === 'compact'
+    ? 'explicit --profile compact argv'
+    : 'verified helper defaults (empty argv)'
 }
 
 function modeLabel(snapshot: AgentAccessSnapshot): string {
@@ -129,8 +145,32 @@ function absentRolesExplanation(snapshot: AgentAccessSnapshot): string {
   return `This standard session advertises no specialist role tools or enforcement; absent roles: ${absent}.`
 }
 
+function startupGuidanceIntro(
+  snapshot: AgentAccessSnapshot,
+  hasSpecialistFlag: boolean,
+): string {
+  const capabilities = snapshot.capabilities
+  const example = `the selected ${snapshot.selectedProfile} catalog example (${startupFlagDescription(snapshot.selectedProfile)})`
+  if (hasSpecialistFlag) {
+    return `The copied configuration above uses ${example} and preserves the existing specialist configuration flags; the configured helper capabilities shown above stay independent of the selected catalog.`
+  }
+  if (capabilities.configuration !== 'unconfigured') {
+    return `The copied configuration above uses ${example} without embedding a trusted specialist config; the configured helper capabilities shown above stay independent of the selected catalog.`
+  }
+  if (snapshot.selectedProfile === 'compact') {
+    return `The copied configuration above is the unconfigured compact catalog example (${startupFlagDescription('compact')}): it advertises no specialist role tools, independent review or delegated writer ownership.`
+  }
+  return 'The copied configuration above is the unconfigured full default: it advertises no specialist role tools, independent review or delegated writer ownership.'
+}
+
 function HelperCapabilities({ snapshot }: { snapshot: AgentAccessSnapshot }) {
   const capabilities = snapshot.capabilities
+  const hasSpecialistFlag =
+    snapshot.setup.status === 'ready' &&
+    snapshot.setup.command.args.some(
+      (arg) =>
+        arg === '--specialist-config' || arg.startsWith('--specialist-config='),
+    )
   const launchBlocked =
     capabilities.configuration === 'invalid' ||
     capabilities.requiresHostOrchestration ||
@@ -148,11 +188,17 @@ function HelperCapabilities({ snapshot }: { snapshot: AgentAccessSnapshot }) {
       data-capability-writer={capabilities.writerOwnership}
       data-capability-host-orchestration={String(capabilities.requiresHostOrchestration)}
       data-capability-launchable={String(capabilities.singleSessionLaunchable)}
+      data-capability-catalog-fingerprint={capabilities.catalogFingerprint ?? ''}
     >
       <h4>Current helper capabilities</h4>
       <p className="panel-hint" data-agent-access-profile="">
         Profile: <strong>{profileLabel(snapshot)}</strong>
       </p>
+      {capabilities.catalogFingerprint !== undefined && (
+        <p className="panel-hint" data-agent-access-catalog-fingerprint="">
+          Diagnostic catalog identity: <code>catalogProfile={capabilities.catalogProfile}, catalogFingerprint={capabilities.catalogFingerprint}</code>
+        </p>
+      )}
       <p className="panel-hint" data-agent-access-mode="">
         Configured mode: <strong>{modeLabel(snapshot)}</strong>
       </p>
@@ -215,11 +261,10 @@ function HelperCapabilities({ snapshot }: { snapshot: AgentAccessSnapshot }) {
       </details>
       <details className="agent-access-startup-guidance" data-agent-access-startup-guidance="">
         <summary>Startup instructions for supported opt-in modes</summary>
-        <p className="panel-hint">
-          The copied configuration above is the unconfigured full default: it
-          advertises no specialist role tools, independent review or delegated
-          writer ownership. Unconfigured full and compact catalogs, their wire
-          bytes and instructions stay unchanged.
+        <p className="panel-hint" data-agent-access-startup-guidance-intro="">
+          {startupGuidanceIntro(snapshot, hasSpecialistFlag)} Unconfigured full
+          and compact catalogs, their wire bytes and instructions stay
+          unchanged.
         </p>
         <section data-agent-access-guided-startup="">
           <h5>Guided single-context (mode B)</h5>
@@ -270,9 +315,25 @@ export function AgentAccessPanelView({
   snapshot,
   onDisconnect,
   onCopy,
+  onSelectProfile = () => {},
+  onRefresh = () => {},
 }: AgentAccessPanelViewProps) {
   const { scene } = snapshot
   const grant = scene.activeGrant
+  const startupIdentity = catalogIdentityFor(
+    snapshot.selectedProfile,
+    snapshot.capabilities.catalogIdentities,
+  )
+  const roleConfigured =
+    snapshot.capabilities.roleConfigured ||
+    snapshot.capabilities.mode === 'role-filtered' ||
+    snapshot.capabilities.mode === 'staged-single-context'
+  const hasSpecialistFlag =
+    snapshot.setup.status === 'ready' &&
+    snapshot.setup.command.args.some(
+      (arg) =>
+        arg === '--specialist-config' || arg.startsWith('--specialist-config='),
+    )
 
   return (
     <section
@@ -347,12 +408,62 @@ export function AgentAccessPanelView({
               Project: {scene.projectName || 'this project'}
             </span>
           </span>
-          {snapshot.setup.status === 'ready' && (
-            <button type="button" data-agent-access-copy="" onClick={onCopy}>
-              Copy setup
+          <span className="agent-access-setup-actions">
+            <button
+              type="button"
+              data-agent-access-refresh=""
+              disabled={snapshot.setup.status === 'loading'}
+              onClick={onRefresh}
+            >
+              Refresh setup
             </button>
-          )}
+            {snapshot.setup.status === 'ready' && (
+              <button type="button" data-agent-access-copy="" onClick={onCopy}>
+                Copy setup
+              </button>
+            )}
+          </span>
         </div>
+
+        {snapshot.setup.status === 'ready' && (
+          <div
+            className="agent-access-catalog-selector"
+            role="group"
+            aria-label="External startup catalog example"
+            data-agent-access-catalog-selector=""
+          >
+            <span className="panel-hint">Startup catalog example:</span>
+            <button
+              type="button"
+              data-agent-access-profile-select="full"
+              aria-pressed={snapshot.selectedProfile === 'full'}
+              onClick={() => onSelectProfile('full')}
+            >
+              {startupProfileLabel('full')}
+            </button>
+            <button
+              type="button"
+              data-agent-access-profile-select="compact"
+              aria-pressed={snapshot.selectedProfile === 'compact'}
+              onClick={() => onSelectProfile('compact')}
+            >
+              {startupProfileLabel('compact')}
+            </button>
+            <p
+              className="panel-hint"
+              data-agent-access-startup-identity=""
+              data-startup-profile={snapshot.selectedProfile}
+              data-startup-tool-count={startupIdentity.baseToolCount}
+              data-startup-catalog-fingerprint={startupIdentity.catalogFingerprint}
+            >
+              Selected example: <strong>{snapshot.selectedProfile}</strong> ({startupFlagDescription(snapshot.selectedProfile)}), {startupIdentity.baseToolCount} base tools, expected diagnostic identity{' '}
+              <code>
+                catalogProfile={snapshot.selectedProfile}, catalogFingerprint={startupIdentity.catalogFingerprint}
+              </code>
+              . Copy, configuration JSON and manual fields all use this exact argv.
+            </p>
+          </div>
+        )}
 
         {snapshot.copied && (
           <p className="panel-hint" role="status" aria-live="polite">
@@ -394,13 +505,20 @@ export function AgentAccessPanelView({
             </p>
             <p className="panel-hint">
               Add this local MCP server in OpenCode v2.3.2. It uses the helper
-              installed inside this app.
+              installed inside this app. The selected catalog example is{' '}
+              <strong>{snapshot.selectedProfile}</strong>: full keeps the
+              verified empty default argv (13 tools), while compact adds the
+              explicit <code>--profile compact</code> argv (21 tools). Select
+              the catalog independently of any opt-in host plugin; no host
+              configuration file is written silently and existing specialist
+              flags are preserved.
             </p>
             <details className="agent-access-config-details">
               <summary>Configuration JSON</summary>
               <pre
                 className="agent-access-config"
                 data-agent-access-config=""
+                data-config-profile={snapshot.selectedProfile}
               >
                 {serializeOpenCodeConfig(snapshot.setup.command)}
               </pre>
@@ -408,16 +526,51 @@ export function AgentAccessPanelView({
             <details className="agent-access-manual">
               <summary>Manual setup fields</summary>
               <dl>
-                {setupFields(snapshot.setup.command).map((field) => (
-                  <div key={field.label}>
-                    <dt>{field.label}</dt>
-                    <dd>
-                      <code>{field.value}</code>
-                    </dd>
-                  </div>
-                ))}
+                {setupFields(snapshot.setup.command, startupIdentity).map(
+                  (field) => (
+                    <div key={field.label}>
+                      <dt>{field.label}</dt>
+                      <dd>
+                        <code>{field.value}</code>
+                      </dd>
+                    </div>
+                  ),
+                )}
               </dl>
             </details>
+            <p className="panel-hint" data-agent-access-diagnostic-guidance="">
+              After editing the configuration, reload OpenCode and start a
+              fresh session. Verify the running helper with{' '}
+              <code>
+                npm run mcp:verify -- --config opencode.json --catalog-profile{' '}
+                {snapshot.selectedProfile}
+              </code>
+              . A reported <code>catalog-profile</code> or{' '}
+              <code>catalog-fingerprint</code> mismatch means the running
+              helper is stale or was launched with the other catalog profile:
+              rebuild or restage the matching helper, reload the host and
+              reconnect. Hosts may load MCP catalogs lazily or defer tool
+              definitions until after connection; that host behavior is
+              independent of this profile selection, and catalog byte savings
+              are not promised when tools are loaded lazily.
+            </p>
+            {roleConfigured && (
+              <p className="panel-hint" data-agent-access-role-config="">
+                Role configuration:{' '}
+                {snapshot.capabilities.roleConfigured &&
+                snapshot.capabilities.role !== undefined
+                  ? `trusted role ${snapshot.capabilities.role} is configured`
+                  : snapshot.capabilities.mode === 'staged-single-context'
+                    ? 'guided single-context configuration is present'
+                    : 'specialist configuration is present'}
+                ; role enforcement and the selected catalog profile stay
+                independent.{' '}
+                {hasSpecialistFlag
+                  ? 'The copied startup argv preserves the existing specialist configuration flags.'
+                  : 'Add your trusted local config with --specialist-config <path> (or MODLER_SPECIALIST_CONFIG) alongside the selected profile argv.'}{' '}
+                Config paths and credentials are never shown here.
+              </p>
+            )}
             <p className="panel-hint">
               If you move the app, copy this setup again so OpenCode uses the
               new helper path.
@@ -471,6 +624,12 @@ export default function AgentAccessPanel({
       }}
       onCopy={() => {
         void controller.copySetup()
+      }}
+      onSelectProfile={(profile) => {
+        controller.selectProfile(profile)
+      }}
+      onRefresh={() => {
+        void controller.refreshSetup()
       }}
     />
   )
