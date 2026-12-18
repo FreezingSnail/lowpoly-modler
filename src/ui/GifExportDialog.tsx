@@ -32,11 +32,15 @@ import {
   type GifExportProgress,
   type GifRenderOptions,
 } from '../export/gifRenderer'
+import type { ShotCameraPose } from '../export/shotResolution'
 import {
   LatestGifRequest,
   describeGifCaptureError,
   gifPlanSummary,
   gifSettingsKey,
+  gifSourceOptions,
+  initialGifSourceValue,
+  resolveGifSourceSelection,
   hexToRgbTuple,
 } from './gifDialogModel'
 
@@ -54,6 +58,8 @@ export interface GifExportDialogSnapshot {
   readonly hiddenPartIds: ReadonlySet<string>
   readonly headingDegrees: number
   readonly tiltDegrees: number
+  /** Frozen full viewport camera captured when the dialog opened. */
+  readonly viewport?: ShotCameraPose | null
   readonly ditheredLighting: boolean
   /** Unkeyed staged poses exist; they are never exported. */
   readonly hasStagedPoses: boolean
@@ -125,7 +131,12 @@ export default function GifExportDialog({
   const abortRef = useRef<AbortController | null>(null)
   const previewRef = useRef<EncodedPreview | null>(null)
 
+  const cameras = snapshot.document.cameras ?? []
+  const viewport = snapshot.viewport ?? null
   const [clipId, setClipId] = useState(() => initialClipId(snapshot))
+  const [sourceValue, setSourceValue] = useState(() =>
+    initialGifSourceValue(viewport !== null),
+  )
   const [size, setSize] = useState(512)
   const [frameStep, setFrameStep] = useState<number>(DEFAULT_GIF_FRAME_STEP)
   const [backgroundKind, setBackgroundKind] = useState<'transparent' | 'solid'>(
@@ -150,7 +161,26 @@ export default function GifExportDialog({
     return { kind: 'solid', color: hexToRgbTuple(backgroundColor) ?? [255, 255, 255] }
   }, [backgroundKind, backgroundColor])
 
-  const settingsKey = gifSettingsKey({ clipId, size, background, repeat, frameStep })
+  const sourceOptions = useMemo(
+    () =>
+      gifSourceOptions({
+        cameras,
+        viewportAvailable: viewport !== null,
+      }),
+    [cameras, viewport],
+  )
+  const sourceResolution = useMemo(
+    () => resolveGifSourceSelection(sourceValue, { cameras, viewport }),
+    [cameras, sourceValue, viewport],
+  )
+  const settingsKey = gifSettingsKey({
+    clipId,
+    size,
+    background,
+    repeat,
+    frameStep,
+    source: sourceResolution.identity,
+  })
 
   const plan = useMemo<{
     plan: GifExportPlan | null
@@ -184,9 +214,11 @@ export default function GifExportDialog({
     }
   }, [snapshot.document, snapshot.hiddenPartIds, clipId, size, background, repeat, frameStep])
 
+  const dialogError = plan.error ?? sourceResolution.error
   const currentPreview =
     preview !== null && preview.key === settingsKey ? preview : null
-  const canRun = plan.plan !== null && !running && !saving
+  const canRun =
+    plan.plan !== null && sourceResolution.source !== null && !running && !saving
   const canSave = currentPreview !== null && !running && !saving
 
   const clearPreview = (): void => {
@@ -241,10 +273,11 @@ export default function GifExportDialog({
   }, [])
 
   const handleRun = async (): Promise<void> => {
-    if (plan.plan === null || running) {
+    if (plan.plan === null || sourceResolution.source === null || running) {
       return
     }
     const activePlan = plan.plan
+    const activeSource = sourceResolution.source
     const token = requestRef.current.begin()
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -264,6 +297,7 @@ export default function GifExportDialog({
       tiltDegrees: snapshot.tiltDegrees,
       ditheredLighting: snapshot.ditheredLighting,
       plan: activePlan,
+      source: activeSource,
     }
 
     try {
@@ -361,7 +395,7 @@ export default function GifExportDialog({
       aria-labelledby="gif-dialog-title"
       data-gif-dialog=""
       data-gif-state={
-        plan.error !== null
+        dialogError !== null
           ? 'invalid'
           : running
             ? 'running'
@@ -412,7 +446,7 @@ export default function GifExportDialog({
                 />
               ) : (
                 <p className="turntable-preview-empty">
-                  {plan.error !== null
+                  {dialogError !== null
                     ? 'Fix the settings to preview.'
                     : running
                       ? progressText
@@ -449,6 +483,36 @@ export default function GifExportDialog({
                 ))}
               </select>
               <small>Defaults to the active clip</small>
+            </label>
+
+            <label className="turntable-field">
+              <span>View</span>
+              <select
+                data-gif-source=""
+                value={sourceValue}
+                disabled={running || saving}
+                onChange={(event) => {
+                  invalidateRun()
+                  setSourceValue(event.target.value)
+                }}
+              >
+                {sourceOptions.map((option) => (
+                  <option
+                    key={option.value}
+                    value={option.value}
+                    disabled={!option.available}
+                    title={option.reason ?? undefined}
+                  >
+                    {option.available
+                      ? option.label
+                      : `${option.label} (unavailable)`}
+                  </option>
+                ))}
+              </select>
+              <small>
+                {sourceResolution.error ??
+                  `Framing: ${sourceResolution.label} · saved cameras never recenter`}
+              </small>
             </label>
 
             <label className="turntable-field">
@@ -552,13 +616,13 @@ export default function GifExportDialog({
               <small>Defaults to the clip loop setting</small>
             </label>
 
-            {plan.error !== null && (
+            {dialogError !== null && (
               <p
                 className="turntable-message turntable-message--error"
                 data-gif-error=""
                 role="alert"
               >
-                {plan.error}
+                {dialogError}
               </p>
             )}
             {runError !== null && (

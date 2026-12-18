@@ -13,9 +13,15 @@ import {
   gifDurationText,
   gifPlanSummary,
   gifSettingsKey,
+  gifSourceOptions,
+  gifSourceValue,
   hexToRgbTuple,
+  initialGifSourceValue,
+  parseGifSourceValue,
+  resolveGifSourceSelection,
   rgbTupleToHex,
 } from './gifDialogModel'
+import type { ShotCameraPose } from '../export/shotResolution'
 import { planGifExport } from '../export/gifPlan'
 
 function loopingClip(): AnimationClip {
@@ -65,6 +71,18 @@ function snapshotFor(
     hasStagedPoses: false,
     ...overrides,
   }
+}
+
+const VIEWPORT_POSE: ShotCameraPose = {
+  position: { x: 5, y: 3, z: 6 },
+  target: { x: 1.25, y: 0.4, z: -0.35 },
+  up: { x: 0, y: 1, z: 0 },
+  quaternion: { x: 0.1, y: 0.2, z: 0.3, w: 0.9 },
+  projection: 'perspective',
+  fovDegrees: 45,
+  near: 0.01,
+  far: 1000,
+  aspect: 1,
 }
 
 function renderDialog(
@@ -152,6 +170,141 @@ describe('gif dialog model', () => {
   })
 })
 
+describe('gif dialog source model', () => {
+  const baseKey = {
+    clipId: 'clip-walk',
+    size: 512,
+    background: { kind: 'transparent' as const },
+    repeat: true,
+    frameStep: 1,
+  }
+
+  it('includes the selected shot source in the request identity', () => {
+    expect(gifSettingsKey(baseKey)).toBe('clip-walk|512|transparent|repeat|1')
+    expect(gifSettingsKey({ ...baseKey, source: 'fit' })).toBe(
+      'clip-walk|512|transparent|repeat|1|source:fit',
+    )
+    expect(
+      gifSettingsKey({
+        ...baseKey,
+        source: { kind: 'viewport', pose: VIEWPORT_POSE },
+      }),
+    ).toBe('clip-walk|512|transparent|repeat|1|source:viewport')
+    expect(
+      gifSettingsKey({
+        ...baseKey,
+        source: { kind: 'camera', cameraId: 'garden-view' },
+      }),
+    ).toBe('clip-walk|512|transparent|repeat|1|source:camera:garden-view')
+    expect(
+      gifSettingsKey({ ...baseKey, source: 'camera:garden-view' }),
+    ).toBe('clip-walk|512|transparent|repeat|1|source:camera:garden-view')
+  })
+
+  it('defaults to the frozen current view when available, otherwise legacy Fit', () => {
+    expect(initialGifSourceValue(true)).toBe('viewport')
+    expect(initialGifSourceValue(false)).toBe('fit')
+    expect(parseGifSourceValue('viewport')).toEqual({ kind: 'viewport' })
+    expect(parseGifSourceValue('fit')).toEqual({ kind: 'fit' })
+    expect(parseGifSourceValue('camera:garden-view')).toEqual({
+      kind: 'camera',
+      cameraId: 'garden-view',
+    })
+    expect(parseGifSourceValue('bogus')).toBeNull()
+    expect(gifSourceValue({ kind: 'fit' })).toBe('fit')
+    expect(gifSourceValue({ kind: 'camera', cameraId: 'a' })).toBe('camera:a')
+  })
+
+  it('lists current view, saved cameras and Fit with unavailable reasons', () => {
+    const document = documentWith([loopingClip()])
+    const cameras = [
+      {
+        id: 'garden-view',
+        name: 'Garden View',
+        position: { x: 0, y: 2, z: 8 },
+        target: { x: 0, y: 0, z: 0 },
+      },
+    ]
+    const available = gifSourceOptions({ cameras, viewportAvailable: true })
+    expect(available.map((option) => option.value)).toEqual([
+      'viewport',
+      'camera:garden-view',
+      'fit',
+    ])
+    expect(available[0].available).toBe(true)
+    expect(available[1].label).toBe('Garden View')
+    expect(available[2].label).toContain('Fit whole animation')
+
+    const unavailable = gifSourceOptions({
+      cameras: [],
+      viewportAvailable: false,
+    })
+    expect(unavailable[0].available).toBe(false)
+    expect(unavailable[0].reason).toContain('viewport')
+    expect(unavailable[0].label).toBe('Current view')
+
+    expect(cameras.map((camera) => camera.id)).toEqual(['garden-view'])
+    expect(document.clips[0].id).toBe('clip-walk')
+  })
+
+  it('explains missing viewport and missing saved camera ids', () => {
+    const missingViewport = resolveGifSourceSelection('viewport', {
+      cameras: [],
+      viewport: null,
+    })
+    expect(missingViewport.source).toBeNull()
+    expect(missingViewport.error).toContain('Current view is unavailable')
+    expect(missingViewport.error).toContain('Fit whole animation')
+
+    const missingCamera = resolveGifSourceSelection('camera:garden-view', {
+      cameras: [
+        {
+          id: 'other-view',
+          name: 'Other',
+          position: { x: 0, y: 0, z: 5 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+      ],
+      viewport: VIEWPORT_POSE,
+    })
+    expect(missingCamera.source).toBeNull()
+    expect(missingCamera.identity).toBe('camera:garden-view')
+    expect(missingCamera.error).toContain('garden-view')
+    expect(missingCamera.error).toContain('no longer exists')
+
+    const validCamera = resolveGifSourceSelection('camera:garden-view', {
+      cameras: [
+        {
+          id: 'garden-view',
+          name: 'Garden View',
+          position: { x: 0, y: 2, z: 8 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+      ],
+      viewport: null,
+    })
+    expect(validCamera.source).toEqual({ kind: 'camera', cameraId: 'garden-view' })
+    expect(validCamera.error).toBeNull()
+    expect(validCamera.label).toBe('Garden View')
+
+    const validViewport = resolveGifSourceSelection('viewport', {
+      cameras: [],
+      viewport: VIEWPORT_POSE,
+    })
+    expect(validViewport.source).toEqual({
+      kind: 'viewport',
+      pose: VIEWPORT_POSE,
+    })
+    expect(validViewport.identity).toBe('viewport')
+    expect(validViewport.error).toBeNull()
+
+    const fit = resolveGifSourceSelection('fit', { cameras: [], viewport: null })
+    expect(fit.source).toEqual({ kind: 'fit' })
+    expect(fit.identity).toBe('fit')
+    expect(fit.error).toBeNull()
+  })
+})
+
 describe('GifExportDialog markup', () => {
   it('defaults to the active clip, 512px and repeat from clip.loop', () => {
     const document = documentWith([onceClip(), loopingClip()])
@@ -203,5 +356,44 @@ describe('GifExportDialog markup', () => {
     )
     expect(hiddenMarkup).toContain('data-gif-state="invalid"')
     expect(hiddenMarkup).toContain('All parts are hidden')
+  })
+
+  it('preserves legacy Fit when no frozen viewport was captured', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document))
+    expect(markup).toContain('data-gif-source=""')
+    expect(markup).toContain('value="fit" selected')
+    expect(markup).toContain('Current view (unavailable)')
+    expect(markup).toContain('disabled=""')
+  })
+
+  it('offers the frozen current view and saved cameras as explicit choices', () => {
+    const document = createProject({
+      name: 'Gif camera test',
+      parts: [
+        createPrimitivePart({ id: 'part-box', name: 'Box', kind: 'box' }),
+      ],
+      clips: [loopingClip()],
+      cameras: [
+        {
+          id: 'garden-view',
+          name: 'Garden View',
+          position: { x: 2, y: 1, z: 8 },
+          target: { x: 0, y: 0.5, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+      ],
+    })
+    const markup = renderDialog(
+      snapshotFor(document, { viewport: VIEWPORT_POSE }),
+    )
+    expect(markup).toContain('data-gif-source=""')
+    expect(markup).toContain('value="viewport" selected')
+    expect(markup).toContain('Current view')
+    expect(markup).toContain('value="camera:garden-view"')
+    expect(markup).toContain('Garden View')
+    expect(markup).toContain('Fit whole animation (legacy)')
+    expect(markup).not.toContain('Current view (unavailable)')
   })
 })

@@ -27,6 +27,8 @@ import {
 import { createLiveEditorApi } from './liveEditorApi'
 import { ViewportCamera } from '../viewport/cameraControls'
 import { EditorSession } from '../editor/session'
+import { resolveShotSourceCamera } from '../export/shotResolution'
+import { visiblePosedBounds } from '../export/turntableFraming'
 
 const WIDE_FLAT: CameraFramingBounds = {
   min: { x: -5, y: 0, z: -1 },
@@ -3262,5 +3264,249 @@ describe('editor/offscreen camera parity (R05)', () => {
     const renderNdc = projectNdc(result.viewMatrix, result.projectionMatrix, landmark)
     expect(renderNdc.x).toBeCloseTo(editorNdc.x, 4)
     expect(renderNdc.y).toBeCloseTo(editorNdc.y, 4)
+  })
+})
+
+
+describe('shared shot camera resolution', () => {
+  function rolledUp(
+    position: { x: number; y: number; z: number },
+    target: { x: number; y: number; z: number },
+    rollDegrees: number,
+  ): { x: number; y: number; z: number } {
+    const forward = new THREE.Vector3(target.x, target.y, target.z)
+      .sub(new THREE.Vector3(position.x, position.y, position.z))
+      .normalize()
+    const right = new THREE.Vector3()
+      .crossVectors(forward, new THREE.Vector3(0, 1, 0))
+      .normalize()
+    const up = new THREE.Vector3().crossVectors(right, forward).normalize()
+    up.applyAxisAngle(forward, THREE.MathUtils.degToRad(rollDegrees))
+    return { x: up.x, y: up.y, z: up.z }
+  }
+
+  function projectNdc(
+    viewMatrix: readonly number[],
+    projectionMatrix: readonly number[],
+    point: { x: number; y: number; z: number },
+  ): { x: number; y: number } {
+    const view = new THREE.Matrix4().fromArray([...viewMatrix])
+    const projection = new THREE.Matrix4().fromArray([...projectionMatrix])
+    const clip = new THREE.Vector4(point.x, point.y, point.z, 1)
+      .applyMatrix4(view)
+      .applyMatrix4(projection)
+    return { x: clip.x / clip.w, y: clip.y / clip.w }
+  }
+
+  function expectMatricesClose(
+    expected: readonly number[],
+    actual: readonly number[],
+    tolerance = 1e-9,
+  ): void {
+    expect(actual).toHaveLength(16)
+    for (let index = 0; index < 16; index += 1) {
+      expect(actual[index]).toBeCloseTo(expected[index], 9)
+      expect(Math.abs(actual[index] - expected[index])).toBeLessThanOrEqual(tolerance)
+    }
+  }
+
+  it('rolled named camera matches native fixed-render matrices and landmarks at equal aspect', async () => {
+    stubCanvas()
+    const position = { x: 4.5, y: 2.5, z: 5.5 }
+    const target = { x: 0.25, y: 0.4, z: 0 }
+    const up = rolledUp(position, target, 37)
+    const doc = createProject({
+      id: 'project-rolled-shot',
+      name: 'Rolled shot',
+      parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+      cameras: [
+        {
+          id: 'rolled-view',
+          name: 'Rolled View',
+          position,
+          target,
+          up,
+          projection: 'perspective',
+          fovDegrees: 52,
+        },
+      ],
+    })
+    const width = 64
+    const height = 64
+    const native = await renderScenePng(
+      doc,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width,
+        height,
+        cameraId: 'rolled-view',
+      }),
+      renderOptions,
+    )
+    expect(native.ok).toBe(true)
+    if (!native.ok) return
+    const resolved = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'rolled-view' },
+      {
+        document: doc,
+        width,
+        height,
+        clipBounds: visiblePosedBounds(doc, new Set<string>(), undefined),
+      },
+    )
+    expect(resolved).not.toBeNull()
+    expectMatricesClose(native.viewMatrix, resolved!.viewMatrix)
+    expectMatricesClose(native.projectionMatrix, resolved!.projectionMatrix)
+
+    const landmark = { x: 2.25, y: 1.5, z: -0.5 }
+    const nativeNdc = projectNdc(native.viewMatrix, native.projectionMatrix, landmark)
+    const resolvedNdc = projectNdc(
+      resolved!.viewMatrix,
+      resolved!.projectionMatrix,
+      landmark,
+    )
+    expect(Math.abs(nativeNdc.x - resolvedNdc.x) * (width / 2)).toBeLessThan(0.5)
+    expect(Math.abs(nativeNdc.y - resolvedNdc.y) * (height / 2)).toBeLessThan(0.5)
+
+    // The recorded up vector actually rolls the basis: unrolled +Y differs.
+    const unrolled = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'rolled-view' },
+      { document: { ...doc, cameras: [{ ...doc.cameras![0], up: { x: 0, y: 1, z: 0 } }] }, width, height },
+    )
+    const rolledNdc = resolvedNdc
+    const unrolledNdc = projectNdc(
+      unrolled!.viewMatrix,
+      unrolled!.projectionMatrix,
+      landmark,
+    )
+    expect(
+      Math.hypot(
+        (rolledNdc.x - unrolledNdc.x) * (width / 2),
+        (rolledNdc.y - unrolledNdc.y) * (height / 2),
+      ),
+    ).toBeGreaterThan(2)
+  })
+
+  it('exact top viewport pose matches native fixed-render landmarks at equal aspect', async () => {
+    stubCanvas()
+    const doc = createProject({
+      id: 'project-top-shot',
+      name: 'Top shot',
+      parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+    })
+    const rig = new ViewportCamera()
+    rig.setViewportSize(64, 64)
+    rig.setNamedView('top')
+    rig.zoom(-180)
+    rig.pan(40, -25)
+    const pose = rig.getShotCameraState()
+    const native = await renderScenePng(
+      doc,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width: 64,
+        height: 64,
+        camera: {
+          position: pose.position,
+          target: pose.target,
+          up: pose.up,
+          projection: 'orthographic',
+          orthoHeight: pose.orthoHeight!,
+        },
+      }),
+      renderOptions,
+    )
+    expect(native.ok).toBe(true)
+    if (!native.ok) return
+    const resolved = resolveShotSourceCamera(
+      { kind: 'viewport', pose },
+      { document: doc, width: 64, height: 64 },
+    )!
+    // View matrix orientation matches across the axial top case.
+    expectMatricesClose(native.viewMatrix, resolved.viewMatrix, 1e-7)
+    const landmark = { x: 1.25, y: 0.25, z: -0.75 }
+    const nativeNdc = projectNdc(native.viewMatrix, native.projectionMatrix, landmark)
+    const resolvedNdc = projectNdc(
+      resolved.viewMatrix,
+      resolved.projectionMatrix,
+      landmark,
+    )
+    expect(Math.abs(nativeNdc.x - resolvedNdc.x) * 32).toBeLessThan(0.5)
+    expect(Math.abs(nativeNdc.y - resolvedNdc.y) * 32).toBeLessThan(0.5)
+  })
+
+  it('named camera lens defaults match native fixed renders and inactive lenses are discarded', () => {
+    const doc = createProject({
+      id: 'project-defaults-shot',
+      name: 'Defaults',
+      parts: [boxPart('part-box', { x: 0, y: 0.5, z: 0 })],
+      cameras: [
+        {
+          id: 'default-perspective',
+          name: 'Default Perspective',
+          position: { x: 0, y: 0, z: 5 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          // Inactive orthographic lens field must be discarded.
+          orthoHeight: 99,
+        },
+        {
+          id: 'lensless',
+          name: 'Lensless',
+          position: { x: 0, y: 0, z: 5 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+        {
+          id: 'ortho',
+          name: 'Ortho',
+          position: { x: 0, y: 0, z: 5 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'orthographic',
+          orthoHeight: 3,
+          fovDegrees: 12,
+        },
+      ],
+    })
+    const perspective = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'default-perspective' },
+      { document: doc, width: 64, height: 64 },
+    )!
+    expect(perspective.projection).toBe('perspective')
+    expect(perspective.fovDegrees).toBe(45)
+    expect(perspective.orthoHeight).toBeNull()
+    expect(perspective.projectionMatrix[11]).toBe(-1)
+
+    const lensless = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'lensless' },
+      { document: doc, width: 64, height: 64 },
+    )!
+    expect(lensless.projection).toBe('perspective')
+    expect(lensless.fovDegrees).toBe(45)
+
+    const ortho = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'ortho' },
+      { document: doc, width: 64, height: 64 },
+    )!
+    expect(ortho.projection).toBe('orthographic')
+    expect(ortho.orthoHeight).toBe(3)
+    expect(ortho.fovDegrees).toBeNull()
+    expect(ortho.projectionMatrix[11]).toBe(0)
+    expect(ortho.projectionMatrix[5]).toBeCloseTo(2 / 3, 12)
+  })
+
+  it('rejects a missing named camera id by name', () => {
+    const doc = createProject({
+      id: 'project-missing-shot',
+      name: 'Missing',
+      parts: [boxPart('part-box', { x: 0, y: 0.5, z: 0 })],
+    })
+    expect(() =>
+      resolveShotSourceCamera(
+        { kind: 'camera', cameraId: 'gone-view' },
+        { document: doc, width: 64, height: 64 },
+      ),
+    ).toThrowError(/unknown camera "gone-view".*no longer exists/i)
   })
 })

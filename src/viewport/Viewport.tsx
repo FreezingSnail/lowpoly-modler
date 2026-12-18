@@ -179,6 +179,11 @@ export interface ViewportHandle {
   /** Snapshot active camera position/target/aspect for view actions. */
   getCameraState: () => ViewportCameraState | null
   /**
+   * Freeze the full rendered viewport camera for shot export: world pose,
+   * effective up, active lens, clip planes and viewport aspect. Read-only.
+   */
+  getShotCamera: () => import('../export/shotResolution').ShotCameraPose | null
+  /**
    * Camera placement context for a newly added point light (L02/z50): the
    * active view target, the active camera's world quaternion, the finite
    * visible bounding-sphere radius (null when no visible bounds), and the
@@ -4308,6 +4313,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
       getCameraState(): ViewportCameraState | null {
         return runtimeRef.current?.cameraRig.getCameraState() ?? null
+      },
+      getShotCamera(): import('../export/shotResolution').ShotCameraPose | null {
+        return runtimeRef.current?.cameraRig.getShotCameraState() ?? null
       },
       getPointLightPlacementContext(): {
         target: Vec3

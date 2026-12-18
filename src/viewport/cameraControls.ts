@@ -14,6 +14,7 @@
 
 import * as THREE from 'three'
 import { fitPerspectiveDistance, orbitCameraPosition } from '../scene/sceneMath'
+import type { ShotCameraPose } from '../export/shotResolution'
 
 export type NamedView = 'front' | 'side' | 'top'
 
@@ -83,6 +84,14 @@ const MAX_PERSPECTIVE_FAR = 8000
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
+}
+
+function throwIfNonFiniteQuaternion(quaternion: THREE.Quaternion): void {
+  if (
+    ![quaternion.x, quaternion.y, quaternion.z, quaternion.w].every(Number.isFinite)
+  ) {
+    throw new RangeError('Viewport camera orientation must be finite.')
+  }
 }
 
 function boxFinite(box: THREE.Box3): boolean {
@@ -168,6 +177,51 @@ export class ViewportCamera {
       fovDegrees: this.perspective.fov,
       projection: this.isOrthographic ? 'orthographic' : 'perspective',
       ...(this.isOrthographic ? { orthoHeight: 2 * this.orthoSize } : {}),
+    }
+  }
+
+  /**
+   * Freeze the full active rendered camera for shot export: actual world
+   * position/orientation (including exact axial views), effective up derived
+   * from the rendered orientation, active lens, clip planes and viewport
+   * aspect. Read-only; never mutates the rig. Inactive lens fields are
+   * omitted so consumers resolve only the active projection.
+   */
+  getShotCameraState(): ShotCameraPose {
+    const camera = this.camera as THREE.PerspectiveCamera | THREE.OrthographicCamera
+    camera.updateMatrixWorld(true)
+    throwIfNonFiniteQuaternion(camera.quaternion)
+    const quaternion = camera.quaternion
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quaternion)
+    const effectiveUp = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternion)
+    const toTarget = new THREE.Vector3().subVectors(this.target, camera.position)
+    const targetDistance = toTarget.dot(forward)
+    const anchor =
+      Number.isFinite(targetDistance) && targetDistance > 1e-9
+        ? camera.position.clone().addScaledVector(forward, targetDistance)
+        : this.target.clone()
+    const orthographic = this.isOrthographic
+    return {
+      position: {
+        x: camera.position.x,
+        y: camera.position.y,
+        z: camera.position.z,
+      },
+      target: { x: anchor.x, y: anchor.y, z: anchor.z },
+      up: { x: effectiveUp.x, y: effectiveUp.y, z: effectiveUp.z },
+      quaternion: {
+        x: quaternion.x,
+        y: quaternion.y,
+        z: quaternion.z,
+        w: quaternion.w,
+      },
+      projection: orthographic ? 'orthographic' : 'perspective',
+      ...(orthographic
+        ? { orthoHeight: 2 * this.orthoSize }
+        : { fovDegrees: this.perspective.fov }),
+      near: camera.near,
+      far: camera.far,
+      aspect: this.width / this.height,
     }
   }
 

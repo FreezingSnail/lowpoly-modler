@@ -25,6 +25,8 @@ import {
   planTurntableFraming,
   visiblePosedBounds,
 } from './turntableFraming'
+import { ViewportCamera } from '../viewport/cameraControls'
+import type { ShotCameraPose, ShotSource } from './shotResolution'
 
 function transform(
   position: { x: number; y: number; z: number },
@@ -123,7 +125,9 @@ function animatedFixture(): { document: ProjectDocument; clip: AnimationClip } {
 class FakeRenderer {
   readonly sizes: Array<[number, number, boolean | undefined]> = []
   readonly projections: number[][] = []
+  readonly viewMatrices: number[][] = []
   readonly cameraPositions: number[][] = []
+  readonly cameraQuaternions: number[][] = []
   readonly partIdsByFrame: string[][] = []
   readonly localMatricesByFrame: Array<Map<string, number[]>> = []
   readonly grainFrames: Array<{
@@ -148,6 +152,7 @@ class FakeRenderer {
   clear(): void {}
 
   render(scene: THREE.Scene, camera: THREE.Camera): void {
+    camera.updateMatrixWorld(true)
     const partIds: string[] = []
     const matrices = new Map<string, number[]>()
     scene.traverse((object) => {
@@ -184,7 +189,9 @@ class FakeRenderer {
     })
     this.grainFrames.push(grainFrame)
     this.projections.push([...camera.projectionMatrix.elements])
+    this.viewMatrices.push([...camera.matrixWorldInverse.elements])
     this.cameraPositions.push(camera.position.toArray())
+    this.cameraQuaternions.push(camera.quaternion.toArray())
     this.onRender?.()
   }
 
@@ -572,4 +579,406 @@ describe('captureAnimationGifFrames', () => {
     },
     30_000,
   )
+})
+
+
+function projectToPixels(
+  viewMatrix: readonly number[],
+  projectionMatrix: readonly number[],
+  point: { x: number; y: number; z: number },
+  width: number,
+  height: number,
+): { x: number; y: number } {
+  const view = new THREE.Matrix4().fromArray([...viewMatrix])
+  const projection = new THREE.Matrix4().fromArray([...projectionMatrix])
+  const clip = new THREE.Vector4(point.x, point.y, point.z, 1)
+    .applyMatrix4(view)
+    .applyMatrix4(projection)
+  const ndcX = clip.x / clip.w
+  const ndcY = clip.y / clip.w
+  return {
+    x: (ndcX * 0.5 + 0.5) * width,
+    y: (0.5 - ndcY * 0.5) * height,
+  }
+}
+
+function expectLandmarksWithinHalfPixel(
+  expected: { viewMatrix: readonly number[]; projectionMatrix: readonly number[] },
+  actual: { viewMatrix: readonly number[]; projectionMatrix: readonly number[] },
+  width: number,
+  height: number,
+): void {
+  for (const landmark of [
+    { x: 0.5, y: 0.5, z: 0.5 },
+    { x: -1.5, y: 0.25, z: 0.75 },
+    { x: 2.25, y: 1.5, z: -0.5 },
+  ]) {
+    const expectedPx = projectToPixels(
+      expected.viewMatrix,
+      expected.projectionMatrix,
+      landmark,
+      width,
+      height,
+    )
+    const actualPx = projectToPixels(
+      actual.viewMatrix,
+      actual.projectionMatrix,
+      landmark,
+      width,
+      height,
+    )
+    expect(Math.abs(actualPx.x - expectedPx.x)).toBeLessThan(0.5)
+    expect(Math.abs(actualPx.y - expectedPx.y)).toBeLessThan(0.5)
+  }
+}
+
+function referenceRigMatrices(rig: ViewportCamera) {
+  const camera = rig.camera as
+    | THREE.PerspectiveCamera
+    | THREE.OrthographicCamera
+  camera.updateMatrixWorld(true)
+  camera.updateProjectionMatrix()
+  return {
+    viewMatrix: [...camera.matrixWorldInverse.elements],
+    projectionMatrix: [...camera.projectionMatrix.elements],
+  }
+}
+
+function rolledUp(
+  position: { x: number; y: number; z: number },
+  target: { x: number; y: number; z: number },
+  rollDegrees: number,
+): { x: number; y: number; z: number } {
+  const forward = new THREE.Vector3(target.x, target.y, target.z)
+    .sub(new THREE.Vector3(position.x, position.y, position.z))
+    .normalize()
+  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize()
+  const up = new THREE.Vector3().crossVectors(right, forward).normalize()
+  up.applyAxisAngle(forward, THREE.MathUtils.degToRad(rollDegrees))
+  return { x: up.x, y: up.y, z: up.z }
+}
+
+function referenceFixedCameraMatrices(
+  pose: ShotCameraPose,
+  width: number,
+  height: number,
+): { viewMatrix: number[]; projectionMatrix: number[] } {
+  const aspect = width / height
+  const near = pose.near ?? 0.05
+  const far = pose.far ?? 500
+  const camera = pose.projection === 'perspective'
+    ? new THREE.PerspectiveCamera(pose.fovDegrees ?? 45, aspect, near, far)
+    : new THREE.OrthographicCamera(
+        (-(pose.orthoHeight ?? 1) * aspect) / 2,
+        ((pose.orthoHeight ?? 1) * aspect) / 2,
+        (pose.orthoHeight ?? 1) / 2,
+        -(pose.orthoHeight ?? 1) / 2,
+        near,
+        far,
+      )
+  camera.position.set(pose.position.x, pose.position.y, pose.position.z)
+  if (pose.quaternion !== undefined) {
+    camera.quaternion.set(
+      pose.quaternion.x,
+      pose.quaternion.y,
+      pose.quaternion.z,
+      pose.quaternion.w,
+    )
+  } else {
+    camera.up.set(pose.up?.x ?? 0, pose.up?.y ?? 1, pose.up?.z ?? 0)
+    camera.lookAt(pose.target.x, pose.target.y, pose.target.z)
+  }
+  camera.updateMatrixWorld(true)
+  camera.updateProjectionMatrix()
+  return {
+    viewMatrix: [...camera.matrixWorldInverse.elements],
+    projectionMatrix: [...camera.projectionMatrix.elements],
+  }
+}
+
+function snapshotWithSource(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  source: ShotSource,
+  hiddenPartIds: ReadonlySet<string> = new Set(['part-hidden']),
+): GifCaptureSnapshot {
+  return {
+    ...snapshotFor(document, clip, hiddenPartIds),
+    source,
+  }
+}
+
+describe('explicit GIF shot sources', () => {
+  it('freezes a panned perspective current view and matches landmarks at equal aspect', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(512, 512)
+    rig.setCameraState({
+      position: { x: 5, y: 3, z: 6 },
+      target: { x: 1.25, y: 0.4, z: -0.35 },
+    })
+    rig.pan(180, -120)
+    rig.orbit(-90, 40)
+    const pose = rig.getShotCameraState()
+    const beforeRig = rig.getShotCameraState()
+    const reference = referenceRigMatrices(rig)
+    const docBefore = JSON.stringify(document)
+    const fake = new FakeRenderer()
+
+    const result = await captureAnimationGifFrames(
+      snapshotWithSource(document, clip, { kind: 'viewport', pose }),
+      { rendererFactory: () => fake as unknown as THREE.WebGLRenderer },
+    )
+
+    const width = snapshotWithSource(document, clip, { kind: 'viewport', pose }).plan.width
+    for (const viewMatrix of fake.viewMatrices) {
+      expect(viewMatrix).toEqual(fake.viewMatrices[0])
+    }
+    expect(fake.sizes).toEqual([[width, width, false]])
+    expectLandmarksWithinHalfPixel(
+      reference,
+      { viewMatrix: fake.viewMatrices[0], projectionMatrix: fake.projections[0] },
+      width,
+      width,
+    )
+    expect(fake.cameraPositions[0]).toEqual([pose.position.x, pose.position.y, pose.position.z])
+    expect(fake.names.has('GifCapturePivot')).toBe(false)
+    expect(result.shot?.kind).toBe('viewport')
+    expect(result.shot?.projection).toBe('perspective')
+    // Active document and frozen rig stay unchanged.
+    expect(JSON.stringify(document)).toBe(docBefore)
+    expect(rig.getShotCameraState()).toEqual(beforeRig)
+  })
+
+  it('freezes a zoomed and panned orthographic named view without recentering', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(256, 256)
+    rig.setNamedView('front')
+    rig.zoom(-420)
+    rig.pan(-60, 35)
+    const pose = rig.getShotCameraState()
+    const reference = referenceRigMatrices(rig)
+    const fake = new FakeRenderer()
+    const snapshot = snapshotWithSource(document, clip, { kind: 'viewport', pose })
+
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+
+    expect(pose.projection).toBe('orthographic')
+    expect(result.shot?.projection).toBe('orthographic')
+    expect(result.shot?.orthoHeight).toBeCloseTo(pose.orthoHeight!, 12)
+    expect(fake.projections[0][11]).toBe(0)
+    expectLandmarksWithinHalfPixel(
+      reference,
+      { viewMatrix: fake.viewMatrices[0], projectionMatrix: fake.projections[0] },
+      snapshot.plan.width,
+      snapshot.plan.height,
+    )
+    // Frozen clipping is used verbatim, not refit to the union bounds.
+    expect(result.shot?.near).toBe(pose.near)
+    expect(result.shot?.far).toBe(pose.far)
+    expect(fake.names.has('GifCapturePivot')).toBe(false)
+  })
+
+  it('freezes an exact top view with effective up', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(256, 256)
+    rig.setNamedView('top')
+    const pose = rig.getShotCameraState()
+    const reference = referenceRigMatrices(rig)
+    const fake = new FakeRenderer()
+    const snapshot = snapshotWithSource(document, clip, { kind: 'viewport', pose })
+
+    await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+
+    expect(pose.projection).toBe('orthographic')
+    expect(pose.up).toBeDefined()
+    expect(Math.hypot(pose.up!.x, pose.up!.y, pose.up!.z)).toBeCloseTo(1, 9)
+    expectLandmarksWithinHalfPixel(
+      reference,
+      { viewMatrix: fake.viewMatrices[0], projectionMatrix: fake.projections[0] },
+      snapshot.plan.width,
+      snapshot.plan.height,
+    )
+  })
+
+  it('resolves a rolled saved pose in world space from its record up vector', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const position = { x: 4.5, y: 2.5, z: 5.5 }
+    const target = { x: 0.25, y: 0.4, z: 0 }
+    const up = rolledUp(position, target, 37)
+    const withCamera: ProjectDocument = {
+      ...document,
+      cameras: [
+        {
+          id: 'rolled-view',
+          name: 'Rolled View',
+          position,
+          target,
+          up,
+          projection: 'perspective',
+          fovDegrees: 52,
+        },
+      ],
+    }
+    const docBefore = JSON.stringify(withCamera)
+    const fake = new FakeRenderer()
+    const pose: ShotCameraPose = {
+      position,
+      target,
+      up,
+      projection: 'perspective',
+      fovDegrees: 52,
+      near: 0.05,
+      far: 500,
+    }
+    const reference = referenceFixedCameraMatrices(pose, 256, 256)
+    const result = await captureAnimationGifFrames(
+      snapshotWithSource(withCamera, clip, { kind: 'camera', cameraId: 'rolled-view' }),
+      { rendererFactory: () => fake as unknown as THREE.WebGLRenderer },
+    )
+
+    expect(result.shot?.kind).toBe('camera')
+    expect(result.shot?.cameraId).toBe('rolled-view')
+    expectLandmarksWithinHalfPixel(
+      reference,
+      { viewMatrix: fake.viewMatrices[0], projectionMatrix: fake.projections[0] },
+      256,
+      256,
+    )
+    // Up is retained: an unrolled +Y basis projects the landmark elsewhere.
+    const unrolled = referenceFixedCameraMatrices(
+      { ...pose, up: { x: 0, y: 1, z: 0 } },
+      256,
+      256,
+    )
+    const rolledPx = projectToPixels(
+      fake.viewMatrices[0],
+      fake.projections[0],
+      { x: 2.25, y: 1.5, z: -0.5 },
+      256,
+      256,
+    )
+    const unrolledPx = projectToPixels(
+      unrolled.viewMatrix,
+      unrolled.projectionMatrix,
+      { x: 2.25, y: 1.5, z: -0.5 },
+      256,
+      256,
+    )
+    expect(Math.hypot(rolledPx.x - unrolledPx.x, rolledPx.y - unrolledPx.y)).toBeGreaterThan(10)
+    // Active document and saved camera record are unchanged.
+    expect(JSON.stringify(withCamera)).toBe(docBefore)
+    expect(withCamera.cameras?.[0].up).toEqual(up)
+  })
+
+  it('keeps hidden parts out of explicit captures and rejects missing camera ids before allocation', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(256, 256)
+    const viewportSnapshot = snapshotWithSource(document, clip, {
+      kind: 'viewport',
+      pose: rig.getShotCameraState(),
+    })
+    const fake = new FakeRenderer()
+    await captureAnimationGifFrames(viewportSnapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    for (const partIds of fake.partIdsByFrame) {
+      expect(partIds).toEqual(['part-door', 'part-fixed'])
+    }
+
+    let factoryCalls = 0
+    await expect(
+      captureAnimationGifFrames(
+        snapshotWithSource(document, clip, { kind: 'camera', cameraId: 'missing-camera' }),
+        {
+          rendererFactory: () => {
+            factoryCalls += 1
+            return new FakeRenderer() as unknown as THREE.WebGLRenderer
+          },
+        },
+      ),
+    ).rejects.toThrow(/unknown camera "missing-camera".*no longer exists/i)
+    expect(factoryCalls).toBe(0)
+  })
+
+  it('refreshes camera-relative lighting and grain from the actual explicit camera', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const locked: ProjectDocument = {
+      ...document,
+      presentation: {
+        ditheredLighting: true,
+        grain: { cellPx: 2, strength: 0.65, bands: 4 },
+        directional: {
+          color: [255, 244, 230],
+          intensity: 0.9,
+          direction: { x: 0.3, y: 0.6, z: 0.8 },
+        },
+        directionSpace: 'camera',
+      },
+    }
+    const rig = new ViewportCamera()
+    rig.setViewportSize(256, 256)
+    rig.setCameraState({
+      position: { x: 5, y: 3, z: 6 },
+      target: { x: 1.25, y: 0.4, z: -0.35 },
+    })
+    const pose = rig.getShotCameraState()
+    const snapshot = snapshotWithSource(locked, clip, { kind: 'viewport', pose })
+    const fake = new FakeRenderer()
+    await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+
+    expect(fake.grainFrames).toHaveLength(snapshot.plan.sampleFrames.length)
+    for (const frame of fake.grainFrames) {
+      expect(frame).not.toBeNull()
+      expect(frame!.valid).toBe(1)
+      expect(frame!.logicalHeight).toBe(snapshot.plan.height)
+      expect(frame!.orthographic).toBe(0)
+      expect(frame!.directionSpaceCamera).toBe(1)
+      expect(frame!.grainProfileActive).toBe(1)
+      expect(frame!.projectionScale).toBeCloseTo(
+        Math.abs(fake.projections[0][5]),
+        12,
+      )
+    }
+  })
+
+  it('keeps legacy Fit identical for omitted and explicit fit sources', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const legacySnapshot = snapshotFor(document, clip)
+    const legacyFake = new FakeRenderer()
+    const legacy = await captureAnimationGifFrames(legacySnapshot, {
+      rendererFactory: () => legacyFake as unknown as THREE.WebGLRenderer,
+    })
+    const explicitFitFake = new FakeRenderer()
+    const explicitFit = await captureAnimationGifFrames(
+      { ...legacySnapshot, source: { kind: 'fit' } },
+      { rendererFactory: () => explicitFitFake as unknown as THREE.WebGLRenderer },
+    )
+
+    expect(legacy.shot).toBeNull()
+    expect(explicitFit.shot).toBeNull()
+    expect(explicitFitFake.cameraPositions).toEqual(legacyFake.cameraPositions)
+    expect(explicitFitFake.projections).toEqual(legacyFake.projections)
+    expect(explicitFitFake.viewMatrices).toEqual(legacyFake.viewMatrices)
+    expect(explicitFitFake.names.has('GifCapturePivot')).toBe(true)
+    expect(explicitFit.framing.halfWidth).toBeCloseTo(legacy.framing.halfWidth, 12)
+    expect(explicitFit.framing.halfHeight).toBeCloseTo(legacy.framing.halfHeight, 12)
+    expect(explicitFit.framing.pixelsPerUnit).toBeCloseTo(legacy.framing.pixelsPerUnit, 12)
+  })
 })

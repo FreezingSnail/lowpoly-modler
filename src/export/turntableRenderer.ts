@@ -14,7 +14,7 @@
  */
 
 import * as THREE from 'three'
-import type { ProjectDocument, Vec3 } from '../editor/document'
+import type { ProjectDocument } from '../editor/document'
 import {
   collectOutlineSegments,
   DocumentScene,
@@ -39,6 +39,14 @@ import {
   visiblePosedBounds,
   type TurntableFraming,
 } from './turntableFraming'
+import {
+  buildFixedShotCamera,
+  planFixedShotCamera,
+  type FixedShotCameraPlan,
+  type TurntableFixedCameraMatricesOptions,
+  type TurntableFixedOrthographicCameraOptions,
+  type TurntablePerspectiveCameraOptions,
+} from './shotResolution'
 
 
 /** One exact-size RGBA frame in top-left row order. */
@@ -129,65 +137,12 @@ export interface TurntableRenderResult {
   readonly anglesDegrees: readonly number[]
 }
 
-/**
- * Internal perspective camera for one pinned frame (R14). The pose is a
- * fixed world-space camera: `position` looking at `target` with `up`
- * (default +Y), a vertical `fovDegrees` lens, and an optional `aspect`
- * (default the cell aspect). `near`/`far` default to a safe range derived
- * from the fit bounds' corner depths along the view direction, so every
- * corner in front of the camera lies inside the clip range. The scene
- * still rotates through the pivot group; only the camera changes.
- */
-export interface TurntablePerspectiveCameraOptions {
-  /** Vertical field of view in degrees; finite, `0 < fov < 180`. */
-  readonly fovDegrees: number
-  /** Width/height ratio; defaults to `cellWidth / cellHeight`. */
-  readonly aspect?: number
-  /** Camera position in world space (finite components). */
-  readonly position: Vec3
-  /** World point the camera looks at; must differ from `position`. */
-  readonly target: Vec3
-  /** Camera up vector; defaults to +Y, must not be parallel to the view. */
-  readonly up?: Vec3
-  /** Near clip distance; positive finite, defaults to half the closest corner depth. */
-  readonly near?: number
-  /** Far clip distance; must exceed `near`, defaults to twice the farthest corner depth. */
-  readonly far?: number
+export type {
+  TurntablePerspectiveCameraOptions,
+  TurntableFixedOrthographicCameraOptions,
+  TurntableFixedCameraMatricesOptions,
 }
-
-/**
- * Internal fixed orthographic camera for one pinned frame (R04): a
- * supplied world pose with an explicit frustum `height` in world units
- * (width follows the cell aspect). Clip planes derive from scene depth
- * unless `near`/`far` override them.
- */
-export interface TurntableFixedOrthographicCameraOptions {
-  /** Full frustum height in world units; finite and positive. */
-  readonly height: number
-  /** Width/height ratio; defaults to `cellWidth / cellHeight`. */
-  readonly aspect?: number
-  /** Camera position in world space (finite components). */
-  readonly position: Vec3
-  /** World point the camera looks at; must differ from `position`. */
-  readonly target: Vec3
-  /** Camera up vector; defaults to +Y, must not be parallel to the view. */
-  readonly up?: Vec3
-  /** Near clip distance; positive finite, defaults derived from scene depth. */
-  readonly near?: number
-  /** Far clip distance; must exceed `near`, defaults derived from scene depth. */
-  readonly far?: number
-}
-
-export interface TurntableFixedCameraMatricesOptions {
-  /** Column-major 16-number view matrix to apply verbatim (no auto-fit). */
-  readonly viewMatrix: readonly number[]
-  /** Column-major 16-number projection matrix to apply verbatim. */
-  readonly projectionMatrix: readonly number[]
-  /** Pivot used for the heading rotation and camera-relative composition. */
-  readonly pivot: Vec3
-  /** Raster projection reported by the pinned camera. */
-  readonly rasterProjection?: 'orthographic' | 'perspective'
-}
+export { deriveSceneClipRange } from './shotResolution'
 
 export interface TurntableRenderOptions {
   /** Cancel between frames. The capture always releases its resources. */
@@ -302,200 +257,6 @@ function addFixedLights(scene: THREE.Scene): void {
   scene.add(fillLight)
 }
 
-interface NormalizedPerspectiveCamera {
-  readonly fovDegrees: number
-  readonly aspect: number
-  readonly position: THREE.Vector3
-  readonly target: THREE.Vector3
-  readonly up: THREE.Vector3
-  readonly near: number
-  readonly far: number
-}
-
-function finiteCameraVec3(value: Vec3, field: string): THREE.Vector3 {
-  if (
-    !Number.isFinite(value.x)
-    || !Number.isFinite(value.y)
-    || !Number.isFinite(value.z)
-  ) {
-    throw new RangeError(
-      `Turntable perspective camera ${field} must have finite components.`,
-    )
-  }
-  return new THREE.Vector3(value.x, value.y, value.z)
-}
-
-/**
- * Safe clip range derived from scene depth (R04): corner depths of
- * `fitBounds` along the view direction give `near` = half the closest
- * in-front corner and `far` = twice the farthest, so every in-front
- * corner lies inside. Throws `RangeError` when no corner is in front.
- */
-export function deriveSceneClipRange(
-  position: Vec3,
-  target: Vec3,
-  fitBounds: THREE.Box3,
-): { near: number; far: number; distance: number } {
-  const from = new THREE.Vector3(position.x, position.y, position.z)
-  const viewDirection = new THREE.Vector3(target.x, target.y, target.z).sub(from)
-  const distance = viewDirection.length()
-  if (!(distance > 1e-12) || !Number.isFinite(distance)) {
-    throw new RangeError('Camera target must differ from its position.')
-  }
-  viewDirection.divideScalar(distance)
-  const depths: number[] = []
-  for (const x of [fitBounds.min.x, fitBounds.max.x]) {
-    for (const y of [fitBounds.min.y, fitBounds.max.y]) {
-      for (const z of [fitBounds.min.z, fitBounds.max.z]) {
-        const depth = new THREE.Vector3(x, y, z).sub(from).dot(viewDirection)
-        if (depth > 0) {
-          depths.push(depth)
-        }
-      }
-    }
-  }
-  if (depths.length === 0) {
-    throw new RangeError(
-      'Camera does not face the scene bounds: no corner is in front of it.',
-    )
-  }
-  return {
-    near: Math.min(...depths) / 2,
-    far: Math.max(...depths) * 2,
-    distance,
-  }
-}
-
-interface NormalizedFixedCameraPose {
-  readonly aspect: number
-  readonly position: THREE.Vector3
-  readonly target: THREE.Vector3
-  readonly up: THREE.Vector3
-  readonly near: number
-  readonly far: number
-}
-
-/** Shared pose/clip validation for the fixed internal cameras (R14/R04). */
-function normalizeFixedCameraPose(
-  pose: {
-    readonly position: Vec3
-    readonly target: Vec3
-    readonly up?: Vec3
-    readonly aspect?: number
-    readonly near?: number
-    readonly far?: number
-  },
-  cellWidth: number,
-  cellHeight: number,
-  fitBounds: THREE.Box3,
-  label: string,
-): NormalizedFixedCameraPose {
-  const aspect = pose.aspect ?? cellWidth / cellHeight
-  if (!Number.isFinite(aspect) || aspect <= 0) {
-    throw new RangeError(
-      `${label} aspect must be finite and positive; received ${aspect}.`,
-    )
-  }
-  const position = finiteCameraVec3(pose.position, 'position')
-  const target = finiteCameraVec3(pose.target, 'target')
-  const viewDirection = target.clone().sub(position)
-  const distance = viewDirection.length()
-  if (!(distance > 1e-12)) {
-    throw new RangeError(`${label} target must differ from its position.`)
-  }
-  viewDirection.divideScalar(distance)
-  const up = pose.up === undefined
-    ? new THREE.Vector3(0, 1, 0)
-    : finiteCameraVec3(pose.up, 'up')
-  const upLength = up.length()
-  if (!(upLength > 1e-12)) {
-    throw new RangeError(`${label} up must be nonzero.`)
-  }
-  const parallel = new THREE.Vector3().crossVectors(viewDirection, up.clone().divideScalar(upLength))
-  if (parallel.length() <= 1e-9) {
-    throw new RangeError(
-      `${label} up must not be parallel to the view direction.`,
-    )
-  }
-  const derived = deriveSceneClipRange(
-    { x: position.x, y: position.y, z: position.z },
-    { x: target.x, y: target.y, z: target.z },
-    fitBounds,
-  )
-  const near = pose.near ?? derived.near
-  const far = pose.far ?? derived.far
-  if (
-    !Number.isFinite(near)
-    || !Number.isFinite(far)
-    || near <= 0
-    || far <= near
-  ) {
-    throw new RangeError(
-      `${label} clip range must have finite near > 0 and far > near; received near ${near}, far ${far}.`,
-    )
-  }
-  return { aspect, position, target, up, near, far }
-}
-
-interface NormalizedFixedOrthographicCamera extends NormalizedFixedCameraPose {
-  readonly height: number
-}
-
-function normalizeFixedOrthographicCamera(
-  camera: TurntableFixedOrthographicCameraOptions,
-  cellWidth: number,
-  cellHeight: number,
-  fitBounds: THREE.Box3,
-): NormalizedFixedOrthographicCamera {
-  if (!Number.isFinite(camera.height) || camera.height <= 0) {
-    throw new RangeError(
-      `Turntable fixed orthographic camera height must be finite and positive; received ${camera.height}.`,
-    )
-  }
-  return {
-    ...normalizeFixedCameraPose(
-      camera,
-      cellWidth,
-      cellHeight,
-      fitBounds,
-      'Turntable fixed orthographic camera',
-    ),
-    height: camera.height,
-  }
-}
-
-/**
- * Validate a supplied perspective camera and resolve a safe clip range.
- * Defaults derive from the fit bounds: every corner in front of the camera
- * lies between `near` (half the closest corner depth) and `far` (twice
- * the farthest), so a supplied pose cannot clip the framed scene by
- * default. Throws `RangeError` before any renderer allocation.
- */
-function normalizePerspectiveCamera(
-  camera: TurntablePerspectiveCameraOptions,
-  cellWidth: number,
-  cellHeight: number,
-  fitBounds: THREE.Box3,
-): NormalizedPerspectiveCamera {
-  if (
-    !Number.isFinite(camera.fovDegrees)
-    || camera.fovDegrees <= 0
-    || camera.fovDegrees >= 180
-  ) {
-    throw new RangeError(
-      `Turntable perspective camera fovDegrees must be finite with 0 < fov < 180; received ${camera.fovDegrees}.`,
-    )
-  }
-  const pose = normalizeFixedCameraPose(
-    camera,
-    cellWidth,
-    cellHeight,
-    fitBounds,
-    'Turntable perspective camera',
-  )
-  return { fovDegrees: camera.fovDegrees, ...pose }
-}
-
 /**
  * Render the current visible pose at every planned angle.
  *
@@ -601,38 +362,21 @@ export async function renderTurntableFrames(
       ? {}
       : { pixelsPerUnitScale: snapshot.framingScale }),
   })
-  const perspectiveCamera = options.camera === undefined
-    ? null
-    : normalizePerspectiveCamera(
-        options.camera,
-        settings.cellWidth,
-        settings.cellHeight,
-        fitBounds,
-      )
-  const fixedOrthographicCamera = options.fixedOrthographicCamera === undefined
-    ? null
-    : normalizeFixedOrthographicCamera(
-        options.fixedOrthographicCamera,
-        settings.cellWidth,
-        settings.cellHeight,
-        fitBounds,
-      )
-  const fixedCameraMatrices = options.fixedCameraMatrices ?? null
-  if (fixedCameraMatrices !== null) {
-    if (
-      fixedCameraMatrices.viewMatrix.length !== 16
-      || !fixedCameraMatrices.viewMatrix.every((value) => Number.isFinite(value))
-      || fixedCameraMatrices.projectionMatrix.length !== 16
-      || !fixedCameraMatrices.projectionMatrix.every((value) => Number.isFinite(value))
-      || !Number.isFinite(fixedCameraMatrices.pivot.x)
-      || !Number.isFinite(fixedCameraMatrices.pivot.y)
-      || !Number.isFinite(fixedCameraMatrices.pivot.z)
-    ) {
-      throw new RangeError(
-        'Turntable fixed camera matrices must be finite 16-number matrices with a finite pivot.',
-      )
-    }
-  }
+  const fixedPlan: FixedShotCameraPlan = planFixedShotCamera(
+    {
+      ...(options.camera === undefined ? {} : { camera: options.camera }),
+      ...(options.fixedOrthographicCamera === undefined
+        ? {}
+        : { fixedOrthographicCamera: options.fixedOrthographicCamera }),
+      ...(options.fixedCameraMatrices === undefined
+        ? {}
+        : { fixedCameraMatrices: options.fixedCameraMatrices }),
+    },
+    settings.cellWidth,
+    settings.cellHeight,
+    fitBounds,
+  )
+  const fixedCameraMatrices = fixedPlan.matrices
   const capturePivot = fixedCameraMatrices === null
     ? framing.pivot
     : new THREE.Vector3(
@@ -748,65 +492,13 @@ export async function renderTurntableFrames(
     }
     scene.add(pivotGroup)
 
-    let camera: THREE.OrthographicCamera | THREE.PerspectiveCamera
-    if (fixedCameraMatrices !== null) {
-      camera = fixedCameraMatrices.rasterProjection === 'perspective'
-        ? new THREE.PerspectiveCamera(45, settings.cellWidth / settings.cellHeight, 0.01, 1000)
-        : new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000)
-      const inverse = new THREE.Matrix4().fromArray(fixedCameraMatrices.viewMatrix).invert()
-      camera.matrixAutoUpdate = false
-      camera.matrixWorldAutoUpdate = false
-      camera.matrixWorld.copy(inverse)
-      camera.matrixWorldInverse.fromArray(fixedCameraMatrices.viewMatrix)
-      camera.projectionMatrix.fromArray(fixedCameraMatrices.projectionMatrix)
-      camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
-      camera.updateMatrixWorld = () => {}
-      camera.updateProjectionMatrix = () => {}
-    } else {
-      camera = perspectiveCamera !== null
-        ? new THREE.PerspectiveCamera(
-            perspectiveCamera.fovDegrees,
-            perspectiveCamera.aspect,
-            perspectiveCamera.near,
-            perspectiveCamera.far,
-          )
-        : fixedOrthographicCamera !== null
-          ? new THREE.OrthographicCamera(
-              (-fixedOrthographicCamera.height * fixedOrthographicCamera.aspect) / 2,
-              (fixedOrthographicCamera.height * fixedOrthographicCamera.aspect) / 2,
-              fixedOrthographicCamera.height / 2,
-              -fixedOrthographicCamera.height / 2,
-              fixedOrthographicCamera.near,
-              fixedOrthographicCamera.far,
-            )
-          : new THREE.OrthographicCamera(
-              -framing.halfWidth,
-              framing.halfWidth,
-              framing.halfHeight,
-              -framing.halfHeight,
-              framing.near,
-              framing.far,
-            )
-      if (perspectiveCamera !== null) {
-        camera.position.copy(perspectiveCamera.position)
-        camera.up.copy(perspectiveCamera.up)
-        camera.lookAt(perspectiveCamera.target)
-      } else if (fixedOrthographicCamera !== null) {
-        camera.position.copy(fixedOrthographicCamera.position)
-        camera.up.copy(fixedOrthographicCamera.up)
-        camera.lookAt(fixedOrthographicCamera.target)
-      } else {
-        camera.position.copy(framing.cameraPosition)
-        camera.rotation.set(
-          THREE.MathUtils.degToRad(snapshot.tiltDegrees),
-          0,
-          0,
-          'YXZ',
-        )
-      }
-      camera.updateMatrixWorld(true)
-      camera.updateProjectionMatrix()
-    }
+    const camera = buildFixedShotCamera({
+      plan: fixedPlan,
+      framing,
+      tiltDegrees: snapshot.tiltDegrees,
+      cellWidth: settings.cellWidth,
+      cellHeight: settings.cellHeight,
+    })
 
     // D04: supply the D03 grain frame from the ACTUAL raster camera and
     // this capture's individual cell height (legacy orthographic, fixed
@@ -881,8 +573,7 @@ export async function renderTurntableFrames(
 
     return {
       frames,
-      rasterProjection: fixedCameraMatrices?.rasterProjection
-        ?? (perspectiveCamera === null ? 'orthographic' : 'perspective'),
+      rasterProjection: fixedPlan.rasterProjection,
       viewMatrix: [...camera.matrixWorldInverse.elements],
       projectionMatrix: [...camera.projectionMatrix.elements],
       antialias: effectiveAntialias,

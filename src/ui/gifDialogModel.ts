@@ -7,7 +7,151 @@
  * dialog model.
  */
 
+import type { NamedCameraRecord } from '../editor/document'
 import type { GifBackground, GifExportPlan } from '../export/gifPlan'
+import {
+  shotSourceKey,
+  type ShotCameraPose,
+  type ShotSource,
+} from '../export/shotResolution'
+
+/** Dialog source selector choice. */
+export type GifSourceChoice =
+  | { readonly kind: 'viewport' }
+  | { readonly kind: 'fit' }
+  | { readonly kind: 'camera'; readonly cameraId: string }
+
+/** Select value for one source choice (`viewport`, `fit`, `camera:<id>`). */
+export function gifSourceValue(choice: GifSourceChoice): string {
+  return choice.kind === 'camera' ? `camera:${choice.cameraId}` : choice.kind
+}
+
+/** Parse a source select value; unknown values return null. */
+export function parseGifSourceValue(value: string): GifSourceChoice | null {
+  if (value === 'viewport') return { kind: 'viewport' }
+  if (value === 'fit') return { kind: 'fit' }
+  if (value.startsWith('camera:') && value.length > 'camera:'.length) {
+    return { kind: 'camera', cameraId: value.slice('camera:'.length) }
+  }
+  return null
+}
+
+/** Default selection: the frozen current view when available, else Fit. */
+export function initialGifSourceValue(viewportAvailable: boolean): string {
+  return viewportAvailable ? 'viewport' : 'fit'
+}
+
+export interface GifSourceOption {
+  readonly value: string
+  readonly label: string
+  readonly available: boolean
+  /** Explanation shown when the choice cannot be used. */
+  readonly reason?: string
+}
+
+/** Ordered selector options: current view, saved cameras, legacy Fit. */
+export function gifSourceOptions(input: {
+  readonly cameras: readonly NamedCameraRecord[]
+  readonly viewportAvailable: boolean
+}): GifSourceOption[] {
+  return [
+    {
+      value: 'viewport',
+      label: 'Current view',
+      available: input.viewportAvailable,
+      ...(input.viewportAvailable
+        ? {}
+        : { reason: 'No frozen viewport camera was captured.' }),
+    },
+    ...input.cameras.map((camera) => ({
+      value: `camera:${camera.id}`,
+      label: camera.name.trim().length > 0 ? camera.name : camera.id,
+      available: true,
+    })),
+    {
+      value: 'fit',
+      label: 'Fit whole animation (legacy)',
+      available: true,
+    },
+  ]
+}
+
+export interface ResolvedGifSourceSelection {
+  readonly source: ShotSource | null
+  /** Compact identity included in request keys and stale-result checks. */
+  readonly identity: string
+  readonly label: string
+  readonly error: string | null
+}
+
+/**
+ * Resolve a dialog source selection against the frozen dialog snapshot.
+ * Missing viewport or named camera ids explain why capture cannot run.
+ */
+export function resolveGifSourceSelection(
+  value: string,
+  input: {
+    readonly cameras: readonly NamedCameraRecord[]
+    readonly viewport: ShotCameraPose | null
+  },
+): ResolvedGifSourceSelection {
+  const choice = parseGifSourceValue(value)
+  if (choice === null) {
+    return {
+      source: null,
+      identity: value,
+      label: 'Unknown view',
+      error: 'Select a valid view to export.',
+    }
+  }
+  if (choice.kind === 'fit') {
+    return {
+      source: { kind: 'fit' },
+      identity: 'fit',
+      label: 'Fit whole animation (legacy)',
+      error: null,
+    }
+  }
+  if (choice.kind === 'viewport') {
+    if (input.viewport === null) {
+      return {
+        source: null,
+        identity: 'viewport',
+        label: 'Current view',
+        error:
+          'Current view is unavailable: no frozen viewport camera was captured. Select Fit whole animation.',
+      }
+    }
+    return {
+      source: { kind: 'viewport', pose: input.viewport },
+      identity: 'viewport',
+      label: 'Current view',
+      error: null,
+    }
+  }
+  const camera = input.cameras.find(
+    (candidate) => candidate.id === choice.cameraId,
+  )
+  if (camera === undefined) {
+    return {
+      source: null,
+      identity: `camera:${choice.cameraId}`,
+      label: choice.cameraId,
+      error: `Saved camera "${choice.cameraId}" no longer exists. Choose another view or Fit whole animation.`,
+    }
+  }
+  return {
+    source: { kind: 'camera', cameraId: camera.id },
+    identity: `camera:${camera.id}`,
+    label: camera.name.trim().length > 0 ? camera.name : camera.id,
+    error: null,
+  }
+}
+
+/** Stable key for one source input (ShotSource or canonical select value). */
+export function gifSourceIdentity(source: ShotSource | string): string {
+  return typeof source === 'string' ? source : shotSourceKey(source)
+}
 
 /** Convert a `#rrggbb` color-input value to an RGB tuple, or null. */
 export function hexToRgbTuple(
@@ -40,18 +184,24 @@ export function gifSettingsKey(input: {
   background: GifBackground
   repeat: boolean
   frameStep: number
+  /** Selected shot source; omitted keeps the legacy fit-era key. */
+  source?: ShotSource | string
 }): string {
   const background =
     input.background.kind === 'transparent'
       ? 'transparent'
       : `solid:${input.background.color.join(',')}`
-  return [
+  const parts = [
     input.clipId,
     input.size,
     background,
     input.repeat ? 'repeat' : 'once',
     input.frameStep,
-  ].join('|')
+  ]
+  if (input.source !== undefined) {
+    parts.push(`source:${gifSourceIdentity(input.source)}`)
+  }
+  return parts.join('|')
 }
 
 /** Estimated duration text, e.g. `1.00 s (24 frames at 24 fps)`. */

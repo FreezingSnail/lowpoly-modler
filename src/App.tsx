@@ -5649,6 +5649,7 @@ export default function App() {
       headingDegrees: 0,
       tiltDegrees: 0,
     }
+    const viewportCamera = viewportRef.current?.getShotCamera() ?? null
     setAddOpen(false)
     gifOpenIdRef.current += 1
     setGifSnapshot({
@@ -5660,6 +5661,7 @@ export default function App() {
       hiddenPartIds: new Set(hiddenPartIds),
       headingDegrees: camera.headingDegrees,
       tiltDegrees: camera.tiltDegrees,
+      viewport: viewportCamera,
       ditheredLighting,
       hasStagedPoses: animation.stagedNodeIds.length > 0,
     })

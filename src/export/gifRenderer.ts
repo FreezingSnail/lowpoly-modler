@@ -37,6 +37,11 @@ import {
 import { flipRgbaRowsTopLeft } from './turntableRenderer'
 import type { GifExportPlan } from './gifPlan'
 import { StreamingGifEncoder, type GifRgbaFrame } from './gifEncoder'
+import {
+  resolveShotSourceCamera,
+  type ResolvedShotCamera,
+  type ShotSource,
+} from './shotResolution'
 
 /** One captured frame in top-left RGBA row order. */
 export interface GifCapturedFrame {
@@ -58,11 +63,19 @@ export interface GifCaptureSnapshot {
   readonly tiltDegrees: number
   readonly ditheredLighting: boolean
   readonly plan: GifExportPlan
+  /**
+   * Selected shot source. Omitted or `{ kind: 'fit' }` keeps the legacy
+   * union-bounds orthographic fit. Explicit viewport/named sources render in
+   * world space with no pivot or union fit.
+   */
+  readonly source?: ShotSource
 }
 
 export interface GifCaptureResult {
   readonly frames: readonly GifCapturedFrame[]
   readonly framing: TurntableFraming
+  /** Resolved explicit world-space camera, or null for legacy Fit. */
+  readonly shot: ResolvedShotCamera | null
 }
 
 export type GifExportProgress =
@@ -149,16 +162,65 @@ function paletteSampleIndices(plan: GifExportPlan): number[] {
 
 interface GifCaptureSession {
   readonly framing: TurntableFraming
+  readonly shot: ResolvedShotCamera | null
   /** Render one authored frame and return top-left RGBA pixels. */
   captureFrame(frame: number): Uint8Array
 }
 
+/** Metadata mirror of an explicit resolved camera for result compatibility. */
+function framingFromResolvedShot(
+  shot: ResolvedShotCamera,
+  cellWidth: number,
+  cellHeight: number,
+): TurntableFraming {
+  const aspect = cellWidth / cellHeight
+  const dx = shot.position.x - shot.target.x
+  const dy = shot.position.y - shot.target.y
+  const dz = shot.position.z - shot.target.z
+  const distance = Math.max(Math.hypot(dx, dy, dz), 1e-9)
+  const halfHeight = shot.projection === 'orthographic'
+    ? (shot.orthoHeight ?? 1) / 2
+    : distance * Math.tan(THREE.MathUtils.degToRad((shot.fovDegrees ?? 45) / 2))
+  const halfWidth = halfHeight * aspect
+  const pivot = new THREE.Vector3(shot.target.x, shot.target.y, shot.target.z)
+  const focus = pivot.clone()
+  const cameraPosition = new THREE.Vector3(
+    shot.position.x,
+    shot.position.y,
+    shot.position.z,
+  )
+  return {
+    pivot,
+    pixelsPerUnit: cellHeight / (2 * halfHeight),
+    projectedCenterX: 0,
+    projectedCenterY: 0,
+    marginPixels: 0,
+    cellWidth,
+    cellHeight,
+    halfWidth,
+    halfHeight,
+    near: shot.near,
+    far: shot.far,
+    cameraPosition,
+    focus,
+    anglesDegrees: [],
+    projected: {
+      minX: -halfWidth,
+      maxX: halfWidth,
+      minY: -halfHeight,
+      maxY: halfHeight,
+      width: halfWidth * 2,
+      height: halfHeight * 2,
+    },
+  }
+}
+
 /**
  * One private capture session shared by the collecting and streaming entry
- * points: resolve the clip, fit one fixed camera from the union of posed
- * bounds, create the isolated renderer/target/scene, and dispose everything
- * on success, cancellation and failure. Poses are sampled on demand so no
- * per-frame pose array is retained.
+ * points: resolve the clip, resolve the explicit shot or fit one fixed camera
+ * from the union of posed bounds, create the isolated renderer/target/scene,
+ * and dispose everything on success, cancellation and failure. Poses are
+ * sampled on demand so no per-frame pose array is retained.
  */
 async function withGifCaptureSession<T>(
   snapshot: GifCaptureSnapshot,
@@ -167,39 +229,82 @@ async function withGifCaptureSession<T>(
 ): Promise<T> {
   throwIfAborted(options.signal)
 
-  if (!Number.isFinite(snapshot.headingDegrees)) {
-    throw new RangeError(
-      `GIF heading must be a finite number; received ${snapshot.headingDegrees}.`,
-    )
-  }
-  if (!Number.isFinite(snapshot.tiltDegrees)) {
-    throw new RangeError(
-      `GIF tilt must be a finite number; received ${snapshot.tiltDegrees}.`,
-    )
+  const { plan } = snapshot
+  const source: ShotSource = snapshot.source ?? { kind: 'fit' }
+  let explicitShot: ResolvedShotCamera | null = null
+  let framing: TurntableFraming
+
+  if (source.kind === 'fit') {
+    if (!Number.isFinite(snapshot.headingDegrees)) {
+      throw new RangeError(
+        `GIF heading must be a finite number; received ${snapshot.headingDegrees}.`,
+      )
+    }
+    if (!Number.isFinite(snapshot.tiltDegrees)) {
+      throw new RangeError(
+        `GIF tilt must be a finite number; received ${snapshot.tiltDegrees}.`,
+      )
+    }
   }
 
-  const { plan } = snapshot
   const tracks = resolveClipTracks(snapshot.document, snapshot.clip)
   const hiddenPartIds = new Set(snapshot.hiddenPartIds)
 
-  const union = new THREE.Box3()
-  for (const frame of plan.sampleFrames) {
-    throwIfAborted(options.signal)
-    const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
-    const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
-    if (bounds === null) {
-      throw new Error('Cannot export a GIF without visible parts.')
+  if (source.kind === 'fit') {
+    const union = new THREE.Box3()
+    for (const frame of plan.sampleFrames) {
+      throwIfAborted(options.signal)
+      const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
+      const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
+      if (bounds === null) {
+        throw new Error('Cannot export a GIF without visible parts.')
+      }
+      union.union(bounds)
     }
-    union.union(bounds)
-  }
 
-  const framing = planTurntableFraming({
-    bounds: union,
-    tiltDegrees: snapshot.tiltDegrees,
-    anglesDegrees: [snapshot.headingDegrees],
-    cellWidth: plan.width,
-    cellHeight: plan.height,
-  })
+    framing = planTurntableFraming({
+      bounds: union,
+      tiltDegrees: snapshot.tiltDegrees,
+      anglesDegrees: [snapshot.headingDegrees],
+      cellWidth: plan.width,
+      cellHeight: plan.height,
+    })
+  } else {
+    // Resolve the explicit source before allocation: unknown camera ids,
+    // invalid poses/lenses and frozen clip planes fail without GPU work.
+    if (source.kind === 'camera') {
+      const restBounds = visiblePosedBounds(
+        snapshot.document,
+        new Set<string>(),
+        undefined,
+      )
+      explicitShot = resolveShotSourceCamera(source, {
+        document: snapshot.document,
+        width: plan.width,
+        height: plan.height,
+        ...(restBounds === null ? {} : { clipBounds: restBounds }),
+      })
+    } else {
+      explicitShot = resolveShotSourceCamera(source, {
+        document: snapshot.document,
+        width: plan.width,
+        height: plan.height,
+      })
+    }
+    if (explicitShot === null) {
+      throw new Error('Cannot resolve the selected GIF camera.')
+    }
+    // Preserve the all-hidden rejection without union-fitting the scene.
+    for (const frame of plan.sampleFrames) {
+      throwIfAborted(options.signal)
+      const poses: PoseOverrideMap = sampleClipPose(tracks, frame)
+      const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
+      if (bounds === null) {
+        throw new Error('Cannot export a GIF without visible parts.')
+      }
+    }
+    framing = framingFromResolvedShot(explicitShot, plan.width, plan.height)
+  }
 
   throwIfAborted(options.signal)
 
@@ -247,58 +352,73 @@ async function withGifCaptureSession<T>(
       sampleClipPose(tracks, plan.sampleFrames[0]),
     )
 
-    const pivotGroup = new THREE.Group()
-    pivotGroup.name = 'GifCapturePivot'
-    pivotGroup.position.copy(framing.pivot)
-    pivotGroup.rotation.y = THREE.MathUtils.degToRad(snapshot.headingDegrees)
-    documentScene.root.position.copy(framing.pivot).multiplyScalar(-1)
-    pivotGroup.add(documentScene.root)
-    scene.add(pivotGroup)
+    let pivotGroup: THREE.Group | null = null
+    let camera: THREE.OrthographicCamera | THREE.PerspectiveCamera
+    if (explicitShot === null) {
+      pivotGroup = new THREE.Group()
+      pivotGroup.name = 'GifCapturePivot'
+      pivotGroup.position.copy(framing.pivot)
+      pivotGroup.rotation.y = THREE.MathUtils.degToRad(snapshot.headingDegrees)
+      documentScene.root.position.copy(framing.pivot).multiplyScalar(-1)
+      pivotGroup.add(documentScene.root)
+      scene.add(pivotGroup)
 
-    const camera = new THREE.OrthographicCamera(
-      -framing.halfWidth,
-      framing.halfWidth,
-      framing.halfHeight,
-      -framing.halfHeight,
-      framing.near,
-      framing.far,
-    )
-    camera.position.copy(framing.cameraPosition)
-    camera.rotation.set(
-      THREE.MathUtils.degToRad(snapshot.tiltDegrees),
-      0,
-      0,
-      'YXZ',
-    )
-    camera.updateMatrixWorld(true)
-    camera.updateProjectionMatrix()
-
-    // D04: supply the D03 grain frame from the actual fixed raster
-    // camera and this GIF's individual cell height (pixel ratio is 1),
-    // exactly as the editor pushes its logical viewport height. The
-    // camera is fixed across every sampled pose, so one push suffices;
-    // poses change only rest-frame part matrices, never the frame.
-    // Captured frames stay pre-palette RGBA (palette quantization happens
-    // only inside the encoder), so they are the pixels parity checks use.
-    documentScene.setLightingFrame(camera, plan.height)
+      camera = new THREE.OrthographicCamera(
+        -framing.halfWidth,
+        framing.halfWidth,
+        framing.halfHeight,
+        -framing.halfHeight,
+        framing.near,
+        framing.far,
+      )
+      camera.position.copy(framing.cameraPosition)
+      camera.rotation.set(
+        THREE.MathUtils.degToRad(snapshot.tiltDegrees!),
+        0,
+        0,
+        'YXZ',
+      )
+      camera.updateMatrixWorld(true)
+      camera.updateProjectionMatrix()
+    } else {
+      // Explicit viewport/named shots stay in world space: no pivot group,
+      // no heading rotation and no union-fit transform. Camera-relative
+      // lighting reads this actual camera directly.
+      documentScene.root.position.set(0, 0, 0)
+      documentScene.root.rotation.set(0, 0, 0)
+      scene.add(documentScene.root)
+      camera = explicitShot.camera
+    }
 
     const bottomUp = new Uint8Array(plan.width * plan.height * 4)
     const activeDocumentScene = documentScene
     const activeRenderTarget = renderTarget
     const activeScene = scene
+    const activeCamera = camera
+    const activePivotGroup = pivotGroup
 
     const session: GifCaptureSession = {
       framing,
+      shot: explicitShot,
       captureFrame(frame: number): Uint8Array {
         activeDocumentScene.applyPose(
           snapshot.document,
           sampleClipPose(tracks, frame),
         )
-        pivotGroup.updateMatrixWorld(true)
+        if (activePivotGroup !== null) {
+          activePivotGroup.updateMatrixWorld(true)
+        } else {
+          activeDocumentScene.root.updateMatrixWorld(true)
+        }
+        // D04: supply the D03 grain frame from the actual raster camera
+        // and this GIF's individual cell height (pixel ratio is 1),
+        // refreshed for every capture so palette and frame passes share
+        // the effective camera. Captured frames stay pre-palette RGBA.
+        activeDocumentScene.setLightingFrame(activeCamera, plan.height)
 
         renderer.setRenderTarget(activeRenderTarget)
         renderer.clear(true, true, true)
-        renderer.render(activeScene, camera)
+        renderer.render(activeScene, activeCamera)
         renderer.readRenderTargetPixels(
           activeRenderTarget,
           0,
@@ -358,7 +478,7 @@ export async function captureAnimationGifFrames(
 
     throwIfAborted(options.signal)
 
-    return { frames, framing: session.framing }
+    return { frames, framing: session.framing, shot: session.shot }
   })
 }
 
