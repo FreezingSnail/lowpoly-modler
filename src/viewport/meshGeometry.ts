@@ -150,6 +150,71 @@ export interface DerivedPartGeometry {
   triangles: DerivedTriangle[]
   faceSpans: DerivedFaceSpan[]
   materials: DerivedMaterialInfo[]
+  /**
+   * Optional render-only triangle grouping (A3). Present only for eligible
+   * multi-material opaque depth-writing meshes; canonical attributes,
+   * faceSpans, triangles and material order are untouched. Apply to the
+   * geometry with {@link applyRenderIndexToGeometry}.
+   */
+  renderIndex: DerivedRenderIndex | null
+  /** Why grouped rendering fell back to canonical order; null for identity/grouped. */
+  renderFallback: RenderIndexFallbackReason | null
+}
+
+/** Ordering-sensitive reason a part keeps the canonical non-indexed path. */
+export type RenderIndexFallbackReason =
+  | 'transparent'
+  | 'cutout'
+  | 'unsupported-material'
+  | 'coplanar-tie'
+  | 'incomplete-spans'
+
+/** One material range over the render-only index buffer. */
+export interface RenderIndexRange {
+  /** First index-buffer element. */
+  start: number
+  /** Index element count (three per rendered triangle). */
+  count: number
+  materialIndex: number
+}
+
+/**
+ * Render-only triangle grouping metadata. `index` lists canonical vertex
+ * indices grouped stably by resolved material index; `renderToCanonical`
+ * maps rendered triangle ordinals back to canonical triangle ordinals.
+ */
+export interface DerivedRenderIndex {
+  index: Uint16Array | Uint32Array
+  renderToCanonical: Uint32Array
+  ranges: RenderIndexRange[]
+  /** True when any canonical vertex index exceeds 65535. */
+  usesUint32: boolean
+}
+
+/**
+ * Eligibility of one derived material for grouped opaque rendering.
+ * Returns null when eligible, else the ordering-sensitive fallback reason.
+ */
+export function renderIndexEligibilityForMaterialInfo(
+  info: DerivedMaterialInfo,
+): RenderIndexFallbackReason | null {
+  if (info.unlit) {
+    // The flat basic-material shader is not part of the supported lit path.
+    return 'unsupported-material'
+  }
+  if (info.alphaMode === 'BLEND') {
+    return 'transparent'
+  }
+  if (
+    info.alphaMode === 'MASK' ||
+    info.alphaCutoff !== undefined
+  ) {
+    return 'cutout'
+  }
+  if (info.baseColor[3] !== 255) {
+    return 'transparent'
+  }
+  return null
 }
 
 /** A ray hit resolved back to editable document data. */
@@ -328,6 +393,281 @@ export function isTwoSidedFace(mesh: Mesh, face: Face): boolean {
   return isEffectivelyTwoSided(face, mesh)
 }
 
+type Point2 = readonly [number, number]
+
+function projectTriangle2D(
+  triangle: DerivedTriangle,
+  dropAxis: 0 | 1 | 2,
+): [Point2, Point2, Point2] {
+  const project = (point: Vec3): Point2 =>
+    dropAxis === 0
+      ? [point.y, point.z]
+      : dropAxis === 1
+        ? [point.z, point.x]
+        : [point.x, point.y]
+  return [
+    project(triangle.positions[0]),
+    project(triangle.positions[1]),
+    project(triangle.positions[2]),
+  ]
+}
+
+function trianglesOverlap2D(
+  a: readonly Point2[],
+  b: readonly Point2[],
+): boolean {
+  const epsilon = 1e-9
+  // Bounding-box prefilter.
+  let minAx = Infinity
+  let maxAx = -Infinity
+  let minAy = Infinity
+  let maxAy = -Infinity
+  for (const [x, y] of a) {
+    minAx = Math.min(minAx, x)
+    maxAx = Math.max(maxAx, x)
+    minAy = Math.min(minAy, y)
+    maxAy = Math.max(maxAy, y)
+  }
+  let minBx = Infinity
+  let maxBx = -Infinity
+  let minBy = Infinity
+  let maxBy = -Infinity
+  for (const [x, y] of b) {
+    minBx = Math.min(minBx, x)
+    maxBx = Math.max(maxBx, x)
+    minBy = Math.min(minBy, y)
+    maxBy = Math.max(maxBy, y)
+  }
+  if (
+    maxAx <= minBx + epsilon ||
+    maxBx <= minAx + epsilon ||
+    maxAy <= minBy + epsilon ||
+    maxBy <= minAy + epsilon
+  ) {
+    return false
+  }
+  const axes: Point2[] = []
+  for (const triangle of [a, b]) {
+    for (let index = 0; index < 3; index += 1) {
+      const [x0, y0] = triangle[index]!
+      const [x1, y1] = triangle[(index + 1) % 3]!
+      const dx = x1 - x0
+      const dy = y1 - y0
+      if (Math.hypot(dx, dy) > 1e-12) {
+        axes.push([-dy, dx])
+      }
+    }
+  }
+  for (const [ax, ay] of axes) {
+    let minA = Infinity
+    let maxA = -Infinity
+    for (const [x, y] of a) {
+      const value = x * ax + y * ay
+      minA = Math.min(minA, value)
+      maxA = Math.max(maxA, value)
+    }
+    let minB = Infinity
+    let maxB = -Infinity
+    for (const [x, y] of b) {
+      const value = x * ax + y * ay
+      minB = Math.min(minB, value)
+      maxB = Math.max(maxB, value)
+    }
+    if (maxA <= minB + epsilon || maxB <= minA + epsilon) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Detect coplanar triangles of different materials whose projections
+ * overlap: a ray through the overlap has an equal-depth tie that grouping
+ * could resolve in a different order than the canonical triangle list.
+ */
+function hasCoplanarCrossMaterialTie(
+  triangles: readonly DerivedTriangle[],
+  triangleMaterial: Int32Array,
+): boolean {
+  const planeBuckets = new Map<
+    string,
+    Map<number, number[]>
+  >()
+  for (let triangleIndex = 0; triangleIndex < triangles.length; triangleIndex += 1) {
+    const triangle = triangles[triangleIndex]!
+    let nx = triangle.geometricNormal.x
+    let ny = triangle.geometricNormal.y
+    let nz = triangle.geometricNormal.z
+    // Canonicalize opposite-facing normals onto one plane key.
+    const lead = Math.abs(nx) > 1e-9 ? nx : Math.abs(ny) > 1e-9 ? ny : nz
+    if (lead < 0) {
+      nx = -nx
+      ny = -ny
+      nz = -nz
+    }
+    const p = triangle.positions[0]
+    const d = nx * p.x + ny * p.y + nz * p.z
+    const scale = 1e4
+    const key = `${Math.round(nx * scale)},${Math.round(ny * scale)},${Math.round(nz * scale)},${Math.round(d * scale)}`
+    let byMaterial = planeBuckets.get(key)
+    if (byMaterial === undefined) {
+      byMaterial = new Map()
+      planeBuckets.set(key, byMaterial)
+    }
+    const materialIndex = triangleMaterial[triangleIndex]!
+    let bucket = byMaterial.get(materialIndex)
+    if (bucket === undefined) {
+      bucket = []
+      byMaterial.set(materialIndex, bucket)
+    }
+    if (byMaterial.size > 1) {
+      const dropAxis: 0 | 1 | 2 =
+        Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) >= Math.abs(nz)
+          ? 0
+          : Math.abs(ny) >= Math.abs(nz)
+            ? 1
+            : 2
+      const projected = projectTriangle2D(triangle, dropAxis)
+      for (const [otherMaterial, otherTriangles] of byMaterial) {
+        if (otherMaterial === materialIndex) {
+          continue
+        }
+        for (const otherIndex of otherTriangles) {
+          const other = triangles[otherIndex]!
+          if (
+            trianglesOverlap2D(
+              projected,
+              projectTriangle2D(other, dropAxis),
+            )
+          ) {
+            return true
+          }
+        }
+      }
+    }
+    bucket.push(triangleIndex)
+  }
+  return false
+}
+
+function buildDerivedRenderIndex(
+  triangles: readonly DerivedTriangle[],
+  faceSpans: readonly DerivedFaceSpan[],
+  materials: readonly DerivedMaterialInfo[],
+  materialIndexByKey: ReadonlyMap<string, number>,
+): {
+  renderIndex: DerivedRenderIndex | null
+  renderFallback: RenderIndexFallbackReason | null
+} {
+  const triangleCount = triangles.length
+  if (triangleCount === 0) {
+    return { renderIndex: null, renderFallback: null }
+  }
+  const triangleMaterial = new Int32Array(triangleCount)
+  triangleMaterial.fill(-1)
+  const usedMaterials = new Set<number>()
+  let cursor = 0
+  for (const span of faceSpans) {
+    const materialIndex = materialIndexByKey.get(span.materialKey)
+    if (
+      materialIndex === undefined ||
+      materialIndex < 0 ||
+      materialIndex >= materials.length ||
+      span.start !== cursor ||
+      span.count <= 0 ||
+      cursor + span.count > triangleCount
+    ) {
+      return { renderIndex: null, renderFallback: 'incomplete-spans' }
+    }
+    for (let triangle = span.start; triangle < span.start + span.count; triangle += 1) {
+      triangleMaterial[triangle] = materialIndex
+    }
+    usedMaterials.add(materialIndex)
+    cursor += span.count
+  }
+  if (cursor !== triangleCount) {
+    return { renderIndex: null, renderFallback: 'incomplete-spans' }
+  }
+  if (usedMaterials.size <= 1) {
+    // Identity path for single-material / single-group meshes.
+    return { renderIndex: null, renderFallback: null }
+  }
+  for (const materialIndex of usedMaterials) {
+    const reason = renderIndexEligibilityForMaterialInfo(
+      materials[materialIndex]!,
+    )
+    if (reason !== null) {
+      return { renderIndex: null, renderFallback: reason }
+    }
+  }
+  if (hasCoplanarCrossMaterialTie(triangles, triangleMaterial)) {
+    return { renderIndex: null, renderFallback: 'coplanar-tie' }
+  }
+
+  const buckets: number[][] = materials.map(() => [])
+  for (let triangleIndex = 0; triangleIndex < triangleCount; triangleIndex += 1) {
+    buckets[triangleMaterial[triangleIndex]!]!.push(triangleIndex)
+  }
+  const vertexCount = triangleCount * 3
+  const usesUint32 = vertexCount - 1 > 65535
+  const index = usesUint32
+    ? new Uint32Array(vertexCount)
+    : new Uint16Array(vertexCount)
+  const renderToCanonical = new Uint32Array(triangleCount)
+  const ranges: RenderIndexRange[] = []
+  let element = 0
+  for (let materialIndex = 0; materialIndex < buckets.length; materialIndex += 1) {
+    const bucket = buckets[materialIndex]!
+    if (bucket.length === 0) {
+      continue
+    }
+    const start = element
+    for (const triangleIndex of bucket) {
+      const renderedTriangle = element / 3
+      renderToCanonical[renderedTriangle] = triangleIndex
+      const base = triangleIndex * 3
+      index[element] = base
+      index[element + 1] = base + 1
+      index[element + 2] = base + 2
+      element += 3
+    }
+    ranges.push({
+      start,
+      count: element - start,
+      materialIndex,
+    })
+  }
+  return {
+    renderIndex: { index, renderToCanonical, ranges, usesUint32 },
+    renderFallback: null,
+  }
+}
+
+/**
+ * Install a derived render-only index and material ranges onto its
+ * BufferGeometry. Canonical attributes and triangle arrays stay unchanged.
+ */
+export function applyRenderIndexToGeometry(
+  derived: DerivedPartGeometry,
+): void {
+  const renderIndex = derived.renderIndex
+  if (renderIndex === null) {
+    return
+  }
+  const geometry = derived.geometry
+  geometry.setIndex(new THREE.BufferAttribute(renderIndex.index, 1))
+  geometry.clearGroups()
+  for (const range of renderIndex.ranges) {
+    geometry.addGroup(range.start, range.count, range.materialIndex)
+  }
+}
+
+/** Release derived render-index references after geometry disposal. */
+export function releaseRenderIndex(derived: DerivedPartGeometry): void {
+  derived.geometry.setIndex(null)
+  derived.renderIndex = null
+}
+
 /**
  * Each triangle emits three non-indexed vertices so per-corner normals and
  * UVs stay explicit. The `normal` attribute carries lighting (corner)
@@ -494,6 +834,18 @@ export function derivePartGeometry(
     }
   }
 
+  const derivedMaterials = [...materialByKey.values()]
+  const materialIndexByKey = new Map<string, number>()
+  derivedMaterials.forEach((info, index) => {
+    materialIndexByKey.set(info.key, index)
+  })
+  const { renderIndex, renderFallback } = buildDerivedRenderIndex(
+    triangles,
+    faceSpans,
+    derivedMaterials,
+    materialIndexByKey,
+  )
+
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute(
     'position',
@@ -513,7 +865,9 @@ export function derivePartGeometry(
     geometry,
     triangles,
     faceSpans,
-    materials: [...materialByKey.values()],
+    materials: derivedMaterials,
+    renderIndex,
+    renderFallback,
   }
 }
 
@@ -535,7 +889,18 @@ export function readPartHit(
     return null
   }
 
-  const triangle = derived.triangles[faceIndex]
+  // A grouped render-only index reports rendered triangle ordinals; map
+  // back to the canonical triangle once before face/UV lookup.
+  let canonicalIndex = faceIndex
+  if (derived.renderIndex !== null && derived.geometry.index !== null) {
+    const mapped = derived.renderIndex.renderToCanonical[faceIndex]
+    if (mapped === undefined) {
+      return null
+    }
+    canonicalIndex = mapped
+  }
+
+  const triangle = derived.triangles[canonicalIndex]
   if (triangle === undefined) {
     return null
   }
@@ -573,7 +938,7 @@ export function readPartHit(
   return {
     partId: triangle.partId,
     faceId: triangle.faceId,
-    triangleIndex: faceIndex,
+    triangleIndex: canonicalIndex,
     faceTriangleIndex: triangle.faceTriangleIndex,
     point: toVec3(intersection.point),
     localPoint: toVec3(localPoint),

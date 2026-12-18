@@ -685,8 +685,10 @@ describe('Meridian colony instance batches (l5j.2)', () => {
     '729141761263f77237eadf614e609119c01967786ccc990d90c90fb2b4a0a028'
   const COLONY_PARTS = 1592
   const COLONY_TRIANGLES = 65940
-  // l5j.1 coalesced the at-rest colony to at most 1,827 draw runs.
+  // l5j.1 coalesced the at-rest colony to at most 1,827 draw runs; A3
+  // grouped opaque multi-material triangles by resolved material index.
   const COALESCED_SUBMISSIONS = 1827
+  const A3_SUBMISSIONS = 442
 
   it('draws eligible repeats through batches with fewer submissions at equal triangles', () => {
     const bytes = new Uint8Array(readFileSync(COLONY_PATH))
@@ -726,10 +728,11 @@ describe('Meridian colony instance batches (l5j.2)', () => {
       0,
     )
     const submissions = scene.renderSubmissionCount()
+    const batching = scene.renderBatchingReport()
     scene.dispose()
 
     console.log(
-      `l5j.2 Meridian at rest (${process.platform}/${process.arch}): ${instancedParts} instanced parts in ${batches.length} batches, ${fallbackParts} fallback parts; rendered triangles ${instancedTriangles + ordinaryTriangles} (canonical ${canonicalTriangles}); submissions ${submissions} vs coalesced ${coalescedSubmissions} (ceiling ${COALESCED_SUBMISSIONS})`,
+      `l5j.2/A3 Meridian at rest (${process.platform}/${process.arch}): ${instancedParts} instanced parts in ${batches.length} batches, ${fallbackParts} fallback parts; rendered triangles ${instancedTriangles + ordinaryTriangles} (canonical ${canonicalTriangles}); submissions ${submissions} vs coalesced ${coalescedSubmissions} (ceiling ${COALESCED_SUBMISSIONS}); rootChildren ${batching.rootChildren}, groupedParts ${batching.groupedParts}, identityParts ${batching.identityParts}, fallbackParts ${batching.fallbackParts}`,
     )
     expect(canonicalTriangles).toBe(COLONY_TRIANGLES)
     expect(instancedParts + fallbackParts).toBe(COLONY_PARTS)
@@ -738,7 +741,12 @@ describe('Meridian colony instance batches (l5j.2)', () => {
     expect(batches.length).toBe(34)
     expect(instancedParts).toBe(1302)
     expect(fallbackParts).toBe(290)
-    expect(submissions).toBe(559)
+    expect(submissions).toBe(A3_SUBMISSIONS)
+    expect(batching.rootChildren).toBe(324)
+    expect(batching.rootGroups).toBe(A3_SUBMISSIONS)
+    expect(batching.groupedParts).toBe(118)
+    expect(batching.identityParts).toBe(1474)
+    expect(batching.fallbackParts).toBe(0)
     expect(submissions).toBeLessThan(COALESCED_SUBMISSIONS)
     expect(submissions).toBeLessThan(coalescedSubmissions)
   })

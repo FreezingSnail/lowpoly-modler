@@ -49,6 +49,7 @@ import {
   outlineStats,
   partRenderKey,
   partRenderKeyStats,
+  renderBatchingStats,
   textureCacheStats,
   textureContentFingerprint,
   textureStorageKey,
@@ -166,8 +167,10 @@ function drawRuns(object: PartObject): DrawRun[] {
  * retained face span maps onto one run with its own resolved material.
  */
 function expectRunCoverage(object: PartObject): void {
-  const groups = object.derived.geometry.groups
-  const vertices = object.derived.geometry.getAttribute('position').count
+  const geometry = object.derived.geometry
+  const groups = geometry.groups
+  const index = geometry.index
+  const vertices = geometry.getAttribute('position').count
   let cursor = 0
   for (const group of groups) {
     expect(group.start).toBe(cursor)
@@ -177,22 +180,64 @@ function expectRunCoverage(object: PartObject): void {
     expect(group.materialIndex).toBeLessThan(object.materials.length)
     cursor += group.count
   }
-  expect(cursor).toBe(vertices)
+  expect(cursor).toBe(index === null ? vertices : index.count)
   const indexByKey = new Map(
     object.derived.materials.map((info, index) => [info.key, index] as const),
   )
+  if (index === null) {
+    expect(object.derived.renderIndex).toBeNull()
+    for (const span of object.derived.faceSpans) {
+      const startVertex = span.start * 3
+      const group = groups.find(
+        (candidate) =>
+          startVertex >= candidate.start &&
+          startVertex < candidate.start + candidate.count,
+      )
+      expect(group, span.faceId).toBeDefined()
+      expect(group!.materialIndex).toBe(indexByKey.get(span.materialKey))
+      expect(startVertex + span.count * 3).toBeLessThanOrEqual(
+        group!.start + group!.count,
+      )
+    }
+    return
+  }
+  const renderIndex = object.derived.renderIndex
+  expect(renderIndex, 'indexed geometry carries its inverse map').not.toBeNull()
+  expect(index.count).toBe(vertices)
+  expect(renderIndex!.renderToCanonical).toHaveLength(
+    object.derived.triangles.length,
+  )
+  const canonicalToRendered = new Uint32Array(
+    renderIndex!.renderToCanonical.length,
+  )
+  for (
+    let rendered = 0;
+    rendered < renderIndex!.renderToCanonical.length;
+    rendered += 1
+  ) {
+    const canonical = renderIndex!.renderToCanonical[rendered]!
+    canonicalToRendered[canonical] = rendered
+    expect(index.getX(rendered * 3)).toBe(canonical * 3)
+    expect(index.getX(rendered * 3 + 1)).toBe(canonical * 3 + 1)
+    expect(index.getX(rendered * 3 + 2)).toBe(canonical * 3 + 2)
+  }
   for (const span of object.derived.faceSpans) {
-    const startVertex = span.start * 3
-    const group = groups.find(
-      (candidate) =>
-        startVertex >= candidate.start &&
-        startVertex < candidate.start + candidate.count,
-    )
-    expect(group, span.faceId).toBeDefined()
-    expect(group!.materialIndex).toBe(indexByKey.get(span.materialKey))
-    expect(startVertex + span.count * 3).toBeLessThanOrEqual(
-      group!.start + group!.count,
-    )
+    const expectedMaterial = indexByKey.get(span.materialKey)
+    for (
+      let triangle = span.start;
+      triangle < span.start + span.count;
+      triangle += 1
+    ) {
+      const rendered = canonicalToRendered[triangle]!
+      const element = rendered * 3
+      const group = groups.find(
+        (candidate) =>
+          element >= candidate.start &&
+          element < candidate.start + candidate.count,
+      )
+      expect(group, span.faceId).toBeDefined()
+      expect(group!.materialIndex).toBe(expectedMaterial)
+    }
   }
 }
 
@@ -284,7 +329,7 @@ describe('createPartObject', () => {
     )
   })
 
-  it('keeps interleaved A/B/A material spans as three draw runs', () => {
+  it('groups eligible opaque A/B/A triangles into two material runs with identical canonical hits', () => {
     const part = colouredBoxPart('part-aba', [
       COLOUR_A,
       COLOUR_B,
@@ -295,13 +340,168 @@ describe('createPartObject', () => {
     ])
     const object = createPartObject(part)
 
+    expect(object.derived.renderFallback).toBeNull()
+    expect(object.derived.renderIndex).not.toBeNull()
+    expect(object.derived.renderIndex!.index).toBeInstanceOf(Uint16Array)
+    expect(object.derived.renderIndex!.usesUint32).toBe(false)
+    expect(object.derived.geometry.index).not.toBeNull()
     expect(drawRuns(object)).toEqual([
-      { start: 0, count: 6, materialIndex: 0 },
-      { start: 6, count: 6, materialIndex: 1 },
-      { start: 12, count: 24, materialIndex: 0 },
+      { start: 0, count: 30, materialIndex: 0 },
+      { start: 30, count: 6, materialIndex: 1 },
     ])
     expect(object.derived.faceSpans).toHaveLength(6)
     expectRunCoverage(object)
+
+    // Canonical hit identity (part/face/triangle/UV/point) is unchanged
+    // versus the canonical non-indexed derivation for every triangle.
+    const canonical = derivePartGeometry(part)
+    const canonicalObject = new THREE.Mesh(canonical.geometry)
+    canonicalObject.updateMatrixWorld(true)
+    const raycaster = new THREE.Raycaster()
+    for (const triangle of canonical.triangles) {
+      const [a, b, c] = triangle.positions
+      const centroid = new THREE.Vector3(
+        (a.x + b.x + c.x) / 3,
+        (a.y + b.y + c.y) / 3,
+        (a.z + b.z + c.z) / 3,
+      )
+      const normal = new THREE.Vector3(
+        triangle.geometricNormal.x,
+        triangle.geometricNormal.y,
+        triangle.geometricNormal.z,
+      )
+      raycaster.set(centroid.clone().addScaledVector(normal, 4), normal.negate())
+      const expected = pickPart(raycaster, canonicalObject, canonical)
+      const grouped = pickPart(raycaster, object.object, object.derived)
+      expect(grouped).not.toBeNull()
+      expect(expected).not.toBeNull()
+      expect(grouped!.partId).toBe(expected!.partId)
+      expect(grouped!.faceId).toBe(expected!.faceId)
+      expect(grouped!.triangleIndex).toBe(expected!.triangleIndex)
+      expect(grouped!.faceTriangleIndex).toBe(expected!.faceTriangleIndex)
+      expect(grouped!.uv).toEqual(expected!.uv)
+      expect(grouped!.point.x).toBeCloseTo(expected!.point.x, 6)
+      expect(grouped!.point.y).toBeCloseTo(expected!.point.y, 6)
+      expect(grouped!.point.z).toBeCloseTo(expected!.point.z, 6)
+    }
+    canonical.geometry.dispose()
+  })
+
+  it('keeps canonical order for blended A/B/A fallback runs', () => {
+    const box = colouredBoxPart('part-aba-blend', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const part: PartRecord = {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face, index) =>
+          index === 0 ? { ...face, alphaMode: 'BLEND' as const } : face,
+        ),
+      },
+    }
+    const object = createPartObject(part)
+    expect(object.derived.renderIndex).toBeNull()
+    expect(object.derived.geometry.index).toBeNull()
+    expect(object.derived.renderFallback).toBe('transparent')
+    expect(drawRuns(object)).toEqual([
+      { start: 0, count: 6, materialIndex: 0 },
+      { start: 6, count: 6, materialIndex: 1 },
+      { start: 12, count: 24, materialIndex: 2 },
+    ])
+    expectRunCoverage(object)
+  })
+
+  it('keeps canonical order for cutout and unsupported-shader fallbacks', () => {
+    const maskBox = colouredBoxPart('part-aba-mask', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const maskPart: PartRecord = {
+      ...maskBox,
+      mesh: {
+        ...maskBox.mesh,
+        faces: maskBox.mesh.faces.map((face, index) =>
+          index === 0 ? { ...face, alphaMode: 'MASK' as const } : face,
+        ),
+      },
+    }
+    const maskObject = createPartObject(maskPart)
+    expect(maskObject.derived.renderIndex).toBeNull()
+    expect(maskObject.derived.geometry.index).toBeNull()
+    expect(maskObject.derived.renderFallback).toBe('cutout')
+    expect(drawRuns(maskObject)).toEqual([
+      { start: 0, count: 6, materialIndex: 0 },
+      { start: 6, count: 6, materialIndex: 1 },
+      { start: 12, count: 24, materialIndex: 2 },
+    ])
+
+    const unlitBox = colouredBoxPart('part-aba-unlit', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const unlitPart: PartRecord = {
+      ...unlitBox,
+      mesh: {
+        ...unlitBox.mesh,
+        faces: unlitBox.mesh.faces.map((face, index) =>
+          index === 0 ? { ...face, unlit: true } : face,
+        ),
+      },
+    }
+    const unlitObject = createPartObject(unlitPart)
+    expect(unlitObject.derived.renderIndex).toBeNull()
+    expect(unlitObject.derived.geometry.index).toBeNull()
+    expect(unlitObject.derived.renderFallback).toBe('unsupported-material')
+    expect(drawRuns(unlitObject)).toEqual([
+      { start: 0, count: 6, materialIndex: 0 },
+      { start: 6, count: 6, materialIndex: 1 },
+      { start: 12, count: 24, materialIndex: 2 },
+    ])
+  })
+
+  it('keeps canonical order for coplanar equal-depth ties', () => {
+    const plane = createPlaneMesh({ idPrefix: 'part-tie' })
+    const face = plane.faces[0]!
+    const part = createPart({
+      id: 'part-tie',
+      name: 'Tie',
+      mesh: {
+        vertices: plane.vertices,
+        faces: [
+          { ...face, id: 'part-tie-face-a', baseColor: COLOUR_A },
+          { ...face, id: 'part-tie-face-b', baseColor: COLOUR_B },
+        ],
+      },
+    })
+    const object = createPartObject(part)
+    expect(object.derived.renderIndex).toBeNull()
+    expect(object.derived.geometry.index).toBeNull()
+    expect(object.derived.renderFallback).toBe('coplanar-tie')
+    expect(drawRuns(object)).toEqual([
+      { start: 0, count: 6, materialIndex: 0 },
+      { start: 6, count: 6, materialIndex: 1 },
+    ])
+    const raycaster = new THREE.Raycaster(
+      new THREE.Vector3(0, 5, 0),
+      new THREE.Vector3(0, -1, 0),
+    )
+    const hit = pickPart(raycaster, object.object, object.derived)
+    expect(hit?.faceId).toBe('part-tie-face-a')
+    expect(hit?.triangleIndex).toBe(0)
   })
 
   it('merges adjacent A/A/B faces and flushes only at material changes', () => {
@@ -315,11 +515,67 @@ describe('createPartObject', () => {
     ])
     const object = createPartObject(part)
 
+    expect(object.derived.renderIndex).not.toBeNull()
     expect(drawRuns(object)).toEqual([
       { start: 0, count: 12, materialIndex: 0 },
       { start: 12, count: 24, materialIndex: 1 },
     ])
     expectRunCoverage(object)
+  })
+
+  it('groups eligible textured faces across UV seams and preserves image UV hits', () => {
+    const base = mappedBoxPart('part-mapped-aba', 'texture-a')
+    const part: PartRecord = {
+      ...base,
+      mesh: {
+        ...base.mesh,
+        faces: base.mesh.faces.map((face, index) => {
+          const mapped = face as MappedFace
+          return {
+            ...mapped,
+            textureId: index === 1 || index === 2 ? 'texture-b' : 'texture-a',
+          }
+        }),
+      },
+    }
+    const object = createPartObject(part)
+    const canonical = derivePartGeometry(part)
+    expect(object.derived.renderIndex).not.toBeNull()
+    expect(object.derived.renderFallback).toBeNull()
+    expect(drawRuns(object)).toHaveLength(2)
+    expectRunCoverage(object)
+    expect(
+      Array.from(object.derived.geometry.getAttribute('uv').array),
+    ).toEqual(Array.from(canonical.geometry.getAttribute('uv').array))
+    expect(
+      object.derived.triangles.map((triangle) => triangle.imageUvs),
+    ).toEqual(canonical.triangles.map((triangle) => triangle.imageUvs))
+
+    const canonicalObject = new THREE.Mesh(canonical.geometry)
+    canonicalObject.updateMatrixWorld(true)
+    const raycaster = new THREE.Raycaster()
+    for (const triangle of canonical.triangles) {
+      const [a, b, c] = triangle.positions
+      const centroid = new THREE.Vector3(
+        (a.x + b.x + c.x) / 3,
+        (a.y + b.y + c.y) / 3,
+        (a.z + b.z + c.z) / 3,
+      )
+      const normal = new THREE.Vector3(
+        triangle.geometricNormal.x,
+        triangle.geometricNormal.y,
+        triangle.geometricNormal.z,
+      )
+      raycaster.set(centroid.clone().addScaledVector(normal, 4), normal.negate())
+      const expected = pickPart(raycaster, canonicalObject, canonical)
+      const grouped = pickPart(raycaster, object.object, object.derived)
+      expect(grouped).not.toBeNull()
+      expect(expected).not.toBeNull()
+      expect(grouped!.faceId).toBe(expected!.faceId)
+      expect(grouped!.triangleIndex).toBe(expected!.triangleIndex)
+      expect(grouped!.uv).toEqual(expected!.uv)
+    }
+    canonical.geometry.dispose()
   })
 
   it('flushes runs at span gaps and unresolved material keys', () => {
@@ -482,6 +738,242 @@ describe('createPartObject', () => {
 
     expect(geometryDispose).toHaveBeenCalledTimes(1)
     expect(materialDispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('disposes derived render index and inverse buffers with the mesh', () => {
+    const part = colouredBoxPart('part-aba-dispose', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const object = createPartObject(part)
+    const geometry = object.derived.geometry
+    expect(geometry.index).not.toBeNull()
+    expect(object.derived.renderIndex).not.toBeNull()
+    const geometryDispose = vi.spyOn(geometry, 'dispose')
+    const materialDispose = vi.spyOn(object.materials[0], 'dispose')
+
+    object.dispose()
+    object.dispose()
+
+    expect(geometryDispose).toHaveBeenCalledTimes(1)
+    expect(materialDispose).toHaveBeenCalledTimes(1)
+    expect(geometry.index).toBeNull()
+    expect(object.derived.renderIndex).toBeNull()
+  })
+
+  it('builds a Uint32 render index above 65535 vertex indices', () => {
+    const quadsPerMaterial = 5462
+    const columns = 100
+    const vertices: MeshVertex[] = []
+    const faces: Mesh['faces'] = []
+    for (let material = 0; material < 2; material += 1) {
+      for (let quad = 0; quad < quadsPerMaterial; quad += 1) {
+        const column = quad % columns
+        const row = Math.floor(quad / columns)
+        const x = column * 2
+        const y = row * 2
+        const z = material
+        const prefix = `part-big-${material}-${quad}`
+        const ids = [0, 1, 2, 3].map((corner) => `${prefix}-v${corner}`)
+        const positions = [
+          { x, y, z },
+          { x: x + 1, y, z },
+          { x: x + 1, y: y + 1, z },
+          { x, y: y + 1, z },
+        ]
+        positions.forEach((position, corner) => {
+          vertices.push({
+            id: ids[corner]!,
+            position,
+          })
+        })
+        faces.push({
+          id: `${prefix}-face`,
+          vertexIds: ids,
+          baseColor: material === 0 ? COLOUR_A : COLOUR_B,
+          textureId: null,
+          slot: null,
+          uvs: null,
+        })
+      }
+    }
+    const part = createPart({
+      id: 'part-big',
+      name: 'Big',
+      mesh: { vertices, faces },
+    })
+    const object = createPartObject(part)
+    try {
+      expect(object.derived.triangles).toHaveLength(quadsPerMaterial * 4)
+      expect(object.derived.renderIndex).not.toBeNull()
+      expect(object.derived.renderIndex!.usesUint32).toBe(true)
+      expect(object.derived.renderIndex!.index).toBeInstanceOf(Uint32Array)
+      expect(object.derived.geometry.index).not.toBeNull()
+      expect(object.derived.geometry.index!.array).toBeInstanceOf(Uint32Array)
+      expect(object.derived.geometry.index!.count).toBe(
+        quadsPerMaterial * 4 * 3,
+      )
+      expect(drawRuns(object)).toEqual([
+        { start: 0, count: quadsPerMaterial * 6, materialIndex: 0 },
+        {
+          start: quadsPerMaterial * 6,
+          count: quadsPerMaterial * 6,
+          materialIndex: 1,
+        },
+      ])
+      expectRunCoverage(object)
+
+      const canonical = derivePartGeometry(part)
+      const canonicalObject = new THREE.Mesh(canonical.geometry)
+      canonicalObject.updateMatrixWorld(true)
+      const raycaster = new THREE.Raycaster(
+        new THREE.Vector3(0.5, 0.5, 5),
+        new THREE.Vector3(0, 0, -1),
+      )
+      const expected = pickPart(raycaster, canonicalObject, canonical)
+      const grouped = pickPart(raycaster, object.object, object.derived)
+      expect(grouped).not.toBeNull()
+      expect(expected).not.toBeNull()
+      expect(grouped!.faceId).toBe(expected!.faceId)
+      expect(grouped!.triangleIndex).toBe(expected!.triangleIndex)
+      expect(grouped!.faceId).toContain('part-big-1-0-face')
+      canonical.geometry.dispose()
+    } finally {
+      object.dispose()
+    }
+  })
+
+  it('recreates and disposes grouped render indices across edit, undo and redo', () => {
+    const part = colouredBoxPart('part-history', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const session = new EditorSession(createProject({ parts: [part] }))
+    const scene = new DocumentScene()
+    scene.sync(session.document)
+    const first = scene.getPartObject(part.id)!
+    expect(first.derived.renderIndex).not.toBeNull()
+    const firstGeometry = first.derived.geometry
+    const firstDispose = vi.spyOn(firstGeometry, 'dispose')
+    const raycaster = new THREE.Raycaster(
+      new THREE.Vector3(0, 5, 0),
+      new THREE.Vector3(0, -1, 0),
+    )
+    first.object.updateMatrixWorld(true)
+    const beforeHit = pickPart(raycaster, first.object, first.derived)
+
+    const recoloured: Rgba = [40, 180, 70, 255]
+    const edited = createProject({
+      parts: [
+        {
+          ...part,
+          mesh: {
+            ...part.mesh,
+            faces: part.mesh.faces.map((face, index) =>
+              index === 0 ? { ...face, baseColor: recoloured } : face,
+            ),
+          },
+        },
+      ],
+    })
+    expect(session.apply(() => edited)).toBe(true)
+    scene.sync(session.document)
+    expect(firstDispose).toHaveBeenCalledTimes(1)
+    expect(firstGeometry.index).toBeNull()
+    expect(first.derived.renderIndex).toBeNull()
+    const second = scene.getPartObject(part.id)!
+    expect(second).not.toBe(first)
+    expect(second.derived.renderIndex).not.toBeNull()
+    expect(second.derived.geometry.index).not.toBeNull()
+    const secondDispose = vi.spyOn(second.derived.geometry, 'dispose')
+
+    expect(session.undo()).toBe(true)
+    scene.sync(session.document)
+    expect(secondDispose).toHaveBeenCalledTimes(1)
+    expect(second.derived.renderIndex).toBeNull()
+    const undone = scene.getPartObject(part.id)!
+    expect(undone.derived.renderIndex).not.toBeNull()
+    undone.object.updateMatrixWorld(true)
+    const afterUndoHit = pickPart(raycaster, undone.object, undone.derived)
+    expect(afterUndoHit?.faceId).toBe(beforeHit?.faceId)
+    expect(afterUndoHit?.triangleIndex).toBe(beforeHit?.triangleIndex)
+    expect(afterUndoHit?.uv).toEqual(beforeHit?.uv)
+
+    expect(session.redo()).toBe(true)
+    scene.sync(session.document)
+    const redone = scene.getPartObject(part.id)!
+    expect(redone.derived.renderIndex).not.toBeNull()
+    expect(redone.derived.geometry.index).not.toBeNull()
+    scene.dispose()
+  })
+
+  it('reports eligible/fallback counts and root children vs material groups', () => {
+    const eligible = colouredBoxPart('part-eligible', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const blendBase = colouredBoxPart('part-fallback', [
+      COLOUR_A,
+      COLOUR_B,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+      COLOUR_A,
+    ])
+    const fallback: PartRecord = {
+      ...blendBase,
+      mesh: {
+        ...blendBase.mesh,
+        faces: blendBase.mesh.faces.map((face, index) =>
+          index === 0 ? { ...face, alphaMode: 'BLEND' as const } : face,
+        ),
+      },
+    }
+    const single = boxPart('part-single')
+    const scene = new DocumentScene({ instanceBatching: false })
+    const statsBefore = {
+      groupedParts: renderBatchingStats.groupedParts,
+      identityParts: renderBatchingStats.identityParts,
+      fallbackParts: renderBatchingStats.fallbackParts,
+      transparent: renderBatchingStats.fallbackReasons.transparent,
+    }
+    scene.sync(createProject({ parts: [eligible, fallback, single] }))
+    const report = scene.renderBatchingReport()
+    expect(report.rootChildren).toBe(3)
+    expect(report.rootGroups).toBe(2 + 3 + 1)
+    expect(report.submissions).toBe(6)
+    expect(report.groupedParts).toBe(1)
+    expect(report.fallbackParts).toBe(1)
+    expect(report.identityParts).toBe(1)
+    expect(report.fallbackReasons.transparent).toBe(1)
+    expect(report.canonicalTriangles).toBe(36)
+    expect(report.groupedTriangles).toBe(12)
+    expect(
+      renderBatchingStats.groupedParts - statsBefore.groupedParts,
+    ).toBe(1)
+    expect(
+      renderBatchingStats.identityParts - statsBefore.identityParts,
+    ).toBe(1)
+    expect(
+      renderBatchingStats.fallbackParts - statsBefore.fallbackParts,
+    ).toBe(1)
+    expect(
+      renderBatchingStats.fallbackReasons.transparent -
+        statsBefore.transparent,
+    ).toBe(1)
+    scene.dispose()
   })
 })
 
@@ -3900,6 +4392,8 @@ describe('instance batches (l5j.2)', () => {
         // identical triangle, face, image UV and local point.
         const canonical = scene.getPartObject(part.id)!
         canonical.object.updateMatrixWorld(true)
+        expect(canonical.derived.renderIndex).toBeNull()
+        expect(canonical.derived.geometry.index).toBeNull()
         const canonicalRay = topRay(column * 2, row * 2)
         const canonicalHit = pickPart(canonicalRay, canonical.object, canonical.derived)
         expect(canonicalHit).not.toBeNull()

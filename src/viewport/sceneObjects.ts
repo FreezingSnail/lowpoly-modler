@@ -50,15 +50,19 @@ import {
   type VertexSnapState,
 } from './vertexSnap'
 import {
+  applyRenderIndexToGeometry,
   boundMaterialRecord,
   derivePartGeometry,
   materialDocumentForRecord,
   materialIndexFor,
   readPartHit,
+  releaseRenderIndex,
+  renderIndexEligibilityForMaterialInfo,
   type DerivedFaceSpan,
   type DerivedMaterialInfo,
   type DerivedPartGeometry,
   type PartHit,
+  type RenderIndexFallbackReason,
 } from './meshGeometry'
 import {
   buildGroupLookup,
@@ -159,6 +163,31 @@ const renderKeyByMesh = new WeakMap<Mesh, string>()
  * fingerprint.
  */
 export const partRenderKeyStats = { fullFingerprints: 0, boundCacheHits: 0 }
+
+/**
+ * Diagnostic counters for render-only triangle grouping (A3; tests/probes
+ * only). `groupedParts` counts eligible multi-material meshes that received
+ * a render-only index; `identityParts` counts single-material/single-group
+ * meshes kept canonical; `fallbackParts` counts multi-material meshes kept
+ * in canonical order for ordering-sensitive reasons.
+ */
+export const renderBatchingStats = {
+  partsBuilt: 0,
+  groupedParts: 0,
+  identityParts: 0,
+  fallbackParts: 0,
+  uint16IndexBuffers: 0,
+  uint32IndexBuffers: 0,
+  canonicalTriangles: 0,
+  groupedTriangles: 0,
+  fallbackReasons: {
+    transparent: 0,
+    cutout: 0,
+    'unsupported-material': 0,
+    'coplanar-tie': 0,
+    'incomplete-spans': 0,
+  } as Record<RenderIndexFallbackReason, number>,
+}
 
 /**
  * Material-bound keys cached by immutable mesh identity plus the
@@ -1856,6 +1885,42 @@ export function instanceGeometryBytesEqual(
   return true
 }
 
+/** Whether a built part's materials still satisfy grouped opaque rendering. */
+function renderIndexMaterialFallback(
+  info: DerivedMaterialInfo,
+  material: THREE.Material,
+): RenderIndexFallbackReason | null {
+  const infoReason = renderIndexEligibilityForMaterialInfo(info)
+  if (infoReason !== null) {
+    return infoReason
+  }
+  if (
+    !(material instanceof THREE.ShaderMaterial) ||
+    material.uniforms.uRestMatrix === undefined
+  ) {
+    return 'unsupported-material'
+  }
+  if (material.transparent) {
+    return 'transparent'
+  }
+  if (material.alphaTest > 0) {
+    return 'cutout'
+  }
+  if (material.depthWrite !== true) {
+    return 'transparent'
+  }
+  if (
+    material.depthTest === false ||
+    material.blending !== THREE.NormalBlending ||
+    material.opacity !== 1 ||
+    material.visible === false ||
+    material.stencilWrite === true
+  ) {
+    return 'unsupported-material'
+  }
+  return null
+}
+
 /**
  * Effective render state that must match before parts may share one
  * instance material: the derived material key (colour, sidedness, unlit,
@@ -2146,17 +2211,53 @@ export function createPartObject(
     materials.push(new THREE.MeshLambertMaterial({ flatShading: true }))
   }
 
-  for (const run of coalesceFaceSpans(
-    derived.faceSpans,
-    materialIndexByKey,
-  )) {
-    // Adjacent same-material spans share one GPU group (l5j.1); span and
-    // triangle order stay per face for picking.
-    derived.geometry.addGroup(
-      run.startVertex,
-      run.vertexCount,
-      run.materialIndex,
-    )
+  if (derived.renderIndex !== null) {
+    for (let index = 0; index < derived.materials.length; index += 1) {
+      const reason = renderIndexMaterialFallback(
+        derived.materials[index]!,
+        materials[index]!,
+      )
+      if (reason !== null) {
+        derived.renderIndex = null
+        derived.renderFallback = reason
+        break
+      }
+    }
+  }
+  if (derived.renderIndex !== null) {
+    // Render-only grouped index: whole triangles grouped stably by resolved
+    // material index; canonical attributes/spans/triangles stay untouched.
+    applyRenderIndexToGeometry(derived)
+  } else {
+    for (const run of coalesceFaceSpans(
+      derived.faceSpans,
+      materialIndexByKey,
+    )) {
+      // Adjacent same-material spans share one GPU group (l5j.1); span and
+      // triangle order stay per face for picking.
+      derived.geometry.addGroup(
+        run.startVertex,
+        run.vertexCount,
+        run.materialIndex,
+      )
+    }
+  }
+
+  renderBatchingStats.partsBuilt += 1
+  renderBatchingStats.canonicalTriangles += derived.triangles.length
+  if (derived.renderIndex !== null) {
+    renderBatchingStats.groupedParts += 1
+    renderBatchingStats.groupedTriangles += derived.triangles.length
+    if (derived.renderIndex.usesUint32) {
+      renderBatchingStats.uint32IndexBuffers += 1
+    } else {
+      renderBatchingStats.uint16IndexBuffers += 1
+    }
+  } else if (derived.renderFallback !== null) {
+    renderBatchingStats.fallbackParts += 1
+    renderBatchingStats.fallbackReasons[derived.renderFallback] += 1
+  } else {
+    renderBatchingStats.identityParts += 1
   }
 
   const worldMatrix =
@@ -2192,6 +2293,7 @@ export function createPartObject(
       }
       disposed = true
       derived.geometry.dispose()
+      releaseRenderIndex(derived)
       for (const material of materials) {
         material.dispose()
       }
@@ -2811,6 +2913,83 @@ export class DocumentScene {
       submissions += groups !== undefined && groups.length > 0 ? groups.length : 1
     }
     return submissions
+  }
+
+  /**
+   * Diagnostic snapshot of render batching (A3; tests/probes): root
+   * children vs material groups/submissions and eligible/identity/fallback
+   * part counts with fallback reasons.
+   */
+  renderBatchingReport(): {
+    rootChildren: number
+    rootGroups: number
+    submissions: number
+    parts: number
+    instanceBatches: number
+    groupedParts: number
+    identityParts: number
+    fallbackParts: number
+    fallbackReasons: Record<RenderIndexFallbackReason, number>
+    canonicalTriangles: number
+    groupedTriangles: number
+    uint16IndexBuffers: number
+    uint32IndexBuffers: number
+  } {
+    let rootChildren = 0
+    let rootGroups = 0
+    for (const child of this.root.children) {
+      rootChildren += 1
+      const mesh = child as THREE.Mesh
+      const groups = mesh.geometry?.groups
+      rootGroups += groups !== undefined && groups.length > 0 ? groups.length : 1
+    }
+    let groupedParts = 0
+    let identityParts = 0
+    let fallbackParts = 0
+    let canonicalTriangles = 0
+    let groupedTriangles = 0
+    let uint16IndexBuffers = 0
+    let uint32IndexBuffers = 0
+    const fallbackReasons: Record<RenderIndexFallbackReason, number> = {
+      transparent: 0,
+      cutout: 0,
+      'unsupported-material': 0,
+      'coplanar-tie': 0,
+      'incomplete-spans': 0,
+    }
+    for (const partObject of this.parts.values()) {
+      const derived = partObject.derived
+      canonicalTriangles += derived.triangles.length
+      if (derived.renderIndex !== null) {
+        groupedParts += 1
+        groupedTriangles += derived.triangles.length
+        if (derived.renderIndex.usesUint32) {
+          uint32IndexBuffers += 1
+        } else {
+          uint16IndexBuffers += 1
+        }
+      } else if (derived.renderFallback !== null) {
+        fallbackParts += 1
+        fallbackReasons[derived.renderFallback] += 1
+      } else {
+        identityParts += 1
+      }
+    }
+    return {
+      rootChildren,
+      rootGroups,
+      submissions: this.renderSubmissionCount(),
+      parts: this.parts.size,
+      instanceBatches: this.batches.size,
+      groupedParts,
+      identityParts,
+      fallbackParts,
+      fallbackReasons,
+      canonicalTriangles,
+      groupedTriangles,
+      uint16IndexBuffers,
+      uint32IndexBuffers,
+    }
   }
 
   /**

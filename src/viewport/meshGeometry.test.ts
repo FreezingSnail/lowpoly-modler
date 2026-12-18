@@ -19,6 +19,7 @@ import {
 } from '../editor/primitives'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import {
+  applyRenderIndexToGeometry,
   createNodeLocalMatrix,
   createPartWorldMatrix,
   derivePartGeometry,
@@ -546,6 +547,226 @@ describe('derivePartGeometry smooth shading', () => {
     const planeDerived = derivePartGeometry(plane)
     expect(planeDerived.faceSpans[0].twoSided).toBe(true)
     expect(planeDerived.materials[0].twoSided).toBe(true)
+  })
+})
+
+describe('render-only triangle grouping (A3)', () => {
+  const colourA = [200, 40, 30, 255] as const
+  const colourB = [30, 90, 200, 255] as const
+
+  function colouredBox(
+    colours: readonly (readonly [number, number, number, number])[],
+  ): PartRecord {
+    const box = boxPart('part-grouped')
+    return {
+      ...box,
+      mesh: {
+        ...box.mesh,
+        faces: box.mesh.faces.map((face, index) => ({
+          ...face,
+          baseColor: [...(colours[index] ?? colourA)] as [
+            number,
+            number,
+            number,
+            number,
+          ],
+        })),
+      },
+    }
+  }
+
+  function applyAndRaycast(
+    derived: DerivedPartGeometry,
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+  ) {
+    applyRenderIndexToGeometry(derived)
+    const object = new THREE.Mesh(derived.geometry)
+    object.updateMatrixWorld(true)
+    const raycaster = new THREE.Raycaster(origin, direction.clone().normalize())
+    return pickPart(raycaster, object, derived)
+  }
+
+  it('groups eligible opaque A/B/A triangles with a stable inverse map', () => {
+    const part = colouredBox([colourA, colourB, colourA, colourA, colourA, colourA])
+    const derived = derivePartGeometry(part)
+    const renderIndex = derived.renderIndex
+    expect(renderIndex).not.toBeNull()
+    expect(derived.renderFallback).toBeNull()
+    expect(renderIndex!.index).toBeInstanceOf(Uint16Array)
+    expect(renderIndex!.usesUint32).toBe(false)
+    expect(derived.geometry.index).toBeNull()
+    expect(renderIndex!.ranges).toEqual([
+      { start: 0, count: 30, materialIndex: 0 },
+      { start: 30, count: 6, materialIndex: 1 },
+    ])
+    // Canonical order inside each material bucket.
+    expect(Array.from(renderIndex!.renderToCanonical)).toEqual([
+      0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 2, 3,
+    ])
+    for (let rendered = 0; rendered < renderIndex!.renderToCanonical.length; rendered += 1) {
+      const canonical = renderIndex!.renderToCanonical[rendered]!
+      expect(renderIndex!.index[rendered * 3]).toBe(canonical * 3)
+      expect(renderIndex!.index[rendered * 3 + 1]).toBe(canonical * 3 + 1)
+      expect(renderIndex!.index[rendered * 3 + 2]).toBe(canonical * 3 + 2)
+    }
+    // Canonical attributes, spans and triangles stay untouched.
+    const canonical = derivePartGeometry(part)
+    expect(Array.from(derived.geometry.getAttribute('position').array)).toEqual(
+      Array.from(canonical.geometry.getAttribute('position').array),
+    )
+    expect(derived.faceSpans).toEqual(canonical.faceSpans)
+    expect(derived.triangles).toEqual(canonical.triangles)
+
+    // A ray onto the B face resolves the canonical triangle/face/UV.
+    const canonicalObject = new THREE.Mesh(canonical.geometry)
+    canonicalObject.updateMatrixWorld(true)
+    const raycaster = new THREE.Raycaster(
+      new THREE.Vector3(0, 5, 0),
+      new THREE.Vector3(0, -1, 0),
+    )
+    const expected = pickPart(raycaster, canonicalObject, canonical)
+    const grouped = applyAndRaycast(
+      derived,
+      new THREE.Vector3(0, 5, 0),
+      new THREE.Vector3(0, -1, 0),
+    )
+    expect(grouped).not.toBeNull()
+    expect(expected).not.toBeNull()
+    expect(grouped!.faceId).toBe(expected!.faceId)
+    expect(grouped!.triangleIndex).toBe(expected!.triangleIndex)
+    expect(grouped!.faceTriangleIndex).toBe(expected!.faceTriangleIndex)
+    expect(grouped!.uv).toEqual(expected!.uv)
+    canonical.geometry.dispose()
+  })
+
+  it('maps rendered triangle offsets back to canonical seam UVs', () => {
+    const source = createBoxMesh({ idPrefix: 'part-uv-aba' })
+    const faces = source.faces.map((face, faceIndex) => ({
+      ...face,
+      baseColor: [...colourA] as [number, number, number, number],
+      textureId: faceIndex === 1 || faceIndex === 2 ? 'texture-b' : 'texture-a',
+      slot: 0,
+      uvs: face.vertexIds.map((_, corner) => ({
+        u: (corner + faceIndex * 0.1) / 3,
+        v: faceIndex % 2 === 0 ? corner / 3 : 1 - corner / 3,
+      })),
+    }))
+    const part = createPart({
+      id: 'part-uv-aba',
+      name: 'UV A/B/A',
+      mesh: { vertices: source.vertices, faces },
+    })
+    const canonical = derivePartGeometry(part)
+    const grouped = derivePartGeometry(part)
+    expect(grouped.renderIndex).not.toBeNull()
+    expect(grouped.renderIndex!.ranges).toHaveLength(2)
+    applyRenderIndexToGeometry(grouped)
+    const canonicalObject = new THREE.Mesh(canonical.geometry)
+    const groupedObject = new THREE.Mesh(grouped.geometry)
+    canonicalObject.updateMatrixWorld(true)
+    groupedObject.updateMatrixWorld(true)
+    const raycaster = new THREE.Raycaster()
+    for (const triangle of canonical.triangles) {
+      const [a, b, c] = triangle.positions
+      const centroid = new THREE.Vector3(
+        (a.x + b.x + c.x) / 3,
+        (a.y + b.y + c.y) / 3,
+        (a.z + b.z + c.z) / 3,
+      )
+      const normal = new THREE.Vector3(
+        triangle.geometricNormal.x,
+        triangle.geometricNormal.y,
+        triangle.geometricNormal.z,
+      )
+      raycaster.set(centroid.clone().addScaledVector(normal, 4), normal.negate())
+      const expected = pickPart(raycaster, canonicalObject, canonical)
+      const actual = pickPart(raycaster, groupedObject, grouped)
+      expect(actual).not.toBeNull()
+      expect(expected).not.toBeNull()
+      expect(actual!.faceId).toBe(expected!.faceId)
+      expect(actual!.triangleIndex).toBe(expected!.triangleIndex)
+      expect(actual!.uv).toEqual(expected!.uv)
+      expect(actual!.localPoint.x).toBeCloseTo(expected!.localPoint.x, 6)
+    }
+    canonical.geometry.dispose()
+    grouped.geometry.dispose()
+  })
+
+  it('falls back to canonical order for ordering-sensitive surfaces', () => {
+    const blended = colouredBox([colourA, colourB, colourA, colourA, colourA, colourA])
+    const blendPart: PartRecord = {
+      ...blended,
+      mesh: {
+        ...blended.mesh,
+        faces: blended.mesh.faces.map((face, index) =>
+          index === 0 ? { ...face, alphaMode: 'BLEND' as const } : face,
+        ),
+      },
+    }
+    const blend = derivePartGeometry(blendPart)
+    expect(blend.renderIndex).toBeNull()
+    expect(blend.renderFallback).toBe('transparent')
+    expect(blend.faceSpans.map((span) => span.start)).toEqual([
+      0, 2, 4, 6, 8, 10,
+    ])
+
+    const maskPart: PartRecord = {
+      ...blended,
+      mesh: {
+        ...blended.mesh,
+        faces: blended.mesh.faces.map((face, index) =>
+          index === 0 ? { ...face, alphaMode: 'MASK' as const } : face,
+        ),
+      },
+    }
+    const mask = derivePartGeometry(maskPart)
+    expect(mask.renderIndex).toBeNull()
+    expect(mask.renderFallback).toBe('cutout')
+
+    const unlitPart: PartRecord = {
+      ...blended,
+      mesh: {
+        ...blended.mesh,
+        faces: blended.mesh.faces.map((face, index) =>
+          index === 0 ? { ...face, unlit: true as const } : face,
+        ),
+      },
+    }
+    const unlit = derivePartGeometry(unlitPart)
+    expect(unlit.renderIndex).toBeNull()
+    expect(unlit.renderFallback).toBe('unsupported-material')
+
+    const plane = createPlaneMesh({ idPrefix: 'part-tie' })
+    const face = plane.faces[0]!
+    const tiePart = createPart({
+      id: 'part-tie',
+      name: 'Tie',
+      mesh: {
+        vertices: plane.vertices,
+        faces: [
+          { ...face, id: 'part-tie-face-a', baseColor: [...colourA] },
+          { ...face, id: 'part-tie-face-b', baseColor: [...colourB] },
+        ],
+      },
+    })
+    const tie = derivePartGeometry(tiePart)
+    expect(tie.renderIndex).toBeNull()
+    expect(tie.renderFallback).toBe('coplanar-tie')
+    expect(tie.triangles.map((triangle) => triangle.faceId)).toEqual([
+      'part-tie-face-a',
+      'part-tie-face-a',
+      'part-tie-face-b',
+      'part-tie-face-b',
+    ])
+  })
+
+  it('uses the identity path for single-material meshes', () => {
+    const single = derivePartGeometry(boxPart('part-single'))
+    expect(single.renderIndex).toBeNull()
+    expect(single.renderFallback).toBeNull()
+    expect(single.geometry.index).toBeNull()
+    expect(single.faceSpans).toHaveLength(6)
   })
 })
 
