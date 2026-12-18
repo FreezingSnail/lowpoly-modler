@@ -50,8 +50,36 @@
         "nextCursor": null
       }
     },
+    "groups": {
+      "query": {
+        "kind": "groups",
+        "parentGroupId": "root-splitter",
+        "includeDescendants": true
+      },
+      "result": {
+        "kind": "groups",
+        "revision": 3,
+        "scope": { "parentGroupId": "root-splitter", "includeDescendants": true },
+        "items": [
+          {
+            "id": "socket-ground-l",
+            "name": "contact-l",
+            "parentGroupId": "root-splitter",
+            "position": { "x": -1, "y": 0, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "scale": { "x": 1, "y": 1, "z": 1 },
+            "pivot": { "x": 0, "y": 0, "z": 0 }
+          }
+        ],
+        "nextCursor": null
+      }
+    },
     "keys": {
-      "query": { "kind": "keys", "clipId": "clip-idle" },
+      "query": {
+        "kind": "keys",
+        "clipId": "clip-idle",
+        "nodeId": "part-sign"
+      },
       "result": {
         "kind": "keys",
         "revision": 3,
@@ -62,7 +90,8 @@
             "frame": 0,
             "position": { "x": 0, "y": 1, "z": 0 },
             "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
-            "scale": { "x": 1, "y": 1, "z": 1 }
+            "scale": { "x": 1, "y": 1, "z": 1 },
+            "authoredScale": false
           }
         ],
         "nextCursor": null

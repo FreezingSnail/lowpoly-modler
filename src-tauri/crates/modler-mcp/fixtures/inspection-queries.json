@@ -54,6 +54,51 @@
       }
     },
     {
+      "name": "keys-filtered-by-node",
+      "query": {
+        "kind": "keys",
+        "clipId": "clip-idle",
+        "nodeId": "part-sign"
+      }
+    },
+    {
+      "name": "keys-filtered-by-subtree",
+      "query": {
+        "kind": "keys",
+        "clipId": "clip-idle",
+        "nodeId": "group-building",
+        "includeDescendants": true,
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "groups-first-page",
+      "query": { "kind": "groups" }
+    },
+    {
+      "name": "groups-next-page",
+      "query": {
+        "kind": "groups",
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
+      "name": "groups-by-parent",
+      "query": {
+        "kind": "groups",
+        "parentGroupId": "root-splitter"
+      }
+    },
+    {
+      "name": "groups-by-parent-descendants",
+      "query": {
+        "kind": "groups",
+        "parentGroupId": "root-splitter",
+        "includeDescendants": true,
+        "cursor": { "revision": 7, "offset": 64 }
+      }
+    },
+    {
       "name": "face-paint-mapping",
       "query": { "kind": "face-paint", "faceId": "part-sign-face-front" }
     },
@@ -479,7 +524,8 @@
       "name": "recipe-keys-example",
       "query": {
         "kind": "keys",
-        "clipId": "clip-idle"
+        "clipId": "clip-idle",
+        "nodeId": "part-sign"
       }
     },
     {
@@ -487,6 +533,27 @@
       "query": {
         "kind": "keys",
         "clipId": "clip-idle",
+        "nodeId": "part-sign",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-groups-example",
+      "query": {
+        "kind": "groups",
+        "parentGroupId": "root-splitter",
+        "includeDescendants": true
+      }
+    },
+    {
+      "name": "recipe-groups-next-page",
+      "query": {
+        "kind": "groups",
+        "parentGroupId": "root-splitter",
+        "includeDescendants": true,
         "cursor": {
           "revision": 3,
           "offset": 64

@@ -30,6 +30,7 @@ const IDENTITY = createIdentityTransform()
 const ASYNC_ONLY_QUERY_KINDS = new Set(['weld-preview'])
 const PAGINATED = new Set([
   'summary',
+  'groups',
   'clips',
   'keys',
   'uv-layout',
@@ -264,7 +265,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(33)
+    expect(kinds.length).toBe(34)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]
@@ -282,6 +283,27 @@ describe('published inspection query recipes', () => {
         ).toEqual([])
       }
     }
+    expect(examples.groups.query).toMatchObject({
+      kind: 'groups',
+      parentGroupId: 'root-splitter',
+      includeDescendants: true,
+    })
+    expect(examples.groups.result).toMatchObject({
+      kind: 'groups',
+      scope: { parentGroupId: 'root-splitter', includeDescendants: true },
+    })
+    expect(examples.keys.query).toMatchObject({
+      kind: 'keys',
+      clipId: 'clip-idle',
+      nodeId: 'part-sign',
+    })
+    expect(examples.keys.result.items).toEqual([
+      expect.objectContaining({
+        nodeId: 'part-sign',
+        scale: { x: 1, y: 1, z: 1 },
+        authoredScale: false,
+      }),
+    ])
   })
 
   it('executes every example read-only against a seeded fixture', () => {
@@ -332,6 +354,28 @@ describe('published inspection query recipes', () => {
     }
     expect(assetCheck.rootGroupId).toBe('root-splitter')
     expect(assetCheck.pass).toBe(true)
+    const groups = api.inspectDetails(examples['groups'].query) as {
+      scope: { parentGroupId: string | null; includeDescendants: boolean }
+      items: Array<{ id: string; parentGroupId: string | null }>
+    }
+    expect(groups.scope).toEqual({
+      parentGroupId: 'root-splitter',
+      includeDescendants: true,
+    })
+    expect(groups.items.map((row) => row.id)).toEqual([
+      'socket-ground-l',
+      'socket-ground-r',
+      'socket-mount',
+    ])
+    expect(groups.items.every((row) => row.parentGroupId === 'root-splitter')).toBe(true)
+    const filteredKeys = api.inspectDetails(examples['keys'].query) as {
+      items: Array<{ nodeId: string; authoredScale: boolean }>
+    }
+    expect(filteredKeys.items).toHaveLength(1)
+    expect(filteredKeys.items[0]).toMatchObject({
+      nodeId: 'part-sign',
+      authoredScale: false,
+    })
     const facePaint = api.inspectDetails(examples['face-paint'].query) as {
       faceId: string
       partId: string

@@ -696,6 +696,7 @@ describe('MCP scene tool schema', () => {
     const query = object(properties.query)
     expect((query.oneOf as JsonObject[]).map((entry) => entry.$ref)).toEqual([
       '#/$defs/summaryQuery',
+      '#/$defs/groupsQuery',
       '#/$defs/clipsQuery',
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
@@ -759,7 +760,42 @@ describe('MCP scene tool schema', () => {
       object(object(definitions.clipsQuery).properties)
         .includeLibraryEligibility,
     ).toMatchObject({ type: 'boolean' })
-    expect(object(definitions.keysQuery).required).toEqual(['kind', 'clipId'])
+    const groupsQuery = object(definitions.groupsQuery)
+    expect(groupsQuery.required).toEqual(['kind'])
+    expect(groupsQuery.additionalProperties).toBe(false)
+    expect(object(object(groupsQuery.properties).kind).const).toBe('groups')
+    expect(object(object(groupsQuery.properties).parentGroupId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(groupsQuery.properties).includeDescendants).type).toBe(
+      'boolean',
+    )
+    expect(object(object(groupsQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(groupsQuery.properties))).toEqual([
+      'kind',
+      'parentGroupId',
+      'includeDescendants',
+      'cursor',
+    ])
+    const keysQuery = object(definitions.keysQuery)
+    expect(keysQuery.required).toEqual(['kind', 'clipId'])
+    expect(keysQuery.additionalProperties).toBe(false)
+    expect(object(object(keysQuery.properties).nodeId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(keysQuery.properties).includeDescendants).type).toBe(
+      'boolean',
+    )
+    expect(Object.keys(object(keysQuery.properties))).toEqual([
+      'kind',
+      'clipId',
+      'nodeId',
+      'includeDescendants',
+      'cursor',
+    ])
+    expect(inspect.inputSchema.description).toContain('groups')
     expect(object(definitions.facePaintQuery).required).toEqual(['kind'])
     expect(object(definitions.facePaintQuery).additionalProperties).toBe(false)
     expect(object(definitions.facePaintQuery).anyOf).toEqual([

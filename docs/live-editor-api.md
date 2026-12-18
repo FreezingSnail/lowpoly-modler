@@ -56,6 +56,7 @@ objects are:
 
 ```ts
 { kind: 'summary', cursor?: { revision: number, offset: number } }
+{ kind: 'groups', parentGroupId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'parts', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'faces', groupId?: string, partId?: string, includeDescendants?: boolean, fields?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'geometry', groupId?: string, partId?: string, includeDescendants?: boolean, rankBy?: 'triangles' | 'polygons' | 'vertices', cursor?: { revision: number, offset: number } }
@@ -67,7 +68,7 @@ objects are:
 { kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, batched?: boolean, cursor?: { revision: number, offset: number, token?: string } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
-{ kind: 'keys', clipId: string, cursor?: { revision: number, offset: number } }
+{ kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'face-paint', faceId: string }
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
@@ -118,6 +119,31 @@ to that group, and `groupCount` counts immediate subgroups; root parts appear
 in no row. A page holds at most 64 group rows and at most 4,000 UTF-8 bytes
 of serialized group rows, keeping the first page under 5,000 bytes of
 structured JSON. Reuse `nextCursor` with the same query for later pages.
+
+### groups
+
+```json
+{ "query": { "kind": "groups", "parentGroupId": "nereid", "includeDescendants": true } }
+```
+
+Returns one page of stored group records in document order:
+`{ kind: 'groups', revision, scope, items, nextCursor }`, where `scope` is
+the normalized `{ parentGroupId, includeDescendants }` echo (`null` for an
+unset parent id, `false` when descendants are not folded in). Omit
+`parentGroupId` to page every stored group; set it to one exact stored group
+id to list only its direct-child groups. `"includeDescendants": true` is
+valid only with `parentGroupId` and folds in all descendant subgroups. The
+parent group itself is never a row. Unknown or blank parent ids reject
+`unknown-group`, and a valid parent with no child groups returns an empty
+page with `nextCursor: null`.
+
+Each row is a clone carrying `id`, `name`, `parentGroupId` and parent-local
+`position`, `rotation`, `scale` and `pivot` (no mesh, face, bounds or
+selection data). Rows are bounded to 64 per page and 4,000 UTF-8 bytes of
+serialized rows; the cursor is revision-pinned and an offset outside the
+scoped row set is `invalid-arguments`. Mutating a returned row never changes
+the committed document. Prefer this query when an agent needs the child
+groups of one parent without loading unrelated hierarchy or geometry.
 
 ### parts
 
@@ -837,12 +863,24 @@ that is not a registered Shared Rig control. When the flag is absent or
 }
 ```
 
-Rows use stored track order, then ascending authored frame within each track.
-No synthesized boundary keys are included. Only keys authored on disk are
-returned. `scale` is the effective absolute local pose scale: a key authored
-without scale reports the target node's rest scale. This pose scale is
-distinct from the `scale` on a full node inspection row, which is the node's
-rest transform.
+Rows use stored track order, then ascending frame. No synthesized boundary
+keys are included. Only keys authored on disk are returned. `scale` is the
+effective absolute local pose scale: a key authored without scale reports the
+target node's rest scale. This pose scale is distinct from the `scale` on a
+full node inspection row, which is the node's rest transform.
+
+Optional `nodeId` filters rows to one exact stored part or group before
+counting and cursor offsets, so paging covers only matching keys; unknown
+filtered node ids reject `unknown-node`. `"includeDescendants": true` (valid
+only with `nodeId`) folds a group's descendant groups and parts into the
+filter, including keys on the group itself; a part subtree filter matches the
+part. Filtered responses keep the same envelope shape but each row also
+carries `authoredScale`: `true` when the stored key authored `scale`, `false`
+when `scale` was resolved from the target node's rest scale. Omitting `nodeId`
+preserves the legacy unfiltered response and row shape exactly (no
+`authoredScale` property on rows). Filtering and paging are revision-pinned;
+a missing filter node rejects `unknown-node`, an unknown clip rejects
+`unknown-clip`, and a cursor from another revision rejects `stale-revision`.
 
 ### face-paint
 
@@ -1002,12 +1040,12 @@ mesh. The query is read-only.
 
 ### Pagination
 
-Clip, key, intersection pair, shared-rig control, part-topology, scoped
-parts/faces, changes and summary group pages
-contain at most 64 rows (summary group rows, scoped parts/faces items and
-changes rows are additionally byte-bounded — at most 4,000 UTF-8 bytes of
-serialized rows per page, always at least one row; see above). Omit `cursor`
-to start at offset zero. A cursor is exactly:
+Clip, key, group, intersection pair, shared-rig control, part-topology, scoped
+parts/faces, changes and summary group pages contain at most 64 rows (summary
+group rows, group items, scoped parts/faces items and changes rows are
+additionally byte-bounded — at most 4,000 UTF-8 bytes of serialized rows per
+page, always at least one row; see above). Omit `cursor` to start at offset
+zero. A cursor is exactly:
 
 ```json
 { "revision": 7, "offset": 64 }
@@ -1015,16 +1053,20 @@ to start at offset zero. A cursor is exactly:
 
 Both fields are safe integers. `offset` is positive. The cursor is a
 stateless offset, so the caller must reuse the same query selector,
-`clipId` (keys), `partId` and `element` (part-topology), or scope and
-`fields` (parts/faces) that produced
-the earlier page. Return `nextCursor` for the next
-offset, or `null` at the end. A valid empty clip or project returns an empty
-page with `nextCursor: null`.
+`parentGroupId` and `includeDescendants` (groups), `clipId`, `nodeId` and
+`includeDescendants` (keys), `partId` and `element` (part-topology), or scope
+and `fields` (parts/faces) that produced the earlier page. Return
+`nextCursor` for the next offset, or `null` at the end. A valid empty clip,
+group scope or project returns an empty page with `nextCursor: null`.
 
 - A cursor from another revision is `stale-revision` (for `changes`, an
   evicted window answers `evicted-history` resync instead; see above).
 - An offset outside the current result set is `invalid-arguments`.
 - Keys are sliced or iterated per page. The whole key list is not copied.
+- Filtered keys only filter by explicit node ids (or a group subtree); there
+  is no name pattern, frame-range or channel filter. `authoredScale` reports
+  whether the stored key carries scale, while `scale` is always the resolved
+  effective scale. Keys pages are row-capped but have no byte-budget cap.
 
 ### Detail errors
 

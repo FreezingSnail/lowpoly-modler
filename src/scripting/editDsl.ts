@@ -701,6 +701,14 @@ export const MAX_SUMMARY_GROUPS_PAGE_BYTES = 4000
 export const MAX_RELIEF_PAGES_PAGE_BYTES = 4000
 
 /**
+ * UTF-8 byte budget for the `items` array of one groups page. Pages also
+ * carry the shared 64-row cap ({@link MAX_INSPECTION_PAGE_ROWS}), so a page
+ * is bounded by whichever limit binds first and always holds at least one
+ * row.
+ */
+export const MAX_GROUPS_PAGE_BYTES = 4000
+
+/**
  * UTF-8 byte budget for the `items` array of one scoped parts or faces page.
  * Pages also carry the shared 64-row cap ({@link MAX_INSPECTION_PAGE_ROWS}),
  * so a page is bounded by whichever limit binds first and always holds at
@@ -4960,6 +4968,12 @@ export interface SceneInspectionKey {
    * rule used by preview and export.
    */
   scale: Vec3
+  /**
+   * Whether the stored key authored `scale` (true) or inherited the target
+   * node's rest scale (false). Present only on filtered keys query rows; the
+   * legacy unfiltered row shape omits this field.
+   */
+  authoredScale?: boolean
 }
 
 /** Stateless offset cursor referencing one committed revision. */
@@ -6749,10 +6763,65 @@ export interface LightingInspectionQuery {
   kind: 'lighting'
 }
 
-/** List authored keys for one clip with an optional next-page cursor. */
+/**
+ * Page stored groups with parent-local transforms and pivot.
+ *
+ * Omit `parentGroupId` for every group in document order. Supply an exact
+ * stored parent group id to list only its direct-child groups; set
+ * `includeDescendants: true` (valid only with `parentGroupId`) to fold in all
+ * descendant subgroups in document order. The parent group itself is never a
+ * row. Unknown parent ids reject `unknown-group`; a valid parent with no
+ * child groups returns an empty page.
+ */
+export interface GroupsInspectionQuery {
+  kind: 'groups'
+  /** Exact stored parent group id scope; omit for every stored group. */
+  parentGroupId?: string
+  /** With `parentGroupId` only: true includes all descendant subgroups. */
+  includeDescendants?: boolean
+  cursor?: SceneInspectionCursor
+}
+
+/** One stored group row with parent-local transforms and pivot. */
+export interface SceneInspectionGroupRow {
+  id: string
+  name: string
+  parentGroupId: string | null
+  position: Vec3
+  rotation: Quaternion
+  scale: Vec3
+  pivot: Vec3
+}
+
+/** Result of a paged groups inspection query. */
+export interface GroupsInspectionResult {
+  kind: 'groups'
+  revision: ProjectRevision
+  scope: {
+    parentGroupId: string | null
+    includeDescendants: boolean
+  }
+  items: SceneInspectionGroupRow[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
+ * List authored keys for one clip with an optional next-page cursor.
+ *
+ * Optional `nodeId` filters rows to one exact stored part or group before
+ * counting and paging; `includeDescendants: true` (valid only with `nodeId`)
+ * folds a group's descendant groups and parts into the filter. Unknown
+ * filtered node ids reject `unknown-node`. Filtered rows always report
+ * `authoredScale`; omitting `nodeId` preserves the legacy unfiltered response
+ * and row shape.
+ */
 export interface KeysInspectionQuery {
   kind: 'keys'
   clipId: string
+  /** Exact stored part or group id filter applied before counting and paging. */
+  nodeId?: string
+  /** With `nodeId` only: true folds descendant groups and parts into the filter. */
+  includeDescendants?: boolean
   cursor?: SceneInspectionCursor
 }
 
@@ -6876,6 +6945,7 @@ export interface ContactGraphInspectionQuery {
 /** Discriminated union of every accepted inspection query. */
 export type SceneInspectionQuery =
   | SummaryInspectionQuery
+  | GroupsInspectionQuery
   | ReliefPagesInspectionQuery
   | PartsInspectionQuery
   | FacesInspectionQuery
@@ -7568,6 +7638,7 @@ export interface SpatialRowsInspectionResult {
 /** Result of any inspection query. */
 export type SceneInspectionQueryResult =
   | SummaryInspectionResult
+  | GroupsInspectionResult
   | ReliefPagesInspectionResult
   | PartsInspectionResult
   | FacesInspectionResult
@@ -23661,6 +23732,50 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'groups': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'parentGroupId', 'includeDescendants', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('parentGroupId' in value) {
+        validateInspectionReference(
+          value.parentGroupId,
+          'parentGroupId',
+          'parentGroupId',
+          issues,
+        )
+      }
+      if ('includeDescendants' in value) {
+        if (typeof value.includeDescendants !== 'boolean') {
+          issues.push(
+            inspectionQueryIssue(
+              'includeDescendants',
+              'includeDescendants',
+              'expected a boolean',
+            ),
+          )
+        } else if (!('parentGroupId' in value)) {
+          issues.push(
+            inspectionQueryIssue(
+              'includeDescendants',
+              'includeDescendants',
+              'includeDescendants requires parentGroupId',
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
     case 'parts': {
       validateScopedInspectionQuery(value, PART_INSPECTION_FIELDS, issues)
       return issues
@@ -24545,7 +24660,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'keys': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'clipId', 'cursor'].includes(field)) {
+        if (!['kind', 'clipId', 'nodeId', 'includeDescendants', 'cursor'].includes(field)) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -24565,6 +24680,28 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
         )
       } else {
         validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if ('nodeId' in value) {
+        validateInspectionReference(value.nodeId, 'nodeId', 'nodeId', issues)
+      }
+      if ('includeDescendants' in value) {
+        if (typeof value.includeDescendants !== 'boolean') {
+          issues.push(
+            inspectionQueryIssue(
+              'includeDescendants',
+              'includeDescendants',
+              'expected a boolean',
+            ),
+          )
+        } else if (!('nodeId' in value)) {
+          issues.push(
+            inspectionQueryIssue(
+              'includeDescendants',
+              'includeDescendants',
+              'includeDescendants requires nodeId',
+            ),
+          )
+        }
       }
       if ('cursor' in value) {
         validateInspectionCursor(value.cursor, 'cursor', issues)
@@ -25216,10 +25353,11 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   Record<string, readonly string[]>
 > = {
   summary: ['kind', 'cursor'],
+  groups: ['kind', 'parentGroupId', 'includeDescendants', 'cursor'],
   clips: ['kind', 'cursor', 'includeLibraryEligibility'],
   cameras: ['kind', 'cursor'],
   lighting: ['kind'],
-  keys: ['kind', 'clipId', 'cursor'],
+  keys: ['kind', 'clipId', 'nodeId', 'includeDescendants', 'cursor'],
   'face-paint': ['kind', 'faceId', 'faceRef'],
   'sheet-layout': ['kind', 'textureId'],
   'uv-layout': ['kind', 'textureId', 'cursor'],
@@ -25400,7 +25538,7 @@ export function explainInspectionQueryRejection(
     allowedValues = Object.keys(INSPECTION_QUERY_ALLOWED_FIELDS)
     example = JSON.stringify({ kind: 'summary' })
     reference = modelingReferenceCall({ topic: 'query' })
-    baseGuidance = 'Use an allowed kind.'
+    baseGuidance = 'Listed kind.'
   } else if (first.field === 'rankBy') {
     allowedValues = [...GEOMETRY_RANK_BY_VALUES]
     example = JSON.stringify({ kind: 'geometry', rankBy: 'triangles' })

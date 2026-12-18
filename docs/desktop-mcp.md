@@ -442,10 +442,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 365,479 | baseline |
-| compact | 57,435 | −308,044 bytes (−84.28%) |
+| full | 368,072 | baseline |
+| compact | 57,435 | −310,637 bytes (−84.40%) |
 
-The compact catalog artifact itself is 104,617 bytes vs 545,328 bytes for the
+The compact catalog artifact itself is 104,617 bytes vs 548,412 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -1880,7 +1880,22 @@ same query for later group pages. A cursor from another revision is
 over that limit returns `scene-too-large` and leaves the session usable.
 
 Scoped `parts` and `faces` queries then read only the projected rows needed
-for the next edit, in document order:
+for the next edit, in document order. The `groups` query pages the stored
+group hierarchy with parent-local transforms and pivot, optionally scoped to
+one parent and its descendant subgroups:
+
+```json
+{ "query": { "kind": "groups", "parentGroupId": "group-building", "includeDescendants": true } }
+```
+
+`groups` returns `{ kind, revision, scope, items, nextCursor }` where `scope`
+is `{ parentGroupId, includeDescendants }` and each row carries `id`, `name`,
+`parentGroupId` and parent-local `position`, `rotation`, `scale` and `pivot`.
+Omit `parentGroupId` for every group, or set it for direct-child groups;
+`includeDescendants` is valid only with `parentGroupId` and folds in all
+descendant subgroups (the parent itself is never a row). Unknown parent ids are
+`unknown-group`, and pages hold at most 64 rows and 4,000 UTF-8 bytes of
+serialized rows with revision-pinned cursors.
 
 ```json
 { "query": { "kind": "parts", "groupId": "group-building", "fields": ["name", "position", "rotation", "scale", "pivot"] } }
@@ -2256,6 +2271,14 @@ payload, pass exactly one other `query` object:
 ```
 
 ```json
+{ "query": { "kind": "keys", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e", "nodeId": "nereid" } }
+```
+
+```json
+{ "query": { "kind": "keys", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e", "nodeId": "nereid", "includeDescendants": true } }
+```
+
+```json
 { "query": { "kind": "face-paint", "faceId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb-face-front" } }
 ```
 
@@ -2372,7 +2395,15 @@ the recorded rest transform and pivot, and rest-layout `diagnostics` for a
 missing control, changed parent or changed rest field. A keys page returns
 authored rows in stored track order, then ascending frame.
 Each row carries the effective absolute pose `position`, `rotation` and
-`scale`; an omitted authored scale reports the node's rest scale. A face-paint
+`scale`; an omitted authored scale reports the node's rest scale. Optional
+`nodeId` filters to one stored part or group before counting and paging, and
+`includeDescendants: true` (with `nodeId`) folds a group subtree into the
+filter; unknown filter nodes are `unknown-node`. Filtered rows add
+`authoredScale` (`true` when the key authored scale, `false` when inherited
+from the rest scale), while omitting `nodeId` preserves the legacy unfiltered
+response and row shape with no `authoredScale`. There is no name, frame-range
+or channel filter, and keys pages are row-capped at 64 without a byte budget.
+A face-paint
 page returns the face's owning part and either `texture: null` or
 `{ textureId, width, height, kind, slot }`, plus a `paintBounds` rectangle or
 `null`. Texture bytes and UV arrays stay out of the response. An intersections
@@ -3228,7 +3259,7 @@ Common results:
 | `app-unavailable` | The app or project is unavailable. | Launch Modler, open the project, then retry. |
 | `stale-revision` | `baseRevision` no longer matches the scene, or a detail cursor came from another revision. | Call `inspect_scene`, then resend the batch or page with the new revision. |
 | `invalid-batch` | The DSL was rejected; scene and undo history are unchanged. | Fix the reported issue paths. |
-| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the eleven query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end (or `frame` alone to sample every clip with per-clip clamping). For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. To poll an oversized native delivery, send exactly `{baseRevision, requestId}` with no other fields; a duplicate or unknown token is invalid. |
+| `invalid-arguments` | A detail query or cursor offset is malformed, or a render or export field is invalid. | Send one of the supported query objects (starting with `summary`) with a positive safe offset, or use render defaults and a size from 16 to 1024. Supply `clipId` and `frame` together, with a frame from 0 through the clip end (or `frame` alone to sample every clip with per-clip clamping). For `export_scene`, send `baseRevision` plus optionally `mode` (`model-with-animations`, `model-only` or `animation-library`); `clipIds` (a nonempty array of distinct stored ids) is valid only with `animation-library`. To poll an oversized native delivery, send exactly `{baseRevision, requestId}` with no other fields; a duplicate or unknown token is invalid. |
 | `empty-scene` | `render_scene` or a model `export_scene` found no visible geometry at the pinned revision. An animation-library export does not need visible geometry. | Add or show a part, inspect again, then retry. |
 | `incompatible-clip` | An animation-library export selected an empty clip, or a clip targeting a node that is not a registered Shared Rig control. | Read the clips page with `includeLibraryEligibility` and select only eligible clips. |
 | `shared-rig-required` | An animation-library export was requested but the project declares no Shared Rig. | Capture a Shared Rig for the pivot hierarchy, inspect again, then retry. |
@@ -3238,8 +3269,8 @@ Common results:
 | `scene-too-large` | The request or response exceeds its size limit, or an oversized GLB has no desktop delivery host. An oversized edit request is rejected before it is sent. | Split a large edit, use summary or paged inspections, reduce a render size, or use the desktop GLB save picker. |
 | `unknown-clip` | A detail keys query, or an animation-library `clipIds` entry, names no stored clip. | Read the clips page and use its exact `clipId`. |
 | `unknown-face` | A detail face-paint query names no stored face. | Read full inspection and use an exact face id. |
-| `unknown-node` | A detail intersections query names a `nodeIds` entry that is not a stored part. | Read full inspection and use exact part ids. |
-| `unknown-group` | A scoped parts/faces query or a `render_scene` `targetGroupIds` entry names a `groupId` that is not a stored group. | Read the summary or full inspection and use an exact group id. |
+| `unknown-node` | A detail intersections `nodeIds` entry or keys `nodeId` filter names no stored part/group. | Read full inspection and use an exact node id. |
+| `unknown-group` | A scoped parts/faces query, a groups `parentGroupId`, or a `render_scene` `targetGroupIds` entry names a `groupId` that is not a stored group. | Read the summary, groups page or full inspection and use an exact group id. |
 | `unknown-part` | A scoped parts/faces or detail part-topology query, or a `render_scene` `targetPartIds` entry, names a `partId` that is not a stored part. | Read full inspection and use an exact part id. |
 | `missing-texture` | The face's mapping points at a missing texture record. | Treat the project as inconsistent. Do not invent a texture id. |
 | `busy` | Another request or client is active, an in-app agent is starting, or more than one project window is open. | Wait for the request, disconnect the other client, stop the in-app agent, or leave one project window open. |

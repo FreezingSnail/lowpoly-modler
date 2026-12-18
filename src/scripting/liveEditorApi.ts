@@ -100,6 +100,7 @@ import type {
   PrimitiveSegmentsPreviewRow,
   PrimitiveSegmentsSkipReason,
   SummaryInspectionResult,
+  GroupsInspectionResult,
   ReliefPageSummary,
   ReliefPagesInspectionResult,
   DrawFaceShapeKind,
@@ -114,6 +115,7 @@ import {
   MAX_CHANGE_JOURNAL_BYTES,
   MAX_CHANGE_JOURNAL_ENTRIES,
   MAX_CHANGES_PAGE_BYTES,
+  MAX_GROUPS_PAGE_BYTES,
   MAX_COMPACT_RESULT_BYTES,
   MAX_COMPACT_RESULT_IDS_PER_LIST,
   MAX_DELETE_GROUP_PREVIEW_LOCKS,
@@ -2074,6 +2076,100 @@ function inspectSummary(
 }
 
 /**
+ * Stored group rows in document order with parent-local transforms and pivot.
+ * Scope resolves by optional parent group id (direct children, or all
+ * descendant subgroups when `includeDescendants` is true); rows are bounded by
+ * the shared 64-row cap and {@link MAX_GROUPS_PAGE_BYTES} of serialized rows.
+ * Read-only: returned transforms are clones.
+ */
+function inspectGroups(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'groups' }>,
+): GroupsInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const includeDescendants = query.includeDescendants === true
+
+  let scoped: GroupRecord[]
+  if (query.parentGroupId !== undefined) {
+    const parent = document.groups.find(
+      (candidate) => candidate.id === query.parentGroupId,
+    )
+    if (parent === undefined) {
+      failInspection('unknown-group', `unknown group "${query.parentGroupId}"`)
+    }
+    if (includeDescendants) {
+      const groupIds = new Set<string>([parent!.id])
+      let expanded = true
+      while (expanded) {
+        expanded = false
+        for (const candidate of document.groups) {
+          if (
+            candidate.parentGroupId !== null
+            && groupIds.has(candidate.parentGroupId)
+            && !groupIds.has(candidate.id)
+          ) {
+            groupIds.add(candidate.id)
+            expanded = true
+          }
+        }
+      }
+      scoped = document.groups.filter(
+        (candidate) => candidate.id !== parent!.id && groupIds.has(candidate.id),
+      )
+    } else {
+      scoped = document.groups.filter(
+        (candidate) => candidate.parentGroupId === parent!.id,
+      )
+    }
+  } else {
+    scoped = [...document.groups]
+  }
+
+  const offset = pageOffset(query.cursor, scoped.length)
+  const items: GroupsInspectionResult['items'] = []
+  let itemsBytes = 0
+  for (let index = offset; index < scoped.length; index += 1) {
+    if (items.length >= MAX_INSPECTION_PAGE_ROWS) {
+      break
+    }
+    const candidate = scoped[index]
+    const row: GroupsInspectionResult['items'][number] = {
+      id: candidate.id,
+      name: candidate.name,
+      parentGroupId: candidate.parentGroupId,
+      position: cloneVec3(candidate.position),
+      rotation: cloneQuaternion(candidate.rotation),
+      scale: cloneVec3(candidate.scale),
+      pivot: cloneVec3(candidate.pivot),
+    }
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    if (
+      items.length > 0
+      && itemsBytes + rowBytes > MAX_GROUPS_PAGE_BYTES
+    ) {
+      break
+    }
+    items.push(row)
+    itemsBytes += rowBytes
+  }
+  const nextOffset = offset + items.length
+  return {
+    kind: 'groups',
+    revision,
+    scope: {
+      parentGroupId: query.parentGroupId ?? null,
+      includeDescendants,
+    },
+    items,
+    nextCursor:
+      nextOffset < scoped.length
+        ? { revision, offset: nextOffset }
+        : null,
+  }
+}
+
+/**
  * Compact paint-page relief summaries (7t3.8), one bounded page in
  * document order with the shared revision-pinned cursor. Rows never
  * carry source bytes: `authoredBytes` is the stored source length and
@@ -2570,8 +2666,14 @@ function inspectSharedRig(
 }
 
 /**
- * Stored track order, then ascending authored frame. Iteration stops after the
+ * Stored track order, then ascending frame. Iteration stops after the
  * requested page so one page does not flatten every key in the clip.
+ *
+ * Optional `nodeId` filtering precedes counting and offsets, so cursor
+ * offsets address only matching rows. `includeDescendants` folds a group's
+ * descendant groups and parts into the filter; missing filtered node ids
+ * reject `unknown-node`. Filtered rows report `authoredScale`; unfiltered
+ * rows keep the legacy response and row shape.
  */
 function inspectKeys(
   document: ProjectDocument,
@@ -2585,8 +2687,52 @@ function inspectKeys(
     failInspection('unknown-clip', 'unknown clip')
   }
 
+  const filtered = query.nodeId !== undefined
+  let targetNodeIds: Set<string> | null = null
+  if (filtered) {
+    const target = findNode(document, query.nodeId!)
+    if (target === undefined) {
+      failInspection('unknown-node', `unknown node "${query.nodeId}"`)
+    }
+    targetNodeIds = new Set<string>([target!.id])
+    if (
+      query.includeDescendants === true
+      && !('mesh' in target!)
+    ) {
+      const groupIds = new Set<string>([target!.id])
+      let expanded = true
+      while (expanded) {
+        expanded = false
+        for (const candidate of document.groups) {
+          if (
+            candidate.parentGroupId !== null
+            && groupIds.has(candidate.parentGroupId)
+            && !groupIds.has(candidate.id)
+          ) {
+            groupIds.add(candidate.id)
+            expanded = true
+          }
+        }
+      }
+      for (const groupId of groupIds) {
+        targetNodeIds.add(groupId)
+      }
+      for (const candidate of document.parts) {
+        if (
+          candidate.parentGroupId !== null
+          && groupIds.has(candidate.parentGroupId)
+        ) {
+          targetNodeIds.add(candidate.id)
+        }
+      }
+    }
+  }
+
   let rowCount = 0
   for (const track of clip.tracks) {
+    if (targetNodeIds !== null && !targetNodeIds.has(track.nodeId)) {
+      continue
+    }
     rowCount += track.keys.length
   }
   const offset = pageOffset(query.cursor, rowCount)
@@ -2594,6 +2740,9 @@ function inspectKeys(
   const items: SceneInspectionKey[] = []
   let row = 0
   for (const track of clip.tracks) {
+    if (targetNodeIds !== null && !targetNodeIds.has(track.nodeId)) {
+      continue
+    }
     for (const key of track.keys) {
       if (row < offset) {
         row += 1
@@ -2610,6 +2759,7 @@ function inspectKeys(
         scale: cloneVec3(
           key.scale ?? findNode(document, track.nodeId)?.scale ?? UNIT_SCALE,
         ),
+        ...(filtered ? { authoredScale: key.scale !== undefined } : {}),
       })
       row += 1
     }
@@ -27877,6 +28027,8 @@ export function createLiveEditorApi(
             query,
             getSelection?.() ?? EMPTY_SELECTION,
           )
+        case 'groups':
+          return inspectGroups(document, revision, query)
         case 'parts':
           return inspectParts(document, revision, query)
         case 'faces':

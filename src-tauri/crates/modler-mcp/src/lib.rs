@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 366_240;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 368_072;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3178,14 +3178,19 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["summary", "scene", "inspect", "overview", "revision", "totals"],
     },
     ReferenceQueryIntent {
+        kind: "groups",
+        phrases: &["group hierarchy", "list groups", "child groups", "nested groups", "parent group"],
+        keywords: &["group", "groups", "hierarchy", "parent", "children", "pivot", "transforms"],
+    },
+    ReferenceQueryIntent {
         kind: "clips",
         phrases: &["list clips", "animation clips", "clip list"],
         keywords: &["clip", "clips", "animation", "list", "library"],
     },
     ReferenceQueryIntent {
         kind: "keys",
-        phrases: &["animation keys", "list keyframes", "keyframe list"],
-        keywords: &["keys", "keyframes", "animation", "key", "clip"],
+        phrases: &["animation keys", "list keyframes", "keyframe list", "filtered keys", "node keys"],
+        keywords: &["keys", "keyframes", "animation", "key", "clip", "node", "subtree", "scale"],
     },
     ReferenceQueryIntent {
         kind: "face-paint",
@@ -4899,6 +4904,13 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "groups",
             "nextCursor",
         ],
+        "groups" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "items",
+            "nextCursor",
+        ],
         "clips" => vec!["kind", "revision", "fps", "items", "nextCursor"],
         "keys" => vec![
             "kind",
@@ -5266,6 +5278,18 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             paginated: true,
             projection: None,
         },
+        "groups" => ReferenceQueryMeta {
+            title: "Page the stored group hierarchy",
+            units: "Transforms are parent-local meters with XYZW quaternions and unitless scale; pivot is parent-local meters; ids and names carry no units.",
+            scope: "Omit parentGroupId for every stored group in document order, or supply an exact stored group id to list its direct-child groups (includeDescendants:true folds in all descendant subgroups and requires parentGroupId). The parent group itself is never a row. Unknown parent ids reject unknown-group; a valid empty scope returns an empty page. Rows carry id, name, parentGroupId and parent-local position, rotation, scale and pivot, including empty groups.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind, parentGroupId and includeDescendants until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes.",
+            notes: &[
+                "Read-only; rows clone local transforms and pivot and never mutate the document or selection.",
+                "No limit or field-projection fields are accepted; out-of-range cursor offsets reject invalid-arguments.",
+            ],
+            paginated: true,
+            projection: None,
+        },
         "clips" => ReferenceQueryMeta {
             title: "Page project clips",
             units: "fps is 24; frame indices are integers in 0..endFrame; clip fields carry no geometry units.",
@@ -5278,9 +5302,12 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         "keys" => ReferenceQueryMeta {
             title: "Page authored keys for one clip",
             units: "Frames are integer 0..endFrame; positions/scales are parent-local in world units (meters); rotations are XYZW quaternions.",
-            scope: "One existing clip named by required clipId; unknown clips reject unknown-clip. Rows are authored keys in clip/track order with effective absolute local pose.",
-            continuation: "Reuse nextCursor verbatim as cursor with the same clipId until nextCursor is null. Cursors are pinned to revision; a mismatch rejects stale-revision.",
-            notes: &["No scope, limit or field-projection fields are accepted."],
+            scope: "One existing clip named by required clipId; unknown clips reject unknown-clip. Optional nodeId filters rows to one exact stored part or group (unknown filtered ids reject unknown-node) before counting and paging; includeDescendants:true (requires nodeId) folds a group's descendant groups and parts into the filter. Rows are authored keys in clip/track order with effective absolute local pose; filtered rows include authoredScale (true when the stored key authored scale, false when resolved from the node rest scale). Omitting nodeId preserves the legacy unfiltered response and row shape.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same clipId, nodeId and includeDescendants until nextCursor is null; cursors are pinned to revision and reject stale-revision. Filtering happens before counting and cursor offsets, so pages cover only matching rows.",
+            notes: &[
+                "No limit or field-projection fields are accepted.",
+                "authoredScale appears only on filtered rows; the envelope stays {kind, revision, clipId, items, nextCursor} in both modes.",
+            ],
             paginated: true,
             projection: None,
         },
@@ -8797,6 +8824,7 @@ mod tests {
             refs,
             vec![
                 "#/$defs/summaryQuery",
+                "#/$defs/groupsQuery",
                 "#/$defs/clipsQuery",
                 "#/$defs/keysQuery",
                 "#/$defs/facePaintQuery",
@@ -8863,6 +8891,50 @@ mod tests {
             summary["properties"]["cursor"]["$ref"],
             "#/$defs/inspectionCursor"
         );
+        let groups = &defs["groupsQuery"];
+        assert_eq!(groups["properties"]["kind"]["const"], "groups");
+        assert_eq!(groups["additionalProperties"], false);
+        assert_eq!(
+            groups["required"].as_array().unwrap(),
+            &vec![json!("kind")]
+        );
+        assert_eq!(
+            groups["properties"]["parentGroupId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(groups["properties"]["includeDescendants"]["type"], "boolean");
+        assert_eq!(
+            groups["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(groups["description"]
+            .as_str()
+            .unwrap()
+            .contains("stale-revision"));
+        let keys = &defs["keysQuery"];
+        assert_eq!(keys["properties"]["kind"]["const"], "keys");
+        assert_eq!(keys["additionalProperties"], false);
+        assert_eq!(
+            keys["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("clipId")]
+        );
+        assert_eq!(
+            keys["properties"]["clipId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            keys["properties"]["nodeId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(keys["properties"]["includeDescendants"]["type"], "boolean");
+        assert_eq!(
+            keys["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
+        assert!(keys["description"]
+            .as_str()
+            .unwrap()
+            .contains("authoredScale"));
         assert!(inspect["description"]
             .as_str()
             .unwrap()
@@ -13184,7 +13256,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 33, "every advertised query kind is covered");
+        assert_eq!(available.len(), 34, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -14908,7 +14980,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 33);
+        assert_eq!(query_rows.len(), 34);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

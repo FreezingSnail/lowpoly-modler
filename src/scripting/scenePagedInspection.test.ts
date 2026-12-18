@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   createGroup,
@@ -19,13 +19,17 @@ import {
 } from '../scene/sceneMath'
 import {
   InspectionError,
+  MAX_GROUPS_PAGE_BYTES,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
   validateInspectionQuery,
   type FacesInspectionResult,
+  type GroupsInspectionResult,
+  type KeysInspectionResult,
   type PartsInspectionResult,
   type SpatialInspectionResult,
 } from './editDsl'
+import type { AnimationClip, PoseKey } from '../editor/animationTypes'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
 import {
   decodeProjectArchive,
@@ -1658,5 +1662,476 @@ describe('cameras inspection page (R15)', () => {
         cursor: { revision: 0, offset: 2 },
       }),
     ).toThrowError(InspectionError)
+  })
+})
+
+describe('group hierarchy pages and filtered animation keys (4m0.1)', () => {
+  const IDENTITY = {
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+  }
+
+  function detailedGroup(
+    id: string,
+    parentGroupId: string | null,
+    name: string,
+    position = { x: 0, y: 0, z: 0 },
+    scale = { x: 1, y: 1, z: 1 },
+    pivot = { x: 0, y: 0, z: 0 },
+  ): GroupRecord {
+    return createGroup({
+      id,
+      name,
+      parentGroupId,
+      transform: { ...IDENTITY, position, scale, pivot },
+    })
+  }
+
+  function hierarchyFixture(): ProjectDocument {
+    return createProject({
+      id: 'p-group-pages',
+      name: 'Group pages',
+      groups: [
+        detailedGroup('g-rich', null, 'Rich', { x: 1, y: 2, z: 3 }, { x: 2, y: 3, z: 4 }, { x: 0.25, y: 0.5, z: -0.25 }),
+        detailedGroup('g-child', 'g-rich', 'Child', { x: 4, y: 5, z: 6 }, { x: 1, y: 0.5, z: 2 }, { x: -1, y: 0, z: 0 }),
+        detailedGroup('g-grandchild', 'g-child', 'Grandchild', { x: 7, y: 8, z: 9 }),
+        detailedGroup('g-sibling', 'g-rich', 'Sibling', { x: -1, y: -2, z: -3 }),
+        detailedGroup('g-empty', 'g-rich', 'Empty'),
+        detailedGroup('g-other', null, 'Other'),
+      ],
+      parts: [
+        part('part-under-child', 'g-child', [face('f-under-child-0', false)], { name: 'Under child' }),
+      ],
+      textures: [texture('part-under-child')],
+    })
+  }
+
+  function groupsPage(api: LiveEditorApi, query: unknown): GroupsInspectionResult {
+    return api.inspectDetails(query) as GroupsInspectionResult
+  }
+
+  function keysPage(api: LiveEditorApi, query: unknown): KeysInspectionResult {
+    return api.inspectDetails(query) as KeysInspectionResult
+  }
+
+  function makePoseKey(frame: number, scale?: { x: number; y: number; z: number }): PoseKey {
+    return {
+      frame,
+      position: { x: frame * 0.1, y: frame * 0.2, z: frame === 0 ? 0 : -frame * 0.1 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      ...(scale === undefined ? {} : { scale }),
+    }
+  }
+
+  function keysFixture(): { document: ProjectDocument; clip: AnimationClip } {
+    const restScale = { x: 2, y: 2, z: 2 }
+    const vessel = part('part-vessel', 'g-child', [face('f-vessel-0', false)], {
+      name: 'Vessel',
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        ...IDENTITY,
+        scale: restScale,
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+    })
+    const plume = part('plume-1', null, [face('f-plume-0', false)], {
+      name: 'Plume',
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        ...IDENTITY,
+        scale: { x: 1, y: 1, z: 1 },
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+    })
+    const vesselKeys = Array.from({ length: 70 }, (_, frame) => {
+      if (frame === 0) return makePoseKey(0)
+      if (frame === 1) return makePoseKey(1, { x: 0.25, y: 0.5, z: 0.75 })
+      return makePoseKey(frame)
+    })
+    const clip: AnimationClip = {
+      id: 'clip-drift',
+      name: 'Drift',
+      endFrame: 100,
+      loop: true,
+      tracks: [
+        {
+          nodeId: 'plume-1',
+          keys: Array.from({ length: 80 }, (_, frame) => makePoseKey(frame)),
+        },
+        {
+          nodeId: 'g-rich',
+          keys: [makePoseKey(0), makePoseKey(5, { x: 0.5, y: 0.5, z: 0.5 })],
+        },
+        {
+          nodeId: 'g-child',
+          keys: [makePoseKey(0), makePoseKey(4)],
+        },
+        { nodeId: 'part-vessel', keys: vesselKeys },
+      ],
+    }
+    const document = createProject({
+      id: 'p-filtered-keys',
+      name: 'Filtered keys',
+      groups: [
+        detailedGroup('g-rich', null, 'Rich', { x: 0, y: 0, z: 0 }, { x: 2, y: 3, z: 4 }),
+        detailedGroup('g-child', 'g-rich', 'Child'),
+      ],
+      parts: [vessel, plume],
+      clips: [clip],
+    })
+    return { document, clip }
+  }
+
+  it('pages nested groups with parent-local transforms and pivots', () => {
+    const api = apiFor(hierarchyFixture())
+    const full = api.inspect()
+    const all = groupsPage(api, { kind: 'groups' })
+    expect(all.kind).toBe('groups')
+    expect(all.revision).toBe(0)
+    expect(all.scope).toEqual({ parentGroupId: null, includeDescendants: false })
+    expect(all.nextCursor).toBeNull()
+    expect(all.items.map((row) => row.id)).toEqual(full.groups.map((row) => row.id))
+    expect(all.items[0]).toEqual({
+      id: 'g-rich',
+      name: 'Rich',
+      parentGroupId: null,
+      position: { x: 1, y: 2, z: 3 },
+      ...IDENTITY,
+      scale: { x: 2, y: 3, z: 4 },
+      pivot: { x: 0.25, y: 0.5, z: -0.25 },
+    })
+    // Rows are parent-local clones, containing no mesh data.
+    const serialized = JSON.stringify(all)
+    expect(serialized).not.toContain('f-under-child-0')
+    expect(serialized).not.toContain('part-under-child')
+    all.items[0].position.x = 99
+    all.items[0].pivot.y = 99
+    const stored = api.inspect().groups.find((row) => row.id === 'g-rich')!
+    expect(stored.position.x).toBe(1)
+    expect(stored.pivot.y).toBe(0.5)
+
+    const direct = groupsPage(api, { kind: 'groups', parentGroupId: 'g-rich' })
+    expect(direct.scope).toEqual({ parentGroupId: 'g-rich', includeDescendants: false })
+    expect(direct.items.map((row) => row.id)).toEqual(['g-child', 'g-sibling', 'g-empty'])
+    expect(direct.items[0]).toEqual({
+      id: 'g-child',
+      name: 'Child',
+      parentGroupId: 'g-rich',
+      position: { x: 4, y: 5, z: 6 },
+      ...IDENTITY,
+      scale: { x: 1, y: 0.5, z: 2 },
+      pivot: { x: -1, y: 0, z: 0 },
+    })
+
+    const subtree = groupsPage(api, {
+      kind: 'groups',
+      parentGroupId: 'g-rich',
+      includeDescendants: true,
+    })
+    expect(subtree.scope).toEqual({ parentGroupId: 'g-rich', includeDescendants: true })
+    expect(subtree.items.map((row) => row.id)).toEqual([
+      'g-child',
+      'g-grandchild',
+      'g-sibling',
+      'g-empty',
+    ])
+    expect(subtree.items[1]).toMatchObject({
+      id: 'g-grandchild',
+      parentGroupId: 'g-child',
+      position: { x: 7, y: 8, z: 9 },
+      pivot: { x: 0, y: 0, z: 0 },
+    })
+
+    const empty = groupsPage(api, { kind: 'groups', parentGroupId: 'g-empty' })
+    expect(empty.items).toEqual([])
+    expect(empty.nextCursor).toBeNull()
+  })
+
+  it('rejects unknown parent ids, bad cursor scopes and invalid group query shapes', () => {
+    const api = apiFor(hierarchyFixture())
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'groups', parentGroupId: 'missing-group' }),
+      'unknown-group',
+    )
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'groups', parentGroupId: 'part-under-child' }),
+      'unknown-group',
+    )
+    expect(validateInspectionQuery({ kind: 'groups', includeDescendants: true })).not.toEqual([])
+    expect(validateInspectionQuery({ kind: 'groups', parentGroupId: 'g-rich', includeDescendants: 'yes' })).not.toEqual([])
+    expect(validateInspectionQuery({ kind: 'groups', groupId: 'g-rich' })).not.toEqual([])
+    expect(validateInspectionQuery({ kind: 'groups', parentGroupId: '   ' })).not.toEqual([])
+    expect(validateInspectionQuery({ kind: 'groups', parentGroupId: 'g-rich', subtree: true })).not.toEqual([])
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'groups', cursor: { revision: 3, offset: 1 } }),
+      'stale-revision',
+    )
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'groups', cursor: { revision: 0, offset: 6 } }),
+      'invalid-arguments',
+    )
+  })
+
+  it('pages the stored group order under row and byte budgets with revision-pinned cursors', () => {
+    const groups = [
+      group('g-many'),
+      ...Array.from({ length: 70 }, (_, index) =>
+        detailedGroup(
+          `g-${index}`,
+          'g-many',
+          `Group ${index}`,
+          { x: index, y: index * 2, z: -index },
+        )),
+    ]
+    const document = createProject({ id: 'p-many-groups', name: 'Many groups', groups })
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session })
+    const seen: string[] = []
+    let cursor: { revision: number; offset: number } | undefined
+    let pages = 0
+    do {
+      pages += 1
+      expect(pages).toBeLessThan(10)
+      const page = groupsPage(api, {
+        kind: 'groups',
+        parentGroupId: 'g-many',
+        ...(cursor === undefined ? {} : { cursor }),
+      })
+      expect(page.kind).toBe('groups')
+      expect(page.revision).toBe(0)
+      expect(page.items.length).toBeLessThanOrEqual(MAX_INSPECTION_PAGE_ROWS)
+      expect(utf8Bytes(page.items)).toBeLessThanOrEqual(MAX_GROUPS_PAGE_BYTES)
+      if (page.nextCursor !== null) {
+        expect(page.nextCursor.revision).toBe(0)
+        expect(page.nextCursor.offset).toBeGreaterThanOrEqual(page.items.length)
+      }
+      seen.push(...page.items.map((row) => row.id))
+      cursor = page.nextCursor ?? undefined
+    } while (cursor !== undefined)
+    expect(pages).toBeGreaterThan(1)
+    expect(seen).toEqual(Array.from({ length: 70 }, (_, index) => `g-${index}`))
+    expectInspectionError(
+      () => groupsPage(api, {
+        kind: 'groups',
+        parentGroupId: 'g-many',
+        cursor: { revision: 0, offset: 70 },
+      }),
+      'invalid-arguments',
+    )
+    // Stale revision ahead of the open revision is rejected first.
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'groups', cursor: { revision: 9, offset: 1 } }),
+      'stale-revision',
+    )
+    expect(session.document).toBe(document)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('filters keys by nodeId before counting and paging and reports authored scale presence', () => {
+    const { document } = keysFixture()
+    const session = new EditorSession(document)
+    const getSelection = vi.fn(() => ({ partIds: ['part-vessel'], groupIds: [], faceIds: [] }))
+    const api = createLiveEditorApi({ session, getSelection })
+    const before = session.document
+    getSelection.mockClear()
+
+    const filtered = keysPage(api, {
+      kind: 'keys',
+      clipId: 'clip-drift',
+      nodeId: 'part-vessel',
+    })
+    expect(filtered.kind).toBe('keys')
+    expect(filtered.revision).toBe(0)
+    expect(filtered.clipId).toBe('clip-drift')
+    expect(filtered.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(filtered.nextCursor).toEqual({ revision: 0, offset: 64 })
+    expect(filtered.items.every((row) => row.nodeId === 'part-vessel')).toBe(true)
+    expect(JSON.stringify(filtered)).not.toContain('plume-1')
+    expect(filtered.items[0]).toEqual({
+      nodeId: 'part-vessel',
+      frame: 0,
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 2, y: 2, z: 2 },
+      authoredScale: false,
+    })
+    expect(filtered.items[1]).toEqual({
+      nodeId: 'part-vessel',
+      frame: 1,
+      position: { x: 0.1, y: 0.2, z: -0.1 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 0.25, y: 0.5, z: 0.75 },
+      authoredScale: true,
+    })
+    expect(Object.keys(filtered.items[0]).sort()).toEqual([
+      'authoredScale',
+      'frame',
+      'nodeId',
+      'position',
+      'rotation',
+      'scale',
+    ])
+
+    const second = keysPage(api, {
+      kind: 'keys',
+      clipId: 'clip-drift',
+      nodeId: 'part-vessel',
+      cursor: filtered.nextCursor!,
+    })
+    expect(second.items).toHaveLength(6)
+    expect(second.items.map((row) => row.frame)).toEqual([64, 65, 66, 67, 68, 69])
+    expect(second.items[5].authoredScale).toBe(false)
+    expect(second.nextCursor).toBeNull()
+
+    // A group filter stays exact unless includeDescendants is true.
+    const groupExact = keysPage(api, {
+      kind: 'keys',
+      clipId: 'clip-drift',
+      nodeId: 'g-rich',
+    })
+    expect(groupExact.items).toEqual([
+      {
+        nodeId: 'g-rich',
+        frame: 0,
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 2, y: 3, z: 4 },
+        authoredScale: false,
+      },
+      {
+        nodeId: 'g-rich',
+        frame: 5,
+        position: { x: 0.5, y: 1, z: -0.5 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 0.5, y: 0.5, z: 0.5 },
+        authoredScale: true,
+      },
+    ])
+
+    const subtreeFirst = keysPage(api, {
+      kind: 'keys',
+      clipId: 'clip-drift',
+      nodeId: 'g-rich',
+      includeDescendants: true,
+    })
+    expect(subtreeFirst.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(subtreeFirst.nextCursor).toEqual({ revision: 0, offset: 64 })
+    expect(new Set(subtreeFirst.items.map((row) => row.nodeId))).toEqual(
+      new Set(['g-rich', 'g-child', 'part-vessel']),
+    )
+    const subtreeSecond = keysPage(api, {
+      kind: 'keys',
+      clipId: 'clip-drift',
+      nodeId: 'g-rich',
+      includeDescendants: true,
+      cursor: subtreeFirst.nextCursor!,
+    })
+    expect(subtreeSecond.items).toHaveLength(10)
+    expect(subtreeSecond.items.at(-1)).toMatchObject({
+      nodeId: 'part-vessel',
+      frame: 69,
+    })
+    expect(subtreeSecond.nextCursor).toBeNull()
+    expect(JSON.stringify([subtreeFirst, subtreeSecond])).not.toContain('plume-1')
+
+    expect(getSelection).not.toHaveBeenCalled()
+    expect(session.document).toBe(before)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('preserves the legacy unfiltered key response and row shape exactly', () => {
+    const { document } = keysFixture()
+    const api = apiFor(document)
+    const pages: KeysInspectionResult[] = []
+    let cursor: { revision: number; offset: number } | undefined
+    do {
+      const page = keysPage(api, {
+        kind: 'keys',
+        clipId: 'clip-drift',
+        ...(cursor === undefined ? {} : { cursor }),
+      })
+      expect(Object.keys(page).sort()).toEqual([
+        'clipId',
+        'items',
+        'kind',
+        'nextCursor',
+        'revision',
+      ])
+      for (const row of page.items) {
+        expect(Object.keys(row).sort()).toEqual([
+          'frame',
+          'nodeId',
+          'position',
+          'rotation',
+          'scale',
+        ])
+        expect('authoredScale' in row).toBe(false)
+      }
+      pages.push(page)
+      cursor = page.nextCursor ?? undefined
+    } while (cursor !== undefined)
+    const allRows = pages.flatMap((page) => page.items)
+    expect(allRows).toHaveLength(154)
+    expect(allRows.slice(0, 80).every((row) => row.nodeId === 'plume-1')).toBe(true)
+    expect(allRows.slice(80, 82).every((row) => row.nodeId === 'g-rich')).toBe(true)
+    expect(allRows.slice(82, 84).every((row) => row.nodeId === 'g-child')).toBe(true)
+    expect(allRows.slice(84).every((row) => row.nodeId === 'part-vessel')).toBe(true)
+    expect(allRows[84]).toEqual({
+      nodeId: 'part-vessel',
+      frame: 0,
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 2, y: 2, z: 2 },
+    })
+    expect(allRows[85].scale).toEqual({ x: 0.25, y: 0.5, z: 0.75 })
+    expect(validateInspectionQuery({ kind: 'keys', clipId: 'clip-drift' })).toEqual([])
+  })
+
+  it('rejects missing key filter nodes, invalid filter shapes and stale cursors', () => {
+    const { document } = keysFixture()
+    const api = apiFor(document)
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'keys', clipId: 'clip-drift', nodeId: 'missing-node' }),
+      'unknown-node',
+    )
+    expectInspectionError(
+      () => api.inspectDetails({ kind: 'keys', clipId: 'missing', nodeId: 'part-vessel' }),
+      'unknown-clip',
+    )
+    expect(validateInspectionQuery({
+      kind: 'keys',
+      clipId: 'clip-drift',
+      includeDescendants: true,
+    })).not.toEqual([])
+    expect(validateInspectionQuery({
+      kind: 'keys',
+      clipId: 'clip-drift',
+      nodeId: 'part-vessel',
+      includeDescendants: 'yes',
+    })).not.toEqual([])
+    expect(validateInspectionQuery({
+      kind: 'keys',
+      clipId: 'clip-drift',
+      nodeId: '   ',
+    })).not.toEqual([])
+    expectInspectionError(
+      () => api.inspectDetails({
+        kind: 'keys',
+        clipId: 'clip-drift',
+        nodeId: 'part-vessel',
+        cursor: { revision: 3, offset: 1 },
+      }),
+      'stale-revision',
+    )
+    expectInspectionError(
+      () => api.inspectDetails({
+        kind: 'keys',
+        clipId: 'clip-drift',
+        nodeId: 'part-vessel',
+        cursor: { revision: 0, offset: 70 },
+      }),
+      'invalid-arguments',
+    )
   })
 })

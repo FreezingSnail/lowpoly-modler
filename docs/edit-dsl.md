@@ -4609,12 +4609,13 @@ label }`.
 
 ## Read queries
 
-Detail reads use the twelve strict query objects below. Prefer the `summary`
-query first: it returns revision, selection counts,
-part/group/face/paintable/clip totals and one bounded page of direct-child
-group counts with a cursor, counted directly from the document with no face
-rows. Their field rules,
-pagination and result schemas are documented in
+Detail reads use the strict query objects below. Prefer the `summary` query
+first: it returns revision, selection counts, part/group/face/paintable/clip
+totals and one bounded page of direct-child group counts with a cursor,
+counted directly from the document with no face rows. `groups` pages stored
+groups by optional parent with parent-local transforms and pivot, and `keys`
+can filter one clip's authored keys by node or group subtree before paging.
+Their field rules, pagination and result schemas are documented in
 [live-editor-api.md](./live-editor-api.md#detail-inspection) and are forwarded
 unchanged by the desktop MCP tool. A `clips` row reports `loopClosed` and
 `loopMismatches` so an agent can detect an open loop seam and which track
@@ -4632,7 +4633,9 @@ fields, combined group+part scopes and `includeDescendants` without a group
 are `invalid-arguments`, an unknown group is `unknown-group` and an unknown
 part is `unknown-part`.
 
-- `{ "kind": "summary", "cursor"?: { "revision": n, "offset": m } }`
+- `{ "kind": "summary", "cursor"?: { "revision": n, "offset": m } }` — compact scene totals and one bounded page of direct-child group counts; see [live-editor-api.md](./live-editor-api.md#summary).
+- `{ "kind": "groups", "parentGroupId"?: "...", "includeDescendants"?: boolean, "cursor"?: { ... } }` — read-only stored group rows in document order with parent-local `position`, `rotation`, `scale` and `pivot`; omit `parentGroupId` for every group, or scope to direct-child groups with optional descendant subgroups (`includeDescendants` requires `parentGroupId`); unknown parent ids reject `unknown-group`. See [live-editor-api.md](./live-editor-api.md#groups).
+- `{ "kind": "keys", "clipId": "...", "nodeId"?: "...", "includeDescendants"?: boolean, "cursor"?: { ... } }` — authored keys in stored track/frame order; optional `nodeId` filters to one part or group before counting and paging, `includeDescendants` (with `nodeId`) includes a group subtree, unknown filter ids reject `unknown-node`, and filtered rows add `authoredScale` while unfiltered rows keep the legacy shape. See [live-editor-api.md](./live-editor-api.md#keys).
 - `{ "kind": "parts", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "name" | "parentGroupId" | "position" | "rotation" | "scale" | "pivot" | "bounds"], "cursor"?: { ... } }`
 - `{ "kind": "faces", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "partId" | "baseColor" | "textureId" | "paintable"], "cursor"?: { ... } }`
 - `{ "kind": "geometry", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "rankBy"?: "triangles" | "polygons" | "vertices", "cursor"?: { ... } }` — ranked per-part/group polygon, triangle, vertex and unique-edge budgets plus bounded redundant-mesh candidates, with the same scope rules as `parts`/`faces`. Read-only; see [live-editor-api.md](./live-editor-api.md#geometry).
@@ -4641,7 +4644,6 @@ part is `unknown-part`.
 - `{ "kind": "edit-batch-preflight", "baseRevision": n, "commands": [...] }` or `{ ..., "chunks": [{ "commands": [...] }] }` — read-only dry run of one batch or bounded transaction through the real synchronous planner: validates exactly like `apply_edits` (identical issue codes and paths, 1–64 commands per batch or per chunk, 1–4 chunks), then reports before/planned scene counts, decoded texture bytes, configured limits (including `maxChunks`), generated-expansion totals, cumulative modifier work and affected-id totals. Chunk planning shares one working document and aggregate budget, so a later chunk can exceed work charged earlier; `chunkCount` is present for a transaction. A stale `baseRevision` returns `stale-revision`, a busy editor returns `editor-busy`, and worker-only `weld-parts` returns `complete: false` with an explicit `unsupported` list carrying the chunk path. Never mutates the document, revision, selection, caches, undo/redo history or dirty state; see [live-editor-api.md](./live-editor-api.md#edit-batch-preflight).
 - `{ "kind": "changes", "sinceRevision": n, "generation"?: "...", "cursor"?: { ... } }` — bounded net delta (created/modified/removed part, group, clip, face and texture ids, `paintChanges`, per-target key-frame touches, exact `totals`) since the cached revision, paged by a flattened row cursor (64 rows / 4,000 bytes per page). Identity is `(generation, revision)`: a replaced project, evicted journal history (128 entries / 256 KiB, 64 KiB per entry) or a future `sinceRevision` returns `resyncRequired: true` with `reason` (`project-replaced` / `evicted-history` / `unknown-revision`) and empty lists instead of leaking ids; a stale cursor with a retained window stays `stale-revision`. See [live-editor-api.md](./live-editor-api.md#changes).
 - `{ "kind": "clips", "cursor"?: { "revision": n, "offset": m }, "includeLibraryEligibility"?: boolean }`
-- `{ "kind": "keys", "clipId": "...", "cursor"?: { ... } }`
 - `{ "kind": "face-paint", "faceId": "..." }`
 - `{ "kind": "intersections", "nodeIds"?: ["..."], "cursor"?: { ... } }`
 - `{ "kind": "shared-rig", "cursor"?: { ... } }`
