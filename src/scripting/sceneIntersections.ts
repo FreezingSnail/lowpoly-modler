@@ -272,7 +272,7 @@ function triangleBoundsOverlap(
   )
 }
 
-function boundsOverlap(a: Aabb, b: Aabb): boolean {
+export function boundsOverlap(a: Aabb, b: Aabb): boolean {
   return (
     a.max.x >= b.min.x - TRIANGLE_EPS &&
     b.max.x >= a.min.x - TRIANGLE_EPS &&
@@ -283,7 +283,8 @@ function boundsOverlap(a: Aabb, b: Aabb): boolean {
   )
 }
 
-function penetration(a: Aabb, b: Aabb): SceneInspectionPenetration {
+/** Least-penetration AABB axis/depth candidate for two overlapping bounds. */
+export function penetration(a: Aabb, b: Aabb): SceneInspectionPenetration {
   const depth = {
     x: Math.max(
       0,

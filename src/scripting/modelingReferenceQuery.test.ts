@@ -402,12 +402,24 @@ describe('published inspection query recipes', () => {
       evaluatedFrames: number[]
       evaluatedFrameCount: number
       requestedFrameCount: number
+      pairs: unknown[]
+      sampling: {
+        integerFramesOnly: boolean
+        betweenSamplesMeasured: boolean
+        volumeContainmentMeasured: boolean
+      }
     }
     expect(motion.kind).toBe('motion-analysis')
     expect(motion.status).toBe('complete')
     expect(motion.evaluatedFrames).toEqual([0, 10, 20, 24])
     expect(motion.evaluatedFrameCount).toBe(4)
     expect(motion.requestedFrameCount).toBe(4)
+    expect(motion.pairs).toEqual([])
+    expect(motion.sampling).toEqual({
+      integerFramesOnly: true,
+      betweenSamplesMeasured: false,
+      volumeContainmentMeasured: false,
+    })
   })
 
   it('demonstrates edit-batch-preflight then apply with unchanged commands and revision and no write during preflight', () => {

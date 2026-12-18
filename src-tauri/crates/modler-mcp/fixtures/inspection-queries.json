@@ -973,6 +973,55 @@
       }
     },
     {
+      "name": "motion-analysis-explicit-clearance-pairs",
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": [
+          "part-sign"
+        ],
+        "frameRange": {
+          "start": 0,
+          "end": 24,
+          "step": 10
+        },
+        "pairs": [
+          {
+            "partIds": [
+              "part-sign",
+              "part-wall"
+            ],
+            "tolerance": 0.01
+          }
+        ]
+      }
+    },
+    {
+      "name": "motion-analysis-request-clearance-defaults",
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": [
+          "part-sign"
+        ],
+        "frameRange": {
+          "start": 0,
+          "end": 24,
+          "step": 12
+        },
+        "tolerance": 0.005,
+        "clearance": 0.05,
+        "pairs": [
+          {
+            "partIds": [
+              "part-sign",
+              "part-wall"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "recipe-cameras-example",
       "query": {
         "kind": "cameras"
@@ -1819,14 +1868,98 @@
       }
     },
     {
-      "name": "motion-analysis-pairs-deferred",
+      "name": "motion-analysis-empty-pairs",
       "expectedCodes": ["invalid-arguments"],
       "query": {
         "kind": "motion-analysis",
         "clipId": "clip-idle",
         "targetIds": ["part-sign"],
         "frameRange": { "start": 0, "end": 24, "step": 1 },
-        "pairs": [{ "partIds": ["part-sign", "part-wall"], "tolerance": 0.01 }]
+        "pairs": []
+      }
+    },
+    {
+      "name": "motion-analysis-pair-too-many",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": ["part-sign"],
+        "frameRange": { "start": 0, "end": 24, "step": 1 },
+        "pairs": [
+          { "partIds": ["part-0", "part-1"] },
+          { "partIds": ["part-2", "part-3"] },
+          { "partIds": ["part-4", "part-5"] },
+          { "partIds": ["part-6", "part-7"] },
+          { "partIds": ["part-8", "part-9"] },
+          { "partIds": ["part-10", "part-11"] },
+          { "partIds": ["part-12", "part-13"] },
+          { "partIds": ["part-14", "part-15"] },
+          { "partIds": ["part-16", "part-17"] },
+          { "partIds": ["part-18", "part-19"] },
+          { "partIds": ["part-20", "part-21"] },
+          { "partIds": ["part-22", "part-23"] },
+          { "partIds": ["part-24", "part-25"] },
+          { "partIds": ["part-26", "part-27"] },
+          { "partIds": ["part-28", "part-29"] },
+          { "partIds": ["part-30", "part-31"] },
+          { "partIds": ["part-32", "part-33"] }
+        ]
+      }
+    },
+    {
+      "name": "motion-analysis-pair-invalid-partids",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": ["part-sign"],
+        "frameRange": { "start": 0, "end": 24, "step": 1 },
+        "pairs": [{ "partIds": ["part-sign"] }]
+      }
+    },
+    {
+      "name": "motion-analysis-pair-self",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": ["part-sign"],
+        "frameRange": { "start": 0, "end": 24, "step": 1 },
+        "pairs": [{ "partIds": ["part-sign", "part-sign"] }]
+      }
+    },
+    {
+      "name": "motion-analysis-pair-negative-tolerance",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": ["part-sign"],
+        "frameRange": { "start": 0, "end": 24, "step": 1 },
+        "pairs": [{ "partIds": ["part-sign", "part-wall"], "tolerance": -0.01 }]
+      }
+    },
+    {
+      "name": "motion-analysis-negative-clearance",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": ["part-sign"],
+        "frameRange": { "start": 0, "end": 24, "step": 1 },
+        "clearance": -0.1
+      }
+    },
+    {
+      "name": "motion-analysis-pair-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "motion-analysis",
+        "clipId": "clip-idle",
+        "targetIds": ["part-sign"],
+        "frameRange": { "start": 0, "end": 24, "step": 1 },
+        "pairs": [{ "partIds": ["part-sign", "part-wall"], "nearGap": 0.1 }]
       }
     }
   ]

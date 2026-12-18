@@ -442,10 +442,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 370,165 | baseline |
-| compact | 57,435 | −312,730 bytes (−84.48%) |
+| full | 371,685 | baseline |
+| compact | 57,435 | −314,250 bytes (−84.55%) |
 
-The compact catalog artifact itself is 104,617 bytes vs 551,316 bytes for the
+The compact catalog artifact itself is 104,617 bytes vs 553,639 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2274,28 +2274,42 @@ A `motion-analysis` query samples one committed clip over an inclusive integer
 `frameRange` (`start`, `end`, `step` with positive integer `step`, bounds
 inside the clip and the endpoint included exactly once including a final short
 step) for 1–16 target part/group nodes, optionally relative to a moving
-`relativeTo` node:
+`relativeTo` node, and optionally measures 1–16 explicit stored-part clearance
+pairs:
 
 ```json
-{ "query": { "kind": "motion-analysis", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e", "targetIds": ["foreplanes"], "relativeTo": "nereid", "frameRange": { "start": 0, "end": 192, "step": 1 } } }
+{ "query": { "kind": "motion-analysis", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e", "targetIds": ["foreplanes"], "relativeTo": "nereid", "frameRange": { "start": 0, "end": 192, "step": 1 }, "tolerance": 0.01, "clearance": 0.05, "pairs": [{ "partIds": ["part-a", "part-b"], "clearance": 0.08 }] } }
 ```
 
 Transforms are resolved once per sampled pose from the shared animation
-evaluator and parent/pivot math, and target mesh vertices are converted per
-sample with `inverse(referenceWorld) * targetWorld`. Each target row reports
-sampled union bounds, per-axis min/max extrema with attaining frames, and
-first/last endpoint closure bounds and positions; bounds and closure
-coordinates are in the requested reference frame (world when `relativeTo` is
-omitted) while `travelM`, `positionDeltaM` and `maxCornerDeltaM` distances are
-world metres. The query is bounded at 16 targets, 256 poses, 250000 vertex
-samples and 12288 result-row bytes: `status: "partial"`, `measured: false`,
-`truncation.reason` (`pose-budget`, `vertex-budget`, `result-budget` or
-`cancelled`), `unmeasuredFrames` and/or `unmeasuredTargetIds` report exactly
-what was not measured, so a partial measurement never implies the remainder
-passed. `pairs` is reserved empty until 4m0.3; explicit clearance pair and
-tolerance fields are not accepted yet, and finite sampled evidence never
-proves between-sample motion or continuous collision absence. Invalid ranges,
-unknown ids and singular references reject; reads are committed and
+evaluator and parent/pivot math and reused across targets and pairs; target
+mesh vertices are converted per sample with `inverse(referenceWorld) *
+targetWorld`. Each target row reports sampled union bounds, per-axis min/max
+extrema with attaining frames, and first/last endpoint closure bounds and
+positions; bounds and closure coordinates are in the requested reference frame
+(world when `relativeTo` is omitted) while `travelM`, `positionDeltaM` and
+`maxCornerDeltaM` distances are world metres. Optional `pairs` (independent
+1–16 cap; each `{ partIds: [a, b], tolerance?, clearance? }` with distinct
+existing stored part ids) measures exact world surface gaps at every sampled
+frame with conservative bounds pruning and reports `minGapM`, `worstFrame`,
+separate `surfaceIntersection`, `designedContact`, `clearanceViolation`,
+`penetration` (AABB-overlap candidate only) and `containmentCaveat` findings,
+plus measured/unmeasured frame counts. Nonnegative finite request-level
+`tolerance`/`clearance` defaults may be overridden per pair; unknown ids,
+groups, self/duplicate pairs and invalid values reject. The query is bounded at
+16 targets, 16 pairs, 256 poses, 250000 vertex samples, 250000 shared
+triangle-pair surface checks and 12288 result-row bytes: `status: "partial"`,
+`measured: false`, `truncation.reason` (`pose-budget`, `vertex-budget`,
+`work-budget`, `result-budget`, `no-surface` or `cancelled`),
+`unmeasuredFrames` and/or `unmeasuredTargetIds`/`unmeasuredPairIds` report
+exactly what was not measured, so a partial measurement never implies the
+remainder passed. `sampling` makes the finite integer-frame, no-between-sample
+and no-volume-containment limits explicit; a nested solid can show a positive
+surface gap and still be contained. Stale revision/generation or project
+replacement during sampling rejects `stale-revision`. Finite sampled evidence
+never proves between-sample motion or continuous collision absence, and a
+collision at an off-key frame is only seen when that frame is sampled. Invalid
+ranges, unknown ids and singular references reject; reads are committed and
 read-only, leaving revision, selection, playhead, history and dirty state
 unchanged. See [live-editor-api.md](./live-editor-api.md#motion-analysis).
 

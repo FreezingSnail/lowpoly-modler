@@ -1102,6 +1102,7 @@ describe('MCP scene tool schema', () => {
     expect(typeof motionAnalysisQuery.description).toBe('string')
     expect(String(motionAnalysisQuery.description)).toContain('reference')
     expect(String(motionAnalysisQuery.description)).toContain('partial')
+    expect(String(motionAnalysisQuery.description)).toContain('clearance')
     expect(object(object(motionAnalysisQuery.properties).kind).const).toBe(
       'motion-analysis',
     )
@@ -1114,8 +1115,47 @@ describe('MCP scene tool schema', () => {
       maxItems: 16,
     })
     expect(
-      object(object(object(motionProperties.targetIds).items)).$ref,
+      object(object(motionProperties.targetIds).items).$ref,
     ).toBe('#/$defs/referenceId')
+    const pairsSchema = object(motionProperties.pairs)
+    expect(pairsSchema).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 16,
+    })
+    const pairItem = object(object(pairsSchema.items))
+    expect(pairItem.additionalProperties).toBe(false)
+    expect(pairItem.required).toEqual(['partIds'])
+    const pairProperties = object(pairItem.properties)
+    expect(Object.keys(pairProperties)).toEqual([
+      'partIds',
+      'tolerance',
+      'clearance',
+    ])
+    expect(object(pairProperties.partIds)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 2,
+    })
+    expect(object(object(pairProperties.partIds).items).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(pairProperties.tolerance)).toMatchObject({
+      type: 'number',
+      minimum: 0,
+    })
+    expect(object(pairProperties.clearance)).toMatchObject({
+      type: 'number',
+      minimum: 0,
+    })
+    expect(object(motionProperties.tolerance)).toMatchObject({
+      type: 'number',
+      minimum: 0,
+    })
+    expect(object(motionProperties.clearance)).toMatchObject({
+      type: 'number',
+      minimum: 0,
+    })
     const frameRange = object(motionProperties.frameRange)
     expect(frameRange.required).toEqual(['start', 'end', 'step'])
     expect(frameRange.additionalProperties).toBe(false)
@@ -1145,6 +1185,9 @@ describe('MCP scene tool schema', () => {
       'targetIds',
       'relativeTo',
       'frameRange',
+      'pairs',
+      'tolerance',
+      'clearance',
     ])
     expect(motionProperties).not.toHaveProperty('cursor')
     expect(inspect.description).toContain('motion-analysis')

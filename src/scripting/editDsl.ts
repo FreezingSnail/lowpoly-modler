@@ -692,8 +692,8 @@ export const MAX_MOTION_ANALYSIS_TARGETS = 16
 export const MAX_MOTION_ANALYSIS_POSES = 256
 
 /**
- * Reserved independent bound for explicit clearance pairs (4m0.3). The
- * 4m0.2 query does not accept pairs yet; `work.pairBudget` reports the cap.
+ * Maximum explicit clearance pairs one `motion-analysis` request may name,
+ * independent of the target-node cap. Each pair measures two stored parts.
  */
 export const MAX_MOTION_ANALYSIS_PAIRS = 16
 
@@ -703,6 +703,15 @@ export const MAX_MOTION_ANALYSIS_PAIRS = 16
  * stops before a pose that would exceed the cap and reports the remainder.
  */
 export const MAX_MOTION_ANALYSIS_VERTEX_SAMPLES = 250_000
+
+/**
+ * Maximum triangle-pair surface checks across one `motion-analysis` request,
+ * shared by every explicit pair and sampled frame. Conservative AABB and
+ * per-triangle bounds prune exact tests but every considered triangle pair
+ * consumes one unit. Exhaustion stops deterministically and reports the
+ * unmeasured remainder.
+ */
+export const MAX_MOTION_ANALYSIS_SURFACE_CHECKS = 250_000
 
 /**
  * Maximum serialized UTF-8 bytes of returned `motion-analysis` target rows.
@@ -5481,15 +5490,34 @@ export interface MotionFrameRange {
 }
 
 /**
- * Bounded animated range query (4m0.2): sample one committed clip over
- * `frameRange` for up to 16 target nodes relative to optional `relativeTo`.
- * Target mesh vertices are transformed into the reference frame per sample;
- * bounds/extrema are reference-frame coordinates while `travelM` and closure
- * distances are world metres. At most 256 poses, 250000 vertex samples and
- * 12288 result row bytes are evaluated per request; pose/vertex/result caps
- * and cancellation return an explicit partial result with unmeasured frames
- * or targets. Read-only: never changes revision, document, selection,
- * playhead or history. Explicit pairs/tolerance are deferred to 4m0.3.
+ * One explicit moving clearance pair (4m0.3): two distinct stored part ids
+ * whose world surfaces are measured at every sampled frame. Optional
+ * `tolerance` and `clearance` override the request-level defaults in world
+ * metres.
+ */
+export interface MotionAnalysisPairSpec {
+  /** Exactly two distinct stored part ids. */
+  partIds: [string, string]
+  /** Nonnegative finite designed-contact tolerance override in metres. */
+  tolerance?: number
+  /** Nonnegative finite required-clearance override in metres. */
+  clearance?: number
+}
+
+/**
+ * Bounded animated range query (4m0.2/4m0.3): sample one committed clip over
+ * `frameRange` for up to 16 target nodes relative to optional `relativeTo`,
+ * and optionally measure up to 16 explicit moving surface pairs. Target mesh
+ * vertices are transformed into the reference frame per sample;
+ * bounds/extrema are reference-frame coordinates while `travelM`, closure
+ * distances and pair gaps are world metres. At most 256 poses, 250000 vertex
+ * samples, 250000 shared triangle-pair surface checks and 12288 result row
+ * bytes are evaluated per request; caps and cancellation return an explicit
+ * partial result with unmeasured frames/targets/pairs. Explicit pairs resolve
+ * stored parts through the editor distance kernel and distinguish designed
+ * contact, clearance violations, surface intersections and AABB penetration
+ * candidates; absence from a contact graph never infers a gap. Read-only:
+ * never changes revision, document, selection, playhead or history.
  */
 export interface MotionAnalysisInspectionQuery {
   kind: 'motion-analysis'
@@ -5501,6 +5529,12 @@ export interface MotionAnalysisInspectionQuery {
   relativeTo?: string
   /** Required integer frame bounds inside the clip and positive integer step. */
   frameRange: MotionFrameRange
+  /** Optional 1-16 explicit stored part pairs measured at every sampled pose. */
+  pairs?: MotionAnalysisPairSpec[]
+  /** Default designed-contact tolerance in world metres (nonnegative finite, default 0). */
+  tolerance?: number
+  /** Default required clearance in world metres (nonnegative finite, default 0). */
+  clearance?: number
 }
 
 /**
@@ -7496,8 +7530,14 @@ export interface MotionTargetRow {
 
 /** Why a motion-analysis result is partial. */
 export interface MotionAnalysisTruncation {
-  reason: 'pose-budget' | 'vertex-budget' | 'result-budget' | 'cancelled'
-  /** Applicable cap value, omitted for cancellation. */
+  reason:
+    | 'pose-budget'
+    | 'vertex-budget'
+    | 'work-budget'
+    | 'result-budget'
+    | 'no-surface'
+    | 'cancelled'
+  /** Applicable cap value, omitted for cancellation/no-surface. */
   budget?: number
 }
 
@@ -7508,6 +7548,77 @@ export interface MotionAnalysisUnmeasuredFrames {
   count: number
 }
 
+/** First sampled frame with a surface intersection and its world point. */
+export interface MotionPairIntersectionFinding {
+  frame: number
+  point: Vec3
+}
+
+/** Frame and world gap for an intended designed-contact or clearance finding. */
+export interface MotionPairGapFinding {
+  frame: number
+  gapM: number
+}
+
+/**
+ * AABB overlap least-penetration axis candidate. This is the same candidate
+ * reported by intersections inspection; it is not a mesh-volume penetration
+ * proof and never detects one mesh entirely containing another.
+ */
+export interface MotionPairPenetrationCandidate {
+  frame: number
+  axis: 'x' | 'y' | 'z'
+  depth: number
+  basis: 'aabb-overlap-candidate'
+}
+
+/** Separated findings for the pair's minimum-gap sampled frame. */
+export interface MotionPairWorstFrameFindings {
+  frame: number
+  gapM: number
+  surfaceIntersection: boolean
+  boundsOverlap: boolean
+  penetration: MotionPairPenetrationCandidate | null
+  designedContact: boolean
+  clearanceViolation: boolean
+}
+
+/** Caveat attached when AABB overlap lacks a surface intersection. */
+export type MotionContainmentCaveat =
+  'aabb-overlap-without-surface-intersection-does-not-exclude-containment'
+
+/** One explicit moving-pair clearance result across sampled frames. */
+export interface MotionPairRow {
+  pairId: string
+  partIds: [string, string]
+  /** Resolved designed-contact tolerance in world metres. */
+  toleranceM: number
+  /** Resolved required clearance in world metres. */
+  clearanceM: number
+  /** True only when every requested frame was evaluated with a measured surface gap. */
+  measured: boolean
+  measuredFrameCount: number
+  unmeasuredFrameCount: number
+  /** Frames skipped by conservative bounds because exact work could not change findings. */
+  prunedFrameCount: number
+  /** Minimum exact sampled surface gap in world metres; null when no surface was measured. */
+  minGapM: number | null
+  /** Earliest frame attaining minGapM; null when no surface was measured. */
+  worstFrame: number | null
+  worstFrameFindings: MotionPairWorstFrameFindings | null
+  /** First sampled frame with an exact triangle surface intersection. */
+  surfaceIntersection: MotionPairIntersectionFinding | null
+  /** Minimum-gap intended contact frame, or null when no frame is within tolerance. */
+  designedContact: MotionPairGapFinding | null
+  /** Minimum-gap clearance violation frame, or null when none violates required clearance. */
+  clearanceViolation: MotionPairGapFinding | null
+  /** First sampled AABB-overlap penetration candidate (not a volume proof). */
+  penetration: MotionPairPenetrationCandidate | null
+  /** True when any evaluated frame had overlapping AABBs. */
+  boundsOverlap: boolean
+  containmentCaveat: MotionContainmentCaveat | null
+}
+
 /** Measured and budgeted work counts for one motion-analysis request. */
 export interface MotionAnalysisWork {
   poseBudget: number
@@ -7516,15 +7627,24 @@ export interface MotionAnalysisWork {
   vertexSampleBudget: number
   vertexSamples: number
   resultByteBudget: number
-  /** Serialized UTF-8 bytes of returned target rows, bounded by resultByteBudget. */
+  /** Serialized UTF-8 bytes of returned target and pair rows, bounded by resultByteBudget. */
   resultRowBytes: number
+  /** Maximum explicit pair count (independent from targetCount). */
   pairBudget: number
+  pairCount: number
+  surfaceCheckBudget: number
+  /** Triangle-pair checks performed across all pairs and evaluated frames. */
+  surfaceChecks: number
+  /** Pair-frame measurements that ran the exact distance/intersection kernel. */
+  pairFramesEvaluated: number
+  /** Pair-frames skipped by conservative AABB/bounds pruning. */
+  pairFramesPruned: number
   targetCount: number
-  /** Distinct node world-matrix evaluations (targets, descendants and reference). */
+  /** Distinct node world-matrix evaluations (targets, pairs, descendants and reference). */
   transformEvaluations: number
 }
 
-/** Result of a motion-analysis inspection query (4m0.2). */
+/** Result of a motion-analysis inspection query (4m0.2/4m0.3). */
 export interface MotionAnalysisInspectionResult {
   kind: 'motion-analysis'
   revision: ProjectRevision
@@ -7539,6 +7659,12 @@ export interface MotionAnalysisInspectionResult {
     bounds: 'reference-frame-coordinates'
     distances: 'world-metres'
   }
+  /** Explicit finite-sampling and containment limits of this evidence. */
+  sampling: {
+    integerFramesOnly: true
+    betweenSamplesMeasured: false
+    volumeContainmentMeasured: false
+  }
   status: 'complete' | 'partial'
   measured: boolean
   requestedFrameCount: number
@@ -7551,8 +7677,10 @@ export interface MotionAnalysisInspectionResult {
   targetCount: number
   returnedTargetCount: number
   unmeasuredTargetIds: string[]
-  /** Reserved independent pair-analysis rows; always empty until 4m0.3. */
-  pairs: never[]
+  pairs: MotionPairRow[]
+  pairCount: number
+  returnedPairCount: number
+  unmeasuredPairIds: string[]
   work: MotionAnalysisWork
 }
 
@@ -24424,7 +24552,18 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'motion-analysis': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'clipId', 'targetIds', 'relativeTo', 'frameRange'].includes(field)) {
+        if (
+          ![
+            'kind',
+            'clipId',
+            'targetIds',
+            'relativeTo',
+            'frameRange',
+            'pairs',
+            'tolerance',
+            'clearance',
+          ].includes(field)
+        ) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -24494,6 +24633,143 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           'relativeTo',
           issues,
         )
+      }
+      for (const field of ['tolerance', 'clearance'] as const) {
+        if (!(field in value)) continue
+        const threshold = value[field]
+        if (
+          typeof threshold !== 'number'
+          || !Number.isFinite(threshold)
+          || threshold < 0
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              field,
+              field,
+              `expected a nonnegative finite ${field} in world metres`,
+            ),
+          )
+        }
+      }
+      if ('pairs' in value) {
+        if (!Array.isArray(value.pairs)) {
+          issues.push(
+            inspectionQueryIssue(
+              'pairs',
+              'pairs',
+              'expected an array of 1 to 16 { partIds, tolerance?, clearance? } pair objects',
+            ),
+          )
+        } else if (
+          value.pairs.length < 1
+          || value.pairs.length > MAX_MOTION_ANALYSIS_PAIRS
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'pairs',
+              'pairs',
+              `expected 1 to ${MAX_MOTION_ANALYSIS_PAIRS} distinct explicit pairs`,
+            ),
+          )
+        } else {
+          const seenPairs = new Set<string>()
+          value.pairs.forEach((pair, index) => {
+            const pairPath = `pairs[${index}]`
+            if (!isRecord(pair)) {
+              issues.push(
+                inspectionQueryIssue(
+                  pairPath,
+                  'pairs',
+                  'expected a { partIds, tolerance?, clearance? } pair object',
+                ),
+              )
+              return
+            }
+            for (const field of Object.keys(pair)) {
+              if (!['partIds', 'tolerance', 'clearance'].includes(field)) {
+                issues.push(
+                  inspectionQueryIssue(
+                    `${pairPath}.${field}`,
+                    'pairs',
+                    `unknown pair field "${field}"`,
+                  ),
+                )
+              }
+            }
+            if (!('partIds' in pair)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `${pairPath}.partIds`,
+                  'pairs',
+                  'missing partIds',
+                ),
+              )
+            } else if (
+              !Array.isArray(pair.partIds)
+              || pair.partIds.length !== 2
+            ) {
+              issues.push(
+                inspectionQueryIssue(
+                  `${pairPath}.partIds`,
+                  'pairs',
+                  'expected exactly two stored part ids',
+                ),
+              )
+            } else {
+              pair.partIds.forEach((partId, partIndex) => {
+                validateInspectionReference(
+                  partId,
+                  `${pairPath}.partIds[${partIndex}]`,
+                  'pairs',
+                  issues,
+                )
+              })
+              if (
+                typeof pair.partIds[0] === 'string'
+                && typeof pair.partIds[1] === 'string'
+              ) {
+                if (pair.partIds[0] === pair.partIds[1]) {
+                  issues.push(
+                    inspectionQueryIssue(
+                      `${pairPath}.partIds`,
+                      'pairs',
+                      'pair partIds must name two distinct parts',
+                    ),
+                  )
+                } else {
+                  const key = [pair.partIds[0], pair.partIds[1]].sort().join('\u0000')
+                  if (seenPairs.has(key)) {
+                    issues.push(
+                      inspectionQueryIssue(
+                        `${pairPath}.partIds`,
+                        'pairs',
+                        'duplicate explicit pair',
+                      ),
+                    )
+                  }
+                  seenPairs.add(key)
+                }
+              }
+            }
+            for (const field of ['tolerance', 'clearance'] as const) {
+              if (!(field in pair)) continue
+              const threshold = pair[field]
+              if (
+                typeof threshold !== 'number'
+                || !Number.isFinite(threshold)
+                || threshold < 0
+              ) {
+                issues.push(
+                  inspectionQueryIssue(
+                    `${pairPath}.${field}`,
+                    'pairs',
+                    `expected a nonnegative finite ${field} in world metres`,
+                  ),
+                )
+              }
+            }
+          })
+        }
       }
       if (!('frameRange' in value)) {
         issues.push(
@@ -25807,6 +26083,9 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'targetIds',
     'relativeTo',
     'frameRange',
+    'pairs',
+    'tolerance',
+    'clearance',
   ],
   'asset-check': ['kind', 'rootGroupId', 'limits'],
   materials: ['kind', 'cursor'],
@@ -25837,6 +26116,9 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   'scope',
   'nameFilter',
   'value',
+  'pairs',
+  'tolerance',
+  'clearance',
 ])
 
 /** Sanitized rejection explanation safe to surface to MCP callers. */

@@ -214,6 +214,24 @@ describe('contact graph diagnostic', () => {
     expect(relation(contact(api, { tolerance: 0, nearGap: 0.05 }), 'hub::spoke')!.relation).toBe('near-gap')
   })
 
+  it('measures the exact separated triangle distance inside overlapping bounds', () => {
+    const document = createProject({
+      id: 'p-exact-triangles',
+      name: 'Exact triangles',
+      parts: [
+        triangle('plate-a', [[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
+        triangle('plate-b', [[0.9, 0.9, 0], [1.9, 0.9, 0], [1.9, 1.9, 0]]),
+      ],
+    })
+    const { api } = apiFor(document)
+    const result = contact(api, { nearGap: 0.5 })
+    const pair = relation(result, 'plate-a::plate-b')!
+    expect(pair.boundsOverlap).toBe(true)
+    expect(pair.relation).toBe('clearance')
+    expect(pair.gap).toBeCloseTo(0.8 / Math.SQRT2, 9)
+    expect(pair.complete).toBe(true)
+  })
+
   it('reports overlapping bounds without mesh contact as a deliberate clearance', () => {
     // Disjoint triangles inside a shared AABB corner: A sits under x+y<=1,
     // B starts at (0.9,0.9), so the boxes overlap while the surfaces clear.

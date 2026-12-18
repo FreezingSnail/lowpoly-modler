@@ -24,18 +24,21 @@
  * only for hidden flags; hidden parts still participate in geometry.
  */
 
-import * as THREE from 'three'
-
 import type {
   GroupRecord,
   PartRecord,
   ProjectDocument,
-  Vec3,
 } from './document'
-import { faceNormal, triangulateFace } from './faceGeometry'
 import { isPartHidden, type PartViewState } from './editability'
 import { buildGroupLookup, createPartWorldMatrix, type PoseOverrideMap } from '../scene/sceneMath'
-import { triangleIntersectionPoint, type WorldTriangle } from '../scripting/sceneIntersections'
+import {
+  createSurfaceGeometryNode,
+  measureSurfacePair,
+  surfaceAabbDistanceSq,
+  surfaceAabbsOverlap,
+  type SurfaceCheckBudget,
+  type SurfaceGeometryNode,
+} from './surfaceDistance'
 import type {
   ContactAssemblyRow,
   ContactGraphComponentRow,
@@ -88,55 +91,9 @@ export class ContactGraphError extends Error {
   }
 }
 
-interface Aabb {
-  min: Vec3
-  max: Vec3
-}
-
-interface ContactTriangle {
-  a: THREE.Vector3
-  b: THREE.Vector3
-  c: THREE.Vector3
-}
-
-interface WorldPart {
+interface WorldPart extends SurfaceGeometryNode {
   part: PartRecord
   scopedIndex: number
-  matrix: THREE.Matrix4
-  bounds: Aabb
-  triangles: ContactTriangle[] | null
-}
-
-interface DistancePair {
-  distanceSq: number
-  first: THREE.Vector3
-  second: THREE.Vector3
-}
-
-interface PairMeasurement {
-  distanceSq: number
-  point: THREE.Vector3 | null
-  complete: boolean
-}
-
-interface TriangleBudget {
-  remaining: number
-}
-
-function emptyBounds(): Aabb {
-  return {
-    min: { x: Infinity, y: Infinity, z: Infinity },
-    max: { x: -Infinity, y: -Infinity, z: -Infinity },
-  }
-}
-
-function expandBounds(bounds: Aabb, point: Vec3): void {
-  bounds.min.x = Math.min(bounds.min.x, point.x)
-  bounds.min.y = Math.min(bounds.min.y, point.y)
-  bounds.min.z = Math.min(bounds.min.z, point.z)
-  bounds.max.x = Math.max(bounds.max.x, point.x)
-  bounds.max.y = Math.max(bounds.max.y, point.y)
-  bounds.max.z = Math.max(bounds.max.z, point.z)
 }
 
 function worldPart(
@@ -152,333 +109,10 @@ function worldPart(
     poseOverrides,
     groupsById,
   )
-  const bounds = emptyBounds()
-  for (const vertex of part.mesh.vertices) {
-    const point = new THREE.Vector3(
-      vertex.position.x,
-      vertex.position.y,
-      vertex.position.z,
-    ).applyMatrix4(matrix)
-    expandBounds(bounds, { x: point.x, y: point.y, z: point.z })
-  }
-  return { part, scopedIndex, matrix, bounds, triangles: null }
-}
-
-function trianglesFor(node: WorldPart): ContactTriangle[] {
-  if (node.triangles !== null) {
-    return node.triangles
-  }
-  const positionsById = new Map(
-    node.part.mesh.vertices.map(
-      (vertex) => [vertex.id, vertex.position] as const,
-    ),
-  )
-  const triangles: ContactTriangle[] = []
-  for (const face of node.part.mesh.faces) {
-    const corners: Vec3[] = []
-    let complete = true
-    for (const vertexId of face.vertexIds) {
-      const position = positionsById.get(vertexId)
-      if (position === undefined) {
-        complete = false
-        break
-      }
-      corners.push(position)
-    }
-    if (!complete || corners.length < 3) {
-      continue
-    }
-    const normal = faceNormal(corners, 1e-12)
-    if (normal === null) {
-      continue
-    }
-    for (const indices of triangulateFace(corners, normal)) {
-      const points = indices.map((index) => {
-        const position = corners[index]
-        return new THREE.Vector3(
-          position.x,
-          position.y,
-          position.z,
-        ).applyMatrix4(node.matrix)
-      })
-      triangles.push({ a: points[0], b: points[1], c: points[2] })
-    }
-  }
-  node.triangles = triangles
-  return triangles
-}
-
-function triangleBounds(triangle: ContactTriangle): Aabb {
   return {
-    min: {
-      x: Math.min(triangle.a.x, triangle.b.x, triangle.c.x),
-      y: Math.min(triangle.a.y, triangle.b.y, triangle.c.y),
-      z: Math.min(triangle.a.z, triangle.b.z, triangle.c.z),
-    },
-    max: {
-      x: Math.max(triangle.a.x, triangle.b.x, triangle.c.x),
-      y: Math.max(triangle.a.y, triangle.b.y, triangle.c.y),
-      z: Math.max(triangle.a.z, triangle.b.z, triangle.c.z),
-    },
-  }
-}
-
-function aabbDistanceSq(first: Aabb, second: Aabb): number {
-  const dx = Math.max(
-    0,
-    first.min.x - second.max.x,
-    second.min.x - first.max.x,
-  )
-  const dy = Math.max(
-    0,
-    first.min.y - second.max.y,
-    second.min.y - first.max.y,
-  )
-  const dz = Math.max(
-    0,
-    first.min.z - second.max.z,
-    second.min.z - first.max.z,
-  )
-  return dx * dx + dy * dy + dz * dz
-}
-
-function aabbsOverlap(first: Aabb, second: Aabb): boolean {
-  return (
-    first.max.x >= second.min.x - CONTACT_EPS
-    && second.max.x >= first.min.x - CONTACT_EPS
-    && first.max.y >= second.min.y - CONTACT_EPS
-    && second.max.y >= first.min.y - CONTACT_EPS
-    && first.max.z >= second.min.z - CONTACT_EPS
-    && second.max.z >= first.min.z - CONTACT_EPS
-  )
-}
-
-/** Closest point on a triangle to `point` (Real-Time Collision Detection). */
-function closestPointOnTriangle(
-  point: THREE.Vector3,
-  a: THREE.Vector3,
-  b: THREE.Vector3,
-  c: THREE.Vector3,
-): THREE.Vector3 {
-  const ab = new THREE.Vector3().subVectors(b, a)
-  const ac = new THREE.Vector3().subVectors(c, a)
-  const ap = new THREE.Vector3().subVectors(point, a)
-  const d1 = ab.dot(ap)
-  const d2 = ac.dot(ap)
-  if (d1 <= 0 && d2 <= 0) {
-    return a.clone()
-  }
-
-  const bp = new THREE.Vector3().subVectors(point, b)
-  const d3 = ab.dot(bp)
-  const d4 = ac.dot(bp)
-  if (d3 >= 0 && d4 <= d3) {
-    return b.clone()
-  }
-
-  const vc = d1 * d4 - d3 * d2
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-    const v = d1 / (d1 - d3)
-    return a.clone().addScaledVector(ab, v)
-  }
-
-  const cp = new THREE.Vector3().subVectors(point, c)
-  const d5 = ab.dot(cp)
-  const d6 = ac.dot(cp)
-  if (d6 >= 0 && d5 <= d6) {
-    return c.clone()
-  }
-
-  const vb = d5 * d2 - d1 * d6
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-    const w = d2 / (d2 - d6)
-    return a.clone().addScaledVector(ac, w)
-  }
-
-  const va = d3 * d6 - d5 * d4
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-    const w = (d4 - d3) / (d4 - d3 + (d5 - d6))
-    return b.clone().addScaledVector(new THREE.Vector3().subVectors(c, b), w)
-  }
-
-  const denominator = 1 / (va + vb + vc)
-  const v = vb * denominator
-  const w = vc * denominator
-  return a.clone().addScaledVector(ab, v).addScaledVector(ac, w)
-}
-
-/** Closest points between two segments (degenerate segments included). */
-function closestPointsBetweenSegments(
-  p1: THREE.Vector3,
-  q1: THREE.Vector3,
-  p2: THREE.Vector3,
-  q2: THREE.Vector3,
-): DistancePair {
-  const d1 = new THREE.Vector3().subVectors(q1, p1)
-  const d2 = new THREE.Vector3().subVectors(q2, p2)
-  const r = new THREE.Vector3().subVectors(p1, p2)
-  const a = d1.dot(d1)
-  const e = d2.dot(d2)
-  const f = d2.dot(r)
-
-  let s: number
-  let t: number
-  if (a <= CONTACT_EPS && e <= CONTACT_EPS) {
-    s = 0
-    t = 0
-  } else if (a <= CONTACT_EPS) {
-    s = 0
-    t = THREE.MathUtils.clamp(f / e, 0, 1)
-  } else {
-    const c = d1.dot(r)
-    if (e <= CONTACT_EPS) {
-      t = 0
-      s = THREE.MathUtils.clamp(-c / a, 0, 1)
-    } else {
-      const b = d1.dot(d2)
-      const denominator = a * e - b * b
-      s = denominator !== 0
-        ? THREE.MathUtils.clamp((b * f - c * e) / denominator, 0, 1)
-        : 0
-      t = (b * s + f) / e
-      if (t < 0) {
-        t = 0
-        s = THREE.MathUtils.clamp(-c / a, 0, 1)
-      } else if (t > 1) {
-        t = 1
-        s = THREE.MathUtils.clamp((b - c) / a, 0, 1)
-      }
-    }
-  }
-
-  const first = p1.clone().addScaledVector(d1, s)
-  const second = p2.clone().addScaledVector(d2, t)
-  return {
-    distanceSq: first.distanceToSquared(second),
-    first,
-    second,
-  }
-}
-
-function pointTrianglePair(
-  point: THREE.Vector3,
-  triangle: ContactTriangle,
-): DistancePair {
-  const closest = closestPointOnTriangle(
-    point,
-    triangle.a,
-    triangle.b,
-    triangle.c,
-  )
-  return {
-    distanceSq: point.distanceToSquared(closest),
-    first: point,
-    second: closest,
-  }
-}
-
-function triangleEdges(
-  triangle: ContactTriangle,
-): Array<[THREE.Vector3, THREE.Vector3]> {
-  return [
-    [triangle.a, triangle.b],
-    [triangle.b, triangle.c],
-    [triangle.c, triangle.a],
-  ]
-}
-
-/** Minimum distance between two disjoint triangles and its closest points. */
-function closestTrianglePair(
-  first: ContactTriangle,
-  second: ContactTriangle,
-): DistancePair {
-  let best: DistancePair = {
-    distanceSq: Infinity,
-    first: first.a.clone(),
-    second: second.a.clone(),
-  }
-  const consider = (candidate: DistancePair): void => {
-    if (candidate.distanceSq < best.distanceSq) {
-      best = candidate
-    }
-  }
-
-  consider(pointTrianglePair(first.a, second))
-  consider(pointTrianglePair(first.b, second))
-  consider(pointTrianglePair(first.c, second))
-  consider(pointTrianglePair(second.a, first))
-  consider(pointTrianglePair(second.b, first))
-  consider(pointTrianglePair(second.c, first))
-
-  for (const [firstStart, firstEnd] of triangleEdges(first)) {
-    for (const [secondStart, secondEnd] of triangleEdges(second)) {
-      consider(
-        closestPointsBetweenSegments(
-          firstStart,
-          firstEnd,
-          secondStart,
-          secondEnd,
-        ),
-      )
-      if (best.distanceSq <= CONTACT_EPS * CONTACT_EPS) {
-        return best
-      }
-    }
-  }
-  return best
-}
-
-function measurePair(
-  first: WorldPart,
-  second: WorldPart,
-  budget: TriangleBudget,
-): PairMeasurement {
-  let bestDistanceSq = Infinity
-  let bestPoint: THREE.Vector3 | null = null
-  let complete = true
-
-  const firstTriangles = trianglesFor(first)
-  const secondTriangles = trianglesFor(second)
-  const secondBounds = secondTriangles.map(triangleBounds)
-
-  outer: for (const firstTriangle of firstTriangles) {
-    const firstTriangleBounds = triangleBounds(firstTriangle)
-    for (let index = 0; index < secondTriangles.length; index += 1) {
-      if (budget.remaining <= 0) {
-        complete = false
-        break outer
-      }
-      budget.remaining -= 1
-      const secondTriangle = secondTriangles[index]
-      if (
-        aabbDistanceSq(firstTriangleBounds, secondBounds[index]) >= bestDistanceSq
-      ) {
-        continue
-      }
-      const hit = triangleIntersectionPoint(
-        firstTriangle as WorldTriangle,
-        secondTriangle as WorldTriangle,
-      )
-      if (hit !== null) {
-        return { distanceSq: 0, point: hit, complete: true }
-      }
-      const closest = closestTrianglePair(firstTriangle, secondTriangle)
-      if (closest.distanceSq < bestDistanceSq) {
-        bestDistanceSq = closest.distanceSq
-        bestPoint = new THREE.Vector3()
-          .addVectors(closest.first, closest.second)
-          .multiplyScalar(0.5)
-        if (bestDistanceSq <= CONTACT_EPS * CONTACT_EPS) {
-          break outer
-        }
-      }
-    }
-  }
-
-  return {
-    distanceSq: bestDistanceSq,
-    point: bestPoint,
-    complete,
+    ...createSurfaceGeometryNode(part.mesh, matrix),
+    part,
+    scopedIndex,
   }
 }
 
@@ -731,7 +365,7 @@ export function inspectContactGraph(
   let pairChecksPerformed = 0
   let triangleChecksPerformed = 0
   let pairBudgetHit = false
-  const budget: TriangleBudget = {
+  const budget: SurfaceCheckBudget = {
     remaining: MAX_CONTACT_GRAPH_TRIANGLE_CHECKS,
   }
 
@@ -749,7 +383,7 @@ export function inspectContactGraph(
       const first = worlds[firstIndex]
       const second = worlds[secondIndex]
       if (
-        aabbDistanceSq(first.bounds, second.bounds)
+        surfaceAabbDistanceSq(first.bounds, second.bounds)
         > (nearGap + CONTACT_EPS) * (nearGap + CONTACT_EPS)
       ) {
         continue
@@ -757,7 +391,7 @@ export function inspectContactGraph(
 
       triangleChecksPerformed += 0
       const before = budget.remaining
-      const measured = measurePair(first, second, budget)
+      const measured = measureSurfacePair(first, second, budget)
       triangleChecksPerformed += before - budget.remaining
       if (measured.distanceSq === Infinity) {
         continue
@@ -769,7 +403,7 @@ export function inspectContactGraph(
         pairId: `${first.part.id}::${second.part.id}`,
         partIds: [first.part.id, second.part.id],
         relation,
-        boundsOverlap: aabbsOverlap(first.bounds, second.bounds),
+        boundsOverlap: surfaceAabbsOverlap(first.bounds, second.bounds),
         gap,
         contactPoint: measured.point === null
           ? null

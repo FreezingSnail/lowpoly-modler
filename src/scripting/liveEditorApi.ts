@@ -59,7 +59,13 @@ import type {
   SpatialRowsInspectionResult,
   SpatialBoundsBox,
   MotionAnalysisInspectionResult,
+  MotionAnalysisPairSpec,
   MotionEndpointClosure,
+  MotionPairGapFinding,
+  MotionPairIntersectionFinding,
+  MotionPairPenetrationCandidate,
+  MotionPairRow,
+  MotionPairWorstFrameFindings,
   MotionTargetExtrema,
   MotionTargetRow,
   FaceRef,
@@ -145,6 +151,7 @@ import {
   MAX_MOTION_ANALYSIS_PAIRS,
   MAX_MOTION_ANALYSIS_POSES,
   MAX_MOTION_ANALYSIS_RESULT_BYTES,
+  MAX_MOTION_ANALYSIS_SURFACE_CHECKS,
   MAX_MOTION_ANALYSIS_VERTEX_SAMPLES,
   MAX_INSPECTION_PAGE_ROWS,
   MAX_PARTS_FACES_PAGE_BYTES,
@@ -645,11 +652,19 @@ import {
   type SceneExportOptions,
   type SceneExportResult,
 } from './sceneExport'
-import { inspectIntersections } from './sceneIntersections'
+import { boundsOverlap, inspectIntersections, penetration } from './sceneIntersections'
 import {
   ContactGraphError,
   inspectContactGraph,
 } from '../editor/contactGraph'
+import {
+  createSurfaceGeometryNode,
+  measureSurfacePair,
+  SURFACE_DISTANCE_EPS,
+  surfaceAabbDistanceSq,
+  type SurfaceCheckBudget,
+  type SurfaceGeometryNode,
+} from '../editor/surfaceDistance'
 import { decodeProjectArchive } from '../storage/projectArchive'
 import {
   decodeProjectArchiveAsync,
@@ -3889,6 +3904,152 @@ function motionClosure(
   }
 }
 
+interface MotionPairDescriptor {
+  pairId: string
+  partIds: [string, string]
+  firstPart: PartRecord
+  secondPart: PartRecord
+  toleranceM: number
+  clearanceM: number
+}
+
+interface MotionPairAccumulator {
+  descriptor: MotionPairDescriptor
+  measuredFrameCount: number
+  prunedFrameCount: number
+  bestDistanceSq: number
+  bestGapM: number | null
+  bestFrame: number | null
+  worstFrameFindings: MotionPairWorstFrameFindings | null
+  surfaceIntersection: MotionPairIntersectionFinding | null
+  designedContact: MotionPairGapFinding | null
+  clearanceViolation: MotionPairGapFinding | null
+  penetration: MotionPairPenetrationCandidate | null
+  boundsOverlap: boolean
+}
+
+function clonePairGapFinding(
+  finding: MotionPairGapFinding | null,
+): MotionPairGapFinding | null {
+  return finding === null ? null : { frame: finding.frame, gapM: finding.gapM }
+}
+
+function clonePairPenetrationCandidate(
+  candidate: MotionPairPenetrationCandidate | null,
+): MotionPairPenetrationCandidate | null {
+  return candidate === null ? null : { ...candidate }
+}
+
+function cloneMotionPairAccumulator(
+  accumulator: MotionPairAccumulator,
+): MotionPairAccumulator {
+  return {
+    descriptor: accumulator.descriptor,
+    measuredFrameCount: accumulator.measuredFrameCount,
+    prunedFrameCount: accumulator.prunedFrameCount,
+    bestDistanceSq: accumulator.bestDistanceSq,
+    bestGapM: accumulator.bestGapM,
+    bestFrame: accumulator.bestFrame,
+    worstFrameFindings: accumulator.worstFrameFindings === null
+      ? null
+      : {
+          ...accumulator.worstFrameFindings,
+          penetration: clonePairPenetrationCandidate(
+            accumulator.worstFrameFindings.penetration,
+          ),
+        },
+    surfaceIntersection: accumulator.surfaceIntersection === null
+      ? null
+      : {
+          frame: accumulator.surfaceIntersection.frame,
+          point: { ...accumulator.surfaceIntersection.point },
+        },
+    designedContact: clonePairGapFinding(accumulator.designedContact),
+    clearanceViolation: clonePairGapFinding(accumulator.clearanceViolation),
+    penetration: clonePairPenetrationCandidate(accumulator.penetration),
+    boundsOverlap: accumulator.boundsOverlap,
+  }
+}
+
+function motionThreshold(
+  value: number | undefined,
+  label: string,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    failInspection(
+      'invalid-arguments',
+      `${label} must be a nonnegative finite number of world metres`,
+    )
+  }
+  return value
+}
+
+function resolveMotionPairDescriptors(
+  document: ProjectDocument,
+  query: Extract<SceneInspectionQuery, { kind: 'motion-analysis' }>,
+): MotionPairDescriptor[] {
+  const defaultTolerance = query.tolerance === undefined
+    ? 0
+    : motionThreshold(query.tolerance, 'tolerance')
+  const defaultClearance = query.clearance === undefined
+    ? 0
+    : motionThreshold(query.clearance, 'clearance')
+  const specs: MotionAnalysisPairSpec[] = query.pairs ?? []
+  if (specs.length > MAX_MOTION_ANALYSIS_PAIRS) {
+    failInspection(
+      'invalid-arguments',
+      `motion-analysis accepts at most ${MAX_MOTION_ANALYSIS_PAIRS} explicit pairs`,
+    )
+  }
+  const descriptors: MotionPairDescriptor[] = []
+  const seen = new Set<string>()
+  for (const spec of specs) {
+    if (spec.partIds.length !== 2 || spec.partIds[0] === spec.partIds[1]) {
+      failInspection(
+        'invalid-arguments',
+        'motion-analysis pair partIds must name two distinct stored parts',
+      )
+    }
+    const firstNode = resolveSpatialNode(document, spec.partIds[0])
+    const secondNode = resolveSpatialNode(document, spec.partIds[1])
+    if (!('mesh' in firstNode) || !('mesh' in secondNode)) {
+      failInspection(
+        'invalid-arguments',
+        'motion-analysis pair ids must name stored parts, not groups',
+      )
+    }
+    const firstPart = firstNode as PartRecord
+    const secondPart = secondNode as PartRecord
+    const key = [firstPart.id, secondPart.id].sort().join('\u0000')
+    if (seen.has(key)) {
+      failInspection(
+        'invalid-arguments',
+        `motion-analysis pair ${firstPart.id}::${secondPart.id} is duplicated`,
+      )
+    }
+    seen.add(key)
+    descriptors.push({
+      pairId: `${firstPart.id}::${secondPart.id}`,
+      partIds: [firstPart.id, secondPart.id],
+      firstPart,
+      secondPart,
+      toleranceM: spec.tolerance === undefined
+        ? defaultTolerance
+        : motionThreshold(
+            spec.tolerance,
+            `pairs[${descriptors.length}].tolerance`,
+          ),
+      clearanceM: spec.clearance === undefined
+        ? defaultClearance
+        : motionThreshold(
+            spec.clearance,
+            `pairs[${descriptors.length}].clearance`,
+          ),
+    })
+  }
+  return descriptors
+}
+
 /**
  * Bounded ranged motion analysis (4m0.2). Samples one committed clip over an
  * explicit integer frame range with resolved animation tracks evaluated once
@@ -3900,12 +4061,32 @@ function motionClosure(
  * with unmeasured frames/targets. Read-only: never touches session output.
  */
 function inspectMotionAnalysis(
+  session: EditorSession,
   document: ProjectDocument,
   revision: number,
   query: Extract<SceneInspectionQuery, { kind: 'motion-analysis' }>,
   execution: LiveEditorExecutionContext | undefined,
   now: () => number,
+  getProjectGeneration?: () => number,
 ): MotionAnalysisInspectionResult {
+  const capturedSessionGeneration = session.generation
+  const capturedProjectGeneration = getProjectGeneration?.()
+  const stale = (): boolean => {
+    if (
+      session.revision !== revision
+      || session.committedDocument !== document
+      || session.generation !== capturedSessionGeneration
+    ) {
+      return true
+    }
+    if (
+      capturedProjectGeneration !== undefined
+      && getProjectGeneration?.() !== capturedProjectGeneration
+    ) {
+      return true
+    }
+    return false
+  }
   const clip = resolveSpatialClip(document, query.clipId)
   const range = query.frameRange
   if (
@@ -3934,6 +4115,7 @@ function inspectMotionAnalysis(
   const relativeNode = query.relativeTo === undefined
     ? undefined
     : resolveSpatialNode(document, query.relativeTo)
+  const pairDescriptors = resolveMotionPairDescriptors(document, query)
   const targetDescriptors: MotionTargetDescriptor[] = query.targetIds.map((targetId) => {
     const node = resolveSpatialNode(document, targetId)
     const nodeKind: 'part' | 'group' = 'mesh' in node ? 'part' : 'group'
@@ -3983,12 +4165,31 @@ function inspectMotionAnalysis(
     lastBoundsMax: null,
     travelM: 0,
   }))
+  let pairAccumulators: MotionPairAccumulator[] = pairDescriptors.map((descriptor) => ({
+    descriptor,
+    measuredFrameCount: 0,
+    prunedFrameCount: 0,
+    bestDistanceSq: Infinity,
+    bestGapM: null,
+    bestFrame: null,
+    worstFrameFindings: null,
+    surfaceIntersection: null,
+    designedContact: null,
+    clearanceViolation: null,
+    penetration: null,
+    boundsOverlap: false,
+  }))
 
   const evaluatedFrames: number[] = []
   let truncation: MotionAnalysisInspectionResult['truncation'] = null
   let vertexSamples = 0
   let transformEvaluations = 0
+  let pairFramesEvaluated = 0
+  let pairFramesPruned = 0
   let lastReferenceWorld: THREE.Matrix4 | null = null
+  const pairBudget: SurfaceCheckBudget = {
+    remaining: MAX_MOTION_ANALYSIS_SURFACE_CHECKS,
+  }
   const cancelled = (): boolean => {
     if (execution === undefined) return false
     if (execution.signal?.aborted === true) return true
@@ -3998,6 +4199,12 @@ function inspectMotionAnalysis(
   }
 
   for (let index = 0; index < requestedFrameCount; index += 1) {
+    if (stale()) {
+      failInspection(
+        'stale-revision',
+        'motion-analysis project revision, document or generation changed during sampling',
+      )
+    }
     if (cancelled()) {
       truncation = { reason: 'cancelled' }
       break
@@ -4056,6 +4263,186 @@ function inspectMotionAnalysis(
       ? new THREE.Matrix4()
       : referenceWorld.clone().invert()
     lastReferenceWorld = referenceWorld.clone()
+
+    if (pairAccumulators.length > 0) {
+      const framePairAccumulators = pairAccumulators.map(cloneMotionPairAccumulator)
+      const framePartGeometry = new Map<string, SurfaceGeometryNode>()
+      const pairGeometryFor = (part: PartRecord): SurfaceGeometryNode => {
+        const cached = framePartGeometry.get(part.id)
+        if (cached !== undefined) {
+          return cached
+        }
+        const geometry = createSurfaceGeometryNode(
+          part.mesh,
+          worldMatrixFor(part),
+        )
+        framePartGeometry.set(part.id, geometry)
+        return geometry
+      }
+      let framePairFramesEvaluated = 0
+      let framePairFramesPruned = 0
+      let pairBudgetFailed = false
+      for (
+        let pairIndex = 0;
+        pairIndex < framePairAccumulators.length;
+        pairIndex += 1
+      ) {
+        const pairAccumulator = framePairAccumulators[pairIndex]
+        const pairDescriptor = pairAccumulator.descriptor
+        const firstGeometry = pairGeometryFor(pairDescriptor.firstPart)
+        const secondGeometry = pairGeometryFor(pairDescriptor.secondPart)
+        const boundsDistanceSq = surfaceAabbDistanceSq(
+          firstGeometry.bounds,
+          secondGeometry.bounds,
+        )
+        const aabbsOverlap = boundsOverlap(
+          firstGeometry.bounds,
+          secondGeometry.bounds,
+        )
+        if (aabbsOverlap) {
+          pairAccumulator.boundsOverlap = true
+          if (pairAccumulator.penetration === null) {
+            const candidate = penetration(
+              firstGeometry.bounds,
+              secondGeometry.bounds,
+            )
+            pairAccumulator.penetration = {
+              frame,
+              axis: candidate.axis,
+              depth: candidate.depth,
+              basis: 'aabb-overlap-candidate',
+            }
+          }
+        }
+        const contactLimit =
+          pairDescriptor.toleranceM + SURFACE_DISTANCE_EPS
+        const contactLimitSq = contactLimit * contactLimit
+        const clearanceLimitSq = pairDescriptor.clearanceM > contactLimit
+          ? pairDescriptor.clearanceM * pairDescriptor.clearanceM
+          : 0
+        const thresholdSq = Math.max(
+          pairAccumulator.designedContact === null ? contactLimitSq : 0,
+          pairAccumulator.clearanceViolation === null ? clearanceLimitSq : 0,
+        )
+        let searchBoundSq =
+          pairAccumulator.bestFrame === null
+            ? Infinity
+            : pairAccumulator.bestDistanceSq
+        let needsExact = pairAccumulator.bestFrame === null
+        if (
+          pairAccumulator.bestFrame !== null
+          && boundsDistanceSq < pairAccumulator.bestDistanceSq
+        ) {
+          needsExact = true
+        }
+        if (thresholdSq > 0 && boundsDistanceSq < thresholdSq) {
+          needsExact = true
+          searchBoundSq = Math.max(searchBoundSq, thresholdSq)
+        }
+        if (pairAccumulator.surfaceIntersection === null && aabbsOverlap) {
+          needsExact = true
+        }
+        if (!needsExact) {
+          pairAccumulator.measuredFrameCount += 1
+          pairAccumulator.prunedFrameCount += 1
+          framePairFramesPruned += 1
+          continue
+        }
+        const measurement = measureSurfacePair(
+          firstGeometry,
+          secondGeometry,
+          pairBudget,
+          {
+            initialBestSq: searchBoundSq,
+            detectIntersection: pairAccumulator.surfaceIntersection === null,
+          },
+        )
+        if (!measurement.complete) {
+          pairBudgetFailed = true
+          break
+        }
+        pairAccumulator.measuredFrameCount += 1
+        framePairFramesEvaluated += 1
+        const hasIntersection = measurement.intersectionPoint !== null
+        if (
+          !hasIntersection
+          && (!measurement.improved || !Number.isFinite(measurement.distanceSq))
+        ) {
+          continue
+        }
+        const gapM = hasIntersection
+          ? 0
+          : Math.sqrt(Math.max(0, measurement.distanceSq))
+        const distanceSqForGap = hasIntersection ? 0 : measurement.distanceSq
+        const designedContact =
+          !hasIntersection
+          && gapM <= pairDescriptor.toleranceM + SURFACE_DISTANCE_EPS
+        const clearanceViolation =
+          !hasIntersection
+          && !designedContact
+          && pairDescriptor.clearanceM > contactLimit
+          && gapM < pairDescriptor.clearanceM - SURFACE_DISTANCE_EPS
+        const penetrationForFrame = aabbsOverlap
+          ? {
+              frame,
+              ...penetration(firstGeometry.bounds, secondGeometry.bounds),
+              basis: 'aabb-overlap-candidate' as const,
+            }
+          : null
+        if (hasIntersection && pairAccumulator.surfaceIntersection === null) {
+          const hit = measurement.intersectionPoint!
+          pairAccumulator.surfaceIntersection = {
+            frame,
+            point: { x: hit.x, y: hit.y, z: hit.z },
+          }
+        }
+        if (
+          designedContact
+          && (
+            pairAccumulator.designedContact === null
+            || gapM < pairAccumulator.designedContact.gapM
+          )
+        ) {
+          pairAccumulator.designedContact = { frame, gapM }
+        }
+        if (
+          clearanceViolation
+          && (
+            pairAccumulator.clearanceViolation === null
+            || gapM < pairAccumulator.clearanceViolation.gapM
+          )
+        ) {
+          pairAccumulator.clearanceViolation = { frame, gapM }
+        }
+        if (
+          pairAccumulator.bestGapM === null
+          || distanceSqForGap < pairAccumulator.bestDistanceSq
+        ) {
+          pairAccumulator.bestDistanceSq = distanceSqForGap
+          pairAccumulator.bestGapM = gapM
+          pairAccumulator.bestFrame = frame
+          pairAccumulator.worstFrameFindings = {
+            frame,
+            gapM,
+            surfaceIntersection: hasIntersection,
+            boundsOverlap: aabbsOverlap,
+            penetration: penetrationForFrame,
+            designedContact,
+            clearanceViolation,
+          }
+        }
+      }
+      if (pairBudgetFailed) {
+        truncation = {
+          reason: 'work-budget',
+          budget: MAX_MOTION_ANALYSIS_SURFACE_CHECKS,
+        }
+        break
+      }
+      pairAccumulators = framePairAccumulators
+      pairFramesEvaluated += framePairFramesEvaluated
+      pairFramesPruned += framePairFramesPruned
+    }
 
     for (const accumulator of accumulators) {
       const { descriptor } = accumulator
@@ -4136,6 +4523,12 @@ function inspectMotionAnalysis(
     }
     evaluatedFrames.push(frame)
   }
+  if (stale()) {
+    failInspection(
+      'stale-revision',
+      'motion-analysis project revision, document or generation changed during sampling',
+    )
+  }
 
   const evaluatedFrameCount = evaluatedFrames.length
   const totalBytes = new TextEncoder()
@@ -4200,12 +4593,84 @@ function inspectMotionAnalysis(
       budget: MAX_MOTION_ANALYSIS_RESULT_BYTES,
     }
   }
+  const pairRows: MotionPairRow[] = []
+  const returnedPairIds = new Set<string>()
+  for (const accumulator of pairAccumulators) {
+    const descriptor = accumulator.descriptor
+    const row: MotionPairRow = {
+      pairId: descriptor.pairId,
+      partIds: [descriptor.partIds[0], descriptor.partIds[1]],
+      toleranceM: descriptor.toleranceM,
+      clearanceM: descriptor.clearanceM,
+      measured:
+        accumulator.measuredFrameCount === requestedFrameCount
+        && accumulator.bestGapM !== null,
+      measuredFrameCount: accumulator.measuredFrameCount,
+      unmeasuredFrameCount:
+        requestedFrameCount - accumulator.measuredFrameCount,
+      prunedFrameCount: accumulator.prunedFrameCount,
+      minGapM: accumulator.bestGapM,
+      worstFrame: accumulator.bestFrame,
+      worstFrameFindings: accumulator.worstFrameFindings === null
+        ? null
+        : {
+            ...accumulator.worstFrameFindings,
+            penetration: clonePairPenetrationCandidate(
+              accumulator.worstFrameFindings.penetration,
+            ),
+          },
+      surfaceIntersection: accumulator.surfaceIntersection === null
+        ? null
+        : {
+            frame: accumulator.surfaceIntersection.frame,
+            point: { ...accumulator.surfaceIntersection.point },
+          },
+      designedContact: clonePairGapFinding(accumulator.designedContact),
+      clearanceViolation: clonePairGapFinding(accumulator.clearanceViolation),
+      penetration: clonePairPenetrationCandidate(accumulator.penetration),
+      boundsOverlap: accumulator.boundsOverlap,
+      containmentCaveat: accumulator.boundsOverlap
+        && accumulator.surfaceIntersection === null
+        ? 'aabb-overlap-without-surface-intersection-does-not-exclude-containment'
+        : null,
+    }
+    const rowBytes = totalBytes.encode(JSON.stringify(row)).length
+    if (
+      (targetRows.length > 0 || pairRows.length > 0)
+      && resultRowBytes + rowBytes > MAX_MOTION_ANALYSIS_RESULT_BYTES
+    ) {
+      break
+    }
+    pairRows.push(row)
+    returnedPairIds.add(descriptor.pairId)
+    resultRowBytes += rowBytes
+  }
+  const unmeasuredPairIds = pairDescriptors
+    .map((descriptor) => descriptor.pairId)
+    .filter((pairId) => !returnedPairIds.has(pairId))
+  if (unmeasuredPairIds.length > 0 && truncation === null) {
+    truncation = {
+      reason: 'result-budget',
+      budget: MAX_MOTION_ANALYSIS_RESULT_BYTES,
+    }
+  }
+  if (
+    truncation === null
+    && pairRows.some((row) => row.minGapM === null)
+  ) {
+    truncation = { reason: 'no-surface' }
+  }
   const framesComplete = evaluatedFrameCount === requestedFrameCount
+  const pairsComplete =
+    pairRows.length === pairAccumulators.length
+    && pairRows.every((row) => row.measured)
   const complete =
     truncation === null
     && framesComplete
     && unmeasuredTargetIds.length === 0
     && targetRows.length === accumulators.length
+    && unmeasuredPairIds.length === 0
+    && pairsComplete
   const unmeasuredFrames = framesComplete
     ? null
     : {
@@ -4237,6 +4702,11 @@ function inspectMotionAnalysis(
       bounds: 'reference-frame-coordinates',
       distances: 'world-metres',
     },
+    sampling: {
+      integerFramesOnly: true,
+      betweenSamplesMeasured: false,
+      volumeContainmentMeasured: false,
+    },
     status: complete ? 'complete' : 'partial',
     measured: complete,
     requestedFrameCount,
@@ -4248,7 +4718,10 @@ function inspectMotionAnalysis(
     targetCount: targetDescriptors.length,
     returnedTargetCount: targetRows.length,
     unmeasuredTargetIds,
-    pairs: [],
+    pairs: pairRows,
+    pairCount: pairDescriptors.length,
+    returnedPairCount: pairRows.length,
+    unmeasuredPairIds,
     work: {
       poseBudget: MAX_MOTION_ANALYSIS_POSES,
       posesRequested: requestedFrameCount,
@@ -4258,6 +4731,12 @@ function inspectMotionAnalysis(
       resultByteBudget: MAX_MOTION_ANALYSIS_RESULT_BYTES,
       resultRowBytes,
       pairBudget: MAX_MOTION_ANALYSIS_PAIRS,
+      pairCount: pairDescriptors.length,
+      surfaceCheckBudget: MAX_MOTION_ANALYSIS_SURFACE_CHECKS,
+      surfaceChecks:
+        MAX_MOTION_ANALYSIS_SURFACE_CHECKS - pairBudget.remaining,
+      pairFramesEvaluated,
+      pairFramesPruned,
       targetCount: targetDescriptors.length,
       transformEvaluations,
     },
@@ -28631,11 +29110,13 @@ export function createLiveEditorApi(
           return inspectSpatial(document, revision, query)
         case 'motion-analysis':
           return inspectMotionAnalysis(
+            session,
             document,
             revision,
             query,
             execution,
             options.now ?? Date.now,
+            options.getProjectGeneration,
           )
         case 'screen-layout':
           return inspectScreenLayout(document, revision, query)

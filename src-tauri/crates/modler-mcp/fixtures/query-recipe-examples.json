@@ -852,6 +852,11 @@
           "bounds": "reference-frame-coordinates",
           "distances": "world-metres"
         },
+        "sampling": {
+          "integerFramesOnly": true,
+          "betweenSamplesMeasured": false,
+          "volumeContainmentMeasured": false
+        },
         "status": "complete",
         "measured": true,
         "requestedFrameCount": 4,
@@ -916,6 +921,9 @@
         "returnedTargetCount": 1,
         "unmeasuredTargetIds": [],
         "pairs": [],
+        "pairCount": 0,
+        "returnedPairCount": 0,
+        "unmeasuredPairIds": [],
         "work": {
           "poseBudget": 256,
           "posesRequested": 4,
@@ -925,6 +933,11 @@
           "resultByteBudget": 12288,
           "resultRowBytes": 812,
           "pairBudget": 16,
+          "pairCount": 0,
+          "surfaceCheckBudget": 250000,
+          "surfaceChecks": 0,
+          "pairFramesEvaluated": 0,
+          "pairFramesPruned": 0,
           "targetCount": 1,
           "transformEvaluations": 8
         }

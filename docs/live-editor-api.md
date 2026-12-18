@@ -891,7 +891,12 @@ a missing filter node rejects `unknown-node`, an unknown clip rejects
   "clipId": "clip-rig",
   "targetIds": ["part-target"],
   "relativeTo": "g-reference",
-  "frameRange": { "start": 0, "end": 15, "step": 4 }
+  "frameRange": { "start": 0, "end": 15, "step": 4 },
+  "tolerance": 0.01,
+  "clearance": 0.05,
+  "pairs": [
+    { "partIds": ["part-a", "part-b"], "tolerance": 0.02, "clearance": 0.1 }
+  ]
 }
 ```
 
@@ -905,40 +910,70 @@ Unknown clips reject `unknown-clip`, unknown/ambiguous targets or reference
 ids reject `unknown-node`, invalid ranges reject `invalid-arguments` and a
 singular reference world transform rejects `invalid-arguments`.
 
+Optional `pairs` names 1–16 explicit moving surface pairs, independently capped
+from `targetIds`. Each pair is `{ partIds: [a, b], tolerance?, clearance? }`
+with exactly two distinct stored part ids (groups, self-pairs and duplicate
+pairs reject `invalid-arguments`; missing pair ids reject `unknown-node`).
+Request-level `tolerance` and `clearance` defaults (world metres, default `0`,
+nonnegative finite; per-pair overrides win) configure the designed-contact
+tolerance and required non-contact clearance. Surface distance is always
+resolved exactly through the shared editor distance kernel at each sampled
+pose (with conservative AABB and triangle bounds pruning); absence from a
+contact graph never infers a distance. A surface intersection is reported
+separately from intended/mounting contact (`gap <= tolerance`), from a
+clearance violation (`tolerance < gap < clearance` on a non-intersecting pair)
+and from an AABB penetration candidate. `penetration` reuses the intersections
+inspection least-axis overlap candidate (`basis: "aabb-overlap-candidate"`) and
+is not a mesh-volume penetration proof; when AABBs overlap without a surface
+intersection `containmentCaveat` states that one mesh lying inside another is
+not excluded. Sampled integer frames are finite evidence only: `sampling`
+reports `integerFramesOnly: true`, `betweenSamplesMeasured: false` and
+`volumeContainmentMeasured: false`, and no result proves between-sample motion,
+continuous collision absence or volume containment. A collision shown at an
+interpolated (off-key) integer frame is detected only when that frame is
+sampled.
+
 Each sampled pose resolves the clip's tracks once through the shared
 `src/editor/animationPose.ts` evaluation and `spatialPoseOverrides` sampling
-rules, composes parent and pivot transforms through `sceneMath`, and converts
-target mesh vertices into the requested frame per sample using
-`inverse(referenceWorld) * targetWorld`. Target transforms are evaluated once
-per pose and reused for every vertex. Bounds, axis extrema and closure
-coordinates report reference-frame coordinates (`boundsFrame.space` is
-`world` when `relativeTo` is omitted); `travelM`, `positionDeltaM` and
-`maxCornerDeltaM` are world metres. `bounds` is the sampled union box;
-`extrema` carries per-axis min/max values with the first attaining `frame`;
-`endpointClosure` reports first/last sampled frames, bounds and positions plus
-per-axis bounds/position deltas; `travelM` is the maximum world-metre
-displacement of the relative target pivot from the first evaluated pose.
-Per-target rows carry `vertexCount`, `measuredFrameCount`,
-`unmeasuredFrameCount`, `vertexSamples` and `measured`.
+rules, composes parent and pivot transforms through `sceneMath`, reuses pose
+transforms across targets and pairs, and converts target mesh vertices into the
+requested frame per sample using `inverse(referenceWorld) * targetWorld`.
+Bounds, axis extrema and closure coordinates report reference-frame coordinates
+(`boundsFrame.space` is `world` when `relativeTo` is omitted); `travelM`,
+`positionDeltaM`, `maxCornerDeltaM` and all pair gaps/thresholds are world
+metres. `bounds` is the sampled union box; `extrema` carries per-axis min/max
+values with the first attaining `frame`; `endpointClosure` reports first/last
+sampled frames, bounds and positions plus per-axis bounds/position deltas;
+`travelM` is the maximum world-metre displacement of the relative target pivot
+from the first evaluated pose. Per-target rows carry `vertexCount`,
+`measuredFrameCount`, `unmeasuredFrameCount`, `vertexSamples` and `measured`.
+Each returned pair row carries `pairId`, `partIds`, resolved `toleranceM` and
+`clearanceM`, `minGapM`, `worstFrame`, `worstFrameFindings`, separate
+`surfaceIntersection`, `designedContact`, `clearanceViolation`, `penetration`
+and `boundsOverlap` findings, `containmentCaveat`, `prunedFrameCount`,
+measured/unmeasured frame counts and `measured`.
 
 Work is bounded across the request: `MAX_MOTION_ANALYSIS_TARGETS = 16`,
-`MAX_MOTION_ANALYSIS_POSES = 256`, `MAX_MOTION_ANALYSIS_VERTEX_SAMPLES =
-250000` (sum of target vertices per evaluated pose) and
-`MAX_MOTION_ANALYSIS_RESULT_BYTES = 12288` serialized target-row bytes.
+`MAX_MOTION_ANALYSIS_PAIRS = 16`, `MAX_MOTION_ANALYSIS_POSES = 256`,
+`MAX_MOTION_ANALYSIS_VERTEX_SAMPLES = 250000` (sum of target vertices per
+evaluated pose), `MAX_MOTION_ANALYSIS_SURFACE_CHECKS = 250000` (shared
+triangle-pair surface checks across all pairs and frames) and
+`MAX_MOTION_ANALYSIS_RESULT_BYTES = 12288` serialized target/pair-row bytes.
 `work` reports `poseBudget`, `posesRequested`, `posesEvaluated`,
 `vertexSampleBudget`, `vertexSamples`, `resultByteBudget`, `resultRowBytes`,
-`pairBudget` (16, reserved independently for 4m0.3), `targetCount` and
+`pairBudget`, `pairCount`, `surfaceCheckBudget`, `surfaceChecks`,
+`pairFramesEvaluated`, `pairFramesPruned`, `targetCount` and
 `transformEvaluations`. Hitting any cap or cooperative cancellation (the
 optional `inspectDetails(query, { signal, deadlineAt, isCurrent })` execution
 binding, also honored by `inspectDetailsAsync`) stops deterministically and
 returns `status: 'partial'`, `measured: false`, `truncation.reason`
-(`pose-budget`, `vertex-budget`, `result-budget` or `cancelled`) with the
-applicable `budget` for caps, `unmeasuredFrames: { firstFrame, lastFrame,
-count }` for unevaluated frames and/or `unmeasuredTargetIds` for rows omitted
-by the result-byte cap. Partial measurements never imply the remainder
-passed. `pairs` is reserved as an empty array until 4m0.3; explicit clearance
-pair fields are not accepted yet. Sampling is finite-frame evidence only:
-never infer continuity between samples or absence of collision.
+(`pose-budget`, `vertex-budget`, `work-budget`, `result-budget`, `no-surface`
+or `cancelled`) with the applicable `budget` for caps, `unmeasuredFrames:
+{ firstFrame, lastFrame, count }` for unevaluated frames and/or
+`unmeasuredTargetIds` / `unmeasuredPairIds` for rows omitted by the result-byte
+cap. A change of session revision/document/generation or host project
+generation during sampling rejects `stale-revision`; cancellation preserves
+the measured prefix. Partial measurements never imply the remainder passed.
 
 The query is read-only: it never mutates the committed document, revision,
 selection, playhead, undo/redo history or dirty state.

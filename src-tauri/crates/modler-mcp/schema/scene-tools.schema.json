@@ -531,7 +531,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["kind", "clipId", "targetIds", "frameRange"],
-            "description": "Bounded sampled motion analysis over one committed clip range: samples 1-16 target part/group nodes at integer frames in frameRange {start,end,step} (positive integer step, endpoint included exactly once including a final short step, bounds inside the clip), composing parent/pivot transforms and converting target mesh vertices into the optional relativeTo node's frame (inverse(reference world) * target world). Returns per-target union bounds and axis extrema with frames in reference-frame coordinates, endpoint closure first/last bounds and positions, travel and delta distances in world metres, measured/evaluated frame counts and bounded work accounting. Start caps are 16 targets, 256 poses, 250000 vertex samples and 12288 result bytes; pose/vertex/result caps and cancellation return explicit partial status with unmeasured frames/targets instead of silently truncating. Unknown ids, invalid ranges and singular references reject. Read-only; never changes revision, selection, playhead or history. Explicit clearance pairs/tolerance are not accepted yet.",
+            "description": "Bounded sampled motion analysis over one committed clip range: samples 1-16 target part/group nodes at integer frames in frameRange {start,end,step} (positive integer step, endpoint included exactly once including a final short step, bounds inside the clip), composing parent/pivot transforms and converting target mesh vertices into the optional relativeTo node's frame (inverse(reference world) * target world). Returns per-target union bounds and axis extrema with frames in reference-frame coordinates, endpoint closure first/last bounds and positions, travel and delta distances in world metres, measured/evaluated frame counts and bounded work accounting. Optional pairs (1-16 independent explicit stored part pairs, each with optional tolerance/clearance overrides and request-level nonnegative finite tolerance/clearance defaults) resolve through the editor distance kernel at every sampled frame and report minimum world gap, worst frame, designed contact, clearance violation, surface intersection, AABB penetration candidate and containment caveat separately. Start caps are 16 targets, 16 pairs, 256 poses, 250000 vertex samples, 250000 shared triangle-pair surface checks and 12288 result-row bytes; pose/vertex/work/result caps and cancellation return explicit partial status with unmeasured frames/targets/pairs instead of silently truncating. Unknown ids, invalid ranges, invalid pair specs/tolerances and singular references reject. Read-only; never changes revision, selection, playhead or history. Sampled integer frames only; never proves between-sample motion, continuous collision absence or volume containment.",
             "properties": {
               "kind": { "const": "motion-analysis" },
               "clipId": { "$ref": "#/$defs/referenceId" },
@@ -568,6 +568,46 @@
                     "maximum": 9007199254740991
                   }
                 }
+              },
+              "pairs": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "description": "1-16 explicit distinct stored part pairs measured at every sampled frame, independent of targetIds.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["partIds"],
+                  "properties": {
+                    "partIds": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": { "$ref": "#/$defs/referenceId" },
+                      "description": "Exactly two distinct stored part ids."
+                    },
+                    "tolerance": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Optional nonnegative finite designed-contact tolerance override in world metres."
+                    },
+                    "clearance": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "Optional nonnegative finite required-clearance override in world metres."
+                    }
+                  }
+                }
+              },
+              "tolerance": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Default nonnegative finite designed-contact tolerance in world metres (default 0)."
+              },
+              "clearance": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Default nonnegative finite required clearance in world metres (default 0)."
               }
             }
           },

@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 370_165;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 371_685;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3309,8 +3309,8 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "motion-analysis",
-        phrases: &["motion analysis", "sampled motion bounds", "animation travel", "range bounds relative to a node"],
-        keywords: &["motion", "analysis", "sampled", "range", "travel", "closure", "relative", "animation"],
+        phrases: &["motion analysis", "sampled motion bounds", "animation travel", "range bounds relative to a node", "moving clearance pairs", "surface gap between parts"],
+        keywords: &["motion", "analysis", "sampled", "range", "travel", "closure", "relative", "animation", "pair", "clearance", "gap", "contact", "penetration"],
     },
     ReferenceQueryIntent {
         kind: "cameras",
@@ -5193,6 +5193,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "frameRange",
             "boundsFrame",
             "units",
+            "sampling",
             "status",
             "measured",
             "requestedFrameCount",
@@ -5205,6 +5206,9 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "returnedTargetCount",
             "unmeasuredTargetIds",
             "pairs",
+            "pairCount",
+            "returnedPairCount",
+            "unmeasuredPairIds",
             "work",
         ],
         "cameras" => vec!["kind", "revision", "items", "nextCursor"],
@@ -5604,14 +5608,15 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             projection: None,
         },
         "motion-analysis" => ReferenceQueryMeta {
-            title: "Measure sampled motion bounds in a chosen reference frame",
-            units: "Bounds and extrema coordinates are in the requested reference frame (world when relativeTo is omitted); distances travelM, positionDeltaM and maxCornerDeltaM are world metres; counts and frames are integers. With a scaled reference frame, coordinate extents are reference-frame coordinates while distance fields remain world metres.",
-            scope: "Required clipId (exact stored clip), targetIds (1-16 distinct stored part/group ids; group targets measure descendant parts) and frameRange {start,end,step} of nonnegative integer bounds inside the clip with a positive integer step, including the endpoint exactly once including a final short step. Optional relativeTo names one stored part/group whose world matrix is inverted per sampled pose to convert target mesh vertices into its frame; unknown ids reject unknown-node/unknown-clip and singular reference transforms reject invalid-arguments. Each pose evaluates clip transforms once; parent/pivot transforms compose via sceneMath. Explicit clearance pairs and tolerance are not accepted yet (4m0.3).",
-            continuation: "Not paginated; no cursor. One bounded request evaluates at most 256 poses, 250000 vertex samples and 12288 bytes of result target rows; pose/vertex/result caps and cancellation return status partial with measured:false, unmeasuredFrames or unmeasuredTargetIds and work counts. Rerun with a narrower range or fewer targets instead of assuming the remainder passed.",
+            title: "Measure sampled motion bounds and moving pair clearances",
+            units: "Bounds and extrema coordinates are in the requested reference frame (world when relativeTo is omitted); distances travelM, positionDeltaM, maxCornerDeltaM and all pair gaps/thresholds are world metres; counts and frames are integers. With a scaled reference frame, coordinate extents are reference-frame coordinates while distance fields remain world metres.",
+            scope: "Required clipId (exact stored clip), targetIds (1-16 distinct stored part/group ids; group targets measure descendant parts) and frameRange {start,end,step} of nonnegative integer bounds inside the clip with a positive integer step, including the endpoint exactly once including a final short step. Optional relativeTo names one stored part/group whose world matrix is inverted per sampled pose to convert target mesh vertices into its frame; unknown ids reject unknown-node/unknown-clip and singular reference transforms reject invalid-arguments. Optional pairs (1-16 independent explicit {partIds:[a,b], tolerance?, clearance?} stored-part pairs) validate both ids exist as distinct stored parts, reject groups/self/duplicate pairs, and resolve nonnegative finite tolerance/clearance overrides over request-level tolerance/clearance defaults (default 0) in world metres. Each pose evaluates clip transforms once and reuses transforms across targets and pairs; pairs measure exact world surface gaps and triangle intersections through the editor distance kernel, never inferring a distance from a contact-graph absence.",
+            continuation: "Not paginated; no cursor. One bounded request evaluates at most 256 poses, 250000 target vertex samples, 250000 shared triangle-pair surface checks across all pairs/frames and 12288 result row bytes (targets first, then pairs); pose/vertex/work/result caps and cancellation return status partial with measured:false, unmeasuredFrames, unmeasuredTargetIds/unmeasuredPairIds and work counts. Rerun with a narrower range, fewer targets/pairs or larger tolerances instead of assuming the remainder passed.",
             notes: &[
-                "Read-only: never changes document, revision, selection, playhead, undo history or dirty state; returned bounds are measured at sampled integer frames only and never prove between-sample motion or continuous collision absence.",
-                "targets rows report sampled union bounds, per-axis min/max extrema with the first attaining frame, first/last endpoint closure bounds/positions and deltas, travelM, per-target measured frame/vertex counts and measured flags; work reports poseBudget 256, vertexSampleBudget 250000, resultByteBudget 12288, pairBudget 16 and transformEvaluations.",
-                "truncation.reason is pose-budget, vertex-budget, result-budget or cancelled; unmeasuredFrames describes remaining requested frames and unmeasuredTargetIds lists target rows omitted by the result-byte cap. pairs is reserved empty until 4m0.3.",
+                "Read-only: never changes document, revision, selection, playhead, undo history or dirty state; sampled integer frames are finite evidence and never prove between-sample motion, continuous collision absence or volume containment. Report stale revision/generation/document replacement as stale-revision.",
+                "targets rows report sampled union bounds, per-axis min/max extrema with the first attaining frame, first/last endpoint closure bounds/positions and deltas, travelM, measured frame/vertex counts and measured flags; sampling states integerFramesOnly, betweenSamplesMeasured:false and volumeContainmentMeasured:false.",
+                "pairs rows report pairId/partIds, resolved toleranceM/clearanceM, worstFrame/minGapM and worstFrameFindings plus separate surfaceIntersection (exact triangle hit point), designedContact (gap <= tolerance), clearanceViolation (non-contact gap < clearance) and penetration (AABB-overlap least-axis candidate, not a volume proof). boundsOverlap with null surfaceIntersection sets containmentCaveat: aabb-overlap-without-surface-intersection-does-not-exclude-containment. Conservative bounds prune frames without changing findings; prunedFrameCount and work.pairFramesPruned account for skipped exact work.",
+                "work reports poseBudget 256, vertexSampleBudget 250000, resultByteBudget 12288, pairBudget 16, pairCount, surfaceCheckBudget 250000, surfaceChecks, pairFramesEvaluated, pairFramesPruned and transformEvaluations. truncation.reason is pose-budget, vertex-budget, work-budget, result-budget, no-surface or cancelled; unmeasuredFrames describes remaining requested frames and unmeasuredTargetIds/unmeasuredPairIds list rows omitted by the result-byte cap.",
             ],
             paginated: false,
             projection: None,
