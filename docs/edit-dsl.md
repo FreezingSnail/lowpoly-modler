@@ -473,13 +473,49 @@ material-dependent face the new topology would drop rejects with
 | `spanDegrees` | Optional finite span in `(0, 360]`; `segments` optional safe integer 1–256 with each interval below 180°. |
 | `contour` | Optional replacement 3–32 point normalized `{radial, axial}` contour, validated and canonicalized counter-clockwise. Omitted keeps the stored contour or rectangular section. |
 
+### `update-longitudinal-loft`
+
+Regenerate a part that owns a persisted longitudinal-loft recipe in place
+with changed profile parameters. Omitted fields keep the stored recipe
+value; at least one override is required. The same part id, parent,
+transform, pivot, extras and authored animation keys are preserved, and
+compatible face paint/materials survive by corner vertex id. The stored
+ownership ids and geometry signature are checked first: manual vertex
+edits, artist drift or topology changes reject before any rewrite. Only
+matching topology and stable ids are supported: changing station count,
+`segments`, `caps` or total intervals rejects with corrective guidance to
+detach with `bake-recipe` and create a new loft. One undo step; a no-op
+update publishes nothing.
+
+```json
+{
+  "type": "update-longitudinal-loft",
+  "partId": "hull",
+  "stations": [
+    { "at": -10, "width": 14, "height": 6 },
+    { "at": 0, "width": 26, "height": 8 },
+    { "at": 10, "width": 9, "height": 4 }
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `partId` | Exact stored id of an existing part that owns a longitudinal-loft recipe; otherwise `unknown-recipe`. Locked parts reject with `part-locked`. |
+| `stations` | Optional replacement parametric station list with the same station count, strictly increasing `at`, positive section dimensions and valid Bézier handles when `interpolation` is `"bezier"`. Invalid station order or dimensions reject `invalid-recipe-update`. |
+| `segments` / `caps` | Optional overrides that must match the stored topology; any change rejects `invalid-recipe-update` with corrective guidance. |
+| `axis` / `interpolation` | Optional topology-preserving profile controls validated with the parametric loft rules. |
+| `subdivisions` | Optional per-gap positive integer or list; the resulting total interval count must equal the stored topology, otherwise the update rejects with corrective guidance. |
+| `smoothShading` | Optional boolean re-tagging regenerated side faces while caps remain flat and paint/materials are preserved. |
+
 ### `bake-recipe`
 
-Drop one persisted recipe while keeping the current resolved geometry exactly.
-The part id, every vertex/face, paint, material bindings, transform and keyed
-tracks are untouched; only the recipe record and ownership are removed. One
-undo step restores the recipe. Exactly one of `partId` (annular-sector) or
-`sourceGroupId` (radial-assembly) is required.
+Drop (detach) one persisted recipe while keeping the current resolved
+geometry exactly. The part id, every vertex/face, paint, material bindings,
+transform and keyed tracks are untouched; only the recipe record and ownership
+are removed. One undo step restores the recipe. Exactly one of `partId`
+(annular-sector or longitudinal-loft) or `sourceGroupId` (radial-assembly) is
+required.
 
 ```json
 { "type": "bake-recipe", "partId": "ring-habitat" }
@@ -487,7 +523,7 @@ undo step restores the recipe. Exactly one of `partId` (annular-sector) or
 
 | Field | Contract |
 | --- | --- |
-| `partId` | Exact stored id of a part that owns an annular recipe; otherwise `unknown-recipe`. |
+| `partId` | Exact stored id of a part that owns an annular-sector or longitudinal-loft recipe; otherwise `unknown-recipe`. |
 | `sourceGroupId` | Exact stored id of a group that owns a radial-assembly recipe (VUB.5); otherwise `unknown-recipe`. |
 
 ### `radius`-driven radial assemblies (VUB.5)
@@ -2594,21 +2630,25 @@ creators. Its faces are ordinary editable faces: allocate paint with
 `make-face-paintable` and paint with `fill-face` / `draw-face-shape`
 in later commands, exactly like primitive faces.
 
-**Recipes (annular-sector, VUB.4).** `"recipe": true` stores a versioned
-declarative record beside the ordinary resolved mesh: normalized
-dimensions, a canonical contour when present, owned vertex/face ids and
-an FNV-1a 64-bit geometry signature. The resolved mesh remains the only
-source for display, paint, render and export. `update-annular-recipe`
-merges dimension overrides, verifies the stored ownership and signature
-first (an authored mesh edit or topology change rejects `recipe-stale`
-without rewriting), then regenerates the same part id, parent,
-transform, pivot, extras and authored keys. Faces whose corner vertex
-ids survive keep their texture/material/UV/colour appearance; a mapped
-or material-bearing face the new topology would drop rejects
-`recipe-conflict`. `bake-recipe` removes only the recipe ownership and
-leaves the resolved geometry and appearance exact. Both commands are one
-undo step; a failed update publishes nothing. Archive manifests write
-`formatVersion: 24` only when at least one recipe exists.
+**Recipes (annular-sector, longitudinal-loft and radial-assembly).**
+`"recipe": true` on `create-shape`/`annular-sector` or parametric
+`loft-profile` stores a versioned declarative record beside the ordinary
+resolved mesh: normalized dimensions/stations, a canonical contour when
+present, owned vertex/face ids and an FNV-1a 64-bit geometry signature.
+`radial-group-array` with `recipe: true` stores radial-assembly slot
+ownership in the same array. The resolved mesh remains the only source
+for display, paint, render and export. `update-annular-recipe` and
+`update-longitudinal-loft` merge parameter overrides, verify the stored
+ownership and signature first (an authored mesh edit or topology change
+rejects `recipe-stale` without rewriting), then regenerate the same part
+id, parent, transform, pivot, extras and authored keys. Faces whose
+corner vertex ids survive keep their texture/material/UV/colour
+appearance; a mapped or material-bearing face the new topology would drop
+rejects `recipe-conflict`. `bake-recipe` detaches only the recipe
+ownership and leaves the resolved geometry and appearance exact. Both
+commands are one undo step; a failed update publishes nothing. Archive
+manifests write `formatVersion: 24` only when at least one recipe exists,
+and old archives without the field remain readable.
 
 **Primitive gallery (D09).** Every variant above — and the existing
 torus — is published as a named offline modeling example, fetchable with
@@ -3050,6 +3090,7 @@ part space as `(u, v, at)` on `axis: "z"` (the default), `(at, u, v)` on
 | `interpolation` | Optional (parametric only): `"linear"` (default), `"smooth"`, `"catmull-rom"` or `"bezier"` — D02 interpolation of corresponding section points across stations. Other values are `invalid-loft-interpolation`. |
 | `subdivisions` | Optional (parametric only): sampled intervals per station gap — one positive integer for every gap, or one positive integer per gap (unequal counts allowed; a list must have `stations.length − 1` entries). Defaults to 1; total intervals must be 1–256 (`invalid-loft-subdivisions` on `subdivisions` / `subdivisions[i]`). |
 | `stations[i]` (parametric) | Required list of 2–32 exact `{ at, width, … }` records. `at` finite and strictly increasing. `width` is the full width and the height is either full `height` or distinct `upperHeight` + `lowerHeight` (finite, > 0; both forms together, or only one half-height, reject). Optional `shape` is `"ellipse"` (exponent 1) or `"superellipse"` (default); `exponent` is a signed-power roundness in [0.25, 4] (default 1, `invalid-exponent` outside, and non-1 on an ellipse rejects). Optional `offsetX` / `offsetY` and `rotationDegrees` (degrees, counter-clockwise) act in the section plane after the loop is sampled. Optional `in` / `out` are Bézier control sections with the same cross-section fields excluding `at` and nested handles; bézier interpolation requires `out` on the left station and `in` on the right station of every gap. Nonpositive authored dimensions are `invalid-loft-dimension`; all fields must already be finite numbers — expressions are never interpreted. |
+| `recipe` | Optional (parametric mode only, default `false`): when `true`, persist a `longitudinal-loft` recipe beside the resolved part — normalized stations/parameters, owned vertex/face ids and the FNV geometry signature. Non-parametric modes reject the field as `unknown-field`; a non-boolean is `invalid-recipe`. Regenerate with `update-longitudinal-loft`; detach ownership with `bake-recipe`. |
 
 **Sampling and winding.** Ring point `j` of a section is the
 signed-power loop point at angle `2πj/segments` (near-axis trig values
@@ -3073,6 +3114,27 @@ with splits). Parametric parts use generated-mesh element ids
 before any sampling, so a grid over the generated-mesh caps (8,192
 vertices / 4,096 faces / 16,384 corners) rejects
 `expansion-budget-exceeded` on `stations` and publishes nothing.
+
+**Longitudinal loft recipes (editable hull stations).** Parametric
+`loft-profile` with `"recipe": true` stores a `longitudinal-loft` record
+in the same version-24 `recipes` array as annular and radial-assembly
+recipes: normalized stations (resolved shape, width, upper/lower heights,
+offsets, rotation, exponent and optional Bézier `in`/`out` sections),
+`segments`, `axis`, `interpolation`, expanded per-gap `subdivisions`,
+`caps`, `smoothShading`, plus owned vertex/face ids and an FNV-1a 64-bit
+geometry signature. The resolved mesh remains the authoritative editable
+geometry. `update-longitudinal-loft` regenerates the part in place for
+matching topology and stable ids only: the same part id, parent,
+transform, pivot, extras, authored keys and compatible face paint are
+preserved (painted faces survive when their corner vertex ids are
+unchanged). Station count, `segments`, `caps` and total interval changes
+are unsupported topology changes and reject with `invalid-recipe-update`
+plus corrective guidance; a regenerated mesh whose vertex/face ids or
+face corner order differs rejects `recipe-conflict`. Manual geometry
+edits or ownership drift reject `recipe-stale` with guidance to detach
+and rebuild. `bake-recipe` detaches the record while leaving the
+resolved mesh, paint and keys exact. One undo restores both update and
+detach.
 
 **Outline variant (S03).** With `"profileMode": "outline"` the same
 command blends authored custom outlines and rounded rectangles

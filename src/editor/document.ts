@@ -591,14 +591,20 @@ export interface PartRecord extends NodeRecord {
 }
 
 /** Versioned generator families that may own editable geometry. */
-export const PROCEDURAL_RECIPE_KINDS = ['annular-sector', 'radial-assembly'] as const
+export const PROCEDURAL_RECIPE_KINDS = [
+  'annular-sector',
+  'longitudinal-loft',
+  'radial-assembly',
+] as const
 export type ProceduralRecipeKind = (typeof PROCEDURAL_RECIPE_KINDS)[number]
 
 /** Supported recipe schema versions, per kind. */
 export const ANNULAR_RECIPE_VERSION = 1
+export const LONGITUDINAL_LOFT_RECIPE_VERSION = 1
 export const RADIAL_ASSEMBLY_RECIPE_VERSION = 1
 export const PROCEDURAL_RECIPE_VERSIONS = {
   'annular-sector': ANNULAR_RECIPE_VERSION,
+  'longitudinal-loft': LONGITUDINAL_LOFT_RECIPE_VERSION,
   'radial-assembly': RADIAL_ASSEMBLY_RECIPE_VERSION,
 } as const
 
@@ -651,6 +657,73 @@ export interface AnnularRecipeRecord {
   /** FNV-1a 64-bit hexadecimal digest of the resolved geometry. */
   signature: string
 }
+
+/** Section shapes persisted by an editable longitudinal loft recipe. */
+export type LongitudinalLoftSectionShape = 'ellipse' | 'superellipse'
+/** Parent-local loft axes persisted by a longitudinal loft recipe. */
+export type LongitudinalLoftAxis = 'x' | 'y' | 'z'
+/** Interpolation modes persisted by a longitudinal loft recipe. */
+export type LongitudinalLoftInterpolation =
+  | 'linear'
+  | 'smooth'
+  | 'catmull-rom'
+  | 'bezier'
+
+/**
+ * One normalized section of a longitudinal loft recipe. Every default is
+ * resolved (shape, split upper/lower heights, zero offsets/rotation and
+ * exponent 1) so regeneration is deterministic from the archive alone.
+ */
+export interface LongitudinalLoftSectionParams {
+  shape: LongitudinalLoftSectionShape
+  width: number
+  upperHeight: number
+  lowerHeight: number
+  offsetX: number
+  offsetY: number
+  rotationDegrees: number
+  exponent: number
+}
+
+/** One normalized authored station with optional Bézier control sections. */
+export interface LongitudinalLoftStationParams
+  extends LongitudinalLoftSectionParams {
+  at: number
+  out?: LongitudinalLoftSectionParams
+  in?: LongitudinalLoftSectionParams
+}
+
+/**
+ * Declarative longitudinal-loft parameters owned by one recipe: normalized
+ * stations (strictly increasing axial positions), ring density, axis,
+ * interpolation, per-gap subdivisions, cap flag and side shading opt-in.
+ */
+export interface LongitudinalLoftRecipeParams {
+  stations: LongitudinalLoftStationParams[]
+  segments: number
+  axis: LongitudinalLoftAxis
+  interpolation: LongitudinalLoftInterpolation
+  subdivisions: number[]
+  caps: boolean
+  smoothShading: boolean
+}
+
+/** One persisted editable longitudinal loft record. */
+export interface LongitudinalLoftRecipeRecord {
+  kind: 'longitudinal-loft'
+  version: typeof LONGITUDINAL_LOFT_RECIPE_VERSION
+  /** Part whose resolved mesh this recipe regenerates. */
+  partId: string
+  params: LongitudinalLoftRecipeParams
+  ownership: RecipeOwnership
+  /** FNV-1a 64-bit hexadecimal digest of the resolved geometry. */
+  signature: string
+}
+
+/** Part-scoped persisted recipe kinds. */
+export type PartProceduralRecipeRecord =
+  | AnnularRecipeRecord
+  | LongitudinalLoftRecipeRecord
 
 /** Parent-local rotation axes accepted by radial assemblies. */
 export type RadialAssemblyAxis = 'x' | 'y' | 'z'
@@ -739,7 +812,58 @@ export interface RadialAssemblyRecipeRecord {
 /** Any persisted recipe record. */
 export type ProceduralRecipeRecord =
   | AnnularRecipeRecord
+  | LongitudinalLoftRecipeRecord
   | RadialAssemblyRecipeRecord
+
+function cloneLongitudinalLoftSection(
+  section: LongitudinalLoftSectionParams,
+): LongitudinalLoftSectionParams {
+  return {
+    shape: section.shape,
+    width: section.width,
+    upperHeight: section.upperHeight,
+    lowerHeight: section.lowerHeight,
+    offsetX: section.offsetX,
+    offsetY: section.offsetY,
+    rotationDegrees: section.rotationDegrees,
+    exponent: section.exponent,
+  }
+}
+
+/** Deep-copy one longitudinal-loft recipe record. */
+function cloneLongitudinalLoftRecipe(
+  recipe: LongitudinalLoftRecipeRecord,
+): LongitudinalLoftRecipeRecord {
+  return {
+    kind: 'longitudinal-loft',
+    version: recipe.version,
+    partId: recipe.partId,
+    params: {
+      stations: recipe.params.stations.map((station) => ({
+        ...cloneLongitudinalLoftSection(station),
+        at: station.at,
+        ...(station.out === undefined
+          ? {}
+          : { out: cloneLongitudinalLoftSection(station.out) }),
+        ...(station.in === undefined
+          ? {}
+          : { in: cloneLongitudinalLoftSection(station.in) }),
+      })),
+      segments: recipe.params.segments,
+      axis: recipe.params.axis,
+      interpolation: recipe.params.interpolation,
+      subdivisions: [...recipe.params.subdivisions],
+      caps: recipe.params.caps,
+      smoothShading: recipe.params.smoothShading,
+    },
+    ownership: {
+      partId: recipe.ownership.partId,
+      vertexIds: [...recipe.ownership.vertexIds],
+      faceIds: [...recipe.ownership.faceIds],
+    },
+    signature: recipe.signature,
+  }
+}
 
 /** Deep-copy one recipe record (contour and ownership arrays cloned). */
 export function cloneProceduralRecipe(
@@ -747,6 +871,9 @@ export function cloneProceduralRecipe(
 ): ProceduralRecipeRecord {
   if (recipe.kind === 'radial-assembly') {
     return cloneRadialAssemblyRecipe(recipe)
+  }
+  if (recipe.kind === 'longitudinal-loft') {
+    return cloneLongitudinalLoftRecipe(recipe)
   }
   return {
     kind: recipe.kind,
@@ -2897,6 +3024,226 @@ function validateAnnularRecipeParams(
   })
 }
 
+/** Validate one normalized persisted longitudinal-loft section record. */
+function validateLongitudinalLoftSectionParams(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  extraKeys: readonly string[] = [],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a longitudinal loft section object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (
+      key !== 'shape' &&
+      key !== 'width' &&
+      key !== 'upperHeight' &&
+      key !== 'lowerHeight' &&
+      key !== 'offsetX' &&
+      key !== 'offsetY' &&
+      key !== 'rotationDegrees' &&
+      key !== 'exponent' &&
+      !extraKeys.includes(key)
+    ) {
+      pushIssue(issues, `${path}.${key}`, `unknown longitudinal loft section field "${key}"`)
+    }
+  }
+  let shape: LongitudinalLoftSectionShape = 'superellipse'
+  if (value.shape !== undefined) {
+    if (value.shape !== 'ellipse' && value.shape !== 'superellipse') {
+      pushIssue(issues, `${path}.shape`, 'expected "ellipse" or "superellipse"')
+    } else {
+      shape = value.shape
+    }
+  }
+  for (const field of ['width', 'upperHeight', 'lowerHeight'] as const) {
+    const fieldValue = value[field]
+    if (
+      typeof fieldValue !== 'number' ||
+      !Number.isFinite(fieldValue) ||
+      fieldValue <= 0
+    ) {
+      pushIssue(issues, `${path}.${field}`, 'expected a finite number greater than 0')
+    }
+  }
+  for (const field of ['offsetX', 'offsetY', 'rotationDegrees'] as const) {
+    if (value[field] !== undefined) {
+      if (typeof value[field] !== 'number' || !Number.isFinite(value[field])) {
+        pushIssue(issues, `${path}.${field}`, 'expected a finite number')
+      }
+    }
+  }
+  if (value.exponent !== undefined) {
+    const exponent = value.exponent
+    if (typeof exponent !== 'number' || !Number.isFinite(exponent)) {
+      pushIssue(issues, `${path}.exponent`, 'expected a finite number')
+    } else if (exponent < 0.25 || exponent > 4) {
+      pushIssue(issues, `${path}.exponent`, 'expected a number in the 0.25-4 range')
+    } else if (shape === 'ellipse' && exponent !== 1) {
+      pushIssue(issues, `${path}.exponent`, 'ellipse sections have exponent 1')
+    }
+  } else if (shape === 'ellipse') {
+    // An omitted exponent resolves to 1, so it satisfies the ellipse rule.
+  }
+}
+
+/** Validate one persisted longitudinal-loft parameter record. */
+function validateLongitudinalLoftRecipeParams(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a longitudinal loft params object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (
+      key !== 'stations' &&
+      key !== 'segments' &&
+      key !== 'axis' &&
+      key !== 'interpolation' &&
+      key !== 'subdivisions' &&
+      key !== 'caps' &&
+      key !== 'smoothShading'
+    ) {
+      pushIssue(issues, `${path}.${key}`, `unknown longitudinal loft recipe field "${key}"`)
+    }
+  }
+  const segments = value.segments
+  if (
+    typeof segments !== 'number' ||
+    !Number.isSafeInteger(segments) ||
+    segments < 3 ||
+    segments > 32
+  ) {
+    pushIssue(issues, `${path}.segments`, 'expected a safe integer in 3-32')
+  }
+  if (value.axis !== 'x' && value.axis !== 'y' && value.axis !== 'z') {
+    pushIssue(issues, `${path}.axis`, 'expected "x", "y" or "z"')
+  }
+  const interpolation = value.interpolation
+  if (
+    interpolation !== 'linear' &&
+    interpolation !== 'smooth' &&
+    interpolation !== 'catmull-rom' &&
+    interpolation !== 'bezier'
+  ) {
+    pushIssue(
+      issues,
+      `${path}.interpolation`,
+      'expected "linear", "smooth", "catmull-rom" or "bezier"',
+    )
+  }
+  if (typeof value.caps !== 'boolean') {
+    pushIssue(issues, `${path}.caps`, 'expected a boolean')
+  }
+  if (typeof value.smoothShading !== 'boolean') {
+    pushIssue(issues, `${path}.smoothShading`, 'expected a boolean')
+  }
+  const stations = value.stations
+  let stationCount: number | null = null
+  if (!Array.isArray(stations)) {
+    pushIssue(issues, `${path}.stations`, 'expected an array of stations')
+  } else if (stations.length < 2 || stations.length > 32) {
+    pushIssue(issues, `${path}.stations`, 'expected 2-32 stations')
+    stationCount = stations.length
+  } else {
+    stationCount = stations.length
+  }
+  if (Array.isArray(stations)) {
+    let previousAt: number | null = null
+    stations.forEach((station, index) => {
+      const stationPath = `${path}.stations[${index}]`
+      if (!isRecord(station)) {
+        pushIssue(issues, stationPath, 'expected a station object')
+        return
+      }
+      const at = station.at
+      if (typeof at !== 'number' || !Number.isFinite(at)) {
+        pushIssue(issues, `${stationPath}.at`, 'expected a finite number')
+      } else {
+        if (previousAt !== null && !(at > previousAt)) {
+          pushIssue(
+            issues,
+            `${stationPath}.at`,
+            `station at values must strictly increase; got ${at} after ${previousAt}`,
+          )
+        }
+        previousAt = at
+      }
+      validateLongitudinalLoftSectionParams(
+        station,
+        stationPath,
+        issues,
+        ['at', 'in', 'out'],
+      )
+      for (const handle of ['in', 'out'] as const) {
+        if (station[handle] !== undefined) {
+          validateLongitudinalLoftSectionParams(
+            station[handle],
+            `${stationPath}.${handle}`,
+            issues,
+          )
+        }
+      }
+    })
+    if (interpolation === 'bezier') {
+      for (let index = 0; index < stations.length - 1; index += 1) {
+        const left = stations[index]
+        const right = stations[index + 1]
+        if (isRecord(left) && left.out === undefined) {
+          pushIssue(
+            issues,
+            `${path}.stations[${index}].out`,
+            'bezier interpolation needs an outgoing control section',
+          )
+        }
+        if (isRecord(right) && right.in === undefined) {
+          pushIssue(
+            issues,
+            `${path}.stations[${index + 1}].in`,
+            'bezier interpolation needs an incoming control section',
+          )
+        }
+      }
+    }
+  }
+  const subdivisions = value.subdivisions
+  if (!Array.isArray(subdivisions)) {
+    pushIssue(issues, `${path}.subdivisions`, 'expected an array of per-gap intervals')
+  } else {
+    if (stationCount !== null && subdivisions.length !== Math.max(stationCount - 1, 0)) {
+      pushIssue(
+        issues,
+        `${path}.subdivisions`,
+        `expected one interval count per station gap (${Math.max((stationCount ?? 1) - 1, 0)}); got ${subdivisions.length}`,
+      )
+    }
+    let total = 0
+    subdivisions.forEach((count, index) => {
+      if (
+        typeof count !== 'number' ||
+        !Number.isSafeInteger(count) ||
+        count < 1
+      ) {
+        pushIssue(
+          issues,
+          `${path}.subdivisions[${index}]`,
+          'expected a positive integer interval count',
+        )
+      } else {
+        total += count
+      }
+    })
+    if (total < 1 || total > 256) {
+      pushIssue(issues, `${path}.subdivisions`, 'expected total intervals in 1-256')
+    }
+  }
+}
+
 /**
  * Validate one radial spoke template: a centered primitive part inside the
  * source subtree plus the fit endpoints/insets.
@@ -3203,6 +3550,14 @@ export function validateProceduralRecipeRecords(
           `expected annulus recipe version ${ANNULAR_RECIPE_VERSION}`,
         )
       }
+    } else if (kind === 'longitudinal-loft') {
+      if (recipe.version !== LONGITUDINAL_LOFT_RECIPE_VERSION) {
+        pushIssue(
+          issues,
+          `${recipePath}.version`,
+          `expected longitudinal loft recipe version ${LONGITUDINAL_LOFT_RECIPE_VERSION}`,
+        )
+      }
     } else if (kind === 'radial-assembly') {
       if (recipe.version !== RADIAL_ASSEMBLY_RECIPE_VERSION) {
         pushIssue(
@@ -3303,6 +3658,8 @@ export function validateProceduralRecipeRecords(
     }
     if (kind === 'annular-sector') {
       validateAnnularRecipeParams(recipe.params, `${recipePath}.params`, issues)
+    } else if (kind === 'longitudinal-loft') {
+      validateLongitudinalLoftRecipeParams(recipe.params, `${recipePath}.params`, issues)
     }
   })
 }

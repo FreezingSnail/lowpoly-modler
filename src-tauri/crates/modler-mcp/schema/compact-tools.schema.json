@@ -230,6 +230,7 @@
                     "add-mesh",
                     "create-shape",
                     "update-annular-recipe",
+                    "update-longitudinal-loft",
                     "bake-recipe",
                     "update-radial-assembly",
                     "create-surface",

@@ -500,12 +500,12 @@ export function deleteNode(
       ? {}
       : {
           recipes: document.recipes.filter((recipe) =>
-            recipe.kind === 'annular-sector'
-              ? !deletedPartIds.has(recipe.partId)
-              : !deletedNodeIds.has(recipe.sourceGroupId) &&
+            recipe.kind === 'radial-assembly'
+              ? !deletedNodeIds.has(recipe.sourceGroupId) &&
                 recipe.ownership.slots.every((slot) =>
                   slot.nodes.every((node) => !deletedNodeIds.has(node.nodeId)),
-                ),
+                )
+              : !deletedPartIds.has(recipe.partId),
           ),
         }),
   }

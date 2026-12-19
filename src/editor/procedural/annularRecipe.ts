@@ -224,7 +224,7 @@ function hasDependentAppearance(face: Face): boolean {
  * face id. A dropped face with texture/material dependence is a conflict,
  * reported before any write.
  */
-function reconcileFaceAppearance(
+export function reconcileFaceAppearance(
   oldFaces: readonly Face[],
   newFaces: readonly Face[],
 ): { faces: Face[] } | { conflictFaceIds: string[] } {

@@ -1360,6 +1360,9 @@
                   "$ref": "#/$defs/updateAnnularRecipe"
                 },
                 {
+                  "$ref": "#/$defs/updateLongitudinalLoft"
+                },
+                {
                   "$ref": "#/$defs/bakeRecipe"
                 },
                 {
@@ -1743,6 +1746,9 @@
                       },
                       {
                         "$ref": "#/$defs/updateAnnularRecipe"
+                      },
+                      {
+                        "$ref": "#/$defs/updateLongitudinalLoft"
                       },
                       {
                         "$ref": "#/$defs/bakeRecipe"
@@ -5800,6 +5806,9 @@
                 "type": "boolean",
                 "description": "When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex; parametric caps are flat even when smoothShading is on). False leaves open ends. A non-boolean is invalid-loft-caps. Outline mode rejects caps entirely (use capStart/capEnd); legacy/parametric modes reject capStart/capEnd — supplying both forms is an invalid-loft-cap override."
               },
+              "recipe": {
+                "type": "boolean"
+              },
               "capStart": {
                 "anyOf": [
                   {
@@ -8911,6 +8920,341 @@
             ],
             "description": "Regenerates one annular part that owns a persisted recipe, keeping the same part id, parent, transform, pivot, extras, authored animation keys and compatible face paint. The stored geometry signature and owned ids are verified first: an authored mesh edit or topology change rejects with recipe-stale before anything is rewritten, and a mapped/material face that the new topology would drop rejects with recipe-conflict. Contour input is canonicalized counter-clockwise. The resolved mesh remains the ordinary editable geometry; success advances the recipe signature. One undo step; a no-op update publishes nothing."
           },
+          "updateLongitudinalLoft": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "partId"
+            ],
+            "properties": {
+              "type": {
+                "const": "update-longitudinal-loft"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "stations": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 32,
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "z",
+                        "points"
+                      ],
+                      "properties": {
+                        "z": {
+                          "type": "number"
+                        },
+                        "points": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 32,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "at",
+                        "width"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "shape": {
+                          "type": "string",
+                          "enum": [
+                            "ellipse",
+                            "superellipse"
+                          ]
+                        },
+                        "width": {
+                          "type": "number"
+                        },
+                        "height": {
+                          "type": "number"
+                        },
+                        "upperHeight": {
+                          "type": "number"
+                        },
+                        "lowerHeight": {
+                          "type": "number"
+                        },
+                        "offsetX": {
+                          "type": "number"
+                        },
+                        "offsetY": {
+                          "type": "number"
+                        },
+                        "rotationDegrees": {
+                          "type": "number"
+                        },
+                        "exponent": {
+                          "type": "number"
+                        },
+                        "in": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "width"
+                          ],
+                          "properties": {
+                            "shape": {
+                              "type": "string",
+                              "enum": [
+                                "ellipse",
+                                "superellipse"
+                              ]
+                            },
+                            "width": {
+                              "type": "number"
+                            },
+                            "height": {
+                              "type": "number"
+                            },
+                            "upperHeight": {
+                              "type": "number"
+                            },
+                            "lowerHeight": {
+                              "type": "number"
+                            },
+                            "offsetX": {
+                              "type": "number"
+                            },
+                            "offsetY": {
+                              "type": "number"
+                            },
+                            "rotationDegrees": {
+                              "type": "number"
+                            },
+                            "exponent": {
+                              "type": "number"
+                            }
+                          }
+                        },
+                        "out": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "width"
+                          ],
+                          "properties": {
+                            "shape": {
+                              "type": "string",
+                              "enum": [
+                                "ellipse",
+                                "superellipse"
+                              ]
+                            },
+                            "width": {
+                              "type": "number"
+                            },
+                            "height": {
+                              "type": "number"
+                            },
+                            "upperHeight": {
+                              "type": "number"
+                            },
+                            "lowerHeight": {
+                              "type": "number"
+                            },
+                            "offsetX": {
+                              "type": "number"
+                            },
+                            "offsetY": {
+                              "type": "number"
+                            },
+                            "rotationDegrees": {
+                              "type": "number"
+                            },
+                            "exponent": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "at",
+                        "shape"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "shape": {
+                          "type": "string",
+                          "enum": [
+                            "custom",
+                            "rounded-rectangle"
+                          ]
+                        },
+                        "points": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 32,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        },
+                        "width": {
+                          "type": "number"
+                        },
+                        "height": {
+                          "type": "number"
+                        },
+                        "cornerRadii": {
+                          "type": "array",
+                          "minItems": 4,
+                          "maxItems": 4,
+                          "items": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "offsetX": {
+                          "type": "number"
+                        },
+                        "offsetY": {
+                          "type": "number"
+                        },
+                        "rotationDegrees": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "description": "Replacement parametric station list with the same station count, strictly increasing at values and positive section dimensions. Topology changes (different station count) reject with corrective guidance."
+              },
+              "segments": {
+                "type": "integer",
+                "minimum": 3,
+                "maximum": 32,
+                "description": "Replacement ring point count; a changed value is an unsupported topology change and rejects with corrective guidance."
+              },
+              "axis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "description": "Replacement loft axis (x, y or z); topology-preserving."
+              },
+              "interpolation": {
+                "enum": [
+                  "linear",
+                  "smooth",
+                  "catmull-rom",
+                  "bezier"
+                ],
+                "description": "Replacement D02 interpolation mode; topology-preserving when the resulting option combination is valid."
+              },
+              "subdivisions": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                ],
+                "description": "Replacement sampled intervals per station gap; the total interval count must stay equal to the stored topology or the update rejects with corrective guidance."
+              },
+              "caps": {
+                "type": "boolean",
+                "description": "Replacement flat-cap flag; changing it alters cap topology and rejects with corrective guidance."
+              },
+              "smoothShading": {
+                "type": "boolean",
+                "description": "Replacement side shading opt-in; regenerated side faces take the requested flag while caps stay flat and paint/materials are preserved."
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "stations"
+                ]
+              },
+              {
+                "required": [
+                  "segments"
+                ]
+              },
+              {
+                "required": [
+                  "axis"
+                ]
+              },
+              {
+                "required": [
+                  "interpolation"
+                ]
+              },
+              {
+                "required": [
+                  "subdivisions"
+                ]
+              },
+              {
+                "required": [
+                  "caps"
+                ]
+              },
+              {
+                "required": [
+                  "smoothShading"
+                ]
+              }
+            ],
+            "description": "Regenerates one parametric loft part that owns a longitudinal-loft recipe, keeping the same part id, parent, transform, pivot, extras, authored animation keys and compatible face paint. The stored ownership ids and geometry signature are verified first: an authored geometry edit, manual vertex edit or topology drift rejects with recipe-stale and corrective guidance before anything is rewritten. Updating parameters supports matching topology and stable ids first: changing station count, ring segments, cap presence or total intervals rejects with corrective guidance, and a regenerated mesh whose vertex/face ids or corner structure differ rejects with recipe-conflict. Mapped/material faces that survive unchanged keep their appearance; an incompatible mapping rejects with recipe-conflict. The resolved mesh remains ordinary editable geometry; success advances the recipe signature. One undo step; a no-op update publishes nothing."
+          },
           "bakeRecipe": {
             "type": "object",
             "additionalProperties": false,
@@ -8940,7 +9284,7 @@
                 ]
               }
             ],
-            "description": "Bakes one persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId names an annular-sector recipe; sourceGroupId names a radial-assembly recipe (VUB.5) and drops that layout ownership only. Exactly one of the two fields is required (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects)."
+            "description": "Bakes (detaches) one persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId names an annular-sector or longitudinal-loft recipe; sourceGroupId names a radial-assembly recipe (VUB.5) and drops that layout ownership only. Exactly one of the two fields is required (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects)."
           },
           "updateRadialAssembly": {
             "type": "object",

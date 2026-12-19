@@ -76,7 +76,26 @@ import {
   type MeshFaceInput,
   type Triple,
 } from '../generatedMesh'
-import type { Quaternion, Rgba, Vec3 } from '../document'
+import {
+  cloneProceduralRecipes,
+  LONGITUDINAL_LOFT_RECIPE_VERSION,
+  type Face,
+  type LongitudinalLoftRecipeParams,
+  type LongitudinalLoftRecipeRecord,
+  type LongitudinalLoftSectionParams,
+  type Mesh,
+  type PartRecord,
+  type ProjectDocument,
+  type Quaternion,
+  type Rgba,
+  type Vec3,
+} from '../document'
+import {
+  annularPartSignature,
+  annularRecipeOwnership,
+  reconcileFaceAppearance,
+  type AnnularRecipePlanErrorCode,
+} from './annularRecipe'
 import {
   ControlSurfaceError,
   buildSurfaceCellFaces,
@@ -933,4 +952,446 @@ export function createParametricLoftPart(
       path: options.path,
     },
   )
+}
+
+function cloneRecipeSection(
+  section: NormalizedParametricSection,
+): LongitudinalLoftSectionParams {
+  return {
+    shape: section.shape,
+    width: section.width,
+    upperHeight: section.upperHeight,
+    lowerHeight: section.lowerHeight,
+    offsetX: section.offsetX,
+    offsetY: section.offsetY,
+    rotationDegrees: section.rotationDegrees,
+    exponent: section.exponent,
+  }
+}
+
+/** Normalized persisted params copied from a validated loft spec. */
+export function longitudinalLoftRecipeParams(
+  spec: NormalizedParametricLoftSpec,
+): LongitudinalLoftRecipeParams {
+  return {
+    stations: spec.stations.map((station) => ({
+      ...cloneRecipeSection(station),
+      at: station.at,
+      ...(station.out === undefined ? {} : { out: cloneRecipeSection(station.out) }),
+      ...(station.in === undefined ? {} : { in: cloneRecipeSection(station.in) }),
+    })),
+    segments: spec.segments,
+    axis: spec.axis,
+    interpolation: spec.interpolation,
+    subdivisions: [...spec.subdivisions],
+    caps: spec.caps,
+    smoothShading: spec.smoothShading,
+  }
+}
+
+/** Ownership ids read from a resolved loft part in document order. */
+export function longitudinalLoftRecipeOwnership(part: PartRecord) {
+  return annularRecipeOwnership(part)
+}
+
+/** Build the persisted recipe record for one newly resolved loft part. */
+export function createLongitudinalLoftRecipeRecord(
+  part: PartRecord,
+  spec: NormalizedParametricLoftSpec,
+): LongitudinalLoftRecipeRecord {
+  return {
+    kind: 'longitudinal-loft',
+    version: LONGITUDINAL_LOFT_RECIPE_VERSION,
+    partId: part.id,
+    params: longitudinalLoftRecipeParams(spec),
+    ownership: longitudinalLoftRecipeOwnership(part),
+    signature: annularPartSignature(part),
+  }
+}
+
+/** True when the part geometry no longer matches the recipe signature. */
+export function isLongitudinalLoftRecipeStale(
+  recipe: LongitudinalLoftRecipeRecord,
+  part: PartRecord,
+): boolean {
+  return annularPartSignature(part) !== recipe.signature
+}
+
+/** Field overrides accepted by the loft recipe update planner. */
+export interface LongitudinalLoftRecipeUpdateInput {
+  stations?: readonly ParametricStationInput[]
+  segments?: number
+  axis?: ParametricLoftAxis
+  interpolation?: ParametricLoftInterpolationMode
+  subdivisions?: number | readonly number[]
+  caps?: boolean
+  smoothShading?: boolean
+}
+
+export type LongitudinalLoftRecipePlanErrorCode = AnnularRecipePlanErrorCode
+
+export interface LongitudinalLoftRecipePlanError {
+  ok: false
+  code: LongitudinalLoftRecipePlanErrorCode
+  field: string
+  message: string
+}
+
+export type LongitudinalLoftRecipePlanResult =
+  | { ok: true; document: ProjectDocument; changed: boolean }
+  | LongitudinalLoftRecipePlanError
+
+function loftPlanError(
+  code: LongitudinalLoftRecipePlanErrorCode,
+  field: string,
+  message: string,
+): LongitudinalLoftRecipePlanError {
+  return { ok: false, code, field, message }
+}
+
+function loftIdsMatch(owned: readonly string[], actual: readonly string[]): boolean {
+  if (owned.length !== actual.length) return false
+  return owned.every((id, index) => id === actual[index])
+}
+
+function loftTopologyError(field: string, detail: string): LongitudinalLoftRecipePlanError {
+  return loftPlanError(
+    'invalid-recipe-update',
+    field,
+    `unsupported loft topology change: ${detail}; detach the recipe with bake-recipe and create a new loft for a different topology`,
+  )
+}
+
+function loftSpecFromRecipe(
+  recipe: LongitudinalLoftRecipeRecord,
+): NormalizedParametricLoftSpec {
+  const params = recipe.params
+  return normalizeParametricLoftSpec({
+    stations: params.stations.map((station) => ({
+      ...station,
+      ...(station.out === undefined ? {} : { out: { ...station.out } }),
+      ...(station.in === undefined ? {} : { in: { ...station.in } }),
+    })),
+    segments: params.segments,
+    axis: params.axis,
+    interpolation: params.interpolation,
+    subdivisions: [...params.subdivisions],
+    caps: params.caps,
+    smoothShading: params.smoothShading,
+  })
+}
+
+function loftMeshTopologyMatches(oldMesh: Mesh, newMesh: Mesh): boolean {
+  if (oldMesh.vertices.length !== newMesh.vertices.length) return false
+  for (let index = 0; index < oldMesh.vertices.length; index += 1) {
+    if (oldMesh.vertices[index].id !== newMesh.vertices[index].id) return false
+  }
+  if (oldMesh.faces.length !== newMesh.faces.length) return false
+  for (let index = 0; index < oldMesh.faces.length; index += 1) {
+    const oldFace = oldMesh.faces[index]
+    const newFace = newMesh.faces[index]
+    if (oldFace.id !== newFace.id) return false
+    if (
+      oldFace.vertexIds.length !== newFace.vertexIds.length ||
+      oldFace.vertexIds.some((id, corner) => id !== newFace.vertexIds[corner])
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function applyLoftSmoothShading(
+  faces: readonly Face[],
+  builtFaces: readonly Face[],
+): Face[] {
+  return faces.map((face, index) => {
+    const shouldBeSmooth = builtFaces[index]?.smoothShading === true
+    if (shouldBeSmooth === (face.smoothShading === true)) {
+      return face
+    }
+    if (shouldBeSmooth) {
+      return { ...face, smoothShading: true as const }
+    }
+    const { smoothShading: _removed, ...rest } = face
+    return rest
+  })
+}
+
+/**
+ * Regenerate one longitudinal loft part in place after verifying recipe
+ * ownership and geometry signature. Returns a new document with the same
+ * part id, transform, parent, pivot, extras, authored keys and compatible
+ * face paint. Topology changes, artist drift and mapped-face conflicts
+ * reject with corrective guidance and leave the input untouched.
+ */
+export function planLongitudinalLoftRecipeUpdate(
+  document: ProjectDocument,
+  partId: string,
+  overrides: LongitudinalLoftRecipeUpdateInput,
+  occupiedIds: Iterable<string>,
+): LongitudinalLoftRecipePlanResult {
+  const recipes = document.recipes ?? []
+  const recipe = recipes.find(
+    (candidate): candidate is LongitudinalLoftRecipeRecord =>
+      candidate.kind === 'longitudinal-loft' && candidate.partId === partId,
+  )
+  if (recipe === undefined) {
+    return loftPlanError(
+      'unknown-recipe',
+      'partId',
+      `part "${partId}" has no persisted longitudinal loft recipe`,
+    )
+  }
+  const part = document.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) {
+    return loftPlanError('unknown-recipe', 'partId', `unknown part "${partId}"`)
+  }
+  if (
+    recipe.kind !== 'longitudinal-loft' ||
+    recipe.version !== LONGITUDINAL_LOFT_RECIPE_VERSION
+  ) {
+    return loftPlanError(
+      'recipe-malformed',
+      'partId',
+      `part "${partId}" has an unsupported longitudinal loft recipe kind or version`,
+    )
+  }
+  let currentSpec: NormalizedParametricLoftSpec
+  try {
+    currentSpec = loftSpecFromRecipe(recipe)
+  } catch (error) {
+    return loftPlanError(
+      'recipe-malformed',
+      'params',
+      error instanceof Error ? error.message : 'invalid stored recipe parameters',
+    )
+  }
+  if (
+    !loftIdsMatch(
+      recipe.ownership.vertexIds,
+      part.mesh.vertices.map((vertex) => vertex.id),
+    ) ||
+    !loftIdsMatch(
+      recipe.ownership.faceIds,
+      part.mesh.faces.map((face) => face.id),
+    )
+  ) {
+    return loftPlanError(
+      'recipe-stale',
+      'partId',
+      `part "${partId}" topology no longer matches the recipe ownership; detach the recipe with bake-recipe or restore the generated mesh before regenerating`,
+    )
+  }
+  if (annularPartSignature(part) !== recipe.signature) {
+    return loftPlanError(
+      'recipe-stale',
+      'partId',
+      `part "${partId}" geometry was edited after the recipe was generated; detach the recipe with bake-recipe or restore the generated geometry before regenerating`,
+    )
+  }
+  if (
+    overrides.stations !== undefined &&
+    Array.isArray(overrides.stations) &&
+    overrides.stations.length !== currentSpec.stations.length
+  ) {
+    return loftTopologyError(
+      'stations',
+      `station count would change from ${currentSpec.stations.length} to ${overrides.stations.length}`,
+    )
+  }
+  if (
+    overrides.segments !== undefined &&
+    overrides.segments !== currentSpec.segments
+  ) {
+    return loftTopologyError(
+      'segments',
+      `ring segments would change from ${currentSpec.segments} to ${overrides.segments}`,
+    )
+  }
+  if (overrides.caps !== undefined && overrides.caps !== currentSpec.caps) {
+    return loftTopologyError(
+      'caps',
+      `caps would change from ${currentSpec.caps} to ${overrides.caps}`,
+    )
+  }
+
+  const mergedStations =
+    overrides.stations !== undefined
+      ? overrides.stations
+      : recipe.params.stations
+  let nextSpec: NormalizedParametricLoftSpec
+  try {
+    nextSpec = normalizeParametricLoftSpec({
+      stations: mergedStations,
+      segments: overrides.segments ?? currentSpec.segments,
+      axis: overrides.axis ?? currentSpec.axis,
+      interpolation: overrides.interpolation ?? currentSpec.interpolation,
+      subdivisions: overrides.subdivisions ?? currentSpec.subdivisions,
+      caps: overrides.caps ?? currentSpec.caps,
+      smoothShading: overrides.smoothShading ?? currentSpec.smoothShading,
+    })
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'invalid recipe update'
+    const field =
+      error instanceof ParametricLoftError ? error.field : 'partId'
+    return loftPlanError('invalid-recipe-update', field, message)
+  }
+  if (nextSpec.stations.length !== currentSpec.stations.length) {
+    return loftTopologyError(
+      'stations',
+      `station count would change from ${currentSpec.stations.length} to ${nextSpec.stations.length}`,
+    )
+  }
+  if (nextSpec.segments !== currentSpec.segments) {
+    return loftTopologyError(
+      'segments',
+      `ring segments would change from ${currentSpec.segments} to ${nextSpec.segments}`,
+    )
+  }
+  if (nextSpec.caps !== currentSpec.caps) {
+    return loftTopologyError(
+      'caps',
+      `caps would change from ${currentSpec.caps} to ${nextSpec.caps}`,
+    )
+  }
+  if (nextSpec.totalIntervals !== currentSpec.totalIntervals) {
+    return loftTopologyError(
+      'subdivisions',
+      `total intervals would change from ${currentSpec.totalIntervals} to ${nextSpec.totalIntervals}`,
+    )
+  }
+  const unchanged =
+    JSON.stringify(longitudinalLoftRecipeParams(currentSpec)) ===
+    JSON.stringify(longitudinalLoftRecipeParams(nextSpec))
+  if (unchanged) {
+    return { ok: true, document, changed: false }
+  }
+
+  let built: ReturnType<typeof createParametricLoftPart>
+  try {
+    built = createParametricLoftPart({
+      id: part.id,
+      name: part.name,
+      parentGroupId: part.parentGroupId,
+      position: part.position,
+      rotation: part.rotation,
+      scale: part.scale,
+      stations: nextSpec.stations,
+      segments: nextSpec.segments,
+      axis: nextSpec.axis,
+      interpolation: nextSpec.interpolation,
+      subdivisions: nextSpec.subdivisions,
+      caps: nextSpec.caps,
+      smoothShading: nextSpec.smoothShading,
+      occupiedIds,
+      path: 'recipe',
+    })
+  } catch (error) {
+    return loftPlanError(
+      'recipe-rebuild-failed',
+      'partId',
+      error instanceof Error
+        ? error.message
+        : 'failed to rebuild the longitudinal loft',
+    )
+  }
+  if (!built.ok) {
+    const first = built.issues[0]
+    return loftPlanError(
+      'recipe-rebuild-failed',
+      'params',
+      first?.message ?? 'failed to rebuild the longitudinal loft',
+    )
+  }
+  if (!loftMeshTopologyMatches(part.mesh, built.part.mesh)) {
+    return loftPlanError(
+      'recipe-conflict',
+      'partId',
+      `regenerating part "${partId}" would change mesh topology; detach the recipe with bake-recipe and create a new loft for a different topology`,
+    )
+  }
+  const reconciled = reconcileFaceAppearance(part.mesh.faces, built.part.mesh.faces)
+  if ('conflictFaceIds' in reconciled) {
+    return loftPlanError(
+      'recipe-conflict',
+      'partId',
+      `regeneration would drop mapped/material faces ${reconciled.conflictFaceIds.join(', ')}; detach the recipe with bake-recipe or clear that paint before regenerating`,
+    )
+  }
+  const faces =
+    overrides.smoothShading === undefined
+      ? reconciled.faces
+      : applyLoftSmoothShading(reconciled.faces, built.part.mesh.faces)
+  const nextPart: PartRecord = {
+    ...part,
+    mesh: {
+      vertices: built.part.mesh.vertices,
+      faces,
+    },
+  }
+  const nextRecipe: LongitudinalLoftRecipeRecord = {
+    kind: 'longitudinal-loft',
+    version: LONGITUDINAL_LOFT_RECIPE_VERSION,
+    partId: part.id,
+    params: longitudinalLoftRecipeParams(nextSpec),
+    ownership: longitudinalLoftRecipeOwnership(nextPart),
+    signature: annularPartSignature(nextPart),
+  }
+
+  return {
+    ok: true,
+    changed: true,
+    document: {
+      ...document,
+      parts: document.parts.map((candidate) =>
+        candidate.id === part.id ? nextPart : candidate,
+      ),
+      recipes: recipes.map((candidate) =>
+        candidate.kind === 'longitudinal-loft' &&
+        candidate.partId === part.id
+          ? nextRecipe
+          : candidate,
+      ),
+    },
+  }
+}
+
+/**
+ * Detach one longitudinal loft recipe: drop the record while keeping the
+ * current resolved editable geometry and appearance completely unchanged.
+ */
+export function planLongitudinalLoftRecipeBake(
+  document: ProjectDocument,
+  partId: string,
+): LongitudinalLoftRecipePlanResult {
+  const recipes = document.recipes ?? []
+  const exists = recipes.some(
+    (candidate) =>
+      candidate.kind === 'longitudinal-loft' && candidate.partId === partId,
+  )
+  if (!exists) {
+    return loftPlanError(
+      'unknown-recipe',
+      'partId',
+      `part "${partId}" has no persisted longitudinal loft recipe`,
+    )
+  }
+  return {
+    ok: true,
+    changed: true,
+    document: {
+      ...document,
+      recipes: cloneProceduralRecipes(
+        recipes.filter(
+          (candidate) =>
+            !(
+              candidate.kind === 'longitudinal-loft' &&
+              candidate.partId === partId
+            ),
+        ),
+      ),
+    },
+  }
 }

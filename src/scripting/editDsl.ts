@@ -328,6 +328,7 @@ import {
   CREATE_ARC_DECLARATION,
   CREATE_SHAPE_DECLARATION,
   UPDATE_ANNULAR_RECIPE_DECLARATION,
+  UPDATE_LONGITUDINAL_LOFT_DECLARATION,
   BAKE_RECIPE_DECLARATION,
   UPDATE_RADIAL_ASSEMBLY_DECLARATION,
   CREATE_SHAPE_VALUES,
@@ -3757,6 +3758,34 @@ export interface UpdateAnnularRecipeCommand {
 }
 
 /**
+ * Regenerate one persisted longitudinal-loft recipe in place with changed
+ * parameters. Omitted fields keep the stored recipe value. Matching
+ * topology and stable ids are required: topology-changing overrides reject
+ * with corrective guidance. The part id, transform, parent, pivot, extras,
+ * authored keys and compatible face paint are preserved; artist drift or
+ * incompatible mappings reject before any rewrite.
+ */
+export interface UpdateLongitudinalLoftCommand {
+  type: 'update-longitudinal-loft'
+  /** Exact stored id of a part that owns a longitudinal-loft recipe. */
+  partId: string
+  /** Replacement parametric station list (same topology count). */
+  stations?: ParametricStationInput[]
+  /** Replacement ring segments (must match stored topology). */
+  segments?: number
+  /** Replacement loft axis. */
+  axis?: ParametricLoftAxis
+  /** Replacement interpolation mode. */
+  interpolation?: ParametricLoftInterpolationMode
+  /** Replacement per-gap subdivisions (total intervals must match). */
+  subdivisions?: number | number[]
+  /** Replacement flat-cap flag (must match stored topology). */
+  caps?: boolean
+  /** Replacement side shading opt-in. */
+  smoothShading?: boolean
+}
+
+/**
  * Drop one persisted recipe while keeping its resolved geometry exactly
  * (VUB.4). The part id, every mesh element, appearance, transform and keyed
  * track survive; only recipe ownership is removed. One undo restores it.
@@ -4155,6 +4184,13 @@ export interface LoftProfileCommand {
   capEnd?: LoftCapInput
   /** Smooth band faces (cap ngons flat); defaults to flat. */
   smoothShading?: boolean
+  /**
+   * Persist the resolved parametric loft as a longitudinal-loft recipe
+   * (parametric mode only): normalized stations/parameters, owned ids and
+   * geometry signature are stored so `update-longitudinal-loft` can
+   * regenerate it and `bake-recipe` can detach ownership. Defaults false.
+   */
+  recipe?: boolean
 }
 
 /** One face's mapping into an existing texture slot on an {@link AddMeshFaceCommand}. */
@@ -4680,6 +4716,7 @@ export type EditCommand =
   | CreateArcCommand
   | CreateShapeCommand
   | UpdateAnnularRecipeCommand
+  | UpdateLongitudinalLoftCommand
   | BakeRecipeCommand
   | UpdateRadialAssemblyCommand
   | CreateSurfaceCommand
@@ -9533,6 +9570,8 @@ const CREATE_SHAPE_FIELDS = CREATE_SHAPE_DECLARATION.fields.map(
 const UPDATE_ANNULAR_RECIPE_FIELDS = UPDATE_ANNULAR_RECIPE_DECLARATION.fields.map(
   (field) => field.name,
 )
+const UPDATE_LONGITUDINAL_LOFT_FIELDS =
+  UPDATE_LONGITUDINAL_LOFT_DECLARATION.fields.map((field) => field.name)
 const BAKE_RECIPE_FIELDS = BAKE_RECIPE_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -13139,6 +13178,139 @@ function validateUpdateAnnularRecipe(
         commandIndex,
         'type',
         'expected at least one annular dimension override',
+      ),
+    )
+  }
+}
+
+function validateUpdateLongitudinalLoft(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    UPDATE_LONGITUDINAL_LOFT_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+
+  const badUpdate = (field: string, message: string) =>
+    issues.push(
+      issue(
+        'invalid-recipe-update',
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        message,
+      ),
+    )
+
+  let hasOverride = false
+  if ('stations' in command) {
+    hasOverride = true
+    const stationsIssue = validateParametricStationList(
+      command.stations,
+      command.interpolation === 'bezier' ? 'bezier' : undefined,
+    )
+    if (stationsIssue !== null) {
+      issues.push(
+        issue(
+          'invalid-recipe-update',
+          `${path}.${stationsIssue.field}`,
+          commandIndex,
+          stationsIssue.field,
+          stationsIssue.message,
+        ),
+      )
+    }
+  }
+  if ('segments' in command) {
+    hasOverride = true
+    if (
+      typeof command.segments !== 'number' ||
+      !Number.isSafeInteger(command.segments) ||
+      command.segments < MIN_PARAMETRIC_LOFT_SEGMENTS ||
+      command.segments > MAX_PARAMETRIC_LOFT_SEGMENTS
+    )
+      badUpdate(
+        'segments',
+        `expected segments to be a safe integer in the ${MIN_PARAMETRIC_LOFT_SEGMENTS}-${MAX_PARAMETRIC_LOFT_SEGMENTS} range`,
+      )
+  }
+  if ('axis' in command) {
+    hasOverride = true
+    if (
+      typeof command.axis !== 'string' ||
+      !(EDIT_AXIS_VALUES as readonly string[]).includes(command.axis)
+    ) {
+      badUpdate('axis', `expected axis to be one of ${EDIT_AXIS_VALUES.join(', ')}`)
+    }
+  }
+  if ('interpolation' in command) {
+    hasOverride = true
+    if (
+      typeof command.interpolation !== 'string' ||
+      !(PARAMETRIC_LOFT_INTERPOLATION_VALUES as readonly string[]).includes(
+        command.interpolation,
+      )
+    ) {
+      badUpdate(
+        'interpolation',
+        `expected interpolation to be one of ${PARAMETRIC_LOFT_INTERPOLATION_VALUES.join(', ')}`,
+      )
+    }
+  }
+  if ('subdivisions' in command) {
+    hasOverride = true
+    const value = command.subdivisions
+    if (typeof value === 'number') {
+      if (!Number.isSafeInteger(value) || value < 1) {
+        badUpdate('subdivisions', 'expected subdivisions to be a positive integer')
+      }
+    } else if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (!Number.isSafeInteger(value[i]) || (value[i] as number) < 1) {
+          badUpdate(
+            `subdivisions[${i}]`,
+            'expected each subdivision count to be a positive integer',
+          )
+          break
+        }
+      }
+      if (value.length === 0) {
+        badUpdate('subdivisions', 'expected at least one subdivision count')
+      }
+    } else {
+      badUpdate(
+        'subdivisions',
+        'expected subdivisions to be a positive integer or a list of per-gap positive integers',
+      )
+    }
+  }
+  if ('caps' in command) {
+    hasOverride = true
+    if (typeof command.caps !== 'boolean') {
+      badUpdate('caps', 'expected a boolean caps value')
+    }
+  }
+  if ('smoothShading' in command) {
+    hasOverride = true
+    if (typeof command.smoothShading !== 'boolean') {
+      badUpdate('smoothShading', 'expected a boolean smoothShading value')
+    }
+  }
+  if (!hasOverride) {
+    issues.push(
+      issue(
+        'invalid-recipe-update',
+        `${path}.type`,
+        commandIndex,
+        'type',
+        'expected at least one loft parameter override',
       ),
     )
   }
@@ -22346,6 +22518,29 @@ function validateLoftProfile(
       issue('invalid-smooth-shading', `${path}.smoothShading`, commandIndex, 'smoothShading', 'expected a boolean smoothShading value'),
     )
   }
+  if (parametric) {
+    if ('recipe' in command && typeof command.recipe !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-recipe',
+          `${path}.recipe`,
+          commandIndex,
+          'recipe',
+          'expected a boolean recipe opt-in',
+        ),
+      )
+    }
+  } else if ('recipe' in command) {
+    issues.push(
+      issue(
+        'unknown-field',
+        `${path}.recipe`,
+        commandIndex,
+        'recipe',
+        'field recipe belongs to profileMode "parametric" only',
+      ),
+    )
+  }
 }
 
 function validateAddMesh(
@@ -23635,6 +23830,9 @@ function validateCommand(
       return
     case 'update-annular-recipe':
       validateUpdateAnnularRecipe(value, path, index, issues)
+      return
+    case 'update-longitudinal-loft':
+      validateUpdateLongitudinalLoft(value, path, index, issues)
       return
     case 'bake-recipe':
       validateBakeRecipe(value, path, index, issues)

@@ -611,7 +611,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(121)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(122)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
@@ -635,7 +635,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 118 defs', () => {    const schema = generatedSchema()
+  it('is the full published apply schema, envelope and all 119 defs', () => {    const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
     // The published catalog's apply_edits.inputSchema is exactly the
@@ -658,7 +658,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 106 command defs, in declaration order after the shared set.
+    // 12 shared defs + 107 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -787,6 +787,7 @@ describe('generated MCP apply_edits schema', () => {
       'add-mesh',
       'create-shape',
       'update-annular-recipe',
+      'update-longitudinal-loft',
       'bake-recipe',
       'update-radial-assembly',
       'create-surface',
@@ -2203,6 +2204,16 @@ describe('generated MCP apply_edits schema', () => {
           segments: 8,
         },
         {
+          type: 'update-longitudinal-loft',
+          partId: 'part-loft',
+          stations: [
+            { at: -10, width: 12, height: 6 },
+            { at: 0, width: 18, height: 8 },
+            { at: 10, width: 8, height: 4 },
+          ],
+          smoothShading: true,
+        },
+        {
           type: 'bake-recipe',
           partId: 'part-annular',
         },
@@ -2297,7 +2308,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 100
+    // The generated catalog describes the same batch: the demo covers all 122
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

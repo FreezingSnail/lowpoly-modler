@@ -3834,6 +3834,84 @@ export const UPDATE_ANNULAR_RECIPE_DECLARATION: EditCommandDeclaration = {
     'Regenerates one annular part that owns a persisted recipe, keeping the same part id, parent, transform, pivot, extras, authored animation keys and compatible face paint. The stored geometry signature and owned ids are verified first: an authored mesh edit or topology change rejects with recipe-stale before anything is rewritten, and a mapped/material face that the new topology would drop rejects with recipe-conflict. Contour input is canonicalized counter-clockwise. The resolved mesh remains the ordinary editable geometry; success advances the recipe signature. One undo step; a no-op update publishes nothing.',
 }
 
+/**
+ * `update-longitudinal-loft`: regenerate one persisted parametric loft part
+ * in place from changed profile parameters. At least one override is
+ * required; omitted fields keep the stored recipe value. Topology-changing
+ * overrides reject with corrective guidance.
+ */
+export const UPDATE_LONGITUDINAL_LOFT_DECLARATION: EditCommandDeclaration = {
+  type: 'update-longitudinal-loft',
+  schemaName: 'updateLongitudinalLoft',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'update-longitudinal-loft' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    {
+      name: 'stations',
+      required: false,
+      kind: 'loftStationList',
+      description:
+        'Replacement parametric station list with the same station count, strictly increasing at values and positive section dimensions. Topology changes (different station count) reject with corrective guidance.',
+    },
+    {
+      name: 'segments',
+      required: false,
+      kind: 'integer',
+      minimum: MIN_PARAMETRIC_LOFT_SEGMENTS,
+      maximum: MAX_PARAMETRIC_LOFT_SEGMENTS,
+      description:
+        'Replacement ring point count; a changed value is an unsupported topology change and rejects with corrective guidance.',
+    },
+    {
+      name: 'axis',
+      required: false,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description: 'Replacement loft axis (x, y or z); topology-preserving.',
+    },
+    {
+      name: 'interpolation',
+      required: false,
+      kind: 'enum',
+      values: PARAMETRIC_LOFT_INTERPOLATION_VALUES,
+      description:
+        'Replacement D02 interpolation mode; topology-preserving when the resulting option combination is valid.',
+    },
+    {
+      name: 'subdivisions',
+      required: false,
+      kind: 'loftSubdivisions',
+      description:
+        'Replacement sampled intervals per station gap; the total interval count must stay equal to the stored topology or the update rejects with corrective guidance.',
+    },
+    {
+      name: 'caps',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Replacement flat-cap flag; changing it alters cap topology and rejects with corrective guidance.',
+    },
+    {
+      name: 'smoothShading',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Replacement side shading opt-in; regenerated side faces take the requested flag while caps stay flat and paint/materials are preserved.',
+    },
+  ],
+  atLeastOneOf: [
+    ['stations'],
+    ['segments'],
+    ['axis'],
+    ['interpolation'],
+    ['subdivisions'],
+    ['caps'],
+    ['smoothShading'],
+  ],
+  description:
+    'Regenerates one parametric loft part that owns a longitudinal-loft recipe, keeping the same part id, parent, transform, pivot, extras, authored animation keys and compatible face paint. The stored ownership ids and geometry signature are verified first: an authored geometry edit, manual vertex edit or topology drift rejects with recipe-stale and corrective guidance before anything is rewritten. Updating parameters supports matching topology and stable ids first: changing station count, ring segments, cap presence or total intervals rejects with corrective guidance, and a regenerated mesh whose vertex/face ids or corner structure differ rejects with recipe-conflict. Mapped/material faces that survive unchanged keep their appearance; an incompatible mapping rejects with recipe-conflict. The resolved mesh remains ordinary editable geometry; success advances the recipe signature. One undo step; a no-op update publishes nothing.',
+}
+
 /** `bake-recipe`: drop one recipe record while keeping resolved geometry. */
 export const BAKE_RECIPE_DECLARATION: EditCommandDeclaration = {
   type: 'bake-recipe',
@@ -3845,7 +3923,7 @@ export const BAKE_RECIPE_DECLARATION: EditCommandDeclaration = {
   ],
   atLeastOneOf: [['partId'], ['sourceGroupId']],
   description:
-    'Bakes one persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId names an annular-sector recipe; sourceGroupId names a radial-assembly recipe (VUB.5) and drops that layout ownership only. Exactly one of the two fields is required (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects).',
+    'Bakes (detaches) one persisted procedural recipe: the recipe record and ownership are dropped while the current resolved editable geometry, appearance, transform and keys stay exactly in place. partId names an annular-sector or longitudinal-loft recipe; sourceGroupId names a radial-assembly recipe (VUB.5) and drops that layout ownership only. Exactly one of the two fields is required (unknown-recipe otherwise). One undo step restores the recipe; bake is a no-op only when no recipe exists (which rejects).',
 }
 
 /**
@@ -5204,6 +5282,11 @@ export const LOFT_PROFILE_DECLARATION: EditCommandDeclaration = {
         'When true (the default), each end station gets one planar ngon cap face using the ring loop (no centre vertex; parametric caps are flat even when smoothShading is on). False leaves open ends. A non-boolean is invalid-loft-caps. Outline mode rejects caps entirely (use capStart/capEnd); legacy/parametric modes reject capStart/capEnd — supplying both forms is an invalid-loft-cap override.',
     },
     {
+      name: 'recipe',
+      required: false,
+      kind: 'boolean',
+    },
+    {
       name: 'capStart',
       required: false,
       kind: 'loftCap',
@@ -5943,6 +6026,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_MESH_DECLARATION,
   CREATE_SHAPE_DECLARATION,
   UPDATE_ANNULAR_RECIPE_DECLARATION,
+  UPDATE_LONGITUDINAL_LOFT_DECLARATION,
   BAKE_RECIPE_DECLARATION,
   UPDATE_RADIAL_ASSEMBLY_DECLARATION,
   CREATE_SURFACE_DECLARATION,
@@ -6212,8 +6296,12 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     rule: 'partId must name an existing part that owns a persisted annular recipe (unknown-recipe); locked parts reject with part-locked. At least one of innerRadius/outerRadius/height/spanDegrees/segments/contour is required (invalid-recipe-update), each numeric override must be finite and positive with spanDegrees in (0, 360] and segments 1..256, and the resulting outerRadius must exceed innerRadius with spanDegrees/segments < 180 (invalid-recipe-update). The stored recipe must be a supported kind/version with valid params (recipe-malformed). Before any rewrite the current part vertex/face ids must match the stored ownership and the resolved mesh signature must match the stored signature (recipe-stale); regeneration then rebuilds the same part id/transform/parent/pivot/extras/keys and preserves face appearance only for faces whose corner vertex ids survive, rejecting with recipe-conflict when a texture- or material-dependent face would be dropped. The contour is canonicalized counter-clockwise. One undo step.',
   },
   {
+    command: 'update-longitudinal-loft',
+    rule: 'partId must name an existing part that owns a persisted longitudinal-loft recipe (unknown-recipe); locked parts reject with part-locked. At least one of stations/segments/axis/interpolation/subdivisions/caps/smoothShading is required (invalid-recipe-update). stations uses the parametric station contract (strictly increasing at, positive dimensions, valid sections, bezier handles when interpolation is bezier); invalid station order or fields reject invalid-recipe-update. The stored recipe must be a supported kind/version with valid params (recipe-malformed). Before any rewrite the current part vertex/face ids must match stored ownership and the resolved mesh signature must match the stored signature (recipe-stale) — manual geometry edits reject with corrective guidance. Topology changes (station count, segments, caps presence or total intervals) reject with corrective guidance before building; after regeneration a mesh whose vertex/face ids or face corner structure differs rejects recipe-conflict. Compatible face appearance whose corner vertex ids survive is preserved, and a mapped/material face that would be dropped rejects recipe-conflict. The part id, parent, transform, pivot, extras and authored animation keys are preserved. One undo step; a no-op update publishes nothing.',
+  },
+  {
     command: 'bake-recipe',
-    rule: 'Exactly one of partId or sourceGroupId is required (invalid-recipe when both or neither). partId must name an existing part that owns a persisted annular recipe, and sourceGroupId an existing group that owns a persisted radial-assembly recipe (unknown-recipe). Locked owned nodes reject with part-locked. Baking removes only the recipe record and ownership; the resolved mesh/layout, appearance, transforms, parents, pivots, extras and authored keys stay byte-identical. One undo step restores the recipe.',
+    rule: 'Exactly one of partId or sourceGroupId is required (invalid-recipe when both or neither). partId must name an existing part that owns a persisted annular-sector or longitudinal-loft recipe, and sourceGroupId an existing group that owns a persisted radial-assembly recipe (unknown-recipe). Locked owned nodes reject with part-locked. Baking detaches only the recipe record and ownership; the resolved mesh/layout, appearance, transforms, parents, pivots, extras and authored keys stay byte-identical. One undo step restores the recipe.',
   },
   {
     command: 'update-radial-assembly',

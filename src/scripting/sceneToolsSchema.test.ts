@@ -1755,6 +1755,7 @@ describe('MCP scene tool schema', () => {
       'addMesh',
       'createShape',
       'updateAnnularRecipe',
+      'updateLongitudinalLoft',
       'bakeRecipe',
       'updateRadialAssembly',
       'createSurface',

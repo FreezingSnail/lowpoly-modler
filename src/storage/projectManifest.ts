@@ -102,9 +102,10 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * the optional shading profile (`grain` record and camera
  * `directionSpace` inside `presentation`, P02); older versions omit
  * and reject those fields explicitly. Version 24 adds opt-in procedural
- * recipe records (`recipes`, VUB.4) and the radial-assembly recipe kind
- * (VUB.5, same field); older versions omit and reject the field explicitly,
- * so ordinary projects stay byte-identical below it. Version 25 adds
+ * recipe records (`recipes`, VUB.4), the radial-assembly recipe kind
+ * (VUB.5, same field) and the longitudinal-loft recipe kind (editable
+ * parametric lofts, same field); older versions omit and reject the field
+ * explicitly, so ordinary projects stay byte-identical below it. Version 25 adds
  * per-instance paint overrides (`paintOverrides` inside link records, I09);
  * older versions omit and reject the field explicitly, so projects without
  * them stay byte-identical below it. Version 26 adds the optional
@@ -212,9 +213,10 @@ export interface ProjectManifest {
    */
   instanceLinks?: InstanceLinkRecord[]
   /**
-   * Opt-in procedural generator records (VUB.4). Only version 24
-   * manifests written by this codec carry it; older versions reject the
-   * field explicitly. Absence means ordinary editable geometry.
+   * Opt-in procedural generator records (VUB.4/VUB.5 and editable
+   * longitudinal lofts). Only version 24+ manifests written by this codec
+   * carry it; older versions reject the field explicitly. Absence means
+   * ordinary editable geometry.
    */
   recipes?: ProceduralRecipeRecord[]
   /**

@@ -6,6 +6,8 @@
 //! `lowpoly-modler-300.2` supplies the Unix-socket transport. This ticket runs
 //! against detached and checked-in fixture transports.
 
+#![recursion_limit = "256"]
+
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -189,11 +191,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 381_499;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 386_480;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 60_356;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 60_383;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -1255,6 +1257,7 @@ fn reference_category(name: &str) -> &'static str {
         | "add-mesh"
         | "create-shape"
         | "update-annular-recipe"
+        | "update-longitudinal-loft"
         | "bake-recipe"
         | "update-radial-assembly"
         | "create-surface"
@@ -9795,6 +9798,7 @@ mod tests {
                 "add-mesh",
                 "create-shape",
                 "update-annular-recipe",
+                "update-longitudinal-loft",
                 "bake-recipe",
                 "update-radial-assembly",
                 "create-surface",
@@ -9822,13 +9826,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 121 commands (133 $defs entries).
+        // envelope and all 122 commands (134 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 133);
+        assert_eq!(generated_defs.len(), 134);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -12810,7 +12814,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 121);
+        assert_eq!(expected.len(), 122);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -16306,7 +16310,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 121);
+        assert_eq!(full_caps.command_count, 122);
     }
 
     #[test]

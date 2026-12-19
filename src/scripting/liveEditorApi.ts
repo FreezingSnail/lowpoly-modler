@@ -214,12 +214,12 @@ import {
   type ViewportStatsObservation,
 } from '../viewport/viewportFrameReceipt'
 import type {
-  AnnularRecipeRecord,
   Face,
   GroupRecord,
   MappedFace,
   JsonRecord,
   NodeRecord,
+  PartProceduralRecipeRecord,
   PartRecord,
   PointLightRecord,
   ProjectDocument,
@@ -407,8 +407,12 @@ import {
   ParametricLoftError,
   buildParametricLoftIndexedMesh,
   countParametricLoftGeometry,
+  createLongitudinalLoftRecipeRecord,
   createParametricLoftPart,
   normalizeParametricLoftSpec,
+  planLongitudinalLoftRecipeBake,
+  planLongitudinalLoftRecipeUpdate,
+  type LongitudinalLoftRecipePlanError,
   type ParametricStationInput,
 } from '../editor/procedural/parametricLoft'
 import {
@@ -1632,6 +1636,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'create-arc',
   'create-shape',
   'update-annular-recipe',
+  'update-longitudinal-loft',
   'bake-recipe',
   'update-radial-assembly',
   'create-surface',
@@ -1908,7 +1913,7 @@ function partBounds(
 
 function inspectionNode(
   node: GroupRecord | PartRecord,
-  recipe?: AnnularRecipeRecord,
+  recipe?: PartProceduralRecipeRecord,
 ): SceneInspectionNode {
   const result: SceneInspectionNode = {
     id: node.id,
@@ -9498,7 +9503,10 @@ function applyCreateShape(
 
 /** Fail one recipe plan error through the batch issue envelope. */
 function failAnnularRecipePlan(
-  error: AnnularRecipePlanError | RadialAssemblyPlanError,
+  error:
+    | AnnularRecipePlanError
+    | LongitudinalLoftRecipePlanError
+    | RadialAssemblyPlanError,
   commandPath: string,
   index: number,
 ): never {
@@ -9594,6 +9602,73 @@ function applyUpdateAnnularRecipe(
 }
 
 /**
+ * `update-longitudinal-loft`: verify the persisted signature and owned ids,
+ * then regenerate the resolved parametric loft mesh with the same part id,
+ * transform, parent, pivot, extras, keys and compatible paint. Topology
+ * changes, artist drift and incompatible mappings reject with corrective
+ * guidance; failures leave the working document untouched so one batch is
+ * one undo step.
+ */
+function applyUpdateLongitudinalLoft(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'update-longitudinal-loft' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const part = working.parts.find((candidate) => candidate.id === command.partId)
+  if (part === undefined) {
+    const wrongKind = working.groups.some((group) => group.id === command.partId)
+    fail(
+      issue(
+        'unknown-recipe',
+        `${commandPath}.partId`,
+        index,
+        'partId',
+        wrongKind
+          ? `"${command.partId}" is a group, not a part with a recipe`
+          : `unknown part "${command.partId}"`,
+      ),
+    )
+  }
+  requireUnlocked(
+    partLockedBlock(working, part.id, viewState),
+    commandPath,
+    index,
+    'partId',
+  )
+  const result = planLongitudinalLoftRecipeUpdate(
+    working,
+    command.partId,
+    {
+      ...(command.stations === undefined ? {} : { stations: command.stations }),
+      ...(command.segments === undefined ? {} : { segments: command.segments }),
+      ...(command.axis === undefined ? {} : { axis: command.axis }),
+      ...(command.interpolation === undefined
+        ? {}
+        : { interpolation: command.interpolation }),
+      ...(command.subdivisions === undefined
+        ? {}
+        : { subdivisions: command.subdivisions }),
+      ...(command.caps === undefined ? {} : { caps: command.caps }),
+      ...(command.smoothShading === undefined
+        ? {}
+        : { smoothShading: command.smoothShading }),
+    },
+    regenerationOccupiedIds(working, command.partId),
+  )
+  if (!result.ok) {
+    failAnnularRecipePlan(result, commandPath, index)
+  }
+  if (!result.changed) {
+    return working
+  }
+  recordAffected(affected, 'part', command.partId)
+  return result.document
+}
+
+/**
  * `bake-recipe` (VUB.4): drop recipe ownership while the resolved geometry
  * and appearance stay untouched. A missing recipe rejects with
  * unknown-recipe; the whole batch stays unapplied on failure.
@@ -9620,14 +9695,39 @@ function applyBakeRecipe(
     )
   }
   if (hasPartId) {
-    const result = planAnnularRecipeBake(working, command.partId as string)
+    const partId = command.partId as string
+    const part = working.parts.find((candidate) => candidate.id === partId)
+    if (part !== undefined) {
+      requireUnlocked(
+        partLockedBlock(working, part.id, viewState),
+        commandPath,
+        index,
+        'partId',
+      )
+    }
+    const loftRecipe = (working.recipes ?? []).some(
+      (candidate) =>
+        candidate.kind === 'longitudinal-loft' && candidate.partId === partId,
+    )
+    if (loftRecipe) {
+      const result = planLongitudinalLoftRecipeBake(working, partId)
+      if (!result.ok) {
+        failAnnularRecipePlan(result, commandPath, index)
+      }
+      if (!result.changed) {
+        return working
+      }
+      recordAffected(affected, 'part', partId)
+      return result.document
+    }
+    const result = planAnnularRecipeBake(working, partId)
     if (!result.ok) {
       failAnnularRecipePlan(result, commandPath, index)
     }
     if (!result.changed) {
       return working
     }
-    recordAffected(affected, 'part', command.partId as string)
+    recordAffected(affected, 'part', partId)
     return result.document
   }
   const sourceGroupId = command.sourceGroupId as string
@@ -10763,9 +10863,17 @@ function applyCreateParametricLoft(
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)
   }
+  const recipes =
+    command.recipe === true
+      ? [
+          ...(working.recipes ?? []),
+          createLongitudinalLoftRecipeRecord(part, spec),
+        ]
+      : working.recipes
   return {
     ...working,
     parts: [...working.parts, part],
+    ...(recipes === undefined ? {} : { recipes }),
   }
 }
 
@@ -27293,6 +27401,9 @@ function linkedInstanceGuard(
     case 'update-annular-recipe':
       checkNode(command.partId, 'partId', false)
       return
+    case 'update-longitudinal-loft':
+      checkNode(command.partId, 'partId', false)
+      return
     case 'update-radial-assembly':
       checkNode(command.sourceGroupId, 'sourceGroupId', false)
       return
@@ -28636,6 +28747,8 @@ function applyPlannedCommand(
       return applyCreateShape(working, command, index, baseRevision, affected)
     case 'update-annular-recipe':
       return applyUpdateAnnularRecipe(working, command, index, viewState, affected)
+    case 'update-longitudinal-loft':
+      return applyUpdateLongitudinalLoft(working, command, index, viewState, affected)
     case 'bake-recipe':
       return applyBakeRecipe(working, command, index, viewState, affected)
     case 'update-radial-assembly':
@@ -30716,8 +30829,9 @@ export function createLiveEditorApi(
       const recipeByPartId = new Map(
         (document.recipes ?? [])
           .filter(
-            (recipe): recipe is AnnularRecipeRecord =>
-              recipe.kind === 'annular-sector',
+            (recipe): recipe is PartProceduralRecipeRecord =>
+              recipe.kind === 'annular-sector' ||
+              recipe.kind === 'longitudinal-loft',
           )
           .map((recipe) => [recipe.partId, recipe] as const),
       )

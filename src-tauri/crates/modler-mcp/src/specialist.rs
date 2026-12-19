@@ -583,6 +583,7 @@ const ROLE_GEOMETRY_COMMANDS: &[&str] = &[
     "transform-parts",
     "twist-part",
     "update-annular-recipe",
+    "update-longitudinal-loft",
     "update-radial-assembly",
     "weld-parts",
     "wrap-around",

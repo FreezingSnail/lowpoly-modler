@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import { createProject, type Face, type PartRecord, type ProjectDocument } from '../document'
 import {
   ParametricLoftError,
   buildParametricLoftIndexedMesh,
   countParametricLoftGeometry,
+  createLongitudinalLoftRecipeRecord,
+  createParametricLoftPart,
+  isLongitudinalLoftRecipeStale,
   normalizeParametricLoftSpec,
   parametricSectionPoints,
+  planLongitudinalLoftRecipeBake,
+  planLongitudinalLoftRecipeUpdate,
   sampleParametricLoft,
   validateParametricStationList,
   type ParametricLoftInput,
@@ -475,5 +481,302 @@ describe('station validation', () => {
 
   it('joiner reuse sanity: importing controlSurface normalize does not clash (S01 dependency present)', () => {
     expect(typeof normalizeControlSurfaceSpec).toBe('function')
+  })
+})
+
+describe('longitudinal loft recipe guards', () => {
+  const LOFT_STATIONS: ParametricStationInput[] = [
+    { at: -10, shape: 'superellipse', width: 12, height: 6, exponent: 1 },
+    { at: 0, shape: 'superellipse', width: 16, upperHeight: 4, lowerHeight: 6, offsetY: 1, exponent: 1 },
+    { at: 10, shape: 'superellipse', width: 8, height: 4, exponent: 1 },
+  ]
+  const LOFT_SPEC_INPUT: ParametricLoftInput = {
+    stations: LOFT_STATIONS,
+    segments: 8,
+    axis: 'z',
+    interpolation: 'linear',
+    subdivisions: 2,
+    caps: true,
+    smoothShading: true,
+  }
+
+  function loftDocument(): { document: ProjectDocument; part: PartRecord } {
+    const spec = normalizeParametricLoftSpec(LOFT_SPEC_INPUT)
+    const built = createParametricLoftPart({
+      id: 'hull',
+      name: 'Hull',
+      position: { x: 1, y: 2, z: 3 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1.5, y: 1, z: 2 },
+      ...LOFT_SPEC_INPUT,
+    })
+    if (!built.ok) throw new Error(JSON.stringify(built.issues))
+    const part = built.part
+    const document = createProject({
+      id: 'project-loft-recipe',
+      name: 'Loft Recipe',
+      parts: [part],
+      recipes: [createLongitudinalLoftRecipeRecord(part, spec)],
+    })
+    return { document, part }
+  }
+
+  function findPart(document: ProjectDocument, id: string): PartRecord {
+    const part = document.parts.find((candidate) => candidate.id === id)
+    if (part === undefined) throw new Error(`missing part ${id}`)
+    return part
+  }
+
+  it('creates a normalized record with ownership and signature, and detects drift', () => {
+    const { document, part } = loftDocument()
+    const recipe = document.recipes?.[0]
+    expect(recipe).toMatchObject({
+      kind: 'longitudinal-loft',
+      version: 1,
+      partId: 'hull',
+    })
+    if (recipe === undefined || recipe.kind !== 'longitudinal-loft') return
+    expect(recipe.params).toEqual({
+      stations: expect.any(Array),
+      segments: 8,
+      axis: 'z',
+      interpolation: 'linear',
+      subdivisions: [2, 2],
+      caps: true,
+      smoothShading: true,
+    })
+    expect(recipe.params.stations).toHaveLength(3)
+    expect(recipe.params.stations[1]).toMatchObject({
+      at: 0,
+      width: 16,
+      upperHeight: 4,
+      lowerHeight: 6,
+      offsetY: 1,
+      exponent: 1,
+    })
+    expect(recipe.ownership.partId).toBe('hull')
+    expect(recipe.ownership.vertexIds).toEqual(part.mesh.vertices.map((v) => v.id))
+    expect(recipe.ownership.faceIds).toEqual(part.mesh.faces.map((f) => f.id))
+    expect(isLongitudinalLoftRecipeStale(recipe, part)).toBe(false)
+
+    const edited: PartRecord = {
+      ...part,
+      mesh: {
+        ...part.mesh,
+        vertices: part.mesh.vertices.map((vertex, index) =>
+          index === 0
+            ? { ...vertex, position: { ...vertex.position, x: vertex.position.x + 0.5 } }
+            : vertex,
+        ),
+      },
+    }
+    expect(isLongitudinalLoftRecipeStale(recipe, edited)).toBe(true)
+  })
+
+  it('regenerates a changed station width while preserving identity, paint and keys', () => {
+    const { document, part } = loftDocument()
+    const mappedFace: Face = {
+      ...part.mesh.faces[1],
+      textureId: 'texture-hull',
+      slot: 0,
+      materialId: 'mat-hull',
+      uvs: part.mesh.faces[1].vertexIds.map(() => ({ u: 0.25, v: 0.5 })),
+    }
+    const painted: ProjectDocument = {
+      ...document,
+      parts: [
+        {
+          ...part,
+          mesh: {
+            vertices: part.mesh.vertices,
+            faces: part.mesh.faces.map((face) =>
+              face.id === mappedFace.id ? mappedFace : face,
+            ),
+          },
+        },
+      ],
+    }
+    const before = findPart(painted, 'hull')
+    const result = planLongitudinalLoftRecipeUpdate(
+      painted,
+      'hull',
+      {
+        stations: LOFT_STATIONS.map((station) =>
+          station.at === 0 ? { ...station, width: 22 } : station,
+        ),
+      },
+      [],
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.changed).toBe(true)
+    const next = findPart(result.document, 'hull')
+    expect(next.id).toBe('hull')
+    expect(next.name).toBe('Hull')
+    expect(next.position).toEqual(before.position)
+    expect(next.rotation).toEqual(before.rotation)
+    expect(next.scale).toEqual(before.scale)
+    expect(next.pivot).toEqual(before.pivot)
+    expect(next.mesh.vertices.map((vertex) => vertex.id)).toEqual(
+      before.mesh.vertices.map((vertex) => vertex.id),
+    )
+    expect(next.mesh.faces.map((face) => face.id)).toEqual(
+      before.mesh.faces.map((face) => face.id),
+    )
+    const preserved = next.mesh.faces.find((face) => face.id === mappedFace.id)
+    expect(preserved).toMatchObject({
+      id: mappedFace.id,
+      textureId: 'texture-hull',
+      slot: 0,
+      materialId: 'mat-hull',
+      uvs: mappedFace.uvs,
+      vertexIds: mappedFace.vertexIds,
+    })
+    expect(result.document.clips).toEqual(painted.clips)
+    const recipe = result.document.recipes?.[0]
+    expect(recipe).toMatchObject({ kind: 'longitudinal-loft', partId: 'hull' })
+    if (recipe?.kind === 'longitudinal-loft') {
+      expect(recipe.params.stations[1].width).toBe(22)
+      expect(isLongitudinalLoftRecipeStale(recipe, next)).toBe(false)
+      expect(recipe.signature).not.toBe(
+        document.recipes?.[0]?.signature,
+      )
+    }
+    // Width change is visible in the regenerated geometry.
+    const maxXBefore = Math.max(...before.mesh.vertices.map((v) => v.position.x))
+    const maxXAfter = Math.max(...next.mesh.vertices.map((v) => v.position.x))
+    expect(maxXAfter).toBeGreaterThan(maxXBefore)
+    // Originals are untouched.
+    expect(findPart(painted, 'hull').mesh).toEqual(before.mesh)
+  })
+
+  it('rejects manual geometry edits with recipe-stale and corrective guidance', () => {
+    const { document, part } = loftDocument()
+    const edited: ProjectDocument = {
+      ...document,
+      parts: [
+        {
+          ...part,
+          mesh: {
+            ...part.mesh,
+            vertices: part.mesh.vertices.map((vertex, index) =>
+              index === 0
+                ? { ...vertex, position: { ...vertex.position, y: vertex.position.y + 1 } }
+                : vertex,
+            ),
+          },
+        },
+      ],
+    }
+    const result = planLongitudinalLoftRecipeUpdate(
+      edited,
+      'hull',
+      { smoothShading: false },
+      [],
+    )
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.code).toBe('recipe-stale')
+    expect(result.message).toMatch(/bake-recipe/u)
+  })
+
+  it('rejects invalid station order, bad dimensions and unsupported topology changes', () => {
+    const { document } = loftDocument()
+    const unordered = planLongitudinalLoftRecipeUpdate(
+      document,
+      'hull',
+      {
+        stations: [
+          { at: 10, width: 16, height: 6 },
+          { at: 0, width: 12, height: 4 },
+          { at: 20, width: 8, height: 4 },
+        ],
+      },
+      [],
+    )
+    expect(unordered.ok).toBe(false)
+    if (!unordered.ok) {
+      expect(unordered.code).toBe('invalid-recipe-update')
+      expect(unordered.field).toMatch(/stations\[1\]\.at/u)
+    }
+    const badDimension = planLongitudinalLoftRecipeUpdate(
+      document,
+      'hull',
+      {
+        stations: [
+          { at: -10, width: 0, height: 6 },
+          { at: 0, width: 16, height: 6 },
+          { at: 10, width: 8, height: 4 },
+        ],
+      },
+      [],
+    )
+    expect(badDimension.ok).toBe(false)
+    if (!badDimension.ok) expect(badDimension.code).toBe('invalid-recipe-update')
+    const segments = planLongitudinalLoftRecipeUpdate(
+      document,
+      'hull',
+      { segments: 16 },
+      [],
+    )
+    expect(segments.ok).toBe(false)
+    if (!segments.ok) {
+      expect(segments.code).toBe('invalid-recipe-update')
+      expect(segments.field).toBe('segments')
+      expect(segments.message).toMatch(/bake-recipe/u)
+    }
+    const stationCount = planLongitudinalLoftRecipeUpdate(
+      document,
+      'hull',
+      {
+        stations: [
+          { at: -10, width: 12, height: 6 },
+          { at: 10, width: 8, height: 4 },
+        ],
+      },
+      [],
+    )
+    expect(stationCount.ok).toBe(false)
+    if (!stationCount.ok) {
+      expect(stationCount.code).toBe('invalid-recipe-update')
+      expect(stationCount.field).toBe('stations')
+      expect(stationCount.message).toMatch(/bake-recipe/u)
+    }
+    const caps = planLongitudinalLoftRecipeUpdate(
+      document,
+      'hull',
+      { caps: false },
+      [],
+    )
+    expect(caps.ok).toBe(false)
+    if (!caps.ok) expect(caps.message).toMatch(/bake-recipe/u)
+    const subdivisionTotal = planLongitudinalLoftRecipeUpdate(
+      document,
+      'hull',
+      { subdivisions: [3, 2] },
+      [],
+    )
+    expect(subdivisionTotal.ok).toBe(false)
+    if (!subdivisionTotal.ok) {
+      expect(subdivisionTotal.field).toBe('subdivisions')
+      expect(subdivisionTotal.message).toMatch(/bake-recipe/u)
+    }
+  })
+
+  it('returns changed:false for an equivalent update and detaches without touching geometry', () => {
+    const { document } = loftDocument()
+    const unchanged = planLongitudinalLoftRecipeUpdate(
+      document,
+      'hull',
+      { stations: LOFT_STATIONS },
+      [],
+    )
+    expect(unchanged).toEqual({ ok: true, document, changed: false })
+    const baked = planLongitudinalLoftRecipeBake(document, 'hull')
+    expect(baked.ok).toBe(true)
+    if (!baked.ok) return
+    expect(baked.changed).toBe(true)
+    expect(baked.document.recipes).toEqual([])
+    expect(baked.document.parts).toEqual(document.parts)
   })
 })
