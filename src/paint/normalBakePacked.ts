@@ -552,3 +552,185 @@ export function unpackNormalBakeRequest(bytes: Uint8Array): {
     limits,
   }
 }
+
+// ---------------------------------------------------------------------------
+// Native desktop job frame codec (lowpoly-modler-a8h.12)
+// ---------------------------------------------------------------------------
+//
+// Mirrors the Rust `LPBJ`/`LPRJ` envelope around the A11 `LPBN`/`LPBR`
+// packed frames:
+//   request:  magic "LPBJ" | version u32 | operation u32 | flags u32 |
+//             jobId u64 | payloadLen u64 | payload
+//   response: magic "LPRJ" | version u32 | operation u32 | status u32 |
+//             jobId u64 | kernelNanos u64 | payloadLen u64 | payload
+// operation 1 = bake (payload LPBN), 2 = cancel (empty payload);
+// response status 0 = completed (payload LPBR), 1 = cancelled, 2 = rejected.
+
+export const NORMAL_BAKE_JOB_VERSION = 1
+export const NORMAL_BAKE_JOB_MAX_BYTES = 64 * 1024 * 1024
+export const NORMAL_BAKE_JOB_OPERATION_BAKE = 1
+export const NORMAL_BAKE_JOB_OPERATION_CANCEL = 2
+const JOB_REQUEST_MAGIC = [0x4c, 0x50, 0x42, 0x4a] // LPBJ
+const JOB_RESPONSE_MAGIC = [0x4c, 0x50, 0x52, 0x4a] // LPRJ
+const MAX_REJECT_MESSAGE_BYTES = 4096
+
+export interface NormalBakeJobResponse {
+  jobId: number
+  status: 'completed' | 'cancelled' | 'rejected'
+  kernelNanos: number
+  result?: NormalBakeKernelResult
+  message?: string
+}
+
+function validateJobId(jobId: number): void {
+  if (!Number.isSafeInteger(jobId) || jobId < 1) {
+    throw new Error('Normal bake job id must be a positive safe integer')
+  }
+}
+
+function writeJobHeader(
+  writer: ByteWriter,
+  magic: number[],
+  operation: number,
+  jobId: number,
+  payloadLength: number,
+): void {
+  writer.raw(Uint8Array.from(magic))
+  writer.u32(NORMAL_BAKE_JOB_VERSION)
+  writer.u32(operation)
+  writer.u32(0)
+  writer.u64(jobId)
+  writer.u64(payloadLength)
+}
+
+/** Pack one bounded native bake job request (payload is the A11 LPBN frame). */
+export function packNormalBakeJobRequest(
+  jobId: number,
+  request: NormalBakeKernelRequest,
+  limits: NormalBakeLimits = NORMAL_BAKE_DEFAULT_LIMITS,
+): Uint8Array {
+  validateJobId(jobId)
+  const payload = packNormalBakeRequest(request, limits)
+  if (payload.byteLength + 32 > NORMAL_BAKE_JOB_MAX_BYTES) {
+    throw new Error(
+      `Normal bake job frame is ${payload.byteLength + 32} bytes; the limit is ${NORMAL_BAKE_JOB_MAX_BYTES}`,
+    )
+  }
+  const writer = new ByteWriter(32 + payload.byteLength)
+  writeJobHeader(writer, JOB_REQUEST_MAGIC, NORMAL_BAKE_JOB_OPERATION_BAKE, jobId, payload.byteLength)
+  writer.raw(payload)
+  return writer.finish()
+}
+
+/** Pack one bounded native cancel job frame (operation 2, empty payload). */
+export function packNormalBakeJobCancel(jobId: number): Uint8Array {
+  validateJobId(jobId)
+  const writer = new ByteWriter(32)
+  writeJobHeader(writer, JOB_REQUEST_MAGIC, NORMAL_BAKE_JOB_OPERATION_CANCEL, jobId, 0)
+  return writer.finish()
+}
+
+/** Encode a native job response envelope (tests/demo helper mirroring Rust). */
+export function packNormalBakeJobResponse(
+  jobId: number,
+  response:
+    | { status: 'completed'; result: NormalBakeKernelResult; kernelNanos?: number }
+    | { status: 'cancelled'; kernelNanos?: number }
+    | { status: 'rejected'; message: string; kernelNanos?: number },
+): Uint8Array {
+  validateJobId(jobId)
+  const status =
+    response.status === 'completed' ? 0 : response.status === 'cancelled' ? 1 : 2
+  const payload =
+    response.status === 'completed'
+      ? packNormalBakeResponse(response.result)
+      : response.status === 'rejected'
+        ? textEncoder.encode(response.message)
+        : new Uint8Array(0)
+  if (response.status === 'rejected' && (payload.length === 0 || payload.length > MAX_REJECT_MESSAGE_BYTES)) {
+    throw new Error('Normal bake rejected job response message length is invalid')
+  }
+  const writer = new ByteWriter(40 + payload.length)
+  writer.raw(Uint8Array.from(JOB_RESPONSE_MAGIC))
+  writer.u32(NORMAL_BAKE_JOB_VERSION)
+  writer.u32(NORMAL_BAKE_JOB_OPERATION_BAKE)
+  writer.u32(status)
+  writer.u64(jobId)
+  writer.u64(response.kernelNanos ?? 0)
+  writer.u64(payload.length)
+  writer.raw(payload)
+  return writer.finish()
+}
+
+/** Strictly decode one native job response envelope. */
+export function unpackNormalBakeJobResponse(bytes: Uint8Array): NormalBakeJobResponse {
+  if (bytes.byteLength > NORMAL_BAKE_JOB_MAX_BYTES) {
+    throw new Error(
+      `Normal bake job response is ${bytes.byteLength} bytes; the limit is ${NORMAL_BAKE_JOB_MAX_BYTES}`,
+    )
+  }
+  const reader = new ByteReader(bytes)
+  const magic = reader.bytesSlice(4)
+  if (
+    magic.length !== 4 ||
+    magic[0] !== JOB_RESPONSE_MAGIC[0] ||
+    magic[1] !== JOB_RESPONSE_MAGIC[1] ||
+    magic[2] !== JOB_RESPONSE_MAGIC[2] ||
+    magic[3] !== JOB_RESPONSE_MAGIC[3]
+  ) {
+    throw new Error('Normal bake job response has an unknown magic')
+  }
+  const version = reader.u32()
+  if (version !== NORMAL_BAKE_JOB_VERSION) {
+    throw new Error(
+      `Normal bake job response version ${version} is unsupported (expected ${NORMAL_BAKE_JOB_VERSION})`,
+    )
+  }
+  const operation = reader.u32()
+  if (operation !== NORMAL_BAKE_JOB_OPERATION_BAKE) {
+    throw new Error(`Normal bake job response operation ${operation} is unsupported`)
+  }
+  const status = reader.u32()
+  const jobId = reader.u64()
+  const kernelNanos = reader.u64()
+  const payloadLength = reader.u64()
+  if (payloadLength > NORMAL_BAKE_JOB_MAX_BYTES) {
+    throw new Error(
+      `Normal bake job response payload is ${payloadLength} bytes; the limit is ${NORMAL_BAKE_JOB_MAX_BYTES}`,
+    )
+  }
+  if (payloadLength !== reader.remaining) {
+    throw new Error(
+      payloadLength > reader.remaining
+        ? `Normal bake job response payload is truncated (need ${payloadLength} bytes, ${reader.remaining} remain)`
+        : `Normal bake job response has ${reader.remaining - payloadLength} trailing bytes`,
+    )
+  }
+  const payload = reader.bytesSlice(payloadLength)
+  reader.finish()
+  if (status === 0) {
+    if (payload.byteLength === 0) {
+      throw new Error('Normal bake completed job response is missing its packed result')
+    }
+    return { jobId, status: 'completed', kernelNanos, result: unpackNormalBakeResponse(payload) }
+  }
+  if (status === 1) {
+    if (payload.byteLength !== 0) {
+      throw new Error('Normal bake cancelled job response must not carry a payload')
+    }
+    return { jobId, status: 'cancelled', kernelNanos }
+  }
+  if (status === 2) {
+    if (payload.byteLength === 0 || payload.byteLength > MAX_REJECT_MESSAGE_BYTES) {
+      throw new Error('Normal bake rejected job response message length is invalid')
+    }
+    let message: string
+    try {
+      message = textDecoder.decode(payload)
+    } catch {
+      throw new Error('Normal bake job response contains invalid UTF-8')
+    }
+    return { jobId, status: 'rejected', kernelNanos, message }
+  }
+  throw new Error(`Normal bake job response has invalid status ${status}`)
+}

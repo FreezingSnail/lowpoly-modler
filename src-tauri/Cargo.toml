@@ -18,6 +18,10 @@ members = [
 [features]
 default = []
 custom-protocol = ["tauri/custom-protocol"]
+# a8h.12 experimental native normal-bake executor. Off by default so ordinary
+# packaged builds keep the A11 TypeScript/Wasm paths and register no native
+# bake command; opt in only for comparison/test builds pending A13.
+normal-bake-native = ["dep:modler-normal-bake"]
 # Test-only embedded WebDriver for lowpoly-modler-300.6 packaged smoke.
 wdio-webdriver = [
     "dep:tauri-plugin-wdio-webdriver",
@@ -34,6 +38,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 modler-scene-ipc = { path = "crates/modler-scene-ipc" }
 modler-mcp = { path = "crates/modler-mcp" }
+modler-normal-bake = { path = "crates/modler-normal-bake", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }

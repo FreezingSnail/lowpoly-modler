@@ -22,6 +22,11 @@ import {
   type NormalBakeKernelResult,
   type NormalBakeQueryCounters,
 } from '../paint/normalBakeKernel'
+import { packNormalBakeJobResponse } from '../paint/normalBakePacked'
+import {
+  NativeNormalBakeClient,
+  type NativeBakeInvoke,
+} from '../desktop/normalBakeNative'
 
 /**
  * 8ya.2 registry tests: synthetic fixtures only (same ridge-over-panel
@@ -595,5 +600,190 @@ describe('NormalBakeJobRegistry', () => {
     expect(registry.handle({ action: 'bogus' }).code).toBe('invalid-arguments')
     expect(registry.handle('nope').code).toBe('invalid-arguments')
     registry.dispose()
+  })
+
+
+  describe('native Rust executor through the shared job registry (a8h.12)', () => {
+    interface NativeCall {
+      command: string
+      body: Uint8Array
+      resolve: (value: unknown) => void
+      reject: (cause: unknown) => void
+    }
+
+    function deferredNative() {
+      const calls: NativeCall[] = []
+      const invoke: NativeBakeInvoke = (command, body) =>
+        new Promise((resolve, reject) => {
+          calls.push({ command, body: body.slice(), resolve, reject })
+        })
+      const client = new NativeNormalBakeClient({ invoke })
+      return { calls, client }
+    }
+
+    function jobIdOf(frame: Uint8Array): number {
+      return Number(new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getBigUint64(16, true))
+    }
+
+    function responseFor(jobId: number, request: NormalBakeKernelRequest): ArrayBuffer {
+      const frame = packNormalBakeJobResponse(jobId, {
+        status: 'completed',
+        result: bakeNormalsKernel(request),
+        kernelNanos: 2_000_000,
+      })
+      return frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer
+    }
+
+    function nativeRegistry(
+      session: EditorSession,
+      client: NativeNormalBakeClient,
+      options: { timeoutMs?: number; getProjectGeneration?: () => number } = {},
+    ) {
+      let latestRequest: NormalBakeKernelRequest | null = null
+      const registry = new NormalBakeJobRegistry({
+        session,
+        timeoutMs: options.timeoutMs,
+        ...(options.getProjectGeneration === undefined
+          ? {}
+          : { getProjectGeneration: options.getProjectGeneration }),
+        runBake: (request, runOptions) => {
+          latestRequest = request
+          return client.run(request, {
+            signal: runOptions.signal,
+            timeoutMs: runOptions.timeoutMs,
+            limits: runOptions.limits,
+          })
+        },
+      })
+      return { registry, latest: () => latestRequest }
+    }
+
+    it('times out typed, cancels the native job and ignores late replies', async () => {
+      const session = new EditorSession(buildDocument())
+      const { calls, client } = deferredNative()
+      const { registry, latest } = nativeRegistry(session, client, { timeoutMs: 15 })
+      const started = registry.handle(startArgs(session.revision))
+      expect(started.ok).toBe(true)
+      const status = await waitForJobStatus(registry, started.jobId as string, ['failed'])
+      expect((status.error as { code: string }).code).toBe('timeout')
+      expect(client.pendingCount()).toBe(0)
+      const jobCall = calls.find((call) => call.command === 'normal_bake_job')
+      expect(jobCall).toBeDefined()
+      const jobId = jobIdOf(jobCall!.body)
+      expect(calls.some((call) => call.command === 'normal_bake_cancel')).toBe(true)
+      jobCall!.resolve(responseFor(jobId, latest()!))
+      await flush()
+      expect(registry.handle({ action: 'status', jobId: started.jobId }).status).toBe('failed')
+      expect(session.canUndo).toBe(false)
+      registry.dispose()
+    })
+
+    it('cancels mid-job, releases buffers and rejects a late result', async () => {
+      const session = new EditorSession(buildDocument())
+      const { calls, client } = deferredNative()
+      const { registry, latest } = nativeRegistry(session, client)
+      const started = registry.handle(startArgs(session.revision))
+      await flush()
+      const jobCall = calls.find((call) => call.command === 'normal_bake_job')!
+      const jobId = jobIdOf(jobCall.body)
+      const cancelled = registry.handle({ action: 'cancel', jobId: started.jobId })
+      expect(cancelled.status).toBe('cancelled')
+      expect(client.pendingCount()).toBe(0)
+      await flush()
+      expect(calls.some((call) => call.command === 'normal_bake_cancel')).toBe(true)
+      jobCall.resolve(responseFor(jobId, latest()!))
+      await flush()
+      expect(registry.handle({ action: 'status', jobId: started.jobId }).status).toBe('cancelled')
+      expect(session.canUndo).toBe(false)
+      expect(session.document.textures[0]!.normalMap).toBeUndefined()
+      registry.dispose()
+    })
+
+    it('tears down pending native jobs without publishing results', async () => {
+      const session = new EditorSession(buildDocument())
+      const { calls, client } = deferredNative()
+      const { registry, latest } = nativeRegistry(session, client)
+      const started = registry.handle(startArgs(session.revision))
+      expect(started.ok).toBe(true)
+      await flush()
+      const jobCall = calls.find((call) => call.command === 'normal_bake_job')!
+      const jobId = jobIdOf(jobCall.body)
+      registry.dispose()
+      expect(client.pendingCount()).toBe(0)
+      await flush()
+      expect(calls.some((call) => call.command === 'normal_bake_cancel')).toBe(true)
+      jobCall.resolve(responseFor(jobId, latest()!))
+      await flush()
+      expect(session.canUndo).toBe(false)
+      expect(session.document.textures[0]!.normalMap).toBeUndefined()
+    })
+
+    it('invalidates on scene and host generation changes and rejects late success', async () => {
+      for (const mode of ['scene', 'host'] as const) {
+        let hostGeneration = 1
+        const session = new EditorSession(buildDocument())
+        const { calls, client } = deferredNative()
+        let latestRequest: NormalBakeKernelRequest | null = null
+        const registry = new NormalBakeJobRegistry({
+          session,
+          ...(mode === 'host' ? { getProjectGeneration: () => hostGeneration } : {}),
+          runBake: (request, runOptions) => {
+            latestRequest = request
+            const captured = hostGeneration
+            return client.run(request, {
+              signal: runOptions.signal,
+              timeoutMs: runOptions.timeoutMs,
+              generation: captured,
+              currentGeneration: () => hostGeneration,
+            })
+          },
+        })
+        const started = registry.handle(startArgs(session.revision))
+        await flush()
+        const jobCall = calls.find((call) => call.command === 'normal_bake_job')!
+        const jobId = jobIdOf(jobCall.body)
+        if (mode === 'scene') session.apply((doc) => ({ ...doc, name: 'Changed while baking' }))
+        else hostGeneration = 2
+        const status = registry.handle({ action: 'status', jobId: started.jobId })
+        expect(status.status).toBe('invalidated')
+        expect(client.pendingCount()).toBe(0)
+        await flush()
+        expect(calls.some((call) => call.command === 'normal_bake_cancel')).toBe(true)
+        jobCall.resolve(responseFor(jobId, latestRequest!))
+        await flush()
+        expect(registry.handle({ action: 'status', jobId: started.jobId }).status).toBe('invalidated')
+        expect(session.document.textures[0]!.normalMap).toBeUndefined()
+        registry.dispose()
+      }
+    })
+
+    it('commits a successful native result with the same pixels as TypeScript', async () => {
+      const session = new EditorSession(buildDocument())
+      const { calls, client } = deferredNative()
+      const { registry, latest } = nativeRegistry(session, client)
+      const revision = session.revision
+      const started = registry.handle(startArgs(revision))
+      await flush()
+      const jobCall = calls.find((call) => call.command === 'normal_bake_job')!
+      const jobId = jobIdOf(jobCall.body)
+      jobCall.resolve(responseFor(jobId, latest()!))
+      const status = await waitForJobStatus(registry, started.jobId as string, ['ready'])
+      expect(status.status).toBe('ready')
+      const committed = registry.handle({
+        action: 'commit',
+        candidateId: status.candidateId,
+        baseRevision: revision,
+      })
+      expect(committed.ok).toBe(true)
+      const nativeBytes = normalBytes(session.document)
+      const reference = bakeNormalsKernel(latest()!)
+      expect(reference.ok).toBe(true)
+      if (!reference.ok) return
+      const nativePixels = decodeNormalMapPixels(nativeBytes, PAGE, PAGE)
+      expect(nativePixels).not.toBeNull()
+      expect(Array.from(nativePixels!)).toEqual(Array.from(reference.pages[0]!.pixels))
+      expect(client.pendingCount()).toBe(0)
+      registry.dispose()
+    })
   })
 })

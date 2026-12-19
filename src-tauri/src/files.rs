@@ -32,7 +32,7 @@ fn raw_request_bytes(body: &InvokeBody) -> Result<&[u8], String> {
     }
 }
 
-fn request_bytes<'a>(request: &'a Request<'_>) -> Result<&'a [u8], String> {
+pub(crate) fn request_bytes<'a>(request: &'a Request<'_>) -> Result<&'a [u8], String> {
     raw_request_bytes(request.body())
 }
 

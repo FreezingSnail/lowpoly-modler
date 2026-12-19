@@ -32,6 +32,7 @@ export type NormalBakeErrorCode =
   | 'cancelled'
   | 'worker-error'
   | 'timeout'
+  | 'stale'
 
 export interface NormalBakeLimits {
   /** Max source triangles accepted before any raster allocation. */
@@ -85,7 +86,7 @@ export interface NormalBakePageRequest {
   triangles: Float32Array
 }
 
-export type NormalBakeExecutor = 'typescript' | 'wasm'
+export type NormalBakeExecutor = 'typescript' | 'wasm' | 'native'
 
 export interface NormalBakeKernelRequest {
   type: 'geometry-normal-bake'
@@ -1092,6 +1093,13 @@ export interface NormalBakeWorkerDiagnostics {
   unpackMs?: number
   kernelMs?: number
   wasmMemoryBytes?: number
+  /** Native executor (a8h.12): IPC round trip including Rust kernel. */
+  ipcMs?: number
+  /** Native executor: Rust-reported kernel duration from the job frame. */
+  kernelNanos?: number
+  transportInBytes?: number
+  transportOutBytes?: number
+  jobId?: number
   totalMs: number
 }
 

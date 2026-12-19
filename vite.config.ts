@@ -14,6 +14,11 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url))
 // never emit normal-bake-wasm assets even if a previous opt-in run left the
 // staging tree behind. Default production stays the TypeScript path.
 const normalBakeWasmEnabled = process.env.LOWPOLY_NORMAL_BAKE_WASM === '1'
+// a8h.12 opt-in desktop comparison entry: the native command is Cargo-feature
+// gated (`normal-bake-native`); ordinary builds do not emit this harness.
+const normalBakeNativeEnabled =
+  process.env.LOWPOLY_NORMAL_BAKE_NATIVE === '1' ||
+  process.env.VITE_NORMAL_BAKE_NATIVE === '1'
 const normalBakeWasmPublicRoot = path.join(
   rootDir,
   'src-tauri',
@@ -76,6 +81,14 @@ export default defineConfig({
         // for offline packaged verification, even before the Bake panel
         // action runs.
         normalBakeKernel: path.join(rootDir, 'src/paint/normalBakeKernel.ts'),
+        ...(normalBakeNativeEnabled
+          ? {
+              normalBakeNativeCompare: path.join(
+                rootDir,
+                'test/desktop/dom/normal-bake-native-compare.html',
+              ),
+            }
+          : {}),
       },
     },
   },

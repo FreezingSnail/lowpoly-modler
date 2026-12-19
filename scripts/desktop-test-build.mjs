@@ -10,6 +10,7 @@
 import { spawnSync } from 'node:child_process'
 
 const ROOT = new URL('..', import.meta.url).pathname
+const NATIVE_BAKE = process.env.LOWPOLY_NORMAL_BAKE_NATIVE === '1'
 const TEST_CONFIG = {
   app: {
     withGlobalTauri: true,
@@ -42,6 +43,7 @@ function run(command, args, env) {
 run('npm', ['run', 'build'], {
   ...process.env,
   VITE_WDIO: '1',
+  ...(NATIVE_BAKE ? { VITE_NORMAL_BAKE_NATIVE: '1' } : {}),
 })
 
 run('node', ['scripts/stage-mcp-sidecar.mjs', '--profile', 'release'], process.env)
@@ -54,13 +56,16 @@ run(
     'src-tauri/Cargo.toml',
     '--release',
     '--features',
-    'wdio-webdriver,custom-protocol',
+    NATIVE_BAKE
+      ? 'wdio-webdriver,custom-protocol,normal-bake-native'
+      : 'wdio-webdriver,custom-protocol',
     '--target-dir',
     'src-tauri/target/wdio',
   ],
   {
     ...process.env,
     VITE_WDIO: '1',
+    ...(NATIVE_BAKE ? { VITE_NORMAL_BAKE_NATIVE: '1' } : {}),
     TAURI_CONFIG: JSON.stringify(TEST_CONFIG),
   },
 )

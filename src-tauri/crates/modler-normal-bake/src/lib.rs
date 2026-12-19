@@ -2027,3 +2027,313 @@ pub fn bake_packed(frame: &[u8]) -> Vec<u8> {
     };
     encode_response(&outcome)
 }
+
+// ---------------------------------------------------------------------------
+// Native desktop job frames (little-endian, versioned, bounded, no trailing)
+// ---------------------------------------------------------------------------
+//
+// The A11 `LPBN`/`LPBR` request/response frames carry the pure A4 job. The
+// desktop executor wraps them in one bounded job frame so cancellation,
+// per-window request ownership and stale-result rejection travel with the
+// raw binary request:
+//
+//   request:  magic "LPBJ" | version u32 | operation u32 | flags u32 |
+//             job_id u64 | payload_len u64 | payload
+//   response: magic "LPRJ" | version u32 | operation u32 | status u32 |
+//             job_id u64 | kernel_nanos u64 | payload_len u64 | payload
+//
+// operation 1 = bake (payload = LPBN), operation 2 = cancel (payload empty).
+// response status 0 = completed (payload = LPBR), 1 = cancelled (empty),
+// 2 = rejected protocol message (UTF-8). Every length is checked against the
+// remaining frame and the bounded maximum before any payload allocation;
+// unknown versions, operations, flags, zero job ids, overflow, truncated
+// frames and trailing bytes are rejected.
+
+pub const JOB_FRAME_VERSION: u32 = 1;
+pub const JOB_REQUEST_MAGIC: &[u8; 4] = b"LPBJ";
+pub const JOB_RESPONSE_MAGIC: &[u8; 4] = b"LPRJ";
+pub const JOB_OPERATION_BAKE: u32 = 1;
+pub const JOB_OPERATION_CANCEL: u32 = 2;
+/// Upper bound for one native job frame (request or response, including the
+/// 40-byte header and inner packed payload). The largest planned ridge 1024
+/// response is ~4.2 MB of pixels plus metadata; 64 MiB leaves substantial
+/// headroom for multi-page jobs while bounding a hostile length field.
+pub const MAX_JOB_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const JOB_REQUEST_HEADER_BYTES: usize = 32;
+const JOB_RESPONSE_HEADER_BYTES: usize = 40;
+const MAX_REJECT_MESSAGE_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobResponse {
+    Completed(BakeOutcome),
+    Cancelled,
+    Rejected(String),
+}
+
+fn job_error(message: impl Into<String>) -> (ErrorCode, String) {
+    (ErrorCode::InvalidInput, message.into())
+}
+
+fn decode_job_header<'a>(
+    frame: &'a [u8],
+    magic: &[u8; 4],
+    expected_operation: Option<u32>,
+) -> Result<(u32, u64, u64, &'a [u8]), (ErrorCode, String)> {
+    if frame.len() > MAX_JOB_FRAME_BYTES {
+        return Err(job_error(format!(
+            "Normal bake job frame is {} bytes; the limit is {}",
+            frame.len(),
+            MAX_JOB_FRAME_BYTES
+        )));
+    }
+    let mut reader = Reader::new(frame);
+    let got_magic = reader
+        .take(4)
+        .map_err(|_| job_error("Normal bake job frame is truncated (missing magic)"))?;
+    if got_magic != magic {
+        return Err(job_error("Normal bake job frame has an unknown magic"));
+    }
+    let version = reader.u32().map_err(job_error)?;
+    if version != JOB_FRAME_VERSION {
+        return Err(job_error(format!(
+            "Normal bake job frame version {} is unsupported (expected {})",
+            version, JOB_FRAME_VERSION
+        )));
+    }
+    let operation = reader.u32().map_err(job_error)?;
+    if operation != JOB_OPERATION_BAKE && operation != JOB_OPERATION_CANCEL {
+        return Err(job_error(format!(
+            "Normal bake job frame operation {} is unsupported",
+            operation
+        )));
+    }
+    if let Some(expected) = expected_operation {
+        if operation != expected {
+            return Err(job_error(format!(
+                "Normal bake job frame operation {} is unsupported for this command",
+                operation
+            )));
+        }
+    }
+    let flags = reader.u32().map_err(job_error)?;
+    if flags != 0 {
+        return Err(job_error("Normal bake job frame has unknown flags"));
+    }
+    let job_id = reader.u64().map_err(job_error)?;
+    if job_id == 0 {
+        return Err(job_error("Normal bake job frame requires a nonzero job id"));
+    }
+    let payload_len_u64 = reader.u64().map_err(job_error)?;
+    let payload_len = usize::try_from(payload_len_u64)
+        .map_err(|_| job_error("Normal bake job frame length overflow"))?;
+    if payload_len > MAX_JOB_FRAME_BYTES {
+        return Err(job_error(format!(
+            "Normal bake job frame payload is {} bytes; the limit is {}",
+            payload_len, MAX_JOB_FRAME_BYTES
+        )));
+    }
+    let remaining = reader.remaining();
+    if payload_len > remaining {
+        return Err(job_error(format!(
+            "Normal bake job frame payload is truncated (need {} bytes, {} remain)",
+            payload_len, remaining
+        )));
+    }
+    if payload_len < remaining {
+        return Err(job_error(format!(
+            "Normal bake job frame has {} trailing bytes",
+            remaining - payload_len
+        )));
+    }
+    let payload = reader.take(payload_len).map_err(job_error)?;
+    reader.finish().map_err(job_error)?;
+    Ok((operation, job_id, payload_len_u64, payload))
+}
+
+/// Best-effort job id for a malformed request frame so a rejected response
+/// still carries the caller's correlation token when the fixed header was
+/// readable.
+pub fn peek_job_id(frame: &[u8]) -> Option<u64> {
+    if frame.len() < JOB_REQUEST_HEADER_BYTES || frame.len() > MAX_JOB_FRAME_BYTES {
+        return None;
+    }
+    if &frame[0..4] != JOB_REQUEST_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+    if version != JOB_FRAME_VERSION {
+        return None;
+    }
+    let operation = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
+    if operation != JOB_OPERATION_BAKE && operation != JOB_OPERATION_CANCEL {
+        return None;
+    }
+    let job_id = u64::from_le_bytes([
+        frame[16], frame[17], frame[18], frame[19], frame[20], frame[21], frame[22], frame[23],
+    ]);
+    (job_id != 0).then_some(job_id)
+}
+
+/// Decode one bounded native bake job request. Outer frame checks run before
+/// the inner `LPBN` decode; both reject lengths, overflow, stride/count
+/// mismatches, unknown versions and trailing bytes before allocating payload
+/// buffers.
+pub fn decode_job_request(frame: &[u8]) -> Result<(u64, BakeRequest), (ErrorCode, String)> {
+    let (_, job_id, _, payload) = decode_job_header(frame, JOB_REQUEST_MAGIC, Some(JOB_OPERATION_BAKE))?;
+    let request = decode_request(payload)?;
+    Ok((job_id, request))
+}
+
+/// Decode one bounded native cancel frame (operation 2, empty payload).
+pub fn decode_job_cancel(frame: &[u8]) -> Result<u64, (ErrorCode, String)> {
+    let (_, job_id, payload_len, _) =
+        decode_job_header(frame, JOB_REQUEST_MAGIC, Some(JOB_OPERATION_CANCEL))?;
+    if payload_len != 0 {
+        return Err(job_error("Normal bake cancel job frame must not carry a payload"));
+    }
+    Ok(job_id)
+}
+
+pub fn encode_job_request(job_id: u64, request: &BakeRequest) -> Vec<u8> {
+    let payload = encode_request(request);
+    let mut bytes = Vec::with_capacity(JOB_REQUEST_HEADER_BYTES + payload.len());
+    bytes.extend_from_slice(JOB_REQUEST_MAGIC);
+    bytes.extend_from_slice(&JOB_FRAME_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&JOB_OPERATION_BAKE.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&job_id.to_le_bytes());
+    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    bytes
+}
+
+pub fn encode_job_cancel(job_id: u64) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(JOB_REQUEST_HEADER_BYTES);
+    bytes.extend_from_slice(JOB_REQUEST_MAGIC);
+    bytes.extend_from_slice(&JOB_FRAME_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&JOB_OPERATION_CANCEL.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&job_id.to_le_bytes());
+    bytes.extend_from_slice(&0u64.to_le_bytes());
+    bytes
+}
+
+/// Encode one job response with a zero kernel duration (golden/deterministic
+/// use). The Tauri executor uses `encode_job_response_with_nanos`.
+pub fn encode_job_response(job_id: u64, response: &JobResponse) -> Vec<u8> {
+    encode_job_response_with_nanos(job_id, response, 0)
+}
+
+pub fn encode_job_response_with_nanos(
+    job_id: u64,
+    response: &JobResponse,
+    kernel_nanos: u64,
+) -> Vec<u8> {
+    let (status, payload): (u32, Vec<u8>) = match response {
+        JobResponse::Completed(outcome) => (0, encode_response(outcome)),
+        JobResponse::Cancelled => (1, Vec::new()),
+        JobResponse::Rejected(message) => {
+            let truncated = if message.len() > MAX_REJECT_MESSAGE_BYTES {
+                let mut end = MAX_REJECT_MESSAGE_BYTES;
+                while !message.is_char_boundary(end) {
+                    end -= 1;
+                }
+                &message[..end]
+            } else {
+                message.as_str()
+            };
+            (2, truncated.as_bytes().to_vec())
+        }
+    };
+    let mut bytes = Vec::with_capacity(JOB_RESPONSE_HEADER_BYTES + payload.len());
+    bytes.extend_from_slice(JOB_RESPONSE_MAGIC);
+    bytes.extend_from_slice(&JOB_FRAME_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&JOB_OPERATION_BAKE.to_le_bytes());
+    bytes.extend_from_slice(&status.to_le_bytes());
+    bytes.extend_from_slice(&job_id.to_le_bytes());
+    bytes.extend_from_slice(&kernel_nanos.to_le_bytes());
+    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    bytes
+}
+
+/// Decode and strictly validate one native job response frame.
+pub fn decode_job_response(frame: &[u8]) -> Result<(u64, u64, JobResponse), String> {
+    if frame.len() > MAX_JOB_FRAME_BYTES {
+        return Err(format!(
+            "Normal bake job response is {} bytes; the limit is {}",
+            frame.len(),
+            MAX_JOB_FRAME_BYTES
+        ));
+    }
+    let mut reader = Reader::new(frame);
+    let magic = reader.take(4)?;
+    if magic != JOB_RESPONSE_MAGIC {
+        return Err("Normal bake job response has an unknown magic".to_string());
+    }
+    let version = reader.u32()?;
+    if version != JOB_FRAME_VERSION {
+        return Err(format!(
+            "Normal bake job response version {} is unsupported (expected {})",
+            version, JOB_FRAME_VERSION
+        ));
+    }
+    let operation = reader.u32()?;
+    if operation != JOB_OPERATION_BAKE {
+        return Err(format!(
+            "Normal bake job response operation {} is unsupported",
+            operation
+        ));
+    }
+    let status = reader.u32()?;
+    let job_id = reader.u64()?;
+    let kernel_nanos = reader.u64()?;
+    let payload_len_u64 = reader.u64()?;
+    let payload_len = usize::try_from(payload_len_u64)
+        .map_err(|_| "Normal bake job response length overflow".to_string())?;
+    if payload_len > MAX_JOB_FRAME_BYTES {
+        return Err(format!(
+            "Normal bake job response payload is {} bytes; the limit is {}",
+            payload_len, MAX_JOB_FRAME_BYTES
+        ));
+    }
+    let remaining = reader.remaining();
+    if payload_len > remaining {
+        return Err(format!(
+            "Normal bake job response payload is truncated (need {} bytes, {} remain)",
+            payload_len, remaining
+        ));
+    }
+    if payload_len < remaining {
+        return Err(format!(
+            "Normal bake job response has {} trailing bytes",
+            remaining - payload_len
+        ));
+    }
+    let payload = reader.take(payload_len)?;
+    reader.finish()?;
+    let response = match status {
+        0 => JobResponse::Completed(decode_response(payload)?),
+        1 => {
+            if payload_len != 0 {
+                return Err("Normal bake cancelled job response must not carry a payload".to_string());
+            }
+            JobResponse::Cancelled
+        }
+        2 => {
+            if payload_len == 0 || payload_len > MAX_REJECT_MESSAGE_BYTES {
+                return Err("Normal bake rejected job response message length is invalid".to_string());
+            }
+            let message = String::from_utf8(payload.to_vec())
+                .map_err(|_| "Normal bake job response contains invalid UTF-8".to_string())?;
+            JobResponse::Rejected(message)
+        }
+        other => {
+            return Err(format!(
+                "Normal bake job response has invalid status {}",
+                other
+            ))
+        }
+    };
+    Ok((job_id, kernel_nanos, response))
+}

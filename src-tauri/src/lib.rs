@@ -1,4 +1,6 @@
 mod files;
+#[cfg(feature = "normal-bake-native")]
+pub mod normal_bake;
 pub mod mcp_setup;
 pub mod scene;
 pub mod texture;
@@ -48,6 +50,8 @@ pub fn run() {
             app.manage(texture::TextureManager::new(
                 texture::TextureConfig::default(),
             ));
+            #[cfg(feature = "normal-bake-native")]
+            app.manage(std::sync::Arc::new(normal_bake::NativeBakeJobs::new()));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -57,6 +61,13 @@ pub fn run() {
                 }
                 if let Some(manager) = window.app_handle().try_state::<acp::AcpManager>() {
                     manager.window_destroyed(window.label());
+                }
+                #[cfg(feature = "normal-bake-native")]
+                if let Some(jobs) = window
+                    .app_handle()
+                    .try_state::<std::sync::Arc<normal_bake::NativeBakeJobs>>()
+                {
+                    jobs.window_destroyed(window.label());
                 }
             }
         })
@@ -96,7 +107,11 @@ pub fn run() {
             texture::texture_set_paused,
             texture::texture_ack_update,
             texture::texture_end_session,
-            texture::texture_subscribe
+            texture::texture_subscribe,
+            #[cfg(feature = "normal-bake-native")]
+            normal_bake::normal_bake_job,
+            #[cfg(feature = "normal-bake-native")]
+            normal_bake::normal_bake_cancel
         ]);
 
     // Don't steal focus on launch: only activate when no other app is
@@ -124,6 +139,10 @@ pub fn run() {
             }
             if let Some(manager) = app_handle.try_state::<texture::TextureManager>() {
                 manager.shutdown();
+            }
+            #[cfg(feature = "normal-bake-native")]
+            if let Some(jobs) = app_handle.try_state::<std::sync::Arc<normal_bake::NativeBakeJobs>>() {
+                jobs.shutdown();
             }
         }
     });

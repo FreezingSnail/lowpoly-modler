@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Native normal bake desktop comparison</title>
+  </head>
+  <body>
+    <h1>Native Rust normal bake desktop comparison</h1>
+    <p>
+      <label>
+        Workload
+        <select id="workload">
+          <option value="real-multipage">real multi-page</option>
+          <option value="ridge-512">ridge 512</option>
+          <option value="ridge-1024">ridge 1024</option>
+        </select>
+      </label>
+      <button id="bake-native" type="button">Bake native</button>
+      <button id="bake-ts" type="button">Bake TypeScript reference</button>
+      <button id="cancel-native" type="button">Cancel native mid-job</button>
+    </p>
+    <p id="status">Loading desktop comparison mode...</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Workload</th>
+          <th>Executor</th>
+          <th>Digest</th>
+          <th>End-to-end</th>
+          <th>Phase timings</th>
+          <th>Transport bytes</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <pre id="result" data-status="pending">Harness did not finish.</pre>
+    <script type="module" src="./normal-bake-native-compare.ts"></script>
+  </body>
+</html>
