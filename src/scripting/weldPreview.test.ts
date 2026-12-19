@@ -1,9 +1,12 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import Module from 'manifold-3d/manifold'
 import type { ManifoldToplevel } from 'manifold-3d/manifold'
+import { createHash } from 'node:crypto'
+import * as THREE from 'three'
 import {
   createPart,
   createProject,
+  validateProjectDocument,
   type ProjectDocument,
   type Rgba,
   type TextureNormalMap,
@@ -17,7 +20,7 @@ import type {
   WeldPostUnionRequest,
   WeldPostUnionWorkerLike,
 } from '../editor/weldPostUnion'
-import { runWeldPostUnionJob } from '../editor/weldPostUnion'
+import { runWeldPostUnion, runWeldPostUnionJob } from '../editor/weldPostUnion'
 import {
   CAMPER_SADDLE_ID,
   CAMPER_SEAT_BACK_ID,
@@ -35,6 +38,13 @@ import {
   type LiveEditorApi,
   type LiveEditorExecutionContext,
 } from './liveEditorApi'
+import {
+  PREVIEW_FIXED_CAMERA,
+  PreviewCaptureRenderer,
+  previewRenderRequest,
+  stubPreviewCanvas,
+} from './previewRenderTestSupport'
+import type { SceneRenderOptions } from './sceneRender'
 
 let apiModule: ManifoldToplevel
 
@@ -87,6 +97,7 @@ interface ApiOverrides {
   getSelection?: () => { partIds: string[]; groupIds: string[]; faceIds: string[] }
   getSaveBaseline?: () => { savedRevision?: number; dirty: boolean } | null
   saveActiveProject?: () => Promise<{ outcome: 'saved' }>
+  renderOptions?: SceneRenderOptions
 }
 
 function makeApi(
@@ -100,6 +111,7 @@ function makeApi(
     getSelection: overrides.getSelection,
     getSaveBaseline: overrides.getSaveBaseline,
     saveActiveProject: overrides.saveActiveProject,
+    renderOptions: overrides.renderOptions,
     now: overrides.now,
     weld: {
       runUnion: overrides.runUnion ?? syncRunUnion(),
@@ -1053,6 +1065,655 @@ describe('weld-preview cancellation, stale and worker guards', () => {
     expect(result).not.toHaveProperty('impact')
     expect(terminated).toBe(1)
     expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+/* --- render_scene previewBatch weld-parts (lowpoly-modler-4m0.9) --- */
+
+const OUTPOST_DESTINATION_ID = 'part-outpost-base'
+const OUTPOST_IDS = [
+  'part-outpost-base',
+  'part-outpost-post-west',
+  'part-outpost-post-east',
+  'part-outpost-beam',
+  'part-outpost-roof',
+] as const
+const OUTPOST_TEXTURE_ID = 'texture-outpost-banner'
+
+function outpostDocument(): ProjectDocument {
+  const specs = [
+    {
+      id: OUTPOST_DESTINATION_ID,
+      name: 'Outpost base',
+      position: { x: 0, y: 0.2, z: 0 },
+      scale: { x: 3, y: 0.4, z: 2 },
+      color: [92, 100, 108, 255] as Rgba,
+    },
+    {
+      id: 'part-outpost-post-west',
+      name: 'West post',
+      position: { x: -1.15, y: 1.1, z: 0 },
+      scale: { x: 0.4, y: 2.2, z: 0.5 },
+      color: [124, 96, 68, 255] as Rgba,
+    },
+    {
+      id: 'part-outpost-post-east',
+      name: 'East post',
+      position: { x: 1.15, y: 1.1, z: 0 },
+      scale: { x: 0.4, y: 2.2, z: 0.5 },
+      color: [136, 104, 74, 255] as Rgba,
+    },
+    {
+      id: 'part-outpost-beam',
+      name: 'Outpost beam',
+      position: { x: 0, y: 2.05, z: 0 },
+      scale: { x: 2.7, y: 0.35, z: 0.6 },
+      color: [108, 84, 62, 255] as Rgba,
+    },
+    {
+      id: 'part-outpost-roof',
+      name: 'Outpost roof',
+      position: { x: 0, y: 2.3, z: 0 },
+      scale: { x: 3.2, y: 0.28, z: 2.2 },
+      color: [58, 66, 76, 255] as Rgba,
+    },
+  ]
+  const parts = specs.map((spec) => {
+    const mesh = createBoxMesh({
+      idPrefix: spec.id,
+      baseColor: spec.color,
+    })
+    if (spec.id === OUTPOST_DESTINATION_ID) {
+      const front = mesh.faces[2]
+      mesh.faces[2] = {
+        ...front,
+        baseColor: [...front.baseColor] as Rgba,
+        textureId: OUTPOST_TEXTURE_ID,
+        slot: 0,
+        uvs: [
+          { u: 0, v: 0 },
+          { u: 1, v: 0 },
+          { u: 1, v: 1 },
+          { u: 0, v: 1 },
+        ],
+      } as ProjectDocument['parts'][number]['mesh']['faces'][number]
+    }
+    return createPart({
+      id: spec.id,
+      name: spec.name,
+      transform: {
+        position: spec.position,
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: spec.scale,
+        pivot: { x: 0, y: 0, z: 0 },
+      },
+      mesh,
+    })
+  })
+  return createProject({
+    id: 'project-outpost-weld-preview',
+    name: 'Outpost frame',
+    parts,
+    textures: [
+      {
+        id: OUTPOST_TEXTURE_ID,
+        ownerPartId: OUTPOST_DESTINATION_ID,
+        width: 2,
+        height: 2,
+        pixels: Uint8Array.of(
+          236, 186, 72, 255,
+          72, 122, 196, 255,
+          196, 72, 88, 255,
+          240, 240, 232, 255,
+        ),
+      },
+    ],
+  })
+}
+
+function outpostWeldCommand() {
+  return {
+    type: 'weld-parts' as const,
+    partIds: [...OUTPOST_IDS],
+    destinationId: OUTPOST_DESTINATION_ID,
+  }
+}
+
+function renderWeldHarness(overrides: ApiOverrides = {}) {
+  stubPreviewCanvas()
+  const session = new EditorSession(outpostDocument())
+  const renders: PreviewCaptureRenderer[] = []
+  const renderOptions: SceneRenderOptions = {
+    rendererFactory: () => {
+      const renderer = new PreviewCaptureRenderer()
+      renders.push(renderer)
+      return renderer as unknown as THREE.WebGLRenderer
+    },
+  }
+  const api = makeApi(session, { ...overrides, renderOptions })
+  const lastRenderer = (): PreviewCaptureRenderer =>
+    renders[renders.length - 1]!
+  return { session, start: session.document, api, renders, lastRenderer }
+}
+
+function pngSha256(png: string): string {
+  return createHash('sha256').update(Buffer.from(png, 'base64')).digest('hex')
+}
+
+describe('render_scene previewBatch weld-parts (4m0.9)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('demo: canceled job leaves five outpost pieces; accepted preview matches committed exterior, paint and fixed-view pixels with one undo', async () => {
+    // Cancel through the execution signal while the Manifold union is in flight.
+    // Cancel immediately after the render call starts dispatching the worker.
+    const delayed = delayedUnion()
+    const cancelHarness = renderWeldHarness({ runUnion: delayed.runUnion })
+    const controller = new AbortController()
+    const pending = cancelHarness.api.renderScene(
+      previewRenderRequest([outpostWeldCommand()], 0),
+      { signal: controller.signal },
+    )
+    controller.abort()
+    delayed.release()
+    const canceled = await pending
+    expect(canceled).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!canceled.ok) expect(canceled.message).toContain('Weld was cancelled')
+    expect(delayed.wasCancelled()).toBe(true)
+    expect(cancelHarness.session.document).toBe(cancelHarness.start)
+    expect(cancelHarness.session.document.parts).toHaveLength(5)
+    expect(cancelHarness.session.revision).toBe(0)
+    expect(cancelHarness.session.canUndo).toBe(false)
+    expect(cancelHarness.renders).toHaveLength(0)
+
+    const harness = renderWeldHarness()
+    const { api, session, start } = harness
+    const startTexture = start.textures.find(
+      (texture) => texture.id === OUTPOST_TEXTURE_ID,
+    )!
+    const startPixels = [...startTexture.pixels]
+    const startPixelsBuffer = startTexture.pixels
+
+    // Standalone weld-preview query still reports bounded impact only.
+    const query = (await api.inspectDetailsAsync!({
+      kind: 'weld-preview',
+      baseRevision: 0,
+      command: outpostWeldCommand(),
+    })) as WeldPreviewResult
+    expect(query).toMatchObject({
+      kind: 'weld-preview',
+      ok: true,
+      status: 'ready',
+    })
+    expect(harness.renders).toHaveLength(0)
+
+    const preview = await api.renderScene(
+      previewRenderRequest([outpostWeldCommand()], 0),
+    )
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(preview.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(preview.revision).toBe(0)
+    expect(harness.renders).toHaveLength(1)
+    const previewFrame = harness.lastRenderer().last
+    const previewSignature = harness.lastRenderer().signature
+    expect(previewFrame.partIds).toEqual([OUTPOST_DESTINATION_ID])
+    expect(previewFrame.vertexCounts.get(OUTPOST_DESTINATION_ID)).toBeGreaterThan(8)
+    expect(previewFrame.mapped.get(OUTPOST_DESTINATION_ID)).toBe(true)
+
+    // Preview is read-only across document, revision, history and paint bytes.
+    expect(session.document).toBe(start)
+    expect(session.document.parts).toHaveLength(5)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(startTexture.pixels).toBe(startPixelsBuffer)
+    expect([...startTexture.pixels]).toEqual(startPixels)
+
+    // Changed batch/tampered digest cannot reuse the preview receipt.
+    const wrongDestination = {
+      ...outpostWeldCommand(),
+      destinationId: 'part-outpost-roof',
+    }
+    const mismatch = await api.executeAsync({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: preview.previewDigest,
+      commands: [wrongDestination],
+    })
+    expect(mismatch.ok ? [] : mismatch.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'digest-mismatch',
+        path: 'previewDigest',
+        field: 'previewDigest',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+
+    // Accept the exact previewed batch through the async desktop path.
+    const committed = await api.executeAsync({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: preview.previewDigest,
+      commands: [outpostWeldCommand()],
+    })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    if (!committed.ok) return
+    expect(committed.affected.partIds).toEqual([...OUTPOST_IDS])
+
+    const welded = session.document
+    expect(validateProjectDocument(welded)).toEqual([])
+    expect(welded.parts).toHaveLength(1)
+    const destination = welded.parts[0]!
+    expect(destination.id).toBe(OUTPOST_DESTINATION_ID)
+    expect(destination.mesh.faces.length).toBeGreaterThan(0)
+    for (const face of destination.mesh.faces) {
+      expect(face.vertexIds.length).toBeGreaterThanOrEqual(3)
+      expect('smoothShading' in face).toBe(false)
+      expect('twoSided' in face).toBe(false)
+    }
+    // Intact paint: mapped faces reference retained textures and source bytes
+    // are preserved; destination owns the moved source texture.
+    const mappedFaces = destination.mesh.faces.filter(
+      (face) => face.textureId !== null,
+    )
+    expect(mappedFaces.length).toBeGreaterThan(0)
+    for (const face of mappedFaces) {
+      expect(welded.textures.some((texture) => texture.id === face.textureId)).toBe(true)
+    }
+    const retained = welded.textures.find(
+      (texture) => texture.id === OUTPOST_TEXTURE_ID,
+    )!
+    expect(retained).toBeDefined()
+    expect(retained.ownerPartId).toBe(OUTPOST_DESTINATION_ID)
+    expect([...retained.pixels]).toEqual(startPixels)
+
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    expect(committedRender.png).toBe(preview.png)
+    expect(harness.lastRenderer().last).toEqual(previewFrame)
+    expect(harness.lastRenderer().signature).toBe(previewSignature)
+    expect(pngSha256(committedRender.png)).toBe(pngSha256(preview.png))
+
+    console.log(
+      `demo 4m0.9 weld: digest=${preview.previewDigest} ` +
+        `canceledParts=5 acceptedParts=${welded.parts.length} ` +
+        `faces=${destination.mesh.faces.length} mappedFaces=${mappedFaces.length} ` +
+        `pngSha256=${pngSha256(preview.png)} pixelMatch=true`,
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+    console.log('demo 4m0.9 weld: one Undo restored the five outpost pieces and paint')
+  })
+
+  it('renders compatible solid-only and mixed-paint weld candidates with matching commit digests', async () => {
+    for (const [label, document] of [
+      ['compatible', compatibleDocument()],
+      ['mixed-paint', createCamperWeldDocument()],
+    ] as const) {
+      stubPreviewCanvas()
+      const session = new EditorSession(document)
+      const renders: PreviewCaptureRenderer[] = []
+      const api = makeApi(session, {
+        renderOptions: {
+          rendererFactory: () => {
+            const renderer = new PreviewCaptureRenderer()
+            renders.push(renderer)
+            return renderer as unknown as THREE.WebGLRenderer
+          },
+        },
+      })
+      const preview = await api.renderScene(
+        previewRenderRequest([weldCommand(BOTH)], 0),
+      )
+      expect(preview.ok, label).toBe(true)
+      if (!preview.ok) continue
+      expect(preview.previewDigest, label).toMatch(/^[0-9a-f]{64}$/)
+      expect(renders, label).toHaveLength(1)
+      const frame = renders[0]!.last
+      expect(frame.partIds, label).toEqual([CAMPER_SADDLE_ID])
+      expect(frame.mapped.get(CAMPER_SADDLE_ID), label).toBe(true)
+      expect(session.document, label).toBe(document)
+      expect(session.revision, label).toBe(0)
+      expect(session.canUndo, label).toBe(false)
+
+      const committed = await api.executeAsync({
+        dslVersion: 1,
+        baseRevision: 0,
+        previewDigest: preview.previewDigest,
+        commands: [weldCommand(BOTH)],
+      })
+      expect(committed.ok, label).toBe(true)
+      if (!committed.ok) continue
+      expect(session.document.parts, label).toHaveLength(1)
+      if (label === 'mixed-paint') {
+        const retained = session.document.textures.find(
+          (texture) => texture.id === CAMPER_TEXTURE_ID,
+        )!
+        expect(retained.ownerPartId).toBe(CAMPER_SADDLE_ID)
+        expect([...retained.pixels]).toEqual([
+          ...document.textures[0]!.pixels,
+        ])
+      }
+      expect(session.undo(), label).toBe(true)
+      expect(session.document, label).toBe(document)
+      expect(session.canUndo, label).toBe(false)
+    }
+  })
+
+  it('rejects disconnected solids, worker failures, unsupported mixtures and stale revisions before rendering', async () => {
+    // Disconnected solids reject through the native ineligible-weld issue.
+    const disconnectedSession = new EditorSession(disconnectedDocument())
+    const disconnectedRenders: PreviewCaptureRenderer[] = []
+    const disconnectedApi = makeApi(disconnectedSession, {
+      renderOptions: {
+        rendererFactory: () => {
+          const renderer = new PreviewCaptureRenderer()
+          disconnectedRenders.push(renderer)
+          return renderer as unknown as THREE.WebGLRenderer
+        },
+      },
+    })
+    const disconnected = await disconnectedApi.renderScene(
+      previewRenderRequest(
+        [weldCommand(['part-a', 'part-b'], 'part-a')],
+        0,
+      ),
+    )
+    expect(disconnected).toMatchObject({
+      ok: false,
+      code: 'invalid-arguments',
+    })
+    if (!disconnected.ok) {
+      expect(disconnected.message).toContain('Weld operands are disjoint')
+      expect(disconnected.message).toContain('commands[0]')
+    }
+    expect(disconnectedRenders).toHaveLength(0)
+    expect(disconnectedSession.document).toBe(disconnectedSession.committedDocument)
+    expect(disconnectedSession.revision).toBe(0)
+    expect(disconnectedSession.canUndo).toBe(false)
+
+    // Worker failure maps to invalid-arguments without drawing or mutating.
+    const failedHarness = renderWeldHarness({
+      runUnion: () => ({
+        promise: Promise.resolve({
+          ok: false as const,
+          kind: 'worker-error' as const,
+          message: 'synthetic preview union worker failure',
+        }),
+        cancel: () => {},
+      }),
+    })
+    const failed = await failedHarness.api.renderScene(
+      previewRenderRequest([outpostWeldCommand()], 0),
+    )
+    expect(failed).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!failed.ok) {
+      expect(failed.message).toContain('synthetic preview union worker failure')
+      expect(failed.message).toContain('commands[0]')
+    }
+    expect(failedHarness.renders).toHaveLength(0)
+    expect(failedHarness.session.document).toBe(failedHarness.start)
+    expect(failedHarness.session.revision).toBe(0)
+
+    // Unsupported mixtures reject by index before any worker dispatch.
+    let unionCalls = 0
+    const mixtureHarness = renderWeldHarness({
+      runUnion: (operands, options) => {
+        unionCalls += 1
+        return {
+          promise: Promise.resolve(
+            unionWeldOperands(apiModule, operands, options.tolerance ?? 1e-9),
+          ),
+          cancel: () => {},
+        }
+      },
+    })
+    const unsupported = await mixtureHarness.api.renderScene(
+      previewRenderRequest(
+        [
+          outpostWeldCommand(),
+          { type: 'delete-clip', clipId: 'clip-none' },
+        ],
+        0,
+      ),
+    )
+    expect(unsupported).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!unsupported.ok) {
+      expect(unsupported.message).toContain('commands[1].type')
+    }
+    expect(unionCalls).toBe(0)
+    expect(mixtureHarness.renders).toHaveLength(0)
+    expect(mixtureHarness.session.document).toBe(mixtureHarness.start)
+
+    // Stale nested previewBatch baseRevision rejects before the worker runs.
+    const staleHarness = renderWeldHarness({
+      runUnion: (operands, options) => {
+        unionCalls += 1
+        return {
+          promise: Promise.resolve(
+            unionWeldOperands(apiModule, operands, options.tolerance ?? 1e-9),
+          ),
+          cancel: () => {},
+        }
+      },
+    })
+    const staleBatch = await staleHarness.api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+      previewBatch: {
+        dslVersion: 1,
+        baseRevision: 9,
+        commands: [outpostWeldCommand()],
+      },
+    })
+    expect(staleBatch).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(unionCalls).toBe(0)
+    expect(staleHarness.renders).toHaveLength(0)
+    expect(staleHarness.session.document).toBe(staleHarness.start)
+  })
+
+  it('times out hung workers and invalidates stale, cancelled and lock-changed previews without leaking renders', async () => {
+    // Hung worker times out through execution deadline/timeout binding.
+    let hungCancelled = false
+    const hung: RunUnion = (_operands, options) => {
+      type UnionOutcome = WeldUnionHandle['promise'] extends Promise<infer T>
+        ? T
+        : never
+      const promise = new Promise<UnionOutcome>((resolve) => {
+        const onAbort = () => {
+          hungCancelled = true
+          resolve({
+            ok: false as const,
+            kind: 'cancelled' as const,
+            message: 'Weld union was cancelled',
+          })
+        }
+        if (options.signal?.aborted) onAbort()
+        else options.signal?.addEventListener('abort', onAbort, { once: true })
+      })
+      return {
+        promise,
+        cancel: () => {
+          hungCancelled = true
+        },
+      }
+    }
+    const timeoutHarness = renderWeldHarness({ runUnion: hung, timeoutMs: 20 })
+    const timedOut = await timeoutHarness.api.renderScene(
+      previewRenderRequest([outpostWeldCommand()], 0),
+    )
+    expect(timedOut).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!timedOut.ok) {
+      expect(timedOut.message).toContain('commands[0]')
+      expect(timedOut.message).toMatch(/deadline|timed out/)
+    }
+    expect(hungCancelled).toBe(true)
+    expect(timeoutHarness.renders).toHaveLength(0)
+    expect(timeoutHarness.session.document).toBe(timeoutHarness.start)
+
+    // Document edit during the await aborts the worker and reports stale-revision.
+    const delayed = delayedUnion()
+    const staleHarness = renderWeldHarness({ runUnion: delayed.runUnion })
+    const pending = staleHarness.api.renderScene(
+      previewRenderRequest([outpostWeldCommand()], 0),
+    )
+    staleHarness.session.apply((document) => ({
+      ...document,
+      name: 'Edited while weld preview ran',
+    }))
+    delayed.release()
+    const stale = await pending
+    expect(stale).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(staleHarness.renders).toHaveLength(0)
+    expect(staleHarness.session.document.name).toBe('Edited while weld preview ran')
+    expect(staleHarness.session.document.parts).toHaveLength(5)
+    expect(staleHarness.session.revision).toBe(1)
+
+    // Project replacement during the await aborts and reports stale-revision.
+    const delayedReplace = delayedUnion()
+    const replaceHarness = renderWeldHarness({ runUnion: delayedReplace.runUnion })
+    const pendingReplace = replaceHarness.api.renderScene(
+      previewRenderRequest([outpostWeldCommand()], 0),
+    )
+    replaceHarness.session.replaceDocument(outpostDocument())
+    const replacedDocument = replaceHarness.session.document
+    delayedReplace.release()
+    const replaced = await pendingReplace
+    expect(replaced).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(replaceHarness.renders).toHaveLength(0)
+    expect(replaceHarness.session.document).toBe(replacedDocument)
+    expect(replaceHarness.session.generation).toBe(1)
+
+    // A lock acquired during the await rejects before rendering.
+    const delayedLock = delayedUnion()
+    let viewState = createPartViewState()
+    const lockHarness = renderWeldHarness({
+      runUnion: delayedLock.runUnion,
+      getViewState: () => viewState,
+    })
+    const pendingLock = lockHarness.api.renderScene(
+      previewRenderRequest([outpostWeldCommand()], 0),
+    )
+    viewState = createPartViewState({ lockedPartIds: ['part-outpost-roof'] })
+    delayedLock.release()
+    const locked = await pendingLock
+    expect(locked).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!locked.ok) expect(locked.message).toMatch(/locked/)
+    expect(lockHarness.renders).toHaveLength(0)
+    expect(lockHarness.session.document).toBe(lockHarness.start)
+  })
+
+  it('rejects worker result drift between preview and commit with digest-mismatch', async () => {
+    let drift = false
+    const driftingRunPostUnion: NonNullable<ApiOverrides['runPostUnion']> = (
+      request,
+      options,
+    ) => {
+      const handle = runWeldPostUnion(request, options)
+      if (!drift) return handle
+      return {
+        cancel: () => handle.cancel(),
+        promise: handle.promise.then((result) => {
+          if (!result.ok) return result
+          const targetIndex = result.mesh.faces.findIndex(
+            (face) => face.textureId === null,
+          )
+          if (targetIndex < 0) return result
+          const faces = result.mesh.faces.map((face, index) => {
+            if (index !== targetIndex || face.textureId !== null) return face
+            const color = face.baseColor
+            return {
+              ...face,
+              baseColor: [
+                color[0] === 255 ? 254 : color[0] + 1,
+                color[1],
+                color[2],
+                color[3],
+              ] as Rgba,
+            }
+          })
+          return { ...result, mesh: { ...result.mesh, faces } }
+        }),
+      }
+    }
+    stubPreviewCanvas()
+    const document = createCamperWeldDocument()
+    const session = new EditorSession(document)
+    const renders: PreviewCaptureRenderer[] = []
+    const api = makeApi(session, {
+      runPostUnion: driftingRunPostUnion,
+      renderOptions: {
+        rendererFactory: () => {
+          const renderer = new PreviewCaptureRenderer()
+          renders.push(renderer)
+          return renderer as unknown as THREE.WebGLRenderer
+        },
+      },
+    })
+
+    const cleanPreview = await api.renderScene(
+      previewRenderRequest([weldCommand(BOTH)], 0),
+    )
+    expect(cleanPreview.ok).toBe(true)
+    if (!cleanPreview.ok) return
+    const cleanDigest = cleanPreview.previewDigest!
+
+    drift = true
+    const driftedPreview = await api.renderScene(
+      previewRenderRequest([weldCommand(BOTH)], 0),
+    )
+    expect(driftedPreview.ok).toBe(true)
+    if (!driftedPreview.ok) return
+    expect(driftedPreview.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(driftedPreview.previewDigest).not.toBe(cleanDigest)
+    expect(renders).toHaveLength(2)
+
+    // Committing the clean preview receipt while the worker now returns a
+    // different exterior/paint result rejects before any publication.
+    const rejected = await api.executeAsync({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: cleanDigest,
+      commands: [weldCommand(BOTH)],
+    })
+    expect(rejected.ok).toBe(false)
+    if (!rejected.ok) {
+      expect(rejected.code).toBe('invalid-batch')
+      expect(rejected.issues).toContainEqual(
+        expect.objectContaining({
+          code: 'digest-mismatch',
+          path: 'previewDigest',
+          field: 'previewDigest',
+        }),
+      )
+    }
+    expect(session.document).toBe(document)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    // The drifted candidate commits with its own fresh digest and undoes once.
+    const accepted = await api.executeAsync({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: driftedPreview.previewDigest,
+      commands: [weldCommand(BOTH)],
+    })
+    expect(accepted).toMatchObject({ ok: true, revision: 1 })
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(document)
     expect(session.canUndo).toBe(false)
   })
 })

@@ -440,6 +440,75 @@ export function createDesktopSceneClient(
   }
 
   /**
+   * Whether a render request previews an async worker command (4m0.9). Only
+   * those renders need the request grant/deadline bound into renderScene;
+   * ordinary renders keep the legacy single-argument dispatch.
+   */
+  function renderRequestNeedsAsyncWeld(render: Record<string, unknown>): boolean {
+    const previewBatch = render.previewBatch
+    if (
+      typeof previewBatch !== 'object' ||
+      previewBatch === null ||
+      Array.isArray(previewBatch)
+    ) {
+      return false
+    }
+    const commands = (previewBatch as { commands?: unknown }).commands
+    return (
+      Array.isArray(commands) &&
+      commands.some(
+        (command) =>
+          typeof command === 'object' &&
+          command !== null &&
+          (command as { type?: unknown }).type === 'weld-parts',
+      )
+    )
+  }
+
+  /**
+   * Dispatch one render request. Weld previewBatch renders run through the
+   * asynchronous live API with the request grant and deadline bound, so a
+   * revocation, project replacement or expiry cancels the worker and the
+   * late result is discarded; ordinary renders keep the existing call shape.
+   */
+  async function dispatchRender(
+    request: SceneRequestEvent,
+  ): Promise<unknown | null> {
+    const render = request.render!
+    if (!renderRequestNeedsAsyncWeld(render)) {
+      return api.renderScene(render)
+    }
+    const controller = new AbortController()
+    const key = requestKey(request)
+    activePreviews.set(key, controller)
+    const remaining = request.expiresAt - now()
+    let timer: ReturnType<typeof setTimeout> | null = null
+    if (remaining <= 0) {
+      controller.abort()
+    } else {
+      timer = setTimeout(() => controller.abort(), remaining)
+    }
+    try {
+      const rendered = await api.renderScene(render, {
+        signal: controller.signal,
+        deadlineAt: request.expiresAt,
+        isCurrent: () => !disposed && isAuthorized(request),
+      })
+      if (controller.signal.aborted) {
+        return null
+      }
+      return rendered
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+      if (activePreviews.get(key) === controller) {
+        activePreviews.delete(key)
+      }
+    }
+  }
+
+  /**
    * Dispatch one weld-preview inspection through the asynchronous live API
    * when available so its cancellable Weld worker is bound to the request
    * deadline and grant. A revocation, project replacement or deadline aborts
@@ -560,7 +629,10 @@ export function createDesktopSceneClient(
           replyAttention(request, 'The render request has no arguments.')
           return
         }
-        const rendered = await api.renderScene(request.render)
+        const rendered = await dispatchRender(request)
+        if (rendered === null) {
+          return
+        }
         // A grant or project generation can end while WebGL is rendering.
         // The Rust router already failed that dispatch, so discard the result
         // instead of sending a late error or success.

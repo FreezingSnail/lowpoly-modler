@@ -290,6 +290,7 @@ import { directlyKeyedPartIds } from '../editor/joinParts'
 import {
   prepareWeldPartsCandidate,
   type WeldPartsCandidateInput,
+  type WeldPartsCandidateResult,
 } from '../editor/weldPartsAction'
 import {
   NormalBakeJobRegistry,
@@ -1320,9 +1321,14 @@ export interface LiveEditorApi {
    * Render one PNG pinned to `baseRevision`; omitting `clipId` and `frame`
    * renders the committed rest pose, while supplying both samples that clip
    * frame, including keyed scale. Read-only: never changes revision, selection,
-   * viewport, playhead or Undo history.
+   * viewport, playhead or Undo history. `previewBatch` with `weld-parts`
+   * runs the cancellable worker pipeline and honors the optional execution
+   * binding (signal, deadline, isCurrent) to abort/release temporary workers.
    */
-  renderScene(value: unknown): Promise<SceneRenderResult>
+  renderScene(
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): Promise<SceneRenderResult>
   /**
    * Dispatch one normal-bake job action (`start`/`status`/`cancel`/
    * `commit`, 8ya.2) through the shared editor-side registry. `start`
@@ -26233,6 +26239,7 @@ async function applyWeldParts(
   execution: WeldExecutionBinding,
   weldOptions: LiveEditorWeldOptions | undefined,
   gateRecords: WeldGateRecord[],
+  onCandidate?: (index: number, candidate: PreparedWeldCandidate) => void,
 ): Promise<ProjectDocument> {
   const commandPath = `commands[${index}]`
 
@@ -26462,6 +26469,7 @@ async function applyWeldParts(
     )
   }
 
+  onCandidate?.(index, prepared)
   for (const partId of command.partIds) {
     recordAffected(affected, 'part', partId)
   }
@@ -29046,6 +29054,14 @@ async function planBatchAsync(
   execution: WeldExecutionBinding,
   weldOptions: LiveEditorWeldOptions | undefined,
   gateRecords: WeldGateRecord[],
+  observers?: {
+    onCommandPlanned?: (
+      before: ProjectDocument,
+      command: EditCommand,
+      index: number,
+    ) => void
+    onWeldCandidate?: (index: number, candidate: PreparedWeldCandidate) => void
+  },
 ): Promise<PlannedBatch> {
   const affected = newMutableAffected()
   let working = document
@@ -29062,6 +29078,7 @@ async function planBatchAsync(
         execution,
         weldOptions,
         gateRecords,
+        observers?.onWeldCandidate,
       )
     } else {
       working = applyPlannedCommand(
@@ -29074,6 +29091,7 @@ async function planBatchAsync(
       )
     }
     accountGeneratedExpansion(before, working, command, index, affected)
+    observers?.onCommandPlanned?.(before, command, index)
   }
   return finishPlannedBatch(
     document,
@@ -29175,19 +29193,104 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * Preview digest (V08, extended by 4m0.7): SHA-256 over generation, base
- * revision and the ordered validated commands (label/result verbosity
- * excluded), per the design's canonical sorted-key serialization. The same
- * generation/revision/command binding covers deletion, replacement,
- * hierarchy and additive planned batches, so an intervening edit or project
- * replacement invalidates a previously previewed digest.
+ * Preview digest (V08, extended by 4m0.7 and 4m0.9): SHA-256 over
+ * generation, base revision and the ordered validated commands
+ * (label/result verbosity excluded), per the design's canonical sorted-key
+ * serialization. Batches containing a `weld-parts` command also bind a
+ * deterministic `weldResultFingerprint` over each verified worker candidate
+ * (reconstructed geometry, winding, transferred UV paint and baked texture
+ * pixels), so committing recomputes the worker result and rejects result
+ * drift that changed neither generation, revision nor commands. The same
+ * binding covers deletion, replacement, hierarchy and additive planned
+ * batches, so an intervening edit or project replacement invalidates a
+ * previously previewed digest.
  */
+function bytesToHex(bytes: Uint8Array): string {
+  let output = ''
+  for (let index = 0; index < bytes.length; index += 1) {
+    output += bytes[index].toString(16).padStart(2, '0')
+  }
+  return output
+}
+
+function fingerprintTexturePayload(texture: TextureRecord): unknown {
+  const copy = { ...(texture as unknown as Record<string, unknown>) }
+  if (copy.pixels instanceof Uint8Array) copy.pixels = bytesToHex(copy.pixels)
+  const normalMap = copy.normalMap
+  if (
+    typeof normalMap === 'object' &&
+    normalMap !== null &&
+    !Array.isArray(normalMap) &&
+    (normalMap as { sourceBytes?: unknown }).sourceBytes instanceof Uint8Array
+  ) {
+    copy.normalMap = {
+      ...(normalMap as Record<string, unknown>),
+      sourceBytes: bytesToHex(
+        (normalMap as { sourceBytes: Uint8Array }).sourceBytes,
+      ),
+    }
+  }
+  return copy
+}
+
+type PreparedWeldCandidate = Extract<WeldPartsCandidateResult, { ok: true }>
+
+interface WeldCandidateFingerprint {
+  commandIndex: number
+  fingerprint: string
+}
+
+/**
+ * Deterministic result fingerprint for one worker-built Weld candidate:
+ * reconstructed geometry (vertex ids/positions, face loops, colors, flags and
+ * transferred UV paint), new texture additions (dimensions, ownership, pixel
+ * bytes) and the reported paint counts. Timings are excluded. Recomputing this
+ * on commit detects worker result drift even when generation, revision and
+ * commands are unchanged.
+ */
+function weldCandidateFingerprint(candidate: PreparedWeldCandidate): string {
+  return sha256HexDigest(
+    canonicalJson({
+      mesh: {
+        vertices: candidate.mesh.vertices.map((vertex) => ({
+          id: vertex.id,
+          position: vertex.position,
+        })),
+        faces: candidate.mesh.faces,
+      },
+      textureAdditions: candidate.textureAdditions.map(fingerprintTexturePayload),
+      consumedPartIds: [...candidate.consumedPartIds],
+      beforeFaceCount: candidate.beforeFaceCount,
+      afterFaceCount: candidate.afterFaceCount,
+      solidCount: candidate.solidCount,
+      textureCount: candidate.textureCount,
+      bakedCount: candidate.bakedCount,
+    }),
+  )
+}
+
+function weldResultFingerprintDigest(
+  fingerprints: readonly WeldCandidateFingerprint[],
+): string {
+  return sha256HexDigest(canonicalJson(fingerprints))
+}
+
 function previewDigestFor(
   generation: number,
   revision: number,
   commands: readonly unknown[],
+  weldResultFingerprint?: string,
 ): string {
-  return sha256HexDigest(canonicalJson({ generation, revision, commands }))
+  return sha256HexDigest(
+    canonicalJson({
+      generation,
+      revision,
+      commands,
+      ...(weldResultFingerprint === undefined
+        ? {}
+        : { weldResultFingerprint }),
+    }),
+  )
 }
 
 type PreviewOutcome =
@@ -29288,7 +29391,20 @@ type PreviewOutcome =
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
  * Everything else (other geometry generation, materials, settings,
- * external/worker operations such as weld-parts) rejects by index.
+ * external/worker operations) rejects by index.
+ *
+ * 4m0.9 Weld audit: `weld-parts` is not part of the synchronous allowlist
+ * above; it is routed by `previewRenderDocumentAsync` through the same shared
+ * cancellable `planBatchAsync`/`prepareWeldPartsCandidate` worker path as
+ * `executeAsync` (operand validation, Manifold union, post-union exterior
+ * reconstruction, surface mapping and bake). Unsupported mixtures still
+ * validate by indexed command before any worker dispatch. The verified
+ * worker result is disposable (rendered once and discarded, never cached),
+ * and its geometry/winding/paint fingerprint rides the previewDigest; commit
+ * recomputes from an immutable snapshot and rejects `digest-mismatch` when
+ * the worker result drifted. Cancellation, deadline expiry, session change,
+ * project replacement and lock/visibility drift clean up listeners and
+ * workers without rendering or touching the session or journal.
  *
  * 4m0.7 deletion, replacement and hierarchy audit: `delete-part`,
  * `delete-group` and `reparent-node` join the same list. Each resolves on
@@ -29432,13 +29548,15 @@ function bulkEditCommandPreviewImpact(
 }
 
 /**
- * Evaluate a render preview batch (V06, extended by V07, G05, 4m0.7 and
- * 4m0.8) on a discarded working copy: a normal edit envelope pinned to the
- * render revision, restricted to `PREVIEW_COMMAND_TYPES`, planned through the
- * canonical `planBatch` path without touching the session. Unsupported
- * commands reject by index; planner failures report their issue path.
- * Simplify and bulk-edit commands also return their preview-plan impact
- * counts, measured on the same working copy before each command applies.
+ * Evaluate a render preview batch (V06, extended by V07, G05, 4m0.7, 4m0.8
+ * and 4m0.9) on a discarded working copy: a normal edit envelope pinned to
+ * the render revision, restricted to `PREVIEW_COMMAND_TYPES` and handled by
+ * `previewRenderDocumentAsync` (which routes async `weld-parts` batches
+ * through the shared worker planner). This synchronous core plans without
+ * touching the session; unsupported commands reject by index and planner
+ * failures report their issue path. Simplify and bulk-edit commands also
+ * return their preview-plan impact counts, measured on the same working copy
+ * before each command applies.
  */
 function previewRenderDocument(
   document: ProjectDocument,
@@ -29477,7 +29595,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, delete-part, delete-group, reparent-node, simplify-parts, bulk-edit-parts, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, delete-part, delete-group, reparent-node, simplify-parts, bulk-edit-parts, weld-parts, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, paint and key commands only)`,
       )
     }
   }
@@ -29517,6 +29635,224 @@ function previewRenderDocument(
       'invalid-arguments',
       error instanceof Error ? error.message : 'previewBatch failed to plan.',
     )
+  }
+}
+
+/**
+ * Evaluate a render preview batch (4m0.9) asynchronously for batches
+ * containing `weld-parts`: schema/allowlist validation happens first so
+ * unsupported mixtures reject by indexed command before any worker dispatch,
+ * then `planBatchAsync` runs the shared cancellable Weld candidate pipeline on
+ * the discarded working copy. Generation, base revision, exact commands and a
+ * deterministic fingerprint of every worker-built candidate (geometry,
+ * winding, transferred UV paint and baked texture bytes) are bound into the
+ * returned previewDigest. Cancellation, deadline expiry, session changes,
+ * project replacement and lock/visibility drift release listeners/workers and
+ * return typed failures without touching the session or rendering.
+ */
+async function previewRenderDocumentAsync(
+  document: ProjectDocument,
+  revision: number,
+  previewBatch: unknown,
+  viewState: PartViewState,
+  isEditing: boolean,
+  generation: number,
+  session: EditorSession,
+  execution: LiveEditorExecutionContext,
+  now: () => number,
+  weldOptions: LiveEditorWeldOptions | undefined,
+  isStale: () => boolean,
+  freshViewState: () => PartViewState,
+): Promise<PreviewOutcome> {
+  const fail = (
+    code: SceneRenderFailure['code'],
+    message: string,
+  ): PreviewOutcome => ({
+    ok: false,
+    failure: { ok: false, code, message },
+  })
+  const schemaIssues = validateEditBatch(previewBatch)
+  if (schemaIssues.length > 0) {
+    return fail(
+      'invalid-arguments',
+      `${schemaIssues[0].path}: ${schemaIssues[0].message}`,
+    )
+  }
+  const batch = previewBatch as EditBatchRequest
+  if (batch.baseRevision !== revision) {
+    return fail(
+      'stale-revision',
+      'previewBatch.baseRevision is stale; inspect the scene and retry with the current revision.',
+    )
+  }
+  if (isEditing) {
+    return fail(
+      'invalid-arguments',
+      'previewBatch cannot run while the editor is busy with an active transaction.',
+    )
+  }
+  let weldIndex = -1
+  for (let index = 0; index < batch.commands.length; index += 1) {
+    const type = batch.commands[index].type
+    if (type === 'weld-parts') {
+      weldIndex = index
+    } else if (!PREVIEW_COMMAND_TYPES.has(type)) {
+      return fail(
+        'invalid-arguments',
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, delete-part, delete-group, reparent-node, simplify-parts, bulk-edit-parts, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, weld-parts, paint and key commands only)`,
+      )
+    }
+  }
+  if (weldIndex < 0) {
+    return previewRenderDocument(
+      document,
+      revision,
+      previewBatch,
+      viewState,
+      isEditing,
+      generation,
+    )
+  }
+  if (isStale()) {
+    return fail(
+      'stale-revision',
+      'previewBatch scene changed before the weld preview; discard and retry.',
+    )
+  }
+
+  const controller = new AbortController()
+  let sessionChanged = false
+  const onExternalAbort = (): void => controller.abort()
+  if (execution.signal !== undefined) {
+    if (execution.signal.aborted) {
+      controller.abort()
+    } else {
+      execution.signal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
+  const unsubscribe = session.subscribe(() => {
+    sessionChanged = true
+    controller.abort()
+  })
+  const impacts: ScenePreviewCommandImpact[] = []
+  const fingerprints: WeldCandidateFingerprint[] = []
+  const gateRecords: WeldGateRecord[] = []
+  let planned: PlannedBatch
+  try {
+    planned = await planBatchAsync(
+      document,
+      batch.commands,
+      batch.baseRevision,
+      viewState,
+      {
+        signal: controller.signal,
+        deadlineAt: execution.deadlineAt,
+        now,
+        timeoutMs: weldOptions?.timeoutMs,
+      },
+      weldOptions,
+      gateRecords,
+      {
+        onCommandPlanned: (before, command, index) => {
+          if (command.type === 'simplify-parts') {
+            impacts.push(
+              simplifyCommandPreviewImpact(before, command, viewState, index),
+            )
+          } else if (command.type === 'bulk-edit-parts') {
+            impacts.push(
+              bulkEditCommandPreviewImpact(before, command, viewState, index),
+            )
+          }
+        },
+        onWeldCandidate: (index, candidate) => {
+          fingerprints.push({
+            commandIndex: index,
+            fingerprint: weldCandidateFingerprint(candidate),
+          })
+        },
+      },
+    )
+  } catch (error) {
+    if (
+      sessionChanged ||
+      isStale() ||
+      session.generation !== generation ||
+      session.revision !== revision ||
+      session.document !== document
+    ) {
+      return fail(
+        'stale-revision',
+        'previewBatch scene changed during the weld preview; discard and retry.',
+      )
+    }
+    if (error instanceof EditPlanError) {
+      return fail(
+        'invalid-arguments',
+        `${error.issue.path}: ${error.issue.message}`,
+      )
+    }
+    return fail(
+      'invalid-arguments',
+      error instanceof Error ? error.message : 'previewBatch failed to plan.',
+    )
+  } finally {
+    unsubscribe()
+    execution.signal?.removeEventListener('abort', onExternalAbort)
+  }
+
+  if (
+    sessionChanged ||
+    isStale() ||
+    session.generation !== generation ||
+    session.revision !== revision ||
+    session.document !== document
+  ) {
+    return fail(
+      'stale-revision',
+      'previewBatch scene changed during the weld preview; discard and retry.',
+    )
+  }
+  if (execution.deadlineAt !== undefined && now() > execution.deadlineAt) {
+    return fail(
+      'invalid-arguments',
+      `commands[${weldIndex}]: Weld exceeded the request deadline; nothing was rendered`,
+    )
+  }
+  if (execution.signal?.aborted || controller.signal.aborted) {
+    return fail(
+      'invalid-arguments',
+      `commands[${weldIndex}]: Weld was cancelled before rendering; nothing was rendered`,
+    )
+  }
+  if (session.isEditing) {
+    return fail(
+      'invalid-arguments',
+      'previewBatch cannot run while the editor is busy with an active transaction.',
+    )
+  }
+  if (gateRecords.length > 0) {
+    const fresh = freshViewState()
+    for (const record of gateRecords) {
+      const gateIssueValue = weldGateIssue(record, fresh)
+      if (gateIssueValue !== null) {
+        return fail(
+          'invalid-arguments',
+          `${gateIssueValue.path}: ${gateIssueValue.message}`,
+        )
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    document: planned.document,
+    digest: previewDigestFor(
+      generation,
+      batch.baseRevision,
+      batch.commands,
+      weldResultFingerprintDigest(fingerprints),
+    ),
+    impacts,
   }
 }
 
@@ -30797,7 +31133,10 @@ export function createLiveEditorApi(
       }
     },
 
-    async renderScene(value: unknown): Promise<SceneRenderResult> {
+    async renderScene(
+      value: unknown,
+      execution: LiveEditorExecutionContext = {},
+    ): Promise<SceneRenderResult> {
       let request
       try {
         request = parseSceneRenderRequest(value)
@@ -30829,6 +31168,7 @@ export function createLiveEditorApi(
       let renderRequest = request
       let previewDigest: string | undefined
       let previewImpacts: ScenePreviewCommandImpact[] | undefined
+      let previewProjectGeneration: number | undefined
       let bakeEcho: {
         bakeCandidateId: string
         hiddenPartIds?: string[]
@@ -30936,13 +31276,30 @@ export function createLiveEditorApi(
         }
       }
       if (request.previewBatch !== undefined) {
-        const preview = previewRenderDocument(
+        const capturedProjectGeneration = options.getProjectGeneration?.()
+        previewProjectGeneration = capturedProjectGeneration
+        const capturedViewState =
+          getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
+        const previewStale = (): boolean =>
+          session.generation !== generation ||
+          session.revision !== revision ||
+          session.document !== document ||
+          (execution.isCurrent !== undefined && !execution.isCurrent()) ||
+          (capturedProjectGeneration !== undefined &&
+            options.getProjectGeneration?.() !== capturedProjectGeneration)
+        const preview = await previewRenderDocumentAsync(
           document,
           revision,
           request.previewBatch,
-          getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
+          capturedViewState,
           session.isEditing,
           generation,
+          session,
+          execution,
+          options.now ?? Date.now,
+          options.weld,
+          previewStale,
+          () => getPartViewState?.() ?? capturedViewState,
         )
         if (!preview.ok) {
           return preview.failure
@@ -30962,7 +31319,13 @@ export function createLiveEditorApi(
         )
         if (
           request.previewBatch !== undefined
-          && (session.revision !== revision || session.generation !== generation)
+          && (
+            session.revision !== revision ||
+            session.generation !== generation ||
+            (previewProjectGeneration !== undefined &&
+              options.getProjectGeneration?.() !== previewProjectGeneration) ||
+            (execution.isCurrent !== undefined && !execution.isCurrent())
+          )
         ) {
           return {
             ok: false,
@@ -32827,6 +33190,7 @@ export function createLiveEditorApi(
 
       if (
         batch.previewDigest !== undefined
+        && !batch.commands.some((command) => command.type === 'weld-parts')
         && previewDigestFor(session.generation, batch.baseRevision, batch.commands)
           !== batch.previewDigest
       ) {
@@ -33006,7 +33370,11 @@ export function createLiveEditorApi(
         }
       }
 
+      const containsWeld = batch.commands.some(
+        (command) => command.type === 'weld-parts',
+      )
       if (
+        !containsWeld &&
         batch.previewDigest !== undefined
         && previewDigestFor(session.generation, batch.baseRevision, batch.commands)
           !== batch.previewDigest
@@ -33034,6 +33402,7 @@ export function createLiveEditorApi(
       const partViewState = getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
       const newCommands = usesNewCommand(batch.commands)
       const gateRecords: WeldGateRecord[] = []
+      const weldFingerprints: WeldCandidateFingerprint[] = []
 
       let planned: PlannedBatch
       try {
@@ -33050,6 +33419,14 @@ export function createLiveEditorApi(
           },
           options.weld,
           gateRecords,
+          {
+            onWeldCandidate: (index, candidate) => {
+              weldFingerprints.push({
+                commandIndex: index,
+                fingerprint: weldCandidateFingerprint(candidate),
+              })
+            },
+          },
         )
       } catch (error) {
         if (error instanceof EditPlanError) {
@@ -33189,6 +33566,34 @@ export function createLiveEditorApi(
               revision: session.revision,
               issues: [gateIssueValue],
             }
+          }
+        }
+      }
+
+      // Async weld preview digest: verify the recomputed worker result
+      // fingerprint (geometry, winding, transferred paint and baked pixels)
+      // against the previewed receipt before the single synchronous commit.
+      if (containsWeld && batch.previewDigest !== undefined) {
+        const expectedDigest = previewDigestFor(
+          session.generation,
+          batch.baseRevision,
+          batch.commands,
+          weldResultFingerprintDigest(weldFingerprints),
+        )
+        if (expectedDigest !== batch.previewDigest) {
+          return {
+            ok: false,
+            code: 'invalid-batch',
+            revision: session.revision,
+            issues: [
+              issue(
+                'digest-mismatch',
+                'previewDigest',
+                null,
+                'previewDigest',
+                'Weld preview result does not match the previewed candidate; re-preview before committing',
+              ),
+            ],
           }
         }
       }

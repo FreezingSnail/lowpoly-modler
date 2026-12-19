@@ -82,13 +82,18 @@ function setup(
       _execution?: LiveEditorExecutionContext,
     ): Promise<unknown> => execute(batch),
   )
-  const renderScene = vi.fn(async (): Promise<unknown> => ({
-    ok: true,
-    revision: 7,
-    width: 32,
-    height: 24,
-    png: 'iVBORw0KGgo=',
-  }))
+  const renderScene = vi.fn(
+    async (
+      _render?: unknown,
+      _execution?: LiveEditorExecutionContext,
+    ): Promise<unknown> => ({
+      ok: true,
+      revision: 7,
+      width: 32,
+      height: 24,
+      png: 'iVBORw0KGgo=',
+    }),
+  )
   const exportScene = vi.fn(async (): Promise<unknown> => ({
     ok: true,
     revision: 7,
@@ -868,6 +873,52 @@ describe('desktop scene client', () => {
         message: 'Inspect the scene and retry with the current revision.',
       },
     })
+  })
+
+  it('binds grant revocation and deadline into renderScene for weld previewBatch renders', async () => {
+    const pending = deferred<unknown>()
+    const { client, renderScene, emit, calls } = setup()
+    let captured: LiveEditorExecutionContext | undefined
+    renderScene.mockImplementationOnce(async (_render, execution) => {
+      captured = execution
+      return pending.promise
+    })
+    await client.subscribeScene('Project')
+    const render = {
+      baseRevision: 7,
+      width: 32,
+      height: 24,
+      previewBatch: {
+        dslVersion: 1,
+        baseRevision: 7,
+        commands: [
+          {
+            type: 'weld-parts',
+            partIds: ['part-a', 'part-b'],
+            destinationId: 'part-a',
+          },
+        ],
+      },
+    }
+    emit(requestEvent({ action: 'render', render }))
+    await flush()
+    expect(renderScene).toHaveBeenCalledTimes(1)
+    expect(renderScene.mock.calls[0]![0]).toBe(render)
+    expect(captured?.deadlineAt).toBe(5_000)
+    expect(captured?.signal?.aborted).toBe(false)
+    expect(captured?.isCurrent?.()).toBe(true)
+
+    await client.revoke('grant-1')
+    expect(captured?.signal?.aborted).toBe(true)
+    pending.resolve({
+      ok: true,
+      revision: 7,
+      width: 32,
+      height: 24,
+      png: 'iVBORw0KGgo=',
+    })
+    await flush()
+    expect(calls.filter((call) => call.command === 'scene_reply')).toHaveLength(0)
   })
 
   it('discards a pending render result when the grant is revoked', async () => {

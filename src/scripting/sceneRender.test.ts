@@ -963,7 +963,7 @@ describe('previewBatch add-mesh (G05)', () => {
     expect(session.canUndo).toBe(false)
   })
 
-  it('rejects mixed batches by index and keeps weld-parts excluded, discarding candidates', async () => {
+  it('rejects mixed batches by index, runs supported weld-parts candidates and discards failures', async () => {
     const doc = createProject()
     const { session, renderer, api } = setup(doc)
     const journalBefore = JSON.stringify(changesOf(api))
@@ -997,8 +997,10 @@ describe('previewBatch add-mesh (G05)', () => {
     })
     expect(weld).toMatchObject({ ok: false, code: 'invalid-arguments' })
     if (!weld.ok) {
-      expect(weld.message).toContain('commands[1].type')
-      expect(weld.message).toContain('weld-parts')
+      // 4m0.9 connects weld-parts to the async preview planner: the invalid
+      // part is reported by the shared planner at its indexed path.
+      expect(weld.message).toContain('commands[1].partIds[1]')
+      expect(weld.message).toContain('unknown part')
     }
 
     // Planner failure after a valid add-mesh: candidate discarded wholesale.

@@ -482,10 +482,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 380,676 | baseline |
-| compact | 60,356 | −320,320 bytes (−84.15%) |
+| full | 381,499 | baseline |
+| compact | 60,356 | −321,143 bytes (−84.18%) |
 
-The compact catalog artifact itself is 109,280 bytes vs 564,387 bytes for the
+The compact catalog artifact itself is 109,280 bytes vs 565,210 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -1493,7 +1493,20 @@ predictions. The preview works only on the asynchronous desktop worker path:
 the synchronous browser bridge rejects it with `worker-unavailable`, and a
 transport without the async inspection path reports the same code honestly.
 Applying still requires a separate explicit `apply_edits` request with full
-validation — a preview grants no authority.
+validation — a preview grants no authority. To see the actual worker-built
+exterior and transferred paint before consuming siblings, additionally supply
+`previewBatch` with the same pinned `weld-parts` command to `render_scene`:
+it runs the same cancellable candidate pipeline, verifies mesh/winding/paint,
+renders the disposable candidate at the requested camera and returns a
+`previewDigest` binding generation, base revision, commands and the verified
+worker-result fingerprint. Committing that exact batch with `weld-parts`
+through `apply_edits` recomputes and verifies the worker result and rejects
+`digest-mismatch` on drift; cancellation, timeout, session/project replacement
+and lock/visibility drift release workers and publish nothing. This render
+preview requires the asynchronous desktop path; the standalone synchronous
+`weld-preview` restriction and sync `execute` `weld-async-required` rejection
+are unchanged. Limitations: preview results are never cached or reused across
+commits and are not saved project state.
 
 ### Linear arrays
 
@@ -2639,7 +2652,9 @@ additive (add-part/create-group/add-mesh/create-arc/create-shape), the
 audited pure deformation commands (taper-part, bend-part, twist-part,
 subdivide-part), paint, clip-key, and deletion/replacement/hierarchy
 commands (delete-part, delete-group, reparent-node), simplification
-(simplify-parts) and filtered bulk property edits (bulk-edit-parts).
+(simplify-parts), filtered bulk property edits (bulk-edit-parts), and
+worker-backed `weld-parts` (compatible/mixed-paint exterior and transferred
+paint through the shared cancellable worker pipeline).
 Deletion hits keyed tracks and texture ownership exactly like apply:
 `delete-part` removes tracks targeting the part and re-owns a shared
 texture to the first surviving referencing part (or drops an unreferenced
@@ -2661,16 +2676,25 @@ material-only overrides on linked copies remain allowed exactly as in
 apply. Previewed commands run through the same role matrix as apply, so
 a role that may not apply a command cannot preview it either. The whole
 batch is schema-validated and planned before rendering;
-unsupported commands (such as `delete-clip` or `weld-parts`) and planner
-failures reject at the indexed `commands[i]` path with `invalid-arguments`
-and nothing is drawn or committed. A stale envelope `baseRevision` rejects
+unsupported commands (such as `delete-clip`) and planner failures reject at
+the indexed `commands[i]` path with `invalid-arguments` and nothing is drawn
+or committed; unsupported mixtures containing `weld-parts` reject before any
+worker dispatch. A stale envelope `baseRevision` rejects
 `stale-revision`, stale/future `previewRevision` pins reject like apply
 (`stale-preview` / `invalid-preview-revision` at the command path), and a
 preview cannot run while the editor is busy with an active transaction.
 On success the result carries `previewDigest`, bound to the session
 generation, base revision and exact ordered command content; pass it
 unchanged to `apply_edits` with the identical batch to commit exactly what
-was drawn. An intervening edit, stale revision, changed command, changed
+was drawn. Batches containing `weld-parts` also bind a deterministic
+worker-result fingerprint (verified reconstructed mesh, closed outward
+winding, transferred UV paint counts and baked texture pixel bytes) into the
+digest; the candidate is rendered once from the disposable worker result and
+discarded, never cached. Commit recomputes the worker result from the
+immutable snapshot and rejects result drift with `digest-mismatch` without
+publishing; cancellation, timeout, session change/end, project replacement
+and lock/visibility drift abort and release workers/listeners and render
+nothing. An intervening edit, stale revision, changed command, changed
 scope/filter or project replacement invalidates the digest
 (`stale-revision` or `digest-mismatch`) without touching the document.
 When the batch includes at least one `simplify-parts` or `bulk-edit-parts`
@@ -2691,9 +2715,10 @@ committed scene. The committed document, revision, history, selection,
 dirty state and change journal are untouched on success and failure, and
 candidate geometry from a failing batch never leaks. Limitations:
 `previewImpacts` reports counts only (no rows or id lists; use
-`simplify-preview`/`bulk-edit-preview` for detail), async worker commands
-such as `weld-parts` are still unsupported here, and the preview is one
-revision-pinned render of the exact candidate, not a saved project state.
+`simplify-preview`/`bulk-edit-preview` for detail), previewed `weld-parts`
+results are disposable and never cached (a fresh preview is required after
+any edit or worker result drift), and the preview is one revision-pinned
+render of the exact candidate, not a saved project state.
 
 `add-mesh` (G05) previews through the same copy-on-write planner as
 apply: material/texture references resolve on the working document and

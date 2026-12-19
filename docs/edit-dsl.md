@@ -3244,9 +3244,13 @@ the same terms
 (D01): each only counts its geometry against the expansion budgets and
 builds one fresh solid part on the working copy, so a named loft plus a
 same-batch `transform-part` previews, applies with its digest, and
-undoes as one step. Other generation commands and worker operations
-such as `weld-parts` remain excluded from preview and reject by
-`commands[i].type` index.
+undoes as one step. Other generation commands reject by
+`commands[i].type` index. `weld-parts` is previewable through the
+asynchronous desktop worker path: it renders the verified disposable
+candidate and binds generation, revision, commands and the worker-result
+fingerprint into `previewDigest`, with commit recomputing/verifying the
+result and rejecting drift (see
+[desktop-mcp.md](./desktop-mcp.md#previewing-an-uncommitted-batch-previewbatch)).
 
 ### `set-metadata`
 

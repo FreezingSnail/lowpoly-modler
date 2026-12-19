@@ -36,11 +36,14 @@
 
 import {
   hasAuthoredFaceFlags,
+  type Face,
   type Mesh,
+  type MeshVertex,
   type PartRecord,
   type ProjectDocument,
   type TextureRecord,
 } from './document'
+import { faceNormal } from './faceGeometry'
 import { editableBlockReason, type PartViewState } from './editability'
 import { directlyKeyedPartIds } from './joinParts'
 import type { EditorSession } from './session'
@@ -381,6 +384,255 @@ export function applyWeldResultToDocument(
   return { ...document, parts, textures }
 }
 
+function isFinitePoint(value: unknown): value is { x: number; y: number; z: number } {
+  if (typeof value !== 'object' || value === null) return false
+  const point = value as { x?: unknown; y?: unknown; z?: unknown }
+  return (
+    typeof point.x === 'number' &&
+    Number.isFinite(point.x) &&
+    typeof point.y === 'number' &&
+    Number.isFinite(point.y) &&
+    typeof point.z === 'number' &&
+    Number.isFinite(point.z)
+  )
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
+ * Independently verify a reconstructed worker candidate before it can be
+ * exposed or committed:
+ * - mesh: unique finite vertices, valid face loops and finite colors/UVs;
+ * - winding: closed, consistently oriented face loops with positive outward
+ *   signed volume;
+ * - paint: every mapped face names a known source or newly baked texture with
+ *   a valid slot/UV list, and every texture addition owns exact pixel bytes
+ *   matching its dimensions with the reported solid/texture/baked counts.
+ * Returns a human-readable failure or null when the candidate is coherent.
+ */
+export function verifyWeldCandidateResult(input: {
+  mesh: Mesh
+  textureAdditions: readonly TextureRecord[]
+  solidCount: number
+  textureCount: number
+  bakedCount: number
+  destinationPartId: string
+  sourceTextures: readonly TextureRecord[]
+}): string | null {
+  const { mesh, textureAdditions } = input
+  if (
+    typeof mesh !== 'object' ||
+    mesh === null ||
+    !Array.isArray(mesh.vertices) ||
+    !Array.isArray(mesh.faces)
+  ) {
+    return 'Weld candidate mesh is malformed'
+  }
+  if (
+    !Array.isArray(textureAdditions) ||
+    !Array.isArray(input.sourceTextures)
+  ) {
+    return 'Weld candidate paint additions are malformed'
+  }
+
+  const sourceTextureIds = new Set<string>()
+  for (const texture of input.sourceTextures) {
+    if (typeof texture.id === 'string' && texture.id.length > 0) {
+      sourceTextureIds.add(texture.id)
+    }
+  }
+  const additionIds = new Set<string>()
+  for (const addition of textureAdditions) {
+    if (
+      typeof addition !== 'object' ||
+      addition === null ||
+      typeof addition.id !== 'string' ||
+      addition.id.length === 0
+    ) {
+      return 'Weld candidate texture addition has no id'
+    }
+    if (additionIds.has(addition.id) || sourceTextureIds.has(addition.id)) {
+      return `Weld candidate texture addition "${addition.id}" collides with an existing texture id`
+    }
+    if (addition.ownerPartId !== input.destinationPartId) {
+      return `Weld candidate texture addition "${addition.id}" is not owned by the destination`
+    }
+    if (
+      !Number.isSafeInteger(addition.width) ||
+      !Number.isSafeInteger(addition.height) ||
+      addition.width <= 0 ||
+      addition.height <= 0
+    ) {
+      return `Weld candidate texture addition "${addition.id}" has invalid dimensions`
+    }
+    if (
+      !(addition.pixels instanceof Uint8Array) ||
+      addition.pixels.byteLength !== addition.width * addition.height * 4
+    ) {
+      return `Weld candidate texture addition "${addition.id}" pixels do not match its dimensions`
+    }
+    additionIds.add(addition.id)
+  }
+
+  const positions = new Map<string, { x: number; y: number; z: number }>()
+  const vertices = mesh.vertices as unknown as MeshVertex[]
+  for (const vertex of vertices) {
+    if (
+      typeof vertex !== 'object' ||
+      vertex === null ||
+      typeof vertex.id !== 'string' ||
+      vertex.id.length === 0
+    ) {
+      return 'Weld candidate vertex has no id'
+    }
+    if (positions.has(vertex.id)) {
+      return `Weld candidate has duplicate vertex id "${vertex.id}"`
+    }
+    if (!isFinitePoint(vertex.position)) {
+      return `Weld candidate vertex "${vertex.id}" is not finite`
+    }
+    positions.set(vertex.id, vertex.position)
+  }
+  if (positions.size === 0) return 'Weld candidate mesh has no vertices'
+
+  const faces = mesh.faces as unknown as Face[]
+  if (faces.length === 0) return 'Weld candidate mesh has no faces'
+  const seenFaceIds = new Set<string>()
+  const directedEdges = new Map<string, number>()
+  let solidFaces = 0
+  let textureFaces = 0
+  let bakedFaces = 0
+  let signedVolume = 0
+
+  for (const face of faces) {
+    if (
+      typeof face !== 'object' ||
+      face === null ||
+      typeof face.id !== 'string' ||
+      face.id.length === 0
+    ) {
+      return 'Weld candidate face has no id'
+    }
+    if (seenFaceIds.has(face.id)) {
+      return `Weld candidate has duplicate face id "${face.id}"`
+    }
+    seenFaceIds.add(face.id)
+    if (!Array.isArray(face.vertexIds) || face.vertexIds.length < 3) {
+      return `Weld candidate face "${face.id}" has fewer than three corners`
+    }
+    const loop: string[] = []
+    const corners: Array<{ x: number; y: number; z: number }> = []
+    for (const vertexId of face.vertexIds) {
+      if (typeof vertexId !== 'string') {
+        return `Weld candidate face "${face.id}" has a non-string vertex id`
+      }
+      const position = positions.get(vertexId)
+      if (position === undefined) {
+        return `Weld candidate face "${face.id}" references unknown vertex "${vertexId}"`
+      }
+      loop.push(vertexId)
+      corners.push(position)
+    }
+    if (
+      !Array.isArray(face.baseColor) ||
+      face.baseColor.length !== 4 ||
+      !face.baseColor.every(isFiniteNumber)
+    ) {
+      return `Weld candidate face "${face.id}" has an invalid base colour`
+    }
+    const faceRecord = face as unknown as {
+      textureId?: unknown
+      slot?: unknown
+      uvs?: unknown
+    }
+    if (faceRecord.textureId === null) {
+      if (faceRecord.slot !== null || faceRecord.uvs !== null) {
+        return `Weld candidate solid face "${face.id}" carries texture paint fields`
+      }
+      solidFaces += 1
+    } else if (typeof faceRecord.textureId === 'string') {
+      const textureId = faceRecord.textureId
+      if (!sourceTextureIds.has(textureId) && !additionIds.has(textureId)) {
+        return `Weld candidate face "${face.id}" paints with unknown texture "${textureId}"`
+      }
+      if (
+        typeof faceRecord.slot !== 'number' ||
+        !Number.isSafeInteger(faceRecord.slot) ||
+        faceRecord.slot < 0
+      ) {
+        return `Weld candidate face "${face.id}" has an invalid paint slot`
+      }
+      if (
+        !Array.isArray(faceRecord.uvs) ||
+        faceRecord.uvs.length !== loop.length
+      ) {
+        return `Weld candidate face "${face.id}" paint UVs do not match its corners`
+      }
+      for (const uv of faceRecord.uvs) {
+        if (
+          typeof uv !== 'object' ||
+          uv === null ||
+          !isFiniteNumber((uv as { u?: unknown }).u) ||
+          !isFiniteNumber((uv as { v?: unknown }).v)
+        ) {
+          return `Weld candidate face "${face.id}" has a non-finite UV`
+        }
+      }
+      if (additionIds.has(textureId)) {
+        bakedFaces += 1
+      } else {
+        textureFaces += 1
+      }
+    } else {
+      return `Weld candidate face "${face.id}" has an invalid texture reference`
+    }
+
+    if (faceNormal(corners, 1e-12) === null) {
+      return `Weld candidate face "${face.id}" is degenerate`
+    }
+    for (let index = 0; index < loop.length; index += 1) {
+      const from = loop[index]
+      const to = loop[(index + 1) % loop.length]
+      if (from === to) {
+        return `Weld candidate face "${face.id}" repeats a corner`
+      }
+      const key = `${from}\u0000${to}`
+      directedEdges.set(key, (directedEdges.get(key) ?? 0) + 1)
+    }
+    const origin = corners[0]
+    for (let index = 1; index + 1 < corners.length; index += 1) {
+      const b = corners[index]
+      const c = corners[index + 1]
+      const crossX = b.y * c.z - b.z * c.y
+      const crossY = b.z * c.x - b.x * c.z
+      const crossZ = b.x * c.y - b.y * c.x
+      signedVolume +=
+        (origin.x * crossX + origin.y * crossY + origin.z * crossZ) / 6
+    }
+  }
+
+  for (const [key, count] of directedEdges) {
+    const [from, to] = key.split('\u0000')
+    if (count !== 1 || (directedEdges.get(`${to}\u0000${from}`) ?? 0) !== 1) {
+      return 'Weld candidate winding is not a closed consistently oriented shell'
+    }
+  }
+  if (!(signedVolume > 0) || !Number.isFinite(signedVolume)) {
+    return 'Weld candidate winding is not outward (non-positive signed volume)'
+  }
+  if (
+    input.solidCount !== solidFaces ||
+    input.textureCount !== textureFaces ||
+    input.bakedCount !== bakedFaces ||
+    solidFaces + textureFaces + bakedFaces !== faces.length
+  ) {
+    return 'Weld candidate paint counts do not match its reconstructed faces'
+  }
+  return null
+}
+
 /** Inputs for preparing one Weld candidate against an immutable document. */
 export interface WeldPartsCandidateInput {
   /** Immutable input document; never mutated or committed by preparation. */
@@ -605,6 +857,27 @@ export async function prepareWeldPartsCandidate(
 
     if (input.signal?.aborted) {
       return cancelled('bake')
+    }
+
+    // Verify the reconstructed mesh, outward winding and transferred paint
+    // before any candidate document or pixel buffer can be exposed/committed.
+    const verification = verifyWeldCandidateResult({
+      mesh: post.mesh,
+      textureAdditions: post.textureAdditions,
+      solidCount: post.solidCount,
+      textureCount: post.textureCount,
+      bakedCount: post.bakedCount,
+      destinationPartId: destinationId,
+      sourceTextures: document.textures,
+    })
+    if (verification !== null) {
+      return {
+        ok: false,
+        kind: 'failed',
+        stage: 'surface-worker',
+        message: verification,
+        workerKind: 'malformed-response',
+      }
     }
 
     const textureAdditions = post.textureAdditions

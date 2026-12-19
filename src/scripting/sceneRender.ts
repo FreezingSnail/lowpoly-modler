@@ -504,17 +504,20 @@ export interface SceneRenderRequest {
    */
   cameraId?: string
   /**
-   * Preview batch (V06, extended by 4m0.7/4m0.8): a normal edit envelope
-   * pinned to the render revision, validated and planned on a discarded
-   * working copy for this render only. Transform, additive, paint, clip-key,
-   * delete-part, delete-group, reparent-node, simplify-parts and
-   * bulk-edit-parts commands are supported through the same canonical
-   * planner and impact helpers as commit (including key and texture
-   * ownership, previewRevision pins, skipped-part/material/lock refusals and
-   * linked-instance guards); anything else rejects by command index before
-   * rendering. The committed document, revision, history, selection,
-   * playhead and dirty state are untouched. Stored raw here; the live API
-   * validates and evaluates it.
+   * Preview batch (V06, extended by 4m0.7/4m0.8/4m0.9): a normal edit
+   * envelope pinned to the render revision, validated and planned on a
+   * discarded working copy for this render only. Transform, additive, paint,
+   * clip-key, delete-part, delete-group, reparent-node, simplify-parts and
+   * bulk-edit-parts commands plan synchronously through the canonical planner
+   * and impact helpers as commit (including key and texture ownership,
+   * previewRevision pins, skipped-part/material/lock refusals and
+   * linked-instance guards); async `weld-parts` runs the shared cancellable
+   * Weld worker pipeline as a disposable candidate and includes its verified
+   * geometry/winding/paint result fingerprint in the previewDigest. Anything
+   * else rejects by command index before rendering or worker dispatch. The
+   * committed document, revision, history, selection, playhead and dirty
+   * state are untouched. Stored raw here; the live API validates and
+   * evaluates it.
    */
   previewBatch?: unknown
   /**
@@ -838,12 +841,15 @@ export interface SceneRenderSuccess {
   /** Isolated node ids actually applied (V05), when `isolateNodeIds` was supplied. */
   isolatedNodeIds?: string[]
   /**
-   * Preview digest (V08, additive): SHA-256 hex over generation, base
-   * revision and the ordered validated preview commands (label/result
-   * verbosity excluded), present only on previewBatch renders. Binds
-   * deletion, replacement, hierarchy and additive candidates alike. Pass
-   * it as `previewDigest` on apply_edits to commit exactly the reviewed
-   * batch; it grants no authority beyond the ordinary commit checks.
+   * Preview digest (V08, additive; extended by 4m0.9): SHA-256 hex over
+   * generation, base revision and the ordered validated preview commands
+   * (label/result verbosity excluded), present only on previewBatch renders.
+   * Binds deletion, replacement, hierarchy and additive candidates alike; for
+   * batches containing `weld-parts` it also binds the verified worker result
+   * fingerprint (reconstructed geometry, winding, transferred paint and baked
+   * texture pixels), and commit recomputes it before publishing. Pass it as
+   * `previewDigest` on apply_edits to commit exactly the reviewed batch; it
+   * grants no authority beyond the ordinary commit checks.
    */
   previewDigest?: string
   /**

@@ -2,11 +2,13 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import Module from 'manifold-3d/manifold'
 import type { ManifoldToplevel } from 'manifold-3d/manifold'
 import { encode as encodePng } from 'fast-png'
+import * as THREE from 'three'
 import {
   createGroup,
   createPart,
   createProject,
   type ProjectDocument,
+  type Rgba,
 } from '../editor/document'
 import { createPartViewState, type PartViewState } from '../editor/editability'
 import { createBoxMesh } from '../editor/primitives'
@@ -14,7 +16,10 @@ import { EditorSession } from '../editor/session'
 import { unionWeldOperands, type WeldUnionHandle } from '../editor/weldKernel'
 import type { WeldPartsCandidateInput } from '../editor/weldPartsAction'
 import { runWeldPartsAction } from '../editor/weldPartsAction'
-import type { WeldPostUnionWorkerLike } from '../editor/weldPostUnion'
+import {
+  runWeldPostUnion,
+  type WeldPostUnionWorkerLike,
+} from '../editor/weldPostUnion'
 import {
   CAMPER_SADDLE_COLOR,
   CAMPER_SADDLE_ID,
@@ -25,6 +30,13 @@ import {
 } from '../editor/weldOperands.fixtures'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
 import type { EditBatchResult } from './editDsl'
+import {
+  PREVIEW_FIXED_CAMERA,
+  PreviewCaptureRenderer,
+  previewRenderRequest,
+  stubPreviewCanvas,
+} from './previewRenderTestSupport'
+import type { SceneRenderOptions } from './sceneRender'
 
 let apiModule: ManifoldToplevel
 
@@ -86,6 +98,7 @@ interface ApiOverrides {
   getSelection?: () => { partIds: string[]; groupIds: string[]; faceIds: string[] }
   getSaveBaseline?: () => { savedRevision?: number; dirty: boolean } | null
   saveActiveProject?: () => Promise<{ outcome: 'saved' }>
+  renderOptions?: SceneRenderOptions
 }
 
 function makeApi(
@@ -100,6 +113,7 @@ function makeApi(
     getSelection: overrides.getSelection,
     getSaveBaseline: overrides.getSaveBaseline,
     saveActiveProject: overrides.saveActiveProject,
+    renderOptions: overrides.renderOptions,
     now: overrides.now,
     weld: {
       runUnion: overrides.runUnion ?? syncRunUnion(),
@@ -1075,5 +1089,262 @@ describe('weld-parts UI/MCP parity and post-union worker failures', () => {
     expect(terminated).toBe(1)
     expect(session.document).toBe(start)
     expect(session.canUndo).toBe(false)
+  })
+})
+
+describe('weld-parts render preview digest and verification (4m0.9)', () => {
+  const WELD_COMMAND = {
+    type: 'weld-parts' as const,
+    partIds: [...BOTH],
+    destinationId: CAMPER_SADDLE_ID,
+  }
+
+  it('previews a mixed-paint camper weld, commits with previewDigest and matches the fixed view in one undo', async () => {
+    stubPreviewCanvas()
+    try {
+      const start = createCamperWeldDocument()
+      const startPixels = [...start.textures[0]!.pixels]
+      const session = new EditorSession(start)
+      const renders: PreviewCaptureRenderer[] = []
+      const api = makeApi(session, {
+        renderOptions: {
+          rendererFactory: () => {
+            const renderer = new PreviewCaptureRenderer()
+            renders.push(renderer)
+            return renderer as unknown as THREE.WebGLRenderer
+          },
+        },
+      })
+
+      const preview = await api.renderScene(
+        previewRenderRequest([WELD_COMMAND], 0),
+      )
+      expect(preview.ok).toBe(true)
+      if (!preview.ok) return
+      expect(preview.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+      expect(preview.revision).toBe(0)
+      expect(renders).toHaveLength(1)
+      const previewFrame = renders[0]!.last
+      expect(previewFrame.partIds).toEqual([CAMPER_SADDLE_ID])
+      expect(previewFrame.mapped.get(CAMPER_SADDLE_ID)).toBe(true)
+      expect(session.document).toBe(start)
+      expect(session.document.parts).toHaveLength(2)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+      expect([...start.textures[0]!.pixels]).toEqual(startPixels)
+
+      const committed = await api.executeAsync({
+        ...weldBatch(0),
+        previewDigest: preview.previewDigest,
+      })
+      expect(committed).toMatchObject({ ok: true, revision: 1 })
+      if (!committed.ok) return
+      expect(session.document.parts).toHaveLength(1)
+      const destination = session.document.parts[0]!
+      expect(destination.id).toBe(CAMPER_SADDLE_ID)
+      expect(destination.mesh.faces.length).toBeGreaterThan(0)
+      const retained = session.document.textures.find(
+        (texture) => texture.id === CAMPER_TEXTURE_ID,
+      )!
+      expect(retained.ownerPartId).toBe(CAMPER_SADDLE_ID)
+      expect([...retained.pixels]).toEqual(startPixels)
+
+      const committedRender = await api.renderScene({
+        baseRevision: session.revision,
+        width: 64,
+        height: 64,
+        camera: PREVIEW_FIXED_CAMERA,
+      })
+      expect(committedRender.ok).toBe(true)
+      if (!committedRender.ok) return
+      expect(committedRender.png).toBe(preview.png)
+      expect(renders[1]!.last).toEqual(previewFrame)
+
+      expect(session.undo()).toBe(true)
+      expect(session.document).toBe(start)
+      expect(session.canUndo).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('rejects worker result drift and malformed mesh, winding and paint before commit', async () => {
+    stubPreviewCanvas()
+    try {
+      let mode: 'clean' | 'drift' | 'winding' | 'paint' = 'clean'
+      const runPostUnion: NonNullable<ApiOverrides['runPostUnion']> = (
+        request,
+        options,
+      ) => {
+        const handle = runWeldPostUnion(request, options)
+        return {
+          cancel: () => handle.cancel(),
+          promise: handle.promise.then((result) => {
+            if (!result.ok || mode === 'clean') return result
+            if (mode === 'drift') {
+              const targetIndex = result.mesh.faces.findIndex(
+                (face) => face.textureId === null,
+              )
+              const faces = result.mesh.faces.map((face, index) => {
+                if (index !== targetIndex || face.textureId !== null) return face
+                const color = face.baseColor
+                return {
+                  ...face,
+                  baseColor: [
+                    (color[0] + 1) % 256,
+                    color[1],
+                    color[2],
+                    color[3],
+                  ] as Rgba,
+                }
+              })
+              return {
+                ...result,
+                mesh: { ...result.mesh, faces },
+              }
+            }
+            if (mode === 'winding') {
+              const faces = result.mesh.faces.map((face, index) =>
+                index === 0
+                  ? { ...face, vertexIds: [...face.vertexIds].reverse() }
+                  : face,
+              )
+              return {
+                ...result,
+                mesh: { ...result.mesh, faces },
+              }
+            }
+            return {
+              ...result,
+              textureAdditions: result.textureAdditions.map((texture, index) =>
+                index === 0
+                  ? {
+                      ...texture,
+                      pixels: texture.pixels.slice(
+                        0,
+                        texture.pixels.length - 1,
+                      ),
+                    }
+                  : texture,
+              ),
+            }
+          }),
+        }
+      }
+
+      const start = createCamperWeldDocument()
+      const session = new EditorSession(start)
+      const renders: PreviewCaptureRenderer[] = []
+      const api = makeApi(session, {
+        runPostUnion,
+        renderOptions: {
+          rendererFactory: () => {
+            const renderer = new PreviewCaptureRenderer()
+            renders.push(renderer)
+            return renderer as unknown as THREE.WebGLRenderer
+          },
+        },
+      })
+
+      const clean = await api.renderScene(
+        previewRenderRequest([WELD_COMMAND], 0),
+      )
+      expect(clean.ok).toBe(true)
+      if (!clean.ok) return
+      const cleanDigest = clean.previewDigest!
+      expect(renders).toHaveLength(1)
+
+      // Worker output drift changes the result fingerprint/digest.
+      mode = 'drift'
+      const drifted = await api.renderScene(
+        previewRenderRequest([WELD_COMMAND], 0),
+      )
+      expect(drifted.ok).toBe(true)
+      if (!drifted.ok) return
+      expect(drifted.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+      expect(drifted.previewDigest).not.toBe(cleanDigest)
+      expect(renders).toHaveLength(2)
+
+      // Recomputed commit result drift rejects against the clean receipt.
+      const driftCommit = await api.executeAsync({
+        ...weldBatch(0),
+        previewDigest: cleanDigest,
+      })
+      expect(driftCommit.ok).toBe(false)
+      if (!driftCommit.ok) {
+        expect(driftCommit.code).toBe('invalid-batch')
+        expect(driftCommit.issues).toContainEqual(
+          expect.objectContaining({
+            code: 'digest-mismatch',
+            path: 'previewDigest',
+            field: 'previewDigest',
+          }),
+        )
+      }
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+
+      // Reversed face winding fails verification before any render or commit.
+      mode = 'winding'
+      const windingPreview = await api.renderScene(
+        previewRenderRequest([WELD_COMMAND], 0),
+      )
+      expect(windingPreview).toMatchObject({
+        ok: false,
+        code: 'invalid-arguments',
+      })
+      if (!windingPreview.ok) {
+        expect(windingPreview.message).toContain('winding')
+      }
+      expect(renders).toHaveLength(2)
+      const windingCommit = await api.executeAsync(weldBatch(0))
+      expect(windingCommit.ok).toBe(false)
+      if (!windingCommit.ok) {
+        expect(windingCommit.code).toBe('invalid-batch')
+        expect(windingCommit.issues).toContainEqual(
+          expect.objectContaining({
+            code: 'weld-failed',
+            path: 'commands[0]',
+            field: 'type',
+            message: expect.stringContaining('winding'),
+          }),
+        )
+      }
+      expect(session.document).toBe(start)
+      expect(session.canUndo).toBe(false)
+
+      // Truncated baked-sheet pixels fail paint verification cleanly.
+      mode = 'paint'
+      const paintPreview = await api.renderScene(
+        previewRenderRequest([WELD_COMMAND], 0),
+      )
+      expect(paintPreview).toMatchObject({
+        ok: false,
+        code: 'invalid-arguments',
+      })
+      if (!paintPreview.ok) {
+        expect(paintPreview.message).toMatch(/pixels|paint/)
+      }
+      expect(renders).toHaveLength(2)
+      const paintCommit = await api.executeAsync(weldBatch(0))
+      expect(paintCommit.ok).toBe(false)
+      if (!paintCommit.ok) {
+        expect(paintCommit.code).toBe('invalid-batch')
+        expect(paintCommit.issues).toContainEqual(
+          expect.objectContaining({
+            code: 'weld-failed',
+            path: 'commands[0]',
+            field: 'type',
+            message: expect.stringMatching(/pixels|paint/),
+          }),
+        )
+      }
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+      expect(session.canUndo).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

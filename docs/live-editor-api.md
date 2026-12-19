@@ -635,7 +635,10 @@ Success reports:
 
 The document, revision, selection, caches, undo/redo history and dirty
 state never move. Use it to diagnose an oversized request before
-splitting or committing it.
+splitting or committing it. `weld-preview` and `render_scene.previewBatch`
+with `weld-parts` are the asynchronous exception: they use the cancellable
+desktop worker path and return bounded impact/render evidence without
+mutating committed state (see the worker-backed Weld section).
 
 ### primitive-segments-preview
 
@@ -1409,7 +1412,10 @@ object. Detail replies never echo the raw query or an internal exception.
 
 `renderScene` is the revision-pinned PNG render described in
 [desktop-mcp.md](./desktop-mcp.md) (targets, padding, zoom, named views and
-frame sampling included). Its structured `framing` block and the separate
+frame sampling included). It also accepts an optional execution binding
+(`signal`, `deadlineAt`, `isCurrent`) that bounds and cancels async
+`previewBatch` `weld-parts` worker candidates; ordinary renders ignore it.
+Its structured `framing` block and the separate
 view action below share one pure helper, `computeCameraFraming` in
 `src/scripting/sceneRender.ts`:
 
@@ -2193,6 +2199,35 @@ deadline expiry are `weld-cancelled` / `weld-timeout`, post-union worker
 crashes or kernel failures are `weld-failed`, and bake allocation/overflow
 failures are `paint-allocation-failed`. The result reports destination and
 consumed parts, source parent, new faces and vertices, and changed textures.
+
+Before committing, Weld candidates can also be rendered through
+`render_scene` `previewBatch` (4m0.9): the batch envelope must be pinned to
+the inspected revision and may contain `weld-parts` (with other supported
+preview commands planning in order on the same discarded candidate).
+Unsupported mixtures reject at the indexed `commands[i].type` path before any
+worker dispatch. The preview runs the same cancellable worker pipeline as
+apply (`prepareWeldPartsCandidate`), verifies the reconstructed mesh, closed
+outward winding, transferred/baked paint counts and texture pixels before it
+is exposed, renders that disposable candidate once and discards it (never
+cached). Generation, base revision, exact ordered commands and a
+deterministic worker-result fingerprint (reconstructed geometry, winding,
+paint transfer and baked texture bytes) are bound into `previewDigest`; pass
+that digest to `executeAsync`/`apply_edits` with the identical batch to commit
+exactly the previewed result. Commit recomputes the worker candidate from the
+immutable snapshot and rejects `digest-mismatch` when the result drifts (even
+with unchanged generation, revision and commands), alongside the usual
+stale-revision, lock/visibility, cancellation (`weld-cancelled`), timeout
+(`weld-timeout`) and worker-failure checks; one successful apply remains one
+undo step. The live `renderScene` accepts an optional execution binding
+(`signal`, `deadlineAt`, `isCurrent`): abort, deadline expiry, session
+change/end, project replacement and lock/visibility drift abort and release
+listeners/workers and render nothing. The standalone `weld-preview`
+inspection query and synchronous `weld-parts` rejection are unchanged
+(`weld-preview` still runs one pinned command and reports bounded impact
+only; synchronous `execute` still rejects with `weld-async-required`).
+Limitations: one revision-pinned render of the exact candidate, no saved
+project state and no result cache — a fresh preview is required after any
+edit, undo/redo or worker result drift.
 
 ### Linear array command
 
