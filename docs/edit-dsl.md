@@ -227,7 +227,9 @@ A reparent that would need shear is `reparent-shear`. A cycle is
 `reparent-cycle`. A singular target parent is `singular-parent`. A target
 subtree that already contains authored animation keys is `keyed-subtree`.
 Reattaching to the current parent is a no-op. The result lists the moved node,
-its old parent and its new parent as affected ids.
+its old parent and its new parent as affected ids. The command is previewable
+(`previewBatch`) through the same planner as apply, including its keyed-subtree
+and lock refusals.
 
 | Field | Contract |
 | --- | --- |
@@ -436,7 +438,11 @@ bytes keep a valid owner.
 | `partId` | Exact stored id of an existing part. Unknown is `unknown-part`; a group id is rejected as `unknown-part` on `partId`. |
 
 The result reports the removed part, its faces, every texture that was removed
-or re-owned and every clip whose track list changed.
+or re-owned and every clip whose track list changed. The command is previewable
+(`previewBatch`) through the same planner as apply, so a candidate deletion
+removes the same tracks and re-owns shared textures; a `delete-part` followed by
+an `add-part` with the same `partId` replaces a part in one batch and one undo.
+Previewing does not touch the committed part, tracks or texture owner.
 
 ### `update-annular-recipe`
 

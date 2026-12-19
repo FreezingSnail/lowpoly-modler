@@ -974,7 +974,7 @@ describe('previewBatch add-mesh (G05)', () => {
         dslVersion: 1, baseRevision: 0,
         commands: [
           SHELL_BATCH.commands[0],
-          { type: 'delete-part', partId: 'part-mesh-r0-0' },
+          { type: 'delete-clip', clipId: 'clip-none' },
         ],
       },
     })

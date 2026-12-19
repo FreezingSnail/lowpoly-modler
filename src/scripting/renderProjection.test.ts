@@ -1480,11 +1480,12 @@ describe('previewBatch render (V06)', () => {
 
     const unsupported = await api.renderScene({
       baseRevision: 0, width: 64, height: 64,
-      // V07 widened the allowlist (add-part is now previewable); a
-      // destructive command remains the unsupported-by-index example.
+      // V07 widened the allowlist (add-part is now previewable), and
+      // 4m0.7 added deletes/reparent; a clip deletion remains the
+      // unsupported-by-index example.
       previewBatch: hingePreview(45, [{
-        type: 'delete-part',
-        partId: 'part-frame',
+        type: 'delete-clip',
+        clipId: 'clip-none',
       }]),
     })
     expect(unsupported).toMatchObject({ ok: false, code: 'invalid-arguments' })
@@ -1725,8 +1726,10 @@ describe('preview additive paint and keys (V07)', () => {
             position: { x: 1, y: 0, z: 0 },
           },
           {
-            type: 'delete-part',
-            partId: 'part-sign',
+            // delete-part is previewable since 4m0.7; delete-clip remains
+            // outside the preview allowlist.
+            type: 'delete-clip',
+            clipId: 'clip-preview',
           },
         ],
       },

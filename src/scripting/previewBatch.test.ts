@@ -8,12 +8,15 @@
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 
 import {
   createGroup,
   createPart,
   createProject,
+  validateProjectDocument,
   type Face,
   type GroupRecord,
   type PartRecord,
@@ -23,7 +26,7 @@ import {
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
 import { createPartViewState, type PartViewState } from '../editor/editability'
-import { createPrimitivePart } from '../editor/primitives'
+import { createBoxMesh, createPrimitivePart } from '../editor/primitives'
 import { decodeProjectArchive } from '../storage/projectArchive'
 import {
   InspectionError,
@@ -899,5 +902,771 @@ describe('batched primitive-segments-preview traversal and Meridian fixture', ()
     expect(session.undo()).toBe(true)
     expect(session.undo()).toBe(false)
     expect(session.document).toEqual(document)
+  })
+})
+
+// --- render_scene previewBatch deletion, replacement and hierarchy (4m0.7) ---
+const PREVIEW_FIXED_CAMERA = {
+  position: { x: 8, y: 6, z: 10 },
+  target: { x: 0, y: 1, z: 0 },
+  fovDegrees: 42,
+}
+const PREVIEW_SHARED_TEXTURE = 'texture-preview-shared'
+
+class PreviewCaptureRenderer {
+  outputColorSpace = ''
+  signature = 0
+  renders = 0
+  last = {
+    partIds: [] as string[],
+    matrices: new Map<string, number[]>(),
+    vertexCounts: new Map<string, number>(),
+    colors: new Map<string, string>(),
+    mapped: new Map<string, boolean>(),
+  }
+
+  setPixelRatio(): void {}
+  setSize(): void {}
+  setClearColor(): void {}
+  setRenderTarget(): void {}
+  clear(): void {}
+  render(scene: THREE.Scene): void {
+    this.renders += 1
+    scene.updateMatrixWorld(true)
+    let hash = 2166136261 >>> 0
+    const mix = (value: number): void => {
+      const rounded = Number.isFinite(value) ? Math.round(value * 1000) : 0
+      hash = Math.imul(hash ^ (rounded & 0xffff), 16777619) >>> 0
+    }
+    const partIds: string[] = []
+    const matrices = new Map<string, number[]>()
+    const vertexCounts = new Map<string, number>()
+    const colors = new Map<string, string>()
+    const mapped = new Map<string, boolean>()
+    scene.traverse((object) => {
+      if (!(object instanceof THREE.Mesh) || typeof object.userData.partId !== 'string') {
+        return
+      }
+      const partId = object.userData.partId
+      partIds.push(partId)
+      const matrix = [...object.matrixWorld.elements]
+      matrices.set(partId, matrix)
+      for (const char of partId) mix(char.charCodeAt(0))
+      for (const element of matrix) mix(element)
+      const positions = object.geometry.getAttribute('position') as THREE.BufferAttribute | undefined
+      const count = positions?.count ?? 0
+      vertexCounts.set(partId, count)
+      if (positions !== undefined) {
+        for (let index = 0; index < positions.count; index += 1) {
+          mix(positions.getX(index))
+          mix(positions.getY(index))
+          mix(positions.getZ(index))
+        }
+      }
+      const materials = Array.isArray(object.material) ? object.material : [object.material]
+      let colorKey = ''
+      let isMapped = false
+      for (const candidate of materials) {
+        const shader = candidate as THREE.ShaderMaterial
+        const color = shader.uniforms?.uColor?.value as THREE.Color | undefined
+        if (color !== undefined) {
+          const rgb = [color.r, color.g, color.b].map((channel) =>
+            Math.round(channel * 255),
+          )
+          colorKey += rgb.join(',')
+          for (const channel of rgb) mix(channel)
+        }
+        const material = candidate as THREE.MeshBasicMaterial & {
+          uniforms?: Record<string, { value?: unknown }>
+        }
+        if (
+          material.map !== null
+          && material.map !== undefined
+          || material.uniforms?.uMap?.value !== null && material.uniforms?.uMap?.value !== undefined
+          || material.uniforms?.uTexture?.value !== null && material.uniforms?.uTexture?.value !== undefined
+        ) {
+          isMapped = true
+          mix(1)
+        }
+      }
+      colors.set(partId, colorKey)
+      mapped.set(partId, isMapped)
+    })
+    this.signature = hash
+    this.last = { partIds, matrices, vertexCounts, colors, mapped }
+  }
+  readRenderTargetPixels(
+    _target: unknown,
+    _x: number,
+    _y: number,
+    width: number,
+    height: number,
+    out: Uint8Array,
+  ): void {
+    for (let pixel = 0; pixel < width * height; pixel += 1) {
+      const offset = pixel * 4
+      out[offset] = this.signature & 0xff
+      out[offset + 1] = (this.signature >>> 8) & 0xff
+      out[offset + 2] = (this.signature >>> 16) & 0xff
+      out[offset + 3] = 255
+    }
+  }
+  dispose(): void {}
+  forceContextLoss(): void {}
+}
+
+function previewStubCanvas(): void {
+  vi.stubGlobal('document', { createElement: () => ({}) })
+}
+
+function previewGroupAt(
+  id: string,
+  parentGroupId: string | null,
+  position = { x: 0, y: 0, z: 0 },
+): GroupRecord {
+  return createGroup({
+    id,
+    name: id,
+    parentGroupId,
+    transform: {
+      ...transformAt(position),
+    },
+  })
+}
+
+function previewBoxPart(
+  id: string,
+  options: {
+    parentGroupId?: string | null
+    position?: { x: number; y: number; z: number }
+    baseColor?: Rgba
+    textureId?: string
+  } = {},
+): PartRecord {
+  const source = createBoxMesh({
+    idPrefix: id,
+    baseColor: options.baseColor ?? [120, 120, 120, 255],
+  })
+  const textureId = options.textureId
+  const mesh =
+    textureId === undefined
+      ? source
+      : {
+          ...source,
+          faces: source.faces.map((face, index) =>
+            index === 0
+              ? {
+                  ...face,
+                  textureId,
+                  slot: 0,
+                  uvs: [
+                    { u: 0, v: 0 },
+                    { u: 1, v: 0 },
+                    { u: 1, v: 1 },
+                    { u: 0, v: 1 },
+                  ],
+                }
+              : face,
+          ),
+        }
+  return createPart({
+    id,
+    name: id,
+    parentGroupId: options.parentGroupId ?? null,
+    transform: transformAt(options.position ?? { x: 0, y: 0.5, z: 0 }),
+    mesh,
+  })
+}
+
+function previewKey(frame: number) {
+  return {
+    frame,
+    position: { x: 0, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+  }
+}
+
+function previewScene(): ProjectDocument {
+  const rock = previewBoxPart('part-rock', {
+    parentGroupId: 'group-nest',
+    baseColor: [90, 100, 110, 255],
+    textureId: PREVIEW_SHARED_TEXTURE,
+  })
+  const reef = previewBoxPart('part-reef', {
+    parentGroupId: 'group-west',
+    position: { x: 0, y: 0.5, z: 0 },
+    baseColor: [50, 120, 130, 255],
+    textureId: PREVIEW_SHARED_TEXTURE,
+  })
+  const critter = previewBoxPart('part-critter', {
+    position: { x: 1.5, y: 0.5, z: 0 },
+    baseColor: [200, 180, 60, 255],
+  })
+  const debris = previewBoxPart('part-debris', {
+    parentGroupId: 'group-scrap',
+    position: { x: 0, y: 0.5, z: 0 },
+    baseColor: [130, 80, 70, 255],
+  })
+  return createProject({
+    id: 'project-preview-4m0-7',
+    name: 'Preview deletion replacement hierarchy',
+    groups: [
+      previewGroupAt('group-root', null),
+      previewGroupAt('group-east', 'group-root', { x: 2, y: 0, z: 0 }),
+      previewGroupAt('group-nest', 'group-east', { x: 0.5, y: 0, z: 0 }),
+      previewGroupAt('group-west', 'group-root', { x: -2, y: 0, z: 0 }),
+      previewGroupAt('group-dest', 'group-root', { x: 0.5, y: 0, z: 0 }),
+      previewGroupAt('group-scrap', 'group-root', { x: 0, y: 0, z: 2 }),
+    ],
+    parts: [rock, reef, critter, debris],
+    textures: [
+      {
+        id: PREVIEW_SHARED_TEXTURE,
+        ownerPartId: 'part-rock',
+        width: 2,
+        height: 2,
+        pixels: Uint8Array.of(
+          10, 20, 30, 255,
+          40, 50, 60, 255,
+          70, 80, 90, 255,
+          100, 110, 120, 255,
+        ),
+      },
+    ],
+    clips: [
+      {
+        id: 'clip-scene',
+        name: 'Scene clip',
+        endFrame: 24,
+        loop: false,
+        tracks: [
+          { nodeId: 'part-critter', keys: [previewKey(0), previewKey(12)] },
+        ],
+      },
+      {
+        id: 'clip-reef',
+        name: 'Reef clip',
+        endFrame: 24,
+        loop: false,
+        tracks: [{ nodeId: 'part-reef', keys: [previewKey(0)] }],
+      },
+    ],
+  })
+}
+
+function previewHarness(document: ProjectDocument, lockedPartIds: string[] = []) {
+  const session = new EditorSession(document)
+  const view = { locked: [...lockedPartIds], renders: [] as PreviewCaptureRenderer[] }
+  const api = createLiveEditorApi({
+    session,
+    getPartViewState: () =>
+      createPartViewState({ lockedPartIds: view.locked }),
+    renderOptions: {
+      rendererFactory: () => {
+        const renderer = new PreviewCaptureRenderer()
+        view.renders.push(renderer)
+        return renderer as unknown as THREE.WebGLRenderer
+      },
+    },
+  })
+  const lastRenderer = (): PreviewCaptureRenderer =>
+    view.renders[view.renders.length - 1]!
+  return { api, session, view, lastRenderer }
+}
+
+function previewRequest(
+  commands: unknown[],
+  baseRevision = 0,
+  over: Record<string, unknown> = {},
+) {
+  return {
+    baseRevision,
+    width: 64,
+    height: 64,
+    camera: PREVIEW_FIXED_CAMERA,
+    previewBatch: { dslVersion: 1, baseRevision, commands },
+    ...over,
+  }
+}
+
+describe('render_scene previewBatch deletion, replacement and hierarchy (4m0.7)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('previews same-id delete+add replacement, rejects digest mismatch and matches commit at a fixed camera', async () => {
+    previewStubCanvas()
+    const start = previewScene()
+    const { api, session, view, lastRenderer } = previewHarness(start)
+    const commands = [
+      { type: 'delete-part', partId: 'part-rock' },
+      {
+        type: 'add-part',
+        partId: 'part-rock',
+        primitive: 'box',
+        position: { x: 0.6, y: 0.5, z: 0.2 },
+        name: 'Replacement rock',
+        baseColor: [220, 40, 20, 255],
+      },
+    ]
+    const preview = await api.renderScene(previewRequest(commands))
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(preview.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(preview.revision).toBe(0)
+    expect(view.renders).toHaveLength(1)
+    const previewFrame = lastRenderer().last
+    expect(previewFrame.partIds).toContain('part-rock')
+    expect(previewFrame.partIds).toEqual(
+      expect.arrayContaining(['part-rock', 'part-reef', 'part-critter', 'part-debris']),
+    )
+    expect(previewFrame.colors.get('part-rock')).not.toBe('')
+    expect(previewFrame.matrices.get('part-rock')![12]).toBeCloseTo(0.6, 6)
+    const previewSignature = lastRenderer().signature
+
+    // Preview leaves committed document, revision, history and digest source untouched.
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(start.parts.find((part) => part.id === 'part-rock')?.name).toBe('part-rock')
+
+    // Changed replacement content cannot reuse the preview digest.
+    const tampered = commands.map((command) =>
+      command.type === 'add-part'
+        ? { ...command, baseColor: [5, 6, 7, 255] }
+        : command,
+    )
+    const mismatch = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: preview.previewDigest,
+      commands: tampered,
+    })
+    expect(mismatch.ok ? [] : mismatch.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'digest-mismatch',
+        path: 'previewDigest',
+        field: 'previewDigest',
+      }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+
+    // Commit the exact previewed batch, then render the same fixed camera.
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: preview.previewDigest,
+      commands,
+    })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    if (committed.ok) {
+      expect(committed.affected.partIds).toContain('part-rock')
+    }
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    const committedFrame = lastRenderer().last
+    expect(committedRender.png).toBe(preview.png)
+    expect(committedFrame.partIds).toEqual(previewFrame.partIds)
+    expect(committedFrame.matrices).toEqual(previewFrame.matrices)
+    expect(lastRenderer().signature).toBe(previewSignature)
+
+    // One undo returns the original document object and record.
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('previews delete-group subtree and reparent hierarchy moves with indexed guards and commit parity', async () => {
+    previewStubCanvas()
+    const start = previewScene()
+    const harness = previewHarness(start)
+    const { api, session, view, lastRenderer } = harness
+
+    // Empty-only default still rejects a non-empty group before rendering.
+    const nonEmpty = await api.renderScene(
+      previewRequest([{ type: 'delete-group', groupId: 'group-scrap' }]),
+    )
+    expect(nonEmpty).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!nonEmpty.ok) expect(nonEmpty.message).toContain('commands[0].groupId')
+    expect(view.renders).toHaveLength(0)
+
+    // Subtree requires the delete-group-preview revision pin.
+    const missingPin = await api.renderScene(
+      previewRequest([
+        { type: 'delete-group', groupId: 'group-scrap', subtree: true },
+      ]),
+    )
+    expect(missingPin).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!missingPin.ok) {
+      expect(missingPin.message).toContain('commands[0].previewRevision')
+    }
+    expect(view.renders).toHaveLength(0)
+
+    const commands = [
+      {
+        type: 'reparent-node',
+        nodeId: 'part-rock',
+        parentGroupId: 'group-dest',
+      },
+      {
+        type: 'transform-group',
+        groupId: 'group-dest',
+        position: { x: 4, y: 0, z: 0 },
+      },
+      {
+        type: 'delete-group',
+        groupId: 'group-scrap',
+        subtree: true,
+        previewRevision: 0,
+      },
+    ]
+    const preview = await api.renderScene(previewRequest(commands))
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(view.renders).toHaveLength(1)
+    const previewFrame = lastRenderer().last
+    expect(previewFrame.partIds).not.toContain('part-debris')
+    expect(previewFrame.partIds).toContain('part-rock')
+    // group-dest at x=4 plus reparent-local compensation x=2 -> world x=6.
+    expect(previewFrame.matrices.get('part-rock')![12]).toBeCloseTo(6, 6)
+
+    // Hierarchy and descendant remain untouched in the committed document.
+    expect(session.document).toBe(start)
+    expect(start.parts.find((part) => part.id === 'part-rock')?.parentGroupId).toBe(
+      'group-nest',
+    )
+    expect(start.groups.some((group) => group.id === 'group-scrap')).toBe(true)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: preview.previewDigest,
+      commands,
+    })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    const moved = session.document.parts.find((part) => part.id === 'part-rock')!
+    expect(moved.parentGroupId).toBe('group-dest')
+    expect(session.document.groups.some((group) => group.id === 'group-scrap')).toBe(false)
+    expect(session.document.parts.some((part) => part.id === 'part-debris')).toBe(false)
+    expect(validateProjectDocument(session.document)).toEqual([])
+
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    expect(committedRender.png).toBe(preview.png)
+    expect(lastRenderer().last.matrices).toEqual(previewFrame.matrices)
+    expect(lastRenderer().last.partIds).toEqual(previewFrame.partIds)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('previews keyed removal and shared-texture ownership cleanup atomically', async () => {
+    previewStubCanvas()
+    const start = previewScene()
+    const { api, session, view, lastRenderer } = previewHarness(start)
+    const commands = [
+      { type: 'delete-part', partId: 'part-rock' },
+      { type: 'delete-part', partId: 'part-critter' },
+    ]
+    const preview = await api.renderScene(previewRequest(commands))
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(view.renders).toHaveLength(1)
+    const previewFrame = lastRenderer().last
+    expect(previewFrame.partIds).not.toContain('part-rock')
+    expect(previewFrame.partIds).not.toContain('part-critter')
+    expect(previewFrame.partIds).toContain('part-reef')
+    expect(previewFrame.mapped.get('part-reef')).toBe(true)
+
+    // Original keys, texture owner and clip arrays are untouched by preview.
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+    expect(start.textures.find((texture) => texture.id === PREVIEW_SHARED_TEXTURE)?.ownerPartId).toBe(
+      'part-rock',
+    )
+    expect(start.clips.find((clip) => clip.id === 'clip-scene')?.tracks).toHaveLength(1)
+    expect(start.clips.find((clip) => clip.id === 'clip-reef')?.tracks).toHaveLength(1)
+
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: preview.previewDigest,
+      commands,
+    })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    expect(validateProjectDocument(session.document)).toEqual([])
+    expect(session.document.parts.some((part) => part.id === 'part-rock')).toBe(false)
+    expect(session.document.parts.some((part) => part.id === 'part-critter')).toBe(false)
+    // Shared texture re-owned by the surviving referencing part; private track stays.
+    expect(session.document.textures.find((texture) => texture.id === PREVIEW_SHARED_TEXTURE)?.ownerPartId).toBe(
+      'part-reef',
+    )
+    expect(session.document.clips.find((clip) => clip.id === 'clip-scene')?.tracks).toEqual([])
+    expect(session.document.clips.find((clip) => clip.id === 'clip-reef')?.tracks).toHaveLength(1)
+
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    expect(committedRender.png).toBe(preview.png)
+    expect(lastRenderer().last.mapped).toEqual(previewFrame.mapped)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.document.textures.find((texture) => texture.id === PREVIEW_SHARED_TEXTURE)?.ownerPartId).toBe(
+      'part-rock',
+    )
+    expect(session.document.clips.find((clip) => clip.id === 'clip-scene')?.tracks).toHaveLength(1)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects a locked target at the indexed command without rendering or mutating', async () => {
+    previewStubCanvas()
+    const start = previewScene()
+    const { api, session, view } = previewHarness(start, ['part-rock'])
+
+    const lockedDelete = await api.renderScene(
+      previewRequest([{ type: 'delete-part', partId: 'part-rock' }]),
+    )
+    expect(lockedDelete).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!lockedDelete.ok) {
+      expect(lockedDelete.message).toContain('commands[0].partId')
+      expect(lockedDelete.message).toContain('locked')
+    }
+    expect(view.renders).toHaveLength(0)
+
+    const lockedReparent = await api.renderScene(
+      previewRequest([
+        {
+          type: 'reparent-node',
+          nodeId: 'part-rock',
+          parentGroupId: 'group-dest',
+        },
+      ]),
+    )
+    expect(lockedReparent).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!lockedReparent.ok) {
+      expect(lockedReparent.message).toContain('commands[0].nodeId')
+      expect(lockedReparent.message).toContain('locked')
+    }
+    expect(view.renders).toHaveLength(0)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('rejects late failures and unsupported mixtures at the indexed command before rendering', async () => {
+    previewStubCanvas()
+    const start = previewScene()
+    const { api, session, view } = previewHarness(start)
+
+    const lateFailure = await api.renderScene(
+      previewRequest([
+        { type: 'delete-part', partId: 'part-rock' },
+        { type: 'delete-part', partId: 'part-missing' },
+      ]),
+    )
+    expect(lateFailure).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!lateFailure.ok) expect(lateFailure.message).toContain('commands[1].partId')
+
+    const unsupported = await api.renderScene(
+      previewRequest([
+        { type: 'delete-part', partId: 'part-rock' },
+        { type: 'delete-clip', clipId: 'clip-scene' },
+      ]),
+    )
+    expect(unsupported).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!unsupported.ok) expect(unsupported.message).toContain('commands[1].type')
+
+    // Both fail before any renderer is created and leak no candidate state.
+    expect(view.renders).toHaveLength(0)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('invalidates stale preview batches, subtree pins and generation-bound digests', async () => {
+    previewStubCanvas()
+    const start = previewScene()
+    const { api, session, view } = previewHarness(start)
+    const commands = [{ type: 'delete-part', partId: 'part-rock' }]
+    const preview = await api.renderScene(previewRequest(commands))
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    const digest = preview.previewDigest
+
+    // A committed edit advances the revision: rendering the old envelope is
+    // stale before planning; reusing the old digest is stale before apply.
+    const edited = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'transform-part', partId: 'part-reef', position: { x: -3, y: 0.5, z: 0 } },
+      ],
+    })
+    expect(edited.ok).toBe(true)
+    const rendersBefore = view.renders.length
+    const stalePreview = await api.renderScene(previewRequest(commands, 0))
+    expect(stalePreview).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(view.renders).toHaveLength(rendersBefore)
+    const staleCommit = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: digest,
+      commands,
+    })
+    expect(staleCommit).toMatchObject({ ok: false, code: 'stale-revision' })
+
+    // A delete-group subtree pin from the older revision is indexed stale.
+    const stalePin = await api.renderScene(
+      previewRequest(
+        [
+          {
+            type: 'delete-group',
+            groupId: 'group-scrap',
+            subtree: true,
+            previewRevision: 0,
+          },
+        ],
+        session.revision,
+      ),
+    )
+    expect(stalePin).toMatchObject({ ok: false, code: 'invalid-arguments' })
+    if (!stalePin.ok) {
+      expect(stalePin.message).toContain('commands[0].previewRevision')
+    }
+
+    // Project replacement changes generation: even repricing the envelope to
+    // the fresh revision cannot reuse the old digest, and the document stays put.
+    session.replaceDocument(previewScene())
+    const replaced = session.document
+    const restored = await api.renderScene(
+      previewRequest(commands, session.revision),
+    )
+    expect(restored.ok).toBe(true)
+    if (!restored.ok) return
+    expect(restored.previewDigest).not.toBe(digest)
+    const oldDigest = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      previewDigest: digest,
+      commands,
+    })
+    expect(oldDigest.ok ? [] : oldDigest.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'digest-mismatch',
+        path: 'previewDigest',
+        field: 'previewDigest',
+      }),
+    )
+    expect(session.document).toBe(replaced)
+  })
+})
+
+describe('render_scene previewBatch demo (4m0.7)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('replaces a static rock in one transaction: candidate and untouched scene, matching fixed view, one undo', async () => {
+    previewStubCanvas()
+    const start = previewScene()
+    const { api, session, view, lastRenderer } = previewHarness(start)
+    const pngHash = (png: string): string =>
+      createHash('sha256').update(Buffer.from(png, 'base64')).digest('hex')
+
+    const untouched = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(untouched.ok).toBe(true)
+    if (!untouched.ok) return
+    const untouchedHash = pngHash(untouched.png)
+    const untouchedFrame = lastRenderer().last
+
+    const commands = [
+      { type: 'delete-part', partId: 'part-rock' },
+      {
+        type: 'add-part',
+        partId: 'part-rock',
+        primitive: 'box',
+        position: { x: 0.6, y: 0.5, z: 0.2 },
+        name: 'Replacement rock',
+        baseColor: [220, 40, 20, 255],
+      },
+    ]
+    const preview = await api.renderScene(previewRequest(commands))
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    const candidateHash = pngHash(preview.png)
+    const candidateFrame = lastRenderer().last
+    expect(candidateHash).not.toBe(untouchedHash)
+    expect(new Set(candidateFrame.partIds)).toEqual(new Set(untouchedFrame.partIds))
+    expect(candidateFrame.matrices.get('part-rock')).not.toEqual(
+      untouchedFrame.matrices.get('part-rock'),
+    )
+    // The committed scene is still the untouched original before acceptance.
+    expect(session.document).toBe(start)
+    expect(start.parts.find((part) => part.id === 'part-rock')?.name).toBe('part-rock')
+    expect(start.parts.find((part) => part.id === 'part-rock')?.position).toEqual({
+      x: 0,
+      y: 0.5,
+      z: 0,
+    })
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: preview.previewDigest,
+      commands,
+    })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    const committedHash = pngHash(committedRender.png)
+    expect(committedHash).toBe(candidateHash)
+    expect(lastRenderer().last.matrices).toEqual(candidateFrame.matrices)
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+
+    console.log(
+      `demo 4m0.7: static rock replaced in one transaction; previewDigest=${preview.previewDigest}; ` +
+      `untouchedScenePngSha256=${untouchedHash}; candidatePngSha256=${candidateHash}; ` +
+      `committedFixedViewPngSha256=${committedHash}; committedViewMatchesPreview=${committedHash === candidateHash}; ` +
+      `rendersCaptured=${view.renders.length}; oneUndoRestoredOriginal=${session.document === start}`,
+    )
   })
 })

@@ -532,8 +532,8 @@ describe('subdivide+bend composition (S06)', () => {
       partOf(direct.session).mesh.faces.map((f) => f.id),
     )
 
-    // Rejected late preview command: a destructive command after valid
-    // subdivide+bend rejects by index and leaks nothing into the session.
+    // Rejected late preview command: a valid add-part followed by an
+    // unsupported delete-clip rejects by index and leaks nothing.
     const late = setup()
     const lateApi = createLiveEditorApi({
       session: late.session,
@@ -543,7 +543,7 @@ describe('subdivide+bend composition (S06)', () => {
       baseRevision: 0,
       width: 64,
       height: 64,
-      previewBatch: batchOf([subdivide(), bend(), { type: 'delete-part', partId: 'part-rail' }]),
+      previewBatch: batchOf([subdivide(), bend(), { type: 'delete-clip', clipId: 'clip-none' }]),
     })
     expect(rejectedLate).toMatchObject({ ok: false, code: 'invalid-arguments' })
     if (!rejectedLate.ok) expect(rejectedLate.message).toContain('commands[2].type')

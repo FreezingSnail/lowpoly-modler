@@ -29159,9 +29159,12 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * Preview digest (V08): SHA-256 over generation, base revision and the
- * ordered validated commands (label/result verbosity excluded), per the
- * design's canonical sorted-key serialization.
+ * Preview digest (V08, extended by 4m0.7): SHA-256 over generation, base
+ * revision and the ordered validated commands (label/result verbosity
+ * excluded), per the design's canonical sorted-key serialization. The same
+ * generation/revision/command binding covers deletion, replacement,
+ * hierarchy and additive planned batches, so an intervening edit or project
+ * replacement invalidates a previously previewed digest.
  */
 function previewDigestFor(
   generation: number,
@@ -29177,8 +29180,9 @@ type PreviewOutcome =
 
 /**
  * Previewable command types (V06 transforms, extended by V07, G05, D01,
- * S01):
- * pure synchronous add, paint and key operations only, plus `add-mesh`
+ * S01, 4m0.7):
+ * pure synchronous add, paint, key and 4m0.7 delete/reparent operations
+ * only, plus `add-mesh`
  * (G05), the profile creators `create-arc`, `lathe-profile`,
  * `extrude-profile`, `sweep-profile` and `loft-profile` (D01),
  * `create-shape` (audited at D03) and `create-surface` (S01). The
@@ -29262,15 +29266,32 @@ type PreviewOutcome =
  * digest commits exactly the forms that were drawn. The preview digest
  * semantics are unchanged: SHA-256 over generation, base revision and
  * the ordered commands, verified on apply only when supplied.
- * Everything else (deletes, other geometry generation, materials,
- * settings, external/worker operations such as weld-parts) rejects by
- * index.
+ * Everything else (other geometry generation, materials, settings,
+ * external/worker operations such as weld-parts) rejects by index.
+ *
+ * 4m0.7 deletion, replacement and hierarchy audit: `delete-part`,
+ * `delete-group` and `reparent-node` join the same list. Each resolves on
+ * the detached working document through the canonical planner's own
+ * policy: `delete-part` removes the part's keyed tracks and re-owns or
+ * drops owned textures exactly like apply, `delete-group` keeps the
+ * empty-only / preview-pinned subtree guards, and `reparent-node` preserves
+ * world placement with the same cycle, keyed-subtree, singular-parent and
+ * shear checks. A same-id delete then add plans sequentially on the working
+ * copy, so the replacement is drawn without touching the committed part.
+ * The whole batch is still validated and planned before rendering; a late
+ * failure returns its indexed planner path and renders nothing. The preview
+ * digest stays SHA-256 over generation, base revision and the ordered
+ * validated commands, so an intervening edit or project replacement
+ * invalidates it and a mismatched commit leaves the document untouched.
  */
 const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'transform-part',
   'transform-group',
   'add-part',
   'create-group',
+  'reparent-node',
+  'delete-part',
+  'delete-group',
   'add-mesh',
   'create-arc',
   'create-shape',
@@ -29318,11 +29339,11 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Evaluate a render preview batch (V06, extended by V07 and G05) on a discarded
- * working copy: a normal edit envelope pinned to the render revision,
- * restricted to `PREVIEW_COMMAND_TYPES`, planned through the canonical
- * `planBatch` path without touching the session. Unsupported commands
- * reject by index; planner failures report their issue path.
+ * Evaluate a render preview batch (V06, extended by V07, G05 and 4m0.7) on a
+ * discarded working copy: a normal edit envelope pinned to the render
+ * revision, restricted to `PREVIEW_COMMAND_TYPES`, planned through the
+ * canonical `planBatch` path without touching the session. Unsupported
+ * commands reject by index; planner failures report their issue path.
  */
 function previewRenderDocument(
   document: ProjectDocument,
@@ -29361,7 +29382,7 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, delete-part, delete-group, reparent-node, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, paint and key commands only)`,
       )
     }
   }

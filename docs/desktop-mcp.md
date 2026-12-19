@@ -482,10 +482,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 379,275 | baseline |
-| compact | 60,356 | −318,919 bytes (−84.09%) |
+| full | 379,765 | baseline |
+| compact | 60,356 | −319,409 bytes (−84.11%) |
 
-The compact catalog artifact itself is 109,280 bytes vs 562,986 bytes for the
+The compact catalog artifact itself is 109,280 bytes vs 563,476 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2633,18 +2633,33 @@ actually is at that frame.
 #### Previewing an uncommitted batch: `previewBatch`
 
 Supply `previewBatch` — a normal edit envelope pinned to `baseRevision` —
-to render a discarded working copy instead of the committed scene. Only
-pure synchronous transform-part/transform-group, additive
-(add-part/create-group/add-mesh/create-arc/create-shape), the audited pure deformation commands
-(taper-part, bend-part, twist-part, subdivide-part), paint and clip-key
-commands are previewable; everything else (including `weld-parts`)
-rejects by `commands[i].type` index. A stale envelope `baseRevision` rejects
+to render a discarded working copy instead of the committed scene. The
+same canonical planner as commit previews transform-part/transform-group,
+additive (add-part/create-group/add-mesh/create-arc/create-shape), the
+audited pure deformation commands (taper-part, bend-part, twist-part,
+subdivide-part), paint, clip-key, and deletion/replacement/hierarchy
+commands (delete-part, delete-group, reparent-node). Deletion hits keyed
+tracks and texture ownership exactly like apply: `delete-part` removes
+tracks targeting the part and re-owns a shared texture to the first
+surviving referencing part (or drops an unreferenced owned texture);
+`delete-group` keeps its empty-only default and preview-pinned subtree
+guard; `reparent-node` keeps world placement and the ordinary cycle,
+keyed-subtree, singular-parent and shear refusals. A same-id delete then
+add plans sequentially on the working copy, replacing the part in one
+batch. The whole batch is schema-validated and planned before rendering;
+unsupported commands (such as `delete-clip` or `weld-parts`) and planner
+failures reject at the indexed `commands[i]` path with `invalid-arguments`
+and nothing is drawn or committed. A stale envelope `baseRevision` rejects
 `stale-revision`, and a preview cannot run while the editor is busy with
-an active transaction. On success the result carries `previewDigest`;
-pass it unchanged to `apply_edits` with the identical batch to commit
-exactly what was drawn. The committed document, revision, history,
-selection, dirty state and change journal are untouched on success and
-failure, and candidate geometry from a failing batch never leaks.
+an active transaction. On success the result carries `previewDigest`,
+bound to the session generation, base revision and exact ordered command
+content; pass it unchanged to `apply_edits` with the identical batch to
+commit exactly what was drawn. An intervening edit, stale revision,
+changed command or project replacement invalidates the digest
+(`stale-revision` or `digest-mismatch`) without touching the document.
+The committed document, revision, history, selection, dirty state and
+change journal are untouched on success and failure, and candidate
+geometry from a failing batch never leaks.
 
 `add-mesh` (G05) previews through the same copy-on-write planner as
 apply: material/texture references resolve on the working document and

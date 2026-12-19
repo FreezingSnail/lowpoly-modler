@@ -503,13 +503,15 @@ export interface SceneRenderRequest {
    */
   cameraId?: string
   /**
-   * Preview batch (V06): a normal edit envelope pinned to the render
-   * revision, applied to a discarded working copy for this render only.
-   * Only transform, additive (add-part/create-group), paint and clip-key
-   * commands are supported (V06/V07 allowlist in the live API); anything
-   * else rejects by command index. The committed document,
-   * revision, history, selection, playhead and dirty state are untouched.
-   * Stored raw here; the live API validates and evaluates it.
+   * Preview batch (V06, extended by 4m0.7): a normal edit envelope pinned
+   * to the render revision, validated and planned on a discarded working
+   * copy for this render only. Transform, additive, paint, clip-key,
+   * delete-part, delete-group and reparent-node commands are supported
+   * through the same canonical planner as commit (including key and
+   * texture ownership); anything else rejects by command index before
+   * rendering. The committed document, revision, history, selection,
+   * playhead and dirty state are untouched. Stored raw here; the live API
+   * validates and evaluates it.
    */
   previewBatch?: unknown
   /**
@@ -797,8 +799,9 @@ export interface SceneRenderSuccess {
   /**
    * Preview digest (V08, additive): SHA-256 hex over generation, base
    * revision and the ordered validated preview commands (label/result
-   * verbosity excluded), present only on previewBatch renders. Pass it
-   * as `previewDigest` on apply_edits to commit exactly the reviewed
+   * verbosity excluded), present only on previewBatch renders. Binds
+   * deletion, replacement, hierarchy and additive candidates alike. Pass
+   * it as `previewDigest` on apply_edits to commit exactly the reviewed
    * batch; it grants no authority beyond the ordinary commit checks.
    */
   previewDigest?: string
