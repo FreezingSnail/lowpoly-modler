@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "fromRole": "geometry",
+  "nextRole": "surface",
+  "baseline": {
+    "projectName": "Duo assemblies",
+    "generation": "project#duo.session.0",
+    "revision": 1
+  },
+  "changes": [
+    {
+      "targetId": "assembly-a",
+      "kind": "preserved",
+      "summary": "assembly-a keeps the shared titanium and graphite materials resolved from the host palette."
+    },
+    {
+      "targetId": "assembly-b",
+      "kind": "preserved",
+      "summary": "assembly-b is ready to reuse the same stable material ids."
+    },
+    {
+      "targetId": "bridge",
+      "kind": "preserved",
+      "summary": "Bridge emission and glass remain unchanged."
+    }
+  ],
+  "outstandingFindings": []
+}

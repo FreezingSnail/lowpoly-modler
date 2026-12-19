@@ -1,0 +1,21 @@
+{
+  "kind": "summary",
+  "revision": 0,
+  "projectName": "Duo assemblies",
+  "generation": "project#duo.session.0",
+  "selection": {
+    "partCount": 0,
+    "groupCount": 0,
+    "faceCount": 0
+  },
+  "totals": {
+    "partCount": 6,
+    "groupCount": 2,
+    "faceCount": 36,
+    "paintableFaceCount": 1,
+    "clipCount": 0,
+    "materialCount": 2
+  },
+  "groups": [],
+  "nextCursor": null
+}

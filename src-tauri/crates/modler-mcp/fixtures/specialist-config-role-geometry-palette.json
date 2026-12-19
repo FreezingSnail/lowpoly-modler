@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "role": "geometry",
+  "brief": {
+    "version": 1,
+    "userIntent": "Build two assemblies with shared titanium and graphite finishes and keep the bridge and observation glass protected.",
+    "units": {
+      "length": "meters",
+      "up": "+Y",
+      "forward": "+Z"
+    },
+    "palette": [
+      {
+        "id": "titanium",
+        "color": "#b8c4ce",
+        "materialId": "finish-titanium",
+        "finishRole": "metal"
+      },
+      {
+        "id": "graphite",
+        "color": "#2f3438",
+        "materialId": "finish-graphite",
+        "finishRole": "opaque"
+      },
+      {
+        "id": "bridge",
+        "color": "#0c7aab",
+        "materialId": "bridge-light-0",
+        "finishRole": "emissive"
+      },
+      {
+        "id": "glass",
+        "color": "#88ccdd80",
+        "materialId": "glass-pane",
+        "finishRole": "glass"
+      }
+    ],
+    "stage": "geometry",
+    "objective": "Build assembly-a and assembly-b geometry, then hand off to surface so the surface stage applies the shared explicit palette finishes.",
+    "protectedLandmarks": [
+      {
+        "id": "bridge",
+        "description": "Bridge with protected emissive light material"
+      },
+      {
+        "id": "glass",
+        "description": "Protected observation glass pane"
+      }
+    ],
+    "stableIds": [
+      "assembly-a",
+      "assembly-b",
+      "bridge",
+      "glass"
+    ],
+    "approvedCheckpoints": [
+      {
+        "id": "brief-approved",
+        "label": "User brief approved"
+      }
+    ],
+    "viewReferences": [
+      {
+        "id": "front",
+        "view": "front"
+      },
+      {
+        "id": "three-quarter",
+        "view": "three-quarter"
+      }
+    ],
+    "baseline": {
+      "projectName": "Duo assemblies",
+      "generation": "project#duo.session.0",
+      "revision": 0
+    }
+  }
+}

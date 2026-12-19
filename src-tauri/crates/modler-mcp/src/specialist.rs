@@ -156,6 +156,14 @@ pub const MAX_STABLE_ID_BYTES: usize = 128;
 pub const MAX_IDENTITY_BYTES: usize = 256;
 /// Largest palette entry count.
 pub const MAX_PALETTE_ENTRIES: usize = 32;
+/// Largest named-material pages read during one handoff palette resolution.
+const MAX_MATERIAL_PAGES: usize = 16;
+/// Largest suggested renamed material ids returned per stale palette entry.
+const MAX_PALETTE_SUGGESTIONS: usize = 8;
+/// Static guidance attached to palette resolution requests routed to surface.
+const PALETTE_REQUEST_GUIDANCE: &str = "The surface stage owns proposing material additions or updates through existing create-material/update-material/assign-material (style_parts material) commands; preserve protected glass, emissive bridge materials and normal maps, and never silently rewrite an incompatible binding.";
+const MATERIALS_INVALID_MESSAGE: &str =
+    "The editor named-materials read did not match the inspected revision or bounded row shape; inspect a fresh summary before continuing.";
 /// Largest protected landmark count.
 pub const MAX_PROTECTED_LANDMARKS: usize = 32;
 /// Largest stable id list in a brief.
@@ -1343,12 +1351,46 @@ impl BriefUnits {
     }
 }
 
-/// One named palette color supplied by the host brief.
+/// Intended finish role of one bound palette material. The role is host-owned
+/// intent; handoff resolution checks it against observed scene materials
+/// without rewriting protected glass or emissive materials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PaletteFinishRole {
+    Opaque,
+    Metal,
+    Glass,
+    Emissive,
+}
+
+impl PaletteFinishRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Metal => "metal",
+            Self::Glass => "glass",
+            Self::Emissive => "emissive",
+        }
+    }
+
+    pub const fn all() -> [Self; 4] {
+        [Self::Opaque, Self::Metal, Self::Glass, Self::Emissive]
+    }
+}
+
+/// One named palette color supplied by the host brief. Optional
+/// `materialId` binds the palette alias to one allowed project named material
+/// id; optional `finishRole` records the intended finish role. Legacy entries
+/// with only `id` and `color` stay valid and serialized unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PaletteEntry {
     pub id: String,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_role: Option<PaletteFinishRole>,
 }
 
 /// One protected landmark named in the host brief.
@@ -1413,6 +1455,7 @@ impl ModelingBrief {
         self.baseline.validate()?;
 
         let mut ids = std::collections::BTreeSet::new();
+        let mut material_ids = std::collections::BTreeSet::new();
         for entry in &self.palette {
             if !is_safe_id(&entry.id)
                 || !is_hex_color(&entry.color)
@@ -1420,7 +1463,13 @@ impl ModelingBrief {
             {
                 return Err(invalid_handoff());
             }
+            if let Some(material_id) = &entry.material_id {
+                if !is_safe_id(material_id) || !material_ids.insert(material_id.as_str()) {
+                    return Err(invalid_handoff());
+                }
+            }
         }
+        drop(material_ids);
         ids.clear();
         for landmark in &self.protected_landmarks {
             if !is_safe_id(&landmark.id)
@@ -1465,6 +1514,46 @@ impl ModelingBrief {
         }
         Ok(())
     }
+
+    /// Whether any palette entry binds an explicit project material id.
+    pub fn has_palette_bindings(&self) -> bool {
+        self.palette.iter().any(|entry| entry.material_id.is_some())
+    }
+
+    /// Bound palette entries in host brief order.
+    pub fn bound_palette_entries(&self) -> Vec<&PaletteEntry> {
+        self.palette
+            .iter()
+            .filter(|entry| entry.material_id.is_some())
+            .collect()
+    }
+}
+
+fn palette_color_rgba(hex: &str) -> Option<[u8; 4]> {
+    let hex = hex.strip_prefix('#')?;
+    let shorthand = hex.len() == 3 || hex.len() == 4;
+    if !matches!(hex.len(), 3 | 4 | 6 | 8) {
+        return None;
+    }
+    let mut channels = Vec::with_capacity(if shorthand { 4 } else { hex.len() / 2 });
+    if shorthand {
+        for ch in hex.chars() {
+            let value = ch.to_digit(16)? as u8;
+            channels.push(value * 17);
+        }
+    } else {
+        let bytes = hex.as_bytes();
+        for pair in bytes.chunks_exact(2) {
+            let text = std::str::from_utf8(pair).ok()?;
+            channels.push(u8::from_str_radix(text, 16).ok()?);
+        }
+    }
+    let alpha = if channels.len() == 3 {
+        255
+    } else {
+        channels[3]
+    };
+    Some([channels[0], channels[1], channels[2], alpha])
 }
 
 /// Optional trusted host delegation identity used only for explicitly
@@ -2199,6 +2288,21 @@ fn guided_stage_guidance(host: &SpecialistHost) -> Value {
     })
 }
 
+fn prompt_palette_bindings(brief: &ModelingBrief) -> Vec<Value> {
+    brief
+        .bound_palette_entries()
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "id": entry.id,
+                "color": entry.color,
+                "materialId": entry.material_id,
+                "finishRole": entry.finish_role.unwrap_or(PaletteFinishRole::Opaque).as_str(),
+            })
+        })
+        .collect()
+}
+
 fn prompt_landmarks(brief: &ModelingBrief) -> Vec<Value> {
     brief
         .protected_landmarks
@@ -2355,6 +2459,9 @@ fn prompt_brief_data(role: SpecialistRole, brief: &ModelingBrief) -> Value {
     });
     if matches!(role, SpecialistRole::Blockout | SpecialistRole::Geometry) {
         data["paletteReservedForSurface"] = json!(true);
+        if brief.has_palette_bindings() {
+            data["paletteBindings"] = json!(prompt_palette_bindings(brief));
+        }
     } else {
         data["palette"] = json!(brief.palette);
     }
@@ -2492,7 +2599,7 @@ fn geometry_surface_handoff() -> Value {
 }
 
 fn surface_palette_materials(brief: &ModelingBrief) -> Value {
-    json!({
+    let mut value = json!({
         "source": SPECIALIST_PERMISSION_SOURCE,
         "palette": brief.palette,
         "paletteEntryCount": brief.palette.len(),
@@ -2506,7 +2613,24 @@ fn surface_palette_materials(brief: &ModelingBrief) -> Value {
         "unmappedFaces": "Map only explicit target faces: make-face-paintable first, then fill-face or mapped paint in the same revision-pinned batch; never remap unrelated or protected faces.",
         "approvalSource": SPECIALIST_PERMISSION_SOURCE,
         "approvalChanged": false,
-    })
+    });
+    if brief.has_palette_bindings() {
+        if let Some(map) = value.as_object_mut() {
+            map.insert(
+                "bindings".to_owned(),
+                json!(prompt_palette_bindings(brief)),
+            );
+            map.insert(
+                "bindingOwnerRole".to_owned(),
+                json!(SpecialistRole::Surface.as_str()),
+            );
+            map.insert(
+                "bindingRules".to_owned(),
+                json!("Resolve bound palette IDs at every handoff; surface owns proposing missing or incompatible material additions through create-material/update-material/assign-material (style_parts material) without overwriting protected glass, emissive bridge materials or normal maps, and applies each shared finish consistently across assemblies."),
+            );
+        }
+    }
+    value
 }
 
 fn surface_painting_recipes() -> Value {
@@ -2931,6 +3055,25 @@ fn prompt_text(role: SpecialistRole, brief: &ModelingBrief, guided: bool) -> Str
             text.push_str("Each finding records severity, measured or subjective basis, affected ids, camera/pose/frame, suggested owner role and a concrete verification criterion. Missing images, incomplete coverage or coverage reasons are reported incomplete and never imply success; verdicts never write or change approvals.\n");
         }
     }
+    if brief.has_palette_bindings() {
+        let bindings = brief
+            .bound_palette_entries()
+            .into_iter()
+            .map(|entry| {
+                format!(
+                    "{}={}@material {} ({})",
+                    entry.id,
+                    entry.color,
+                    entry.material_id.as_deref().unwrap_or(""),
+                    entry.finish_role.unwrap_or(PaletteFinishRole::Opaque).as_str()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        text.push_str(&format!(
+            "Palette material bindings (surface-owned; resolve IDs at every handoff): {bindings}. Missing or incompatible bindings are routed to surface to propose additions or updates through create-material/update-material/assign-material (style_parts material); never overwrite protected glass, emissive bridge materials or normal maps.\n"
+        ));
+    }
     if guided {
         text.push_str(&format!(
             "Stage-recommended tools (guidance only, not a permission filter): {}.\n",
@@ -3212,6 +3355,26 @@ pub(crate) async fn handoff_tool_value(
         return error_result(stale_revision());
     }
 
+    // Bound palette entries resolve explicit material ids against a fresh
+    // read-only materials inspection at this handoff before any stage advance.
+    let palette_resolution = if host.brief().has_palette_bindings() {
+        match load_observed_materials(host.brief(), transport, observed.revision).await {
+            Ok((materials, pages, truncated)) => Some(resolve_palette_bindings(
+                host.brief(),
+                &materials,
+                observed.revision,
+                pages,
+                truncated,
+            )),
+            Err(PaletteReadFailure::Transport(error)) => {
+                return transport_error_result(error)
+            }
+            Err(PaletteReadFailure::Specialist(error)) => return error_result(error),
+        }
+    } else {
+        None
+    };
+
     // Recheck the active stage after the await and advance atomically.
     let accepted = {
         let mut state = host
@@ -3247,6 +3410,11 @@ pub(crate) async fn handoff_tool_value(
         "approvalChanged": false,
         "note": DATA_POLICY_NOTE,
     });
+    if let Some(palette) = palette_resolution {
+        if let Some(map) = result.as_object_mut() {
+            map.insert("palette".to_owned(), palette);
+        }
+    }
     if host.configured_role().is_none() {
         let (stages, index, next) = guided_stage_position(host);
         let sequence: Vec<&str> = stages.iter().map(|stage| stage.as_str()).collect();
@@ -4511,6 +4679,359 @@ fn summary_query() -> Map<String, Value> {
     query
 }
 
+fn materials_query(cursor: Option<&Value>) -> Map<String, Value> {
+    let mut query = Map::new();
+    query.insert("kind".to_owned(), json!("materials"));
+    if let Some(cursor) = cursor {
+        query.insert("cursor".to_owned(), cursor.clone());
+    }
+    query
+}
+
+fn materials_invalid() -> SpecialistError {
+    SpecialistError::new(codes::INCOMPATIBLE, MATERIALS_INVALID_MESSAGE)
+}
+
+#[derive(Debug, Clone)]
+struct ObservedMaterial {
+    id: String,
+    color: [u8; 4],
+    emissive: bool,
+    glass: bool,
+}
+
+fn parse_materials_page(
+    value: &Value,
+    expected_revision: u64,
+) -> Result<(Vec<ObservedMaterial>, Option<Value>), SpecialistError> {
+    let object = value.as_object().ok_or_else(materials_invalid)?;
+    if object.get("kind").and_then(Value::as_str) != Some("materials") {
+        return Err(materials_invalid());
+    }
+    let revision = object
+        .get("revision")
+        .and_then(Value::as_u64)
+        .filter(|revision| is_safe_integer(*revision))
+        .ok_or_else(materials_invalid)?;
+    if revision != expected_revision {
+        return Err(stale_revision());
+    }
+    let items = object
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(materials_invalid)?;
+    let mut rows = Vec::with_capacity(items.len());
+    for item in items {
+        let row = item.as_object().ok_or_else(materials_invalid)?;
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| is_bounded_material_id(id))
+            .ok_or_else(materials_invalid)?;
+        let color_value = row
+            .get("color")
+            .and_then(Value::as_array)
+            .filter(|channels| channels.len() == 4)
+            .ok_or_else(materials_invalid)?;
+        let mut color = [0u8; 4];
+        for (slot, channel) in color.iter_mut().zip(color_value.iter()) {
+            let byte = channel
+                .as_u64()
+                .filter(|value| *value <= 255)
+                .ok_or_else(materials_invalid)? as u8;
+            *slot = byte;
+        }
+        let unlit = match row.get("unlit") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(materials_invalid()),
+        };
+        let emissive = match row.get("emissive") {
+            None | Some(Value::Null) => false,
+            Some(Value::Array(values)) if values.len() == 3 => {
+                let mut nonzero = false;
+                for component in values {
+                    let number = component
+                        .as_f64()
+                        .filter(|value| value.is_finite() && *value >= 0.0)
+                        .ok_or_else(materials_invalid)?;
+                    if number > 0.0 {
+                        nonzero = true;
+                    }
+                }
+                nonzero
+            }
+            Some(_) => return Err(materials_invalid()),
+        };
+        let alpha_mode = match row.get("alphaMode") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(mode)) if is_bounded_text(mode, 32) => Some(mode.as_str()),
+            Some(_) => return Err(materials_invalid()),
+        };
+        let glass = color[3] < 255
+            || matches!(alpha_mode, Some("BLEND") | Some("MASK"));
+        rows.push(ObservedMaterial {
+            id: id.to_owned(),
+            color,
+            emissive: emissive && !unlit,
+            glass,
+        });
+    }
+    let next_cursor = match object.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(cursor)) => {
+            let revision = cursor
+                .get("revision")
+                .and_then(Value::as_u64)
+                .filter(|revision| is_safe_integer(*revision))
+                .ok_or_else(materials_invalid)?;
+            let offset = cursor
+                .get("offset")
+                .and_then(Value::as_u64)
+                .filter(|offset| is_safe_integer(*offset) && *offset > 0)
+                .ok_or_else(materials_invalid)?;
+            if revision != expected_revision {
+                return Err(stale_revision());
+            }
+            Some(json!({ "revision": revision, "offset": offset }))
+        }
+        Some(_) => return Err(materials_invalid()),
+    };
+    Ok((rows, next_cursor))
+}
+
+enum PaletteReadFailure {
+    Specialist(SpecialistError),
+    Transport(crate::SceneTransportError),
+}
+
+async fn load_observed_materials(
+    brief: &ModelingBrief,
+    transport: &dyn SceneTransport,
+    expected_revision: u64,
+) -> Result<(Vec<ObservedMaterial>, usize, bool), PaletteReadFailure> {
+    let target_count = brief.bound_palette_entries().len();
+    let mut materials = Vec::new();
+    let mut cursor: Option<Value> = None;
+    let mut pages = 0usize;
+    let mut truncated = false;
+    loop {
+        if pages >= MAX_MATERIAL_PAGES {
+            truncated = true;
+            break;
+        }
+        let response = transport
+            .inspect(Some(materials_query(cursor.as_ref())))
+            .await
+            .map_err(PaletteReadFailure::Transport)?;
+        let (rows, next_cursor) = parse_materials_page(&response, expected_revision)
+            .map_err(PaletteReadFailure::Specialist)?;
+        pages += 1;
+        materials.extend(rows);
+        let resolved_ids = materials
+            .iter()
+            .filter(|row| {
+                brief.bound_palette_entries().iter().any(|entry| {
+                    entry.material_id.as_deref() == Some(row.id.as_str())
+                })
+            })
+            .count();
+        if next_cursor.is_none() || resolved_ids >= target_count {
+            break;
+        }
+        cursor = next_cursor;
+    }
+    Ok((materials, pages, truncated))
+}
+
+fn palette_role_compatible(role: PaletteFinishRole, material: &ObservedMaterial) -> Result<(), &'static str> {
+    let emission_ok = match role {
+        PaletteFinishRole::Emissive => material.emissive,
+        PaletteFinishRole::Opaque | PaletteFinishRole::Metal | PaletteFinishRole::Glass => {
+            !material.emissive
+        }
+    };
+    if !emission_ok {
+        return Err("incompatible-emission");
+    }
+    let glass_ok = match role {
+        PaletteFinishRole::Glass => material.glass,
+        PaletteFinishRole::Opaque | PaletteFinishRole::Metal | PaletteFinishRole::Emissive => {
+            !material.glass
+        }
+    };
+    if !glass_ok {
+        return Err("incompatible-glass");
+    }
+    Ok(())
+}
+
+fn palette_entry_request(
+    entry: &PaletteEntry,
+    material_id: &str,
+    role: PaletteFinishRole,
+    action: &str,
+    reason: &str,
+    suggestions: Vec<String>,
+) -> Value {
+    let mut request = json!({
+        "ownerRole": SpecialistRole::Surface.as_str(),
+        "action": action,
+        "paletteId": entry.id,
+        "materialId": material_id,
+        "color": entry.color,
+        "finishRole": role.as_str(),
+        "reason": reason,
+        "writesPerformed": false,
+        "guidance": PALETTE_REQUEST_GUIDANCE,
+    });
+    if !suggestions.is_empty() {
+        if let Some(map) = request.as_object_mut() {
+            map.insert("suggestedMaterialIds".to_owned(), json!(suggestions));
+        }
+    }
+    request
+}
+
+fn resolve_palette_bindings(
+    brief: &ModelingBrief,
+    materials: &[ObservedMaterial],
+    revision: u64,
+    pages: usize,
+    truncated: bool,
+) -> Value {
+    let mut by_id = std::collections::BTreeMap::new();
+    for material in materials {
+        by_id.entry(material.id.as_str()).or_insert(material);
+    }
+    let mut entries = Vec::new();
+    let mut requests = Vec::new();
+    let mut resolved_count = 0usize;
+    let mut stale_count = 0usize;
+    let mut incompatible_count = 0usize;
+
+    for entry in brief.bound_palette_entries() {
+        let Some(material_id) = entry.material_id.as_deref() else {
+            continue;
+        };
+        let role = entry.finish_role.unwrap_or(PaletteFinishRole::Opaque);
+        let expected_color = palette_color_rgba(&entry.color).unwrap_or([0, 0, 0, 255]);
+        let mut resolved = json!({
+            "id": entry.id,
+            "color": entry.color,
+            "materialId": material_id,
+            "finishRole": role.as_str(),
+        });
+        if let Some(material) = by_id.get(material_id) {
+            resolved["materialColor"] = json!(material.color);
+            resolved["materialEmissive"] = json!(material.emissive);
+            resolved["materialGlass"] = json!(material.glass);
+            match palette_role_compatible(role, material) {
+                Err(reason) => {
+                    resolved["status"] = json!("incompatible");
+                    resolved["reason"] = json!(reason);
+                    incompatible_count += 1;
+                    requests.push(palette_entry_request(
+                        entry,
+                        material_id,
+                        role,
+                        "propose-material-rebind",
+                        reason,
+                        Vec::new(),
+                    ));
+                }
+                Ok(()) if material.color != expected_color => {
+                    resolved["status"] = json!("stale");
+                    resolved["reason"] = json!("color-mismatch");
+                    stale_count += 1;
+                    requests.push(palette_entry_request(
+                        entry,
+                        material_id,
+                        role,
+                        "propose-material-update",
+                        "color-mismatch",
+                        Vec::new(),
+                    ));
+                }
+                Ok(()) => {
+                    resolved["status"] = json!("resolved");
+                    resolved_count += 1;
+                }
+            }
+        } else if truncated {
+            resolved["status"] = json!("unresolved");
+            resolved["reason"] = json!("materials-page-limit");
+        } else {
+            resolved["status"] = json!("stale");
+            resolved["reason"] = json!("missing-material-id");
+            stale_count += 1;
+            let mut suggestions: Vec<String> = materials
+                .iter()
+                .filter(|candidate| {
+                    candidate.color == expected_color
+                        && palette_role_compatible(role, candidate).is_ok()
+                })
+                .map(|candidate| candidate.id.clone())
+                .collect();
+            suggestions.sort();
+            suggestions.dedup();
+            suggestions.truncate(MAX_PALETTE_SUGGESTIONS);
+            if !suggestions.is_empty() {
+                resolved["suggestedMaterialIds"] = json!(suggestions);
+            }
+            requests.push(palette_entry_request(
+                entry,
+                material_id,
+                role,
+                "propose-material-add",
+                "missing-material-id",
+                suggestions,
+            ));
+        }
+        entries.push(resolved);
+    }
+
+    let bound_count = entries.len();
+    let request_count = requests.len();
+    json!({
+        "source": SPECIALIST_PERMISSION_SOURCE,
+        "revision": revision,
+        "dataOnly": true,
+        "approvalChanged": false,
+        "writesPerformed": false,
+        "boundEntryCount": bound_count,
+        "resolvedCount": resolved_count,
+        "staleCount": stale_count,
+        "incompatibleCount": incompatible_count,
+        "requestCount": request_count,
+        "complete": !truncated,
+        "scan": {
+            "pages": pages,
+            "materialCount": materials.len(),
+            "truncated": truncated,
+        },
+        "entries": entries,
+        "requests": requests,
+        "ownerRole": if request_count > 0 {
+            Value::String(SpecialistRole::Surface.as_str().to_owned())
+        } else {
+            Value::Null
+        },
+        "requiredOwnerRole": if request_count > 0 {
+            Value::String(SpecialistRole::Surface.as_str().to_owned())
+        } else {
+            Value::Null
+        },
+        "rules": {
+            "resolveAtEachHandoff": true,
+            "preserveProtectedGlass": true,
+            "preserveEmissiveMaterials": true,
+            "preserveNormalMaps": true,
+            "additionsOwnerRole": SpecialistRole::Surface.as_str(),
+        },
+    })
+}
+
 fn spatial_query(id: &str) -> Result<Map<String, Value>, SpecialistError> {
     if !is_safe_id(id) {
         return Err(invalid_resume());
@@ -4646,6 +5167,13 @@ fn is_identifier(value: &str) -> bool {
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
+/// Bounded stored material id accepted in read-only palette resolution rows.
+fn is_bounded_material_id(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 512
+        && value.chars().all(|ch| !ch.is_control())
+}
+
 fn is_bounded_text(value: &str, max_bytes: usize) -> bool {
     !value.is_empty()
         && value.len() <= max_bytes
@@ -4724,6 +5252,114 @@ mod tests {
             "nodeKind": node_kind,
             "name": node_id
         })
+    }
+
+    fn material_row(
+        id: &str,
+        color: [u8; 4],
+        emissive: Option<[f64; 3]>,
+        alpha_mode: Option<&str>,
+    ) -> Value {
+        json!({
+            "id": id,
+            "name": id,
+            "color": color,
+            "unlit": false,
+            "emissive": emissive,
+            "emissiveStrength": 1,
+            "mapTint": null,
+            "alphaMode": alpha_mode,
+            "alphaCutoff": null,
+            "metallic": 0,
+            "roughness": 1,
+            "doubleSided": null,
+            "faceCount": 6,
+            "partCount": 1
+        })
+    }
+
+    fn materials_page(revision: u64, items: Vec<Value>, next_cursor: Value) -> Value {
+        json!({
+            "kind": "materials",
+            "revision": revision,
+            "items": items,
+            "nextCursor": next_cursor
+        })
+    }
+
+    fn palette_config_json(role: Option<&str>, stage: &str, palette: Value) -> String {
+        let mut config = json!({
+            "version": 1,
+            "brief": {
+                "version": 1,
+                "userIntent": "Build a small kiosk with a readable front window.",
+                "units": { "length": "meters", "up": "+Y", "forward": "+Z" },
+                "palette": palette,
+                "stage": stage,
+                "objective": "Produce a neutral grouped blockout with a readable window.",
+                "protectedLandmarks": [
+                    { "id": "part-window", "description": "Front window opening" }
+                ],
+                "stableIds": ["part-window", "group-kiosk"],
+                "approvedCheckpoints": [
+                    { "id": "brief-approved", "label": "User brief approved" }
+                ],
+                "viewReferences": [
+                    { "id": "front", "view": "front" },
+                    { "id": "three-quarter", "view": "three-quarter" }
+                ],
+                "baseline": {
+                    "projectName": "Kiosk",
+                    "generation": "project#1.1.session.0",
+                    "revision": 7
+                }
+            }
+        });
+        if let Some(role) = role {
+            config["role"] = json!(role);
+        }
+        config.to_string()
+    }
+
+    fn bound_palette_json() -> Value {
+        json!([
+            {
+                "id": "titanium",
+                "color": "#b8c4ce",
+                "materialId": "finish-titanium",
+                "finishRole": "metal"
+            },
+            {
+                "id": "graphite",
+                "color": "#2f3438",
+                "materialId": "finish-graphite",
+                "finishRole": "opaque"
+            },
+            {
+                "id": "bridge",
+                "color": "#0c7aab",
+                "materialId": "bridge-light-0",
+                "finishRole": "emissive"
+            },
+            {
+                "id": "glass",
+                "color": "#88ccdd80",
+                "materialId": "outlet-glass",
+                "finishRole": "glass"
+            },
+            { "id": "accent", "color": "#ffb000" }
+        ])
+    }
+
+    fn palette_handoff(from: &str, next: &str, revision: u64) -> Value {
+        let mut value = handoff_value(from, next, revision);
+        value["changes"] = json!([{
+            "targetId": "part-window",
+            "kind": "preserved",
+            "summary": "Kept stable ids and left surface work to the surface stage."
+        }]);
+        value["outstandingFindings"] = json!([]);
+        value
     }
 
     fn base_config() -> SpecialistHostConfig {
@@ -5098,6 +5734,560 @@ mod tests {
                 "{label}: state unchanged"
             );
         }
+    }
+
+    #[test]
+    fn palette_binding_config_is_strict_bounded_and_backward_compatible() {
+        let legacy = palette_config_json(None, "blockout", json!([
+            { "id": "case", "color": "#556070" }
+        ]));
+        let host = SpecialistHost::from_json_str(&legacy).expect("legacy palette valid");
+        assert!(!host.brief().has_palette_bindings());
+        let serialized = serde_json::to_value(&host.brief().palette).unwrap();
+        assert_eq!(serialized, json!([{ "id": "case", "color": "#556070" }]));
+
+        let bound = palette_config_json(Some("geometry"), "geometry", bound_palette_json());
+        let bound_host = SpecialistHost::from_json_str(&bound).expect("bound palette valid");
+        assert!(bound_host.brief().has_palette_bindings());
+        assert_eq!(bound_host.brief().bound_palette_entries().len(), 4);
+        let bindings = serde_json::to_value(&bound_host.brief().palette).unwrap();
+        assert_eq!(bindings[0]["materialId"], "finish-titanium");
+        assert_eq!(bindings[0]["finishRole"], "metal");
+        assert_eq!(bindings[4], json!({ "id": "accent", "color": "#ffb000" }));
+
+        for (label, palette) in [
+            (
+                "duplicate material id",
+                json!([
+                    { "id": "a", "color": "#112233", "materialId": "same" },
+                    { "id": "b", "color": "#445566", "materialId": "same" }
+                ]),
+            ),
+            (
+                "unsafe material id",
+                json!([{ "id": "a", "color": "#112233", "materialId": "bad id!" }]),
+            ),
+            (
+                "unknown finish role",
+                json!([{ "id": "a", "color": "#112233", "materialId": "mat-a", "finishRole": "chrome" }]),
+            ),
+            (
+                "unknown palette field",
+                json!([{ "id": "a", "color": "#112233", "materialId": "mat-a", "secret": "x" }]),
+            ),
+        ] {
+            let raw = palette_config_json(Some("surface"), "surface", palette);
+            let error = SpecialistHost::from_json_str(&raw)
+                .err()
+                .unwrap_or_else(|| panic!("{label} must fail closed"));
+            assert_eq!(error.code, ERR_HOST_CONFIG, "{label}");
+            assert!(!error.message.contains("secret"), "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn palette_bindings_resolve_at_each_handoff_and_route_additions_to_surface() {
+        let raw = palette_config_json(Some("geometry"), "geometry", bound_palette_json());
+        let host = Arc::new(SpecialistHost::from_json_str(&raw).expect("geometry palette config"));
+        let transport = ScriptTransport::default();
+        transport.push(Ok(summary(7, "Kiosk", "project#1.1.session.0")));
+        transport.push(Ok(materials_page(
+            7,
+            vec![
+                material_row("finish-titanium", [184, 196, 206, 255], None, None),
+                material_row("finish-graphite", [10, 20, 30, 255], None, None),
+                material_row(
+                    "bridge-light-0",
+                    [12, 122, 171, 255],
+                    Some([0.018, 0.48, 0.67]),
+                    None,
+                ),
+                material_row("outlet-glass", [136, 204, 221, 128], None, Some("BLEND")),
+            ],
+            Value::Null,
+        )));
+        let brief_before = host.brief().clone();
+        let result = call(
+            &host,
+            &transport,
+            SPECIALIST_HANDOFF_TOOL,
+            palette_handoff("geometry", "surface", 7),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{}", text(&result));
+        let value = structured(&result);
+        assert_eq!(value["activeRole"], "surface");
+        assert_eq!(value["approvalChanged"], false);
+        let palette = &value["palette"];
+        assert_eq!(palette["source"], SPECIALIST_PERMISSION_SOURCE);
+        assert_eq!(palette["revision"], 7);
+        assert_eq!(palette["writesPerformed"], false);
+        assert_eq!(palette["approvalChanged"], false);
+        assert_eq!(palette["boundEntryCount"], 4);
+        assert_eq!(palette["resolvedCount"], 3);
+        assert_eq!(palette["staleCount"], 1);
+        assert_eq!(palette["incompatibleCount"], 0);
+        assert_eq!(palette["requestCount"], 1);
+        assert_eq!(palette["ownerRole"], "surface");
+        assert_eq!(palette["requiredOwnerRole"], "surface");
+        assert_eq!(palette["complete"], true);
+        assert_eq!(palette["entries"].as_array().unwrap().len(), 4);
+
+        let entries: Vec<&Value> = palette["entries"].as_array().unwrap().iter().collect();
+        assert_eq!(entries[0]["materialId"], "finish-titanium");
+        assert_eq!(entries[0]["status"], "resolved");
+        assert_eq!(entries[1]["materialId"], "finish-graphite");
+        assert_eq!(entries[1]["status"], "stale");
+        assert_eq!(entries[1]["reason"], "color-mismatch");
+        assert_eq!(entries[1]["materialColor"], json!([10, 20, 30, 255]));
+        assert_eq!(entries[2]["materialId"], "bridge-light-0");
+        assert_eq!(entries[2]["status"], "resolved");
+        assert_eq!(entries[2]["materialEmissive"], true);
+        assert_eq!(entries[3]["materialId"], "outlet-glass");
+        assert_eq!(entries[3]["status"], "resolved");
+        assert_eq!(entries[3]["materialGlass"], true);
+
+        let requests = palette["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["ownerRole"], "surface");
+        assert_eq!(requests[0]["action"], "propose-material-update");
+        assert_eq!(requests[0]["paletteId"], "graphite");
+        assert_eq!(requests[0]["materialId"], "finish-graphite");
+        assert_eq!(requests[0]["reason"], "color-mismatch");
+        assert_eq!(requests[0]["writesPerformed"], false);
+        assert!(requests[0]["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("surface stage"));
+
+        // Legacy unbound palette alias is not part of binding resolution.
+        assert!(entries.iter().all(|entry| entry["id"] != "accent"));
+        assert_eq!(transport.queries().len(), 2);
+        assert_eq!(
+            transport.queries()[0],
+            Some(json!({ "kind": "summary" }))
+        );
+        assert_eq!(
+            transport.queries()[1],
+            Some(json!({ "kind": "materials" }))
+        );
+        assert_eq!(host.brief(), &brief_before);
+        assert_eq!(host.active_role(), SpecialistRole::Surface);
+
+        // The geometry prompt now carries bound palette ids and finish roles
+        // while still reserving paint/material work for surface.
+        let after_brief = brief_value(&host, &Map::new());
+        let prompt = &structured(&after_brief)["prompt"];
+        assert_eq!(prompt["role"], "geometry");
+        assert_eq!(prompt["activeRole"], "surface");
+        assert_eq!(
+            prompt["sections"]["briefData"]["paletteBindings"][0]["materialId"],
+            "finish-titanium"
+        );
+        assert_eq!(
+            prompt["sections"]["briefData"]["paletteBindings"][0]["finishRole"],
+            "metal"
+        );
+        assert!(prompt["sections"]["briefData"].get("palette").is_none());
+        assert!(prompt["text"]
+            .as_str()
+            .unwrap()
+            .contains("Palette material bindings"));
+    }
+
+    #[tokio::test]
+    async fn palette_bindings_detect_missing_renamed_incompatible_and_paged_materials() {
+        let raw = palette_config_json(
+            Some("surface"),
+            "surface",
+            json!([
+                {
+                    "id": "titanium",
+                    "color": "#b8c4ce",
+                    "materialId": "finish-titanium-v2",
+                    "finishRole": "metal"
+                },
+                {
+                    "id": "opaque-emissive",
+                    "color": "#ffffff",
+                    "materialId": "bridge-light-0",
+                    "finishRole": "opaque"
+                },
+                {
+                    "id": "emissive-opaque",
+                    "color": "#b8c4ce",
+                    "materialId": "finish-titanium",
+                    "finishRole": "emissive"
+                },
+                {
+                    "id": "opaque-glass",
+                    "color": "#88ccdd",
+                    "materialId": "outlet-glass",
+                    "finishRole": "opaque"
+                },
+                {
+                    "id": "glass-opaque",
+                    "color": "#2f3438",
+                    "materialId": "finish-graphite",
+                    "finishRole": "glass"
+                }
+            ]),
+        );
+        let host = Arc::new(SpecialistHost::from_json_str(&raw).expect("incompatible fixture config"));
+        let transport = ScriptTransport::default();
+        transport.push(Ok(summary(7, "Kiosk", "project#1.1.session.0")));
+        transport.push(Ok(materials_page(
+            7,
+            vec![
+                material_row("finish-titanium", [184, 196, 206, 255], None, None),
+                material_row("finish-graphite", [47, 52, 56, 255], None, None),
+                material_row(
+                    "bridge-light-0",
+                    [12, 122, 171, 255],
+                    Some([0.018, 0.48, 0.67]),
+                    None,
+                ),
+                material_row("outlet-glass", [136, 204, 221, 128], None, Some("BLEND")),
+            ],
+            Value::Null,
+        )));
+        let result = call(
+            &host,
+            &transport,
+            SPECIALIST_HANDOFF_TOOL,
+            palette_handoff("surface", "director", 7),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{}", text(&result));
+        let palette = &structured(&result)["palette"];
+        assert_eq!(palette["boundEntryCount"], 5);
+        assert_eq!(palette["incompatibleCount"], 4);
+        assert_eq!(palette["staleCount"], 1);
+        assert_eq!(palette["resolvedCount"], 0);
+        let requests_all = palette["requests"].as_array().unwrap();
+        assert_eq!(requests_all.len(), 5);
+        let entries = palette["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["status"], "stale");
+        assert_eq!(entries[0]["reason"], "missing-material-id");
+        assert_eq!(requests_all[0]["action"], "propose-material-add");
+        assert_eq!(entries[1]["status"], "incompatible");
+        assert_eq!(entries[1]["reason"], "incompatible-emission");
+        assert_eq!(entries[2]["status"], "incompatible");
+        assert_eq!(entries[2]["reason"], "incompatible-emission");
+        assert_eq!(entries[3]["status"], "incompatible");
+        assert_eq!(entries[3]["reason"], "incompatible-glass");
+        assert_eq!(entries[4]["status"], "incompatible");
+        assert_eq!(entries[4]["reason"], "incompatible-glass");
+        for request in &requests_all[1..] {
+            assert_eq!(request["action"], "propose-material-rebind");
+        }
+        for request in requests_all {
+            assert_eq!(request["ownerRole"], "surface");
+            assert_eq!(request["writesPerformed"], false);
+        }
+
+        // Renamed/missing id: the old id is stale, candidates with matching
+        // colour and finish role are suggested, and surface owns the addition.
+        let renamed_raw = palette_config_json(
+            Some("geometry"),
+            "geometry",
+            json!([
+                {
+                    "id": "titanium",
+                    "color": "#b8c4ce",
+                    "materialId": "finish-titanium",
+                    "finishRole": "metal"
+                },
+                {
+                    "id": "graphite",
+                    "color": "#2f3438",
+                    "materialId": "finish-graphite",
+                    "finishRole": "opaque"
+                }
+            ]),
+        );
+        let renamed_host = Arc::new(
+            SpecialistHost::from_json_str(&renamed_raw).expect("renamed fixture config"),
+        );
+        let renamed_transport = ScriptTransport::default();
+        renamed_transport.push(Ok(summary(8, "Kiosk", "project#1.1.session.0")));
+        renamed_transport.push(Ok(materials_page(
+            8,
+            vec![
+                material_row("finish-titanium-v2", [184, 196, 206, 255], None, None),
+                material_row("finish-graphite", [47, 52, 56, 255], None, None),
+            ],
+            Value::Null,
+        )));
+        let renamed = call(
+            &renamed_host,
+            &renamed_transport,
+            SPECIALIST_HANDOFF_TOOL,
+            palette_handoff("geometry", "surface", 8),
+        )
+        .await;
+        assert_eq!(renamed.is_error, Some(false), "{}", text(&renamed));
+        let renamed_palette = &structured(&renamed)["palette"];
+        assert_eq!(renamed_palette["entries"][0]["status"], "stale");
+        assert_eq!(
+            renamed_palette["entries"][0]["reason"],
+            "missing-material-id"
+        );
+        assert_eq!(
+            renamed_palette["entries"][0]["suggestedMaterialIds"],
+            json!(["finish-titanium-v2"])
+        );
+        assert_eq!(
+            renamed_palette["requests"][0]["action"],
+            "propose-material-add"
+        );
+        assert_eq!(
+            renamed_palette["requests"][0]["suggestedMaterialIds"],
+            json!(["finish-titanium-v2"])
+        );
+        assert_eq!(renamed_palette["entries"][1]["status"], "resolved");
+
+        // Paged materials resolve the bound ids across pages with the exact
+        // revision-pinned cursor query.
+        let paged_transport = ScriptTransport::default();
+        paged_transport.push(Ok(summary(8, "Kiosk", "project#1.1.session.0")));
+        paged_transport.push(Ok(materials_page(
+            8,
+            vec![material_row("other-a", [1, 2, 3, 255], None, None)],
+            json!({ "revision": 8, "offset": 1 }),
+        )));
+        paged_transport.push(Ok(materials_page(
+            8,
+            vec![
+                material_row("finish-titanium", [184, 196, 206, 255], None, None),
+                material_row("finish-graphite", [47, 52, 56, 255], None, None),
+            ],
+            Value::Null,
+        )));
+        let paged_host = Arc::new(SpecialistHost::from_json_str(&renamed_raw).unwrap());
+        let paged = call(
+            &paged_host,
+            &paged_transport,
+            SPECIALIST_HANDOFF_TOOL,
+            palette_handoff("geometry", "surface", 8),
+        )
+        .await;
+        assert_eq!(paged.is_error, Some(false), "{}", text(&paged));
+        let paged_palette = &structured(&paged)["palette"];
+        assert_eq!(paged_palette["resolvedCount"], 2);
+        assert_eq!(paged_palette["scan"]["pages"], 2);
+        assert_eq!(paged_palette["scan"]["truncated"], false);
+        assert_eq!(
+            paged_transport.queries()[2],
+            Some(json!({
+                "kind": "materials",
+                "cursor": { "revision": 8, "offset": 1 }
+            }))
+        );
+
+        // A materials read at another revision fails stale without advancing.
+        let stale_transport = ScriptTransport::default();
+        stale_transport.push(Ok(summary(8, "Kiosk", "project#1.1.session.0")));
+        stale_transport.push(Ok(materials_page(
+            7,
+            vec![material_row("finish-titanium", [184, 196, 206, 255], None, None)],
+            Value::Null,
+        )));
+        let stale_host = Arc::new(SpecialistHost::from_json_str(&renamed_raw).unwrap());
+        let stale = call(
+            &stale_host,
+            &stale_transport,
+            SPECIALIST_HANDOFF_TOOL,
+            palette_handoff("geometry", "surface", 8),
+        )
+        .await;
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(structured(&stale)["code"], ERR_STALE_REVISION);
+        assert_eq!(stale_host.active_role(), SpecialistRole::Geometry);
+    }
+
+    #[tokio::test]
+    async fn palette_bindings_stay_stable_across_separate_handoffs_and_reviewer_stays_read_only()
+    {
+        let raw = palette_config_json(Some("surface"), "surface", bound_palette_json());
+        let materials = vec![
+            material_row("finish-titanium", [184, 196, 206, 255], None, None),
+            material_row("finish-graphite", [47, 52, 56, 255], None, None),
+            material_row(
+                "bridge-light-0",
+                [12, 122, 171, 255],
+                Some([0.018, 0.48, 0.67]),
+                None,
+            ),
+            material_row("outlet-glass", [136, 204, 221, 128], None, Some("BLEND")),
+        ];
+        let mut stable_ids = Vec::new();
+        for revision in [8u64, 9u64] {
+            let host = Arc::new(SpecialistHost::from_json_str(&raw).unwrap());
+            let transport = ScriptTransport::default();
+            transport.push(Ok(summary(revision, "Kiosk", "project#1.1.session.0")));
+            transport.push(Ok(materials_page(
+                revision,
+                materials.clone(),
+                Value::Null,
+            )));
+            let result = call(
+                &host,
+                &transport,
+                SPECIALIST_HANDOFF_TOOL,
+                palette_handoff("surface", "director", revision),
+            )
+            .await;
+            assert_eq!(result.is_error, Some(false), "{}", text(&result));
+            let palette = &structured(&result)["palette"];
+            assert_eq!(palette["resolvedCount"], 4);
+            assert_eq!(palette["requestCount"], 0);
+            assert_eq!(palette["ownerRole"], Value::Null);
+            stable_ids.push(
+                palette["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| entry["materialId"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(stable_ids[0], stable_ids[1]);
+        assert_eq!(
+            stable_ids[0],
+            vec!["finish-titanium", "finish-graphite", "bridge-light-0", "outlet-glass"]
+        );
+
+        // Reviewer remains read-only: resolution itself writes nothing and
+        // reviewer role dispatch still denies material authoring.
+        let reviewer_raw = palette_config_json(Some("reviewer"), "reviewer", bound_palette_json());
+        let reviewer_host = Arc::new(SpecialistHost::from_json_str(&reviewer_raw).unwrap());
+        let reviewer_transport = ScriptTransport::default();
+        reviewer_transport.push(Ok(summary(9, "Kiosk", "project#1.1.session.0")));
+        reviewer_transport.push(Ok(materials_page(9, materials, Value::Null)));
+        let reviewed = call(
+            &reviewer_host,
+            &reviewer_transport,
+            SPECIALIST_HANDOFF_TOOL,
+            palette_handoff("reviewer", "director", 9),
+        )
+        .await;
+        assert_eq!(reviewed.is_error, Some(false), "{}", text(&reviewed));
+        let reviewed_palette = &structured(&reviewed)["palette"];
+        assert_eq!(reviewed_palette["writesPerformed"], false);
+        assert_eq!(reviewed_palette["resolvedCount"], 4);
+        assert!(validate_role_tool(SpecialistRole::Reviewer, crate::STYLE_PARTS).is_err());
+        assert!(validate_role_apply_batch(
+            SpecialistRole::Reviewer,
+            &json!({
+                "dslVersion": 1,
+                "baseRevision": 9,
+                "commands": [{
+                    "type": "create-material",
+                    "materialId": "finish-titanium",
+                    "name": "Titanium",
+                    "color": [184, 196, 206, 255]
+                }]
+            }),
+            "",
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn palette_fixture_handoffs_route_missing_additions_then_resolve_stable_ids() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let config = std::fs::read_to_string(
+            dir.join("specialist-config-role-geometry-palette.json"),
+        )
+        .expect("palette config fixture");
+        let read_handoff = |name: &str| -> JsonObject {
+            let text = std::fs::read_to_string(dir.join(name)).expect("handoff fixture");
+            serde_json::from_str::<Value>(&text)
+                .expect("handoff JSON")
+                .as_object()
+                .expect("object handoff")
+                .clone()
+        };
+
+        let host_a = Arc::new(SpecialistHost::from_json_str(&config).expect("palette host a"));
+        let transport_a = crate::FixtureTransport::from_fixtures_dir(
+            &dir,
+            "transport-specialist-palette-handoff-a.json",
+        )
+        .expect("transport a");
+        let result_a = handoff_tool_value(
+            &host_a,
+            &transport_a,
+            read_handoff("specialist-palette-handoff-a.json"),
+        )
+        .await;
+        assert_eq!(result_a.is_error, Some(false), "{}", text(&result_a));
+        let palette_a = &structured(&result_a)["palette"];
+        assert_eq!(palette_a["boundEntryCount"], 4);
+        assert_eq!(palette_a["resolvedCount"], 2);
+        assert_eq!(palette_a["staleCount"], 2);
+        assert_eq!(palette_a["requestCount"], 2);
+        assert_eq!(palette_a["ownerRole"], "surface");
+        assert_eq!(palette_a["requests"][0]["action"], "propose-material-add");
+        assert_eq!(palette_a["requests"][0]["materialId"], "finish-titanium");
+        assert_eq!(palette_a["requests"][1]["materialId"], "finish-graphite");
+        let ids_a: Vec<&str> = palette_a["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["materialId"].as_str().unwrap())
+            .collect();
+        assert_eq!(host_a.active_role(), SpecialistRole::Surface);
+
+        let host_b = Arc::new(SpecialistHost::from_json_str(&config).expect("palette host b"));
+        let transport_b = crate::FixtureTransport::from_fixtures_dir(
+            &dir,
+            "transport-specialist-palette-handoff-b.json",
+        )
+        .expect("transport b");
+        let result_b = handoff_tool_value(
+            &host_b,
+            &transport_b,
+            read_handoff("specialist-palette-handoff-b.json"),
+        )
+        .await;
+        assert_eq!(result_b.is_error, Some(false), "{}", text(&result_b));
+        let palette_b = &structured(&result_b)["palette"];
+        assert_eq!(palette_b["resolvedCount"], 4);
+        assert_eq!(palette_b["requestCount"], 0);
+        assert_eq!(palette_b["ownerRole"], Value::Null);
+        let ids_b: Vec<&str> = palette_b["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["materialId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids_a, ids_b);
+        assert_eq!(
+            ids_b,
+            vec!["finish-titanium", "finish-graphite", "bridge-light-0", "glass-pane"]
+        );
+        assert_eq!(host_b.active_role(), SpecialistRole::Surface);
+    }
+
+    #[tokio::test]
+    async fn legacy_palette_handoff_makes_no_materials_read_and_keeps_response_shape() {
+        let host = host();
+        let transport = ScriptTransport::default();
+        transport.push(Ok(summary(7, "Kiosk", "project#1.1.session.0")));
+        let result = call(
+            &host,
+            &transport,
+            SPECIALIST_HANDOFF_TOOL,
+            handoff_value("blockout", "geometry", 7),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        let value = structured(&result);
+        assert!(value.get("palette").is_none());
+        assert_eq!(transport.queries().len(), 1);
+        assert_eq!(transport.queries()[0], Some(json!({ "kind": "summary" })));
     }
 
     #[tokio::test]

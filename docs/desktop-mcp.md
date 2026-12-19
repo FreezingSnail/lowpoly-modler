@@ -577,7 +577,17 @@ baseline, plus a bounded role `prompt` payload capped at 4,096 UTF-8 bytes),
 `specialist_handoff` (strict version 1 handoff/result with changes,
 outstanding findings and next role), `specialist_resume` (fresh summary plus
 scoped reads before trusting cached ids) and `specialist_review` (independent
-read-only visual review). The prompt payload gives the
+read-only visual review). Palette entries may optionally add `materialId` and
+`finishRole` (`opaque`/`metal`/`glass`/`emissive`): when present, each
+accepted handoff resolves the allowed project material ids against a fresh
+read-only `materials` read, reports `resolved`/`stale`/`incompatible` bindings
+(missing or renamed ids, colour mismatch, incompatible emission or protected
+glass) and routes missing/incompatible additions to the owning `surface` role
+with `ownerRole: "surface"` and `writesPerformed: false`. Legacy `{id,color}`
+palette entries and unconfigured helpers keep their exact previous prompts,
+response shapes and tool catalogs; the full example and limitations are in
+[specialist-workflow.md](./specialist-workflow.md#explicit-project-palette-across-handoffs).
+The prompt payload gives the
 `director` a staged plan with named landmarks, proportional targets, approved
 views, revision routing and approval rules, gives `blockout` only neutral
 primitives, grouping, placement, repeats and render guidance with

@@ -798,6 +798,173 @@ The brief is host-owned and immutable for the session. `approvedCheckpoints`
 and every other approval exist only in this trusted configuration/file state;
 no tool can add, remove or mutate them.
 
+## Explicit project palette across handoffs
+
+`lowpoly-modler-4m0.10` lets the trusted host brief bind palette entries to
+explicit project named-material ids and intended finish roles so geometry and
+surface contexts keep one shared finish without silently creating extra
+materials. It uses the existing named-material operations
+(`create-material`, `update-material`, `assign-material`, `detach-material`,
+`delete-material`), the compact `style_parts` material adapter
+(`compact_style_parts.rs`) and the read-only `materials` inspection query.
+Unconfigured helpers and legacy briefs with only `{ "id", "color" }` palette
+entries stay byte-compatible: no extended brief fields are serialized, prompts
+and catalogs are unchanged and handoffs perform no extra scene read.
+
+### Project palette example
+
+```json
+{
+  "version": 1,
+  "role": "geometry",
+  "brief": {
+    "version": 1,
+    "userIntent": "Build two assemblies with shared titanium and graphite finishes and keep the bridge and observation glass protected.",
+    "units": { "length": "meters", "up": "+Y", "forward": "+Z" },
+    "palette": [
+      {
+        "id": "titanium",
+        "color": "#b8c4ce",
+        "materialId": "finish-titanium",
+        "finishRole": "metal"
+      },
+      {
+        "id": "graphite",
+        "color": "#2f3438",
+        "materialId": "finish-graphite",
+        "finishRole": "opaque"
+      },
+      {
+        "id": "bridge",
+        "color": "#0c7aab",
+        "materialId": "bridge-light-0",
+        "finishRole": "emissive"
+      },
+      {
+        "id": "glass",
+        "color": "#88ccdd80",
+        "materialId": "glass-pane",
+        "finishRole": "glass"
+      }
+    ],
+    "stage": "geometry",
+    "objective": "Build assembly-a and assembly-b geometry, then hand off to surface so the surface stage applies the shared explicit palette finishes.",
+    "protectedLandmarks": [
+      { "id": "bridge", "description": "Bridge with protected emissive light material" },
+      { "id": "glass", "description": "Protected observation glass pane" }
+    ],
+    "stableIds": ["assembly-a", "assembly-b", "bridge", "glass"],
+    "approvedCheckpoints": [{ "id": "brief-approved", "label": "User brief approved" }],
+    "viewReferences": [
+      { "id": "front", "view": "front" },
+      { "id": "three-quarter", "view": "three-quarter" }
+    ],
+    "baseline": {
+      "projectName": "Duo assemblies",
+      "generation": "project#duo.session.0",
+      "revision": 0
+    }
+  }
+}
+```
+
+- `materialId` is optional and must satisfy the stable-id grammar; it names the
+  one allowed project material id for that palette entry. Material ids must be
+  unique across the palette.
+- `finishRole` is optional and closed to `opaque`, `metal`, `glass` and
+  `emissive` (omitted means `opaque` when resolving a bound id). Unknown roles
+  and unknown palette fields fail closed as `invalid-host-config`.
+- Entries without `materialId` remain legacy palette/colour guidance and are
+  not part of binding resolution. The trusted brief itself is immutable and
+  still owns colors, ids and roles; text in briefs, handoffs or findings can
+  never change them or approvals.
+
+### Handoff resolution contract
+
+When the brief has at least one bound entry (`materialId`), every accepted
+`specialist_handoff` performs one fresh, read-only `summary` read followed by
+paged `materials` reads at that exact revision before advancing the stage. A
+stale materials revision returns `stale-revision` without advancing; a
+transport or malformed materials response fails closed. At most 16 material
+pages (64 rows/4,000 bytes per page) are read; truncated scans keep unresolved
+entries `status: "unresolved"` with `complete: false` instead of claiming an id
+is missing.
+
+The handoff result adds one `palette` object (omitted for legacy briefs):
+
+- `entries`: one row per bound palette entry with `id`, `color`,
+  `materialId`, `finishRole`, observed `materialColor`, `materialEmissive`,
+  `materialGlass`, `status` and, when not resolved, `reason`.
+- `resolved`: the material exists, its RGBA colour equals the palette colour
+  (including alpha) and its appearance matches the finish role.
+- `stale`: the material id is missing (`missing-material-id`), or the existing
+  material's colour differs (`color-mismatch`). Missing entries include up to
+  eight bounded `suggestedMaterialIds` candidates whose colour and finish role
+  match, covering renamed material ids without guessing a rebind.
+- `incompatible`: the existing material conflicts with the finish role —
+  `incompatible-emission` (non-emissive role bound to an emissive material, or
+  an `emissive` role bound to a non-emissive material) or `incompatible-glass`
+  (`glass` bound to an opaque material, or an opaque/metal/emissive role bound
+  to a transparent or alpha-mode material).
+- `requests`: one row per stale/incompatible entry with `ownerRole:
+  "surface"`, `paletteId`, `materialId`, `color`, `finishRole`, `reason`,
+  `writesPerformed: false`, static guidance and an action:
+  `propose-material-add` (missing id; create the bound material),
+  `propose-material-update` (colour mismatch; patch the existing material) or
+  `propose-material-rebind` (incompatible appearance; propose a different
+  binding or addition without overwriting the protected material).
+  `ownerRole`/`requiredOwnerRole` are `"surface"` when requests exist and
+  `null` otherwise.
+- `rules`: `resolveAtEachHandoff: true`, `preserveProtectedGlass: true`,
+  `preserveEmissiveMaterials: true`, `preserveNormalMaps: true` and
+  `additionsOwnerRole: "surface"`.
+
+Bound palette entries also add bounded `paletteBindings` summary sections to
+geometry/blockout brief data and one bounded text line to role prompts while
+resuming the surface palette ownership rule; legacy prompts and exact byte
+snapshots remain unchanged. The surface prompt's `paletteMaterials` section
+adds `bindings`, `bindingOwnerRole: "surface"` and `bindingRules` only when
+bound entries exist. Surface artists apply the shared ids through existing
+named-material commands or `style_parts` `style: "material"` (`reuse`,
+`create`, `update`); `compact_style_parts.rs` emits the same canonical commands
+and existing `update-material` omits appearance fields so protected emission,
+glass alpha and normal maps are preserved unless explicitly changed.
+
+### Supported limits and preservation
+
+- Resolution is read-only: it never creates, updates, assigns or deletes
+  materials, textures, faces or keys; `writesPerformed` is always false and
+  `approvalChanged` is false.
+- Protected glass (`alphaMode` `BLEND`/`MASK` or colour alpha below 255) and
+  emissive materials are detected as incompatible with the wrong finish role
+  and are never overwritten silently. Normal maps and other texture data are
+  never read, rewritten or stripped by palette resolution or material ops.
+- Role permissions stay unchanged: geometry/blockout still have no material
+  commands and must route missing/incompatible palette bindings to surface;
+  configured reviewer sessions stay read-only and cannot author materials even
+  when palette resolution runs during a reviewer handoff.
+- Locked target parts and faces still reject `assign-material`,
+  `update-material` (when locked parts reference it) and `detach-material`
+  atomically through the native planner; palette batches inherit that rollback
+  and one-undo semantics.
+- Shared updates apply to every face bound to the material id, so one
+  `update-material` on `finish-titanium` updates both assemblies while
+  `finish-graphite`, bridge emission and glass remain untouched.
+- Renamed-id suggestions are deterministic colour/role matches capped at eight
+  sorted ids; they are hints only and never auto-rebind. Material page scanning
+  is capped at 16 pages and reports truncation explicitly. Exact RGBA colour
+  matching requires the host palette to include alpha (for example
+  `#88ccdd80`) when binding a translucent material.
+- Checked-in fixtures/replay:
+  `specialist-config-role-geometry-palette.json`,
+  `specialist-palette-{summary,materials}-r{0,1}.json`,
+  `specialist-palette-handoff-{a,b}.json` and
+  `transport-specialist-palette-handoff-{a,b}.json`; Rust unit tests in
+  `specialist.rs` and native material tests in `namedMaterials.test.ts` cover
+  missing/renamed ids, incompatible emissions/glass, locked faces, shared
+  updates, read-only reviewers, legacy brief compatibility and the two-assembly
+  titanium/graphite handoff demo.
+
 ## Director and blockout prompt payload
 
 `specialist_brief` keeps the immutable `brief` response and adds one bounded

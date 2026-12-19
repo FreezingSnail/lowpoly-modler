@@ -1,0 +1,71 @@
+{
+  "kind": "materials",
+  "revision": 1,
+  "items": [
+    {
+      "id": "bridge-light-0",
+      "name": "Bridge forward glass",
+      "color": [12, 122, 171, 255],
+      "unlit": false,
+      "emissive": [0.018, 0.48, 0.67],
+      "emissiveStrength": 1.55,
+      "mapTint": null,
+      "alphaMode": null,
+      "alphaCutoff": null,
+      "metallic": 0,
+      "roughness": 1,
+      "doubleSided": null,
+      "faceCount": 6,
+      "partCount": 1
+    },
+    {
+      "id": "finish-graphite",
+      "name": "Graphite",
+      "color": [47, 52, 56, 255],
+      "unlit": false,
+      "emissive": null,
+      "emissiveStrength": 1,
+      "mapTint": null,
+      "alphaMode": null,
+      "alphaCutoff": null,
+      "metallic": 0,
+      "roughness": 0.65,
+      "doubleSided": null,
+      "faceCount": 6,
+      "partCount": 1
+    },
+    {
+      "id": "finish-titanium",
+      "name": "Titanium",
+      "color": [184, 196, 206, 255],
+      "unlit": false,
+      "emissive": null,
+      "emissiveStrength": 1,
+      "mapTint": null,
+      "alphaMode": null,
+      "alphaCutoff": null,
+      "metallic": 0.85,
+      "roughness": 0.28,
+      "doubleSided": null,
+      "faceCount": 6,
+      "partCount": 1
+    },
+    {
+      "id": "glass-pane",
+      "name": "Protected observation glass",
+      "color": [136, 204, 221, 128],
+      "unlit": false,
+      "emissive": null,
+      "emissiveStrength": 1,
+      "mapTint": null,
+      "alphaMode": "BLEND",
+      "alphaCutoff": null,
+      "metallic": 0,
+      "roughness": 1,
+      "doubleSided": null,
+      "faceCount": 6,
+      "partCount": 1
+    }
+  ],
+  "nextCursor": null
+}

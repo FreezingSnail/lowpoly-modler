@@ -1,0 +1,14 @@
+{
+  "inspect": "specialist-palette-summary-r0.json",
+  "apply": { "data": { "ok": false, "code": "invalid-arguments", "message": "fixture transport is read-only for palette handoff" } },
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-palette-summary-r0.json"
+    },
+    {
+      "query": { "kind": "materials" },
+      "result": "specialist-palette-materials-r0.json"
+    }
+  ]
+}

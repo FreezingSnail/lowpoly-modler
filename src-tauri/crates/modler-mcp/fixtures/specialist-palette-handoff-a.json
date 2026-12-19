@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "fromRole": "geometry",
+  "nextRole": "surface",
+  "baseline": {
+    "projectName": "Duo assemblies",
+    "generation": "project#duo.session.0",
+    "revision": 0
+  },
+  "changes": [
+    {
+      "targetId": "assembly-a",
+      "kind": "created",
+      "summary": "Created neutral assembly-a geometry ready for the shared titanium and graphite finishes."
+    },
+    {
+      "targetId": "assembly-b",
+      "kind": "created",
+      "summary": "Created neutral assembly-b geometry ready for the same shared finishes."
+    },
+    {
+      "targetId": "bridge",
+      "kind": "preserved",
+      "summary": "Preserved the bridge emissive material and observation glass untouched."
+    }
+  ],
+  "outstandingFindings": []
+}

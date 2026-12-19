@@ -4,6 +4,8 @@ import {
   createGroup,
   createPart,
   createProject,
+  resolveAlphaMode,
+  resolveEmissive,
   resolveFaceAppearanceColor,
   type Face,
   type PartRecord,
@@ -155,6 +157,68 @@ function mixedDocument(): ProjectDocument {
       cubePart('part-n', null),
     ],
     textures: [atlasTexture([SLOT_A])],
+  })
+}
+
+const TITANIUM_RGBA: Rgba = [184, 196, 206, 255]
+const GRAPHITE_RGBA: Rgba = [47, 52, 56, 255]
+const GLASS_RGBA: Rgba = [136, 204, 221, 128]
+const NORMAL_MAP_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+
+/**
+ * Two assemblies (assembly-a, assembly-b) with a shared mapped/normal-mapped
+ * hull part, protected glass and an emissive bridge material. Used to exercise
+ * the same explicit palette finishes across separate specialist handoffs.
+ */
+function paletteDocument(): ProjectDocument {
+  const textureId = projectAtlasTextureId(0)
+  const texture = atlasTexture([SLOT_A])
+  const normalMap = {
+    kind: 'png' as const,
+    enabled: true,
+    strength: 1.25,
+    sourceBytes: NORMAL_MAP_BYTES.slice(),
+    width: texture.width,
+    height: texture.height,
+  }
+  const withMaterial = (part: PartRecord, materialId: string): PartRecord => ({
+    ...part,
+    mesh: {
+      ...part.mesh,
+      faces: part.mesh.faces.map((face) => ({ ...face, materialId })),
+    },
+  })
+  return createProject({
+    id: 'p-palette',
+    name: 'Palette',
+    groups: [
+      createGroup({ id: 'assembly-a', name: 'Assembly A' }),
+      createGroup({ id: 'assembly-b', name: 'Assembly B' }),
+    ],
+    parts: [
+      cubePart('ti-a', 'assembly-a', { front: 0 }, textureId),
+      cubePart('gr-a', 'assembly-a'),
+      cubePart('ti-b', 'assembly-b'),
+      cubePart('gr-b', 'assembly-b'),
+      withMaterial(cubePart('bridge', null), 'bridge-light-0'),
+      withMaterial(cubePart('glass', null), 'glass-pane'),
+    ],
+    textures: [{ ...texture, ownerPartId: 'ti-a', normalMap }],
+    materials: [
+      {
+        id: 'bridge-light-0',
+        name: 'Bridge forward glass',
+        color: [12, 122, 171, 255],
+        emissive: [0.018, 0.48, 0.67],
+        emissiveStrength: 1.55,
+      },
+      {
+        id: 'glass-pane',
+        name: 'Protected observation glass',
+        color: [...GLASS_RGBA] as Rgba,
+        alphaMode: 'BLEND',
+      },
+    ],
   })
 }
 
@@ -431,6 +495,125 @@ describe('material id failures are atomic', () => {
     expect(session.document.materials).toHaveLength(1)
   })
 
+  it('missing and renamed material ids fail atomically; display-name rename keeps the stored id', () => {
+    const { session, api } = setup(bandDocument())
+    expect(api.execute(batch(0, [createMat()])).ok).toBe(true)
+    // Renaming the display name leaves the stable materialId binding intact.
+    expect(api.execute(batch(1, [updateMat({ name: 'Crimson' })])).ok).toBe(true)
+    expect(api.execute(batch(2, [assign({ partId: 'part-a' }, 'mat-red')])).ok).toBe(true)
+    const displayNameAssign = api.execute(batch(3, [assign({ partId: 'part-b' }, 'Crimson')]))
+    expect(displayNameAssign.ok).toBe(false)
+    if (!displayNameAssign.ok) {
+      expect(displayNameAssign.issues[0].code).toBe('unknown-material')
+      expect(displayNameAssign.issues[0].path).toBe('commands[0].materialId')
+    }
+    expect(session.revision).toBe(3)
+
+    // Recreating the material under a new id is a renamed id: the old palette
+    // binding stops resolving and the new id works.
+    expect(api.execute(batch(3, [detach({ partId: 'part-a' })])).ok).toBe(true)
+    expect(api.execute(batch(4, [{ type: 'delete-material', materialId: 'mat-red' }])).ok).toBe(true)
+    expect(
+      api.execute(
+        batch(5, [
+          {
+            type: 'create-material',
+            materialId: 'mat-red-v2',
+            name: 'Crimson',
+            color: MAT_A,
+          },
+        ]),
+      ).ok,
+    ).toBe(true)
+    const before = session.document
+    for (const command of [
+      assign({ partId: 'part-a' }, 'mat-red'),
+      { type: 'update-material', materialId: 'mat-red', color: MAT_B },
+    ]) {
+      const failed = api.execute(batch(6, [command]))
+      expect(failed.ok).toBe(false)
+      if (!failed.ok) expect(failed.issues[0].code).toBe('unknown-material')
+      expect(session.document).toBe(before)
+      expect(session.revision).toBe(6)
+    }
+    expect(api.execute(batch(6, [assign({ partId: 'part-a' }, 'mat-red-v2')])).ok).toBe(true)
+    expect(resolved(session.document, 'part-a-face-front')).toEqual(MAT_A)
+  })
+
+  it('incompatible emissions reject; emission-preserving palette updates keep bridge emission', () => {
+    const { session, api } = setup(paletteDocument())
+    const before = session.document
+    // Unlit + non-black emission is an incompatible appearance combination.
+    const invalid = batch(0, [
+      {
+        type: 'create-material',
+        materialId: 'finish-emissive',
+        name: 'Finish emissive',
+        color: [255, 255, 255, 255],
+        unlit: true,
+        emissive: [0.5, 0.25, 0.1],
+      },
+    ])
+    expect(issuesOf(invalid.commands)[0]).toEqual({
+      code: 'invalid-material-appearance',
+      path: 'commands[0].emissive',
+    })
+    expect(api.execute(invalid).ok).toBe(false)
+    expect(session.document).toBe(before)
+
+    // Updating only colour on an emissive material keeps its emission intact.
+    const bridgeBefore = findPart(session.document, 'bridge')
+    const emissiveBefore = resolveEmissive(
+      session.document,
+      findPart(session.document, 'bridge').mesh.faces[0],
+    )
+    expect(emissiveBefore).toEqual([0.018, 0.48, 0.67])
+    expect(
+      api.execute(
+        batch(0, [
+          {
+            type: 'update-material',
+            materialId: 'bridge-light-0',
+            color: [20, 130, 180, 255],
+          },
+        ]),
+      ).ok,
+    ).toBe(true)
+    expect(findPart(session.document, 'bridge')).toEqual(bridgeBefore)
+    expect(
+      resolveEmissive(
+        session.document,
+        findPart(session.document, 'bridge').mesh.faces[0],
+      ),
+    ).toEqual([0.018, 0.48, 0.67])
+    const record = session.document.materials!.find(
+      (material) => material.id === 'bridge-light-0',
+    )!
+    expect(record.color).toEqual([20, 130, 180, 255])
+    expect(record.emissive).toEqual([0.018, 0.48, 0.67])
+    expect(record.emissiveStrength).toBe(1.55)
+
+    // Protected glass stays transparent under colour-only updates.
+    expect(
+      api.execute(
+        batch(1, [
+          {
+            type: 'update-material',
+            materialId: 'glass-pane',
+            color: [...GLASS_RGBA] as Rgba,
+          },
+        ]),
+      ).ok,
+    ).toBe(true)
+    const glass = session.document.materials!.find(
+      (material) => material.id === 'glass-pane',
+    )!
+    expect(glass.alphaMode).toBe('BLEND')
+    expect(resolveAlphaMode(session.document, findPart(session.document, 'glass').mesh.faces[0])).toBe(
+      'BLEND',
+    )
+  })
+
   it('delete while referenced rejects with material-in-use, then succeeds after detach-all', () => {
     const { session, api } = setup(bandDocument())
     expect(api.execute(batch(0, [createMat(), assign({ partId: 'part-a' })])).ok).toBe(true)
@@ -689,6 +872,84 @@ describe('assign caps, locks, empty match and async parity', () => {
     expect(session.document).toBe(doc)
   })
 
+  it('palette apply batch rolls back atomically when a target face is locked; shared update rejects locked users', () => {
+    const start = paletteDocument()
+    const locked = setup(start, ['gr-b'])
+    const before = locked.session.document
+    const result = locked.api.execute(
+      batch(0, [
+        {
+          type: 'create-material',
+          materialId: 'finish-titanium',
+          name: 'Titanium',
+          color: [...TITANIUM_RGBA] as Rgba,
+        },
+        {
+          type: 'assign-material',
+          selector: { partId: 'ti-a' },
+          materialId: 'finish-titanium',
+        },
+        {
+          type: 'assign-material',
+          selector: { partId: 'gr-b' },
+          materialId: 'finish-titanium',
+        },
+      ]),
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues[0].code).toBe('part-locked')
+      expect(result.issues[0].path).toBe('commands[2].selector')
+    }
+    expect(locked.session.document).toBe(before)
+    expect(locked.session.revision).toBe(0)
+    expect(locked.session.document.materials).toHaveLength(2)
+
+    // Assigning the shared finish on unlocked parts works, then updating the
+    // shared material rejects when a locked part still references it.
+    const unlocked = setup(start)
+    expect(
+      unlocked.api.execute(
+        batch(0, [
+          {
+            type: 'create-material',
+            materialId: 'finish-titanium',
+            name: 'Titanium',
+            color: [...TITANIUM_RGBA] as Rgba,
+          },
+          {
+            type: 'assign-material',
+            selector: { partId: 'ti-a' },
+            materialId: 'finish-titanium',
+          },
+          {
+            type: 'assign-material',
+            selector: { partId: 'ti-b' },
+            materialId: 'finish-titanium',
+          },
+        ]),
+      ).ok,
+    ).toBe(true)
+    const lockedDoc = unlocked.session.document
+    // Recreate a session over the committed document with gr-b? Shared finish
+    // is on ti-a/ti-b; lock ti-b instead by setting up a fresh locked view.
+    const sharedLocked = setup(lockedDoc, ['ti-b'])
+    const beforeUpdate = sharedLocked.session.document
+    const updateResult = sharedLocked.api.execute(
+      batch(0, [
+        {
+          type: 'update-material',
+          materialId: 'finish-titanium',
+          color: [198, 208, 216, 255],
+        },
+      ]),
+    )
+    expect(updateResult.ok).toBe(false)
+    if (!updateResult.ok) expect(updateResult.issues[0].code).toBe('part-locked')
+    expect(sharedLocked.session.document).toBe(beforeUpdate)
+    expect(sharedLocked.session.revision).toBe(0)
+  })
+
   it('selector matching more than 4096 faces rejects with face-selector-too-large', () => {
     const faces: Face[] = Array.from({ length: 4097 }, (_, index) => ({
       id: `part-big-face-${index}`,
@@ -814,6 +1075,128 @@ describe('material inspection visibility', () => {
     }) as ChangesInspectionResult
     expect(delta.modifiedFaceIds).toContain('part-a-face-front')
     expect(delta.modifiedFaceIds).not.toContain('part-a-face-top')
+  })
+})
+
+// --- Project palette across specialist handoffs ------------------------------------------------
+
+describe('explicit palette shared across two specialist handoffs', () => {
+  it('applies titanium and graphite through separate handoffs, shares one update and preserves bridge emission, glass and normal maps', () => {
+    const start = paletteDocument()
+    const { session, api } = setup(start)
+    const bridgeBefore = start.materials!.find((material) => material.id === 'bridge-light-0')!
+    const glassBefore = start.materials!.find((material) => material.id === 'glass-pane')!
+    const textureBefore = start.textures[0]
+    const normalBytesBefore = Array.from(textureBefore.normalMap!.sourceBytes)
+
+    // Handoff A: geometry -> surface applies the explicit palette finishes to
+    // assembly-a and creates the shared named materials at stable ids.
+    const handoffA = api.execute(
+      batch(0, [
+        {
+          type: 'create-material',
+          materialId: 'finish-titanium',
+          name: 'Titanium',
+          color: [...TITANIUM_RGBA] as Rgba,
+          metallic: 0.85,
+          roughness: 0.28,
+        },
+        {
+          type: 'create-material',
+          materialId: 'finish-graphite',
+          name: 'Graphite',
+          color: [...GRAPHITE_RGBA] as Rgba,
+          roughness: 0.65,
+        },
+        {
+          type: 'assign-material',
+          selector: { partId: 'ti-a' },
+          materialId: 'finish-titanium',
+        },
+        {
+          type: 'assign-material',
+          selector: { partId: 'gr-a' },
+          materialId: 'finish-graphite',
+        },
+      ]),
+    )
+    expect(handoffA).toMatchObject({ ok: true, revision: 1 })
+    expect(session.document.materials?.map((material) => material.id)).toEqual([
+      'bridge-light-0',
+      'glass-pane',
+      'finish-titanium',
+      'finish-graphite',
+    ])
+
+    // Handoff B: a separate surface handoff resolves the same palette ids and
+    // reuses them on assembly-b without creating additional materials.
+    const handoffB = api.execute(
+      batch(1, [
+        {
+          type: 'assign-material',
+          selector: { partId: 'ti-b' },
+          materialId: 'finish-titanium',
+        },
+        {
+          type: 'assign-material',
+          selector: { partId: 'gr-b' },
+          materialId: 'finish-graphite',
+        },
+      ]),
+    )
+    expect(handoffB).toMatchObject({ ok: true, revision: 2 })
+    expect(session.document.materials?.map((material) => material.id)).toEqual([
+      'bridge-light-0',
+      'glass-pane',
+      'finish-titanium',
+      'finish-graphite',
+    ])
+    expect(resolved(session.document, 'ti-a-face-right')).toEqual(TITANIUM_RGBA)
+    expect(resolved(session.document, 'ti-b-face-front')).toEqual(TITANIUM_RGBA)
+    expect(resolved(session.document, 'gr-a-face-front')).toEqual(GRAPHITE_RGBA)
+    expect(resolved(session.document, 'gr-b-face-front')).toEqual(GRAPHITE_RGBA)
+    expect(materialIdOf(session.document, 'ti-a-face-front')).toBe('finish-titanium')
+    expect(materialIdOf(session.document, 'gr-b-face-back')).toBe('finish-graphite')
+
+    // One shared update recolours both assemblies; protected bridge emission,
+    // glass and the normal-mapped sheet stay unchanged.
+    expect(
+      api.execute(
+        batch(2, [{ type: 'update-material', materialId: 'finish-titanium', color: [198, 208, 216, 255] }]),
+      ),
+    ).toMatchObject({ ok: true, revision: 3 })
+    expect(resolved(session.document, 'ti-a-face-right')).toEqual([198, 208, 216, 255])
+    expect(resolved(session.document, 'ti-b-face-front')).toEqual([198, 208, 216, 255])
+    expect(resolved(session.document, 'gr-a-face-front')).toEqual(GRAPHITE_RGBA)
+    expect(resolved(session.document, 'gr-b-face-front')).toEqual(GRAPHITE_RGBA)
+    expect(session.document.materials!.find((material) => material.id === 'bridge-light-0')).toEqual(
+      bridgeBefore,
+    )
+    expect(session.document.materials!.find((material) => material.id === 'glass-pane')).toEqual(
+      glassBefore,
+    )
+    expect(resolveEmissive(session.document, faceOf(session.document, 'bridge-face-front'))).toEqual(
+      [0.018, 0.48, 0.67],
+    )
+    expect(resolveAlphaMode(session.document, faceOf(session.document, 'glass-face-front'))).toBe(
+      'BLEND',
+    )
+    const textureAfter = session.document.textures[0]
+    expect(Array.from(textureAfter.normalMap!.sourceBytes)).toEqual(normalBytesBefore)
+    expect(Array.from(textureAfter.pixels)).toEqual(Array.from(textureBefore.pixels))
+    expect(textureAfter.normalMap).toEqual({
+      kind: 'png',
+      enabled: true,
+      strength: 1.25,
+      sourceBytes: textureBefore.normalMap!.sourceBytes,
+      width: textureBefore.width,
+      height: textureBefore.height,
+    })
+
+    // One undo restores the previous shared finish on both assemblies.
+    expect(session.undo()).toBe(true)
+    expect(resolved(session.document, 'ti-a-face-right')).toEqual(TITANIUM_RGBA)
+    expect(resolved(session.document, 'ti-b-face-front')).toEqual(TITANIUM_RGBA)
   })
 })
 

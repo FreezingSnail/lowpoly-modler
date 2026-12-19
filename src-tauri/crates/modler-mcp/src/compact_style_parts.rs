@@ -1181,3 +1181,121 @@ pub(crate) fn with_style_report(mut value: Value, plan: &StylePlan) -> Value {
     }
     value
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(value: Value) -> Map<String, Value> {
+        value.as_object().expect("object arguments").clone()
+    }
+
+    #[test]
+    fn material_create_reuse_and_update_use_explicit_palette_material_ids() {
+        let created = compile_style_parts(&arguments(json!({
+            "baseRevision": 7,
+            "style": "material",
+            "materialAction": "create",
+            "materialId": "finish-titanium",
+            "materialName": "Titanium",
+            "color": "#b8c4ce",
+            "partIds": ["assembly-a-1", "assembly-a-2"]
+        })))
+        .expect("create plan");
+        assert_eq!(
+            created.batch,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {
+                        "type": "create-material",
+                        "materialId": "finish-titanium",
+                        "name": "Titanium",
+                        "color": [184, 196, 206, 255]
+                    },
+                    {
+                        "type": "assign-material",
+                        "selector": { "partId": "assembly-a-1" },
+                        "materialId": "finish-titanium"
+                    },
+                    {
+                        "type": "assign-material",
+                        "selector": { "partId": "assembly-a-2" },
+                        "materialId": "finish-titanium"
+                    }
+                ]
+            })
+        );
+
+        let reused = compile_style_parts(&arguments(json!({
+            "baseRevision": 8,
+            "style": "material",
+            "materialId": "finish-titanium",
+            "groupId": "assembly-b"
+        })))
+        .expect("reuse plan");
+        assert_eq!(
+            reused.batch["commands"],
+            json!([{
+                "type": "assign-material",
+                "selector": { "groupId": "assembly-b" },
+                "materialId": "finish-titanium"
+            }])
+        );
+
+        // Updating a palette material patches only name and colour; omitted
+        // appearance fields (emissive, emissiveStrength, alphaMode, metallic,
+        // roughness) are preserved by the native update-material command.
+        let updated = compile_style_parts(&arguments(json!({
+            "baseRevision": 9,
+            "style": "material",
+            "materialAction": "update",
+            "materialId": "finish-titanium",
+            "color": "#c6d0d8",
+            "partIds": ["assembly-b-1"]
+        })))
+        .expect("update plan");
+        assert_eq!(
+            updated.batch["commands"],
+            json!([
+                {
+                    "type": "update-material",
+                    "materialId": "finish-titanium",
+                    "color": [198, 208, 216, 255]
+                },
+                {
+                    "type": "assign-material",
+                    "selector": { "partId": "assembly-b-1" },
+                    "materialId": "finish-titanium"
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn material_reuse_rejects_colour_and_name_and_unknown_material_remains_native() {
+        let error = compile_style_parts(&arguments(json!({
+            "baseRevision": 7,
+            "style": "material",
+            "materialId": "finish-titanium",
+            "color": "#b8c4ce",
+            "partIds": ["assembly-a-1"]
+        })))
+        .err()
+        .expect("reuse rejects colour");
+        assert_eq!(error.path, "materialAction");
+        assert!(error.message.contains("reuse does not accept"));
+
+        let update_missing = compile_style_parts(&arguments(json!({
+            "baseRevision": 7,
+            "style": "material",
+            "materialAction": "update",
+            "materialId": "finish-titanium",
+            "partIds": ["assembly-a-1"]
+        })))
+        .err()
+        .expect("update requires name or colour");
+        assert_eq!(update_missing.path, "materialAction");
+    }
+}
