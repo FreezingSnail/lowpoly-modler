@@ -189,11 +189,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 375_832;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 377_259;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 57_435;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 60_257;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -16021,12 +16021,19 @@ mod tests {
             "padding",
             "zoom",
             "isolateNodeIds",
+            "candidates",
         ] {
             assert!(
                 preview_schema["properties"][field].is_object(),
                 "render_preview missing {field}"
             );
         }
+        assert_eq!(preview_schema["properties"]["candidates"]["minItems"], json!(2));
+        assert_eq!(preview_schema["properties"]["candidates"]["maxItems"], json!(3));
+        assert_eq!(
+            preview_schema["properties"]["candidates"]["items"]["required"],
+            json!(["id", "previewBatch"])
+        );
         assert_eq!(
             preview_schema["properties"]["views"]["items"]["enum"],
             json!([
@@ -16098,12 +16105,24 @@ mod tests {
             "visibilityChecks",
             "focusIds",
             "detailPairs",
+            "candidates",
+            "protectedIds",
+            "acceptedViews",
+            "finishIntent",
+            "reviewLimits",
+            "affectedIds",
         ] {
             assert!(
                 review_props.contains_key(field),
                 "review_model missing {field}"
             );
         }
+        assert_eq!(review_props["protectedIds"]["maxItems"], json!(16));
+        assert_eq!(review_props["acceptedViews"]["maxItems"], json!(9));
+        assert_eq!(review_props["finishIntent"]["maxLength"], json!(512));
+        assert_eq!(review_props["reviewLimits"]["properties"]["maxReviewRounds"]["maximum"], json!(8));
+        assert_eq!(review_props["affectedIds"]["maxItems"], json!(12));
+        assert_eq!(review_props["candidates"]["items"]["required"], json!(["id", "previewBatch"]));
         assert_eq!(review_props["captureBaseline"]["type"], json!("boolean"));
         assert_eq!(review_props["compareTo"]["type"], json!("string"));
         assert_eq!(review_props["compareTo"]["maxLength"], json!(256));

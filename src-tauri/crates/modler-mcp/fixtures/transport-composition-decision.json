@@ -1,0 +1,73 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": {
+        "kind": "summary"
+      },
+      "result": "review-model-summary.json"
+    },
+    {
+      "query": {
+        "kind": "intersections"
+      },
+      "result": "review-model-intersections-empty.json"
+    },
+    {
+      "query": {
+        "kind": "contact-graph",
+        "tolerance": 0.0,
+        "nearGap": 0.05
+      },
+      "result": "review-model-contact-correct.json"
+    },
+    {
+      "query": {
+        "kind": "geometry"
+      },
+      "result": "review-model-geometry.json"
+    },
+    {
+      "query": {
+        "kind": "materials"
+      },
+      "result": "review-model-materials.json"
+    },
+    {
+      "query": {
+        "kind": "parts",
+        "fields": []
+      },
+      "result": "review-model-parts.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "part-base"
+      },
+      "result": "review-model-spatial-base.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "part-post"
+      },
+      "result": "review-model-spatial-post.json"
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "part-cap"
+      },
+      "result": "review-model-spatial-cap-correct.json"
+    }
+  ],
+  "apply": "apply-success-result.json",
+  "render": "review-model-baseline-render.json",
+  "renderScript": [
+    "composition-candidate-bow-a-preview.json",
+    "composition-candidate-bow-a-lighting.json",
+    "composition-candidate-bow-b-preview.json",
+    "composition-candidate-bow-b-lighting.json"
+  ]
+}

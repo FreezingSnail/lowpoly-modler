@@ -47,6 +47,19 @@ const BASELINE_VIEW_SIZE: u64 = 128;
 const MAX_BASELINE_ENTRIES: usize = 4;
 const BASELINE_TTL_MS: u64 = 30 * 60 * 1000;
 const MAX_BASELINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PROTECTED_IDS: usize = 16;
+const MAX_ACCEPTED_VIEWS: usize = 9;
+const MAX_FINISH_INTENT_BYTES: usize = 512;
+const MAX_AFFECTED_IDS: usize = 12;
+const MAX_SCOPED_NEIGHBORS: usize = 16;
+const MAX_ROUTE_FINDING_CODES: usize = 8;
+const MAX_ROUTE_AFFECTED_IDS: usize = 16;
+const DEFAULT_MAX_REVIEW_ROUNDS: u64 = 3;
+const DEFAULT_MAX_RETRIES_PER_FINDING: u64 = 2;
+const DEFAULT_MAX_REVIEW_FINDINGS: u64 = 16;
+const MAX_MODE_C_REVIEW_ROUNDS: u64 = 8;
+const MAX_MODE_C_FINDING_RETRIES: u64 = 4;
+const MAX_REVIEW_FINDINGS_PER_ROUND: u64 = 16;
 const BASELINE_GUIDANCE: &str = "Capture a fresh baseline with review_model {baseRevision, captureBaseline:true, visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]} using 1-3 fixed views and 1-16 stored targetIds per view before editing; baselines are immutable in memory for 30 minutes and expire on helper restart, revocation or project replacement.";
 const VISIBILITY_PRESETS: [&str; 6] = [
     "front",
@@ -58,7 +71,7 @@ const VISIBILITY_PRESETS: [&str; 6] = [
 ];
 const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame.";
 
-const ALLOWED_FIELDS: [&str; 11] = [
+const ALLOWED_FIELDS: [&str; 17] = [
     "baseRevision",
     "includePreview",
     "views",
@@ -70,6 +83,12 @@ const ALLOWED_FIELDS: [&str; 11] = [
     "detailPairs",
     "captureBaseline",
     "compareTo",
+    "candidates",
+    "protectedIds",
+    "acceptedViews",
+    "finishIntent",
+    "reviewLimits",
+    "affectedIds",
 ];
 
 const TARGET_ALLOWED_FIELDS: [&str; 5] = [
@@ -145,6 +164,37 @@ struct DetailPair {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct ReviewLimits {
+    max_review_rounds: u64,
+    max_retries_per_finding: u64,
+    max_findings: u64,
+    explicit: bool,
+}
+
+impl Default for ReviewLimits {
+    fn default() -> Self {
+        Self {
+            max_review_rounds: DEFAULT_MAX_REVIEW_ROUNDS,
+            max_retries_per_finding: DEFAULT_MAX_RETRIES_PER_FINDING,
+            max_findings: DEFAULT_MAX_REVIEW_FINDINGS,
+            explicit: false,
+        }
+    }
+}
+
+impl ReviewLimits {
+    fn to_json(&self) -> Value {
+        json!({
+            "maxReviewRounds": self.max_review_rounds,
+            "maxRetriesPerFinding": self.max_retries_per_finding,
+            "maxFindings": self.max_findings,
+            "source": if self.explicit { "request" } else { "defaults" },
+            "scope": "existing mode C orchestration budgets; review_model never widens review or retry limits",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct ReviewRequest {
     base_revision: u64,
     include_preview: bool,
@@ -157,6 +207,12 @@ struct ReviewRequest {
     detail_pairs: Vec<DetailPair>,
     capture_baseline: bool,
     compare_to: Option<String>,
+    candidates: Option<Vec<compact_render_preview::CandidateBatchPlan>>,
+    protected_ids: Vec<String>,
+    accepted_views: Option<Vec<String>>,
+    finish_intent: Option<String>,
+    review_limits: ReviewLimits,
+    affected_ids: Vec<String>,
 }
 
 const FOCUS_GUIDANCE: &str = "Supply focusIds as 1-16 distinct stored part id strings read before general sampling; unknown or group ids reject.";
@@ -558,6 +614,156 @@ fn tolerance_value(
     }
 }
 
+fn parse_string_list_field(
+    value: Option<&Value>,
+    field: &'static str,
+    min: usize,
+    max: usize,
+    item_description: &'static str,
+    guidance: &'static str,
+) -> Result<Option<Vec<String>>, ToolArgumentError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(entries) = value.as_array() else {
+        return Err(argument_error(
+            field,
+            format!(
+                "review_model.{field} must be an array of {min} to {max} {item_description} (offending path: {field})."
+            ),
+            guidance,
+        ));
+    };
+    if entries.len() < min || entries.len() > max {
+        return Err(argument_error(
+            field,
+            format!(
+                "review_model.{field} must contain {min} to {max} {item_description} (offending path: {field})."
+            ),
+            guidance,
+        ));
+    }
+    let mut result: Vec<String> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(id) = entry
+            .as_str()
+            .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+        else {
+            return Err(argument_error(
+                field,
+                format!(
+                    "review_model.{field}[{index}] must be a non-blank {item_description} string of at most 128 bytes (offending path: {field}[{index}])."
+                ),
+                guidance,
+            ));
+        };
+        if result.iter().any(|existing| existing == id) {
+            return Err(argument_error(
+                field,
+                format!(
+                    "review_model.{field} must name distinct values; \"{id}\" is repeated (offending path: {field}[{index}])."
+                ),
+                guidance,
+            ));
+        }
+        result.push(id.to_owned());
+    }
+    Ok(Some(result))
+}
+
+fn parse_finish_intent(
+    value: Option<&Value>,
+) -> Result<Option<String>, ToolArgumentError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(intent) = value.as_str().filter(|text| {
+        !text.trim().is_empty()
+            && text.len() <= MAX_FINISH_INTENT_BYTES
+            && text
+                .chars()
+                .all(|ch| ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control())
+    }) else {
+        return Err(argument_error(
+            "finishIntent",
+            format!(
+                "review_model.finishIntent must be a non-blank string of at most {MAX_FINISH_INTENT_BYTES} bytes without control characters (offending path: finishIntent)."
+            ),
+            "Supply the brief's intended surface finish (for example \"matte neutral blockout; titanium hull and graphite trim reserved for surface\") or omit it.",
+        ));
+    };
+    Ok(Some(intent.to_owned()))
+}
+
+fn parse_review_limits(
+    value: Option<&Value>,
+) -> Result<ReviewLimits, ToolArgumentError> {
+    let Some(value) = value else {
+        return Ok(ReviewLimits::default());
+    };
+    let Some(object) = value.as_object() else {
+        return Err(argument_error(
+            "reviewLimits",
+            "review_model.reviewLimits must be an object with optional maxReviewRounds, maxRetriesPerFinding and maxFindings (offending path: reviewLimits).",
+            "Omit reviewLimits for defaults maxReviewRounds 3, maxRetriesPerFinding 2, maxFindings 16; values may only narrow existing mode C bounds.",
+        ));
+    };
+    if let Some(key) = object.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "maxReviewRounds" | "maxRetriesPerFinding" | "maxFindings"
+        )
+    }) {
+        return Err(argument_error(
+            "reviewLimits",
+            format!(
+                "review_model.reviewLimits does not accept unknown field \"{key}\" (offending path: reviewLimits). Allowed fields: maxReviewRounds, maxRetriesPerFinding, maxFindings."
+            ),
+            "Omit reviewLimits for defaults maxReviewRounds 3, maxRetriesPerFinding 2, maxFindings 16; values may only narrow existing mode C bounds.",
+        ));
+    }
+    if object.is_empty() {
+        return Err(argument_error(
+            "reviewLimits",
+            "review_model.reviewLimits must include at least one of maxReviewRounds, maxRetriesPerFinding or maxFindings when supplied (offending path: reviewLimits).",
+            "Omit reviewLimits for defaults maxReviewRounds 3, maxRetriesPerFinding 2, maxFindings 16; values may only narrow existing mode C bounds.",
+        ));
+    }
+    let mut limits = ReviewLimits {
+        explicit: true,
+        ..ReviewLimits::default()
+    };
+    let read_limit = |field: &'static str, min: u64, max: u64| -> Result<Option<u64>, ToolArgumentError> {
+        let Some(raw) = object.get(field) else {
+            return Ok(None);
+        };
+        let Some(number) = raw.as_u64().filter(|value| (min..=max).contains(value)) else {
+            return Err(argument_error(
+                "reviewLimits",
+                format!(
+                    "review_model.reviewLimits.{field} must be an integer from {min} to {max} (offending path: reviewLimits.{field})."
+                ),
+                "Limits use the existing mode C bounds: maxReviewRounds 1-8, maxRetriesPerFinding 0-4, maxFindings 1-16; never wider than configured budgets.",
+            ));
+        };
+        Ok(Some(number))
+    };
+    if let Some(number) = read_limit("maxReviewRounds", 1, MAX_MODE_C_REVIEW_ROUNDS)? {
+        limits.max_review_rounds = number;
+    }
+    if let Some(number) = read_limit(
+        "maxRetriesPerFinding",
+        0,
+        MAX_MODE_C_FINDING_RETRIES,
+    )? {
+        limits.max_retries_per_finding = number;
+    }
+    if let Some(number) = read_limit("maxFindings", 1, MAX_REVIEW_FINDINGS_PER_ROUND)? {
+        limits.max_findings = number;
+    }
+    Ok(limits)
+}
+
 impl ReviewRequest {
     fn parse(arguments: &JsonObject) -> Result<Self, ToolArgumentError> {
         if let Some(key) = arguments
@@ -567,7 +773,7 @@ impl ReviewRequest {
             let _ = key;
             return Err(argument_error(
                 "arguments",
-                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks, focusIds, detailPairs, captureBaseline, compareTo.",
+                "review_model does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, includePreview, views, gapTolerance, nearGap, target, visibilityChecks, focusIds, detailPairs, captureBaseline, compareTo, candidates, protectedIds, acceptedViews, finishIntent, reviewLimits, affectedIds.",
                 "Supply only the documented review fields; use inspect_scene or render_preview for other reads.",
             ));
         }
@@ -578,6 +784,10 @@ impl ReviewRequest {
                 "Call inspect_scene to read the current revision, then pin baseRevision to it. Example: {\"baseRevision\":7}.",
             ));
         };
+        let candidates = compact_render_preview::parse_candidate_batches(
+            arguments.get("candidates"),
+            base_revision,
+        )?;
         let include_preview = match arguments.get("includePreview") {
             None => false,
             Some(Value::Bool(value)) => *value,
@@ -622,11 +832,11 @@ impl ReviewRequest {
                 ));
             }
         };
-        if views.is_some() && !include_preview {
+        if views.is_some() && !include_preview && candidates.is_none() {
             return Err(argument_error(
                 "views",
-                "review_model.views requires includePreview:true (offending path: views).",
-                "Set includePreview:true to render views, or omit views for a text-only review.",
+                "review_model.views requires includePreview:true (or candidates for a candidate comparison) (offending path: views).",
+                "Set includePreview:true to render views, pass candidates for a candidate comparison, or omit views for a text-only review.",
             ));
         }
         let gap_tolerance = nonnegative_number(arguments, "gapTolerance", 0.0)?;
@@ -754,6 +964,34 @@ impl ReviewRequest {
                 }
             }
         }
+        let protected_ids = parse_string_list_field(
+            arguments.get("protectedIds"),
+            "protectedIds",
+            1,
+            MAX_PROTECTED_IDS,
+            "stored part/group id string",
+            "Supply protectedIds as 1-16 distinct stored part/group ids from the brief to carry into handoff, or omit them.",
+        )?
+        .unwrap_or_default();
+        let accepted_views = parse_string_list_field(
+            arguments.get("acceptedViews"),
+            "acceptedViews",
+            1,
+            MAX_ACCEPTED_VIEWS,
+            "accepted view or saved camera id string",
+            "Supply acceptedViews as 1-9 distinct brief view ids, view presets or saved camera ids to carry into handoff, or omit them to derive them from views/visibilityChecks/baseline.",
+        )?;
+        let finish_intent = parse_finish_intent(arguments.get("finishIntent"))?;
+        let review_limits = parse_review_limits(arguments.get("reviewLimits"))?;
+        let affected_ids = parse_string_list_field(
+            arguments.get("affectedIds"),
+            "affectedIds",
+            1,
+            MAX_AFFECTED_IDS,
+            "stored part/group id string",
+            "Supply affectedIds as 1-12 distinct stored ids changed by a structural edit to scope neighbor review, or omit them to derive affected ids from baselineComparison findings.",
+        )?
+        .unwrap_or_default();
         Ok(Self {
             base_revision,
             include_preview,
@@ -766,6 +1004,12 @@ impl ReviewRequest {
             detail_pairs,
             capture_baseline,
             compare_to,
+            candidates,
+            protected_ids,
+            accepted_views,
+            finish_intent,
+            review_limits,
+            affected_ids,
         })
     }
 }
@@ -5723,6 +5967,97 @@ fn summarize_comparison(review: &Value) -> Option<Value> {
     }))
 }
 
+fn summarize_handoff(review: &Value) -> Option<Value> {
+    let handoff = review.get("handoff")?;
+    let limits = &handoff["reviewLimits"];
+    let mut map = Map::new();
+    map.insert("protectedIds".to_owned(), handoff["protectedIds"].clone());
+    map.insert(
+        "protectedIdsSource".to_owned(),
+        handoff["protectedIdsSource"].clone(),
+    );
+    map.insert("acceptedViews".to_owned(), handoff["acceptedViews"].clone());
+    map.insert(
+        "acceptedViewsSource".to_owned(),
+        handoff["acceptedViewsSource"].clone(),
+    );
+    if !handoff["finishIntent"].is_null() {
+        map.insert("finishIntent".to_owned(), handoff["finishIntent"].clone());
+    }
+    map.insert(
+        "reviewLimits".to_owned(),
+        json!({
+            "maxReviewRounds": limits["maxReviewRounds"],
+            "maxRetriesPerFinding": limits["maxRetriesPerFinding"],
+            "maxFindings": limits["maxFindings"],
+            "source": limits["source"],
+        }),
+    );
+    map.insert("kind".to_owned(), handoff["kind"].clone());
+    map.insert("submittable".to_owned(), json!(false));
+    map.insert(
+        "note".to_owned(),
+        json!("non-submittable summary, not specialist_handoff; carry fields into strict handoff; read-only"),
+    );
+    Some(Value::Object(map))
+}
+
+fn summarize_scoped_review(review: &Value) -> Option<Value> {
+    let scoped = review.get("scopedReview")?;
+    let routes: Vec<Value> = scoped["route"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "ownerRole": row["ownerRole"],
+                        "count": row["count"],
+                        "findingCodes": row["findingCodes"],
+                        "affectedIds": row["affectedIds"],
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(json!({
+        "trigger": scoped["trigger"],
+        "affectedIds": scoped["affectedIds"],
+        "neighborIds": scoped["neighborIds"],
+        "neighborsTruncated": scoped["neighborsTruncated"],
+        "views": scoped["views"],
+        "route": routes,
+        "sameViewRecheck": scoped["sameViewRecheck"],
+        "note": "route findings to the owning stage and recheck the same accepted views within existing budgets",
+    }))
+}
+
+fn summarize_candidate_comparison(review: &Value) -> Option<Value> {
+    let comparison = review.get("candidateComparison")?;
+    let rows: Vec<Value> = comparison["candidates"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "id": row["id"],
+                        "previewDigest": row["previewDigest"],
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(json!({
+        "kind": comparison["kind"],
+        "status": comparison["status"],
+        "framingMatched": comparison["framingMatched"],
+        "lightingConsistent": comparison["lightingConsistent"],
+        "candidateCount": comparison["candidateCount"],
+        "candidates": rows,
+        "chosenCandidateId": null,
+        "note": "read-only candidate comparison; choose one and commit only its exact batch + previewDigest at the pinned revision",
+    }))
+}
+
 fn build_summary_value(
     revision: u64,
     coverage: &SummaryCoverage,
@@ -5738,6 +6073,9 @@ fn build_summary_value(
     next_calls: &[Value],
     baseline: Option<&Value>,
     comparison: Option<&Value>,
+    handoff: Option<&Value>,
+    scoped_review: Option<&Value>,
+    candidates: Option<&Value>,
 ) -> Value {
     let mut map = Map::new();
     map.insert("revision".to_owned(), json!(revision));
@@ -5778,6 +6116,15 @@ fn build_summary_value(
     if let Some(comparison) = comparison {
         map.insert("comparison".to_owned(), comparison.clone());
     }
+    if let Some(candidates) = candidates {
+        map.insert("candidates".to_owned(), candidates.clone());
+    }
+    if let Some(handoff) = handoff {
+        map.insert("handoff".to_owned(), handoff.clone());
+    }
+    if let Some(scoped_review) = scoped_review {
+        map.insert("scopedReview".to_owned(), scoped_review.clone());
+    }
     map.insert("next".to_owned(), Value::Array(next_calls.to_vec()));
     Value::Object(map)
 }
@@ -5800,6 +6147,9 @@ fn bounded_review_text(
     let visibility_rows = summarize_visibility_rows(review);
     let baseline_summary = summarize_baseline(review);
     let comparison_summary = summarize_comparison(review);
+    let candidates_summary = summarize_candidate_comparison(review);
+    let handoff_summary = summarize_handoff(review);
+    let scoped_summary = summarize_scoped_review(review);
     let total_findings = findings.len();
     let total_focus = focus_rows.len();
     let total_visibility = visibility_rows.len();
@@ -5830,6 +6180,9 @@ fn bounded_review_text(
             &next_calls,
             baseline_summary.as_ref(),
             comparison_summary.as_ref(),
+            handoff_summary.as_ref(),
+            scoped_summary.as_ref(),
+            candidates_summary.as_ref(),
         );
         let text = compact_json(&summary);
         if text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -5862,6 +6215,12 @@ fn bounded_review_text(
             });
             if let Some(comparison) = &comparison_summary {
                 fallback["comparison"] = comparison.clone();
+            }
+            if let Some(candidates) = &candidates_summary {
+                fallback["candidates"] = candidates.clone();
+            }
+            if let Some(handoff) = &handoff_summary {
+                fallback["handoff"] = handoff.clone();
             }
             let fallback_text = compact_json(&fallback);
             best = Some(if fallback_text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -5937,6 +6296,297 @@ fn record_dimension_bounds(
         "max": { "x": max[0], "y": max[1], "z": max[2] },
     }));
     Ok(())
+}
+
+fn finding_owner_role(code: &str) -> &'static str {
+    match code {
+        "compare-appearance-change"
+        | "compare-mapped-area-regression"
+        | "compare-mapped-area-increase"
+        | "compare-normal-mapped-area-regression"
+        | "compare-normal-mapped-area-increase"
+        | "palette-markings" => "surface",
+        "compare-pose-incompatible" => "animation",
+        _ => "geometry",
+    }
+}
+
+fn baseline_view_labels(snapshot: &Value) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for view in snapshot
+        .get("views")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let label = view
+            .get("camera")
+            .and_then(|camera| {
+                camera
+                    .get("cameraId")
+                    .and_then(Value::as_str)
+                    .or_else(|| camera.get("view").and_then(Value::as_str))
+            })
+            .or_else(|| view.get("key").and_then(Value::as_str));
+        if let Some(label) = label.filter(|label| !label.trim().is_empty()) {
+            if !labels.iter().any(|existing| existing == label) {
+                labels.push(label.to_owned());
+            }
+        }
+    }
+    labels
+}
+
+fn visibility_check_labels(checks: &[VisibilityCheck]) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for check in checks {
+        let label = match &check.camera {
+            VisibilityCamera::CameraId(id) => id.clone(),
+            VisibilityCamera::View(view) => view.clone(),
+        };
+        if !labels.iter().any(|existing| existing == &label) {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+fn derive_accepted_views(
+    request: &ReviewRequest,
+    baseline_snapshot: Option<&Value>,
+) -> (Vec<String>, &'static str) {
+    if let Some(views) = &request.accepted_views {
+        return (views.clone(), "request");
+    }
+    if let Some(views) = &request.views {
+        return (views.clone(), "preview");
+    }
+    if let Some(snapshot) = baseline_snapshot {
+        let labels = baseline_view_labels(snapshot);
+        if !labels.is_empty() {
+            return (labels, "baseline");
+        }
+    }
+    if let Some(checks) = &request.visibility_checks {
+        let labels = visibility_check_labels(checks);
+        if !labels.is_empty() {
+            return (labels, "visibilityChecks");
+        }
+    }
+    (Vec::new(), "none")
+}
+
+fn finding_route_ids(finding: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(id) = finding.get("nodeId").and_then(Value::as_str) {
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    for id in finding_affected_ids(finding) {
+        if !ids.iter().any(|existing| existing == &id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn is_structural_comparison_code(code: &str) -> bool {
+    matches!(
+        code,
+        "compare-count-change"
+            | "compare-silhouette-change"
+            | "compare-visibility-loss"
+            | "compare-target-deleted"
+            | "compare-membership-changed"
+    )
+}
+
+fn build_scoped_review(
+    review: &Value,
+    request: &ReviewRequest,
+    summary_findings: &[Value],
+    contact_pairs: &[Value],
+    accepted_views: &[String],
+) -> Option<Value> {
+    let comparison_findings: Vec<Value> = review
+        .get("baselineComparison")
+        .and_then(|comparison| comparison.get("findings"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut structural_ids: Vec<String> = Vec::new();
+    for finding in &comparison_findings {
+        let code = finding.get("code").and_then(Value::as_str).unwrap_or("");
+        if !is_structural_comparison_code(code) {
+            continue;
+        }
+        for id in finding_route_ids(finding) {
+            if !structural_ids.iter().any(|existing| existing == &id) {
+                structural_ids.push(id);
+            }
+        }
+    }
+    let mut affected_ids: Vec<String> = Vec::new();
+    for id in request
+        .affected_ids
+        .iter()
+        .chain(structural_ids.iter())
+    {
+        if !affected_ids.iter().any(|existing| existing == id) {
+            affected_ids.push(id.clone());
+        }
+    }
+    let mut neighbor_ids: Vec<String> = Vec::new();
+    let mut neighbors_truncated = false;
+    for pair in contact_pairs {
+        let Some(part_ids) = pair.get("partIds").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(first) = part_ids.first().and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(second) = part_ids.get(1).and_then(Value::as_str) else {
+            continue;
+        };
+        for (anchor, other) in [(first, second), (second, first)] {
+            if !affected_ids.iter().any(|existing| existing == anchor)
+                || affected_ids.iter().any(|existing| existing == other)
+                || neighbor_ids.iter().any(|existing| existing == other)
+            {
+                continue;
+            }
+            if neighbor_ids.len() >= MAX_SCOPED_NEIGHBORS {
+                neighbors_truncated = true;
+                continue;
+            }
+            neighbor_ids.push(other.to_owned());
+        }
+    }
+
+    const ROLES: [&str; 3] = ["geometry", "surface", "animation"];
+    struct RouteAccumulator {
+        codes: Vec<String>,
+        affected: Vec<String>,
+        count: u64,
+    }
+    let mut routes: Vec<(&'static str, RouteAccumulator)> = Vec::new();
+    for finding in summary_findings.iter().chain(comparison_findings.iter()) {
+        let Some(code) = finding.get("code").and_then(Value::as_str) else {
+            continue;
+        };
+        let role = finding_owner_role(code);
+        let slot = match routes.iter().position(|(existing, _)| *existing == role) {
+            Some(index) => index,
+            None => {
+                routes.push((
+                    role,
+                    RouteAccumulator {
+                        codes: Vec::new(),
+                        affected: Vec::new(),
+                        count: 0,
+                    },
+                ));
+                routes.len() - 1
+            }
+        };
+        let accumulator = &mut routes[slot].1;
+        accumulator.count += 1;
+        if accumulator.codes.len() < MAX_ROUTE_FINDING_CODES
+            && !accumulator.codes.iter().any(|existing| existing == code)
+        {
+            accumulator.codes.push(code.to_owned());
+        }
+        for id in finding_route_ids(finding) {
+            if accumulator.affected.len() < MAX_ROUTE_AFFECTED_IDS
+                && !accumulator.affected.iter().any(|existing| existing == &id)
+            {
+                accumulator.affected.push(id);
+            }
+        }
+    }
+    routes.sort_by_key(|(role, _)| {
+        ROLES
+            .iter()
+            .position(|candidate| candidate == role)
+            .unwrap_or(ROLES.len())
+    });
+    if affected_ids.is_empty() && routes.is_empty() {
+        return None;
+    }
+    let trigger = if !request.affected_ids.is_empty() || !structural_ids.is_empty() {
+        "structural-change"
+    } else {
+        "review-findings"
+    };
+    let route_rows: Vec<Value> = routes
+        .into_iter()
+        .map(|(role, accumulator)| {
+            json!({
+                "ownerRole": role,
+                "count": accumulator.count,
+                "findingCodes": accumulator.codes,
+                "affectedIds": accumulator.affected,
+                "sameViewRecheck": true,
+                "verification": "Owner stage repairs the routed finding, then a fresh reviewer rechecks the same accepted views at the repaired revision within existing review loop and retry limits.",
+            })
+        })
+        .collect();
+    Some(json!({
+        "kind": "scoped-neighbor-review",
+        "trigger": trigger,
+        "sameViewRecheck": true,
+        "affectedIds": affected_ids,
+        "neighborIds": neighbor_ids,
+        "neighborsTruncated": neighbors_truncated,
+        "neighborSource": "contact-graph",
+        "views": accepted_views,
+        "reviewLimits": request.review_limits.to_json(),
+        "route": route_rows,
+        "writesPerformed": false,
+        "note": "Scoped review covers the affected ids and their direct contact-graph neighbors after a structural change; findings route to their owning stage and recheck the same accepted views within existing budgets. This review never edits or repairs the scene.",
+    }))
+}
+
+fn build_handoff_value(
+    request: &ReviewRequest,
+    pinned: u64,
+    baseline_snapshot: Option<&Value>,
+    scoped_review_requested: bool,
+) -> Value {
+    let (accepted_views, accepted_views_source) =
+        derive_accepted_views(request, baseline_snapshot);
+    let (protected_ids, protected_ids_source) = if !request.protected_ids.is_empty() {
+        (request.protected_ids.clone(), "request")
+    } else if !request.focus_ids.is_empty() {
+        (request.focus_ids.clone(), "focusIds")
+    } else {
+        (Vec::new(), "none")
+    };
+    json!({
+        "kind": "review-handoff-summary",
+        "submittable": false,
+        "specialistHandoffCompatible": false,
+        "requiredSpecialistHandoffFields": [
+            "version",
+            "fromRole",
+            "nextRole",
+            "baseline",
+            "changes",
+            "outstandingFindings"
+        ],
+        "revision": pinned,
+        "readOnly": true,
+        "protectedIds": protected_ids,
+        "protectedIdsSource": protected_ids_source,
+        "acceptedViews": accepted_views,
+        "acceptedViewsSource": accepted_views_source,
+        "finishIntent": request.finish_intent.clone(),
+        "reviewLimits": request.review_limits.to_json(),
+        "scopedReviewRequested": scoped_review_requested,
+        "writesPerformed": false,
+        "note": "Non-submittable review handoff summary: this is not a specialist_handoff request and specialist_handoff rejects these fields. Carry protected IDs, accepted views, finish intent and review limits as inputs when authoring a strict specialist_handoff with version, fromRole, nextRole, baseline, changes and outstandingFindings for the next writer/reviewer at this revision. Protected ids are declared brief intent and are not independently verified here; review_model never writes, changes roles or permissions, or grants approvals.",
+    })
 }
 
 async fn execute_review(
@@ -7434,8 +8084,36 @@ async fn execute_review(
         None
     };
 
-    // Optional preview at the same pinned revision.
-    let (preview_value, preview_png) = if request.include_preview {
+    // Optional preview at the same pinned revision. Candidate alternatives
+    // use the existing provisional previewBatch render path and are compared
+    // at shared controls; no candidate is preferred or committed.
+    let mut candidate_images: Vec<(String, String)> = Vec::new();
+    let mut candidate_comparison: Option<Value> = None;
+    let (preview_value, preview_png, preview_rendered) = if let Some(candidates) = &request.candidates {
+        let mut preview_arguments = Map::new();
+        preview_arguments.insert("baseRevision".to_owned(), json!(pinned));
+        if let Some(views) = &request.views {
+            preview_arguments.insert("views".to_owned(), json!(views));
+        }
+        let (native_request, plan) =
+            compact_render_preview::translate_request(&preview_arguments).map_err(|error| {
+                tool_argument_error(&error.message, error.path, &error.guidance)
+            })?;
+        let comparison = compact_render_preview::compare_candidates(
+            transport,
+            native_request,
+            &plan,
+            candidates,
+        )
+        .await?;
+        let mut metadata = comparison.metadata;
+        candidate_images = comparison.images;
+        if let Some(object) = metadata.as_object_mut() {
+            object.insert("included".to_owned(), json!(true));
+        }
+        candidate_comparison = Some(metadata.clone());
+        (metadata, None, true)
+    } else if request.include_preview {
         let mut preview_arguments = Map::new();
         preview_arguments.insert("baseRevision".to_owned(), json!(pinned));
         if let Some(views) = &request.views {
@@ -7463,15 +8141,16 @@ async fn execute_review(
         if let Some(object) = metadata.as_object_mut() {
             object.insert("included".to_owned(), json!(true));
         }
-        (metadata, Some(png))
+        (metadata, Some(png), true)
     } else {
         (
             json!({
                 "included": false,
                 "revision": pinned,
-                "note": "No preview rendered because includePreview is false; pass includePreview:true for a same-revision contact sheet.",
+                "note": "No preview rendered because includePreview is false; pass includePreview:true for a same-revision contact sheet or candidates for a fixed-framing candidate comparison.",
             }),
             None,
+            false,
         )
     };
 
@@ -7614,16 +8293,50 @@ async fn execute_review(
             );
         }
     }
+    if let Some(comparison) = candidate_comparison {
+        if let Some(object) = review.as_object_mut() {
+            object.insert("candidateComparison".to_owned(), comparison);
+        }
+    }
+    let coverage_for_routes = summarize_coverage(&review);
+    let (route_findings, _) = summarize_findings(&review, &coverage_for_routes, pinned);
+    let (accepted_views, _) = derive_accepted_views(request, compare_snapshot.as_ref());
+    let contact_pairs_for_scope: Vec<Value> = review["facts"]["gaps"]["pairs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let scoped_review = build_scoped_review(
+        &review,
+        request,
+        &route_findings,
+        &contact_pairs_for_scope,
+        &accepted_views,
+    );
+    if let Some(scoped) = &scoped_review {
+        if let Some(object) = review.as_object_mut() {
+            object.insert("scopedReview".to_owned(), scoped.clone());
+        }
+    }
+    let handoff = build_handoff_value(
+        request,
+        pinned,
+        compare_snapshot.as_ref(),
+        scoped_review.is_some(),
+    );
+    if let Some(object) = review.as_object_mut() {
+        object.insert("handoff".to_owned(), handoff);
+    }
 
-    let text = bounded_review_text(&review, pinned, preview_png.is_some());
+    let text = bounded_review_text(&review, pinned, preview_rendered);
     let mut result = CallToolResult::structured(review);
-    result.content = match preview_png {
-        Some(png) => vec![
-            ContentBlock::text(text),
-            ContentBlock::image(png, "image/png"),
-        ],
-        None => vec![ContentBlock::text(text)],
-    };
+    let mut content = vec![ContentBlock::text(text)];
+    if let Some(png) = preview_png {
+        content.push(ContentBlock::image(png, "image/png"));
+    }
+    for (_candidate_id, png) in candidate_images {
+        content.push(ContentBlock::image(png, "image/png"));
+    }
+    result.content = content;
     result.is_error = Some(false);
     Ok(result)
 }
@@ -11546,6 +12259,355 @@ mod tests {
         assert_eq!(summary["comparison"]["visibility"]["loss"], 16);
         let comparison = &structured(&result)["baselineComparison"];
         assert!(comparison["findings"].as_array().unwrap().len() >= 16);
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn composition_handoff_and_scoped_neighbor_review_carry_brief_and_route_findings() {
+        let transport = Arc::new(MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-floating.json",
+            "review-model-spatial-cap-floating.json",
+            0.0,
+            0.05,
+        )));
+        let (result, transport) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "protectedIds": ["part-cap", "part-post"],
+                "acceptedViews": ["front", "side"],
+                "finishIntent": "Compare neutral bow alternatives; reserve matte titanium hull and graphite trim for surface.",
+                "reviewLimits": {
+                    "maxReviewRounds": 2,
+                    "maxRetriesPerFinding": 1,
+                    "maxFindings": 8
+                },
+                "affectedIds": ["part-post"]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let value = structured(&result);
+        let handoff = &value["handoff"];
+        assert_eq!(handoff["kind"], "review-handoff-summary");
+        assert_eq!(handoff["submittable"], false);
+        assert_eq!(handoff["specialistHandoffCompatible"], false);
+        assert_eq!(
+            handoff["requiredSpecialistHandoffFields"],
+            json!([
+                "version",
+                "fromRole",
+                "nextRole",
+                "baseline",
+                "changes",
+                "outstandingFindings"
+            ])
+        );
+        assert!(
+            serde_json::from_value::<crate::specialist::SpecialistHandoff>(handoff.clone())
+                .is_err(),
+            "review_model handoff summary must not parse as a strict specialist_handoff request"
+        );
+        assert_eq!(handoff["revision"], 7);
+        assert_eq!(handoff["readOnly"], true);
+        assert_eq!(handoff["protectedIds"], json!(["part-cap", "part-post"]));
+        assert_eq!(handoff["protectedIdsSource"], "request");
+        assert_eq!(handoff["acceptedViews"], json!(["front", "side"]));
+        assert_eq!(handoff["acceptedViewsSource"], "request");
+        assert!(handoff["finishIntent"]
+            .as_str()
+            .unwrap()
+            .contains("matte titanium hull"));
+        assert_eq!(handoff["reviewLimits"]["maxReviewRounds"], 2);
+        assert_eq!(handoff["reviewLimits"]["maxRetriesPerFinding"], 1);
+        assert_eq!(handoff["reviewLimits"]["maxFindings"], 8);
+        assert_eq!(handoff["reviewLimits"]["source"], "request");
+        assert_eq!(handoff["writesPerformed"], false);
+        assert_eq!(handoff["scopedReviewRequested"], true);
+
+        let scoped = &value["scopedReview"];
+        assert_eq!(scoped["kind"], "scoped-neighbor-review");
+        assert_eq!(scoped["trigger"], "structural-change");
+        assert_eq!(scoped["sameViewRecheck"], true);
+        assert_eq!(scoped["affectedIds"], json!(["part-post"]));
+        assert_eq!(scoped["neighborIds"], json!(["part-base", "part-cap"]));
+        assert_eq!(scoped["neighborsTruncated"], false);
+        assert_eq!(scoped["views"], json!(["front", "side"]));
+        assert_eq!(scoped["writesPerformed"], false);
+        let routes = scoped["route"].as_array().unwrap();
+        assert!(!routes.is_empty());
+        assert_eq!(routes[0]["ownerRole"], "geometry");
+        assert!(routes[0]["findingCodes"].as_array().unwrap().len() >= 1);
+        assert!(routes[0]["verification"]
+            .as_str()
+            .unwrap()
+            .contains("same accepted views"));
+
+        let summary: Value = serde_json::from_str(&text_blocks(&result)[0]).unwrap();
+        assert_eq!(summary["handoff"]["kind"], "review-handoff-summary");
+        assert_eq!(summary["handoff"]["submittable"], false);
+        assert_eq!(summary["handoff"]["protectedIds"], json!(["part-cap", "part-post"]));
+        assert_eq!(summary["handoff"]["acceptedViews"], json!(["front", "side"]));
+        assert_eq!(summary["handoff"]["reviewLimits"]["maxReviewRounds"], 2);
+        assert_eq!(summary["scopedReview"]["trigger"], "structural-change");
+        assert_eq!(summary["scopedReview"]["neighborIds"], json!(["part-base", "part-cap"]));
+        assert!(text_blocks(&result)[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn candidate_comparison_returns_read_only_images_handoff_and_bounded_summary() {
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        let mut first = fixture("render-preview-result.json");
+        first["previewDigest"] = json!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        // Real contact-sheet responses omit appearance.lighting; the helper
+        // probes each candidate through visiblePixelMasks with the same batch.
+        let lighting = json!({
+            "background": "transparent",
+            "ditheredLighting": true,
+            "antialias": false,
+            "outline": false,
+            "glow": false,
+            "grain": null,
+            "directionSpace": "world",
+            "ambient": null,
+            "directional": null,
+            "pointLights": []
+        });
+        let probe = json!({
+            "ok": true,
+            "revision": 7,
+            "width": 256,
+            "height": 256,
+            "png": "iVBORw0KGgo=",
+            "appearance": { "lighting": lighting }
+        });
+        let mut second = first.clone();
+        second["previewDigest"] = json!(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        );
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            first,
+            probe.clone(),
+            second,
+            probe,
+        ]));
+        let transport = Arc::new(transport);
+        let (result, transport) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "protectedIds": ["part-cap"],
+                "acceptedViews": ["front", "three-quarter"],
+                "finishIntent": "Neutral blockout only.",
+                "candidates": [
+                    {
+                        "id": "bow-a",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{
+                                "type": "add-part",
+                                "partId": "bow-a",
+                                "primitive": "box",
+                                "position": { "x": 0, "y": 1, "z": 0 }
+                            }]
+                        }
+                    },
+                    {
+                        "id": "bow-b",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{
+                                "type": "add-part",
+                                "partId": "bow-b",
+                                "primitive": "box",
+                                "position": { "x": 1, "y": 1, "z": 0 }
+                            }]
+                        }
+                    }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let value = structured(&result);
+        let comparison = &value["candidateComparison"];
+        assert_eq!(comparison["kind"], "render-preview-candidates");
+        assert_eq!(comparison["status"], "compared");
+        assert_eq!(comparison["framingMatched"], true);
+        assert_eq!(comparison["lightingConsistent"], true);
+        assert_eq!(comparison["lightingStatus"], "matched");
+        assert_eq!(comparison["candidates"][0]["lightingSource"], "visiblePixelMasks-probe");
+        assert_eq!(comparison["selection"]["chosenCandidateId"], Value::Null);
+        assert_eq!(comparison["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(comparison["candidates"][0]["id"], "bow-a");
+        assert_eq!(
+            comparison["candidates"][1]["previewDigest"],
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        );
+        assert_eq!(value["readOnly"], true);
+        assert_eq!(value["handoff"]["protectedIds"], json!(["part-cap"]));
+        assert_eq!(value["handoff"]["finishIntent"], "Neutral blockout only.");
+        assert!(value.get("baselineComparison").is_none());
+
+        // Text summary first, then two unlabeled candidate images in candidates[] order; no base64 in JSON.
+        assert_eq!(result.content.len(), 3);
+        assert!(matches!(result.content[0], ContentBlock::Text(_)));
+        assert!(matches!(result.content[1], ContentBlock::Image(_)));
+        assert!(matches!(result.content[2], ContentBlock::Image(_)));
+        let images = image_blocks(&result);
+        assert_eq!(images.len(), 2);
+        let texts = text_blocks(&result);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(&texts[0]).unwrap();
+        assert_eq!(summary["candidates"]["candidateCount"], 2);
+        assert_eq!(summary["candidates"]["framingMatched"], true);
+        assert_eq!(summary["candidates"]["lightingConsistent"], true);
+        assert_eq!(summary["candidates"]["chosenCandidateId"], Value::Null);
+        assert_eq!(summary["candidates"]["candidates"][0]["id"], "bow-a");
+        assert_eq!(value["preview"]["included"], true);
+        assert!(value["preview"].get("png").is_none());
+        let renders = transport.renders.lock().unwrap();
+        assert_eq!(renders.len(), 4);
+        assert_eq!(renders[0]["previewBatch"]["commands"][0]["partId"], "bow-a");
+        assert!(renders[0].get("visiblePixelMasks").is_none());
+        assert_eq!(renders[1]["previewBatch"]["commands"][0]["partId"], "bow-a");
+        assert_eq!(renders[1]["visiblePixelMasks"], true);
+        assert!(renders[1].get("views").is_none());
+        assert_eq!(renders[2]["previewBatch"]["commands"][0]["partId"], "bow-b");
+        assert!(renders[2].get("visiblePixelMasks").is_none());
+        assert_eq!(renders[3]["previewBatch"]["commands"][0]["partId"], "bow-b");
+        assert_eq!(renders[3]["visiblePixelMasks"], true);
+        assert!(renders[3].get("views").is_none());
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn composition_arguments_validate_bounds_paths_and_defaults() {
+        for (arguments, path) in [
+            (
+                json!({"baseRevision": 7, "protectedIds": []}),
+                "protectedIds",
+            ),
+            (
+                json!({"baseRevision": 7, "protectedIds": ["a", "a"]}),
+                "protectedIds",
+            ),
+            (
+                json!({"baseRevision": 7, "acceptedViews": [""]}),
+                "acceptedViews",
+            ),
+            (
+                json!({"baseRevision": 7, "finishIntent": "  "}),
+                "finishIntent",
+            ),
+            (
+                json!({"baseRevision": 7, "reviewLimits": {"maxReviewRounds": 9}}),
+                "reviewLimits",
+            ),
+            (
+                json!({"baseRevision": 7, "reviewLimits": {"maxRetriesPerFinding": 5}}),
+                "reviewLimits",
+            ),
+            (
+                json!({"baseRevision": 7, "reviewLimits": {"extra": 1}}),
+                "reviewLimits",
+            ),
+            (
+                json!({"baseRevision": 7, "reviewLimits": {}}),
+                "reviewLimits",
+            ),
+            (
+                json!({"baseRevision": 7, "affectedIds": []}),
+                "affectedIds",
+            ),
+            (
+                json!({"baseRevision": 7, "candidates": [{
+                    "id": "bow-a",
+                    "previewBatch": {
+                        "dslVersion": 1,
+                        "baseRevision": 7,
+                        "commands": [{
+                            "type": "fill-face",
+                            "faceId": "f",
+                            "color": [1, 2, 3, 4]
+                        }]
+                    }
+                }, {
+                    "id": "bow-b",
+                    "previewBatch": {
+                        "dslVersion": 1,
+                        "baseRevision": 7,
+                        "commands": [{
+                            "type": "add-part",
+                            "partId": "bow-b",
+                            "primitive": "box",
+                            "position": { "x": 0, "y": 0, "z": 0 }
+                        }]
+                    }
+                }]}),
+                "candidates",
+            ),
+        ] {
+            let transport = Arc::new(MockTransport::default());
+            let (rejected, transport) = run_review(transport, arguments).await;
+            assert_eq!(rejected.is_error, Some(true));
+            assert_eq!(structured(&rejected)["code"], "invalid-arguments");
+            assert_eq!(structured(&rejected)["details"]["path"], path);
+            assert!(transport.queries.lock().unwrap().is_empty());
+            assert!(transport.renders.lock().unwrap().is_empty());
+            assert_no_apply(&transport);
+        }
+
+        // Omitted composition fields use bounded defaults and derived views.
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_replies = Mutex::new(VecDeque::from(vec![visibility_reply(
+            7,
+            &[("part-cap", 10, 10, Some(1.0), false)],
+            &[],
+        )]));
+        let transport = Arc::new(transport);
+        let (result, transport) = run_review(
+            transport,
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [{
+                    "view": "front",
+                    "targetIds": ["part-cap"]
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let value = structured(&result);
+        assert_eq!(value["handoff"]["protectedIds"], json!([]));
+        assert_eq!(value["handoff"]["protectedIdsSource"], "none");
+        assert_eq!(value["handoff"]["acceptedViews"], json!(["front"]));
+        assert_eq!(value["handoff"]["acceptedViewsSource"], "visibilityChecks");
+        assert_eq!(value["handoff"]["reviewLimits"]["maxReviewRounds"], DEFAULT_MAX_REVIEW_ROUNDS);
+        assert_eq!(
+            value["handoff"]["reviewLimits"]["maxRetriesPerFinding"],
+            DEFAULT_MAX_RETRIES_PER_FINDING
+        );
+        assert_eq!(value["handoff"]["reviewLimits"]["maxFindings"], DEFAULT_MAX_REVIEW_FINDINGS);
+        assert_eq!(value["handoff"]["reviewLimits"]["source"], "defaults");
         assert_no_apply(&transport);
     }
 }

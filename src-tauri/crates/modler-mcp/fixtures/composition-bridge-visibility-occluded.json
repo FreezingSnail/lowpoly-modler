@@ -1,0 +1,22 @@
+{
+  "ok": true,
+  "revision": 7,
+  "width": 256,
+  "height": 256,
+  "png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIUlEQVR4XmP438DwnxLMQIlmkN5RA0bDYDQdQDLhwOcFAIAAfh8jLniJAAAAAElFTkSuQmCC",
+  "visiblePixels": {
+    "sampleWidth": 256,
+    "sampleHeight": 256,
+    "counts": { "part-bridge": 0 },
+    "silhouettes": { "part-bridge": 60 },
+    "visibility": {
+      "part-bridge": {
+        "visiblePixels": 0,
+        "silhouettePixels": 60,
+        "visibilityRatio": 0,
+        "approximate": false
+      }
+    },
+    "caveats": []
+  }
+}

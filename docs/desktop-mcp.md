@@ -428,6 +428,46 @@ counts and concrete next calls. Full drill-down evidence stays in
 `structuredContent`; whole low-ranked findings, focus rows and visibility rows
 are omitted (never sliced) when the text budget is tight, and isolation is
 reported as heuristic or unverified when coverage is partial.
+Composition/handoff fields (lowpoly-modler-4m0.15): optional `protectedIds`
+(1–16 distinct stored ids), `acceptedViews` (1–9 distinct view/camera ids),
+`finishIntent` (bounded text ≤512 bytes), `reviewLimits` (`maxReviewRounds`
+1–8, `maxRetriesPerFinding` 0–4, `maxFindings` 1–16; defaults 3/2/16; may
+only narrow existing mode C bounds) and `affectedIds` (1–12 distinct stored
+ids changed by a structural edit) are echoed in the bounded `handoff`
+summary (`structuredContent.handoff` and the bounded text `handoff` block).
+The summary is explicitly non-submittable (`kind: "review-handoff-summary"`,
+`submittable: false`, `specialistHandoffCompatible: false`) and lists the
+required `specialist_handoff` fields (`version`, `fromRole`, `nextRole`,
+`baseline`, `changes`, `outstandingFindings`); `specialist_handoff` rejects
+the summary as-is, so carry its protected IDs, accepted views, finish intent
+and review limits as inputs when authoring a strict handoff. Protected ids
+are declared brief intent, not independently verified. `candidates` accepts
+the same 2–3 additive neutral `{id, previewBatch}` entries as `render_preview`
+(pinned to `baseRevision`, additive geometry/group commands only, no paint,
+material, key, animation or destructive commands) and renders them through
+provisional `render_scene.previewBatch` under shared framing/lighting
+controls, returning unlabeled image content blocks in `candidates[]` order
+(MCP image blocks carry no label field) plus `candidateComparison`/summary
+`candidates` metadata: per-candidate `previewDigest`, framing/lighting inputs
+and `lightingSource`, `status` (`compared`, `framing-changed`,
+`lighting-mismatch`, `lighting-unmeasured`), `framingMatched`,
+`cellFramingMatched`, `lightingConsistent`, `lightingMeasured`,
+`lightingStatus` and `chosenCandidateId: null`. Because native contact-sheet
+responses omit `appearance.lighting` and reject `visiblePixelMasks` with
+`views`, each candidate sheet without lighting is followed by a real
+single-view `visiblePixelMasks: true` probe of the same candidate
+`previewBatch`; measured probe lighting is compared, mismatches are reported
+as confounders, and unavailable lighting stays `lighting-unmeasured`. No
+candidate is preferred; commit only the chosen candidate's exact batch and
+`previewDigest`. Framing drift, lighting mismatches, missing evidence and
+stored-matrix/candidate incompatibility are explicit caveats; `storedCamera`
+(baseline comparison) is incompatible with `previewBatch` and remains the
+post-edit fixed-matrix path. When `affectedIds`
+is supplied or structural comparison findings are present, `scopedReview`
+lists affected ids, direct contact-graph `neighborIds` (≤16, truncation
+flagged), accepted views and findings routed to owning roles (`geometry`,
+`surface` or `animation`) with `sameViewRecheck: true` within the carried
+review limits; the tool never edits, repairs or changes approvals.
 Pass `includePreview:true` (and optional `views`) to add one same-revision
 `render_preview` contact sheet after the text block. `apply_edits` remains the advanced fallback
 for every canonical command or finer control the wrappers do not cover.
@@ -442,10 +482,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 375,832 | baseline |
-| compact | 57,435 | −318,397 bytes (−84.72%) |
+| full | 377,259 | baseline |
+| compact | 60,257 | −317,002 bytes (−84.03%) |
 
-The compact catalog artifact itself is 104,617 bytes vs 558,472 bytes for the
+The compact catalog artifact itself is 109,181 bytes vs 560,739 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal

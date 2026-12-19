@@ -2865,6 +2865,109 @@ fn compact_profile_serves_render_preview_image_and_metadata() {
 }
 
 #[test]
+fn compact_render_preview_candidate_lighting_probe_reports_compared_mismatch_and_unmeasured_over_stdio() {
+    let candidate_arguments = json!({
+        "baseRevision": 7,
+        "views": ["front", "side"],
+        "columns": 2,
+        "width": 64,
+        "height": 32,
+        "targetPartIds": ["part-hull"],
+        "padding": 0.1,
+        "candidates": [
+            {
+                "id": "bow-a",
+                "previewBatch": {
+                    "dslVersion": 1,
+                    "baseRevision": 7,
+                    "commands": [{
+                        "type": "add-part",
+                        "partId": "bow-a",
+                        "primitive": "box",
+                        "parentGroupId": "group-hull",
+                        "position": { "x": 0, "y": 0.6, "z": 0 },
+                        "scale": { "x": 1.4, "y": 0.2, "z": 0.3 }
+                    }]
+                }
+            },
+            {
+                "id": "bow-b",
+                "previewBatch": {
+                    "dslVersion": 1,
+                    "baseRevision": 7,
+                    "commands": [{
+                        "type": "add-part",
+                        "partId": "bow-b",
+                        "primitive": "box",
+                        "parentGroupId": "group-hull",
+                        "position": { "x": 0, "y": 0.6, "z": 0 },
+                        "scale": { "x": 0.9, "y": 0.2, "z": 0.3 }
+                    }]
+                }
+            }
+        ]
+    });
+    for (fixture_name, expected_status, expected_lighting_status, expected_consistent, expected_source) in [
+        (
+            "transport-composition-decision.json",
+            "compared",
+            "matched",
+            true,
+            "visiblePixelMasks-probe",
+        ),
+        (
+            "transport-composition-decision-mismatch.json",
+            "lighting-mismatch",
+            "mismatch",
+            false,
+            "visiblePixelMasks-probe",
+        ),
+        (
+            "transport-composition-decision-unmeasured.json",
+            "lighting-unmeasured",
+            "unmeasured",
+            false,
+            "unmeasured",
+        ),
+    ] {
+        let mut client = McpClient::spawn_profile(
+            Some(fixture_name),
+            &["--profile", "compact"],
+            None,
+        );
+        client.initialize();
+        let rendered = client.call_tool("render_preview", candidate_arguments.clone());
+        assert_eq!(rendered["isError"], false, "{fixture_name}: {rendered}");
+        assert_eq!(rendered["content"].as_array().unwrap().len(), 3, "{fixture_name}");
+        assert_eq!(rendered["content"][0]["type"], "image", "{fixture_name}");
+        assert_eq!(rendered["content"][1]["type"], "image", "{fixture_name}");
+        assert_eq!(rendered["content"][2]["type"], "text", "{fixture_name}");
+        // MCP image content blocks carry no label field; order identifies each
+        // candidate and the caveat states this explicitly.
+        assert!(rendered["content"][0].get("label").is_none(), "{fixture_name}");
+        let metadata = &rendered["structuredContent"];
+        assert_eq!(metadata["status"], expected_status, "{fixture_name}");
+        assert_eq!(metadata["lightingStatus"], expected_lighting_status, "{fixture_name}");
+        assert_eq!(metadata["lightingConsistent"], expected_consistent, "{fixture_name}");
+        assert_eq!(
+            metadata["candidates"][0]["lightingSource"],
+            expected_source,
+            "{fixture_name}"
+        );
+        assert!(
+            metadata["caveats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|caveat| caveat.as_str().unwrap().contains("unlabeled")),
+            "{fixture_name}"
+        );
+        assert_eq!(rendered["content"][2]["text"], compact(metadata), "{fixture_name}");
+        client.finish();
+    }
+}
+
+#[test]
 fn both_profiles_serve_fixture_transport_calls_over_stdio() {
     let batches = [all_four_command_batch()];
     for args in [vec!["--profile", "full"], vec!["--profile", "compact"]] {
@@ -4461,12 +4564,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 26_662);
-    assert_eq!(tools_bytes["blockout"], 43_153);
-    assert_eq!(tools_bytes["geometry"], 53_860);
-    assert_eq!(tools_bytes["surface"], 36_607);
-    assert_eq!(tools_bytes["animation"], 28_635);
-    assert_eq!(tools_bytes["reviewer"], 24_915);
+    assert_eq!(tools_bytes["director"], 29_484);
+    assert_eq!(tools_bytes["blockout"], 45_975);
+    assert_eq!(tools_bytes["geometry"], 56_682);
+    assert_eq!(tools_bytes["surface"], 39_429);
+    assert_eq!(tools_bytes["animation"], 31_457);
+    assert_eq!(tools_bytes["reviewer"], 27_737);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -7371,7 +7474,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 66_747);
+    assert_eq!(initial_list_bytes, 69_569);
     assert_eq!(initial_brief_line_bytes, 24_004);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 10_560);

@@ -1,0 +1,181 @@
+{
+  "ok": true,
+  "revision": 7,
+  "width": 64,
+  "height": 32,
+  "png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAXElEQVR4Xu3XsREAIAzDwCxJzwjs38Axh75ggJCcZc3a55bflIf/s/sAFyADhCAKlHMABcrb1wMUIU1QFUYBFOACXIALlHMABcrb5wJcgAtwARRAAS7ABbhAOQceBqYhABegxmMAAAAASUVORK5CYII=",
+  "framing": {
+    "projection": "perspective",
+    "center": [
+      0,
+      0,
+      0
+    ],
+    "position": [
+      0,
+      0,
+      2.909102298842629
+    ],
+    "distance": 2.909102298842629,
+    "near": 0.05818204597685259,
+    "far": 5.377263597842213,
+    "radius": 1.2049896265113655,
+    "rawRadius": 1.0954451150103321,
+    "yawDegrees": 0,
+    "tiltDegrees": 0,
+    "padding": 0.1,
+    "zoom": 1,
+    "fovDegrees": 45,
+    "aspect": 2
+  },
+  "rasterProjection": "orthographic",
+  "renderHeadingDegrees": 0,
+  "viewMatrix": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    -2.4,
+    1
+  ],
+  "projectionMatrix": [
+    0.8806818181818181,
+    0,
+    0,
+    0,
+    0,
+    1.7613636363636362,
+    0,
+    0,
+    0,
+    0,
+    -0.4175365344467641,
+    0,
+    0,
+    0,
+    -1.0041753653444676,
+    1
+  ],
+  "ditheredLighting": true,
+  "antialias": false,
+  "outline": false,
+  "glow": {
+    "requested": false,
+    "applied": false
+  },
+  "rasterPivot": {
+    "x": 0,
+    "y": -0.2,
+    "z": 0
+  },
+  "rasterAngleDegrees": 0,
+  "visiblePixels": {
+    "sampleWidth": 64,
+    "sampleHeight": 32,
+    "counts": {},
+    "silhouettes": {},
+    "visibility": {},
+    "caveats": [],
+    "masks": {
+      "encoding": "bits-base64",
+      "scene": "AB//////+AAAH//////4AAAf//////gAAB//////+AAAH//////4AAAf//////gAAB//////+AAAH//////4AAAf//////gAAB//////+AAP////////8A/////////wD/////////AP////////8A/////////wD/////////AP////////8A/////////wD/////////AP////////8A/////////wD/////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      "visible": {},
+      "silhouette": {}
+    }
+  },
+  "appearance": {
+    "lighting": {
+      "background": "transparent",
+      "ditheredLighting": true,
+      "antialias": false,
+      "outline": false,
+      "glow": false,
+      "grain": null,
+      "directionSpace": "world",
+      "ambient": null,
+      "directional": null,
+      "pointLights": []
+    },
+    "scene": {
+      "visiblePixels": 1092,
+      "meanRgb": [
+        85,
+        96,
+        112
+      ]
+    },
+    "targets": {},
+    "caveats": [
+      "meanRgb is a fixed-view average over visible pixels; it can be confounded by lighting, shading, alpha and coverage changes"
+    ]
+  },
+  "baselineMetrics": {
+    "scope": {
+      "targetIds": [],
+      "counts": {
+        "partCount": 0,
+        "groupCount": 0,
+        "faceCount": 0,
+        "paintableFaceCount": 0,
+        "clipCount": 0,
+        "materialCount": 0,
+        "vertexCount": 0,
+        "triangleCount": 0,
+        "mappedFaceCount": 0,
+        "normalMappedFaceCount": 0
+      },
+      "surface": {
+        "unit": "square-meters",
+        "measuredArea": 0,
+        "mappedArea": 0,
+        "mappedAreaFraction": null,
+        "normalMappedArea": 0,
+        "normalMappedAreaFraction": null,
+        "faceCount": 0,
+        "mappedFaceCount": 0,
+        "paintableFaceCount": 0,
+        "normalMappedFaceCount": 0,
+        "unmeasuredReason": "no-targets"
+      }
+    },
+    "targets": {},
+    "scene": {
+      "counts": {
+        "partCount": 6,
+        "groupCount": 1,
+        "faceCount": 36,
+        "paintableFaceCount": 0,
+        "clipCount": 0,
+        "materialCount": 0,
+        "vertexCount": 48,
+        "triangleCount": 72,
+        "mappedFaceCount": 0,
+        "normalMappedFaceCount": 0
+      },
+      "surface": {
+        "unit": "square-meters",
+        "measuredArea": 11.28,
+        "mappedArea": 0,
+        "mappedAreaFraction": 0,
+        "normalMappedArea": 0,
+        "normalMappedAreaFraction": 0,
+        "faceCount": 36,
+        "mappedFaceCount": 0,
+        "paintableFaceCount": 0,
+        "normalMappedFaceCount": 0,
+        "unmeasuredReason": null
+      }
+    }
+  },
+  "previewDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

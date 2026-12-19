@@ -2856,6 +2856,33 @@
             },
             "minItems": 1,
             "description": "Physical isolate node ids (parts or groups); implies cameraMode physical."
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 3,
+            "description": "Optional 2-3 additive neutral alternatives compared read-only through previewBatch at shared framing and lighting; returns unlabeled image blocks in candidates[] order plus comparison status.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "previewBatch"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                  "description": "Distinct candidate id; image blocks are unlabeled and ordered by candidates[]."
+                },
+                "previewBatch": {
+                  "type": "object",
+                  "description": "Edit batch pinned to baseRevision with 1-64 additive neutral geometry/group commands only (no paint, material, key, animation or destructive commands)."
+                }
+              }
+            }
           }
         },
         "examples": [
@@ -3098,6 +3125,92 @@
                 }
               }
             }
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 3,
+            "description": "Optional 2-3 additive neutral alternatives compared read-only through previewBatch under shared framing/lighting; returns unlabeled image blocks in candidates[] order plus comparison metadata.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "previewBatch"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                  "description": "Distinct candidate id; image blocks are unlabeled and ordered by candidates[]."
+                },
+                "previewBatch": {
+                  "type": "object",
+                  "description": "Edit batch pinned to baseRevision with 1-64 additive neutral geometry/group commands only (no paint, material, key, animation or destructive commands)."
+                }
+              }
+            }
+          },
+          "protectedIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "description": "1-16 distinct stored part/group ids carried as declared brief intent into handoff (not independently verified)."
+          },
+          "acceptedViews": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 9,
+            "description": "1-9 distinct brief view ids, view presets or saved camera ids carried into handoff; omitted derives from views/visibilityChecks/baseline."
+          },
+          "finishIntent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Bounded brief finish intent text carried into handoff; reserved surface work stays data."
+          },
+          "reviewLimits": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "description": "Optional review loop limits; may only narrow mode C bounds. Defaults maxReviewRounds 3, maxRetriesPerFinding 2, maxFindings 16.",
+            "properties": {
+              "maxReviewRounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              },
+              "maxRetriesPerFinding": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4
+              },
+              "maxFindings": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16
+              }
+            }
+          },
+          "affectedIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 12,
+            "description": "1-12 distinct stored ids changed by a structural edit; scopes neighbor review and finding routing within carried limits."
           }
         },
         "examples": [

@@ -10,7 +10,16 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { createProject, validateProjectDocument } from '../editor/document'
+import {
+  createGroup,
+  createIdentityTransform,
+  createPart,
+  createProject,
+  validateProjectDocument,
+  type PartRecord,
+  type Vec3,
+} from '../editor/document'
+import { createBoxMesh } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import type { SpatialInspectionResult } from './editDsl'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
@@ -22,6 +31,9 @@ import evidenceFinal from '../../src-tauri/crates/modler-mcp/fixtures/specialist
 import verdictRevise from '../../src-tauri/crates/modler-mcp/fixtures/specialist-mode-c-review-verdict-revise.json'
 import verdictPass from '../../src-tauri/crates/modler-mcp/fixtures/specialist-mode-c-review-verdict-pass.json'
 import orchestrationFixture from '../../src-tauri/crates/modler-mcp/fixtures/specialist-mode-c-orchestration.json'
+import compositionFixture from '../../src-tauri/crates/modler-mcp/fixtures/specialist-mode-c-composition-decision.json'
+import reviewEvidenceIncomplete from '../../src-tauri/crates/modler-mcp/fixtures/specialist-review-evidence-incomplete.json'
+import reviewerConfig from '../../src-tauri/crates/modler-mcp/fixtures/specialist-config-kiosk-reviewer.json'
 import fallbackFixture from '../../src-tauri/crates/modler-mcp/fixtures/specialist-mode-c-delegation-unsupported.json'
 import benchmarkModeCFixture from '../../scripts/benchmark/specialist-benchmark-mode-c-fixture.json'
 import benchmarkModeCReport from '../../scripts/benchmark/specialist-benchmark-mode-c-sample-report.json'
@@ -76,6 +88,60 @@ function batchAt(fixture: FixtureBatch, baseRevision: number) {
 
 function spatial(api: LiveEditorApi, nodeId: string): SpatialInspectionResult {
   return api.inspectDetails({ kind: 'spatial', nodeId }) as SpatialInspectionResult
+}
+
+function fixtureBox(
+  id: string,
+  position: Vec3,
+  scale: Vec3,
+  parentGroupId?: string,
+): PartRecord {
+  return createPart({
+    id,
+    name: id,
+    mesh: createBoxMesh({ idPrefix: id }),
+    ...(parentGroupId === undefined ? {} : { parentGroupId }),
+    transform: {
+      ...createIdentityTransform(),
+      position,
+      scale,
+    },
+  })
+}
+
+function compositionDocument(): ReturnType<typeof createProject> {
+  return createProject({
+    id: 'project-composition-demo',
+    name: 'Composition demo',
+    groups: [createGroup({ id: 'group-hull', name: 'Hull' })],
+    cameras: [
+      {
+        id: 'square-camera',
+        name: 'Square',
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        projection: 'orthographic',
+        orthoHeight: 4,
+      },
+      {
+        id: 'side-camera',
+        name: 'Side',
+        position: { x: 10, y: 0, z: 0 },
+        target: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        projection: 'orthographic',
+        orthoHeight: 4,
+      },
+    ],
+    parts: [
+      fixtureBox('part-hull', { x: 0, y: 0, z: 0 }, { x: 2, y: 0.4, z: 0.8 }, 'group-hull'),
+      fixtureBox('part-bridge', { x: 0, y: 0.3, z: 0 }, { x: 1.2, y: 0.2, z: 0.4 }),
+      fixtureBox('part-bridge-cover', { x: 0, y: 0.3, z: 2 }, { x: 1.5, y: 0.8, z: 0.1 }),
+      fixtureBox('part-rail-left', { x: -0.7, y: 0.45, z: 0 }, { x: 0.1, y: 0.1, z: 0.4 }),
+      fixtureBox('part-rail-right', { x: 0.7, y: 0.45, z: 0 }, { x: 0.1, y: 0.1, z: 0.4 }),
+    ],
+  })
 }
 
 beforeAll(() => {
@@ -214,6 +280,117 @@ describe('mode C isolated specialist orchestration fixture', () => {
     })
   })
 
+  it('carries protected IDs, accepted views, finish intent and review limits into composition handoff', () => {
+    expect(compositionFixture.kind).toBe('mode-c-composition-decision-fixture')
+    expect(compositionFixture.brief.protectedIds).toEqual([
+      'group-hull',
+      'part-rail-left',
+      'part-rail-right',
+      'part-bridge',
+    ])
+    expect(compositionFixture.brief.acceptedViews).toEqual(['front', 'side'])
+    expect(compositionFixture.brief.finishIntent).toContain('reserve matte titanium hull')
+    expect(compositionFixture.brief.reviewLimits).toEqual({
+      maxReviewRounds: 3,
+      maxRetriesPerFinding: 2,
+      maxFindings: 16,
+    })
+    expect(compositionFixture.candidates.map((candidate) => candidate.id)).toEqual([
+      'bow-a',
+      'bow-b',
+    ])
+    expect(compositionFixture.candidates.every((candidate) => candidate.status === 'compared')).toBe(true)
+    expect(compositionFixture.candidates.every((candidate) => candidate.framingMatched)).toBe(true)
+    expect(compositionFixture.candidates.every((candidate) => candidate.lightingConsistent)).toBe(true)
+    const chosen = compositionFixture.candidates.filter((candidate) => candidate.chosen)
+    const committed = compositionFixture.candidates.filter((candidate) => candidate.committed)
+    expect(chosen.map((candidate) => candidate.id)).toEqual(['bow-b'])
+    expect(committed.map((candidate) => candidate.id)).toEqual(['bow-b'])
+    expect(committed[0].previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(compositionFixture.decision).toMatchObject({
+      chosenCandidateId: 'bow-b',
+      acceptedViews: compositionFixture.brief.acceptedViews,
+      protectedIds: compositionFixture.brief.protectedIds,
+      finishIntent: compositionFixture.brief.finishIntent,
+      reviewLimits: compositionFixture.brief.reviewLimits,
+      writeOwnerRole: 'geometry',
+    })
+    expect(compositionFixture.writerOwnership).toMatchObject({
+      singleWriterEnforced: true,
+      parallelReadersAllowed: true,
+      writerRole: 'geometry',
+      reviewerWrites: 0,
+      chosenCandidateCommits: ['bow-b'],
+      unchosenCandidateCommits: [],
+    })
+    expect(compositionFixture.handoff.changes).toHaveLength(1)
+    expect(compositionFixture.handoff.changes[0].summary).toContain('Committed only chosen bow-b')
+    expect(compositionFixture.handoff.changes[0].summary).toContain('bow-a was never applied')
+    expect(compositionFixture.handoff.outstandingFindings[0]).toMatchObject({
+      code: 'bridge-occluded',
+      severity: 'blocking',
+      subjectId: 'part-bridge',
+    })
+  })
+
+  it('routes the obscured bridge to geometry and rechecks the same accepted views', () => {
+    expect(compositionFixture.reviewLoop).toHaveLength(2)
+    const [first, second] = compositionFixture.reviewLoop
+    expect(first.outcome).toBe('revision-required')
+    expect(first.evidenceComplete).toBe(true)
+    expect(first.views).toEqual(second.views)
+    expect(first.views.map((view) => view.id)).toEqual(['front', 'side'])
+    expect(first.findings[0]).toMatchObject({
+      code: 'bridge-occluded',
+      severity: 'blocking',
+      basis: 'measured',
+      suggestedOwnerRole: 'geometry',
+      camera: { view: 'front' },
+    })
+    expect(first.findings[0].affectedIds).toEqual(['part-bridge', 'part-bridge-cover'])
+    expect(first.findings[0].verificationCriterion).toContain('same front and side views')
+    expect(first.routedToRole).toBe('geometry')
+    expect(second.outcome).toBe('pass')
+    expect(second.evidenceComplete).toBe(true)
+    expect(second.findings).toEqual([])
+    expect(second.views).toEqual(first.views)
+    expect(compositionFixture.incompleteEvidence).toMatchObject({
+      evidenceComplete: false,
+      outcome: 'incomplete',
+      acceptedAsPass: false,
+      reasons: ['missing image: side'],
+    })
+    expect(compositionFixture.incompleteEvidence.routing).toMatchObject({
+      action: 'request-evidence',
+      ownerRole: 'director',
+      requiresRecheck: true,
+    })
+    // Existing incomplete evidence fixture stays partial and never claims success.
+    expect(reviewEvidenceIncomplete.coverage.status).toBe('partial')
+    expect(reviewEvidenceIncomplete.views.some((view) => view.coverage === 'unavailable')).toBe(true)
+  })
+
+  it('keeps the reviewer read-only and excludes write, save and export privileges', () => {
+    expect(compositionFixture.reviewerRestrictions).toMatchObject({
+      role: 'reviewer',
+      readOnly: true,
+      authoring: false,
+      exportAuthorized: false,
+      writeLeaseAcquired: false,
+      allowedCommands: [],
+    })
+    expect(compositionFixture.reviewerRestrictions.allowedTools).not.toContain('apply_edits')
+    expect(compositionFixture.reviewerRestrictions.deniedOperations).toEqual([
+      'apply_edits',
+      'save_project',
+      'export_scene',
+    ])
+    expect(reviewerConfig.role).toBe('reviewer')
+    expect(reviewerConfig.brief.protectedLandmarks.map((landmark) => landmark.id)).toContain('window')
+    expect(reviewerConfig.brief.approvedCheckpoints).toHaveLength(1)
+    expect(JSON.stringify(reviewerConfig)).not.toContain('credentials')
+  })
+
   it('runs the native kiosk sequence sequentially while preserving the approved window views and painted faces', async () => {
     const session = new EditorSession(
       createProject({
@@ -331,5 +508,252 @@ describe('mode C isolated specialist orchestration fixture', () => {
     expect(session.undo()).toBe(true)
     expect(session.document.parts.some((part) => part.id === 'crown-shoulder')).toBe(false)
     expect(session.document.parts.some((part) => part.id === 'part-window')).toBe(true)
+  })
+
+  it('compares two bow alternatives from square and side views and commits only the chosen batch', async () => {
+    const session = new EditorSession(compositionDocument())
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: {
+        rendererFactory: () => new FrameRenderer() as unknown as THREE.WebGLRenderer,
+      },
+    })
+    const batch = (partId: string, scaleX: number) => ({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'add-part',
+        partId,
+        primitive: 'box',
+        parentGroupId: 'group-hull',
+        position: { x: 0, y: 0.6, z: 0 },
+        scale: { x: scaleX, y: 0.2, z: 0.3 },
+      }],
+    })
+    const shared = {
+      baseRevision: 0,
+      width: 64,
+      height: 32,
+      views: [{ view: 'front' }, { view: 'left' }],
+      columns: 2,
+      targetPartIds: ['part-hull'],
+      padding: 0.1,
+    }
+    const bowA = batch('bow-a', 1.4)
+    const bowB = batch('bow-b', 0.9)
+    const previewA = await api.renderScene({ ...shared, previewBatch: bowA })
+    const previewB = await api.renderScene({ ...shared, previewBatch: bowB })
+    expect(previewA.ok, JSON.stringify(previewA)).toBe(true)
+    expect(previewB.ok, JSON.stringify(previewB)).toBe(true)
+    if (!previewA.ok || !previewB.ok) throw new Error('bow previews failed')
+    expect(previewA.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(previewB.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(previewA.previewDigest).not.toBe(previewB.previewDigest)
+    expect(previewB.cells!.map((cell) => cell.view)).toEqual(['front', 'left'])
+    expect(previewB.cells!.map((cell) => cell.framing.center)).toEqual(
+      previewA.cells!.map((cell) => cell.framing.center),
+    )
+    expect(previewB.cells!.map((cell) => cell.framing.distance)).toEqual(
+      previewA.cells!.map((cell) => cell.framing.distance),
+    )
+    // Both candidate sheets are read-only: neither batch was applied.
+    expect(session.revision).toBe(0)
+    expect(session.document.parts.some((part) => part.id === 'bow-a')).toBe(false)
+    expect(session.document.parts.some((part) => part.id === 'bow-b')).toBe(false)
+
+    // Commit only the chosen bow-b candidate with its exact previewDigest.
+    const committed = api.execute({ ...bowB, previewDigest: previewB.previewDigest })
+    expect(committed.ok, JSON.stringify(committed)).toBe(true)
+    if (!committed.ok) throw new Error('chosen bow commit failed')
+    expect(session.revision).toBe(1)
+    expect(session.document.parts.some((part) => part.id === 'bow-b')).toBe(true)
+    expect(session.document.parts.some((part) => part.id === 'bow-a')).toBe(false)
+    expect(session.undo()).toBe(true)
+    expect(session.document.parts.some((part) => part.id === 'bow-b')).toBe(false)
+  })
+
+  it('measures real native candidate lighting through visiblePixelMasks probes and reports mismatch/unmeasured honestly', async () => {
+    const session = new EditorSession(compositionDocument())
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: {
+        rendererFactory: () => new FrameRenderer() as unknown as THREE.WebGLRenderer,
+      },
+    })
+    const batch = (partId: string, scaleX: number) => ({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'add-part',
+        partId,
+        primitive: 'box',
+        parentGroupId: 'group-hull',
+        position: { x: 0, y: 0.6, z: 0 },
+        scale: { x: scaleX, y: 0.2, z: 0.3 },
+      }],
+    })
+    const shared = {
+      baseRevision: 0,
+      width: 64,
+      height: 32,
+      views: [{ view: 'front' }, { view: 'left' }],
+      columns: 2,
+      targetPartIds: ['part-hull'],
+      padding: 0.1,
+    }
+    const probeBase = {
+      baseRevision: 0,
+      width: 64,
+      height: 32,
+      view: 'front',
+      targetPartIds: ['part-hull'],
+      padding: 0.1,
+    }
+    const bowA = batch('bow-a', 1.4)
+    const bowB = batch('bow-b', 0.9)
+    const sheetA = await api.renderScene({ ...shared, previewBatch: bowA })
+    const sheetB = await api.renderScene({ ...shared, previewBatch: bowB })
+    expect(sheetA.ok, JSON.stringify(sheetA)).toBe(true)
+    expect(sheetB.ok, JSON.stringify(sheetB)).toBe(true)
+    if (!sheetA.ok || !sheetB.ok) throw new Error('candidate sheets failed')
+    // Real native contact sheets omit appearance.lighting; lighting cannot be
+    // verified from the sheet response alone.
+    expect(sheetA.appearance).toBeUndefined()
+    expect(sheetB.appearance).toBeUndefined()
+
+    // Single-view visiblePixelMasks probes of the actual candidate batches
+    // return real native lighting and visibility inputs for comparison.
+    const probeA = await api.renderScene({
+      ...probeBase,
+      previewBatch: bowA,
+      visiblePixelMasks: true,
+    })
+    const probeB = await api.renderScene({
+      ...probeBase,
+      previewBatch: bowB,
+      visiblePixelMasks: true,
+    })
+    expect(probeA.ok, JSON.stringify(probeA)).toBe(true)
+    expect(probeB.ok, JSON.stringify(probeB)).toBe(true)
+    if (!probeA.ok || !probeB.ok) throw new Error('candidate lighting probes failed')
+    expect(probeA.appearance?.lighting).toBeDefined()
+    expect(probeB.appearance?.lighting).toEqual(probeA.appearance?.lighting)
+    expect(probeA.visiblePixels?.masks?.scene).toBeDefined()
+    expect(probeA.visiblePixels?.masks?.scene.length).toBeGreaterThan(0)
+    expect(probeA.renderHeadingDegrees).toBe(0)
+
+    // Changing a real lighting input is measured as a lighting mismatch.
+    const relit = await api.renderScene({
+      ...probeBase,
+      previewBatch: bowB,
+      visiblePixelMasks: true,
+      background: [12, 24, 36],
+    })
+    expect(relit.ok, JSON.stringify(relit)).toBe(true)
+    if (!relit.ok) throw new Error('relit probe failed')
+    expect(relit.appearance?.lighting.background).toEqual([12, 24, 36])
+    expect(relit.appearance?.lighting).not.toEqual(probeA.appearance?.lighting)
+
+    // Without visiblePixelMasks the native response has no appearance: the
+    // honest state is unmeasured, never assumed identical.
+    const noMasks = await api.renderScene({
+      ...probeBase,
+      previewBatch: bowB,
+      visiblePixelMasks: false,
+    })
+    expect(noMasks.ok, JSON.stringify(noMasks)).toBe(true)
+    if (!noMasks.ok) throw new Error('no-mask probe failed')
+    expect(noMasks.appearance).toBeUndefined()
+
+    // Probes are read-only: neither candidate batch was applied.
+    expect(session.revision).toBe(0)
+    expect(session.document.parts.some((part) => part.id === 'bow-a')).toBe(false)
+    expect(session.document.parts.some((part) => part.id === 'bow-b')).toBe(false)
+  })
+
+  it('rechecks a deliberately obscured bridge from the same square and side views after correction', async () => {
+    const session = new EditorSession(compositionDocument())
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: {
+        rendererFactory: () => new FrameRenderer() as unknown as THREE.WebGLRenderer,
+      },
+    })
+    const frontRequest = {
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      cameraId: 'square-camera',
+      visiblePixelTargets: ['part-bridge'],
+    }
+    const hidden = await api.renderScene(frontRequest)
+    expect(hidden.ok, JSON.stringify(hidden)).toBe(true)
+    if (!hidden.ok) throw new Error('hidden bridge render failed')
+    expect(hidden.visiblePixels!.visibility['part-bridge'].visiblePixels).toBe(0)
+    expect(hidden.visiblePixels!.visibility['part-bridge'].silhouettePixels).toBeGreaterThan(0)
+    expect(hidden.visiblePixels!.visibility['part-bridge'].visibilityRatio).toBe(0)
+    const sideHidden = await api.renderScene({
+      ...frontRequest,
+      cameraId: 'side-camera',
+    })
+    expect(sideHidden.ok).toBe(true)
+    if (!sideHidden.ok) throw new Error('side bridge render failed')
+    expect(sideHidden.visiblePixels!.visibility['part-bridge'].visiblePixels).toBeGreaterThan(0)
+
+    const storedCamera = {
+      viewMatrix: [...hidden.viewMatrix],
+      projectionMatrix: [...hidden.projectionMatrix],
+      pivot: hidden.rasterPivot
+        ? { ...hidden.rasterPivot }
+        : { x: 0, y: 0, z: 0 },
+      angleDegrees: hidden.rasterAngleDegrees ?? 0,
+      renderHeadingDegrees: hidden.renderHeadingDegrees,
+      rasterProjection: hidden.rasterProjection,
+      framing: hidden.framing as unknown as Record<string, unknown>,
+      cameraId: 'square-camera',
+      expectedFixedCamera: hidden.fixedCamera as unknown as Record<string, unknown>,
+      tolerateMissingTargets: true,
+    }
+    const moved = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      label: 'Clear bridge cover after scoped review',
+      commands: [{
+        type: 'transform-part',
+        partId: 'part-bridge-cover',
+        position: { x: 0, y: 3, z: 2 },
+      }],
+    })
+    expect(moved.ok, JSON.stringify(moved)).toBe(true)
+    if (!moved.ok) throw new Error('bridge correction failed')
+    const restored = await api.renderScene({
+      baseRevision: 1,
+      width: 64,
+      height: 64,
+      visiblePixelTargets: ['part-bridge'],
+      storedCamera,
+    })
+    expect(restored.ok, JSON.stringify(restored)).toBe(true)
+    if (!restored.ok) throw new Error('bridge recheck failed')
+    expect(restored.viewMatrix).toEqual(hidden.viewMatrix)
+    expect(restored.projectionMatrix).toEqual(hidden.projectionMatrix)
+    expect(restored.visiblePixels!.visibility['part-bridge'].visiblePixels).toBeGreaterThan(0)
+    expect(restored.visiblePixels!.visibility['part-bridge'].visibilityRatio).toBeGreaterThan(0)
+    const sideRestored = await api.renderScene({
+      baseRevision: 1,
+      width: 64,
+      height: 64,
+      cameraId: 'side-camera',
+      visiblePixelTargets: ['part-bridge'],
+    })
+    expect(sideRestored.ok).toBe(true)
+    if (!sideRestored.ok) throw new Error('side bridge recheck failed')
+    expect(sideRestored.visiblePixels!.visibility['part-bridge'].visiblePixels).toBeGreaterThan(0)
+    expect(session.undo()).toBe(true)
+    expect(session.document.parts.find((part) => part.id === 'part-bridge-cover')!.position).toEqual({
+      x: 0,
+      y: 0.3,
+      z: 2,
+    })
   })
 })

@@ -1066,6 +1066,48 @@ function renderSceneSchema() {
   }
 }
 
+function candidateListSchema(description) {
+  return {
+    type: 'array',
+    minItems: 2,
+    maxItems: 3,
+    description,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id', 'previewBatch'],
+      properties: {
+        id: string({
+          maxLength: 120,
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$',
+          description:
+            'Distinct candidate id; image blocks are unlabeled and ordered by candidates[].',
+        }),
+        previewBatch: {
+          type: 'object',
+          description:
+            'Edit batch pinned to baseRevision with 1-64 additive neutral geometry/group commands only (no paint, material, key, animation or destructive commands).',
+        },
+      },
+    },
+  }
+}
+
+function reviewLimitsSchema() {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    minProperties: 1,
+    description:
+      'Optional review loop limits; may only narrow mode C bounds. Defaults maxReviewRounds 3, maxRetriesPerFinding 2, maxFindings 16.',
+    properties: {
+      maxReviewRounds: int({ minimum: 1, maximum: 8 }),
+      maxRetriesPerFinding: int({ minimum: 0, maximum: 4 }),
+      maxFindings: int({ minimum: 1, maximum: 16 }),
+    },
+  }
+}
+
 function renderPreviewSchema() {
   return {
     type: 'object',
@@ -1125,6 +1167,9 @@ function renderPreviewSchema() {
         description:
           'Physical isolate node ids (parts or groups); implies cameraMode physical.',
       }),
+      candidates: candidateListSchema(
+        'Optional 2-3 additive neutral alternatives compared read-only through previewBatch at shared framing and lighting; returns unlabeled image blocks in candidates[] order plus comparison status.',
+      ),
     },
     examples: [{ baseRevision: 7 }],
   }
@@ -1453,6 +1498,33 @@ function reviewModelSchema() {
           },
         },
       },
+      candidates: candidateListSchema(
+        'Optional 2-3 additive neutral alternatives compared read-only through previewBatch under shared framing/lighting; returns unlabeled image blocks in candidates[] order plus comparison metadata.',
+      ),
+      protectedIds: stringList({
+        minItems: 1,
+        maxItems: 16,
+        description:
+          '1-16 distinct stored part/group ids carried as declared brief intent into handoff (not independently verified).',
+      }),
+      acceptedViews: stringList({
+        minItems: 1,
+        maxItems: 9,
+        description:
+          '1-9 distinct brief view ids, view presets or saved camera ids carried into handoff; omitted derives from views/visibilityChecks/baseline.',
+      }),
+      finishIntent: string({
+        maxLength: 512,
+        description:
+          'Bounded brief finish intent text carried into handoff; reserved surface work stays data.',
+      }),
+      reviewLimits: reviewLimitsSchema(),
+      affectedIds: stringList({
+        minItems: 1,
+        maxItems: 12,
+        description:
+          '1-12 distinct stored ids changed by a structural edit; scopes neighbor review and finding routing within carried limits.',
+      }),
     },
     examples: [{ baseRevision: 7 }],
   }

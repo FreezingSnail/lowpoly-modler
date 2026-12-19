@@ -356,8 +356,8 @@ role-filtered compact session separately keeps its filtered catalog and
 escalation attempts without permission or approval changes.
 
 Measured guided compact bytes (debug helper stdio UTF-8 JSON-RPC response line
-without trailing newline; unconfigured compact `tools/list` stays 57,435 bytes
-and full stays 365,479 bytes): guided compact `tools/list` 66,747 bytes
+without trailing newline; unconfigured compact `tools/list` stays 60,257 bytes
+and full stays 365,479 bytes): guided compact `tools/list` 69,569 bytes
 (21 base + 4 specialist tools, identical across stages), initial guided
 `specialist_brief` line 24,004 bytes, prompt `textBytes` 2,630, prompt JSON
 10,560 bytes and prompt `sections` JSON 5,424 bytes. Guided stage prompt text
@@ -528,6 +528,126 @@ in-process with the same bounded error codes and project-boundary concepts:
   `singleWriterEnforced: true`, `parallelReadersAllowed: true`. Durable unit
   tests race two writers, allow a parallel reader, release, reacquire and prove
   the old owner stays lost.
+
+### Visual decision point, alternatives and scoped repeat review
+
+Before detail work and after any major structural redesign, the director brief
+and handoff carry the shared decision inputs explicitly: **protected IDs**
+(stable parts/groups that must survive), **accepted views** (the approved view
+ids or saved camera ids), **finish intent** (what surface work is reserved for
+the surface stage), and **review limits** (`maxReviewRounds`,
+`maxRetriesPerFinding`, `maxFindings`, bounded by the same mode C budgets).
+These are carried as data in `review_model.handoff`, a clearly
+non-submittable handoff summary (`kind: "review-handoff-summary"`,
+`submittable: false`, `specialistHandoffCompatible: false`) that lists the
+strict `specialist_handoff` fields (`version`, `fromRole`, `nextRole`,
+`baseline`, `changes`, `outstandingFindings`) required to author a real
+handoff. `specialist_handoff` rejects the summary fields as-is; copy its
+carried inputs into a strict handoff instead. Text never changes roles,
+permissions or approvals.
+
+Compare two or three **additive neutral** candidates before committing one
+(`lowpoly-modler-4m0.15`):
+
+```json
+{
+  "baseRevision": 7,
+  "views": ["front", "side"],
+  "targetGroupIds": ["group-hull"],
+  "padding": 0.1,
+  "candidates": [
+    {
+      "id": "bow-a",
+      "previewBatch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [{ "type": "add-part", "partId": "bow-a", "primitive": "box", "position": { "x": 0, "y": 0.5, "z": 0 } }]
+      }
+    },
+    {
+      "id": "bow-b",
+      "previewBatch": {
+        "dslVersion": 1,
+        "baseRevision": 7,
+        "commands": [{ "type": "add-part", "partId": "bow-b", "primitive": "box", "position": { "x": 0, "y": 0.5, "z": 0 } }]
+      }
+    }
+  ]
+}
+```
+
+`render_preview` accepts `candidates` (2–3 distinct `{id, previewBatch}`
+entries; also accepted by `review_model`). Each candidate batch must be pinned
+to the same `baseRevision` and use additive neutral geometry/group commands
+(`add-part`, `create-group`, `add-mesh`, shape/profile creators and shape
+details without paint, material, key, animation or destructive commands).
+Every candidate is evaluated through the existing provisional
+`render_scene.previewBatch` path under the same top-level framing/lighting
+controls and never touches the committed document, revision, selection,
+history or playhead. The response returns unlabeled `image/png` content
+blocks in `candidates[]` order (MCP image blocks have no label field, so map
+each image by position) plus bounded structured metadata (`kind:
+"render-preview-candidates"`): per-candidate `previewDigest`, `lighting` and
+`lightingSource`, framing inputs; `status` `compared`, `framing-changed`,
+`lighting-mismatch` or `lighting-unmeasured`; `framingMatched`,
+`cellFramingMatched`, `lightingConsistent`, `lightingMeasured` and
+`lightingStatus`; and `selection.chosenCandidateId: null`. Identical framing
+is verified by comparing returned native framing values rather than assumed:
+use stable fit target ids (for example protected ids) or a saved/fixed
+camera; auto-fit drift is reported as `framing-changed` and paired
+comparison claims are withheld. Native contact-sheet responses omit
+`appearance.lighting` and reject `visiblePixelMasks` with `views`, so each
+candidate sheet without lighting is followed by a real single-view
+`visiblePixelMasks: true` probe of the same candidate `previewBatch`; equal
+probed lighting marks `compared`, differences mark `lighting-mismatch` as a
+confounder, and unavailable or missing probe lighting is reported honestly as
+`lighting-unmeasured` (never assumed identical). No candidate is preferred.
+Choose one from the candidate images (mapped by order to `candidates[].id`)
+and commit **only** that candidate's exact batch with its matching
+`previewDigest` at the pinned revision; previews grant no authority.
+Framing/lighting limits stay explicit: stored fixed baseline matrices
+(`review_model.compareTo`) are not combinable with `previewBatch` in the
+current renderer, so fixed-framing baseline comparison remains the post-edit
+verification path, while candidate comparison holds shared fit controls and
+verifies the returned framing.
+
+`review_model` composition fields extend the shared decision point:
+`protectedIds` (1–16 stored ids), `acceptedViews` (1–9 view/camera ids),
+`finishIntent` (bounded text), `reviewLimits`
+(`maxReviewRounds` 1–8, `maxRetriesPerFinding` 0–4, `maxFindings` 1–16;
+defaults 3/2/16) and `affectedIds` (1–12 stored ids changed by a structural
+edit) are echoed in the bounded `handoff` summary (`structuredContent.handoff`
+and the bounded text `handoff` block). That summary is explicitly
+non-submittable (`kind: "review-handoff-summary"`, `submittable: false`,
+`specialistHandoffCompatible: false`) and names the strict
+`specialist_handoff` fields; submitting it directly is rejected, so carry its
+protected IDs, accepted views, finish intent and review limits as inputs when
+authoring a strict handoff. Protected ids are
+declared brief intent and are not independently verified by `review_model`;
+`review_model` never writes, saves, changes roles/permissions or grants
+approvals. When `affectedIds` is supplied or structural comparison findings
+(`compare-count-change`, `compare-silhouette-change`,
+`compare-visibility-loss`, `compare-target-deleted`,
+`compare-membership-changed`) are present, `scopedReview` lists the affected
+ids, their direct contact-graph `neighborIds` (bounded 16; truncation
+flagged), the accepted views and findings routed by owning stage
+(`geometry` for geometry/contact/silhouette/count/visibility, `surface` for
+appearance/mapped/normal changes, `animation` for incompatible sampled
+poses). Each route carries `findingCodes`, `affectedIds` and
+`sameViewRecheck: true`; the owner stage repairs within the existing review
+loop/retry limits and a fresh reviewer rechecks the same accepted views.
+Incomplete evidence, missing images, unmeasured masks or expired/replaced/
+revoked baselines never become a pass.
+
+The deterministic fixture
+`fixtures/specialist-mode-c-composition-decision.json` records the comparison
+of two neutral bow candidates from the square/front and side views, committing
+only the chosen candidate, routing a deliberately obscured bridge back to
+`geometry` for the same-view recheck, the incomplete-evidence stop and the
+read-only reviewer restrictions. Unit tests cover candidate validation,
+shared framing, mismatched lighting, candidate failure, expired/evicted/
+replaced/revoked baselines, removed target IDs, incomplete checks, writer
+handoff fields and reviewer restrictions.
 
 ### Deterministic mode C demonstration
 
@@ -1514,16 +1634,16 @@ the existing 13/21 base expectations and `extraTools` behavior.
 
 UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 (debug helper, detached transport; unconfigured compact `tools/list` stays
-57,435 bytes and full stays 365,479 bytes):
+60,257 bytes and full stays 365,479 bytes):
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `director` | 26,662 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
-| `blockout` | 43,153 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 53,860 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
-| `surface` | 36,607 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 28,635 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
-| `reviewer` | 24,915 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
+| `director` | 29,484 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
+| `blockout` | 45,975 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
+| `geometry` | 56,682 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
+| `surface` | 39,429 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
+| `animation` | 31,457 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
+| `reviewer` | 27,737 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio
@@ -1541,10 +1661,10 @@ prompt byte snapshots (compact stdio, motion fixture
 (`stageSequence` adds `animation`). Guided single-context compact measurements
 are recorded in
 [Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
-`tools/list` 66,747 bytes, initial `specialist_brief` line 24,004 bytes and
+`tools/list` 69,569 bytes, initial `specialist_brief` line 24,004 bytes and
 guided prompt text bytes 2,630/3,970/4,019/2,068 for
 blockout/geometry/surface/reviewer. Unconfigured full (365,479) and compact
-(57,435) tool-list wire bytes, role tool-list bytes and role reference bytes
+(60,257) tool-list wire bytes, role tool-list bytes and role reference bytes
 above are the measured configured snapshots; only the animation role guidance
 changed for `ej2.9`.
 

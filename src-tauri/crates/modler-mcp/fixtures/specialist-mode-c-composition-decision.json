@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "kind": "mode-c-composition-decision-fixture",
+  "brief": {
+    "protectedIds": ["group-hull", "part-rail-left", "part-rail-right", "part-bridge"],
+    "acceptedViews": ["front", "side"],
+    "finishIntent": "Compare neutral bow silhouettes before detail work; reserve matte titanium hull and graphite trim for the surface stage.",
+    "reviewLimits": {
+      "maxReviewRounds": 3,
+      "maxRetriesPerFinding": 2,
+      "maxFindings": 16
+    }
+  },
+  "cameraLabels": {
+    "front": "square",
+    "side": "side"
+  },
+  "candidates": [
+    {
+      "id": "bow-a",
+      "previewDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "compared",
+      "framingMatched": true,
+      "lightingConsistent": true,
+      "chosen": false,
+      "committed": false
+    },
+    {
+      "id": "bow-b",
+      "previewDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "status": "compared",
+      "framingMatched": true,
+      "lightingConsistent": true,
+      "chosen": true,
+      "committed": true
+    }
+  ],
+  "decision": {
+    "chosenCandidateId": "bow-b",
+    "acceptedViews": ["front", "side"],
+    "protectedIds": ["group-hull", "part-rail-left", "part-rail-right", "part-bridge"],
+    "finishIntent": "Compare neutral bow silhouettes before detail work; reserve matte titanium hull and graphite trim for the surface stage.",
+    "reviewLimits": {
+      "maxReviewRounds": 3,
+      "maxRetriesPerFinding": 2,
+      "maxFindings": 16
+    },
+    "writeOwnerRole": "geometry",
+    "commitRule": "Commit only the chosen candidate previewBatch with its matching previewDigest at the pinned revision."
+  },
+  "handoff": {
+    "version": 1,
+    "fromRole": "director",
+    "nextRole": "geometry",
+    "baseline": {
+      "projectName": "Hadal Garden",
+      "generation": "project#1.1.session.0",
+      "revision": 7
+    },
+    "changes": [
+      {
+        "targetId": "bow-b",
+        "kind": "created",
+        "summary": "Committed only chosen bow-b candidate at previewDigest bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; previewed bow-a was never applied."
+      }
+    ],
+    "outstandingFindings": [
+      {
+        "code": "bridge-occluded",
+        "severity": "blocking",
+        "subjectId": "part-bridge",
+        "summary": "Deliberately obscured bridge must be rechecked in the same front/square and side views; route the correction to geometry."
+      }
+    ]
+  },
+  "reviewLoop": [
+    {
+      "round": 1,
+      "outcome": "revision-required",
+      "evidenceComplete": true,
+      "views": [
+        { "id": "front", "camera": { "view": "front" } },
+        { "id": "side", "camera": { "view": "side" } }
+      ],
+      "findings": [
+        {
+          "code": "bridge-occluded",
+          "severity": "blocking",
+          "basis": "measured",
+          "affectedIds": ["part-bridge", "part-bridge-cover"],
+          "camera": { "view": "front" },
+          "summary": "The deliberately placed cover obscures the bridge in the accepted front/square view.",
+          "suggestedOwnerRole": "geometry",
+          "verificationCriterion": "Move the cover clear of the bridge without deleting it, then recheck the same front and side views."
+        }
+      ],
+      "routedToRole": "geometry"
+    },
+    {
+      "round": 2,
+      "outcome": "pass",
+      "evidenceComplete": true,
+      "views": [
+        { "id": "front", "camera": { "view": "front" } },
+        { "id": "side", "camera": { "view": "side" } }
+      ],
+      "findings": [],
+      "routedToRole": null
+    }
+  ],
+  "incompleteEvidence": {
+    "evidenceComplete": false,
+    "outcome": "incomplete",
+    "reasons": ["missing image: side"],
+    "acceptedAsPass": false,
+    "routing": {
+      "action": "request-evidence",
+      "ownerRole": "director",
+      "requiresRecheck": true
+    }
+  },
+  "writerOwnership": {
+    "singleWriterEnforced": true,
+    "parallelReadersAllowed": true,
+    "writerRole": "geometry",
+    "reviewerWrites": 0,
+    "chosenCandidateCommits": ["bow-b"],
+    "unchosenCandidateCommits": []
+  },
+  "reviewerRestrictions": {
+    "role": "reviewer",
+    "readOnly": true,
+    "authoring": false,
+    "exportAuthorized": false,
+    "writeLeaseAcquired": false,
+    "allowedTools": [
+      "inspect_scene",
+      "render_scene",
+      "snapshot_project",
+      "get_modeling_reference",
+      "render_preview",
+      "inspect_object",
+      "review_model",
+      "specialist_brief",
+      "specialist_handoff",
+      "specialist_resume",
+      "specialist_review"
+    ],
+    "allowedCommands": [],
+    "deniedOperations": ["apply_edits", "save_project", "export_scene"]
+  }
+}

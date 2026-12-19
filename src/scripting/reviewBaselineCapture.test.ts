@@ -294,4 +294,72 @@ describe('native baseline masks and measurements', () => {
     expect(result.baselineMetrics!.scope.targetIds).toEqual([])
     expect(result.baselineMetrics!.scope.surface.unmeasuredReason).toBe('no-targets')
   })
+
+  it('keeps surviving target masks fixed when a removed id is reported missing', async () => {
+    stubCanvas()
+    const document = baselineDocument()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: renderOptions(),
+    })
+    const baseline = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      cameraId: 'front-camera',
+      visiblePixelTargets: ['panel', 'cover', 'empty'],
+      visiblePixelMasks: true,
+    })
+    expect(baseline.ok).toBe(true)
+    if (!baseline.ok) throw new Error(baseline.message)
+    const storedCamera = {
+      viewMatrix: [...baseline.viewMatrix],
+      projectionMatrix: [...baseline.projectionMatrix],
+      pivot: { ...baseline.rasterPivot! },
+      angleDegrees: baseline.rasterAngleDegrees!,
+      renderHeadingDegrees: baseline.renderHeadingDegrees,
+      rasterProjection: baseline.rasterProjection,
+      framing: baseline.framing as unknown as Record<string, unknown>,
+      cameraId: 'front-camera',
+      expectedFixedCamera: baseline.fixedCamera as unknown as Record<string, unknown>,
+      tolerateMissingTargets: true,
+    }
+    const withoutCover = {
+      ...document,
+      parts: document.parts.filter((part) => part.id !== 'cover'),
+    }
+    const removed = await renderScenePng(
+      withoutCover,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width: 64,
+        height: 64,
+        visiblePixelTargets: ['panel', 'cover', 'empty'],
+        visiblePixelMasks: true,
+        storedCamera,
+      }),
+      renderOptions(),
+    )
+    expect(removed.ok).toBe(true)
+    if (!removed.ok) throw new Error('removed target comparison failed')
+    expect(removed.missingVisiblePixelTargets).toEqual(['cover'])
+    expect(removed.baselineMetrics!.scope.targetIds).toEqual(['panel', 'empty'])
+    expect(Object.keys(removed.baselineMetrics!.targets)).toEqual(['panel', 'empty'])
+    expect(removed.visiblePixels!.masks!.visible.cover).toBeUndefined()
+    expect(removed.visiblePixels!.masks!.visible.panel).toBe(
+      baseline.visiblePixels!.masks!.visible.panel,
+    )
+    expect(removed.visiblePixels!.masks!.silhouette.panel).toBe(
+      baseline.visiblePixels!.masks!.silhouette.panel,
+    )
+    // Incomplete empty target stays explicit unmeasured rather than a zero fraction.
+    expect(removed.baselineMetrics!.targets.empty.surface.unmeasuredReason).toBe('no-faces')
+    expect(removed.baselineMetrics!.targets.empty.surface.mappedAreaFraction).toBeNull()
+    expect(removed.viewMatrix).toEqual(baseline.viewMatrix)
+    expect(removed.projectionMatrix).toEqual(baseline.projectionMatrix)
+    expect(session.revision).toBe(0)
+    expect(session.document).toBe(document)
+  })
 })

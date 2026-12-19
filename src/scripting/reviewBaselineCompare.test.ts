@@ -272,6 +272,209 @@ describe('native stored-matrix comparison renders', () => {
       .rejects.toMatchObject({ code: 'camera-changed' })
   })
 
+  it('holds fixed matrices and framing when auto-fit bounds would change', async () => {
+    stubCanvas()
+    const baseline = await renderScenePng(
+      compareDocument(),
+      0,
+      parseSceneRenderRequest(baseRequest),
+      renderOptions(),
+    )
+    if (!baseline.ok) throw new Error('baseline render failed')
+    const storedCamera = storedCameraFrom(baseline)
+    const moved = await renderScenePng(
+      compareDocument({ boxX: 3.5 }),
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width: 64,
+        height: 64,
+        visiblePixelTargets: ['box'],
+        visiblePixelMasks: true,
+        storedCamera,
+      }),
+      renderOptions(),
+    )
+    if (!moved.ok) throw new Error('moved comparison failed')
+    expect(moved.viewMatrix).toEqual(baseline.viewMatrix)
+    expect(moved.projectionMatrix).toEqual(baseline.projectionMatrix)
+    expect(moved.framing).toEqual(baseline.framing)
+    expect(moved.rasterPivot).toEqual(baseline.rasterPivot)
+    expect(moved.rasterAngleDegrees).toBe(baseline.rasterAngleDegrees)
+    expect(moved.visiblePixels!.masks!.scene).not.toBe(baseline.visiblePixels!.masks!.scene)
+
+    // Stored-matrix reuse is deliberately incompatible with a provisional batch;
+    // candidate previews therefore share fit target ids and verify framing instead.
+    expect(() => parseSceneRenderRequest({
+      baseRevision: 0,
+      storedCamera,
+      previewBatch: {
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [],
+      },
+    })).toThrow(/storedCamera is incompatible with render_scene\.previewBatch/)
+  })
+
+  it('flags mismatched lighting inputs as fixed-view color confounders', async () => {
+    stubCanvas()
+    const baselineDocument = compareDocument()
+    const baseline = await renderScenePng(
+      baselineDocument,
+      0,
+      parseSceneRenderRequest(baseRequest),
+      renderOptions([40, 80, 120]),
+    )
+    if (!baseline.ok) throw new Error('baseline render failed')
+    const storedCamera = storedCameraFrom(baseline)
+    const litDocument: ProjectDocument = {
+      ...baselineDocument,
+      presentation: {
+        background: [12, 24, 36],
+        directional: {
+          color: [255, 255, 255],
+          intensity: 1.2,
+          direction: { x: 0, y: 1, z: 0 },
+        },
+      },
+    }
+    const lit = await renderScenePng(
+      litDocument,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width: 64,
+        height: 64,
+        visiblePixelTargets: ['box'],
+        visiblePixelMasks: true,
+        storedCamera,
+      }),
+      renderOptions([40, 80, 120]),
+    )
+    if (!lit.ok) throw new Error('lit comparison failed')
+    expect(lit.viewMatrix).toEqual(baseline.viewMatrix)
+    expect(lit.projectionMatrix).toEqual(baseline.projectionMatrix)
+    expect(lit.visiblePixels!.masks!.scene).toBe(baseline.visiblePixels!.masks!.scene)
+    expect(baseline.appearance!.lighting.background).toBe('transparent')
+    expect(lit.appearance!.lighting.background).toEqual([12, 24, 36])
+    expect(lit.appearance!.lighting.directional).toEqual({
+      color: [255, 255, 255],
+      intensity: 1.2,
+      direction: { x: 0, y: 1, z: 0 },
+    })
+    expect(baseline.appearance!.lighting.directional).toBeNull()
+    expect(lit.appearance!.lighting).not.toEqual(baseline.appearance!.lighting)
+  })
+
+  it('keeps surviving targets fixed when a compared id is removed', async () => {
+    stubCanvas()
+    const document = createProject({
+      id: 'project-compare-removed',
+      name: 'Compare removed target fixture',
+      cameras: [{
+        id: 'front-camera',
+        name: 'Front',
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        projection: 'orthographic',
+        orthoHeight: 4,
+      }],
+      parts: [
+        boxPart('box', { x: 0, y: 0, z: 0 }),
+        boxPart('other', { x: 1.5, y: 0, z: 0 }),
+      ],
+    })
+    const baseline = await renderScenePng(
+      document,
+      0,
+      parseSceneRenderRequest({
+        ...baseRequest,
+        visiblePixelTargets: ['box', 'other'],
+      }),
+      renderOptions(),
+    )
+    if (!baseline.ok) throw new Error('baseline render failed')
+    const storedCamera = storedCameraFrom(baseline)
+    const withoutOther = {
+      ...document,
+      parts: document.parts.filter((part) => part.id !== 'other'),
+    }
+    const compared = await renderScenePng(
+      withoutOther,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width: 64,
+        height: 64,
+        visiblePixelTargets: ['box', 'other'],
+        visiblePixelMasks: true,
+        storedCamera,
+      }),
+      renderOptions(),
+    )
+    if (!compared.ok) throw new Error('removed target comparison failed')
+    expect(compared.missingVisiblePixelTargets).toEqual(['other'])
+    expect(Object.keys(compared.baselineMetrics!.targets)).toEqual(['box'])
+    expect(compared.baselineMetrics!.scope.targetIds).toEqual(['box'])
+    expect(compared.visiblePixels!.masks!.visible.other).toBeUndefined()
+    expect(compared.visiblePixels!.masks!.visible.box).toBe(
+      baseline.visiblePixels!.masks!.visible.box,
+    )
+    expect(compared.viewMatrix).toEqual(baseline.viewMatrix)
+  })
+
+  it('renders additive previewBatch candidates at shared fit framing without committing', async () => {
+    stubCanvas()
+    const document = compareDocument()
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: renderOptions(),
+    })
+    const candidateBatch = (partId: string, x: number) => ({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{
+        type: 'add-part',
+        partId,
+        primitive: 'box',
+        position: { x, y: 1.5, z: 0 },
+        scale: { x: 1, y: 0.4, z: 1 },
+      }],
+    })
+    const shared = {
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      view: 'front',
+      targetPartIds: ['box'],
+      visiblePixelTargets: ['box'],
+      visiblePixelMasks: true,
+    }
+    const first = await api.renderScene({
+      ...shared,
+      previewBatch: candidateBatch('bow-a', 0.5),
+    })
+    const second = await api.renderScene({
+      ...shared,
+      previewBatch: candidateBatch('bow-b', -0.5),
+    })
+    expect(first.ok, JSON.stringify(first)).toBe(true)
+    expect(second.ok, JSON.stringify(second)).toBe(true)
+    if (!first.ok || !second.ok) return
+    expect(first.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(second.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(first.previewDigest).not.toBe(second.previewDigest)
+    expect(second.framing).toEqual(first.framing)
+    expect(second.viewMatrix).toEqual(first.viewMatrix)
+    expect(second.projectionMatrix).toEqual(first.projectionMatrix)
+    expect(second.baselineMetrics!.targets.box.memberPartIds).toEqual(['box'])
+    expect(session.document).toBe(document)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
   it('captures fixed-view color changes at constant coverage and rejects fit conflicts', async () => {
     stubCanvas()
     const document = compareDocument()
