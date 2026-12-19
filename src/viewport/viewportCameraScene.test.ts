@@ -895,6 +895,30 @@ describe('Viewport camera helper layer and output monitor (FL8.6)', () => {
     expect(viewportSource).not.toContain('scene.add(documentScene.root);\n    scene.add(documentScene.guidesRoot)\n    scene.add(cameraHelperGroup)')
   })
 
+  it('wires viewport flythrough control-point editing and path preview outside DocumentScene (FL8.13)', () => {
+    expect(viewportSource).toContain('sampleCameraFlythroughPath(')
+    expect(viewportSource).toContain("line.name = 'CameraPathPreview'")
+    expect(viewportSource).toContain('beginCameraPathPointDrag(')
+    expect(viewportSource).toContain('cameraPathDragPreview')
+    expect(viewportSource).toContain('camera-path-point')
+    expect(viewportSource).toContain('cameraPathEditable')
+    expect(viewportSource).toContain('translateCameraTargetDrag(')
+    expect(viewportSource).not.toContain('documentScene.root.add(cameraHelperGroup)')
+    for (const required of [
+      'onApplyCameraFollow={handleAnimationApplyCameraFollow}',
+      'onApplyCameraFlythrough={handleAnimationApplyCameraFlythrough}',
+      'cameraPathPoints={flythroughPoints}',
+      'cameraPathClosed={flythroughClosed}',
+      'handleCameraPathMovePoint',
+      'planCameraFollowPreset',
+      'planCameraSplineFlythrough',
+    ]) {
+      expect(appSource, `App missing ${required}`).toContain(required)
+    }
+    expect(cssSource).toContain('.camera-path-point')
+    expect(cssSource).toContain("data-camera-path-editable='true'")
+  })
+
   it('wires the collapsible output monitor keyed by output, gate, revision and playhead', () => {
     for (const required of [
       'OutputMonitorPanel',

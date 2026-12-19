@@ -13,6 +13,7 @@
 
 import {
   cameraProjectionFor,
+  type AnimationClip,
   type CameraKeyEasing,
   type CameraPoseKey,
 } from './animationTypes'
@@ -434,6 +435,70 @@ function lensFields(base: BaseCameraPose): Partial<CameraPoseKey> {
       ? {}
       : { orthoHeight: base.orthoHeight }),
     ...(base.shift === undefined ? {} : { shift: { ...base.shift } }),
+  }
+}
+
+/**
+ * Base saved-camera pose and projection-compatible lens fields shared by the
+ * motion and flythrough/follow planners. Throws on invalid saved poses.
+ */
+export interface CameraPresetBasePose {
+  readonly eye: Vec3
+  readonly rotation: Quaternion
+  readonly focus: number
+  readonly fovDegrees?: number
+  readonly orthoHeight?: number
+  readonly shift?: { x: number; y: number }
+}
+
+export function cameraPresetBasePose(
+  record: NamedCameraRecord,
+): CameraPresetBasePose {
+  const base = basePoseFromRecord(record)
+  return {
+    eye: { ...base.eye },
+    rotation: { ...base.rotation },
+    focus: base.focus,
+    ...lensFields(base),
+  }
+}
+
+/** Angle between two camera key orientations in degrees (0..180). */
+export function cameraQuatAngleDegrees(
+  left: Quaternion,
+  right: Quaternion,
+): number {
+  return quatAngleDegrees(left, right)
+}
+
+/**
+ * Collision preview shared by camera presets: existing key conflicts inside
+ * the inclusive replacement range and preserved frames outside it.
+ */
+export function cameraPresetKeyReplacement(
+  clip: AnimationClip,
+  cameraId: string,
+  startFrame: number,
+  endFrame: number,
+): CameraMotionPresetReplacement {
+  const existingKeyFrames = ((clip.cameraTracks ?? []).find(
+    (track) => track.cameraId === cameraId,
+  )?.keys ?? [])
+    .map((key) => key.frame)
+    .sort((left, right) => left - right)
+  const conflicts = existingKeyFrames.filter(
+    (frame) => frame >= startFrame && frame <= endFrame,
+  )
+  const preservedFrames = existingKeyFrames.filter(
+    (frame) => frame < startFrame || frame > endFrame,
+  )
+  return {
+    startFrame,
+    endFrame,
+    conflicts,
+    preservedFrames,
+    existingKeyFrames,
+    requiresConfirmation: conflicts.length > 0,
   }
 }
 
@@ -869,16 +934,11 @@ export function planCameraMotionPreset(
     )
   }
 
-  const existingKeyFrames = ((clip.cameraTracks ?? []).find(
-    (track) => track.cameraId === cameraId,
-  )?.keys ?? [])
-    .map((key) => key.frame)
-    .sort((left, right) => left - right)
-  const conflicts = existingKeyFrames.filter(
-    (frame) => frame >= startFrame && frame <= endFrame,
-  )
-  const preservedFrames = existingKeyFrames.filter(
-    (frame) => frame < startFrame || frame > endFrame,
+  const replacement = cameraPresetKeyReplacement(
+    clip,
+    cameraId,
+    startFrame,
+    endFrame,
   )
 
   return {
@@ -904,14 +964,7 @@ export function planCameraMotionPreset(
       maxRotationStepDegrees: maxKeyRotationStepDegrees,
       maxFrameStep: maxKeyFrameGap,
     },
-    replacement: {
-      startFrame,
-      endFrame,
-      conflicts,
-      preservedFrames,
-      existingKeyFrames,
-      requiresConfirmation: conflicts.length > 0,
-    },
+    replacement,
   }
 }
 

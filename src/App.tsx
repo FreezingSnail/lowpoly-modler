@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { APP_ID, APP_NAME } from './appInfo'
 import type {
+  NamedCameraRecord,
   PartRecord,
   ProjectDocument,
   ProjectPresentationPatch,
@@ -194,6 +195,14 @@ import {
   planCameraMotionPreset,
   type CameraMotionPresetRequest,
 } from './editor/cameraMotionPresets'
+import {
+  applyCameraFollowPresetEdit,
+  applyCameraSplineFlythroughEdit,
+  planCameraFollowPreset,
+  planCameraSplineFlythrough,
+  type CameraFollowPresetRequest,
+  type CameraSplineFlythroughRequest,
+} from './editor/cameraFlythroughs'
 import { evaluateLoopClosure } from './editor/animationPose'
 import { encode as encodePng } from 'fast-png'
 import { cameraPoseKeyFromRecord } from './export/shotResolution'
@@ -1234,6 +1243,13 @@ export default function App() {
     useState<ShotCameraPose | null>(null)
   const [cameraHelpersMode, setCameraHelpersMode] = useState(false)
   const [orbitPivotPicked, setOrbitPivotPicked] = useState(false)
+  /** FL8.13 flythrough path draft (session UI state, not a document field). */
+  const [flythroughEditing, setFlythroughEditing] = useState(false)
+  const [flythroughPoints, setFlythroughPoints] = useState<Vec3[]>([])
+  const [flythroughClosed, setFlythroughClosed] = useState(false)
+  const [flythroughSelectedPoint, setFlythroughSelectedPoint] = useState<
+    number | null
+  >(null)
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [animateTool, setAnimateTool] = useState<AnimateTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
@@ -1301,6 +1317,34 @@ export default function App() {
   const selectedNamedCameraKey =
     selectedNamedCamera === undefined ? '' : JSON.stringify(selectedNamedCamera)
   const selectedOutputCameraId = outputCameraIdOf(document)
+
+  // FL8.13: reset the path draft when the selected camera or project changes.
+  // Kept out of document edits so dragging/point edits survive normal undo or
+  // camera inspector changes until the user resets or bakes the path.
+  const flythroughSeedPoints = (
+    camera: NamedCameraRecord | undefined,
+  ): Vec3[] => {
+    if (camera === undefined) return []
+    return [
+      { ...camera.position },
+      {
+        x: (camera.position.x + camera.target.x) / 2,
+        y: (camera.position.y + camera.target.y) / 2,
+        z: (camera.position.z + camera.target.z) / 2,
+      },
+      { ...camera.target },
+    ]
+  }
+  useEffect(() => {
+    setFlythroughEditing(false)
+    setFlythroughClosed(false)
+    setFlythroughSelectedPoint(null)
+    const camera = namedCameras(document).find(
+      (candidate) => candidate.id === selectedNamedCameraId,
+    )
+    setFlythroughPoints(flythroughSeedPoints(camera))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedNamedCameraId, projectLifecycle.generation])
   let cameraInspectorOrientation: CameraOrientationReadout | null = null
   let cameraInspectorFocalMm: number | null = null
   if (selectedNamedCamera !== undefined) {
@@ -6338,6 +6382,22 @@ export default function App() {
         helpersVisible,
       onSelectCamera: (cameraId) => handleSelectHelperCamera(cameraId),
       onTargetDragEnd: (drag) => handleCameraTargetDragEnd(drag),
+      ...(editorMode === 'animate' &&
+      flythroughEditing &&
+      flythroughPoints.length >= 2
+        ? {
+            path: {
+              points: flythroughPoints,
+              closed: flythroughClosed,
+              selectedIndex: flythroughSelectedPoint,
+              editable: true,
+              onSelectPoint: (index: number) =>
+                setFlythroughSelectedPoint(index),
+              onMovePoint: (index: number, point: Vec3) =>
+                handleCameraPathMovePoint(index, point),
+            },
+          }
+        : {}),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -6349,6 +6409,10 @@ export default function App() {
       helpersVisible,
       session.revision,
       projectLifecycle.generation,
+      flythroughEditing,
+      flythroughPoints,
+      flythroughClosed,
+      flythroughSelectedPoint,
     ],
   )
 
@@ -8172,6 +8236,176 @@ export default function App() {
           : 'Camera move unchanged',
       )
     })
+  }
+
+  const handleAnimationApplyCameraFollow = (
+    cameraId: string,
+    request: CameraFollowPresetRequest,
+    options: { confirmReplace?: boolean } = {},
+  ): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a clip before applying a camera follow move')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before applying a camera follow move')
+        return
+      }
+      const plan = planCameraFollowPreset(
+        session.document,
+        activeClip.id,
+        cameraId,
+        request,
+      )
+      if (
+        plan.replacement.requiresConfirmation
+        && options.confirmReplace !== true
+      ) {
+        setStatus(
+          `Confirm replacing camera keys at frames ${plan.replacement.conflicts.join(', ')} before applying camera follow`,
+        )
+        return
+      }
+      const applied = session.apply(
+        applyCameraFollowPresetEdit(
+          activeClip.id,
+          cameraId,
+          request,
+          { confirmReplace: options.confirmReplace === true },
+        ),
+      )
+      setStatus(
+        applied
+          ? `Applied camera follow move: ${plan.keys.length} keys at frames ${plan.keyFrames.join(', ')} · Cmd/Ctrl+Z to undo`
+          : 'Camera follow move unchanged',
+      )
+    })
+  }
+
+  const handleAnimationApplyCameraFlythrough = (
+    cameraId: string,
+    request: CameraSplineFlythroughRequest,
+    options: { confirmReplace?: boolean } = {},
+  ): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a clip before applying a flythrough path')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before applying a flythrough path')
+        return
+      }
+      const plan = planCameraSplineFlythrough(
+        session.document,
+        activeClip.id,
+        cameraId,
+        request,
+      )
+      if (
+        plan.replacement.requiresConfirmation
+        && options.confirmReplace !== true
+      ) {
+        setStatus(
+          `Confirm replacing camera keys at frames ${plan.replacement.conflicts.join(', ')} before applying the flythrough path`,
+        )
+        return
+      }
+      const applied = session.apply(
+        applyCameraSplineFlythroughEdit(
+          activeClip.id,
+          cameraId,
+          request,
+          { confirmReplace: options.confirmReplace === true },
+        ),
+      )
+      setStatus(
+        applied
+          ? `Applied flythrough path: ${plan.keys.length} keys at frames ${plan.keyFrames.join(', ')} · Cmd/Ctrl+Z to undo`
+          : 'Flythrough path unchanged',
+      )
+    })
+  }
+
+  const handleToggleCameraPathEditing = (): void => {
+    if (flythroughEditing) {
+      setFlythroughEditing(false)
+      return
+    }
+    if (selectedNamedCamera === undefined) {
+      setStatus('Select a saved camera before editing a flythrough path')
+      return
+    }
+    if (flythroughPoints.length < 2) {
+      setFlythroughPoints(flythroughSeedPoints(selectedNamedCamera))
+    }
+    setFlythroughEditing(true)
+    setStatus(
+      `Flythrough path editing for ${selectedNamedCamera.name} · drag control points in the viewport`,
+    )
+  }
+
+  const handleCameraPathAddPoint = (): void => {
+    if (flythroughPoints.length >= 32) {
+      setStatus('Flythrough paths support at most 32 control points')
+      return
+    }
+    const last =
+      flythroughPoints[flythroughPoints.length - 1]
+      ?? selectedNamedCamera?.position
+      ?? { x: 0, y: 0, z: 0 }
+    const camera = selectedNamedCamera
+    const step = camera === undefined
+      ? { x: 0.5, y: 0, z: 0 }
+      : {
+          x: (camera.target.x - camera.position.x) * 0.25,
+          y: (camera.target.y - camera.position.y) * 0.25,
+          z: (camera.target.z - camera.position.z) * 0.25,
+        }
+    const nextPoint =
+      Math.hypot(step.x, step.y, step.z) > 1e-6
+        ? { x: last.x + step.x, y: last.y + step.y, z: last.z + step.z }
+        : { x: last.x + 0.5, y: last.y, z: last.z }
+    const next = [
+      ...flythroughPoints.map((point) => ({ ...point })),
+      nextPoint,
+    ]
+    setFlythroughPoints(next)
+    setFlythroughSelectedPoint(next.length - 1)
+  }
+
+  const handleCameraPathRemovePoint = (index: number): void => {
+    if (index < 0 || index >= flythroughPoints.length) return
+    const next = flythroughPoints
+      .filter((_point, pointIndex) => pointIndex !== index)
+      .map((point) => ({ ...point }))
+    setFlythroughPoints(next)
+    setFlythroughSelectedPoint(null)
+  }
+
+  const handleCameraPathReset = (): void => {
+    setFlythroughPoints(flythroughSeedPoints(selectedNamedCamera))
+    setFlythroughSelectedPoint(null)
+    setStatus('Reset flythrough path to the selected camera pose')
+  }
+
+  const handleCameraPathMovePoint = (
+    index: number,
+    point: Vec3,
+  ): void => {
+    if (
+      !Number.isFinite(point.x)
+      || !Number.isFinite(point.y)
+      || !Number.isFinite(point.z)
+    ) {
+      return
+    }
+    setFlythroughPoints((current) =>
+      current.map((candidate, candidateIndex) =>
+        candidateIndex === index ? { ...point } : candidate,
+      ),
+    )
   }
 
   const handleAnimationSetLength = (endFrame: number): void => {
@@ -12417,6 +12651,18 @@ export default function App() {
                 onMoveCameraKey={handleAnimationMoveCameraKey}
                 onDeleteCameraKey={handleAnimationDeleteCameraKey}
                 onApplyCameraPreset={handleAnimationApplyCameraPreset}
+                onApplyCameraFollow={handleAnimationApplyCameraFollow}
+                onApplyCameraFlythrough={handleAnimationApplyCameraFlythrough}
+                cameraPathEditing={flythroughEditing}
+                cameraPathPoints={flythroughPoints}
+                cameraPathClosed={flythroughClosed}
+                cameraPathSelectedIndex={flythroughSelectedPoint}
+                onToggleCameraPathEditing={handleToggleCameraPathEditing}
+                onCameraPathClosedChange={setFlythroughClosed}
+                onCameraPathSelectPoint={setFlythroughSelectedPoint}
+                onCameraPathAddPoint={handleCameraPathAddPoint}
+                onCameraPathRemovePoint={handleCameraPathRemovePoint}
+                onCameraPathReset={handleCameraPathReset}
               />
             </>
           )}

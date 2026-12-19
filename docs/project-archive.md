@@ -315,6 +315,12 @@ Versions 2 and later store committed animation clips in the manifest:
 - Camera animation is never exported as model animation: GLB model-only and
   animated exports keep only the original node tracks and geometry. Animation
   adds no ZIP entries. The PNG layout is unchanged.
+- Timeline Camera Move presets, **Camera Follow** ride/aim bakes and
+  **Flythrough Path** spline bakes commit through the same existing
+  `cameraTracks` key records; they add no manifest fields or format-version
+  bump (still version 29). Generated keys deep-clone, validate and round-trip
+  through save/load like any authored camera key, and the source model tracks,
+  geometry, textures and original archive remain unchanged.
 
 ## Saved camera node bindings
 

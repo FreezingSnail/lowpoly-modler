@@ -35,6 +35,7 @@ import type {
 } from '../editor/document'
 import type { LightGestureController } from '../ui/lightGesture'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
+import { sampleCameraFlythroughPath } from '../editor/cameraFlythroughs'
 import {
   canTransformNode,
   findPartContainingFace,
@@ -171,6 +172,20 @@ export interface ViewportCameraHelperTargetDrag {
   readonly baselineGeneration: number
 }
 
+/**
+ * FL8.13 editable flythrough control points: world-space path preview plus
+ * draggable point handles rendered on the viewport-only helper layer.
+ */
+export interface ViewportCameraPathEditor {
+  readonly points: readonly Vec3[]
+  readonly closed: boolean
+  readonly selectedIndex: number | null
+  /** When false the path preview still draws but point handles reject drags. */
+  readonly editable?: boolean
+  readonly onSelectPoint?: (index: number) => void
+  readonly onMovePoint?: (index: number, point: Vec3) => void
+}
+
 export interface ViewportCameraHelpers {
   readonly cameras: readonly NamedCameraRecord[]
   readonly selectedCameraId: string | null
@@ -179,6 +194,8 @@ export interface ViewportCameraHelpers {
   readonly cameraMode: boolean
   readonly onSelectCamera?: (cameraId: string) => void
   readonly onTargetDragEnd?: (drag: ViewportCameraHelperTargetDrag) => void
+  /** FL8.13 flythrough control-point path preview/editing. */
+  readonly path?: ViewportCameraPathEditor | null
 }
 
 export interface ViewportHandle {
@@ -1218,6 +1235,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     } | null = null
     let cameraHelperDragPreview: { cameraId: string; target: Vec3 } | null =
       null
+    const cameraPathButtons = new Map<number, HTMLButtonElement>()
+    let cameraPathDrag: {
+      index: number
+      pointerId: number
+      startX: number
+      startY: number
+      original: Vec3
+      point: Vec3
+      moved: boolean
+      detach: () => void
+    } | null = null
+    let cameraPathDragPreview: { index: number; point: Vec3 } | null = null
+    host.dataset.cameraPath = 'none'
+    host.dataset.cameraPathEditable = 'false'
+    host.dataset.cameraPathDragging = ''
+    host.dataset.cameraPathPointCount = '0'
+    host.dataset.cameraPathActivePoint = ''
+    host.dataset.cameraPathLoopClosed = 'false'
 
     const disposeCameraHelperGeometry = (): void => {
       for (const child of [...cameraHelperGroup.children]) {
@@ -1276,6 +1311,169 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         lines.frustumCulled = false
         cameraHelperGroup.add(lines)
       }
+      const path = helpers.path
+      if (path !== undefined && path !== null && path.points.length >= 2) {
+        try {
+          const effectivePoints = path.points.map((point, index) =>
+            cameraPathDragPreview?.index === index
+              ? cameraPathDragPreview.point
+              : point,
+          )
+          const preview = sampleCameraFlythroughPath(
+            effectivePoints,
+            path.closed,
+            64,
+          )
+          const segments: number[] = []
+          for (let index = 1; index < preview.path.length; index += 1) {
+            const a = preview.path[index - 1]!
+            const b = preview.path[index]!
+            segments.push(a.x, a.y, a.z, b.x, b.y, b.z)
+          }
+          if (segments.length > 0) {
+            const geometry = new THREE.BufferGeometry()
+            geometry.setAttribute(
+              'position',
+              new THREE.Float32BufferAttribute(segments, 3),
+            )
+            const material = new THREE.LineBasicMaterial({
+              color: 0xffc857,
+              transparent: true,
+              opacity: 0.9,
+              depthTest: false,
+            })
+            const line = new THREE.LineSegments(geometry, material)
+            line.name = 'CameraPathPreview'
+            line.renderOrder = 11
+            line.frustumCulled = false
+            cameraHelperGroup.add(line)
+          }
+        } catch {
+          // Invalid/repeated draft points simply skip the preview line.
+        }
+      }
+    }
+
+    const cancelCameraPathDrag = (): void => {
+      const drag = cameraPathDrag
+      if (drag === null) return
+      drag.detach()
+      cameraPathDrag = null
+      cameraPathDragPreview = null
+      host.dataset.cameraPathDragging = ''
+      rebuildCameraHelperGeometry()
+      updateCameraHelperOverlayNow()
+      requestRender()
+    }
+
+    const beginCameraPathPointDrag = (
+      index: number,
+      event: PointerEvent,
+      button: HTMLButtonElement,
+    ): void => {
+      const helpers = cameraHelpersRef.current
+      const path = helpers?.path
+      if (
+        helpers === undefined ||
+        path === undefined ||
+        path === null ||
+        path.editable === false ||
+        path.points[index] === undefined ||
+        cameraPathDrag !== null
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      path.onSelectPoint?.(index)
+      const original = { ...path.points[index] }
+      const onMove = (moveEvent: PointerEvent): void => {
+        const drag = cameraPathDrag
+        if (drag === null || moveEvent.pointerId !== drag.pointerId) return
+        const deltaX = moveEvent.clientX - drag.startX
+        const deltaY = moveEvent.clientY - drag.startY
+        if (Math.hypot(deltaX, deltaY) > 0.5) drag.moved = true
+        const state = cameraRig.getCameraState()
+        const quaternion = cameraRig.camera.quaternion
+        const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(quaternion)
+        const upVec = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternion)
+        const projection = state.projection ?? 'perspective'
+        const moved = translateCameraTargetDrag(
+          drag.original,
+          deltaX,
+          deltaY,
+          {
+            cameraPosition: state.position,
+            target: drag.original,
+            right: { x: rightVec.x, y: rightVec.y, z: rightVec.z },
+            up: { x: upVec.x, y: upVec.y, z: upVec.z },
+            viewportHeight: Math.max(host.clientHeight, 1),
+            projection,
+            ...(projection === 'perspective'
+              ? { fovDegrees: state.fovDegrees ?? 45 }
+              : { orthoHeight: state.orthoHeight ?? 4 }),
+          },
+        )
+        if (moved === null) return
+        moveEvent.preventDefault()
+        drag.point = moved
+        cameraPathDragPreview = { index, point: moved }
+        rebuildCameraHelperGeometry()
+        updateCameraHelperOverlayNow()
+        requestRender()
+      }
+      const finish = (commit: boolean, endEvent: PointerEvent): void => {
+        const drag = cameraPathDrag
+        if (drag === null || endEvent.pointerId !== drag.pointerId) return
+        drag.detach()
+        cameraPathDrag = null
+        cameraPathDragPreview = null
+        host.dataset.cameraPathDragging = ''
+        rebuildCameraHelperGeometry()
+        updateCameraHelperOverlayNow()
+        requestRender()
+        const point = drag.point
+        const changed =
+          Math.abs(point.x - drag.original.x)
+            + Math.abs(point.y - drag.original.y)
+            + Math.abs(point.z - drag.original.z) >
+          1e-9
+        if (commit && drag.moved && changed) {
+          cameraHelpersRef.current?.path?.onMovePoint?.(drag.index, {
+            ...point,
+          })
+        }
+      }
+      const onUp = (upEvent: PointerEvent): void => finish(true, upEvent)
+      const onCancel = (cancelEvent: PointerEvent): void =>
+        finish(false, cancelEvent)
+      const onBlur = (): void => cancelCameraPathDrag()
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
+      window.addEventListener('blur', onBlur)
+      const detach = (): void => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        window.removeEventListener('blur', onBlur)
+      }
+      cameraPathDrag = {
+        index,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        original,
+        point: original,
+        moved: false,
+        detach,
+      }
+      cameraPathDragPreview = { index, point: original }
+      host.dataset.cameraPathDragging = String(index)
+      rebuildCameraHelperGeometry()
+      updateCameraHelperOverlayNow()
+      requestRender()
+      void button
     }
 
     const cancelCameraHelperDrag = (): void => {
@@ -1407,6 +1605,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const rebuildCameraHelperButtons = (): void => {
       cameraHelperOverlay.textContent = ''
       cameraHelperButtons.clear()
+      cameraPathButtons.clear()
       const helpers = cameraHelpersRef.current
       if (
         helpersVisibleRef.current === false ||
@@ -1441,6 +1640,31 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraHelperOverlay.appendChild(button)
         cameraHelperButtons.set(record.id, button)
       }
+      const path = helpers.path
+      if (path !== undefined && path !== null && path.points.length >= 2) {
+        path.points.forEach((_point, index) => {
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = 'camera-path-point'
+          button.dataset.cameraPathPoint = String(index)
+          button.dataset.cameraPathSelected =
+            path.selectedIndex === index ? 'true' : 'false'
+          button.disabled = path.editable === false
+          button.setAttribute(
+            'aria-label',
+            `Flythrough control point ${index + 1}`,
+          )
+          button.title =
+            path.editable === false
+              ? `Path point ${index + 1}`
+              : `Path point ${index + 1} · drag to edit`
+          button.addEventListener('pointerdown', (event) => {
+            beginCameraPathPointDrag(index, event, button)
+          })
+          cameraHelperOverlay.appendChild(button)
+          cameraPathButtons.set(index, button)
+        })
+      }
     }
 
     const updateCameraHelperOverlayNow = (): void => {
@@ -1454,8 +1678,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         helpers?.cameraMode === true ? 'true' : 'false'
       host.dataset.cameraHelperSelected = helpers?.selectedCameraId ?? ''
       host.dataset.cameraHelperOutput = helpers?.outputCameraId ?? ''
+      const path = helpers?.path ?? null
+      host.dataset.cameraPath =
+        path !== null && path !== undefined && path.points.length >= 2
+          ? 'visible'
+          : 'none'
+      host.dataset.cameraPathEditable =
+        path !== null && path !== undefined && path.editable !== false
+          ? 'true'
+          : 'false'
+      host.dataset.cameraPathActivePoint =
+        path?.selectedIndex === null || path?.selectedIndex === undefined
+          ? ''
+          : String(path.selectedIndex)
+      host.dataset.cameraPathLoopClosed =
+        path?.closed === true ? 'true' : 'false'
       if (!visible) {
         host.dataset.cameraHelperCount = '0'
+        host.dataset.cameraPathPointCount = '0'
         cameraHelperOverlay.style.display = 'none'
         return
       }
@@ -1489,6 +1729,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         shown += 1
       }
       host.dataset.cameraHelperCount = String(shown)
+      let pathShown = 0
+      if (path !== undefined && path !== null && path.points.length >= 2) {
+        for (const [index, button] of cameraPathButtons) {
+          const point =
+            cameraPathDragPreview?.index === index
+              ? cameraPathDragPreview.point
+              : path.points[index]
+          if (point === undefined) continue
+          const projected = new THREE.Vector3(
+            point.x,
+            point.y,
+            point.z,
+          ).project(cameraRig.camera)
+          if (
+            ![projected.x, projected.y, projected.z].every(Number.isFinite) ||
+            projected.z < -1 ||
+            projected.z > 1
+          ) {
+            button.style.display = 'none'
+            continue
+          }
+          button.style.display = ''
+          button.style.left = `${((projected.x * 0.5 + 0.5) * width).toFixed(1)}px`
+          button.style.top = `${((-projected.y * 0.5 + 0.5) * height).toFixed(1)}px`
+          pathShown += 1
+        }
+      }
+      host.dataset.cameraPathPointCount = String(pathShown)
     }
 
     const pickCameraHelperAt = (
@@ -1581,6 +1849,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       ) {
         cancelCameraHelperDrag()
       }
+      const path = cameraHelpersRef.current?.path
+      if (
+        cameraPathDrag !== null &&
+        (path === undefined || path === null || path.editable === false)
+      ) {
+        cancelCameraPathDrag()
+      }
       rebuildCameraHelperGeometry()
       rebuildCameraHelperButtons()
       updateCameraHelperOverlayNow()
@@ -1593,8 +1868,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cameraHelperDrag = null
       }
       cameraHelperDragPreview = null
+      const pathDrag = cameraPathDrag
+      if (pathDrag !== null) {
+        pathDrag.detach()
+        cameraPathDrag = null
+      }
+      cameraPathDragPreview = null
       disposeCameraHelperGeometry()
       cameraHelperButtons.clear()
+      cameraPathButtons.clear()
       cameraHelperOverlay.textContent = ''
       if (cameraHelperOverlay.parentNode === host) {
         host.removeChild(cameraHelperOverlay)

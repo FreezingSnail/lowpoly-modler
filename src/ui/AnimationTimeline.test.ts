@@ -75,6 +75,26 @@ function renderTimeline(
       request: unknown,
       options?: { confirmReplace?: boolean },
     ) => void
+    onApplyCameraFollow?: (
+      cameraId: string,
+      request: unknown,
+      options?: { confirmReplace?: boolean },
+    ) => void
+    onApplyCameraFlythrough?: (
+      cameraId: string,
+      request: unknown,
+      options?: { confirmReplace?: boolean },
+    ) => void
+    cameraPathEditing?: boolean
+    cameraPathPoints?: readonly { x: number; y: number; z: number }[]
+    cameraPathClosed?: boolean
+    cameraPathSelectedIndex?: number | null
+    onToggleCameraPathEditing?: () => void
+    onCameraPathClosedChange?: (closed: boolean) => void
+    onCameraPathSelectPoint?: (index: number | null) => void
+    onCameraPathAddPoint?: () => void
+    onCameraPathRemovePoint?: (index: number) => void
+    onCameraPathReset?: () => void
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -125,6 +145,40 @@ function renderTimeline(
         : {
             onApplyCameraPreset: options.onApplyCameraPreset as never,
           }),
+      ...(options.onApplyCameraFollow === undefined
+        ? {}
+        : {
+            onApplyCameraFollow: options.onApplyCameraFollow as never,
+          }),
+      ...(options.onApplyCameraFlythrough === undefined
+        ? {}
+        : {
+            onApplyCameraFlythrough: options.onApplyCameraFlythrough as never,
+          }),
+      cameraPathEditing: options.cameraPathEditing ?? false,
+      ...(options.cameraPathPoints === undefined
+        ? {}
+        : { cameraPathPoints: options.cameraPathPoints }),
+      cameraPathClosed: options.cameraPathClosed ?? false,
+      cameraPathSelectedIndex: options.cameraPathSelectedIndex ?? null,
+      ...(options.onToggleCameraPathEditing === undefined
+        ? {}
+        : { onToggleCameraPathEditing: options.onToggleCameraPathEditing }),
+      ...(options.onCameraPathClosedChange === undefined
+        ? {}
+        : { onCameraPathClosedChange: options.onCameraPathClosedChange }),
+      ...(options.onCameraPathSelectPoint === undefined
+        ? {}
+        : { onCameraPathSelectPoint: options.onCameraPathSelectPoint }),
+      ...(options.onCameraPathAddPoint === undefined
+        ? {}
+        : { onCameraPathAddPoint: options.onCameraPathAddPoint }),
+      ...(options.onCameraPathRemovePoint === undefined
+        ? {}
+        : { onCameraPathRemovePoint: options.onCameraPathRemovePoint }),
+      ...(options.onCameraPathReset === undefined
+        ? {}
+        : { onCameraPathReset: options.onCameraPathReset }),
     }),
   )
 }
@@ -510,6 +564,149 @@ describe('AnimationTimeline camera motion preset preview (FL8.12)', () => {
     expect(markup).not.toContain('data-camera-preset-preview=""')
     expect(markup).toMatch(
       /data-camera-preset-apply=""[^>]*disabled=""/,
+    )
+  })
+})
+
+describe('AnimationTimeline follow and flythrough panels (FL8.13)', () => {
+  function flythroughFixture(): {
+    document: ProjectDocument
+    clip: AnimationClip
+  } {
+    const base = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const document: ProjectDocument = {
+      ...base.document,
+      cameras: [
+        {
+          id: 'camera-path',
+          name: 'Path camera',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+      ],
+    }
+    return { document, clip: base.clip }
+  }
+
+  it('renders follow and flythrough panels with duration, closure and preview controls', () => {
+    const { document, clip } = flythroughFixture()
+    const markup = renderTimeline(document, clip, {
+      selectedCameraId: 'camera-path',
+      selectedCameraName: 'Path camera',
+      onApplyCameraPreset: vi.fn(),
+      onApplyCameraFollow: vi.fn(),
+      onApplyCameraFlythrough: vi.fn(),
+      cameraPathEditing: true,
+      cameraPathPoints: [
+        { x: 0, y: 1, z: 6 },
+        { x: 2, y: 1, z: 2 },
+        { x: 0, y: 1, z: -4 },
+      ],
+      cameraPathClosed: false,
+      cameraPathSelectedIndex: 1,
+      onToggleCameraPathEditing: vi.fn(),
+      onCameraPathClosedChange: vi.fn(),
+      onCameraPathSelectPoint: vi.fn(),
+      onCameraPathAddPoint: vi.fn(),
+      onCameraPathRemovePoint: vi.fn(),
+      onCameraPathReset: vi.fn(),
+    })
+    expect(markup).toContain('data-camera-follow-panel=""')
+    expect(markup).toContain('data-camera-follow-ride-node=""')
+    expect(markup).toContain('data-camera-follow-aim-node=""')
+    expect(markup).toContain('data-camera-follow-start=""')
+    expect(markup).toContain('data-camera-follow-end=""')
+    expect(markup).toContain('data-camera-follow-apply=""')
+    expect(markup).toContain('data-camera-flythrough-panel=""')
+    expect(markup).toContain('data-camera-path-editing=""')
+    expect(markup).toContain('data-camera-path-closed=""')
+    expect(markup).toContain('data-camera-path-add-point=""')
+    expect(markup).toContain('data-camera-path-remove-point=""')
+    expect(markup).toContain('data-camera-path-reset=""')
+    expect(markup).toContain('data-camera-flythrough-preview=""')
+    expect(markup).toContain('data-camera-flythrough-key-count="3"')
+    expect(markup).toContain('data-camera-flythrough-key-frames="0,12,24"')
+    expect(markup).toContain('data-camera-flythrough-range="0-24"')
+    expect(markup).toContain('data-camera-flythrough-closure="open"')
+    expect(markup).toContain('data-camera-flythrough-duration="1.00"')
+    expect(markup).toContain('data-camera-flythrough-points="3"')
+    expect(markup).toContain('data-camera-flythrough-look-mode="tangent"')
+    expect(markup).toContain('data-camera-path-selected-coordinates=""')
+    expect(markup).toContain('Selected point 2')
+    expect(markup).toContain('data-camera-flythrough-conflicts=""')
+    expect(markup).not.toMatch(
+      /data-camera-flythrough-apply=""[^>]*disabled=""/,
+    )
+  })
+
+  it('shows closed flythrough preview and reports repeated control-point errors', () => {
+    const { document, clip } = flythroughFixture()
+    const closed = renderTimeline(document, clip, {
+      selectedCameraId: 'camera-path',
+      selectedCameraName: 'Path camera',
+      onApplyCameraFlythrough: vi.fn(),
+      cameraPathPoints: [
+        { x: 0, y: 1, z: 6 },
+        { x: 4, y: 2, z: 2 },
+        { x: 0, y: 1, z: -4 },
+      ],
+      cameraPathClosed: true,
+    })
+    expect(closed).toContain('data-camera-flythrough-closure="closed"')
+    expect(closed).toContain('data-camera-flythrough-closed="true"')
+    expect(closed).toContain('data-camera-flythrough-preview=""')
+    const repeated = renderTimeline(document, clip, {
+      selectedCameraId: 'camera-path',
+      selectedCameraName: 'Path camera',
+      onApplyCameraFlythrough: vi.fn(),
+      cameraPathPoints: [
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 0 },
+        { x: 2, y: 0, z: 0 },
+      ],
+    })
+    expect(repeated).toContain('data-camera-flythrough-error=""')
+    expect(repeated).toContain('repeats control point')
+    expect(repeated).not.toContain('data-camera-flythrough-preview=""')
+    expect(repeated).toMatch(
+      /data-camera-flythrough-apply=""[^>]*disabled=""/,
+    )
+  })
+
+  it('shows flythrough key conflicts and requires replacement confirmation', () => {
+    const base = flythroughFixture()
+    const cameraKey = {
+      frame: 12,
+      eye: { x: 0, y: 2, z: 10 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      focus: 10,
+      fovDegrees: 50,
+    }
+    const clip: AnimationClip = {
+      ...base.clip,
+      cameraTracks: [{ cameraId: 'camera-path', keys: [cameraKey] }],
+    }
+    const markup = renderTimeline(
+      { ...base.document, clips: [clip] },
+      clip,
+      {
+        selectedCameraId: 'camera-path',
+        selectedCameraName: 'Path camera',
+        onApplyCameraFlythrough: vi.fn(),
+        cameraPathPoints: [
+          { x: 0, y: 1, z: 6 },
+          { x: 2, y: 1, z: 2 },
+          { x: 0, y: 1, z: -4 },
+        ],
+      },
+    )
+    expect(markup).toContain('data-camera-flythrough-conflicts="12"')
+    expect(markup).toContain('data-camera-flythrough-confirm-replacement=""')
+    expect(markup).toContain('Key conflict: replaces existing camera key')
+    expect(markup).toMatch(
+      /data-camera-flythrough-apply=""[^>]*disabled=""/,
     )
   })
 })

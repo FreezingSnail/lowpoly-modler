@@ -33,6 +33,12 @@ import {
   type CameraMotionPresetRequest,
 } from '../editor/cameraMotionPresets'
 import {
+  planCameraFollowPreset,
+  planCameraSplineFlythrough,
+  type CameraFollowPresetRequest,
+  type CameraSplineFlythroughRequest,
+} from '../editor/cameraFlythroughs'
+import {
   buildTimelineRows,
   frameAtPointer,
   keyMoveError,
@@ -94,6 +100,28 @@ export interface AnimationTimelineProps {
     request: CameraMotionPresetRequest,
     options?: { confirmReplace?: boolean },
   ) => void
+  /** FL8.13 follow preset preview/apply over ride+aim bindings. */
+  onApplyCameraFollow?: (
+    cameraId: string,
+    request: CameraFollowPresetRequest,
+    options?: { confirmReplace?: boolean },
+  ) => void
+  /** FL8.13 flythrough control-point editing and preview/apply controls. */
+  onApplyCameraFlythrough?: (
+    cameraId: string,
+    request: CameraSplineFlythroughRequest,
+    options?: { confirmReplace?: boolean },
+  ) => void
+  cameraPathEditing?: boolean
+  cameraPathPoints?: readonly Vec3[]
+  cameraPathClosed?: boolean
+  cameraPathSelectedIndex?: number | null
+  onToggleCameraPathEditing?: () => void
+  onCameraPathClosedChange?: (closed: boolean) => void
+  onCameraPathSelectPoint?: (index: number | null) => void
+  onCameraPathAddPoint?: () => void
+  onCameraPathRemovePoint?: (index: number) => void
+  onCameraPathReset?: () => void
 }
 
 function clampFrame(frame: number, endFrame: number): number {
@@ -215,6 +243,26 @@ function parseNumberDraft(
   return { value }
 }
 
+function parseOptionalVec3(
+  raws: readonly [string, string, string],
+  label: string,
+): { readonly value?: Vec3; readonly error?: string } {
+  if (!raws.some((raw) => raw.trim().length > 0)) {
+    return { value: undefined }
+  }
+  const components: number[] = []
+  for (const [index, raw] of raws.entries()) {
+    const parsed = parseNumberDraft(raw, `${label} ${'XYZ'[index]}`, true)
+    if (parsed.error !== undefined) {
+      return { error: parsed.error }
+    }
+    components.push(parsed.value as number)
+  }
+  return {
+    value: { x: components[0], y: components[1], z: components[2] },
+  }
+}
+
 export default function AnimationTimeline({
   document,
   activeClip,
@@ -250,6 +298,18 @@ export default function AnimationTimeline({
   onMoveCameraKey,
   onDeleteCameraKey,
   onApplyCameraPreset,
+  onApplyCameraFollow,
+  onApplyCameraFlythrough,
+  cameraPathEditing = false,
+  cameraPathPoints = [],
+  cameraPathClosed = false,
+  cameraPathSelectedIndex = null,
+  onToggleCameraPathEditing,
+  onCameraPathClosedChange,
+  onCameraPathSelectPoint,
+  onCameraPathAddPoint,
+  onCameraPathRemovePoint,
+  onCameraPathReset,
 }: AnimationTimelineProps) {
   const endFrame = activeClip?.endFrame ?? 0
   const keys = trackKeys(activeClip, selectedNodeId)
@@ -318,6 +378,35 @@ export default function AnimationTimeline({
   const [presetLoop, setPresetLoop] = useState(true)
   const [presetConfirmKey, setPresetConfirmKey] = useState<string | null>(null)
 
+  // FL8.13 follow preset controls.
+  const [followRideNodeId, setFollowRideNodeId] = useState('')
+  const [followAimNodeId, setFollowAimNodeId] = useState('')
+  const [followStart, setFollowStart] = useState('0')
+  const [followEnd, setFollowEnd] = useState(String(endFrame))
+  const [followRideSpace, setFollowRideSpace] =
+    useState<'local' | 'world'>('local')
+  const [followAimSpace, setFollowAimSpace] =
+    useState<'local' | 'world'>('local')
+  const [followRideX, setFollowRideX] = useState('')
+  const [followRideY, setFollowRideY] = useState('')
+  const [followRideZ, setFollowRideZ] = useState('')
+  const [followAimX, setFollowAimX] = useState('')
+  const [followAimY, setFollowAimY] = useState('')
+  const [followAimZ, setFollowAimZ] = useState('')
+  const [followRoll, setFollowRoll] = useState('')
+  const [followEasing, setFollowEasing] = useState<CameraKeyEasing>('linear')
+  const [followConfirmKey, setFollowConfirmKey] = useState<string | null>(null)
+
+  // FL8.13 spline flythrough controls.
+  const [pathStart, setPathStart] = useState('0')
+  const [pathEnd, setPathEnd] = useState(String(endFrame))
+  const [pathMaxGap, setPathMaxGap] = useState('24')
+  const [pathEasing, setPathEasing] = useState<CameraKeyEasing>('linear')
+  const [pathTargetX, setPathTargetX] = useState('')
+  const [pathTargetY, setPathTargetY] = useState('')
+  const [pathTargetZ, setPathTargetZ] = useState('')
+  const [pathConfirmKey, setPathConfirmKey] = useState<string | null>(null)
+
   const presetCamera =
     selectedCameraId === null
       ? undefined
@@ -329,6 +418,11 @@ export default function AnimationTimeline({
   useEffect(() => {
     setLengthDraft(String(endFrame))
     setPresetEnd(String(endFrame))
+    setFollowEnd(String(endFrame))
+    setPathEnd(String(endFrame))
+    setPresetConfirmKey(null)
+    setFollowConfirmKey(null)
+    setPathConfirmKey(null)
   }, [activeClip?.id, endFrame])
 
   const presetPreview = useMemo<{
@@ -440,6 +534,210 @@ export default function AnimationTimeline({
       : `${presetPlan.cameraId}:${presetPlan.replacement.conflicts.join(',')}:${presetPlan.range.startFrame}-${presetPlan.range.endFrame}:${presetPlan.keyFrames.join(',')}`
   const presetConfirmed =
     presetConflictKey.length > 0 && presetConfirmKey === presetConflictKey
+
+  const followNodes = useMemo(
+    () => [
+      ...document.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        kind: 'Group',
+      })),
+      ...document.parts.map((part) => ({
+        id: part.id,
+        name: part.name,
+        kind: 'Part',
+      })),
+    ],
+    [document.groups, document.parts],
+  )
+
+  const followPreview = useMemo<{
+    readonly request: CameraFollowPresetRequest | null
+    readonly plan: ReturnType<typeof planCameraFollowPreset> | null
+    readonly error: string | null
+  }>(() => {
+    if (
+      activeClip === null
+      || selectedCameraId === null
+      || followRideNodeId.trim().length === 0
+    ) {
+      return { request: null, plan: null, error: null }
+    }
+    const start = parseNumberDraft(followStart, 'Follow start frame', true)
+    if (start.error !== undefined) {
+      return { request: null, plan: null, error: start.error }
+    }
+    const end = parseNumberDraft(followEnd, 'Follow end frame', true)
+    if (end.error !== undefined) {
+      return { request: null, plan: null, error: end.error }
+    }
+    const rideOffset = parseOptionalVec3(
+      [followRideX, followRideY, followRideZ],
+      'Ride offset',
+    )
+    if (rideOffset.error !== undefined) {
+      return { request: null, plan: null, error: rideOffset.error }
+    }
+    const aimNode = followAimNodeId.trim()
+    let aimOffset: { value?: Vec3; error?: string } = { value: undefined }
+    if (aimNode.length > 0) {
+      aimOffset = parseOptionalVec3(
+        [followAimX, followAimY, followAimZ],
+        'Aim offset',
+      )
+      if (aimOffset.error !== undefined) {
+        return { request: null, plan: null, error: aimOffset.error }
+      }
+    }
+    let rollDegrees: number | undefined
+    if (followRoll.trim().length > 0) {
+      const roll = parseNumberDraft(followRoll, 'Follow roll', true)
+      if (roll.error !== undefined) {
+        return { request: null, plan: null, error: roll.error }
+      }
+      rollDegrees = roll.value
+    }
+    const request: CameraFollowPresetRequest = {
+      startFrame: start.value as number,
+      endFrame: end.value as number,
+      attachment: {
+        nodeId: followRideNodeId.trim(),
+        space: followRideSpace,
+        ...(rideOffset.value === undefined
+          ? {}
+          : { offset: rideOffset.value }),
+      },
+      ...(aimNode.length === 0
+        ? {}
+        : {
+            aim: {
+              nodeId: aimNode,
+              space: followAimSpace,
+              ...(aimOffset.value === undefined
+                ? {}
+                : { offset: aimOffset.value }),
+            },
+          }),
+      ...(rollDegrees === undefined ? {} : { rollDegrees }),
+      ...(followEasing === 'linear' ? {} : { easing: followEasing }),
+    }
+    try {
+      const plan = planCameraFollowPreset(
+        document,
+        activeClip.id,
+        selectedCameraId,
+        request,
+      )
+      return { request, plan, error: null }
+    } catch (error) {
+      return {
+        request,
+        plan: null,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }, [
+    activeClip,
+    document,
+    followAimNodeId,
+    followAimSpace,
+    followAimX,
+    followAimY,
+    followAimZ,
+    followEasing,
+    followEnd,
+    followRideNodeId,
+    followRideSpace,
+    followRideX,
+    followRideY,
+    followRideZ,
+    followRoll,
+    followStart,
+    selectedCameraId,
+  ])
+
+  const followPlan = followPreview.plan
+  const followConflictKey =
+    followPlan === null
+      ? ''
+      : `${followPlan.cameraId}:${followPlan.replacement.conflicts.join(',')}:${followPlan.range.startFrame}-${followPlan.range.endFrame}:${followPlan.keyFrames.join(',')}`
+  const followConfirmed =
+    followConflictKey.length > 0 && followConfirmKey === followConflictKey
+
+  const flythroughPreview = useMemo<{
+    readonly request: CameraSplineFlythroughRequest | null
+    readonly plan: ReturnType<typeof planCameraSplineFlythrough> | null
+    readonly error: string | null
+  }>(() => {
+    if (activeClip === null || selectedCameraId === null) {
+      return { request: null, plan: null, error: null }
+    }
+    const start = parseNumberDraft(pathStart, 'Path start frame', true)
+    if (start.error !== undefined) {
+      return { request: null, plan: null, error: start.error }
+    }
+    const end = parseNumberDraft(pathEnd, 'Path end frame', true)
+    if (end.error !== undefined) {
+      return { request: null, plan: null, error: end.error }
+    }
+    const maxGap = parseNumberDraft(pathMaxGap, 'Path max gap', true)
+    if (maxGap.error !== undefined) {
+      return { request: null, plan: null, error: maxGap.error }
+    }
+    const target = parseOptionalVec3(
+      [pathTargetX, pathTargetY, pathTargetZ],
+      'Aim target',
+    )
+    if (target.error !== undefined) {
+      return { request: null, plan: null, error: target.error }
+    }
+    const request: CameraSplineFlythroughRequest = {
+      points: cameraPathPoints,
+      closed: cameraPathClosed,
+      startFrame: start.value as number,
+      endFrame: end.value as number,
+      maxFrameStep: maxGap.value as number,
+      ...(target.value === undefined ? {} : { target: target.value }),
+      ...(pathEasing === 'linear' ? {} : { easing: pathEasing }),
+    }
+    try {
+      const plan = planCameraSplineFlythrough(
+        document,
+        activeClip.id,
+        selectedCameraId,
+        request,
+      )
+      return { request, plan, error: null }
+    } catch (error) {
+      return {
+        request,
+        plan: null,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }, [
+    activeClip,
+    cameraPathClosed,
+    cameraPathPoints,
+    document,
+    pathEasing,
+    pathEnd,
+    pathMaxGap,
+    pathStart,
+    pathTargetX,
+    pathTargetY,
+    pathTargetZ,
+    selectedCameraId,
+  ])
+
+  const flythroughPlan = flythroughPreview.plan
+  const flythroughConflictKey =
+    flythroughPlan === null
+      ? ''
+      : `${flythroughPlan.cameraId}:${flythroughPlan.replacement.conflicts.join(',')}:${flythroughPlan.range.startFrame}-${flythroughPlan.range.endFrame}:${flythroughPlan.keyFrames.join(',')}`
+  const flythroughConfirmed =
+    flythroughConflictKey.length > 0
+    && pathConfirmKey === flythroughConflictKey
 
   useEffect(() => {
     setClipNameDraft(activeClip?.name ?? '')
@@ -1493,6 +1791,657 @@ export default function AnimationTimeline({
             }}
           >
             Apply Camera Move
+          </button>
+        </section>
+      )}
+
+      {activeClip !== null && selectedCameraId !== null && (
+        <section
+          className="timeline-camera-motion timeline-camera-follow"
+          data-camera-follow-panel=""
+          aria-label="Camera follow preset"
+        >
+          <div className="panel-section-heading">
+            <h3>Camera Follow</h3>
+            <span className="tool-readout" data-camera-follow-summary="">
+              Follow
+            </span>
+          </div>
+          <div className="timeline-camera-motion-grid">
+            <label className="timeline-field">
+              <span>Ride node</span>
+              <select
+                data-camera-follow-ride-node=""
+                value={followRideNodeId}
+                onChange={(event) => {
+                  setFollowRideNodeId(event.target.value)
+                  setFollowConfirmKey(null)
+                }}
+              >
+                <option value="">Select node</option>
+                {followNodes.map((node) => (
+                  <option key={`ride-${node.id}`} value={node.id}>
+                    {node.name} ({node.kind})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="timeline-field">
+              <span>Aim node</span>
+              <select
+                data-camera-follow-aim-node=""
+                value={followAimNodeId}
+                onChange={(event) => {
+                  setFollowAimNodeId(event.target.value)
+                  setFollowConfirmKey(null)
+                }}
+              >
+                <option value="">Ride node center</option>
+                {followNodes.map((node) => (
+                  <option key={`aim-${node.id}`} value={node.id}>
+                    {node.name} ({node.kind})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="timeline-field">
+              <span>Start</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                data-camera-follow-start=""
+                value={followStart}
+                onChange={(event) => {
+                  setFollowStart(event.target.value)
+                  setFollowConfirmKey(null)
+                }}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>End</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                data-camera-follow-end=""
+                value={followEnd}
+                onChange={(event) => {
+                  setFollowEnd(event.target.value)
+                  setFollowConfirmKey(null)
+                }}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Ride space</span>
+              <select
+                data-camera-follow-ride-space=""
+                value={followRideSpace}
+                onChange={(event) =>
+                  setFollowRideSpace(
+                    event.target.value === 'world' ? 'world' : 'local',
+                  )
+                }
+              >
+                <option value="local">Local</option>
+                <option value="world">World</option>
+              </select>
+            </label>
+            {(
+              [
+                ['Ride X', 'camera-follow-ride-x', followRideX, setFollowRideX],
+                ['Ride Y', 'camera-follow-ride-y', followRideY, setFollowRideY],
+                ['Ride Z', 'camera-follow-ride-z', followRideZ, setFollowRideZ],
+              ] as const
+            ).map(([label, attr, value, setter]) => (
+              <label key={attr} className="timeline-field">
+                <span>{label}</span>
+                <input
+                  type="number"
+                  step={0.1}
+                  placeholder="blank preserves pose"
+                  {...{ [`data-${attr}`]: '' }}
+                  value={value}
+                  onChange={(event) => {
+                    setter(event.target.value)
+                    setFollowConfirmKey(null)
+                  }}
+                />
+              </label>
+            ))}
+            <label className="timeline-field">
+              <span>Aim space</span>
+              <select
+                data-camera-follow-aim-space=""
+                value={followAimSpace}
+                disabled={followAimNodeId.trim().length === 0}
+                onChange={(event) =>
+                  setFollowAimSpace(
+                    event.target.value === 'world' ? 'world' : 'local',
+                  )
+                }
+              >
+                <option value="local">Local</option>
+                <option value="world">World</option>
+              </select>
+            </label>
+            {(
+              [
+                ['Aim X', 'camera-follow-aim-x', followAimX, setFollowAimX],
+                ['Aim Y', 'camera-follow-aim-y', followAimY, setFollowAimY],
+                ['Aim Z', 'camera-follow-aim-z', followAimZ, setFollowAimZ],
+              ] as const
+            ).map(([label, attr, value, setter]) => (
+              <label key={attr} className="timeline-field">
+                <span>{label}</span>
+                <input
+                  type="number"
+                  step={0.1}
+                  placeholder="blank preserves pose"
+                  {...{ [`data-${attr}`]: '' }}
+                  value={value}
+                  disabled={followAimNodeId.trim().length === 0}
+                  onChange={(event) => {
+                    setter(event.target.value)
+                    setFollowConfirmKey(null)
+                  }}
+                />
+              </label>
+            ))}
+            <label className="timeline-field">
+              <span>Roll°</span>
+              <input
+                type="number"
+                step={5}
+                data-camera-follow-roll=""
+                value={followRoll}
+                onChange={(event) => {
+                  setFollowRoll(event.target.value)
+                  setFollowConfirmKey(null)
+                }}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Easing</span>
+              <select
+                data-camera-follow-easing=""
+                value={followEasing}
+                onChange={(event) =>
+                  setFollowEasing(event.target.value as CameraKeyEasing)
+                }
+              >
+                <option value="linear">Linear</option>
+                <option value="eased">Eased</option>
+              </select>
+            </label>
+          </div>
+
+          {followPreview.error !== null && (
+            <p
+              className="timeline-key-error"
+              role="alert"
+              data-camera-follow-error=""
+            >
+              {followPreview.error}
+            </p>
+          )}
+
+          {followPlan !== null && (
+            <div
+              className="timeline-camera-motion-preview"
+              data-camera-follow-preview=""
+              data-camera-follow-key-count={followPlan.keys.length}
+              data-camera-follow-key-frames={followPlan.keyFrames.join(',')}
+              data-camera-follow-range={`${followPlan.range.startFrame}-${followPlan.range.endFrame}`}
+              data-camera-follow-conflicts={followPlan.replacement.conflicts.join(',')}
+              data-camera-follow-preserved={followPlan.replacement.preservedFrames.join(',')}
+              data-camera-follow-duration={followPlan.durationSeconds.toFixed(2)}
+              data-camera-follow-distance={followPlan.distance.toFixed(3)}
+              data-camera-follow-ride-node={followPlan.attachmentNodeId}
+              data-camera-follow-aim-node={followPlan.aimNodeId}
+              data-camera-follow-max-rotation-step={
+                followPlan.closure.maxRotationStepDegrees.toFixed(2)
+              }
+            >
+              <p className="timeline-camera-motion-line">
+                Preview: {followPlan.keys.length} editable key
+                {followPlan.keys.length === 1 ? '' : 's'} at frames{' '}
+                {followPlan.keyFrames.join(', ')}
+              </p>
+              <p className="timeline-camera-motion-line">
+                {followPlan.durationFrames} frames ·{' '}
+                {followPlan.durationSeconds.toFixed(2)} s · Follow · ride{' '}
+                {followPlan.attachmentNodeId} → aim {followPlan.aimNodeId} ·{' '}
+                {followPlan.distance.toFixed(2)} m
+              </p>
+              <p className="timeline-camera-motion-line">
+                Target ({followPlan.target.x.toFixed(3)},{' '}
+                {followPlan.target.y.toFixed(3)},{' '}
+                {followPlan.target.z.toFixed(3)}) · ride offset (
+                {followPlan.attachmentOffset.x.toFixed(3)},{' '}
+                {followPlan.attachmentOffset.y.toFixed(3)},{' '}
+                {followPlan.attachmentOffset.z.toFixed(3)}) · aim offset (
+                {followPlan.aimOffset.x.toFixed(3)},{' '}
+                {followPlan.aimOffset.y.toFixed(3)},{' '}
+                {followPlan.aimOffset.z.toFixed(3)}) · roll{' '}
+                {followPlan.rollDegrees.toFixed(1)}°
+              </p>
+              <p className="timeline-camera-motion-line">
+                Replace range {followPlan.range.startFrame}–
+                {followPlan.range.endFrame} · max arc{' '}
+                {followPlan.closure.maxRotationStepDegrees.toFixed(1)}° · max
+                gap {followPlan.closure.maxFrameStep} frame
+                {followPlan.closure.maxFrameStep === 1 ? '' : 's'}
+              </p>
+              {followPlan.replacement.conflicts.length > 0 ? (
+                <p
+                  className="timeline-camera-motion-conflict"
+                  data-camera-follow-conflict-text=""
+                >
+                  Key conflict: replaces existing camera key
+                  {followPlan.replacement.conflicts.length === 1 ? '' : 's'} at
+                  frames {followPlan.replacement.conflicts.join(', ')} · keeps
+                  outside frames{' '}
+                  {followPlan.replacement.preservedFrames.length === 0
+                    ? 'none'
+                    : followPlan.replacement.preservedFrames.join(', ')}
+                </p>
+              ) : (
+                <p
+                  className="timeline-camera-motion-line"
+                  data-camera-follow-conflict-text=""
+                >
+                  No key conflicts · keeps outside frames{' '}
+                  {followPlan.replacement.preservedFrames.length === 0
+                    ? 'none'
+                    : followPlan.replacement.preservedFrames.join(', ')}
+                </p>
+              )}
+              {followPlan.replacement.requiresConfirmation && (
+                <label className="timeline-field timeline-camera-motion-confirm">
+                  <input
+                    type="checkbox"
+                    data-camera-follow-confirm-replacement=""
+                    checked={followConfirmed}
+                    onChange={(event) =>
+                      setFollowConfirmKey(
+                        event.target.checked ? followConflictKey : null,
+                      )
+                    }
+                  />
+                  <span>
+                    Confirm replacing {followPlan.replacement.conflicts.length}{' '}
+                    key
+                    {followPlan.replacement.conflicts.length === 1 ? '' : 's'}{' '}
+                    in range
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-camera-follow-apply=""
+            disabled={
+              followPlan === null
+              || followPreview.error !== null
+              || followPreview.request === null
+              || playing
+              || onApplyCameraFollow === undefined
+              || (followPlan.replacement.requiresConfirmation
+                && !followConfirmed)
+            }
+            title={
+              followPlan?.replacement.requiresConfirmation === true
+                ? 'Confirm the replacement range before applying'
+                : 'Apply the previewed follow move as one undoable edit'
+            }
+            onClick={() => {
+              if (
+                followPlan === null
+                || followPreview.request === null
+                || selectedCameraId === null
+              ) {
+                return
+              }
+              onApplyCameraFollow?.(
+                selectedCameraId,
+                followPreview.request,
+                { confirmReplace: followPlan.replacement.requiresConfirmation },
+              )
+            }}
+          >
+            Apply Camera Follow
+          </button>
+        </section>
+      )}
+
+      {activeClip !== null && selectedCameraId !== null && (
+        <section
+          className="timeline-camera-motion timeline-camera-flythrough"
+          data-camera-flythrough-panel=""
+          aria-label="Camera flythrough path"
+        >
+          <div className="panel-section-heading">
+            <h3>Flythrough Path</h3>
+            <span className="tool-readout" data-camera-flythrough-summary="">
+              {cameraPathPoints.length} point
+              {cameraPathPoints.length === 1 ? '' : 's'} ·{' '}
+              {cameraPathClosed ? 'closed' : 'open'}
+            </span>
+          </div>
+          <div className="timeline-camera-motion-grid">
+            <label className="timeline-field timeline-camera-motion-loop">
+              <input
+                type="checkbox"
+                data-camera-path-editing=""
+                checked={cameraPathEditing}
+                onChange={() => onToggleCameraPathEditing?.()}
+              />
+              <span>Path preview</span>
+            </label>
+            <label className="timeline-field">
+              <span>Start</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                data-camera-flythrough-start=""
+                value={pathStart}
+                onChange={(event) => {
+                  setPathStart(event.target.value)
+                  setPathConfirmKey(null)
+                }}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>End</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                data-camera-flythrough-end=""
+                value={pathEnd}
+                onChange={(event) => {
+                  setPathEnd(event.target.value)
+                  setPathConfirmKey(null)
+                }}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Max gap</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                data-camera-flythrough-max-gap=""
+                value={pathMaxGap}
+                onChange={(event) => {
+                  setPathMaxGap(event.target.value)
+                  setPathConfirmKey(null)
+                }}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Easing</span>
+              <select
+                data-camera-flythrough-easing=""
+                value={pathEasing}
+                onChange={(event) =>
+                  setPathEasing(event.target.value as CameraKeyEasing)
+                }
+              >
+                <option value="linear">Linear</option>
+                <option value="eased">Eased</option>
+              </select>
+            </label>
+            <label className="timeline-field timeline-camera-motion-loop">
+              <input
+                type="checkbox"
+                data-camera-path-closed=""
+                checked={cameraPathClosed}
+                onChange={(event) => {
+                  onCameraPathClosedChange?.(event.target.checked)
+                  setPathConfirmKey(null)
+                }}
+              />
+              <span>Closed</span>
+            </label>
+            {(
+              [
+                ['Aim X', 'camera-flythrough-target-x', pathTargetX, setPathTargetX],
+                ['Aim Y', 'camera-flythrough-target-y', pathTargetY, setPathTargetY],
+                ['Aim Z', 'camera-flythrough-target-z', pathTargetZ, setPathTargetZ],
+              ] as const
+            ).map(([label, attr, value, setter]) => (
+              <label key={attr} className="timeline-field">
+                <span>{label}</span>
+                <input
+                  type="number"
+                  step={0.1}
+                  placeholder="blank looks along path"
+                  {...{ [`data-${attr}`]: '' }}
+                  value={value}
+                  onChange={(event) => {
+                    setter(event.target.value)
+                    setPathConfirmKey(null)
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="timeline-camera-motion-grid">
+            <button
+              type="button"
+              data-camera-path-add-point=""
+              disabled={cameraPathPoints.length >= 32}
+              onClick={() => onCameraPathAddPoint?.()}
+            >
+              Add Point
+            </button>
+            <button
+              type="button"
+              data-camera-path-remove-point=""
+              disabled={
+                cameraPathSelectedIndex === null
+                || cameraPathPoints.length <= (cameraPathClosed ? 3 : 2)
+              }
+              onClick={() => {
+                if (cameraPathSelectedIndex !== null) {
+                  onCameraPathRemovePoint?.(cameraPathSelectedIndex)
+                }
+              }}
+            >
+              Remove Selected
+            </button>
+            <button
+              type="button"
+              data-camera-path-reset=""
+              onClick={() => onCameraPathReset?.()}
+            >
+              Reset Path
+            </button>
+          </div>
+          {cameraPathPoints.length > 0 && (
+            <div className="timeline-camera-motion-grid" data-camera-path-points="">
+              {cameraPathPoints.map((_point, index) => (
+                <button
+                  key={index}
+                  type="button"
+                  data-camera-path-select={String(index)}
+                  aria-pressed={
+                    cameraPathSelectedIndex === index ? 'true' : 'false'
+                  }
+                  onClick={() => onCameraPathSelectPoint?.(index)}
+                >
+                  Point {index + 1}
+                </button>
+              ))}
+            </div>
+          )}
+          {cameraPathSelectedIndex !== null
+            && cameraPathPoints[cameraPathSelectedIndex] !== undefined && (
+              <p
+                className="timeline-camera-motion-line"
+                data-camera-path-selected-coordinates=""
+              >
+                Selected point {cameraPathSelectedIndex + 1}: (
+                {cameraPathPoints[cameraPathSelectedIndex].x.toFixed(3)},{' '}
+                {cameraPathPoints[cameraPathSelectedIndex].y.toFixed(3)},{' '}
+                {cameraPathPoints[cameraPathSelectedIndex].z.toFixed(3)}) · drag
+                its handle in the viewport
+              </p>
+            )}
+
+          {flythroughPreview.error !== null && (
+            <p
+              className="timeline-key-error"
+              role="alert"
+              data-camera-flythrough-error=""
+            >
+              {flythroughPreview.error}
+            </p>
+          )}
+
+          {flythroughPlan !== null && (
+            <div
+              className="timeline-camera-motion-preview"
+              data-camera-flythrough-preview=""
+              data-camera-flythrough-key-count={flythroughPlan.keys.length}
+              data-camera-flythrough-key-frames={flythroughPlan.keyFrames.join(',')}
+              data-camera-flythrough-range={`${flythroughPlan.range.startFrame}-${flythroughPlan.range.endFrame}`}
+              data-camera-flythrough-conflicts={flythroughPlan.replacement.conflicts.join(',')}
+              data-camera-flythrough-preserved={flythroughPlan.replacement.preservedFrames.join(',')}
+              data-camera-flythrough-closure={
+                flythroughPlan.closure.closed ? 'closed' : 'open'
+              }
+              data-camera-flythrough-duration={flythroughPlan.durationSeconds.toFixed(2)}
+              data-camera-flythrough-arc-length={flythroughPlan.arcLength.toFixed(3)}
+              data-camera-flythrough-points={flythroughPlan.points.length}
+              data-camera-flythrough-closed={flythroughPlan.closed ? 'true' : 'false'}
+              data-camera-flythrough-look-mode={flythroughPlan.lookMode}
+              data-camera-flythrough-max-rotation-step={
+                flythroughPlan.closure.maxRotationStepDegrees.toFixed(2)
+              }
+            >
+              <p className="timeline-camera-motion-line">
+                Preview: {flythroughPlan.keys.length} editable key
+                {flythroughPlan.keys.length === 1 ? '' : 's'} at frames{' '}
+                {flythroughPlan.keyFrames.join(', ')}
+              </p>
+              <p className="timeline-camera-motion-line">
+                {flythroughPlan.durationFrames} frames ·{' '}
+                {flythroughPlan.durationSeconds.toFixed(2)} s · Flythrough ·{' '}
+                {flythroughPlan.points.length} control points ·{' '}
+                {flythroughPlan.arcLength.toFixed(2)} m ·{' '}
+                {flythroughPlan.closed ? 'closed loop' : 'open path'}
+              </p>
+              <p className="timeline-camera-motion-line">
+                Aim: {flythroughPlan.lookMode === 'target'
+                  ? `target (${flythroughPlan.target!.x.toFixed(3)}, ${flythroughPlan.target!.y.toFixed(3)}, ${flythroughPlan.target!.z.toFixed(3)})`
+                  : 'path tangent'} · focus{' '}
+                {flythroughPlan.focusDistance.toFixed(2)} m · easing{' '}
+                {flythroughPlan.easing}
+              </p>
+              <p className="timeline-camera-motion-line">
+                Replace range {flythroughPlan.range.startFrame}–
+                {flythroughPlan.range.endFrame} · max arc{' '}
+                {flythroughPlan.closure.maxRotationStepDegrees.toFixed(1)}° ·
+                max gap {flythroughPlan.closure.maxFrameStep} frame
+                {flythroughPlan.closure.maxFrameStep === 1 ? '' : 's'}
+              </p>
+              {flythroughPlan.replacement.conflicts.length > 0 ? (
+                <p
+                  className="timeline-camera-motion-conflict"
+                  data-camera-flythrough-conflict-text=""
+                >
+                  Key conflict: replaces existing camera key
+                  {flythroughPlan.replacement.conflicts.length === 1
+                    ? ''
+                    : 's'}{' '}
+                  at frames {flythroughPlan.replacement.conflicts.join(', ')} ·
+                  keeps outside frames{' '}
+                  {flythroughPlan.replacement.preservedFrames.length === 0
+                    ? 'none'
+                    : flythroughPlan.replacement.preservedFrames.join(', ')}
+                </p>
+              ) : (
+                <p
+                  className="timeline-camera-motion-line"
+                  data-camera-flythrough-conflict-text=""
+                >
+                  No key conflicts · keeps outside frames{' '}
+                  {flythroughPlan.replacement.preservedFrames.length === 0
+                    ? 'none'
+                    : flythroughPlan.replacement.preservedFrames.join(', ')}
+                </p>
+              )}
+              {flythroughPlan.replacement.requiresConfirmation && (
+                <label className="timeline-field timeline-camera-motion-confirm">
+                  <input
+                    type="checkbox"
+                    data-camera-flythrough-confirm-replacement=""
+                    checked={flythroughConfirmed}
+                    onChange={(event) =>
+                      setPathConfirmKey(
+                        event.target.checked ? flythroughConflictKey : null,
+                      )
+                    }
+                  />
+                  <span>
+                    Confirm replacing{' '}
+                    {flythroughPlan.replacement.conflicts.length} key
+                    {flythroughPlan.replacement.conflicts.length === 1
+                      ? ''
+                      : 's'}{' '}
+                    in range
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-camera-flythrough-apply=""
+            disabled={
+              flythroughPlan === null
+              || flythroughPreview.error !== null
+              || flythroughPreview.request === null
+              || playing
+              || onApplyCameraFlythrough === undefined
+              || (flythroughPlan.replacement.requiresConfirmation
+                && !flythroughConfirmed)
+            }
+            title={
+              flythroughPlan?.replacement.requiresConfirmation === true
+                ? 'Confirm the replacement range before applying'
+                : 'Bake the previewed flythrough path as one undoable edit'
+            }
+            onClick={() => {
+              if (
+                flythroughPlan === null
+                || flythroughPreview.request === null
+                || selectedCameraId === null
+              ) {
+                return
+              }
+              onApplyCameraFlythrough?.(
+                selectedCameraId,
+                flythroughPreview.request,
+                {
+                  confirmReplace:
+                    flythroughPlan.replacement.requiresConfirmation,
+                },
+              )
+            }}
+          >
+            Apply Flythrough Path
           </button>
         </section>
       )}
