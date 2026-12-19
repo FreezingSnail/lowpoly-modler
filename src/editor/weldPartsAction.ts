@@ -10,11 +10,15 @@
  * 2. `runWeldUnion` runs the attributable Manifold union in the bundled local
  *    worker (`weldKernel.ts` / `weldKernel.worker.ts`); the worker is
  *    terminated on success, failure, timeout and cancellation.
- * 3. `reconstructWeldExterior` rebuilds the editable exterior polygons
- *    (`weldExterior.ts`), `mapWeldExteriorSurfaces` transfers compatible
- *    paint directly and classifies mixed paint as bake requests
- *    (`weldSurfaceMapping.ts`), and `bakeWeldSurfaces` rasterizes those
- *    requests into a new editable sheet (`weldSurfaceBake.ts`).
+ * 3. A second cancellable local worker job (`weldPostUnion.ts` /
+ *    `weldPostUnion.worker.ts`) reconstructs the editable exterior polygons
+ *    (`weldExterior.ts`), transfers compatible paint and classifies mixed
+ *    paint as bake requests (`weldSurfaceMapping.ts`), and rasterizes those
+ *    requests into a new editable sheet (`weldSurfaceBake.ts`). It owns
+ *    minimal copied inputs and is terminated exactly once on every terminal
+ *    path; phase timings (`union`, `reconstruction`, `mapping`, `raster`,
+ *    `transfer`) and deterministic counters are reported on the candidate and
+ *    applied result.
  *
  * Nothing is committed until the whole pipeline succeeds and the captured
  * context still matches the live editor: the operation identity, the project
@@ -51,16 +55,92 @@ import {
   type WeldUnionHandle,
 } from './weldKernel'
 import {
-  collectWeldSourceTrianglePositions,
-  reconstructWeldExteriorFromUnion,
-} from './weldExterior'
-import {
-  mapWeldExteriorSurfaces,
-} from '../paint/weldSurfaceMapping'
-import {
-  bakeWeldSurfaces,
-  type WeldSurfaceBakeOptions,
+  buildWeldPostUnionRequest,
+  filterWeldReservedIds,
+  runWeldPostUnion,
+  type RunWeldPostUnionOptions,
+  type WeldPostUnionHandle,
+  type WeldPostUnionInfrastructureFailureKind,
+  type WeldPostUnionRequest,
+  type WeldPostUnionRunResult,
+  type WeldPostUnionWorkerLike,
+} from './weldPostUnion'
+import type {
+  WeldSurfaceBakeMetrics,
+  WeldSurfaceBakeOptions,
 } from '../paint/weldSurfaceBake'
+
+/** Serializable bake knobs (callbacks/signals cannot cross the worker). */
+export type WeldPartsBakeOptions = Omit<
+  WeldSurfaceBakeOptions,
+  'ownerPartId' | 'signal' | 'onPhase'
+>
+
+/** Pipeline phase names reported by the Weld metrics. */
+export type WeldPipelinePhase =
+  | 'union'
+  | 'exterior'
+  | 'surface-mapping'
+  | 'rasterization'
+  | 'transfer'
+
+export interface WeldPhaseTimings {
+  unionMs: number
+  reconstructionMs: number
+  mappingMs: number
+  rasterMs: number
+  transferMs: number
+  totalMs: number
+}
+
+/** Deterministic work counts for reporting one Weld candidate. */
+export interface WeldPipelineCounters {
+  operandParts: number
+  sourceTriangles: number
+  unionVertices: number
+  unionTriangles: number
+  exteriorFaces: number
+  exteriorVertices: number
+  exteriorFragments: number
+  solidFaces: number
+  textureFaces: number
+  bakeFaces: number
+  bakeIslands: number
+  rasterizedTexels: number
+  sampledTexels: number
+  nearestFillTexels: number
+  partialCoverageIslands: number
+  sliverFallbackIslands: number
+  gutterTexels: number
+  texturedFragments: number
+  sheetWidth: number
+  sheetHeight: number
+  sheetTexels: number
+  sheetBytes: number
+  sourceTextureCount: number
+  sourceTextureBytes: number
+  /** Owned typed-array buffer bytes copied/transferred into the job. */
+  requestBytes: number
+  /** Transferred response buffer bytes (new bake sheet pixels). */
+  responseBytes: number
+}
+
+/** Phase timings, deterministic counters and bake sub-phase metrics. */
+export interface WeldPipelineMetrics {
+  phases: WeldPhaseTimings
+  counters: WeldPipelineCounters
+  bake?: WeldSurfaceBakeMetrics
+}
+
+function metricsNowMs(): number {
+  if (
+    typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+  ) {
+    return performance.now()
+  }
+  return Date.now()
+}
 
 /** Selection and view state needed to judge a Weld attempt. */
 export interface WeldPartsSelection {
@@ -119,8 +199,18 @@ export interface WeldPartsActionInput {
   ) => WeldUnionHandle
   /** Worker factory forwarded to the default union runner (tests). */
   workerFactory?: RunWeldUnionOptions['workerFactory']
+  /**
+   * Post-union runner override, injectable for tests. Defaults to
+   * `runWeldPostUnion` (the bundled local surface worker).
+   */
+  runPostUnion?: (
+    request: WeldPostUnionRequest,
+    options: RunWeldPostUnionOptions,
+  ) => WeldPostUnionHandle
+  /** Worker factory for the default post-union runner (tests). */
+  postUnionWorkerFactory?: () => WeldPostUnionWorkerLike
   /** Bake knobs (sheet sizing, gutter, limits); owner is forced to destination. */
-  bakeOptions?: Omit<WeldSurfaceBakeOptions, 'ownerPartId'>
+  bakeOptions?: WeldPartsBakeOptions
 }
 
 /** User-facing outcome of one Weld attempt. */
@@ -151,6 +241,8 @@ export interface WeldPartsActionResult {
    * applied status line calls that reset out when this is true.
    */
   authoredFaceSettingsReset: boolean
+  /** Phase timings and deterministic counters (present when applied). */
+  metrics?: WeldPipelineMetrics
 }
 
 /** Cancellable handle for an in-flight Weld. `promise` never rejects. */
@@ -289,35 +381,15 @@ export function applyWeldResultToDocument(
   return { ...document, parts, textures }
 }
 
-/** Vertex/face ids of parts that survive untouched; new ids must avoid them. */
-function reservedIdsSurviving(
-  document: ProjectDocument,
-  selectedIds: ReadonlySet<string>,
-): string[] {
-  const ids: string[] = []
-  for (const part of document.parts) {
-    if (selectedIds.has(part.id)) {
-      continue
-    }
-    for (const vertex of part.mesh.vertices) {
-      ids.push(vertex.id)
-    }
-    for (const face of part.mesh.faces) {
-      ids.push(face.id)
-    }
-  }
-  return ids
-}
-
 /** Inputs for preparing one Weld candidate against an immutable document. */
 export interface WeldPartsCandidateInput {
   /** Immutable input document; never mutated or committed by preparation. */
   document: ProjectDocument
   partIds: readonly string[]
   destinationId: string
-  /** Cancels the in-flight union; a late completion is discarded. */
+  /** Cancels the in-flight union/post-union job; late completions discard. */
   signal?: AbortSignal
-  /** Union timeout forwarded to the worker client. */
+  /** End-to-end timeout forwarded to both worker stages. */
   timeoutMs?: number
   /**
    * Union runner override, injectable for tests. Defaults to `runWeldUnion`
@@ -329,8 +401,18 @@ export interface WeldPartsCandidateInput {
   ) => WeldUnionHandle
   /** Worker factory forwarded to the default union runner (tests). */
   workerFactory?: RunWeldUnionOptions['workerFactory']
+  /**
+   * Post-union runner override, injectable for tests. Defaults to
+   * `runWeldPostUnion` (the bundled local surface worker).
+   */
+  runPostUnion?: (
+    request: WeldPostUnionRequest,
+    options: RunWeldPostUnionOptions,
+  ) => WeldPostUnionHandle
+  /** Worker factory for the default post-union runner (tests). */
+  postUnionWorkerFactory?: () => WeldPostUnionWorkerLike
   /** Bake knobs (sheet sizing, gutter, limits); owner is forced to destination. */
-  bakeOptions?: Omit<WeldSurfaceBakeOptions, 'ownerPartId'>
+  bakeOptions?: WeldPartsBakeOptions
 }
 
 /** Pipeline stage a failed Weld candidate stopped at. */
@@ -340,6 +422,7 @@ export type WeldPartsCandidateStage =
   | 'exterior'
   | 'surface-mapping'
   | 'bake'
+  | 'surface-worker'
 
 /**
  * Outcome of {@link prepareWeldPartsCandidate}. The success document is a
@@ -360,6 +443,8 @@ export type WeldPartsCandidateResult =
       bakedCount: number
       solidCount: number
       textureCount: number
+      /** Phase timings and deterministic counters for this candidate. */
+      metrics: WeldPipelineMetrics
     }
   | {
       ok: false
@@ -367,6 +452,10 @@ export type WeldPartsCandidateResult =
       stage: WeldPartsCandidateStage
       message: string
       unionKind?: WeldUnionFailureKind
+      /** Infrastructure failure kind from the post-union worker. */
+      workerKind?: WeldPostUnionInfrastructureFailureKind
+      /** Typed surface-bake failure code when the bake stage rejected. */
+      code?: string
     }
 
 /**
@@ -394,6 +483,9 @@ export async function prepareWeldPartsCandidate(
     return cancelled()
   }
 
+  const pipelineStartedAt = metricsNowMs()
+  let currentStage: WeldPartsCandidateStage = 'union'
+
   try {
     const prepared = prepareWeldOperands(document, partIds, destinationId)
     if (!prepared.ok) {
@@ -415,10 +507,13 @@ export async function prepareWeldPartsCandidate(
     })
     const onAbort = (): void => handle.cancel()
     input.signal?.addEventListener('abort', onAbort, { once: true })
+    const unionStartedAt = metricsNowMs()
     let union: Awaited<WeldUnionHandle['promise']>
+    let unionMs = 0
     try {
       union = await handle.promise
     } finally {
+      unionMs = metricsNowMs() - unionStartedAt
       input.signal?.removeEventListener('abort', onAbort)
     }
 
@@ -438,50 +533,73 @@ export async function prepareWeldPartsCandidate(
       }
     }
 
-    const exterior = reconstructWeldExteriorFromUnion(
-      union,
-      prepared.sourceTriangles,
-      {
-        idPrefix: destinationId,
-        reservedIds: reservedIdsSurviving(document, new Set(partIds)),
-        destinationPartId: destinationId,
-        sourceTrianglePositions: collectWeldSourceTrianglePositions(
-          prepared.operands,
-        ),
-      },
-    )
-    if (!exterior.ok) {
-      return {
-        ok: false,
-        kind: 'failed',
-        stage: 'exterior',
-        message: exterior.message,
-      }
+    currentStage = 'surface-worker'
+    if (input.signal?.aborted) {
+      return cancelled('exterior')
     }
-
-    const mapped = mapWeldExteriorSurfaces(exterior, {
+    const serializeStartedAt = metricsNowMs()
+    const built = buildWeldPostUnionRequest({
+      union,
+      sourceTriangles: prepared.sourceTriangles,
+      operands: prepared.operands,
+      reservedIds: filterWeldReservedIds(
+        document,
+        new Set(partIds),
+        destinationId,
+      ),
       destinationPartId: destinationId,
       tolerance: prepared.tolerance,
+      textures: document.textures,
+      bakeOptions: input.bakeOptions,
     })
-    if (!mapped.ok) {
-      return {
-        ok: false,
-        kind: 'failed',
-        stage: 'surface-mapping',
-        message: mapped.message,
-      }
+    const serializeMs = metricsNowMs() - serializeStartedAt
+    if (input.signal?.aborted) {
+      return cancelled('exterior')
     }
 
-    const baked = bakeWeldSurfaces(mapped, document.textures, {
-      ...input.bakeOptions,
-      ownerPartId: destinationId,
+    const elapsedBeforePost = metricsNowMs() - pipelineStartedAt
+    const postTimeoutMs =
+      input.timeoutMs !== undefined &&
+      Number.isFinite(input.timeoutMs) &&
+      input.timeoutMs > 0
+        ? Math.max(1, input.timeoutMs - elapsedBeforePost)
+        : undefined
+    const runPostUnion = input.runPostUnion ?? runWeldPostUnion
+    const postHandle = runPostUnion(built.request, {
+      signal: input.signal,
+      timeoutMs: postTimeoutMs,
+      workerFactory: input.postUnionWorkerFactory,
     })
-    if (!baked.ok) {
+    const onPostAbort = (): void => postHandle.cancel()
+    input.signal?.addEventListener('abort', onPostAbort, { once: true })
+    const postStartedAt = metricsNowMs()
+    let post: WeldPostUnionRunResult
+    try {
+      post = await postHandle.promise
+    } finally {
+      input.signal?.removeEventListener('abort', onPostAbort)
+    }
+    const postElapsedMs = metricsNowMs() - postStartedAt
+
+    if (!post.ok) {
+      if (post.kind === 'cancelled') {
+        return cancelled(post.stage)
+      }
+      if (post.kind === 'failed') {
+        return {
+          ok: false,
+          kind: 'failed',
+          stage: post.stage,
+          message: post.message,
+          ...(post.code === undefined ? {} : { code: post.code }),
+        }
+      }
       return {
         ok: false,
         kind: 'failed',
-        stage: 'bake',
-        message: baked.message,
+        stage: 'surface-worker',
+        message: post.message,
+        workerKind: post.kind,
       }
     }
 
@@ -489,34 +607,69 @@ export async function prepareWeldPartsCandidate(
       return cancelled('bake')
     }
 
+    const textureAdditions = post.textureAdditions
+    const responseBytes = textureAdditions.reduce(
+      (total, texture) => total + texture.pixels.byteLength,
+      0,
+    )
+    const computeMs =
+      post.metrics.phases.reconstructionMs +
+      post.metrics.phases.mappingMs +
+      post.metrics.phases.rasterMs
+    const transferMs =
+      serializeMs + Math.max(0, postElapsedMs - computeMs)
     const beforeFaceCount = document.parts
       .filter((part) => partIds.includes(part.id))
       .reduce((count, part) => count + part.mesh.faces.length, 0)
+    const candidateDocument = applyWeldResultToDocument(document, {
+      partIds,
+      destinationId,
+      mesh: post.mesh,
+      textureAdditions,
+    })
+    const metrics: WeldPipelineMetrics = {
+      phases: {
+        unionMs,
+        reconstructionMs: post.metrics.phases.reconstructionMs,
+        mappingMs: post.metrics.phases.mappingMs,
+        rasterMs: post.metrics.phases.rasterMs,
+        transferMs,
+        totalMs: metricsNowMs() - pipelineStartedAt,
+      },
+      counters: {
+        ...post.counters,
+        operandParts: prepared.operands.length,
+        sourceTriangles: prepared.sourceTriangles.length,
+        unionVertices: union.positions.length / 3,
+        unionTriangles: union.triangleIndices.length / 3,
+        sourceTextureCount: built.sourceTextureCount,
+        sourceTextureBytes: built.sourceTextureBytes,
+        requestBytes: built.requestBytes,
+        responseBytes,
+      },
+      ...(post.metrics.bake === undefined ? {} : { bake: post.metrics.bake }),
+    }
     return {
       ok: true,
-      document: applyWeldResultToDocument(document, {
-        partIds,
-        destinationId,
-        mesh: baked.mesh,
-        textureAdditions: baked.textureAdditions,
-      }),
-      mesh: baked.mesh,
-      textureAdditions: baked.textureAdditions,
+      document: candidateDocument,
+      mesh: post.mesh,
+      textureAdditions,
       consumedPartIds: partIds.filter((id) => id !== destinationId),
       beforeFaceCount,
-      afterFaceCount: baked.mesh.faces.length,
-      bakedCount: baked.bakedCount,
-      solidCount: mapped.solidCount,
-      textureCount: mapped.textureCount,
+      afterFaceCount: post.mesh.faces.length,
+      bakedCount: post.bakedCount,
+      solidCount: post.solidCount,
+      textureCount: post.textureCount,
+      metrics,
     }
   } catch (error) {
     if (input.signal?.aborted) {
-      return cancelled()
+      return cancelled(currentStage)
     }
     return {
       ok: false,
       kind: 'failed',
-      stage: 'union',
+      stage: currentStage,
       message:
         error instanceof Error ? error.message : 'unknown weld error',
     }
@@ -685,6 +838,8 @@ export function startWeldPartsAction(
         timeoutMs: input.timeoutMs,
         runUnion: input.runUnion,
         workerFactory: input.workerFactory,
+        runPostUnion: input.runPostUnion,
+        postUnionWorkerFactory: input.postUnionWorkerFactory,
         bakeOptions: input.bakeOptions,
       })
 
@@ -736,6 +891,7 @@ export function startWeldPartsAction(
         bakedCount: prepared.bakedCount,
         solidCount: prepared.solidCount,
         textureCount: prepared.textureCount,
+        metrics: prepared.metrics,
       }
     } catch (error) {
       return failedResult(

@@ -13,6 +13,11 @@ import { createBoxMesh } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import { unionWeldOperands, type WeldUnionHandle } from '../editor/weldKernel'
 import type { WeldPartsCandidateInput } from '../editor/weldPartsAction'
+import type {
+  WeldPostUnionRequest,
+  WeldPostUnionWorkerLike,
+} from '../editor/weldPostUnion'
+import { runWeldPostUnionJob } from '../editor/weldPostUnion'
 import {
   CAMPER_SADDLE_ID,
   CAMPER_SEAT_BACK_ID,
@@ -73,6 +78,8 @@ function delayedUnion() {
 
 interface ApiOverrides {
   runUnion?: RunUnion
+  runPostUnion?: WeldPartsCandidateInput['runPostUnion']
+  postUnionWorkerFactory?: WeldPartsCandidateInput['postUnionWorkerFactory']
   timeoutMs?: number
   getViewState?: () => PartViewState
   getProjectGeneration?: () => number
@@ -96,6 +103,8 @@ function makeApi(
     now: overrides.now,
     weld: {
       runUnion: overrides.runUnion ?? syncRunUnion(),
+      runPostUnion: overrides.runPostUnion,
+      postUnionWorkerFactory: overrides.postUnionWorkerFactory,
       timeoutMs: overrides.timeoutMs,
     },
   })
@@ -917,5 +926,133 @@ describe('weld-preview cancellation, stale and worker guards', () => {
     expect(session.canUndo).toBe(true)
     expect(session.undo()).toBe(true)
     expect(session.document).toBe(start)
+  })
+
+  it('cancels after a completed union without dispatching the post-union worker', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    const controller = new AbortController()
+    let postCalls = 0
+    const runUnion: RunUnion = (operands, options) => ({
+      promise: Promise.resolve(
+        unionWeldOperands(apiModule, operands, options.tolerance ?? 1e-9),
+      ).then((result) => {
+        controller.abort()
+        return result
+      }),
+      cancel: () => {},
+    })
+    const api = makeApi(session, {
+      runUnion,
+      runPostUnion: (_request, _options) => {
+        postCalls += 1
+        return {
+          promise: Promise.resolve({
+            ok: false as const,
+            kind: 'cancelled' as const,
+            stage: 'exterior' as const,
+            message: 'unexpected post-union dispatch',
+          }),
+          cancel: () => {},
+        }
+      },
+    })
+    const result = await preview(api, 0, { signal: controller.signal })
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      blockers: [expect.objectContaining({ code: 'weld-cancelled' })],
+    })
+    expect(result).not.toHaveProperty('impact')
+    expect(postCalls).toBe(0)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('blocks weld-preview with weld-failed when the post-union worker crashes', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    let terminated = 0
+    const crashing: () => WeldPostUnionWorkerLike = () => {
+      let onError: ((event: { message?: string }) => void) | null = null
+      return {
+        postMessage() {
+          queueMicrotask(() => onError?.({ message: 'synthetic preview crash' }))
+        },
+        terminate() {
+          terminated += 1
+        },
+        addEventListener(type, listener) {
+          if (type === 'error') onError = listener
+        },
+        removeEventListener() {},
+      }
+    }
+    const api = makeApi(session, { postUnionWorkerFactory: crashing })
+    const result = await preview(api, 0)
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      blockers: [expect.objectContaining({ code: 'weld-failed' })],
+    })
+    if (!result.ok) {
+      expect(result.blockers[0].message).toContain('synthetic preview crash')
+    }
+    expect(result).not.toHaveProperty('impact')
+    expect(terminated).toBe(1)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('discards a preview candidate when the project generation changes during the post-union worker', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    let generation = 1
+    let onMessage: ((event: { data?: unknown }) => void) | null = null
+    let request: WeldPostUnionRequest | null = null
+    let terminated = 0
+    const delayed: WeldPostUnionWorkerLike = {
+      postMessage(message) {
+        request = message as WeldPostUnionRequest
+      },
+      terminate() {
+        terminated += 1
+      },
+      addEventListener(type, listener) {
+        if (type === 'message') onMessage = listener
+      },
+      removeEventListener() {},
+    }
+    const api = makeApi(session, {
+      getProjectGeneration: () => generation,
+      postUnionWorkerFactory: () => delayed,
+    })
+    const pending = preview(api, 0)
+    const deadline = Date.now() + 2_000
+    while (request === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    expect(request).not.toBeNull()
+    generation = 2
+    const job = runWeldPostUnionJob(request!)
+    ;(onMessage as ((event: { data?: unknown }) => void) | null)?.({
+      data: {
+        type: 'weld-post-union-result',
+        requestId: request!.requestId,
+        result: job,
+      },
+    })
+    const result = await pending
+    expect(result).toMatchObject({
+      ok: false,
+      status: 'blocked',
+      code: 'stale-revision',
+      blockers: [],
+    })
+    expect(result).not.toHaveProperty('impact')
+    expect(terminated).toBe(1)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
   })
 })

@@ -1373,14 +1373,23 @@ transferred and mixed paint baked. Locked or hidden inputs, directly keyed
 parts, unsupported solids, disconnected exteriors (`ineligible-weld`) and
 paint allocation failures publish nothing. The batch may mix Weld with other
 commands — they plan in order on one candidate and commit as one undo step,
-and later commands may reference the destination id. Because the solid union
-runs in a cancellable worker, a Weld batch is bound to the request grant,
-project generation, revision and deadline: the worker is aborted on
-revocation, expiry or project replacement, and the binding plus lock and
-visibility state are rechecked immediately before the single commit. A lost
-response after a commit uses the usual unknown-outcome recovery — run a full
-`inspect_scene` before editing again, never blindly retry. Weld is desktop
-MCP only; the synchronous browser bridge rejects it with
+and later commands may reference the destination id. The Manifold solid union
+runs in the bundled union worker; after it resolves, exterior reconstruction,
+surface paint mapping and bake-sheet rasterization run in a second bundled
+worker job with the same cancellation scope. That job receives minimal owned
+copies (only used source provenance and textured corner positions, copied
+pixels for referenced textures, filtered deterministic reserved ids), returns
+the candidate mesh, new bake sheet and counts, and keeps final validation and
+publication in the editor. Overflow (`maxAxis`/`maxPixels`), staged
+exterior/mapping/bake errors and worker crashes/timeouts are reported as typed
+issues; cancelled or stale jobs terminate the worker without leaking it.
+Because the work runs in cancellable workers, a Weld batch is bound to the
+request grant, project generation, revision and deadline: both workers are
+aborted on revocation, expiry or project replacement, and the binding plus
+lock and visibility state are rechecked immediately before the single commit.
+A lost response after a commit uses the usual unknown-outcome recovery — run a
+full `inspect_scene` before editing again, never blindly retry. Weld is
+desktop MCP only; the synchronous browser bridge rejects it with
 `weld-async-required`. See [edit-dsl.md](./edit-dsl.md) for the exact fields
 and issue codes.
 
@@ -1409,7 +1418,9 @@ Before applying a Weld, preview its consequences with the read-only
 }
 ```
 
-The preview runs the same asynchronous desktop worker candidate path as apply,
+The preview runs the same asynchronous desktop worker candidate path as apply
+— the bundled Manifold union worker followed by the cancellable post-union
+worker for exterior reconstruction, surface mapping and bake rasterization —
 including the same selection, lock, visibility, sibling, directly-keyed,
 closed-solid, exterior and paint-bake checks, then discards the candidate.
 It never mutates the document, revision, selection, caches, undo history or

@@ -23,6 +23,12 @@ import { unionWeldOperands } from './weldKernel'
 import type { WeldOperand } from './weldOperands'
 import type { RunWeldUnionOptions, WeldUnionHandle } from './weldKernel'
 import {
+  runWeldPostUnion,
+  runWeldPostUnionJob,
+  type WeldPostUnionRequest,
+  type WeldPostUnionWorkerLike,
+} from './weldPostUnion'
+import {
   CAMPER_SADDLE_COLOR,
   CAMPER_SADDLE_ID,
   CAMPER_SEAT_BACK_ID,
@@ -843,5 +849,219 @@ describe('texture ownership through the weld', () => {
     )
     expect(colors.has([...CAMPER_SADDLE_COLOR].join(','))).toBe(true)
     expect(colors.has([...CAMPER_SEAT_COLOR].join(','))).toBe(true)
+  })
+})
+
+describe('runWeldPartsAction post-union worker, metrics and cancellation', () => {
+  interface FakePostState {
+    terminated: number
+    posted: number
+    request: WeldPostUnionRequest | null
+  }
+
+  function fakePostWorker(options: {
+    crash?: boolean
+    silent?: boolean
+  } = {}): {
+    workerFactory: () => WeldPostUnionWorkerLike
+    state: FakePostState
+    posted: Promise<void>
+    deliver: () => void
+  } {
+    const state: FakePostState = { terminated: 0, posted: 0, request: null }
+    let onMessage: ((event: { data?: unknown }) => void) | null = null
+    let onError: ((event: { message?: string }) => void) | null = null
+    let resolvePosted!: () => void
+    const posted = new Promise<void>((resolve) => {
+      resolvePosted = resolve
+    })
+    const worker: WeldPostUnionWorkerLike = {
+      postMessage(message) {
+        state.posted += 1
+        state.request = message as WeldPostUnionRequest
+        resolvePosted()
+        if (options.crash === true) {
+          queueMicrotask(() => onError?.({ message: 'synthetic post-worker crash' }))
+        }
+      },
+      terminate() {
+        state.terminated += 1
+      },
+      addEventListener(type, listener) {
+        if (type === 'message') onMessage = listener
+        else onError = listener
+      },
+      removeEventListener() {},
+    }
+    return {
+      workerFactory: () => worker,
+      state,
+      posted,
+      deliver: () => {
+        if (state.request === null) throw new Error('worker was never posted')
+        const result = runWeldPostUnionJob(state.request)
+        onMessage?.({
+          data: {
+            type: 'weld-post-union-result',
+            requestId: state.request.requestId,
+            result,
+          },
+        })
+      },
+    }
+  }
+
+  it('reports deterministic counters and finite phase timings', async () => {
+    const first = await runWeldPartsAction(
+      weldInput(new EditorSession(createCamperWeldDocument())),
+    )
+    const second = await runWeldPartsAction(
+      weldInput(new EditorSession(createCamperWeldDocument())),
+    )
+    expect(first.applied).toBe(true)
+    expect(second.applied).toBe(true)
+    expect(first.metrics).toBeDefined()
+    expect(second.metrics).toBeDefined()
+    if (first.metrics === undefined || second.metrics === undefined) return
+    expect(second.metrics.counters).toEqual(first.metrics.counters)
+    expect(first.metrics.counters).toMatchObject({
+      operandParts: 2,
+      sourceTriangles: 24,
+      exteriorFaces: 10,
+      solidFaces: first.solidCount,
+      textureFaces: first.textureCount,
+      bakeFaces: first.bakedCount,
+      bakeIslands: first.bakedCount,
+      sourceTextureCount: 1,
+      sourceTextureBytes: 16,
+    })
+    expect(first.metrics.counters.unionVertices).toBeGreaterThan(0)
+    expect(first.metrics.counters.unionTriangles).toBeGreaterThan(0)
+    expect(first.metrics.counters.exteriorFragments).toBeGreaterThan(0)
+    expect(first.metrics.counters.rasterizedTexels).toBeGreaterThan(0)
+    expect(first.metrics.counters.gutterTexels).toBeGreaterThan(0)
+    expect(first.metrics.counters.requestBytes).toBeGreaterThan(0)
+    expect(first.metrics.counters.responseBytes).toBe(
+      first.metrics.counters.sheetBytes,
+    )
+    expect(first.metrics.counters.sheetBytes).toBe(
+      first.metrics.counters.sheetWidth *
+        first.metrics.counters.sheetHeight *
+        4,
+    )
+    for (const key of Object.keys(first.metrics.phases) as Array<
+      keyof typeof first.metrics.phases
+    >) {
+      expect(Number.isFinite(first.metrics.phases[key])).toBe(true)
+      expect(first.metrics.phases[key]).toBeGreaterThanOrEqual(0)
+    }
+    expect(first.metrics.bake).toBeDefined()
+    for (const key of Object.keys(first.metrics.bake!.phases) as Array<
+      keyof NonNullable<typeof first.metrics.bake>['phases']
+    >) {
+      expect(Number.isFinite(first.metrics.bake!.phases[key])).toBe(true)
+    }
+  })
+
+  it('cancels after a completed union without starting the post-union job', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    const controller = new AbortController()
+    let unionCompleted = false
+    let postCalls = 0
+    const runUnion: NonNullable<WeldPartsActionInput['runUnion']> = (
+      operands,
+      options,
+    ) => ({
+      promise: Promise.resolve(
+        unionWeldOperands(api, operands, options.tolerance ?? 1e-9),
+      ).then((result) => {
+        unionCompleted = true
+        controller.abort()
+        return result
+      }),
+      cancel: () => {},
+    })
+    const handle = startWeldPartsAction(
+      weldInput(session, {
+        runUnion,
+        signal: controller.signal,
+        runPostUnion: (request, options) => {
+          postCalls += 1
+          return runWeldPostUnion(request, options)
+        },
+      }),
+    )
+    const result = await handle.promise
+    expect(unionCompleted).toBe(true)
+    expect(postCalls).toBe(0)
+    expect(result).toMatchObject({ applied: false, kind: 'cancelled' })
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('fails cleanly and terminates the worker on a post-union runtime crash', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    const fake = fakePostWorker({ crash: true })
+    const result = await runWeldPartsAction(
+      weldInput(session, {
+        postUnionWorkerFactory: fake.workerFactory,
+      }),
+    )
+    await fake.posted
+    expect(result).toMatchObject({ applied: false, kind: 'failed' })
+    expect(result.status).toContain('synthetic post-worker crash')
+    expect(fake.state.posted).toBe(1)
+    expect(fake.state.terminated).toBe(1)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('cancels an in-flight post-union worker and exposes no partial document', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    const fake = fakePostWorker({ silent: true })
+    const handle = startWeldPartsAction(
+      weldInput(session, {
+        postUnionWorkerFactory: fake.workerFactory,
+      }),
+    )
+    await fake.posted
+    handle.cancel()
+    const result = await handle.promise
+    expect(result).toMatchObject({ applied: false, kind: 'cancelled' })
+    expect(fake.state.terminated).toBe(1)
+    // Late completion after cancellation is ignored.
+    fake.deliver()
+    expect(fake.state.terminated).toBe(1)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('discards a completed post-union candidate after project replacement and terminates the worker', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    const fake = fakePostWorker({ silent: true })
+    let generation = 1
+    const handle = startWeldPartsAction(
+      weldInput(session, {
+        postUnionWorkerFactory: fake.workerFactory,
+        projectGeneration: generation,
+        getProjectGeneration: () => generation,
+      }),
+    )
+    await fake.posted
+    const replacement = createCamperWeldDocument()
+    session.replaceDocument({ ...replacement, name: 'Replacement project' })
+    generation = 2
+    fake.deliver()
+    const result = await handle.promise
+    expect(result).toMatchObject({ applied: false, kind: 'stale' })
+    expect(fake.state.terminated).toBe(1)
+    expect(session.document.name).toBe('Replacement project')
+    expect(session.document.parts).toHaveLength(2)
+    expect(session.canUndo).toBe(false)
   })
 })

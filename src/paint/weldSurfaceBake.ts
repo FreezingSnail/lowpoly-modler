@@ -59,6 +59,7 @@ import {
   requiredShelfPackSize,
   type PackableRect,
   type PixelRect,
+  type ShelfPackLayout,
 } from './packTextureSheet'
 
 /** Source name recorded on the weld bake sheet texture. */
@@ -69,6 +70,53 @@ export const WELD_BAKE_SHEET_TEXTURE_ID = 'weld-bake-sheet'
 
 /** Default minimum longest-axis island side, in pixels. */
 export const DEFAULT_WELD_BAKE_MINIMUM_ISLAND_SIZE = 32
+
+export type WeldSurfaceBakePhase = 'plan' | 'raster' | 'gutter' | 'assemble'
+
+/** Deterministic counts of the work performed by one bake call. */
+export interface WeldSurfaceBakeCounters {
+  /** Bake faces (islands) planned for the sheet. */
+  bakeFaces: number
+  /** Islands whose pixels were rasterized. */
+  rasterizedIslands: number
+  /** Interior texel count across every island (width * height). */
+  rasterizedTexels: number
+  /** Texels directly sampled from a visible surviving fragment. */
+  sampledTexels: number
+  /** Uncovered texels filled from the nearest covered texel (spreads). */
+  nearestFillTexels: number
+  /** Islands with some directly sampled and some nearest-filled texels. */
+  partialCoverageIslands: number
+  /** Thin sliver islands that needed the nearest-fragment fallback pass. */
+  sliverFallbackIslands: number
+  /** Replicated gutter texels written around the islands. */
+  gutterTexels: number
+  /** Textured surviving fragments inspected while planning the islands. */
+  texturedFragments: number
+  /** Final sheet dimensions and texel/byte counts (0 when nothing baked). */
+  sheetWidth: number
+  sheetHeight: number
+  sheetTexels: number
+  sheetBytes: number
+}
+
+/** Phase timings (milliseconds) and counters for one bake call. */
+export interface WeldSurfaceBakeMetrics {
+  phases: {
+    planMs: number
+    rasterMs: number
+    gutterMs: number
+    assembleMs: number
+    totalMs: number
+  }
+  counters: WeldSurfaceBakeCounters
+}
+
+export interface WeldSurfaceBakeCancelledFailure {
+  ok: false
+  code: 'cancelled'
+  message: string
+}
 
 export interface WeldSurfaceBakeOptions {
   /** Part that owns the new sheet texture (the Weld destination). */
@@ -85,6 +133,14 @@ export interface WeldSurfaceBakeOptions {
   densityScale?: number
   /** Base id for the new sheet texture; collisions get a numeric suffix. */
   sheetTextureId?: string
+  /**
+   * Optional cancellation signal. Aborting at a phase or row boundary
+   * returns a typed `cancelled` failure before any sheet pixel buffer or
+   * mesh is exposed.
+   */
+  signal?: AbortSignal
+  /** Optional phase-entry observer used by instrumentation and tests. */
+  onPhase?: (phase: WeldSurfaceBakePhase) => void
 }
 
 /** One baked island as placed in the new sheet. */
@@ -138,6 +194,7 @@ export interface WeldSurfaceBakeInvalidFailure {
 export type WeldSurfaceBakeFailure =
   | WeldSurfaceBakeOverflowFailure
   | WeldSurfaceBakeInvalidFailure
+  | WeldSurfaceBakeCancelledFailure
 
 export type WeldSurfaceBakeResult =
   | WeldSurfaceBakeSuccess
@@ -216,6 +273,51 @@ function overflow(
     required,
     limits,
   })
+}
+
+function cancelledError(): BakeError {
+  return new BakeError({
+    ok: false,
+    code: 'cancelled',
+    message: 'Weld bake was cancelled',
+  })
+}
+
+function nowMs(): number {
+  if (
+    typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+  ) {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+function createBakeMetrics(): WeldSurfaceBakeMetrics {
+  return {
+    phases: {
+      planMs: 0,
+      rasterMs: 0,
+      gutterMs: 0,
+      assembleMs: 0,
+      totalMs: 0,
+    },
+    counters: {
+      bakeFaces: 0,
+      rasterizedIslands: 0,
+      rasterizedTexels: 0,
+      sampledTexels: 0,
+      nearestFillTexels: 0,
+      partialCoverageIslands: 0,
+      sliverFallbackIslands: 0,
+      gutterTexels: 0,
+      texturedFragments: 0,
+      sheetWidth: 0,
+      sheetHeight: 0,
+      sheetTexels: 0,
+      sheetBytes: 0,
+    },
+  }
 }
 
 function resolveOptions(options: WeldSurfaceBakeOptions): ResolvedOptions {
@@ -543,14 +645,24 @@ interface IslandPlan extends PackableRect {
   effectiveDensity: { x: number; y: number }
 }
 
+interface RasterizeIslandStats {
+  pixels: Uint8Array
+  pass1Filled: number
+  sampled: number
+  nearestFill: number
+  sliverFallback: boolean
+}
+
 function rasterizeIsland(
   plan: IslandPlan,
   textures: readonly TextureRecord[],
-): Uint8Array {
+  checkCancelled: () => void,
+): RasterizeIslandStats {
   const { mapping, plane, width, height } = plan
   const pixels = new Uint8Array(width * height * 4)
   const filled = new Uint8Array(width * height)
   let filledCount = 0
+  let sampled = 0
 
   const store = (index: number, color: Rgba): void => {
     const offset = index * 4
@@ -560,10 +672,12 @@ function rasterizeIsland(
     pixels[offset + 3] = color[3]
     filled[index] = 1
     filledCount += 1
+    sampled += 1
   }
 
   // Pass 1: sample only surviving fragments at output texel centres.
   for (let y = 0; y < height; y += 1) {
+    checkCancelled()
     const planeY = plane.minY + ((y + 0.5) / height) * plane.spanY
     for (let x = 0; x < width; x += 1) {
       const planeX = plane.minX + ((x + 0.5) / width) * plane.spanX
@@ -576,7 +690,10 @@ function rasterizeIsland(
     }
   }
 
+  const pass1Filled = filledCount
+  let sliverFallback = false
   if (filledCount === 0) {
+    sliverFallback = true
     // Thin sliver that no texel centre lands inside: clamp each texel centre
     // to the nearest point of the nearest surviving fragment and sample there.
     const projectedFragments = mapping.fragments.map((fragment) => ({
@@ -590,6 +707,7 @@ function rasterizeIsland(
       ],
     }))
     for (let y = 0; y < height; y += 1) {
+      checkCancelled()
       const planeY = plane.minY + ((y + 0.5) / height) * plane.spanY
       for (let x = 0; x < width; x += 1) {
         const planeX = plane.minX + ((x + 0.5) / width) * plane.spanX
@@ -629,7 +747,9 @@ function rasterizeIsland(
   for (let index = 0; index < width * height; index += 1) {
     if (filled[index] === 1) queue.push(index)
   }
+  const filledBeforeSpread = filledCount
   for (let head = 0; head < queue.length; head += 1) {
+    if ((head & 1023) === 0) checkCancelled()
     const index = queue[head]
     const x = index % width
     const y = Math.floor(index / width)
@@ -651,10 +771,17 @@ function rasterizeIsland(
       pixels[to + 3] = pixels[from + 3]
       filled[neighbour] = 1
       queue.push(neighbour)
+      filledCount += 1
     }
   }
 
-  return pixels
+  return {
+    pixels,
+    pass1Filled,
+    sampled,
+    nearestFill: filledCount - filledBeforeSpread,
+    sliverFallback,
+  }
 }
 
 // ---- Copy helpers ----------------------------------------------------------------
@@ -712,21 +839,53 @@ export function bakeWeldSurfaces(
   textures: readonly TextureRecord[],
   options: WeldSurfaceBakeOptions,
 ): WeldSurfaceBakeResult {
+  return bakeWeldSurfacesWithMetrics(surfaces, textures, options).result
+}
+
+/**
+ * Instrumented bake entry point: identical result to {@link bakeWeldSurfaces}
+ * plus deterministic counters and per-phase timings (planning, rasterizing,
+ * gutter replication and mesh/sheet assembly).
+ */
+export function bakeWeldSurfacesWithMetrics(
+  surfaces: WeldSurfaceMappingSuccess,
+  textures: readonly TextureRecord[],
+  options: WeldSurfaceBakeOptions,
+): { result: WeldSurfaceBakeResult; metrics: WeldSurfaceBakeMetrics } {
+  const metrics = createBakeMetrics()
+  const started = nowMs()
+  let result: WeldSurfaceBakeResult
   try {
-    return bakeWeldSurfacesOrThrow(surfaces, textures, options)
+    result = bakeWeldSurfacesOrThrow(surfaces, textures, options, metrics)
   } catch (error) {
     if (error instanceof BakeError) {
-      return error.failure
+      result = error.failure
+    } else {
+      throw error
     }
-    throw error
   }
+  metrics.phases.totalMs = nowMs() - started
+  return { result, metrics }
 }
 
 function bakeWeldSurfacesOrThrow(
   surfaces: WeldSurfaceMappingSuccess,
   textures: readonly TextureRecord[],
   options: WeldSurfaceBakeOptions,
+  metrics: WeldSurfaceBakeMetrics,
 ): WeldSurfaceBakeSuccess {
+  const signal = options.signal
+  const checkCancelled = (): void => {
+    if (signal?.aborted) {
+      throw cancelledError()
+    }
+  }
+  const enterPhase = (phase: WeldSurfaceBakePhase): void => {
+    options.onPhase?.(phase)
+    checkCancelled()
+  }
+  const planStarted = nowMs()
+  enterPhase('plan')
   const resolved = resolveOptions(options)
 
   if (
@@ -770,6 +929,7 @@ function bakeWeldSurfacesOrThrow(
   const plans: IslandPlan[] = []
 
   for (let faceIndex = 0; faceIndex < surfaces.mappings.length; faceIndex += 1) {
+    checkCancelled()
     const mapping = surfaces.mappings[faceIndex]
     const meshFace = surfaces.mesh.faces[faceIndex]
     if (mapping.faceId !== meshFace.id) {
@@ -836,6 +996,7 @@ function bakeWeldSurfacesOrThrow(
       if (fragment.textureId === null) {
         continue
       }
+      metrics.counters.texturedFragments += 1
       const texture = texturesById.get(fragment.textureId)
       if (texture === undefined) {
         throw missingTexture(mapping.faceId, fragment.textureId, fragment.partId)
@@ -938,7 +1099,9 @@ function bakeWeldSurfacesOrThrow(
     })
   }
 
+  metrics.counters.bakeFaces = plans.length
   if (plans.length === 0) {
+    metrics.phases.planMs = nowMs() - planStarted
     return {
       ok: true,
       mesh: {
@@ -958,10 +1121,15 @@ function bakeWeldSurfacesOrThrow(
   }
 
   // Layout before allocating any sheet pixels: overflow fails atomically.
-  const layout = planShelfPackLayout(plans, {
-    maxAxis: resolved.maxAxis,
-    maxPixels: resolved.maxPixels,
-  })
+  let layout: ShelfPackLayout<IslandPlan> | null = null
+  try {
+    layout = planShelfPackLayout(plans, {
+      maxAxis: resolved.maxAxis,
+      maxPixels: resolved.maxPixels,
+    })
+  } finally {
+    metrics.phases.planMs = nowMs() - planStarted
+  }
   if (layout === null) {
     throw overflow(requiredShelfPackSize(plans), {
       maxAxis: resolved.maxAxis,
@@ -973,73 +1141,122 @@ function bakeWeldSurfacesOrThrow(
     resolved.sheetTextureId,
     new Set(texturesById.keys()),
   )
+  metrics.counters.sheetWidth = layout.width
+  metrics.counters.sheetHeight = layout.height
+  metrics.counters.sheetTexels = layout.width * layout.height
+  metrics.counters.sheetBytes = layout.width * layout.height * 4
+
+  // ---- Rasterize every island before writing gutters or assembling faces ----
+  enterPhase('raster')
+  const rasterStarted = nowMs()
   const sheetPixels = new Uint8Array(layout.width * layout.height * 4)
   const placementByPlan = new Map<IslandPlan, { x: number; y: number }>()
   for (const placed of layout.placements) {
     placementByPlan.set(placed.region, { x: placed.x, y: placed.y })
   }
-
-  const islands: WeldBakedIslandReport[] = []
-  const bakedFaceById = new Map<string, MappedFace>()
-
-  plans.forEach((plan, slot) => {
-    const placed = placementByPlan.get(plan)!
-    const islandPixels = rasterizeIsland(plan, textures)
-    const interiorX = placed.x + resolved.gutter
-    const interiorY = placed.y + resolved.gutter
-
-    // Write interior plus gutter, replicating edge texels into the gutter.
-    for (let localY = -resolved.gutter; localY < plan.height + resolved.gutter; localY += 1) {
-      const clampedY = Math.min(plan.height - 1, Math.max(0, localY))
-      const sheetY = interiorY + localY
-      for (let localX = -resolved.gutter; localX < plan.width + resolved.gutter; localX += 1) {
-        const clampedX = Math.min(plan.width - 1, Math.max(0, localX))
-        const sourceOffset = (clampedY * plan.width + clampedX) * 4
-        const destinationOffset =
-          (sheetY * layout.width + interiorX + localX) * 4
-        sheetPixels[destinationOffset] = islandPixels[sourceOffset]
-        sheetPixels[destinationOffset + 1] = islandPixels[sourceOffset + 1]
-        sheetPixels[destinationOffset + 2] = islandPixels[sourceOffset + 2]
-        sheetPixels[destinationOffset + 3] = islandPixels[sourceOffset + 3]
+  const islandPixelsByPlan = new Map<IslandPlan, Uint8Array>()
+  try {
+    for (const plan of plans) {
+      checkCancelled()
+      const stats = rasterizeIsland(plan, textures, checkCancelled)
+      islandPixelsByPlan.set(plan, stats.pixels)
+      metrics.counters.rasterizedIslands += 1
+      metrics.counters.rasterizedTexels += plan.width * plan.height
+      metrics.counters.sampledTexels += stats.sampled
+      metrics.counters.nearestFillTexels += stats.nearestFill
+      if (stats.sliverFallback) {
+        metrics.counters.sliverFallbackIslands += 1
+      } else if (stats.pass1Filled < plan.width * plan.height) {
+        metrics.counters.partialCoverageIslands += 1
       }
     }
+  } finally {
+    metrics.phases.rasterMs = nowMs() - rasterStarted
+  }
 
-    const { plane, mapping } = plan
-    const meshFace = surfaces.mesh.faces.find(
-      (candidate) => candidate.id === mapping.faceId,
-    )!
-    const uvs: Uv[] = plane.cornerPoints.map((point) => {
-      const fractionX = plane.spanX > 0 ? (point.x - plane.minX) / plane.spanX : 0
-      const fractionY = plane.spanY > 0 ? (point.y - plane.minY) / plane.spanY : 0
-      const pixelX = interiorX + 0.5 + fractionX * (plan.width - 1)
-      const pixelY = interiorY + 0.5 + fractionY * (plan.height - 1)
-      return { u: pixelX / layout.width, v: pixelY / layout.height }
+  // ---- Write interiors plus row-major gutter replication ----
+  enterPhase('gutter')
+  const gutterStarted = nowMs()
+  try {
+    for (const plan of plans) {
+      checkCancelled()
+      const placed = placementByPlan.get(plan)!
+      const islandPixels = islandPixelsByPlan.get(plan)!
+      const interiorX = placed.x + resolved.gutter
+      const interiorY = placed.y + resolved.gutter
+      for (let localY = -resolved.gutter; localY < plan.height + resolved.gutter; localY += 1) {
+        checkCancelled()
+        const clampedY = Math.min(plan.height - 1, Math.max(0, localY))
+        const sheetY = interiorY + localY
+        for (let localX = -resolved.gutter; localX < plan.width + resolved.gutter; localX += 1) {
+          const clampedX = Math.min(plan.width - 1, Math.max(0, localX))
+          const sourceOffset = (clampedY * plan.width + clampedX) * 4
+          const destinationOffset =
+            (sheetY * layout.width + interiorX + localX) * 4
+          sheetPixels[destinationOffset] = islandPixels[sourceOffset]
+          sheetPixels[destinationOffset + 1] = islandPixels[sourceOffset + 1]
+          sheetPixels[destinationOffset + 2] = islandPixels[sourceOffset + 2]
+          sheetPixels[destinationOffset + 3] = islandPixels[sourceOffset + 3]
+        }
+      }
+      metrics.counters.gutterTexels +=
+        (plan.width + resolved.gutter * 2) * (plan.height + resolved.gutter * 2) -
+        plan.width * plan.height
+    }
+  } finally {
+    metrics.phases.gutterMs = nowMs() - gutterStarted
+  }
+
+  // ---- Assemble editable faces, UVs and island reports ----
+  enterPhase('assemble')
+  const assembleStarted = nowMs()
+  const islands: WeldBakedIslandReport[] = []
+  const bakedFaceById = new Map<string, MappedFace>()
+  try {
+    plans.forEach((plan, slot) => {
+      checkCancelled()
+      const placed = placementByPlan.get(plan)!
+      const interiorX = placed.x + resolved.gutter
+      const interiorY = placed.y + resolved.gutter
+      const { plane, mapping } = plan
+      const meshFace = surfaces.mesh.faces.find(
+        (candidate) => candidate.id === mapping.faceId,
+      )!
+      const uvs: Uv[] = plane.cornerPoints.map((point) => {
+        const fractionX = plane.spanX > 0 ? (point.x - plane.minX) / plane.spanX : 0
+        const fractionY = plane.spanY > 0 ? (point.y - plane.minY) / plane.spanY : 0
+        const pixelX = interiorX + 0.5 + fractionX * (plan.width - 1)
+        const pixelY = interiorY + 0.5 + fractionY * (plan.height - 1)
+        return { u: pixelX / layout.width, v: pixelY / layout.height }
+      })
+      bakedFaceById.set(mapping.faceId, {
+        id: mapping.faceId,
+        vertexIds: [...meshFace.vertexIds],
+        baseColor: [...mapping.fragments[0].baseColor] as Rgba,
+        textureId: sheetTextureId,
+        slot,
+        uvs,
+      })
+      islands.push({
+        faceId: mapping.faceId,
+        reason: mapping.reason,
+        sheetTextureId,
+        slot,
+        sheetRect: {
+          x: interiorX,
+          y: interiorY,
+          width: plan.width,
+          height: plan.height,
+        },
+        islandSize: { width: plan.width, height: plan.height },
+        sourceDensity: plan.sourceDensity,
+        effectiveDensity: plan.effectiveDensity,
+        fragmentCount: mapping.fragments.length,
+      })
     })
-    bakedFaceById.set(mapping.faceId, {
-      id: mapping.faceId,
-      vertexIds: [...meshFace.vertexIds],
-      baseColor: [...mapping.fragments[0].baseColor] as Rgba,
-      textureId: sheetTextureId,
-      slot,
-      uvs,
-    })
-    islands.push({
-      faceId: mapping.faceId,
-      reason: mapping.reason,
-      sheetTextureId,
-      slot,
-      sheetRect: {
-        x: interiorX,
-        y: interiorY,
-        width: plan.width,
-        height: plan.height,
-      },
-      islandSize: { width: plan.width, height: plan.height },
-      sourceDensity: plan.sourceDensity,
-      effectiveDensity: plan.effectiveDensity,
-      fragmentCount: mapping.fragments.length,
-    })
-  })
+  } finally {
+    metrics.phases.assembleMs = nowMs() - assembleStarted
+  }
 
   const sheet: TextureRecord = {
     id: sheetTextureId,

@@ -13,6 +13,8 @@ import { createBoxMesh } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import { unionWeldOperands, type WeldUnionHandle } from '../editor/weldKernel'
 import type { WeldPartsCandidateInput } from '../editor/weldPartsAction'
+import { runWeldPartsAction } from '../editor/weldPartsAction'
+import type { WeldPostUnionWorkerLike } from '../editor/weldPostUnion'
 import {
   CAMPER_SADDLE_COLOR,
   CAMPER_SADDLE_ID,
@@ -75,6 +77,8 @@ function delayedUnion() {
 
 interface ApiOverrides {
   runUnion?: RunUnion
+  runPostUnion?: WeldPartsCandidateInput['runPostUnion']
+  postUnionWorkerFactory?: WeldPartsCandidateInput['postUnionWorkerFactory']
   timeoutMs?: number
   getViewState?: () => PartViewState
   getProjectGeneration?: () => number
@@ -99,6 +103,8 @@ function makeApi(
     now: overrides.now,
     weld: {
       runUnion: overrides.runUnion ?? syncRunUnion(),
+      runPostUnion: overrides.runPostUnion,
+      postUnionWorkerFactory: overrides.postUnionWorkerFactory,
       timeoutMs: overrides.timeoutMs,
     },
   })
@@ -872,6 +878,201 @@ describe('weld-parts pre-commit binding rechecks', () => {
     const result = await pending
 
     expectFailure(result, 'weld-timeout', 'commands[0]', 'type')
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+})
+
+function crashingPostWorker(): {
+  workerFactory: () => WeldPostUnionWorkerLike
+  state: { terminated: number; posted: number }
+} {
+  const state = { terminated: 0, posted: 0 }
+  const workerFactory = (): WeldPostUnionWorkerLike => {
+    let onError: ((event: { message?: string }) => void) | null = null
+    return {
+      postMessage() {
+        state.posted += 1
+        queueMicrotask(() => {
+          onError?.({ message: 'synthetic surface worker crash' })
+        })
+      },
+      terminate() {
+        state.terminated += 1
+      },
+      addEventListener(type, listener) {
+        if (type === 'error') onError = listener
+      },
+      removeEventListener() {},
+    }
+  }
+  return { workerFactory, state }
+}
+
+describe('weld-parts UI/MCP parity and post-union worker failures', () => {
+  it('produces equivalent geometry, UVs, texture bytes and counts for the action and MCP path', async () => {
+    const start = createCamperWeldDocument()
+    const sourceTexture = start.textures.find(
+      (texture) => texture.id === CAMPER_TEXTURE_ID,
+    )!
+    const sourceBytes = sourceTexture.pixels.slice()
+    const sourceBuffer = sourceTexture.pixels.buffer
+
+    const actionSession = new EditorSession(start)
+    const actionResult = await runWeldPartsAction({
+      session: actionSession,
+      partIds: [...BOTH],
+      destinationId: CAMPER_SADDLE_ID,
+      viewState: createPartViewState(),
+      runUnion: syncRunUnion(),
+    })
+    expect(actionResult.applied).toBe(true)
+    expect(actionResult.metrics).toBeDefined()
+
+    const apiSession = new EditorSession(start)
+    const api = makeApi(apiSession)
+    const preview = (await api.inspectDetailsAsync!({
+      kind: 'weld-preview',
+      baseRevision: 0,
+      command: {
+        type: 'weld-parts',
+        partIds: [...BOTH],
+        destinationId: CAMPER_SADDLE_ID,
+      },
+    })) as import('./editDsl').WeldPreviewResult
+    const result = await api.executeAsync(weldBatch(0))
+    expect(result.ok).toBe(true)
+    expect(apiSession.document).toEqual(actionSession.document)
+
+    const actionDoc = actionSession.document
+    const mcpDoc = apiSession.document
+    expect(mcpDoc.parts.map((part) => part.id)).toEqual(
+      actionDoc.parts.map((part) => part.id),
+    )
+    const actionPart = actionDoc.parts[0]
+    const mcpPart = mcpDoc.parts[0]
+    expect(mcpPart.mesh.vertices).toEqual(actionPart.mesh.vertices)
+    expect(mcpPart.mesh.faces).toEqual(actionPart.mesh.faces)
+    // Explicit UVs and base colours on the mapped faces match exactly.
+    expect(
+      mcpPart.mesh.faces.map((face) =>
+        face.textureId === null ? null : face.uvs.map((uv) => [uv.u, uv.v]),
+      ),
+    ).toEqual(
+      actionPart.mesh.faces.map((face) =>
+        face.textureId === null ? null : face.uvs.map((uv) => [uv.u, uv.v]),
+      ),
+    )
+    const actionTextures = actionDoc.textures.map((texture) => ({
+      id: texture.id,
+      ownerPartId: texture.ownerPartId,
+      width: texture.width,
+      height: texture.height,
+      bytes: [...texture.pixels],
+    }))
+    expect(
+      mcpDoc.textures.map((texture) => ({
+        id: texture.id,
+        ownerPartId: texture.ownerPartId,
+        width: texture.width,
+        height: texture.height,
+        bytes: [...texture.pixels],
+      })),
+    ).toEqual(actionTextures)
+    // Source texture bytes stay attached and unchanged through both paths.
+    expect(sourceTexture.pixels.buffer).toBe(sourceBuffer)
+    expect(sourceTexture.pixels.byteLength).toBe(sourceBytes.byteLength)
+    expect([...sourceTexture.pixels]).toEqual([...sourceBytes])
+
+    expect(preview).toMatchObject({
+      kind: 'weld-preview',
+      ok: true,
+      status: 'ready',
+    })
+    if (preview.ok) {
+      expect(preview.impact.geometry.after.faceCount).toBe(
+        actionResult.afterFaceCount,
+      )
+      expect(preview.impact.paint).toEqual({
+        solidFaceCount: actionResult.solidCount,
+        textureFaceCount: actionResult.textureCount,
+        bakedFaceCount: actionResult.bakedCount,
+      })
+      expect(preview.impact.addedTextureIds).toEqual(
+        actionDoc.textures
+          .filter((texture) => texture.id !== CAMPER_TEXTURE_ID)
+          .map((texture) => texture.id),
+      )
+    }
+  })
+
+  it('maps a post-union worker crash to weld-failed without publishing', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    const fake = crashingPostWorker()
+    const api = makeApi(session, {
+      postUnionWorkerFactory: fake.workerFactory,
+    })
+    const result = await api.executeAsync(weldBatch(0))
+    expectFailure(result, 'weld-failed', 'commands[0]', 'type')
+    if (!result.ok) {
+      expect(result.issues[0].message).toContain('synthetic surface worker crash')
+    }
+    expect(fake.state.posted).toBe(1)
+    expect(fake.state.terminated).toBe(1)
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('reports a post-union worker crash in weld-preview blockers without predictions', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    const fake = crashingPostWorker()
+    const api = makeApi(session, {
+      postUnionWorkerFactory: fake.workerFactory,
+    })
+    const preview = (await api.inspectDetailsAsync!({
+      kind: 'weld-preview',
+      baseRevision: 0,
+      command: {
+        type: 'weld-parts',
+        partIds: [...BOTH],
+        destinationId: CAMPER_SADDLE_ID,
+      },
+    })) as import('./editDsl').WeldPreviewResult
+    expect(preview).toMatchObject({
+      kind: 'weld-preview',
+      ok: false,
+      status: 'blocked',
+      code: 'invalid-batch',
+      blockers: [expect.objectContaining({ code: 'weld-failed' })],
+    })
+    expect(preview).not.toHaveProperty('impact')
+    expect(fake.state.terminated).toBe(1)
+    expect(session.document).toBe(start)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('times out a silent post-union worker as weld-timeout without publishing', async () => {
+    const start = createCamperWeldDocument()
+    const session = new EditorSession(start)
+    let terminated = 0
+    const silent: WeldPostUnionWorkerLike = {
+      postMessage() {},
+      terminate() {
+        terminated += 1
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    }
+    const api = makeApi(session, {
+      postUnionWorkerFactory: () => silent,
+      timeoutMs: 10,
+    })
+    const result = await api.executeAsync(weldBatch(0))
+    expectFailure(result, 'weld-timeout', 'commands[0]', 'type')
+    expect(terminated).toBe(1)
     expect(session.document).toBe(start)
     expect(session.canUndo).toBe(false)
   })

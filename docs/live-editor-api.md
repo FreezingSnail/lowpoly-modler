@@ -2131,9 +2131,16 @@ state; it never enters the document, revision, undo history or export.
 
 `weld-parts` fuses closed sibling solids into the destination through the
 same cancellable worker pipeline as the interactive Weld action
-(`prepareWeldPartsCandidate`): operand preparation, solid union, exterior
-reconstruction, paint transfer and bake against an immutable candidate. The
-destination keeps its id, transform, pivot and parent; the rebuilt exterior
+(`prepareWeldPartsCandidate`): operand preparation, solid union, then a
+separate cancellable post-union worker job for exterior reconstruction, paint
+transfer and bake against an immutable candidate. The union worker stays
+unchanged; the post-union job receives minimal owned copies (used provenance,
+textured source corner positions, copied pixels for referenced textures,
+filtered deterministic reserved ids) and returns the candidate mesh, texture
+additions and deterministic counts/phase timings. Cancelling, timing out,
+crashing, overflowing or replacing the project terminates the active worker
+without partial publication or detached document pixels. The destination
+keeps its id, transform, pivot and parent; the rebuilt exterior
 is flat and single-sided. It runs only through `executeAsync` (the desktop
 `apply_edits` path, which binds the request grant, project generation and
 deadline); the synchronous `execute` and the browser bridge reject it with
@@ -2143,9 +2150,10 @@ state are rechecked synchronously immediately before the single commit.
 Locked or hidden members reject with `part-locked` / `part-hidden`, directly
 keyed members with `keyed-target`, non-siblings with `not-siblings`, and
 unsupported or disconnected solids with `ineligible-weld`; aborts and
-deadline expiry are `weld-cancelled` / `weld-timeout`. The result reports
-destination and consumed parts, source parent, new faces and vertices, and
-changed textures.
+deadline expiry are `weld-cancelled` / `weld-timeout`, post-union worker
+crashes or kernel failures are `weld-failed`, and bake allocation/overflow
+failures are `paint-allocation-failed`. The result reports destination and
+consumed parts, source parent, new faces and vertices, and changed textures.
 
 ### Linear array command
 

@@ -32,7 +32,11 @@ import {
   type WeldSurfaceFragment,
   type WeldSurfaceMappingSuccess,
 } from './weldSurfaceMapping'
-import { bakeWeldSurfaces, type WeldSurfaceBakeResult } from './weldSurfaceBake'
+import {
+  bakeWeldSurfaces,
+  bakeWeldSurfacesWithMetrics,
+  type WeldSurfaceBakeResult,
+} from './weldSurfaceBake'
 
 let api: ManifoldToplevel
 
@@ -1201,5 +1205,179 @@ describe('bakeWeldSurfaces camper integration', () => {
     expect(result.mesh.faces[directIndex]).toEqual(
       mapped.mesh.faces[directIndex],
     )
+  })
+})
+
+describe('bakeWeldSurfaces instrumentation, slivers and partial coverage', () => {
+  function texturedQuad(
+    color: Rgba = RED,
+  ): {
+    surfaces: WeldSurfaceMappingSuccess
+    textures: TextureRecord[]
+  } {
+    const q = quad('q')
+    const tex = gridTexture('tex-a')
+    const uvA = { u: 0, v: 0 }
+    const uvB = { u: 1, v: 0 }
+    const uvC = { u: 1, v: 1 }
+    const uvD = { u: 0, v: 1 }
+    const fragments = [
+      surfaceFrag('dest', q.abc, {
+        baseColor: color,
+        textureId: 'tex-a',
+        slot: 0,
+        uvs: [uvA, uvB, uvC],
+      }),
+      surfaceFrag('dest', q.acd, {
+        baseColor: BLUE,
+        uvs: [uvA, uvC, uvD],
+      }),
+    ]
+    return {
+      surfaces: makeSurfaces(q.vertices, [
+        bakeFace(
+          'q-face',
+          q.ids,
+          fragments,
+          'mixed-solid-and-textured',
+        ),
+      ]),
+      textures: [tex],
+    }
+  }
+
+  it('reports deterministic counters and phase timings for a textured seam', () => {
+    const { surfaces, textures } = texturedQuad()
+    const first = bakeWeldSurfacesWithMetrics(surfaces, textures, {
+      ownerPartId: 'dest',
+      gutter: 2,
+      minimumIslandSize: 16,
+    })
+    const second = bakeWeldSurfacesWithMetrics(surfaces, textures, {
+      ownerPartId: 'dest',
+      gutter: 2,
+      minimumIslandSize: 16,
+    })
+    expect(first.result.ok).toBe(true)
+    expect(second.result.ok).toBe(true)
+    if (!first.result.ok || !second.result.ok) return
+
+    // Counters are deterministic across identical calls.
+    expect(second.metrics.counters).toEqual(first.metrics.counters)
+    expect(first.metrics.counters.bakeFaces).toBe(1)
+    expect(first.metrics.counters.rasterizedIslands).toBe(1)
+    expect(first.metrics.counters.rasterizedTexels).toBe(
+      (first.result.islands[0].islandSize.width) *
+        (first.result.islands[0].islandSize.height),
+    )
+    expect(first.metrics.counters.sampledTexels).toBeGreaterThan(0)
+    expect(
+      first.metrics.counters.sampledTexels +
+        first.metrics.counters.nearestFillTexels,
+    ).toBe(first.metrics.counters.rasterizedTexels)
+    expect(first.metrics.counters.texturedFragments).toBe(1)
+    expect(first.metrics.counters.gutterTexels).toBeGreaterThan(0)
+    expect(first.metrics.counters.sheetWidth).toBe(first.result.sheet!.width)
+    expect(first.metrics.counters.sheetHeight).toBe(first.result.sheet!.height)
+    expect(first.metrics.counters.sheetBytes).toBe(
+      first.result.sheet!.width * first.result.sheet!.height * 4,
+    )
+    for (const key of Object.keys(first.metrics.phases) as Array<
+      keyof typeof first.metrics.phases
+    >) {
+      expect(Number.isFinite(first.metrics.phases[key])).toBe(true)
+      expect(first.metrics.phases[key]).toBeGreaterThanOrEqual(0)
+    }
+    // The sheet pixels are byte-identical across repeated calls.
+    expect([...first.result.textureAdditions[0].pixels]).toEqual([
+      ...second.result.textureAdditions[0].pixels,
+    ])
+  })
+
+  it('counts partial coverage and fills uncovered texels from the nearest covered texel', () => {
+    const q = quad('q')
+    // Only the lower-right half of the quad is visible; the rest of the
+    // polygon is uncovered and must be filled by the nearest-texel spread.
+    const fragments = [surfaceFrag('dest', q.abc, { baseColor: RED })]
+    const surfaces = makeSurfaces(q.vertices, [
+      bakeFace('q-face', q.ids, fragments),
+    ])
+    const baked = bakeWeldSurfacesWithMetrics(surfaces, [], {
+      ownerPartId: 'dest',
+      minimumIslandSize: 16,
+    })
+    expect(baked.result.ok).toBe(true)
+    if (!baked.result.ok) return
+    expect(baked.metrics.counters.partialCoverageIslands).toBe(1)
+    expect(baked.metrics.counters.sliverFallbackIslands).toBe(0)
+    expect(baked.metrics.counters.sampledTexels).toBeGreaterThan(0)
+    expect(baked.metrics.counters.nearestFillTexels).toBeGreaterThan(0)
+    expect(
+      baked.metrics.counters.sampledTexels +
+        baked.metrics.counters.nearestFillTexels,
+    ).toBe(baked.metrics.counters.rasterizedTexels)
+    const sheet = baked.result.textureAdditions[0]
+    const rect = baked.result.islands[0].sheetRect
+    expect(
+      sheetPixel(sheet, rect.x + 2, rect.y + rect.height - 3),
+    ).toEqual(RED)
+  })
+
+  it('counts the sliver fallback when no texel centre lands inside a fragment', () => {
+    const q = quad('q')
+    // Tiny triangle around the quad centre; the 16px island grid has no
+    // texel centre inside it, so the nearest-fragment fallback samples all
+    // texels from the closest point on the fragment.
+    const tiny: [Vec3, Vec3, Vec3] = [
+      v(0.995, 0.995),
+      v(1.0, 0.995),
+      v(0.995, 1.0),
+    ]
+    const surfaces = makeSurfaces(q.vertices, [
+      bakeFace('q-face', q.ids, [surfaceFrag('dest', tiny, { baseColor: BLUE })]),
+    ])
+    const baked = bakeWeldSurfacesWithMetrics(surfaces, [], {
+      ownerPartId: 'dest',
+      minimumIslandSize: 16,
+    })
+    expect(baked.result.ok).toBe(true)
+    if (!baked.result.ok) return
+    expect(baked.metrics.counters.sliverFallbackIslands).toBe(1)
+    expect(baked.metrics.counters.partialCoverageIslands).toBe(0)
+    expect(baked.metrics.counters.sampledTexels).toBe(
+      baked.metrics.counters.rasterizedTexels,
+    )
+    expect(baked.metrics.counters.nearestFillTexels).toBe(0)
+    const sheet = baked.result.textureAdditions[0]
+    const rect = baked.result.islands[0].sheetRect
+    for (let y = rect.y; y < rect.y + rect.height; y += 1) {
+      for (let x = rect.x; x < rect.x + rect.width; x += 1) {
+        expect(sheetPixel(sheet, x, y)).toEqual(BLUE)
+      }
+    }
+  })
+
+  it('cancels cleanly at every bake phase without returning partial output', () => {
+    const phases = ['plan', 'raster', 'gutter', 'assemble'] as const
+    for (const target of phases) {
+      const { surfaces, textures } = texturedQuad()
+      const controller = new AbortController()
+      const seen: string[] = []
+      const baked = bakeWeldSurfacesWithMetrics(surfaces, textures, {
+        ownerPartId: 'dest',
+        signal: controller.signal,
+        onPhase: (phase) => {
+          seen.push(phase)
+          if (phase === target) controller.abort()
+        },
+      })
+      expect(baked.result).toMatchObject({
+        ok: false,
+        code: 'cancelled',
+        message: expect.stringMatching(/cancelled/u),
+      })
+      expect(seen).toContain(target)
+      expect(baked.metrics.phases.totalMs).toBeGreaterThanOrEqual(0)
+    }
   })
 })

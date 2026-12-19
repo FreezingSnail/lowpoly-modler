@@ -1071,7 +1071,11 @@ export interface LiveEditorWeldOptions {
   runUnion?: WeldPartsCandidateInput['runUnion']
   /** Worker factory forwarded to the default union runner (tests). */
   workerFactory?: WeldPartsCandidateInput['workerFactory']
-  /** Per-Weld union timeout in milliseconds; the request deadline also bounds it. */
+  /** Post-union runner override (tests); defaults to the bundled surface worker. */
+  runPostUnion?: WeldPartsCandidateInput['runPostUnion']
+  /** Worker factory forwarded to the default post-union runner (tests). */
+  postUnionWorkerFactory?: WeldPartsCandidateInput['postUnionWorkerFactory']
+  /** Per-Weld timeout in milliseconds; the request deadline also bounds it. */
   timeoutMs?: number
   /** Bake knobs forwarded to Weld surface baking. */
   bakeOptions?: WeldPartsCandidateInput['bakeOptions']
@@ -26286,6 +26290,8 @@ async function applyWeldParts(
       timeoutMs: remainingMs,
       runUnion: weldOptions?.runUnion,
       workerFactory: weldOptions?.workerFactory,
+      runPostUnion: weldOptions?.runPostUnion,
+      postUnionWorkerFactory: weldOptions?.postUnionWorkerFactory,
       bakeOptions: weldOptions?.bakeOptions,
     })
   } finally {
@@ -26305,11 +26311,25 @@ async function applyWeldParts(
       fail(cancelledIssue())
     }
     if (
-      prepared.stage === 'union' &&
-      prepared.unionKind === 'worker-error' &&
-      /timed out/u.test(prepared.message)
+      (prepared.stage === 'union' &&
+        prepared.unionKind === 'worker-error' &&
+        /timed out/u.test(prepared.message)) ||
+      (prepared.stage === 'surface-worker' &&
+        (prepared.workerKind === 'timeout' ||
+          /timed out/u.test(prepared.message)))
     ) {
       fail(timeoutIssue())
+    }
+    if (prepared.stage === 'surface-worker') {
+      fail(
+        issue(
+          'weld-failed',
+          commandPath,
+          index,
+          'type',
+          prepared.message,
+        ),
+      )
     }
     if (prepared.stage === 'bake') {
       fail(
