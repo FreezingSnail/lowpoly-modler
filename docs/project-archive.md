@@ -77,6 +77,12 @@ textures/<texture-id>.png
     at the clip path. Node tracks and camera tracks are independent, so a
     clip may animate both a part/group and a saved camera with the same id
     string.
+  - Version 29 adds optional node bindings on saved camera records
+    (`binding` with `attachment`/`aim` node ids, offsets in declared `local`
+    or `world` spaces, optional `rotationOffset` and `rollDegrees`). Projects
+    without bindings keep their older applicable version and omit the field,
+    so legacy documents stay byte-identical; older readers reject version 29
+    codings explicitly.
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the
@@ -309,6 +315,62 @@ Versions 2 and later store committed animation clips in the manifest:
 - Camera animation is never exported as model animation: GLB model-only and
   animated exports keep only the original node tracks and geometry. Animation
   adds no ZIP entries. The PNG layout is unchanged.
+
+## Saved camera node bindings
+
+Version 29 adds an optional `binding` record to a saved camera:
+
+```json
+{
+  "id": "camera-hero",
+  "name": "Riding escort",
+  "position": { "x": 0, "y": 0, "z": 5 },
+  "target": { "x": 0, "y": 0, "z": 0 },
+  "projection": "perspective",
+  "fovDegrees": 55,
+  "binding": {
+    "attachment": {
+      "nodeId": "part-rider",
+      "offset": { "x": 0, "y": 1, "z": 0 },
+      "space": "local"
+    },
+    "aim": {
+      "nodeId": "part-dock",
+      "offset": { "x": 0, "y": 0.5, "z": 2 },
+      "space": "world"
+    },
+    "rollDegrees": 12
+  }
+}
+```
+
+- `attachment` (ride) and `aim` are independently optional, but a binding
+  must declare at least one. Each names an existing part or group id in the
+  same document (`nodeId`), a finite `offset`, and its declared `space`.
+  `local` transforms the point through the node's posed world matrix,
+  including pivot, rotation and inherited scale; `world` adds the offset in
+  world axes to the node origin. Both stay outside the model node hierarchy.
+- `rotationOffset` is an optional local orientation quaternion used by
+  riding cameras without aim; `rollDegrees` is a finite authored twist about
+  the view direction. Node and camera ids live in separate namespaces.
+- Resolution evaluates node poses and world matrices first (after
+  `sampleClipPose` when a clip is active), then camera keys, then attachment,
+  aim and roll. Attachment supplies the transformed eye and orthonormal node
+  rotation; scale is applied to points but never changes the lens. Aim points
+  toward the transformed target offset with the authored twist, using world
+  +Y as reference up and a deterministic -Z fallback at the poles. Frame
+  sampling is independent of request order.
+- Bound clip camera keys store attachment-space eyes (and local rotations
+  when not aiming) so binding preserves world placement at the specified
+  frames; keyed aims retain world-authored twist. Detaching at a frame bakes
+  the resolved world pose and keys back to ordinary record fields without a
+  jump (inserting a world key at the current frame when needed).
+- Readers reject missing binding nodes, non-finite offsets/rotations/rolls,
+  invalid spaces, empty bindings and bindings below version 29. Deleting a
+  referenced node clears that binding reference (and the whole binding when
+  no node remains) in the same undoable edit; remapping node ids rewrites
+  matching references. GLB export adds no camera nodes or tracks for bound
+  cameras.
 
 ## Shared Rig declaration
 

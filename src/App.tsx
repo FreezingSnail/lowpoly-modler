@@ -185,6 +185,10 @@ import {
   setKeyEdit,
 } from './editor/animationEdits'
 import {
+  bindCameraToNodesEdit,
+  detachCameraBindingEdit,
+} from './editor/cameraBindingEdits'
+import {
   applyCameraMotionPresetEdit,
   cameraMotionPresetLabel,
   planCameraMotionPreset,
@@ -426,6 +430,7 @@ import {
   cameraOrientationReadout,
   cameraPoseFromRecord,
   outputCameraIdOf,
+  planCameraBindingDraft,
   planCameraCapture,
   planCameraInspectorSave,
   planCameraLock,
@@ -6151,6 +6156,61 @@ export default function App() {
     )
   }
 
+  /**
+   * FL8.11: apply the ride (attachment) and/or aim binding from the inspector
+   * as one undoable edit. Offsets are derived in their declared spaces when
+   * left blank, preserving the current world pose; both node fields blank
+   * detaches explicitly at the current frame.
+   */
+  const handleApplyCameraBinding = (): void => {
+    if (selectedNamedCamera === undefined || cameraInspectorDraft === null) {
+      return
+    }
+    if (selectedNamedCamera.locked === true) {
+      setStatus('Unlock the camera before editing its node binding')
+      return
+    }
+    if (animation.playing) {
+      setStatus('Pause playback before editing the camera binding')
+      return
+    }
+    if (session.isEditing) {
+      setStatus('Finish the active edit before changing the camera binding')
+      return
+    }
+    const planned = planCameraBindingDraft(cameraInspectorDraft)
+    if (!planned.ok) {
+      setStatus(planned.error)
+      return
+    }
+    const frame = activeClip === null
+      ? 0
+      : Math.min(
+          Math.max(Math.round(animationWorkspace.getSnapshot().frame), 0),
+          activeClip.endFrame,
+        )
+    const clipId = activeClip?.id
+    const applied = session.apply(
+      planned.binding === null
+        ? detachCameraBindingEdit(selectedNamedCamera.id, {
+            ...(clipId === undefined ? {} : { clipId }),
+            frame,
+          })
+        : bindCameraToNodesEdit(selectedNamedCamera.id, {
+            ...planned.binding,
+            ...(clipId === undefined ? {} : { clipId }),
+            frame,
+          }),
+    )
+    setStatus(
+      applied
+        ? planned.binding === null
+          ? `Detached camera ${selectedNamedCamera.name} at frame ${frame}`
+          : `Updated camera ${selectedNamedCamera.name} binding at frame ${frame} · 1 undo step`
+        : 'Camera binding unchanged',
+    )
+  }
+
   /** FL8.5: live draft preview keeps inspector fields in step with the rig. */
   const handleViewportCameraChange = (): void => {
     const pivot = viewportRef.current?.getOrbitPivot() ?? null
@@ -8013,7 +8073,10 @@ export default function App() {
         Math.max(Math.round(animationWorkspace.getSnapshot().frame), 0),
         activeClip.endFrame,
       )
-      const key = cameraPoseKeyFromRecord(selectedNamedCamera, frame)
+      const key = cameraPoseKeyFromRecord(selectedNamedCamera, frame, {
+        document,
+        clip: activeClip,
+      })
       const applied = session.apply(
         setCameraKeyEdit(activeClip.id, selectedNamedCamera.id, key),
       )
@@ -10594,6 +10657,199 @@ export default function App() {
                               }
                             />
                           </label>
+                        </div>
+                        <div className="camera-inspector-group">
+                          <label className="camera-inspector-field">
+                            <span>Ride node</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="attachmentNodeId"
+                              aria-label="Camera ride node"
+                              placeholder="Part or group id (blank to clear)"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.attachmentNodeId}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  attachmentNodeId: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          {(
+                            [
+                              ['Ride offset X', 'attachmentOffsetX'],
+                              ['Ride offset Y', 'attachmentOffsetY'],
+                              ['Ride offset Z', 'attachmentOffsetZ'],
+                            ] as const
+                          ).map(([label, field]) => (
+                            <label key={field} className="camera-inspector-field">
+                              <span>{label}</span>
+                              <input
+                                className="camera-inspector-input"
+                                data-camera-inspector-field={field}
+                                aria-label={`Camera ${label}`}
+                                placeholder="blank preserves pose"
+                                disabled={selectedNamedCamera.locked === true}
+                                value={cameraInspectorDraft[field]}
+                                onChange={(event) =>
+                                  updateCameraInspectorDraft({
+                                    [field]: event.target.value,
+                                  } as Partial<CameraInspectorDraft>)
+                                }
+                              />
+                            </label>
+                          ))}
+                          <label className="camera-inspector-field">
+                            <span>Ride space</span>
+                            <select
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="attachmentSpace"
+                              aria-label="Camera ride offset space"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.attachmentSpace}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  attachmentSpace:
+                                    event.target.value === 'world'
+                                      ? 'world'
+                                      : 'local',
+                                })
+                              }
+                            >
+                              <option value="local">Local</option>
+                              <option value="world">World</option>
+                            </select>
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Aim node</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="aimNodeId"
+                              aria-label="Camera aim node"
+                              placeholder="Part or group id (blank to clear)"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.aimNodeId}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  aimNodeId: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          {(
+                            [
+                              ['Aim offset X', 'aimOffsetX'],
+                              ['Aim offset Y', 'aimOffsetY'],
+                              ['Aim offset Z', 'aimOffsetZ'],
+                            ] as const
+                          ).map(([label, field]) => (
+                            <label key={field} className="camera-inspector-field">
+                              <span>{label}</span>
+                              <input
+                                className="camera-inspector-input"
+                                data-camera-inspector-field={field}
+                                aria-label={`Camera ${label}`}
+                                placeholder="blank preserves pose"
+                                disabled={selectedNamedCamera.locked === true}
+                                value={cameraInspectorDraft[field]}
+                                onChange={(event) =>
+                                  updateCameraInspectorDraft({
+                                    [field]: event.target.value,
+                                  } as Partial<CameraInspectorDraft>)
+                                }
+                              />
+                            </label>
+                          ))}
+                          <label className="camera-inspector-field">
+                            <span>Aim space</span>
+                            <select
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="aimSpace"
+                              aria-label="Camera aim offset space"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.aimSpace}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  aimSpace:
+                                    event.target.value === 'world'
+                                      ? 'world'
+                                      : 'local',
+                                })
+                              }
+                            >
+                              <option value="local">Local</option>
+                              <option value="world">World</option>
+                            </select>
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Aim roll°</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="aimRollDegrees"
+                              aria-label="Camera aim roll"
+                              placeholder="blank preserves pose"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.aimRollDegrees}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  aimRollDegrees: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            data-camera-inspector-bind=""
+                            disabled={
+                              selectedNamedCamera.locked === true ||
+                              session.isEditing
+                            }
+                            title="Bind or update ride/aim offsets as one undoable edit; blank offsets preserve the current world pose"
+                            onClick={handleApplyCameraBinding}
+                          >
+                            Apply binding
+                          </button>
+                          <button
+                            type="button"
+                            data-camera-inspector-detach=""
+                            disabled={
+                              selectedNamedCamera.locked === true ||
+                              selectedNamedCamera.binding === undefined ||
+                              session.isEditing
+                            }
+                            title="Detach at the current frame without a jump and bake world-space keys"
+                            onClick={() => {
+                              if (selectedNamedCamera === undefined) return
+                              if (session.isEditing) {
+                                setStatus('Finish the active edit before detaching the camera binding')
+                                return
+                              }
+                              const frame = activeClip === null
+                                ? 0
+                                : Math.min(
+                                    Math.max(
+                                      Math.round(animationWorkspace.getSnapshot().frame),
+                                      0,
+                                    ),
+                                    activeClip.endFrame,
+                                  )
+                              const applied = session.apply(
+                                detachCameraBindingEdit(selectedNamedCamera.id, {
+                                  ...(activeClip === null
+                                    ? {}
+                                    : { clipId: activeClip.id }),
+                                  frame,
+                                }),
+                              )
+                              setStatus(
+                                applied
+                                  ? `Detached camera ${selectedNamedCamera.name} at frame ${frame}`
+                                  : 'Camera binding unchanged',
+                              )
+                            }}
+                          >
+                            Detach binding
+                          </button>
                         </div>
                         <div className="camera-inspector-readouts">
                           <span data-camera-inspector-rotation="">

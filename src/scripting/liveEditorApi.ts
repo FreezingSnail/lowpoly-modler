@@ -229,6 +229,7 @@ import type {
   Vec3,
   InstanceLinkRecord,
   TextureRecord,
+  CameraBindingRecord,
 } from '../editor/document'
 import {
   MAX_POINT_LIGHTS,
@@ -18557,6 +18558,63 @@ function applySaveCamera(
       ),
     )
   }
+  const hasNode = (nodeId: string): boolean =>
+    working.parts.some((part) => part.id === nodeId)
+    || working.groups.some((group) => group.id === nodeId)
+  if (
+    command.attachmentNodeId !== undefined
+    && !hasNode(command.attachmentNodeId)
+  ) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.attachmentNodeId`,
+        index,
+        'attachmentNodeId',
+        `unknown attachment node "${command.attachmentNodeId}"`,
+      ),
+    )
+  }
+  if (command.aimNodeId !== undefined && !hasNode(command.aimNodeId)) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.aimNodeId`,
+        index,
+        'aimNodeId',
+        `unknown aim node "${command.aimNodeId}"`,
+      ),
+    )
+  }
+  const binding: CameraBindingRecord | undefined =
+    command.attachmentNodeId === undefined && command.aimNodeId === undefined
+      ? undefined
+      : {
+          ...(command.attachmentNodeId === undefined
+            ? {}
+            : {
+                attachment: {
+                  nodeId: command.attachmentNodeId,
+                  offset: { ...(command.attachmentOffset as Vec3) },
+                  space: command.attachmentSpace ?? ('local' as const),
+                },
+              }),
+          ...(command.aimNodeId === undefined
+            ? {}
+            : {
+                aim: {
+                  nodeId: command.aimNodeId,
+                  offset: { ...(command.aimOffset as Vec3) },
+                  space: command.aimSpace ?? ('local' as const),
+                },
+              }),
+          ...(command.attachmentRotation === undefined
+            ? {}
+            : { rotationOffset: { ...command.attachmentRotation } }),
+          ...(command.aimRollDegrees === undefined
+            ? {}
+            : { rollDegrees: command.aimRollDegrees }),
+        }
   const record = cloneNamedCameraRecord({
     id: command.cameraId,
     name: command.name!,
@@ -18572,6 +18630,7 @@ function applySaveCamera(
       : { shift: { x: command.shift.x, y: command.shift.y } }),
     ...(command.near === undefined ? {} : { near: command.near }),
     ...(command.far === undefined ? {} : { far: command.far }),
+    ...(binding === undefined ? {} : { binding }),
   })
   if (existingIndex !== -1) {
     const previousProjection = cameraProjectionFor(cameras[existingIndex])

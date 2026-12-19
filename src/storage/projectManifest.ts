@@ -123,14 +123,17 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * Version 28 adds optional typed camera animation tracks
  * (`cameraTracks` inside animation clips, FL8.10); older versions omit and
  * reject that field explicitly, so projects without camera animation stay
- * byte-identical below it.
+ * byte-identical below it. Version 29 adds optional node bindings on saved
+ * cameras (`binding` with attachment/aim node ids, offsets in declared local
+ * or world spaces, optional attachment rotationOffset and aim rollDegrees,
+ * FL8.11); older versions omit and reject that field explicitly.
  */
-export const PROJECT_FORMAT_VERSION = 28
+export const PROJECT_FORMAT_VERSION = 29
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -1023,6 +1026,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 25 ||
     formatVersion === 26 ||
     formatVersion === 27 ||
+    formatVersion === 28 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1183,6 +1187,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 25 ||
     formatVersion === 26 ||
     formatVersion === 27 ||
+    formatVersion === 28 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1910,6 +1915,121 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           pushIssue(issues, `${path}.far`, 'far must be greater than near')
         }
       }
+      if (camera.binding !== undefined) {
+        if (knownFormatVersion && formatVersion < 29) {
+          pushIssue(
+            issues,
+            `${path}.binding`,
+            `camera node bindings require formatVersion 29, received ${formatVersion}`,
+          )
+        }
+        const bindingPath = `${path}.binding`
+        if (!isRecord(camera.binding)) {
+          pushIssue(issues, bindingPath, 'expected a camera binding object')
+        } else {
+          for (const key of Object.keys(camera.binding)) {
+            if (
+              key !== 'attachment' &&
+              key !== 'aim' &&
+              key !== 'rotationOffset' &&
+              key !== 'rollDegrees'
+            ) {
+              pushIssue(
+                issues,
+                `${bindingPath}.${key}`,
+                'unknown camera binding field',
+              )
+            }
+          }
+          if (
+            camera.binding.attachment === undefined &&
+            camera.binding.aim === undefined
+          ) {
+            pushIssue(
+              issues,
+              bindingPath,
+              'expected an attachment or aim node binding',
+            )
+          }
+          for (const field of ['attachment', 'aim'] as const) {
+            const nodeBinding = camera.binding[field]
+            if (nodeBinding === undefined) continue
+            const fieldPath = `${bindingPath}.${field}`
+            if (!isRecord(nodeBinding)) {
+              pushIssue(issues, fieldPath, 'expected a node binding object')
+              continue
+            }
+            for (const key of Object.keys(nodeBinding)) {
+              if (key !== 'nodeId' && key !== 'offset' && key !== 'space') {
+                pushIssue(
+                  issues,
+                  `${fieldPath}.${key}`,
+                  'unknown node binding field',
+                )
+              }
+            }
+            if (!isNonEmptyString(nodeBinding.nodeId)) {
+              pushIssue(
+                issues,
+                `${fieldPath}.nodeId`,
+                'expected a non-empty node id',
+              )
+            } else if (!nodeIds.has(nodeBinding.nodeId)) {
+              pushIssue(
+                issues,
+                `${fieldPath}.nodeId`,
+                `references unknown node "${nodeBinding.nodeId}"`,
+              )
+            }
+            validateVec3Shape(nodeBinding.offset, `${fieldPath}.offset`, issues)
+            if (nodeBinding.space !== 'local' && nodeBinding.space !== 'world') {
+              pushIssue(
+                issues,
+                `${fieldPath}.space`,
+                "expected 'local' or 'world'",
+              )
+            }
+          }
+          if (camera.binding.rotationOffset !== undefined) {
+            if (camera.binding.attachment === undefined) {
+              pushIssue(
+                issues,
+                `${bindingPath}.rotationOffset`,
+                'rotationOffset requires an attachment binding',
+              )
+            }
+            const rotation = camera.binding.rotationOffset
+            if (
+              !isRecord(rotation) ||
+              !isFiniteNumber(rotation.x) ||
+              !isFiniteNumber(rotation.y) ||
+              !isFiniteNumber(rotation.z) ||
+              !isFiniteNumber(rotation.w) ||
+              Object.keys(rotation).some(
+                (key) =>
+                  key !== 'x' && key !== 'y' && key !== 'z' && key !== 'w',
+              ) ||
+              !(Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w) > 1e-12)
+            ) {
+              pushIssue(
+                issues,
+                `${bindingPath}.rotationOffset`,
+                'expected a finite nonzero quaternion',
+              )
+            }
+          }
+          if (
+            camera.binding.rollDegrees !== undefined
+            && !isFiniteNumber(camera.binding.rollDegrees)
+          ) {
+            pushIssue(
+              issues,
+              `${bindingPath}.rollDegrees`,
+              'expected a finite roll angle in degrees',
+            )
+          }
+        }
+      }
     })
   }
 
@@ -2151,11 +2271,17 @@ export function serializeProjectManifest(
     (texture) => texture.normalMap !== undefined,
   )
 
+  const hasCameraBindings = (document.cameras ?? []).some(
+    (camera) => camera.binding !== undefined,
+  )
+
   const hasCameraTracks = document.clips.some(
     (clip) => clip.cameraTracks !== undefined,
   )
 
-  const formatVersion: ProjectFormatVersion = hasCameraTracks
+  const formatVersion: ProjectFormatVersion = hasCameraBindings
+    ? 29
+    : hasCameraTracks
     ? 28
     : hasCameraExtensionsV27
     ? 27

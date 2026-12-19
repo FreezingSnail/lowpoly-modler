@@ -5583,6 +5583,44 @@
             "minimum": 0,
             "description": "Manual far clip plane (FL8.4), supplied together with near as finite far > near > 0."
           },
+          "attachmentNodeId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Ride/attachment node id (FL8.11): existing part or group whose posed world transform supplies the camera eye; requires attachmentOffset and persists in formatVersion 29."
+          },
+          "attachmentOffset": {
+            "$ref": "#/$defs/vec3",
+            "description": "Attachment offset vector in attachmentSpace (default local); finite x, y and z; required with attachmentNodeId."
+          },
+          "attachmentSpace": {
+            "enum": [
+              "local",
+              "world"
+            ],
+            "description": "Declared attachment offset space: local transforms the offset by the node world matrix (including scale); world adds it to the node origin in world axes. Default local."
+          },
+          "attachmentRotation": {
+            "$ref": "#/$defs/quaternion",
+            "description": "Attachment-local orientation offset quaternion (finite nonzero) used by riding cameras without aim; requires attachmentNodeId."
+          },
+          "aimNodeId": {
+            "$ref": "#/$defs/stableId",
+            "description": "Aim/target node id (FL8.11): existing part or group whose posed target offset the camera aims toward; requires aimOffset."
+          },
+          "aimOffset": {
+            "$ref": "#/$defs/vec3",
+            "description": "Aim target offset vector in aimSpace (default local); finite x, y and z; required with aimNodeId."
+          },
+          "aimSpace": {
+            "enum": [
+              "local",
+              "world"
+            ],
+            "description": "Declared aim offset space: local transforms the offset by the node world matrix; world adds it to the node origin in world axes. Default local."
+          },
+          "aimRollDegrees": {
+            "type": "number",
+            "description": "Additive authored twist about the aim view direction in degrees; finite; requires aimNodeId."
+          },
           "replace": {
             "type": "boolean",
             "description": "Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false). Replacing a locked record requires locked:false; otherwise it rejects camera-locked. A projection change that makes an existing clip camera lane incompatible rejects camera-projection-incompatible with affectedClipIds; a same-projection replacement is allowed."
@@ -5592,7 +5630,7 @@
             "description": "Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Locked records reject camera-locked until unlocked; a camera referenced by any clip camera lane rejects camera-in-use with affectedClipIds; removing a startup/output reference clears it. Mutually exclusive with replace."
           }
         },
-        "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); replacing a camera with a different projection while any clip camera lane keys that camera rejects camera-projection-incompatible with affectedClipIds, while same-projection replacement is allowed; remove:true instead deletes the record (pose fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera; a camera referenced by any clip camera lane rejects camera-in-use with affectedClipIds) and clears startup/output references. One undo step."
+        "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. Optional node binding fields attachmentNodeId/attachmentOffset/attachmentSpace/attachmentRotation and aimNodeId/aimOffset/aimSpace/aimRollDegrees (FL8.11) persist in formatVersion 29; referenced nodes must exist in the working document (unknown-node otherwise), and attachment/aim node and offset must be supplied together. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); replacing a camera with a different projection while any clip camera lane keys that camera rejects camera-projection-incompatible with affectedClipIds, while same-projection replacement is allowed; remove:true instead deletes the record (pose/lens/binding fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera; a camera referenced by any clip camera lane rejects camera-in-use with affectedClipIds) and clears startup/output references. One undo step."
       },
       "setPresentation": {
         "type": "object",

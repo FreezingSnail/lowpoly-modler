@@ -10,6 +10,8 @@
 
 import * as THREE from 'three'
 import type {
+  CameraBindingRecord,
+  CameraBindingSpace,
   CameraFramingShift,
   NamedCameraRecord,
   ProjectDocument,
@@ -44,6 +46,44 @@ export function nextNamedCameraId(
  * one a fresh stable id and default name are derived. The effective rendered
  * up vector (including roll) is preserved whenever the rig supplies one.
  */
+function bindingCommandFields(
+  binding: CameraBindingRecord | undefined,
+): Pick<
+  SaveCameraCommand,
+  | 'attachmentNodeId'
+  | 'attachmentOffset'
+  | 'attachmentSpace'
+  | 'attachmentRotation'
+  | 'aimNodeId'
+  | 'aimOffset'
+  | 'aimSpace'
+  | 'aimRollDegrees'
+> {
+  if (binding === undefined) return {}
+  return {
+    ...(binding.attachment === undefined
+      ? {}
+      : {
+          attachmentNodeId: binding.attachment.nodeId,
+          attachmentOffset: { ...binding.attachment.offset },
+          attachmentSpace: binding.attachment.space,
+        }),
+    ...(binding.rotationOffset === undefined
+      ? {}
+      : { attachmentRotation: { ...binding.rotationOffset } }),
+    ...(binding.aim === undefined
+      ? {}
+      : {
+          aimNodeId: binding.aim.nodeId,
+          aimOffset: { ...binding.aim.offset },
+          aimSpace: binding.aim.space,
+        }),
+    ...(binding.rollDegrees === undefined
+      ? {}
+      : { aimRollDegrees: binding.rollDegrees }),
+  }
+}
+
 export function planCameraCapture(
   cameras: readonly NamedCameraRecord[],
   state: ViewportCameraState,
@@ -78,6 +118,7 @@ export function planCameraCapture(
       : state.fovDegrees !== undefined
         ? { fovDegrees: state.fovDegrees }
         : {}),
+    ...bindingCommandFields(existing?.binding),
     ...(existing !== undefined ? { replace: true } : {}),
   }
 }
@@ -306,6 +347,8 @@ export interface CameraSavePatch {
   /** Null clears the manual depth interval; undefined preserves. */
   near?: number | null
   far?: number | null
+  /** Null clears the node binding; undefined preserves. */
+  binding?: CameraBindingRecord | null
 }
 
 /**
@@ -347,6 +390,12 @@ export function planCameraSave(
     patch.locked !== undefined
       ? patch.locked
       : record.locked
+  const binding =
+    patch.binding === null
+      ? undefined
+      : patch.binding !== undefined
+        ? patch.binding
+        : record.binding
   const shiftValue = normalizedShift(shift ?? null)
   return {
     type: 'save-camera',
@@ -366,6 +415,7 @@ export function planCameraSave(
     ...(shiftValue === null ? {} : { shift: shiftValue }),
     ...(hasManualDepth ? { near: near as number, far: far as number } : {}),
     ...(locked === undefined ? {} : { locked }),
+    ...bindingCommandFields(binding),
   }
 }
 
@@ -396,6 +446,37 @@ export interface CameraInspectorDraft {
   shiftY: string
   near: string
   far: string
+  attachmentNodeId: string
+  attachmentOffsetX: string
+  attachmentOffsetY: string
+  attachmentOffsetZ: string
+  attachmentSpace: CameraBindingSpace
+  aimNodeId: string
+  aimOffsetX: string
+  aimOffsetY: string
+  aimOffsetZ: string
+  aimSpace: CameraBindingSpace
+  aimRollDegrees: string
+}
+
+export interface CameraBindingDraftNodeRequest {
+  readonly nodeId: string
+  readonly offset?: Vec3
+  readonly space: CameraBindingSpace
+}
+
+export interface CameraBindingDraftRequest {
+  readonly attachment?: CameraBindingDraftNodeRequest
+  readonly aim?: CameraBindingDraftNodeRequest
+  readonly rollDegrees?: number
+}
+
+export type CameraBindingDraftPlan =
+  | { ok: true; binding: CameraBindingDraftRequest | null }
+  | { ok: false; error: string }
+
+function formatDraftNumber(value: number | undefined): string {
+  return value === undefined ? '' : String(value)
 }
 
 export function cameraInspectorDraftFromRecord(
@@ -405,6 +486,7 @@ export function cameraInspectorDraftFromRecord(
     record.projection ??
     (record.orthoHeight !== undefined ? 'orthographic' : 'perspective')
   const up = record.up ?? { x: 0, y: 1, z: 0 }
+  const binding = record.binding
   return {
     name: record.name,
     positionX: String(record.position.x),
@@ -428,6 +510,108 @@ export function cameraInspectorDraftFromRecord(
     shiftY: record.shift === undefined ? '' : String(record.shift.y),
     near: record.near === undefined ? '' : String(record.near),
     far: record.far === undefined ? '' : String(record.far),
+    attachmentNodeId: binding?.attachment?.nodeId ?? '',
+    attachmentOffsetX: formatDraftNumber(binding?.attachment?.offset.x),
+    attachmentOffsetY: formatDraftNumber(binding?.attachment?.offset.y),
+    attachmentOffsetZ: formatDraftNumber(binding?.attachment?.offset.z),
+    attachmentSpace: binding?.attachment?.space ?? 'local',
+    aimNodeId: binding?.aim?.nodeId ?? '',
+    aimOffsetX: formatDraftNumber(binding?.aim?.offset.x),
+    aimOffsetY: formatDraftNumber(binding?.aim?.offset.y),
+    aimOffsetZ: formatDraftNumber(binding?.aim?.offset.z),
+    aimSpace: binding?.aim?.space ?? 'local',
+    aimRollDegrees: formatDraftNumber(binding?.rollDegrees),
+  }
+}
+
+/**
+ * Parse the binding fields of the camera inspector into a bind/detach plan
+ * (FL8.11). Blank offset triples mean "derive to preserve current pose";
+ * partially filled triples reject. Both node ids blank means explicit detach.
+ */
+export function planCameraBindingDraft(
+  draft: CameraInspectorDraft,
+): CameraBindingDraftPlan {
+  const parseNode = (
+    nodeId: string,
+    x: string,
+    y: string,
+    z: string,
+    space: string,
+    label: string,
+  ): CameraBindingDraftNodeRequest | string | null => {
+    const trimmed = nodeId.trim()
+    if (trimmed.length === 0) {
+      if (
+        x.trim() !== ''
+        || y.trim() !== ''
+        || z.trim() !== ''
+      ) {
+        return `${label} offsets require a node id.`
+      }
+      return null
+    }
+    const parts = [x, y, z].map((value) => value.trim())
+    let offset: Vec3 | undefined
+    if (parts.every((value) => value === '')) {
+      offset = undefined
+    } else if (parts.some((value) => value === '')) {
+      return `${label} offset must supply all of x, y and z or stay blank.`
+    } else {
+      const parsed = parts.map((value) => Number(value))
+      if (parsed.some((value) => !Number.isFinite(value))) {
+        return `${label} offset must be finite numbers.`
+      }
+      offset = { x: parsed[0], y: parsed[1], z: parsed[2] }
+    }
+    if (space !== 'local' && space !== 'world') {
+      return `${label} space must be local or world.`
+    }
+    return {
+      nodeId: trimmed,
+      ...(offset === undefined ? {} : { offset }),
+      space,
+    }
+  }
+  const attachment = parseNode(
+    draft.attachmentNodeId,
+    draft.attachmentOffsetX,
+    draft.attachmentOffsetY,
+    draft.attachmentOffsetZ,
+    draft.attachmentSpace,
+    'Attachment',
+  )
+  if (typeof attachment === 'string') return { ok: false, error: attachment }
+  const aim = parseNode(
+    draft.aimNodeId,
+    draft.aimOffsetX,
+    draft.aimOffsetY,
+    draft.aimOffsetZ,
+    draft.aimSpace,
+    'Aim',
+  )
+  if (typeof aim === 'string') return { ok: false, error: aim }
+  if (attachment === null && aim === null) {
+    return { ok: true, binding: null }
+  }
+  let rollDegrees: number | undefined
+  if (draft.aimRollDegrees.trim() !== '') {
+    if (aim === null) {
+      return { ok: false, error: 'Aim roll requires an aim node.' }
+    }
+    const roll = Number(draft.aimRollDegrees)
+    if (!Number.isFinite(roll)) {
+      return { ok: false, error: 'Aim roll must be a finite number of degrees.' }
+    }
+    rollDegrees = roll
+  }
+  return {
+    ok: true,
+    binding: {
+      ...(attachment === null ? {} : { attachment }),
+      ...(aim === null ? {} : { aim }),
+      ...(rollDegrees === undefined ? {} : { rollDegrees }),
+    },
   }
 }
 

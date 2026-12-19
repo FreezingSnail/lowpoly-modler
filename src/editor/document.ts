@@ -283,6 +283,36 @@ export function cloneNamedCameraRecord(camera: NamedCameraRecord): NamedCameraRe
       : { shift: { x: camera.shift.x, y: camera.shift.y } }),
     ...(camera.near === undefined ? {} : { near: camera.near }),
     ...(camera.far === undefined ? {} : { far: camera.far }),
+    ...(camera.binding === undefined
+      ? {}
+      : {
+          binding: {
+            ...(camera.binding.attachment === undefined
+              ? {}
+              : {
+                  attachment: {
+                    nodeId: camera.binding.attachment.nodeId,
+                    offset: { ...camera.binding.attachment.offset },
+                    space: camera.binding.attachment.space,
+                  },
+                }),
+            ...(camera.binding.aim === undefined
+              ? {}
+              : {
+                  aim: {
+                    nodeId: camera.binding.aim.nodeId,
+                    offset: { ...camera.binding.aim.offset },
+                    space: camera.binding.aim.space,
+                  },
+                }),
+            ...(camera.binding.rotationOffset === undefined
+              ? {}
+              : { rotationOffset: { ...camera.binding.rotationOffset } }),
+            ...(camera.binding.rollDegrees === undefined
+              ? {}
+              : { rollDegrees: camera.binding.rollDegrees }),
+          },
+        }),
   }
 }
 
@@ -1339,6 +1369,46 @@ export interface NamedCameraRecord {
   near?: number
   /** Manual far clip plane, paired with near: finite and > near. */
   far?: number
+  /**
+   * Optional node binding (FL8.11): the camera may ride an existing part or
+   * group and/or aim at an existing part or group without adding camera nodes
+   * to the model hierarchy. Absent keeps the standalone world-space pose.
+   */
+  binding?: CameraBindingRecord
+}
+
+/** Space declared for a camera node binding offset. */
+export type CameraBindingSpace = 'local' | 'world'
+
+/**
+ * One node reference with a separate offset in its declared space.
+ * `local` transforms the offset point by the node's full world matrix
+ * (including pivot, rotation and scale); `world` adds the offset in world axes
+ * to the node origin. Orientation uses the node's orthonormal rotation only.
+ */
+export interface CameraNodeBinding {
+  /** Existing part or group id in the same project document. */
+  nodeId: string
+  /** Finite offset vector in the declared space. */
+  offset: Vec3
+  /** Declared offset space; local or world. */
+  space: CameraBindingSpace
+}
+
+/**
+ * Camera node bindings (FL8.11). Attachment (ride) supplies the transformed
+ * eye point and, without aim, orthonormal orientation (plus optional local
+ * rotationOffset). Aim supplies the transformed target point; orientation aims
+ * at it with an authored twist about the view direction (rollDegrees) plus
+ * the pose's own authored roll. Both may be present simultaneously.
+ */
+export interface CameraBindingRecord {
+  attachment?: CameraNodeBinding
+  aim?: CameraNodeBinding
+  /** Local orientation relative to the attachment's orthonormal rotation. */
+  rotationOffset?: Quaternion
+  /** Authored twist about the view direction in degrees; finite, default 0. */
+  rollDegrees?: number
 }
 
 /** Normalized in-frame shift measured in full frame widths and heights. */
@@ -4274,6 +4344,113 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
           'far must be greater than near',
         )
       }
+      if (camera.binding !== undefined) {
+        const bindingPath = `${path}.binding`
+        if (!isRecord(camera.binding)) {
+          pushIssue(issues, bindingPath, 'expected a camera binding object')
+          return
+        }
+        const bindingRecord = camera.binding
+        for (const key of Object.keys(bindingRecord)) {
+          if (
+            key !== 'attachment' &&
+            key !== 'aim' &&
+            key !== 'rotationOffset' &&
+            key !== 'rollDegrees'
+          ) {
+            pushIssue(
+              issues,
+              `${bindingPath}.${key}`,
+              'unknown camera binding field',
+            )
+          }
+        }
+        if (
+          bindingRecord.attachment === undefined &&
+          bindingRecord.aim === undefined
+        ) {
+          pushIssue(
+            issues,
+            bindingPath,
+            'expected an attachment or aim node binding',
+          )
+        }
+        const validateNodeBinding = (
+          field: 'attachment' | 'aim',
+        ): void => {
+          const nodeBinding = bindingRecord[field]
+          if (nodeBinding === undefined) return
+          const fieldPath = `${bindingPath}.${field}`
+          if (!isRecord(nodeBinding)) {
+            pushIssue(issues, fieldPath, 'expected a node binding object')
+            return
+          }
+          for (const key of Object.keys(nodeBinding)) {
+            if (key !== 'nodeId' && key !== 'offset' && key !== 'space') {
+              pushIssue(
+                issues,
+                `${fieldPath}.${key}`,
+                'unknown node binding field',
+              )
+            }
+          }
+          if (!isNonEmptyString(nodeBinding.nodeId)) {
+            pushIssue(
+              issues,
+              `${fieldPath}.nodeId`,
+              'expected a non-empty node id',
+            )
+          }
+          validateVec3(nodeBinding.offset, `${fieldPath}.offset`, issues)
+          if (nodeBinding.space !== 'local' && nodeBinding.space !== 'world') {
+            pushIssue(
+              issues,
+              `${fieldPath}.space`,
+              "expected 'local' or 'world'",
+            )
+          }
+        }
+        validateNodeBinding('attachment')
+        validateNodeBinding('aim')
+        if (bindingRecord.rotationOffset !== undefined) {
+          if (bindingRecord.attachment === undefined) {
+            pushIssue(
+              issues,
+              `${bindingPath}.rotationOffset`,
+              'rotationOffset requires an attachment binding',
+            )
+          }
+          const rotation = bindingRecord.rotationOffset
+          if (
+            !isRecord(rotation) ||
+            !isFiniteNumber(rotation.x) ||
+            !isFiniteNumber(rotation.y) ||
+            !isFiniteNumber(rotation.z) ||
+            !isFiniteNumber(rotation.w) ||
+            Object.keys(rotation).some(
+              (key) =>
+                key !== 'x' && key !== 'y' && key !== 'z' && key !== 'w',
+            ) ||
+            !(Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w) > 1e-12)
+          ) {
+            pushIssue(
+              issues,
+              `${bindingPath}.rotationOffset`,
+              'expected a finite nonzero quaternion',
+            )
+          }
+        }
+        if (
+          bindingRecord.rollDegrees !== undefined
+          && !isFiniteNumber(bindingRecord.rollDegrees)
+        ) {
+          pushIssue(
+            issues,
+            `${bindingPath}.rollDegrees`,
+            'expected a finite roll angle in degrees',
+          )
+        }
+      }
       if (projectionValid && fovValid && orthoValid) {
         const effectiveProjection =
           camera.projection ??
@@ -4835,6 +5012,28 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         `references unknown owner part "${ref.ownerPartId}"`,
       )
     }
+  }
+
+  // Camera bindings (FL8.11) must reference existing part/group ids; a
+  // dangling binding is rejected instead of silently surviving deletion.
+  if (Array.isArray(value.cameras)) {
+    value.cameras.forEach((camera, cameraIndex) => {
+      if (!isRecord(camera) || !isRecord(camera.binding)) return
+      for (const field of ['attachment', 'aim'] as const) {
+        const binding = camera.binding[field]
+        if (
+          isRecord(binding) &&
+          isNonEmptyString(binding.nodeId) &&
+          !nodeIds.has(binding.nodeId)
+        ) {
+          pushIssue(
+            issues,
+            `cameras[${cameraIndex}].binding.${field}.nodeId`,
+            `references unknown node "${binding.nodeId}"`,
+          )
+        }
+      }
+    })
   }
 
   issues.push(

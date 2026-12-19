@@ -1497,6 +1497,25 @@ same-projection replacement is allowed. Both rejections are atomic and leave
 the document and clip lanes untouched. Save-camera and set-presentation remain
 one undoable transaction each.
 
+Saved camera bindings (FL8.11, archive formatVersion 29) use eight optional
+`save-camera` fields: `attachmentNodeId`, `attachmentOffset`,
+`attachmentSpace`, `attachmentRotation`, `aimNodeId`, `aimOffset`, `aimSpace`
+and `aimRollDegrees`. Node ids must name existing parts or groups in the
+working document (`unknown-node` otherwise); node and offset pairs must be
+supplied together; spaces are `"local"` (default, transformed by the posed
+node matrix including scale) or `"world"`. The editor inspector exposes
+separate **Ride node** (attachment) and **Aim node** controls with editable
+offsets, offset space and aim roll plus **Apply binding** and **Detach
+binding** actions. Applying preserves the current world pose when offsets are
+blank, converts clip camera keys into binding space, and is one undo step;
+detaching at the current frame bakes world record/key poses without a jump and
+inserts a current-frame key when detaching between existing keys. Resolution
+runs after node pose sampling (keys, attachment, aim/roll, projection), keeps
+inherited scale out of the lens, rejects singular node matrices/missing nodes/
+zero aim direction, and uses a deterministic reference-up fallback at poles.
+Deleting a bound node clears its binding reference in the same undo step so no
+orphan survives deletion; remapping node ids rewrites matching references.
+
 `inspect_scene` with `{ "kind": "cameras" }` now reports `isDefault: true` on
 exactly the `camera-hero` row and `isOutput: true` on the explicit output row
 (zero rows when the ids are missing or dangling), plus `locked`, `shift`, `near`

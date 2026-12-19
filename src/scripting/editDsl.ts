@@ -1422,6 +1422,22 @@ export interface SaveCameraCommand {
   near?: number
   /** Manual far clip plane (FL8.4), paired with near: far > near > 0. */
   far?: number
+  /** Ride/attachment node id (FL8.11); requires attachmentOffset. */
+  attachmentNodeId?: string
+  /** Attachment offset in its declared space; finite vec3. */
+  attachmentOffset?: Vec3
+  /** Attachment offset space: local (default) or world. */
+  attachmentSpace?: 'local' | 'world'
+  /** Attachment-local orientation offset quaternion (non-zero finite). */
+  attachmentRotation?: Quaternion
+  /** Aim/target node id (FL8.11); requires aimOffset. */
+  aimNodeId?: string
+  /** Aim target offset in its declared space; finite vec3. */
+  aimOffset?: Vec3
+  /** Aim target offset space: local (default) or world. */
+  aimSpace?: 'local' | 'world'
+  /** Additive authored twist about the aim view direction in degrees. */
+  aimRollDegrees?: number
   /**
    * Replace the whole record when cameraId exists instead of rejecting
    * duplicate-id. A projection change that would make an existing clip
@@ -11908,6 +11924,16 @@ function validateSaveCamera(
       ),
     )
   }
+  const bindingFields = [
+    'attachmentNodeId',
+    'attachmentOffset',
+    'attachmentSpace',
+    'attachmentRotation',
+    'aimNodeId',
+    'aimOffset',
+    'aimSpace',
+    'aimRollDegrees',
+  ] as const
   if (remove) {
     for (const field of [
       'name',
@@ -11921,6 +11947,7 @@ function validateSaveCamera(
       'shift',
       'near',
       'far',
+      ...bindingFields,
     ] as const) {
       if (field in command) {
         issues.push(
@@ -12194,6 +12221,151 @@ function validateSaveCamera(
         'far must be greater than near',
       ),
     )
+  }
+
+  const validateBindingNode = (
+    prefix: 'attachment' | 'aim',
+  ): void => {
+    const nodeField = `${prefix}NodeId`
+    const offsetField = `${prefix}Offset`
+    const spaceField = `${prefix}Space`
+    const hasNode = nodeField in command
+    const hasOffset = offsetField in command
+    if (hasNode && !hasOffset) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${offsetField}`,
+          commandIndex,
+          offsetField,
+          `${offsetField} is required with ${nodeField}`,
+        ),
+      )
+    }
+    if (!hasNode && hasOffset) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${nodeField}`,
+          commandIndex,
+          nodeField,
+          `${nodeField} is required with ${offsetField}`,
+        ),
+      )
+    }
+    if (hasNode) {
+      const nodeId = command[nodeField]
+      if (
+        typeof nodeId !== 'string' ||
+        nodeId.trim().length === 0 ||
+        nodeId.length > 128 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(nodeId)
+      ) {
+        issues.push(
+          issue(
+            'invalid-transform',
+            `${path}.${nodeField}`,
+            commandIndex,
+            nodeField,
+            `${nodeField} must be a nonblank stable node id`,
+          ),
+        )
+      }
+    }
+    if (hasOffset) {
+      validateStrictVec3(
+        command[offsetField],
+        `${path}.${offsetField}`,
+        commandIndex,
+        offsetField,
+        issues,
+      )
+    }
+    if (spaceField in command) {
+      if (!hasNode) {
+        issues.push(
+          issue(
+            'invalid-transform',
+            `${path}.${spaceField}`,
+            commandIndex,
+            spaceField,
+            `${spaceField} requires ${nodeField}`,
+          ),
+        )
+      }
+      if (command[spaceField] !== 'local' && command[spaceField] !== 'world') {
+        issues.push(
+          issue(
+            'invalid-transform',
+            `${path}.${spaceField}`,
+            commandIndex,
+            spaceField,
+            `${spaceField} must be 'local' or 'world'`,
+          ),
+        )
+      }
+    }
+  }
+  validateBindingNode('attachment')
+  validateBindingNode('aim')
+  if ('attachmentRotation' in command) {
+    if (!('attachmentNodeId' in command)) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.attachmentRotation`,
+          commandIndex,
+          'attachmentRotation',
+          'attachmentRotation requires attachmentNodeId',
+        ),
+      )
+    }
+    const rotation = command.attachmentRotation
+    if (
+      !isRecord(rotation) ||
+      !isFiniteNumber(rotation.x) ||
+      !isFiniteNumber(rotation.y) ||
+      !isFiniteNumber(rotation.z) ||
+      !isFiniteNumber(rotation.w) ||
+      Object.keys(rotation).some(
+        (key) => key !== 'x' && key !== 'y' && key !== 'z' && key !== 'w',
+      ) ||
+      !(Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w) > 1e-12)
+    ) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.attachmentRotation`,
+          commandIndex,
+          'attachmentRotation',
+          'attachmentRotation must be a finite nonzero quaternion',
+        ),
+      )
+    }
+  }
+  if ('aimRollDegrees' in command) {
+    if (!('aimNodeId' in command)) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.aimRollDegrees`,
+          commandIndex,
+          'aimRollDegrees',
+          'aimRollDegrees requires aimNodeId',
+        ),
+      )
+    }
+    if (!isFiniteNumber(command.aimRollDegrees)) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.aimRollDegrees`,
+          commandIndex,
+          'aimRollDegrees',
+          'aimRollDegrees must be a finite number',
+        ),
+      )
+    }
   }
 }
 

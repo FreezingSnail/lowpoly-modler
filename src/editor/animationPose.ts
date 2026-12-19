@@ -31,6 +31,11 @@ import type {
   Quaternion,
   Vec3,
 } from './document'
+import {
+  resolveCameraBindingPose,
+  resolveSavedCameraBindingPose,
+} from './cameraBindings'
+import type { NodePoseOverride, PoseOverrideMap } from '../scene/sceneMath'
 
 /** Absolute local pose for one node, ready for preview or export. */
 export interface LocalPose {
@@ -848,9 +853,85 @@ export function sampleCameraPose(
   return track === undefined ? null : sampleCameraTrack(track, cameraId, frame)
 }
 
+/** Build scene pose overrides from sampled clip node poses (FL8.11). */
+export function clipPoseOverrides(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  frame: number,
+): PoseOverrideMap {
+  const poses = sampleClipPose(resolveClipTracks(document, clip), frame)
+  const overrides = new Map<string, NodePoseOverride>()
+  for (const [nodeId, pose] of poses) {
+    overrides.set(nodeId, {
+      position: cloneVec3(pose.position),
+      rotation: { ...pose.rotation },
+      ...(pose.scale === undefined ? {} : { scale: cloneVec3(pose.scale) }),
+    })
+  }
+  return overrides
+}
+
+/**
+ * Resolve a saved camera record through its optional node binding (FL8.11).
+ * Node poses come from `clip` at `frame` when supplied, otherwise rest poses;
+ * the same sampler is shared by static and keyed exports.
+ */
+export function sampleSavedCamera(
+  document: ProjectDocument,
+  record: NamedCameraRecord,
+  options: {
+    readonly clip?: AnimationClip
+    readonly frame?: number
+  } = {},
+): SampledClipCamera {
+  const projection = cameraProjectionFor(record)
+  const poseOverrides =
+    options.clip !== undefined && options.frame !== undefined
+      ? clipPoseOverrides(document, options.clip, options.frame)
+      : undefined
+  const resolved = resolveSavedCameraBindingPose(document, record, {
+    ...(poseOverrides === undefined ? {} : { poseOverrides }),
+    ...(options.frame === undefined ? {} : { frame: options.frame }),
+  })
+  const lens =
+    projection === 'perspective'
+      ? {
+          fovDegrees:
+            record.fovDegrees ?? 45,
+          orthoHeight: null,
+        }
+      : {
+          fovDegrees: null,
+          orthoHeight: record.orthoHeight ?? null,
+        }
+  if (projection === 'orthographic' && lens.orthoHeight === null) {
+    throw new Error(
+      `Saved orthographic camera "${record.id}" needs an orthoHeight.`,
+    )
+  }
+  return {
+    cameraId: record.id,
+    frame: options.frame ?? 0,
+    eye: { ...resolved.eye },
+    rotation: { ...resolved.rotation },
+    target: { ...resolved.target },
+    up: { ...resolved.up },
+    focus: resolved.focus,
+    projection,
+    fovDegrees: lens.fovDegrees,
+    orthoHeight: lens.orthoHeight,
+    shift:
+      record.shift === undefined
+        ? { x: 0, y: 0 }
+        : { x: record.shift.x, y: record.shift.y },
+  }
+}
+
 /**
  * Resolve and sample a clip's camera track for one camera at a frame. Returns
- * null when the clip does not key that camera.
+ * null when the clip does not key that camera. Node poses and world matrices
+ * are evaluated first; camera keys are then sampled and finally passed through
+ * any attachment, aim and roll bindings (FL8.11).
  */
 export function sampleClipCamera(
   document: ProjectDocument,
@@ -859,5 +940,34 @@ export function sampleClipCamera(
   frame: number,
 ): SampledClipCamera | null {
   const tracks = resolveCameraTracks(document, clip)
-  return sampleCameraPose(tracks, cameraId, frame)
+  const raw = sampleCameraPose(tracks, cameraId, frame)
+  if (raw === null) return null
+  const record = findCamera(document, cameraId)
+  if (record === undefined || record.binding === undefined) {
+    return raw
+  }
+  const poseOverrides = clipPoseOverrides(document, clip, frame)
+  const resolved = resolveCameraBindingPose(
+    document,
+    record,
+    {
+      eye: raw.eye,
+      rotation: raw.rotation,
+      focus: raw.focus,
+    },
+    {
+      cameraId,
+      keyed: true,
+      poseOverrides,
+      frame,
+    },
+  )
+  return {
+    ...raw,
+    eye: { ...resolved.eye },
+    target: { ...resolved.target },
+    up: { ...resolved.up },
+    rotation: { ...resolved.rotation },
+    focus: resolved.focus,
+  }
 }

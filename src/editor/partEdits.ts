@@ -32,6 +32,7 @@ import {
   type TextureRecord,
 } from './document'
 import { computeNodesBounds } from './groupNodes'
+import { clearCameraBindingsForDeletedNodes } from './cameraBindings'
 import type { DocumentEdit } from './session'
 
 export interface GroupSiblingsOptions {
@@ -490,7 +491,7 @@ export function deleteNode(
     return tracks.length === clip.tracks.length ? clip : { ...clip, tracks }
   })
 
-  return {
+  const nextDocument: ProjectDocument = {
     ...document,
     groups,
     parts,
@@ -509,6 +510,9 @@ export function deleteNode(
           ),
         }),
   }
+  // Camera node bindings must never outlive their deleted attachment/aim
+  // nodes: clear the reference (or whole binding) in the same undo step.
+  return clearCameraBindingsForDeletedNodes(nextDocument, deletedNodeIds)
 }
 
 /**

@@ -361,7 +361,7 @@ escalation attempts without permission or approval changes.
 
 Measured guided compact bytes (debug helper stdio UTF-8 JSON-RPC response line
 without trailing newline; unconfigured compact `tools/list` stays 60,383 bytes
-and full stays 386,480 bytes): guided compact `tools/list` 69,695 bytes
+and full stays 388,315 bytes): guided compact `tools/list` 69,695 bytes
 (21 base + 4 specialist tools, identical across stages), initial guided
 `specialist_brief` line 24,004 bytes, prompt `textBytes` 2,630, prompt JSON
 10,560 bytes and prompt `sections` JSON 5,424 bytes. Guided stage prompt text
@@ -1638,7 +1638,7 @@ the existing 13/21 base expectations and `extraTools` behavior.
 
 UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 (debug helper, detached transport; unconfigured compact `tools/list` stays
-60,383 bytes and full stays 386,480 bytes):
+60,383 bytes and full stays 388,315 bytes):
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1667,7 +1667,7 @@ are recorded in
 [Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
 `tools/list` 69,695 bytes, initial `specialist_brief` line 24,004 bytes and
 guided prompt text bytes 2,630/3,996/4,019/2,068 for
-blockout/geometry/surface/reviewer. Unconfigured full (386,480) and compact
+blockout/geometry/surface/reviewer. Unconfigured full (388,315) and compact
 (60,383) tool-list wire bytes, role tool-list bytes and role reference bytes
 above are the measured configured snapshots; only the animation role guidance
 changed for `ej2.9`.

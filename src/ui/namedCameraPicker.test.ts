@@ -10,6 +10,7 @@ import {
   focalLengthMmFromVerticalFovDegrees,
   nextNamedCameraId,
   outputCameraIdOf,
+  planCameraBindingDraft,
   planCameraCapture,
   planCameraInspectorSave,
   planCameraLock,
@@ -594,5 +595,153 @@ describe('camera pilot draft planning (FL8.5)', () => {
         },
       }),
     ).toMatchObject({ ok: false, code: 'invalid-pose' })
+  })
+})
+
+describe('camera node binding inspector controls (FL8.11)', () => {
+  const record: NamedCameraRecord = {
+    id: 'camera-hero',
+    name: 'Hero',
+    position: { x: 0, y: 0, z: 5 },
+    target: { x: 0, y: 0, z: 0 },
+    fovDegrees: 55,
+    binding: {
+      attachment: {
+        nodeId: 'part-rider',
+        offset: { x: 1, y: 2, z: 3 },
+        space: 'local',
+      },
+      aim: { nodeId: 'part-dock', offset: { x: 0, y: 0, z: 0 }, space: 'world' },
+      rollDegrees: 15,
+    },
+  }
+
+  it('fills binding draft fields from the record and plans preserved saves', () => {
+    const draft = cameraInspectorDraftFromRecord(record)
+    expect(draft.attachmentNodeId).toBe('part-rider')
+    expect(draft.attachmentOffsetX).toBe('1')
+    expect(draft.attachmentSpace).toBe('local')
+    expect(draft.aimNodeId).toBe('part-dock')
+    expect(draft.aimSpace).toBe('world')
+    expect(draft.aimRollDegrees).toBe('15')
+    expect(planCameraBindingDraft(draft)).toEqual({
+      ok: true,
+      binding: {
+        attachment: {
+          nodeId: 'part-rider',
+          offset: { x: 1, y: 2, z: 3 },
+          space: 'local',
+        },
+        aim: { nodeId: 'part-dock', offset: { x: 0, y: 0, z: 0 }, space: 'world' },
+        rollDegrees: 15,
+      },
+    })
+    const plan = planCameraInspectorSave(record, {
+      ...draft,
+      name: 'Renamed',
+    })
+    expect(plan.ok).toBe(true)
+    if (plan.ok) {
+      expect(plan.command).toMatchObject({
+        attachmentNodeId: 'part-rider',
+        attachmentOffset: { x: 1, y: 2, z: 3 },
+        attachmentSpace: 'local',
+        aimNodeId: 'part-dock',
+        aimOffset: { x: 0, y: 0, z: 0 },
+        aimSpace: 'world',
+        aimRollDegrees: 15,
+      })
+    }
+    // Clearing both node ids is an explicit detach, and omitted offsets ask
+    // the bind editor to derive a pose-preserving offset.
+    expect(
+      planCameraBindingDraft({
+        ...draft,
+        attachmentNodeId: '',
+        attachmentOffsetX: '',
+        attachmentOffsetY: '',
+        attachmentOffsetZ: '',
+        aimNodeId: '',
+        aimOffsetX: '',
+        aimOffsetY: '',
+        aimOffsetZ: '',
+        aimRollDegrees: '',
+      }),
+    ).toEqual({ ok: true, binding: null })
+    expect(
+      planCameraBindingDraft({
+        ...draft,
+        attachmentNodeId: 'part-rider',
+        attachmentOffsetX: '',
+        attachmentOffsetY: '',
+        attachmentOffsetZ: '',
+      }),
+    ).toEqual({
+      ok: true,
+      binding: {
+        attachment: { nodeId: 'part-rider', space: 'local' },
+        aim: { nodeId: 'part-dock', offset: { x: 0, y: 0, z: 0 }, space: 'world' },
+        rollDegrees: 15,
+      },
+    })
+  })
+
+  it('rejects partial offsets, missing nodes and aim roll without aim', () => {
+    const draft = cameraInspectorDraftFromRecord(record)
+    expect(
+      planCameraBindingDraft({ ...draft, attachmentOffsetY: '' }),
+    ).toMatchObject({ ok: false })
+    expect(
+      planCameraBindingDraft({
+        ...draft,
+        attachmentNodeId: '',
+        attachmentOffsetX: '',
+        attachmentOffsetY: '',
+        attachmentOffsetZ: '',
+      }),
+    ).toEqual({
+      ok: true,
+      binding: {
+        aim: { nodeId: 'part-dock', offset: { x: 0, y: 0, z: 0 }, space: 'world' },
+        rollDegrees: 15,
+      },
+    })
+    expect(
+      planCameraBindingDraft({ ...draft, attachmentNodeId: '' }),
+    ).toMatchObject({ ok: false })
+    expect(
+      planCameraBindingDraft({
+        ...draft,
+        aimNodeId: '',
+        aimOffsetX: '',
+        aimOffsetY: '',
+        aimOffsetZ: '',
+        aimRollDegrees: '10',
+      }),
+    ).toEqual({ ok: false, error: 'Aim roll requires an aim node.' })
+  })
+
+  it('plans capture and save replacing a bound record while preserving its binding', () => {
+    const capture = planCameraCapture([record], perspState, {
+      cameraId: 'camera-hero',
+    })
+    expect(capture).toMatchObject({
+      replace: true,
+      attachmentNodeId: 'part-rider',
+      aimNodeId: 'part-dock',
+      aimRollDegrees: 15,
+    })
+    const save = planCameraSave(record, {
+      position: { x: 1, y: 1, z: 1 },
+    })
+    expect(save).toMatchObject({
+      attachmentNodeId: 'part-rider',
+      attachmentOffset: { x: 1, y: 2, z: 3 },
+      aimNodeId: 'part-dock',
+      aimRollDegrees: 15,
+    })
+    const cleared = planCameraSave(record, { binding: null })
+    expect(cleared).not.toHaveProperty('attachmentNodeId')
+    expect(cleared).not.toHaveProperty('aimNodeId')
   })
 })

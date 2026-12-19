@@ -18,8 +18,12 @@ import type {
 import { namedCameras } from '../editor/document'
 import {
   sampleClipCamera,
+  sampleSavedCamera,
   type SampledClipCamera,
 } from '../editor/animationPose'
+import {
+  encodeBoundCameraKey,
+} from '../editor/cameraBindingEdits'
 import {
   cameraProjectionFor,
   type AnimationClip,
@@ -141,7 +145,14 @@ export interface ShotCameraResolutionContext {
 export function cameraPoseKeyFromRecord(
   record: NamedCameraRecord,
   frame: number,
-  options: { readonly hold?: number; readonly easing?: CameraKeyEasing } = {},
+  options: {
+    readonly hold?: number
+    readonly easing?: CameraKeyEasing
+    /** Document needed to encode a node-bound record at the current frame. */
+    readonly document?: ProjectDocument
+    /** Active clip supplying posed node matrices for a bound record. */
+    readonly clip?: AnimationClip
+  } = {},
 ): CameraPoseKey {
   if (!Number.isSafeInteger(frame) || frame < 0) {
     throw new RangeError(
@@ -206,7 +217,7 @@ export function cameraPoseKeyFromRecord(
   if (options.hold !== undefined && (!Number.isFinite(options.hold) || options.hold < 0)) {
     throw new RangeError('Camera key hold must be finite and non-negative.')
   }
-  return {
+  const key: CameraPoseKey = {
     frame,
     eye: { x: eye.x, y: eye.y, z: eye.z },
     rotation: { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w },
@@ -218,6 +229,27 @@ export function cameraPoseKeyFromRecord(
     ...(options.hold === undefined ? {} : { hold: options.hold }),
     ...(options.easing === undefined ? {} : { easing: options.easing }),
   }
+  if (record.binding === undefined) return key
+  if (options.document === undefined) {
+    throw new RangeError(
+      `Camera "${record.id}" is node-bound: supply its document to convert a key.`,
+    )
+  }
+  const worldPose = record.binding.attachment === undefined
+    && record.binding.aim === undefined
+    ? null
+    : sampleSavedCamera(options.document, record, {
+        ...(options.clip === undefined ? {} : { clip: options.clip }),
+        frame,
+      })
+  if (worldPose === null) return key
+  const boundKey: CameraPoseKey = {
+    ...key,
+    eye: { ...worldPose.eye },
+    rotation: { ...worldPose.rotation },
+    focus: worldPose.focus,
+  }
+  return encodeBoundCameraKey(options.document, record, boundKey, options.clip)
 }
 
 /** Convert a sampled clip camera into the shared explicit pose shape. */
@@ -952,6 +984,14 @@ export function resolveShotSourceCamera(
         `Cannot export from camera "${record.id}": clip "${context.clip.id}" has no camera animation track for it.`,
       )
     }
+    pose = shotCameraPoseFromSample(record, sample)
+  } else if (record.binding !== undefined) {
+    // Bound saved cameras follow posed nodes at the supplied clip frame (or
+    // rest poses when no clip/frame is available) even without camera keys.
+    const sample = sampleSavedCamera(context.document, record, {
+      ...(context.clip === undefined ? {} : { clip: context.clip }),
+      ...(context.frame === undefined ? {} : { frame: context.frame }),
+    })
     pose = shotCameraPoseFromSample(record, sample)
   } else {
     pose = resolveNamedCameraPose(record)

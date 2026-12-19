@@ -1819,6 +1819,14 @@ describe('MCP scene tool schema', () => {
       'shift',
       'near',
       'far',
+      'attachmentNodeId',
+      'attachmentOffset',
+      'attachmentSpace',
+      'attachmentRotation',
+      'aimNodeId',
+      'aimOffset',
+      'aimSpace',
+      'aimRollDegrees',
       'replace',
       'remove',
     ])
@@ -1827,6 +1835,11 @@ describe('MCP scene tool schema', () => {
       additionalProperties: false,
       required: ['x', 'y'],
     })
+    expect(object(saveCameraProps.attachmentSpace).enum).toEqual([
+      'local',
+      'world',
+    ])
+    expect(object(saveCameraProps.aimSpace).enum).toEqual(['local', 'world'])
     const ambientVariants = object(setProps.ambient).oneOf as Array<Record<string, unknown>>
     expect(object(ambientVariants[0]).required).toEqual(['color', 'intensity'])
     expect(object(ambientVariants[0]).additionalProperties).toBe(false)
