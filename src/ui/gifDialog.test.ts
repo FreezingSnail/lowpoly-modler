@@ -56,6 +56,17 @@ import {
 } from './gifDialogModel'
 import type { ShotCameraPose } from '../export/shotResolution'
 import {
+  GIF_EXPORT_PRESET_STORAGE_KEY,
+  createGifPortablePresetSettings,
+  deleteGifExportPreset,
+  planGifExportPresetApply,
+  readGifExportPresetLibrary,
+  saveGifExportPreset,
+  serializeGifExportPresetLibrary,
+  type GifPresetStorage,
+  type GifPortablePresetSettings,
+} from './gifExportPresets'
+import {
   DEFAULT_GIF_ALPHA_POLICY,
   DEFAULT_GIF_PALETTE_BUDGET,
   GIF_ALPHA_POLICIES,
@@ -135,7 +146,10 @@ const VIEWPORT_POSE: ShotCameraPose = {
 
 function renderDialog(
   snapshot: GifExportDialogSnapshot,
-  overrides: { activeClipId?: string | null } = {},
+  overrides: {
+    activeClipId?: string | null
+    presetStorage?: GifPresetStorage | null
+  } = {},
 ): string {
   return renderToStaticMarkup(
     createElement(GifExportDialog, {
@@ -146,6 +160,9 @@ function renderDialog(
       onClose: vi.fn(),
       onStatus: vi.fn(),
       saveGif: vi.fn(async () => 'Gif test-Walk Cycle.gif'),
+      ...(overrides.presetStorage === undefined
+        ? {}
+        : { presetStorage: overrides.presetStorage }),
     }),
   )
 }
@@ -1469,5 +1486,374 @@ describe('gif clean scrub preview model', () => {
     controller.dispose()
     expect(revoked).toEqual(['blob:ok'])
     expect(disposed).toHaveBeenCalledTimes(1)
+  })
+})
+
+function presetMemoryStorage(initial: string | null = null): {
+  readonly storage: GifPresetStorage
+  raw(): string | null
+} {
+  let value = initial
+  return {
+    storage: {
+      getItem: (key) =>
+        key === GIF_EXPORT_PRESET_STORAGE_KEY ? value : null,
+      setItem: (key, next) => {
+        if (key !== GIF_EXPORT_PRESET_STORAGE_KEY) {
+          throw new Error(`unexpected key ${key}`)
+        }
+        value = next
+      },
+      removeItem: (key) => {
+        if (key === GIF_EXPORT_PRESET_STORAGE_KEY) value = null
+      },
+    },
+    raw: () => value,
+  }
+}
+
+function presetProject(options: {
+  readonly name: string
+  readonly clips: AnimationClip[]
+  readonly cameras?: NonNullable<ProjectDocument['cameras']>
+  readonly outputCameraId?: string
+}): ProjectDocument {
+  return createProject({
+    name: options.name,
+    parts: [
+      createPrimitivePart({ id: 'part-box', name: 'Box', kind: 'box' }),
+    ],
+    clips: options.clips,
+    ...(options.cameras === undefined ? {} : { cameras: options.cameras }),
+    ...(options.outputCameraId === undefined
+      ? {}
+      : { presentation: { outputCameraId: options.outputCameraId } }),
+  })
+}
+
+const PORTABLE_PORTRAIT_LOOP: GifPortablePresetSettings = {
+  width: 540,
+  height: 960,
+  background: { kind: 'transparent' },
+  alphaPolicy: 'binary',
+  frameStep: 2,
+  speed: 0.5,
+  direction: 'bounce',
+  repeat: true,
+  range: { kind: 'clip' },
+  paletteBudget: 'low',
+  dither: true,
+  source: { kind: 'camera' },
+}
+
+function deepFreezePreset<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    Object.freeze(value)
+    for (const child of Object.values(value as Record<string, unknown>)) {
+      deepFreezePreset(child)
+    }
+  }
+  return value
+}
+
+describe('gif dialog portable export presets', () => {
+  it('renders named preset controls and saved options beside the GIF settings', () => {
+    const memory = presetMemoryStorage()
+    expect(
+      saveGifExportPreset(memory.storage, {
+        name: 'Portrait Loop',
+        settings: PORTABLE_PORTRAIT_LOOP,
+      }).ok,
+    ).toBe(true)
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document), {
+      presetStorage: memory.storage,
+    })
+    expect(markup).toContain('data-gif-presets=""')
+    expect(markup).toContain('Export presets')
+    expect(markup).toContain('data-gif-preset-select=""')
+    expect(markup).toContain('value="Portrait Loop"')
+    expect(markup).toContain('data-gif-preset-name=""')
+    expect(markup).toContain('data-gif-preset-apply=""')
+    expect(markup).toContain('data-gif-preset-save=""')
+    expect(markup).toContain('data-gif-preset-delete=""')
+    expect(markup).toContain('Save preset')
+    expect(markup).toContain('Apply preset')
+    expect(markup).toContain('Delete preset')
+    expect(markup).toContain('Portable settings only')
+    expect(markup).toContain('Camera, sequence and')
+    expect(markup).toContain('credentials are never stored')
+    expect(markup).not.toContain('data-gif-preset-storage-warning=""')
+    expect(markup).not.toMatch(/data-gif-preset-save=""[^>]*disabled/)
+  })
+
+  it('reports unavailable storage and future settings in the dialog', () => {
+    const document = documentWith([loopingClip()])
+    const unavailable = renderDialog(snapshotFor(document), {
+      presetStorage: null,
+    })
+    expect(unavailable).toContain('data-gif-preset-storage-warning=""')
+    expect(unavailable).toContain('storage is unavailable')
+    expect(unavailable).toMatch(/data-gif-preset-save=""[^>]*disabled/)
+    expect(unavailable).toContain('No saved presets')
+
+    const futureMemory = presetMemoryStorage(
+      JSON.stringify({ version: 2, presets: [] }),
+    )
+    const future = renderDialog(snapshotFor(document), {
+      presetStorage: futureMemory.storage,
+    })
+    expect(future).toContain('data-gif-preset-storage-warning=""')
+    expect(future).toContain('newer format version (2)')
+    expect(future).toMatch(/data-gif-preset-save=""[^>]*disabled/)
+
+    const malformedMemory = presetMemoryStorage('{not json')
+    const malformed = renderDialog(snapshotFor(document), {
+      presetStorage: malformedMemory.storage,
+    })
+    expect(malformed).toContain('data-gif-preset-storage-warning=""')
+    expect(malformed).toContain('malformed')
+    expect(malformed).not.toMatch(/data-gif-preset-save=""[^>]*disabled/)
+
+    expect(
+      readGifExportPresetLibrary(presetMemoryStorage().storage).presets,
+    ).toEqual([])
+  })
+
+  it('round-trips a portrait looping preset into another project through validated controls', () => {
+    const projectA = presetProject({
+      name: 'Project A',
+      clips: [{ ...loopingClip(), id: 'clip-long', endFrame: 192 }],
+      cameras: [
+        {
+          id: 'camera-a',
+          name: 'Camera A',
+          position: { x: 1, y: 2, z: 7 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+      ],
+      outputCameraId: 'camera-a',
+    })
+    const captured = createGifPortablePresetSettings({
+      width: 540,
+      height: 960,
+      background: { kind: 'transparent' },
+      alphaPolicy: 'binary',
+      frameStep: 2,
+      speed: 0.5,
+      direction: 'bounce',
+      repeat: true,
+      clip: projectA.clips[0],
+      startFrame: 0,
+      endFrame: 192,
+      paletteBudget: 'low',
+      dither: true,
+      sourceValue: 'camera:camera-a',
+      cameras: projectA.cameras,
+    })
+    const memory = presetMemoryStorage()
+    expect(
+      saveGifExportPreset(memory.storage, {
+        name: 'Portrait Loop',
+        settings: captured,
+      }).ok,
+    ).toBe(true)
+    const loaded = readGifExportPresetLibrary(memory.storage).presets[0]
+
+    const projectB = presetProject({
+      name: 'Project B',
+      clips: [{ ...loopingClip(), id: 'clip-short', endFrame: 24, loop: false }],
+      cameras: [
+        {
+          id: 'camera-b',
+          name: 'Camera B',
+          position: { x: -2, y: 1, z: 9 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+      ],
+      outputCameraId: 'camera-b',
+    })
+    const snapshot = snapshotFor(projectB, {
+      revision: 7,
+      activeClipId: 'clip-short',
+      viewport: { ...VIEWPORT_POSE, aspect: 9 / 16 },
+    })
+    const frozen = deepFreezePreset(projectB)
+    const before = JSON.stringify(frozen)
+    const result = planGifExportPresetApply({
+      preset: loaded,
+      document: snapshot.document,
+      clipId: snapshot.activeClipId!,
+      hiddenPartIds: snapshot.hiddenPartIds,
+      viewport: snapshot.viewport ?? null,
+      currentSourceValue: initialGifSourceValue(true, 'camera-b'),
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.form).toMatchObject({
+      sourceValue: 'camera:camera-b',
+      widthText: '540',
+      heightText: '960',
+      backgroundKind: 'transparent',
+      frameStep: 2,
+      startFrameText: '0',
+      endFrameText: '24',
+      speed: 0.5,
+      direction: 'bounce',
+      repeat: true,
+      paletteBudget: 'low',
+      dither: true,
+      customMode: false,
+    })
+    expect(result.plan.width).toBe(540)
+    expect(result.plan.height).toBe(960)
+    expect(result.plan.repeat).toBe(true)
+    expect(result.plan.frameStep).toBe(2)
+    expect(result.plan.speed).toBe(0.5)
+    expect(result.plan.direction).toBe('bounce')
+    expect(result.plan.endFrame).toBe(24)
+    expect(result.explanations.join(' ')).toContain('output camera "Camera B"')
+
+    // Preview supersession and no project revision/document impact.
+    const previousKey = 'clip-short|512|transparent|once|1'
+    expect(previousKey).not.toBe(result.settingsKey)
+    expect(gifEncodedPreviewIsCurrent({ key: previousKey }, result.settingsKey)).toBe(false)
+    expect(
+      canSaveGifEncodedPreview({
+        preview: { key: previousKey },
+        settingsKey: result.settingsKey,
+        running: false,
+        saving: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEstimateCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        estimateKey: previousKey,
+        settingsKey: result.settingsKey,
+        hasFreshEncodedPreview: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEstimateCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        estimateKey: result.settingsKey,
+        settingsKey: result.settingsKey,
+        hasFreshEncodedPreview: false,
+      }),
+    ).toBe(true)
+    expect(snapshot.revision).toBe(7)
+    expect(JSON.stringify(projectB)).toBe(before)
+    expect(projectB.clips).toHaveLength(1)
+    expect(projectB.clips[0].tracks).toEqual([])
+  })
+
+  it('handles conflicting names, delete, shorter clips and missing cameras without form replacement', () => {
+    const memory = presetMemoryStorage()
+    expect(
+      saveGifExportPreset(memory.storage, {
+        name: 'Portrait Loop',
+        settings: PORTABLE_PORTRAIT_LOOP,
+      }).ok,
+    ).toBe(true)
+    const conflict = saveGifExportPreset(memory.storage, {
+      name: ' portrait loop ',
+      settings: PORTABLE_PORTRAIT_LOOP,
+    })
+    expect(conflict.ok).toBe(false)
+    expect(conflict.error).toContain('already exists')
+
+    const document = presetProject({
+      name: 'Short',
+      clips: [{ ...loopingClip(), id: 'clip-short', endFrame: 12 }],
+    })
+    const markup = renderDialog(snapshotFor(document), {
+      presetStorage: memory.storage,
+    })
+    expect(markup).toContain('value="Portrait Loop"')
+    expect(deleteGifExportPreset(memory.storage, 'Portrait Loop').ok).toBe(true)
+    const afterDelete = renderDialog(snapshotFor(document), {
+      presetStorage: memory.storage,
+    })
+    expect(afterDelete).toContain('No saved presets')
+    expect(afterDelete).not.toContain('value="Portrait Loop"')
+    expect(readGifExportPresetLibrary(memory.storage).presets).toEqual([])
+
+    const trimmed = planGifExportPresetApply({
+      preset: {
+        name: 'Long Trim',
+        settings: {
+          ...PORTABLE_PORTRAIT_LOOP,
+          range: { kind: 'frames', startFrame: 0, endFrame: 48 },
+        },
+      },
+      document,
+      clipId: 'clip-short',
+      hiddenPartIds: new Set(),
+      viewport: VIEWPORT_POSE,
+      currentSourceValue: 'viewport',
+    })
+    expect(trimmed.ok).toBe(false)
+    if (trimmed.ok) return
+    expect('form' in trimmed).toBe(false)
+    expect(trimmed.error).toContain('0 ≤ start < end ≤ 12')
+
+    const missingCamera = planGifExportPresetApply({
+      preset: { name: 'Portrait Loop', settings: PORTABLE_PORTRAIT_LOOP },
+      document,
+      clipId: 'clip-short',
+      hiddenPartIds: new Set(),
+      viewport: VIEWPORT_POSE,
+      currentSourceValue: 'camera:missing-camera',
+    })
+    expect(missingCamera.ok).toBe(true)
+    if (!missingCamera.ok) return
+    expect(missingCamera.form.sourceValue).toBe('viewport')
+    expect(missingCamera.explanations.join(' ')).toContain(
+      'no usable saved camera',
+    )
+    expect(missingCamera.form.endFrame).toBe(12)
+  })
+
+  it('serialized library excludes ids and paths even when dialog source is a named camera', () => {
+    const project = presetProject({
+      name: 'Project With Ids',
+      clips: [{ ...loopingClip(), id: 'clip-secret', endFrame: 24 }],
+      cameras: [
+        {
+          id: 'camera-secret',
+          name: 'Camera Secret',
+          position: { x: 0, y: 0, z: 5 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+      ],
+    })
+    const settings = createGifPortablePresetSettings({
+      width: 540,
+      height: 960,
+      background: { kind: 'transparent' },
+      alphaPolicy: 'binary',
+      frameStep: 1,
+      speed: 1,
+      direction: 'forward',
+      repeat: true,
+      clip: project.clips[0],
+      startFrame: 0,
+      endFrame: 24,
+      paletteBudget: 'high',
+      dither: false,
+      sourceValue: 'camera:camera-secret',
+      cameras: project.cameras,
+    })
+    const raw = serializeGifExportPresetLibrary([
+      { name: 'Portable', settings },
+    ])
+    expect(raw).not.toContain('camera-secret')
+    expect(raw).not.toContain('clip-secret')
+    expect(raw).not.toContain('Project With Ids')
+    expect(raw).not.toContain('/tmp')
+    expect(settings.source).toEqual({ kind: 'camera' })
   })
 })

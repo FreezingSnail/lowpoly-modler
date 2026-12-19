@@ -191,6 +191,52 @@ payload. Changing any setting, cancelling, closing or replacing the project
 aborts the estimate and clears stale values; late estimates whose settings key
 or request token no longer match are discarded and never displayed.
 
+## Portable export presets
+
+Named **Export presets** in the dialog save reusable output choices in
+versioned local preferences (storage key
+`lowpoly-modler:gif-export-presets:v1`, library version `1` and per-preset
+settings version `1`). A preset stores only portable controls: output
+dimensions, timing (range strategy, frame step, speed, direction, repeat),
+background and alpha policy, palette budget, ordered dithering and a source
+strategy (`current view`, `legacy fit` or `project camera`). It never stores
+camera, sequence or clip ids, document data, output paths or credentials;
+saved-camera selections are reduced to the portable `project camera`
+strategy so the same preset can be reapplied in another project.
+
+- **Saving** captures the currently validated plan, normalizes it through the
+  same GIF planner rules (`normalizeGifDimensions`, cadence/FPS, speed,
+  range, background/alpha consistency, palette budget and direction) and
+  rejects blank or conflicting preset names (case- and whitespace-insensitive)
+  with a readable message. The name, not the filename, is the only user text
+  stored; at most 32 presets are kept.
+- **Applying** resolves the preset against the open project and currently
+  selected clip before replacing any form state. The target project's own
+  clip stays project-local; a full-clip range adapts to a shorter or longer
+  target clip, while an explicit trim that exceeds the target clip (or any
+  invalid timing, dimensions, hidden-scene condition or missing clip) fails
+  with the planner's explanation and leaves the current form untouched. A
+  saved-camera strategy uses the target project's explicit output camera when
+  present, otherwise keeps the dialog's valid saved-camera selection, and
+  explains unresolved camera choices with a valid fallback (for example
+  Current view when the target has no usable saved camera).
+- **Validation and supersession**: a successful application produces the same
+  normalized controls as the form and the complete candidate is validated
+  through `planGifExport` before any setting changes. Replacing the form
+  supersedes any displayed or in-flight encoded preview and size estimate
+  through the existing settings-key gates, so a stale preview can never be
+  saved for the newly applied preset. Applying, saving or deleting a preset
+  never changes the project document, revision, selection, undo/redo history
+  or live playhead.
+- **Storage failures and versions**: unavailable or throwing storage is
+  reported with an explanation and disables persistence without preventing
+  the dialog from opening. Malformed JSON/envelopes or malformed/future
+  preset entries are skipped with warnings; a newer library or preset
+  version is never overwritten (save/delete refuse while that data is
+  present), so future settings survive. **Delete preset** removes one named
+  entry from storage and refreshes the list; missing names explain without
+  changing anything.
+
 ## Current limits
 
 - Normalized framing shifts apply to saved cameras serving GIF output; the
@@ -211,6 +257,11 @@ or request token no longer match are discarded and never displayed.
   rewrite authored clip keys or the live playhead. Trimmed/reversed/ping-pong
   schedules capture each scheduled sample (including repeated source poses
   during a bounce) so palette and encode passes stay consistent.
+- Portable export presets live only in local preferences for this build; they
+  are not embedded in projects or archives, so moving a project file to
+  another browser does not carry its preset library. Preset source strategies
+  resolve against the target project's own clip and camera selections and
+  explain unresolved choices.
 - Packaged desktop save flows use the existing native file chooser; browser
   builds download the encoded GIF. The displayed preview bytes and saved bytes
   are the same encoded payload.

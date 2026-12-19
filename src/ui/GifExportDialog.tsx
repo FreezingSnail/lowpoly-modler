@@ -56,6 +56,18 @@ import {
 } from '../export/gifRenderer'
 import type { ShotCameraPose } from '../export/shotResolution'
 import {
+  browserGifExportPresetStorage,
+  createGifPortablePresetSettings,
+  deleteGifExportPreset,
+  describeGifExportPreset,
+  planGifExportPresetApply,
+  readGifExportPresetLibrary,
+  saveGifExportPreset,
+  type GifExportPresetLibrary,
+  type GifPortablePresetSettings,
+  type GifPresetStorage,
+} from './gifExportPresets'
+import {
   DEFAULT_GIF_GUIDES,
   GIF_DIRECTION_OPTIONS,
   GifDraftPreviewController,
@@ -133,6 +145,12 @@ export interface GifExportDialogProps {
     snapshot: GifCaptureSnapshot,
     options?: GifRenderOptions,
   ) => Promise<GifCaptureSession>
+  /**
+   * Versioned local-preferences seam for portable export presets. Omitted
+   * uses browser localStorage when available; null/denied storage disables
+   * persistence with an explanation.
+   */
+  presetStorage?: GifPresetStorage | null
 }
 
 interface EncodedPreview {
@@ -261,6 +279,7 @@ export default function GifExportDialog({
   renderGif = exportAnimationGif,
   estimateGif = estimateAnimationGifBytes,
   openPreviewSession = openGifCaptureSession,
+  presetStorage: presetStorageProp,
 }: GifExportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
@@ -270,6 +289,24 @@ export default function GifExportDialog({
   const previewControllerRef = useRef<GifDraftPreviewController | null>(null)
   const estimateAbortRef = useRef<AbortController | null>(null)
   const estimateRequestRef = useRef(new LatestGifRequest())
+
+  const presetStorage = useMemo(
+    () =>
+      presetStorageProp === undefined
+        ? browserGifExportPresetStorage()
+        : presetStorageProp,
+    [presetStorageProp],
+  )
+  const [presetLibrary, setPresetLibrary] = useState<GifExportPresetLibrary>(
+    () => readGifExportPresetLibrary(presetStorage),
+  )
+  const [selectedPresetName, setSelectedPresetName] = useState('')
+  const [presetNameText, setPresetNameText] = useState('')
+  const [presetStatus, setPresetStatus] = useState<string | null>(null)
+  const [presetError, setPresetError] = useState<string | null>(null)
+  const [presetExplanations, setPresetExplanations] = useState<
+    readonly string[]
+  >([])
 
   const cameras = snapshot.document.cameras ?? []
   const viewport = snapshot.viewport ?? null
@@ -516,6 +553,12 @@ export default function GifExportDialog({
     saving,
   })
   const effectiveCadenceText = gifEffectiveCadenceText(frameStep, speed)
+  const selectedPreset =
+    presetLibrary.presets.find(
+      (preset) => preset.name === selectedPresetName,
+    ) ?? null
+  const canPersistPresets =
+    presetLibrary.storageAvailable && presetLibrary.canPersist
 
   const clearPreview = (): void => {
     revokePreviewUrl(previewRef.current?.url ?? null)
@@ -554,6 +597,136 @@ export default function GifExportDialog({
     setRepeat(initialRepeat(snapshot, nextClipId))
     setStartFrameText('0')
     setEndFrameText(String(initialEndFrame(snapshot, nextClipId)))
+  }
+
+  const handlePresetSave = (): void => {
+    if (
+      plan.plan === null ||
+      sourceResolution.source === null ||
+      !presetLibrary.storageAvailable ||
+      !presetLibrary.canPersist
+    ) {
+      setPresetError(
+        !presetLibrary.storageAvailable || !presetLibrary.canPersist
+          ? (presetLibrary.warning ??
+              'Preset storage is unavailable in this environment; export presets cannot be saved.')
+          : 'Fix the GIF settings before saving a preset.',
+      )
+      return
+    }
+    const clip = snapshot.document.clips.find(
+      (candidate) => candidate.id === clipId,
+    )
+    if (clip === undefined) {
+      setPresetError('Choose a clip before saving a preset.')
+      return
+    }
+    let settings: GifPortablePresetSettings
+    try {
+      settings = createGifPortablePresetSettings({
+        width: plan.plan.width,
+        height: plan.plan.height,
+        background: plan.plan.background,
+        alphaPolicy: plan.plan.alphaPolicy,
+        frameStep: plan.plan.frameStep,
+        speed: plan.plan.speed,
+        direction: plan.plan.direction,
+        repeat: plan.plan.repeat,
+        clip,
+        startFrame: plan.plan.startFrame,
+        endFrame: plan.plan.endFrame,
+        paletteBudget: plan.plan.paletteBudget,
+        dither: plan.plan.dither,
+        sourceValue,
+        cameras,
+      })
+    } catch (error) {
+      setPresetError(
+        error instanceof Error
+          ? error.message
+          : 'Could not capture the current GIF settings.',
+      )
+      return
+    }
+    const result = saveGifExportPreset(presetStorage, {
+      name: presetNameText,
+      settings,
+    })
+    if (!result.ok || result.library === undefined || result.preset === undefined) {
+      setPresetError(result.error ?? 'Could not save the preset.')
+      return
+    }
+    setPresetLibrary(result.library)
+    setSelectedPresetName(result.preset.name)
+    setPresetNameText(result.preset.name)
+    setPresetError(null)
+    setPresetExplanations([])
+    setPresetStatus(`Saved preset "${result.preset.name}".`)
+  }
+
+  const handlePresetApply = (): void => {
+    const selected = presetLibrary.presets.find(
+      (preset) => preset.name === selectedPresetName,
+    )
+    if (selected === undefined) {
+      setPresetError('Choose a saved preset to apply.')
+      return
+    }
+    const result = planGifExportPresetApply({
+      preset: selected,
+      document: snapshot.document,
+      clipId,
+      hiddenPartIds: snapshot.hiddenPartIds,
+      viewport,
+      currentSourceValue: sourceValue,
+    })
+    setPresetExplanations([...result.explanations])
+    if (!result.ok) {
+      setPresetError(result.error)
+      setPresetStatus(null)
+      return
+    }
+    // Replacing the form supersedes any fresh/in-flight preview, estimate or
+    // encode; the plan is already validated for this project and clip.
+    invalidateRun()
+    setSourceValue(result.form.sourceValue)
+    setWidthText(result.form.widthText)
+    setHeightText(result.form.heightText)
+    setCustomMode(result.form.customMode)
+    setFrameStep(result.form.frameStep)
+    setStartFrameText(result.form.startFrameText)
+    setEndFrameText(result.form.endFrameText)
+    setSpeed(result.form.speed)
+    setDirection(result.form.direction)
+    setBackgroundKind(result.form.backgroundKind)
+    setBackgroundColor(result.form.backgroundColor)
+    setPaletteBudget(result.form.paletteBudget)
+    setDither(result.form.dither)
+    setRepeat(result.form.repeat)
+    setPresetError(null)
+    setPresetStatus(
+      `Applied preset "${selected.name}" to this project's clip and settings.`,
+    )
+  }
+
+  const handlePresetDelete = (): void => {
+    const selected = presetLibrary.presets.find(
+      (preset) => preset.name === selectedPresetName,
+    )
+    if (selected === undefined) {
+      setPresetError('Choose a saved preset to delete.')
+      return
+    }
+    const result = deleteGifExportPreset(presetStorage, selected.name)
+    if (!result.ok || result.library === undefined) {
+      setPresetError(result.error ?? 'Could not delete the preset.')
+      return
+    }
+    setPresetLibrary(result.library)
+    setSelectedPresetName('')
+    setPresetError(null)
+    setPresetExplanations([])
+    setPresetStatus(`Deleted preset "${selected.name}".`)
   }
 
   const applyDimensions = (nextWidth: number, nextHeight: number): void => {
@@ -1160,6 +1333,130 @@ export default function GifExportDialog({
           </section>
 
           <section className="turntable-settings" aria-label="GIF settings">
+            <fieldset className="turntable-presets" data-gif-presets="">
+              <legend>Export presets</legend>
+              {presetLibrary.warning !== null && (
+                <p
+                  className="turntable-message"
+                  data-gif-preset-storage-warning=""
+                  role="status"
+                >
+                  {presetLibrary.warning}
+                </p>
+              )}
+              <label className="turntable-field">
+                <span>Saved preset</span>
+                <select
+                  data-gif-preset-select=""
+                  value={selectedPresetName}
+                  disabled={running || saving || presetLibrary.presets.length === 0}
+                  onChange={(event) => {
+                    setSelectedPresetName(event.target.value)
+                    setPresetError(null)
+                    setPresetStatus(null)
+                    setPresetExplanations([])
+                  }}
+                >
+                  <option value="">
+                    {presetLibrary.presets.length === 0
+                      ? 'No saved presets'
+                      : 'Choose a preset…'}
+                  </option>
+                  {presetLibrary.presets.map((preset) => (
+                    <option key={preset.name} value={preset.name}>
+                      {preset.name}
+                    </option>
+                  ))}
+                </select>
+                {selectedPreset !== null && (
+                  <small data-gif-preset-details="">
+                    {describeGifExportPreset(selectedPreset)}
+                  </small>
+                )}
+              </label>
+              <button
+                type="button"
+                data-gif-preset-apply=""
+                disabled={selectedPreset === null || running || saving}
+                onClick={handlePresetApply}
+              >
+                Apply preset
+              </button>
+              <button
+                type="button"
+                data-gif-preset-delete=""
+                disabled={
+                  selectedPreset === null ||
+                  running ||
+                  saving ||
+                  !canPersistPresets
+                }
+                onClick={handlePresetDelete}
+              >
+                Delete preset
+              </button>
+              <label className="turntable-field">
+                <span>Save current settings as</span>
+                <input
+                  type="text"
+                  data-gif-preset-name=""
+                  value={presetNameText}
+                  maxLength={64}
+                  placeholder="Preset name"
+                  disabled={running || saving}
+                  onChange={(event) => setPresetNameText(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                data-gif-preset-save=""
+                disabled={
+                  plan.plan === null ||
+                  sourceResolution.source === null ||
+                  running ||
+                  saving ||
+                  !canPersistPresets
+                }
+                onClick={handlePresetSave}
+              >
+                Save preset
+              </button>
+              <small>
+                Portable settings only — dimensions, timing, background,
+                quality, direction and source strategy. Camera, sequence and
+                clip references stay project-local; document data, output
+                paths and credentials are never stored.
+              </small>
+              {presetStatus !== null && (
+                <p
+                  className="turntable-message"
+                  data-gif-preset-status=""
+                  role="status"
+                  aria-live="polite"
+                >
+                  {presetStatus}
+                </p>
+              )}
+              {presetError !== null && (
+                <p
+                  className="turntable-message turntable-message--error"
+                  data-gif-preset-error=""
+                  role="alert"
+                >
+                  {presetError}
+                </p>
+              )}
+              {presetExplanations.length > 0 && (
+                <ul className="turntable-message" data-gif-preset-explanations="">
+                  {presetExplanations.map((explanation, index) => (
+                    <li key={index} data-gif-preset-explanation="">
+                      {explanation}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </fieldset>
+
             <label className="turntable-field">
               <span>Clip</span>
               <select
